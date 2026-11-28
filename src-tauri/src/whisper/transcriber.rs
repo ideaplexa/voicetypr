@@ -779,6 +779,7 @@ impl Transcriber {
                 end_cs: segment.end_timestamp(),
             })
             .collect();
+        drop(state);
         if let Some(gap_params) = gap_params {
             fill_speech_gaps(
                 &self.context,
@@ -909,8 +910,11 @@ struct DecodedSpan {
 /// whisper.cpp can seek past the rest of a 30 s window when a decode ends early,
 /// dropping the speech in it. Gaps shorter than this between segments are normal pauses.
 const GAP_GUARD_MIN_GAP_CS: i64 = 500;
-/// A gap is only re-decoded when at least this much of it carries speech energy.
+/// A gap is only re-decoded when at least this many whole 20 ms frames in it are
+/// as loud as the clip's speech.
 const GAP_GUARD_MIN_SPEECH_FRAMES: usize = 50;
+/// Recovered segments whisper.cpp itself judges as non-speech are discarded.
+const GAP_GUARD_MAX_NO_SPEECH_PROB: f32 = 0.6;
 const GAP_GUARD_FRAME_SAMPLES: usize = 320;
 const GAP_GUARD_MAX_GAPS: usize = 4;
 /// Upper bound on extra audio decoded per dictation (two Whisper windows).
@@ -933,7 +937,19 @@ fn speech_gaps(segments: &[DecodedSpan], audio: &[f32]) -> Vec<(usize, i64, i64)
     let mut sorted = frame_rms.clone();
     sorted.sort_by(f32::total_cmp);
     let loud = sorted[(sorted.len() - 1) * 95 / 100];
-    let threshold = (loud * 0.1).max(0.003);
+    let mut speech: Vec<f32> = segments
+        .iter()
+        .filter(|segment| segment.start_cs >= 0 && segment.end_cs > segment.start_cs)
+        .flat_map(|segment| {
+            let from = cs_to_sample(segment.start_cs) / GAP_GUARD_FRAME_SAMPLES;
+            let to = (cs_to_sample(segment.end_cs) / GAP_GUARD_FRAME_SAMPLES).min(frame_rms.len());
+            frame_rms[from.min(to)..to].iter().copied()
+        })
+        .collect();
+    speech.sort_by(f32::total_cmp);
+    let speech_level = speech.get(speech.len() / 2).copied().unwrap_or(0.0);
+    // Background noise in a real pause stays well below the speaker's own level.
+    let threshold = (loud * 0.1).max(speech_level * 0.25).max(0.003);
 
     let mut gaps = Vec::new();
     let mut budget = GAP_GUARD_MAX_SAMPLES;
@@ -949,8 +965,11 @@ fn speech_gaps(segments: &[DecodedSpan], audio: &[f32]) -> Vec<(usize, i64, i64)
         if end <= start || end - start > budget {
             continue;
         }
-        let voiced = frame_rms
-            [start / GAP_GUARD_FRAME_SAMPLES..end.div_ceil(GAP_GUARD_FRAME_SAMPLES)]
+        let (first, last) = (
+            start.div_ceil(GAP_GUARD_FRAME_SAMPLES),
+            end / GAP_GUARD_FRAME_SAMPLES,
+        );
+        let voiced = frame_rms[first.min(last)..last]
             .iter()
             .filter(|rms| **rms >= threshold)
             .count();
@@ -996,18 +1015,19 @@ fn fill_speech_gaps<F: Fn() -> bool + Clone + 'static>(
         }
         let recovered: Vec<DecodedSpan> = state
             .as_iter()
+            .filter(|segment| segment.no_speech_probability() < GAP_GUARD_MAX_NO_SPEECH_PROB)
             .map(|segment| DecodedSpan {
                 text: segment.to_string(),
-                start_cs: start_cs + segment.start_timestamp().max(0),
-                end_cs: start_cs + segment.end_timestamp().max(0),
+                start_cs: segment.start_timestamp(),
+                end_cs: segment.end_timestamp(),
             })
-            .filter(|segment| !segment.text.trim().is_empty())
             .collect();
-        if recovered.is_empty() {
-            continue;
+        if splice_recovered(segments, index, start_cs, end_cs, recovered) {
+            filled += 1;
         }
-        segments.splice(index..index, recovered);
-        filled += 1;
+    }
+    if should_cancel() {
+        return Err("Transcription cancelled".to_string());
     }
     log::info!(
         "[WHISPER_GAP_GUARD] speech gaps={} filled={}",
@@ -1015,6 +1035,32 @@ fn fill_speech_gaps<F: Fn() -> bool + Clone + 'static>(
         filled
     );
     Ok(())
+}
+
+/// Insert a gap's re-decoded segments, with window-relative timestamps moved into
+/// the gap and kept inside it. Returns whether anything was inserted.
+fn splice_recovered(
+    segments: &mut Vec<DecodedSpan>,
+    index: usize,
+    start_cs: i64,
+    end_cs: i64,
+    recovered: Vec<DecodedSpan>,
+) -> bool {
+    let place = |cs: i64| (start_cs + cs.max(0)).min(end_cs);
+    let recovered: Vec<DecodedSpan> = recovered
+        .into_iter()
+        .filter(|segment| !segment.text.trim().is_empty())
+        .map(|segment| DecodedSpan {
+            start_cs: place(segment.start_cs),
+            end_cs: place(segment.end_cs),
+            text: segment.text,
+        })
+        .collect();
+    if recovered.is_empty() {
+        return false;
+    }
+    segments.splice(index..index, recovered);
+    true
 }
 
 /// whisper.cpp segment timestamps are centiseconds; negative values mean "unknown".
@@ -1194,10 +1240,65 @@ mod tests {
     }
 
     #[test]
+    fn gap_guard_ignores_noise_quieter_than_the_speaker() {
+        let mut audio = audio_with_speech(60, &[(0, 10), (40, 60)]);
+        for (i, sample) in audio[10 * 16_000..40 * 16_000].iter_mut().enumerate() {
+            *sample = if i % 2 == 0 { 0.03 } else { -0.03 };
+        }
+        assert!(speech_gaps(&[span(0, 1000), span(4000, 6000)], &audio).is_empty());
+    }
+
+    #[test]
+    fn recovered_segments_land_inside_their_gap() {
+        let mut segments = vec![span(0, 1000), span(4000, 5000), span(8000, 9000)];
+        let piece = |text: &str, start_cs, end_cs| DecodedSpan {
+            text: text.to_string(),
+            start_cs,
+            end_cs,
+        };
+        assert!(splice_recovered(
+            &mut segments,
+            2,
+            5000,
+            8000,
+            vec![piece("b", 100, 4000)]
+        ));
+        assert!(!splice_recovered(
+            &mut segments,
+            1,
+            1000,
+            4000,
+            vec![piece(" ", 0, 10)]
+        ));
+        assert!(splice_recovered(
+            &mut segments,
+            1,
+            1000,
+            4000,
+            vec![piece("a", -1, 500)]
+        ));
+        let placed: Vec<(&str, i64, i64)> = segments
+            .iter()
+            .map(|s| (s.text.as_str(), s.start_cs, s.end_cs))
+            .collect();
+        assert_eq!(
+            placed,
+            [
+                ("x", 0, 1000),
+                ("a", 1000, 1500),
+                ("x", 4000, 5000),
+                ("b", 5100, 8000),
+                ("x", 8000, 9000)
+            ]
+        );
+    }
+
+    #[test]
     fn gap_guard_ignores_unknown_timestamps() {
         let audio = audio_with_speech(60, &[(0, 60)]);
         assert!(speech_gaps(&[span(-1, -1), span(3000, 4000)], &audio).is_empty());
     }
+
 
     #[test]
     fn whisper_centiseconds_convert_to_milliseconds() {
