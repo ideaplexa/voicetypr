@@ -1046,7 +1046,7 @@ actor DecodeAheadAsrSession {
             }
             return DecodeAheadDecodeResult(outcome: .success(timings: [], text: text, modelReturnedTimings: false))
         } catch {
-            log("⚠️ decode_ahead: transcribe failed: \(error.localizedDescription)")
+            log("⚠️ decode_ahead: transcribe failed: \((error as NSError).domain) code: \((error as NSError).code)")
             return DecodeAheadDecodeResult(outcome: .failure)
         }
     }
@@ -2958,7 +2958,7 @@ struct ParakeetSidecar {
                 await manager.reset()
             }
         } catch {
-            log("⚠️ Stream cancel cleanup failed: \(error.localizedDescription)")
+            log("⚠️ Stream cancel cleanup failed: \((error as NSError).domain) code: \((error as NSError).code)")
         }
         if let finalizationTask = session.finalizationTask {
             await finalizationTask.value

@@ -281,6 +281,26 @@ fn lossy_body(bytes: &[u8]) -> String {
 /// only the byte length (a size signal) and a truncated SHA-256 digest (a
 /// stable correlation fingerprint) so two identical bad responses still match
 /// while the raw content never leaves this function.
+/// Serde's own message can quote the value it rejected, which may be dictated
+/// text, so only its category and position are kept.
+fn serde_error_detail(error: &serde_json::Error) -> String {
+    let category = match error.classify() {
+        serde_json::error::Category::Io => "I/O error",
+        serde_json::error::Category::Syntax => "malformed JSON",
+        serde_json::error::Category::Data => "unexpected JSON shape",
+        serde_json::error::Category::Eof => "truncated JSON",
+    };
+    if error.line() == 0 {
+        category.to_string()
+    } else {
+        format!(
+            "{category} at line {} column {}",
+            error.line(),
+            error.column()
+        )
+    }
+}
+
 fn redact_body(bytes: &[u8]) -> String {
     // Full 64-char digest, truncated to 16 hex chars (8 bytes / 64 bits) below —
     // enough to correlate identical bad responses without revealing content.
@@ -363,13 +383,13 @@ where
     let value: serde_json::Value =
         serde_json::from_slice(body).map_err(|e| RemoteClientError::ResponseDecode {
             endpoint,
-            detail: e.to_string(),
+            detail: serde_error_detail(&e),
             body: Some(redact_body(body)),
         })?;
 
     serde_json::from_value(value).map_err(|e| RemoteClientError::ResponseSchema {
         endpoint,
-        detail: e.to_string(),
+        detail: serde_error_detail(&e),
         body: Some(redact_body(body)),
     })
 }
@@ -408,32 +428,26 @@ fn context_header_value(request: &TranscriptionRequest) -> Option<String> {
 }
 
 pub fn timeout_ms_for_wav_file(audio_path: &str, source: TranscriptionSource) -> u64 {
-    let base_timeout_ms = calculate_timeout_ms(0, source);
-
-    let reader = match hound::WavReader::open(audio_path) {
-        Ok(reader) => reader,
-        Err(e) => {
-            log::warn!(
-                "[Remote Client] Could not inspect audio duration for '{}': {}",
-                audio_path,
-                e
-            );
-            return base_timeout_ms;
+    match wav_duration_ms(audio_path) {
+        Ok(duration_ms) => calculate_timeout_ms(duration_ms, source),
+        Err(reason) => {
+            log::warn!("[Remote Client] {reason}; using base timeout");
+            calculate_timeout_ms(0, source)
         }
-    };
+    }
+}
 
+/// The recording's length, or why it could not be read. The reason never
+/// names the file: recordings live under the user's home folder.
+fn wav_duration_ms(audio_path: &str) -> Result<u64, String> {
+    let reader = hound::WavReader::open(audio_path)
+        .map_err(|e| format!("Could not inspect audio duration: {e}"))?;
     let spec = reader.spec();
     if spec.channels == 0 || spec.sample_rate == 0 {
-        log::warn!(
-            "[Remote Client] Invalid WAV metadata for '{}'; using base timeout",
-            audio_path
-        );
-        return base_timeout_ms;
+        return Err("Invalid WAV metadata".to_string());
     }
-
     let frames = reader.duration() as u64 / spec.channels as u64;
-    let duration_ms = frames.saturating_mul(1000) / spec.sample_rate as u64;
-    calculate_timeout_ms(duration_ms, source)
+    Ok(frames.saturating_mul(1000) / spec.sample_rate as u64)
 }
 
 /// Test connection to a remote server using the Intel-Mac-safe blocking probe path.
@@ -665,6 +679,48 @@ pub async fn transcribe_audio(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recording_that_cannot_be_read_is_never_named_in_the_log() {
+        let missing =
+            "/Users/jane/Library/Application Support/Voicetypr/recordings/private-take.wav";
+        let dir = tempfile::tempdir().unwrap();
+        let garbled = dir.path().join("private-take.wav");
+        std::fs::write(&garbled, b"not a wav").unwrap();
+        for path in [missing, garbled.to_str().unwrap()] {
+            let reason = wav_duration_ms(path).unwrap_err();
+            assert!(
+                reason.starts_with("Could not inspect audio duration"),
+                "{reason}"
+            );
+            assert!(
+                !reason.contains("private-take") && !reason.contains("jane"),
+                "{reason}"
+            );
+            assert_eq!(
+                timeout_ms_for_wav_file(path, TranscriptionSource::Upload),
+                calculate_timeout_ms(0, TranscriptionSource::Upload)
+            );
+        }
+    }
+
+    #[test]
+    fn a_malformed_peer_response_never_quotes_its_text_in_the_error() {
+        #[derive(Debug, serde::Deserialize)]
+        #[allow(dead_code)]
+        struct Reply {
+            duration_ms: u64,
+        }
+        for body in [
+            &br#"{"duration_ms":"meet me at the clinic at nine"}"#[..],
+            &br#"{"duration_ms": 1, "text": "meet me at the clinic"#[..],
+        ] {
+            let error = parse_json_value::<Reply>(RemoteEndpoint::Transcribe, body).unwrap_err();
+            for logged in [error.to_string(), format!("{error:?}")] {
+                assert!(!logged.contains("clinic"), "{logged}");
+            }
+        }
+    }
 
     #[test]
     fn test_connection_urls() {
