@@ -72,6 +72,42 @@ it("saves the picked language again once another computer is the source", async 
   expect(result.current.language).toBe("sw");
 });
 
+it("replays the suggested language and a pick from before a relaunch once another computer is the source", async () => {
+  let remoteActive = false;
+  mocks.save.mockImplementation(async (updates: Partial<AppSettings>) => {
+    Object.assign(mocks.settings, updates, updates.speech_language === "sw" && !remoteActive ? { speech_language: "en" } : {});
+  });
+  vi.spyOn(navigator, "languages", "get").mockReturnValue(["sw-KE"]);
+  const suggested = renderHook(() => useOfflinePreparation(management()));
+  await act(async () => {});
+  expect(mocks.settings.speech_language).toBe("en");
+  remoteActive = true;
+  await act(async () => suggested.result.current.reapplyLanguage());
+  expect(mocks.settings.speech_language).toBe("sw");
+
+  remoteActive = false;
+  await act(async () => suggested.result.current.changeLanguage("sw"));
+  suggested.unmount();
+  const relaunched = renderHook(() => useOfflinePreparation(management()));
+  await act(async () => {});
+  remoteActive = true;
+  await act(async () => relaunched.result.current.reapplyLanguage());
+  expect(mocks.save).toHaveBeenLastCalledWith({ speech_language: "sw" });
+});
+
+it("replays a pick that is still saving, not the one before it", async () => {
+  let finish = () => {};
+  const { result } = renderHook(() => useOfflinePreparation(management()));
+  await act(async () => {});
+  await act(async () => result.current.changeLanguage("de"));
+  mocks.save.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+  let saving: Promise<void> = Promise.resolve();
+  act(() => { saving = result.current.changeLanguage("fr"); });
+  await act(async () => result.current.reapplyLanguage());
+  expect(mocks.save).toHaveBeenLastCalledWith({ speech_language: "fr" });
+  await act(async () => { finish(); await saving; });
+});
+
 it("warns before downloading an incompatible model and never selects it", async () => {
   mocks.settings.speech_language = "bn";
   mocks.settings.current_model = "base";

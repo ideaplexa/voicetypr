@@ -451,7 +451,7 @@ export function useOnboardingDesktop({
     setActiveRemoteServerId(server.id);
     setSelectingRemote(true);
     void invoke("set_active_remote_server", { serverId: server.id })
-      .then(() => preparation.reapplyLanguage())
+      .then(() => preparation.reapplyLanguage().catch(() => toast.error("Could not save your language. Try again.")))
       .catch((error) => {
         log.error("[OnboardingDesktop] Failed to activate remote server:", error);
         toast.error("Remote Voicetypr was added, but could not be selected");
