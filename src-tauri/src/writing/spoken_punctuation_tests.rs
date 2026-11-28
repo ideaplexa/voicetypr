@@ -85,6 +85,8 @@ fn ordinary_strich_punkt_klammer_and_komma_stay_words() {
         "Der Zinssatz beträgt 3 Komma 5 Prozent.",
         "Die Strichpunkte und Doppelpunkt-Regeln stehen im Duden.",
         "Die Klammer aufheben, bitte.",
+        "Bewerte folgenden Punkt:",
+        "Markiere den oberen Strich\nPunkt eins folgt",
         "Er zog einen Strich, Punkt, dann noch einen.",
     ] {
         assert_eq!(de(prose), prose);

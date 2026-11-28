@@ -880,7 +880,7 @@ fn build_matcher(language: &'static Language) -> Matcher {
                 .collect::<Vec<_>>()
                 // Whisper puts commas inside spoken phrases: "open, quote".
                 .join(if SPLIT_WORDS.contains(phrase) {
-                    r"\s+"
+                    r"[ \t]+"
                 } else {
                     r"(?:\s*,\s*|\s+)"
                 })
@@ -1125,7 +1125,7 @@ fn preceding_word(before: &str, language: &Language) -> Preceding {
     }
 }
 
-/// End of the dictation (a recognizer mark may trail: "Punkt,"), a
+/// End of the dictation (a recognizer comma may trail: "Punkt,"), a
 /// recognizer's sentence end or line break, or an unambiguous command. A
 /// speculative period word never qualifies another.
 fn at_phrase_end(matcher: &Matcher, text: &str, end: usize) -> bool {
@@ -1133,7 +1133,7 @@ fn at_phrase_end(matcher: &Matcher, text: &str, end: usize) -> bool {
     match text[pos..].chars().next() {
         None | Some('.' | '?' | '!' | '…' | '\n') => true,
         Some(_) => {
-            if skip_following_mark(text, pos, ENGINE_MARKS) == text.len() {
+            if skip_following_mark(text, pos, &[',']) == text.len() {
                 return true;
             }
             let pos = skip_following_mark(text, pos, &[',']);
