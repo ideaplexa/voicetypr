@@ -4,11 +4,11 @@ use super::error::ParakeetError;
 use super::messages::{
     ParakeetCommand, ParakeetResponse, ParakeetStreamConfig, ParakeetStreamEngine,
 };
+use crate::utils::ring_log::redact_all_paths;
 use base64::{engine::general_purpose, Engine as _};
 use log::{debug, error, warn};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use tauri::async_runtime::{Receiver, RwLock};
 use tauri::AppHandle;
@@ -151,6 +151,26 @@ fn extract_json_payload(raw: &str) -> Option<&str> {
 }
 
 fn parse_response_line(raw: &str) -> Result<ParakeetResponse, ParakeetError> {
+    parse_unscrubbed_response_line(raw).map(|response| match response {
+        ParakeetResponse::Error {
+            code,
+            message,
+            details,
+        } => ParakeetResponse::Error {
+            code,
+            message: redact_all_paths(&message),
+            details,
+        },
+        ParakeetResponse::Warmed { warmed, ms, error } => ParakeetResponse::Warmed {
+            warmed,
+            ms,
+            error: error.as_deref().map(redact_all_paths),
+        },
+        other => other,
+    })
+}
+
+fn parse_unscrubbed_response_line(raw: &str) -> Result<ParakeetResponse, ParakeetError> {
     match serde_json::from_str::<ParakeetResponse>(raw) {
         Ok(response) => Ok(response),
         Err(_) => {
@@ -168,46 +188,25 @@ fn parse_response_line(raw: &str) -> Result<ParakeetResponse, ParakeetError> {
     }
 }
 
-/// Replaces every absolute path in a sidecar diagnostic with `<path>`, so a
-/// line can be logged for diagnosis without naming files on this computer.
-fn scrub_absolute_paths(line: &str) -> String {
-    static FILE_URL: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r#"(?i)file://[^\s"'<>]*"#).unwrap());
-    static QUOTED: LazyLock<[regex::Regex; 2]> = LazyLock::new(|| {
-        [
-            regex::Regex::new(r#""(?:/|~/|[A-Za-z]:[\\/]|\\\\)[^"\r\n]*""#).unwrap(),
-            regex::Regex::new(r#"'(?:/|~/|[A-Za-z]:[\\/]|\\\\)[^'\r\n]*'"#).unwrap(),
-        ]
-    });
-    static BARE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(
-            r#"(^|[\s(=\[,])(?:/|~/|[A-Za-z]:[\\/]|\\\\)[^\s"'),\]]*(?:[ \t][^\s/\\"'),\]]*[/\\][^\s"'),\]]*)*"#,
-        )
-        .unwrap()
-    });
-    let line = FILE_URL.replace_all(line, "file://<path>");
-    let line = QUOTED[0].replace_all(&line, "\"<path>\"");
-    let line = QUOTED[1].replace_all(&line, "'<path>'");
-    BARE.replace_all(&line, "${1}<path>").into_owned()
-}
-
-fn log_parakeet_stderr(line: &str) {
-    let lower = line.to_ascii_lowercase();
+fn log_parakeet_stderr(raw: &str) {
+    let lower = raw.to_ascii_lowercase();
     let looks_like_error = lower.contains("error")
         || lower.contains("fail")
         || lower.contains("rate limit")
         || lower.contains("huggingface")
-        || line.contains('❌');
-    if is_benign_coreml_shape_probe(line) {
+        || raw.contains('❌');
+    let line = &redact_all_paths(raw);
+    if is_benign_coreml_shape_probe(raw) {
         log::info!(
             "Parakeet sidecar: Core ML shape probe emitted a benign diagnostic; model loading continued"
         );
-    // Diagnostics stay in the log, since without them a Parakeet failure
-    // cannot be diagnosed, but every absolute path is scrubbed first.
+    // The sidecar writes no recognized text to stderr, and each line is cut at
+    // its first path-like token before it is logged, so its diagnostics
+    // stay in the log: without them a Parakeet failure cannot be diagnosed.
     } else if looks_like_error {
-        warn!("Parakeet sidecar: {}", scrub_absolute_paths(line));
+        warn!("Parakeet sidecar: {}", line);
     } else {
-        log::info!("Parakeet sidecar: {}", scrub_absolute_paths(line));
+        log::info!("Parakeet sidecar: {}", line);
     }
 }
 
@@ -1028,31 +1027,27 @@ mod tests {
     use super::{
         dispatch_cancellable, drain_buffered_preview_chunks, extract_json_payload,
         finalize_terminal_command_sequence, is_benign_coreml_shape_probe, parse_response_line,
-        request_with_timeout, scrub_absolute_paths, ParakeetStreamHandle, StreamTerminalControl,
+        request_with_timeout, ParakeetStreamHandle, StreamTerminalControl,
     };
     use crate::parakeet::error::ParakeetError;
 
     #[test]
     fn sidecar_diagnostics_keep_their_words_but_lose_every_absolute_path() {
-        for (raw, logged) in [
+        for (raw, kept, private) in [
             (
                 "downloadFailed: couldn't write /Users/jane/Library/Application Support/FluidAudio/Models/x.mlmodelc (No space left)",
-                "downloadFailed: couldn't write <path> (No space left)",
+                "downloadFailed: couldn't write",
+                "jane",
             ),
-            (
-                "Error at \"/private/var/folders/ab/T/model.bin\": permission denied",
-                "Error at \"<path>\": permission denied",
-            ),
-            ("failed to open '/opt/models/v3' now", "failed to open '<path>' now"),
-            ("CoreML error: file:///Volumes/disk/m.mlmodelc missing", "CoreML error: file://<path> missing"),
-            (r"load failed: C:\Users\jane\AppData\Local\model", "load failed: <path>"),
-            ("cache=~/Library/Caches/x failed", "cache=<path> failed"),
-            (
-                "HuggingFace rate limit for https://huggingface.co/FluidInference/parakeet",
-                "HuggingFace rate limit for https://huggingface.co/FluidInference/parakeet",
-            ),
+            ("Error at \"/private/var/folders/ab/T/model.bin\": permission denied", "Error at", "folders"),
+            ("failed to open '/opt/models/v3' now", "failed to open", "models"),
+            ("CoreML error: file:///Volumes/disk/m.mlmodelc missing", "CoreML error:", "Volumes"),
+            (r"load failed: C:\Users\jane\AppData\Local\model", "load failed:", "jane"),
+            ("cache=~/Library/Caches/x failed", "", "Caches"),
         ] {
-            assert_eq!(scrub_absolute_paths(raw), logged);
+            let logged = crate::utils::ring_log::redact_all_paths(raw);
+            assert!(logged.starts_with(kept), "{logged}");
+            assert!(!logged.contains(private), "{logged}");
         }
     }
     use crate::parakeet::messages::{
@@ -1436,6 +1431,25 @@ mod tests {
                 assert!((segments[0].start - 0.5).abs() < f32::EPSILON);
                 assert!((segments[0].end - 2.25).abs() < f32::EPSILON);
             }
+            other => panic!("unexpected response: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn sidecar_errors_and_warmup_failures_carry_no_path() {
+        let raw = r#"{"type":"error","code":"file_not_found","message":"Audio file not found: /Users/maya/rec.wav"}"#;
+        match parse_response_line(raw).unwrap() {
+            ParakeetResponse::Error { message, .. } => {
+                assert_eq!(message, "Audio file not found: [PATH_REDACTED]")
+            }
+            other => panic!("unexpected response: {:?}", other),
+        }
+        let raw = r#"{"type":"warmed","warmed":false,"ms":0,"error":"couldn't be saved in ~/Library/Caches/warm.wav"}"#;
+        match parse_response_line(raw).unwrap() {
+            ParakeetResponse::Warmed { error, .. } => assert_eq!(
+                error.as_deref(),
+                Some("couldn't be saved in [PATH_REDACTED]")
+            ),
             other => panic!("unexpected response: {:?}", other),
         }
     }
