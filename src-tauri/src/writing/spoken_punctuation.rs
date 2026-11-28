@@ -9,7 +9,8 @@
 //! convert. Comma words convert unless they sit between two digits ("3 Komma
 //! 5"). Period words ("period", "Punkt", "point") convert only at a phrase end:
 //! the end of the dictation, before a recognizer-added `. ? !`, a line break,
-//! or another unambiguous command. Words that are mostly prose ("colon",
+//! or another unambiguous command, or between two recognizer commas
+//! ("täglich, Punkt, Lisinopril"), where the next word starts a sentence. Words that are mostly prose ("colon",
 //! "dos puntos") convert only after the language's prefix ("command colon").
 //! A command right after an article stays a word ("a new line of products").
 //! The prefix forces any command; the escape word ("literal period") keeps the
@@ -1144,6 +1145,22 @@ fn at_phrase_end(matcher: &Matcher, text: &str, end: usize) -> bool {
     }
 }
 
+/// Whisper writes the pauses around a dictated period word as commas
+/// ("zweimal täglich, Punkt, Lisinopril").
+fn set_off_by_commas(text: &str, start: usize, end: usize) -> bool {
+    text[..start].trim_end_matches(SPACES).ends_with(',')
+        && text[skip_spaces(text, end)..].starts_with(',')
+}
+
+fn capitalize_at(out: &mut String, at: usize) {
+    let Some(ch) = out.get(at..).and_then(|rest| rest.chars().next()) else {
+        return;
+    };
+    if ch.is_lowercase() {
+        out.replace_range(at..at + ch.len_utf8(), &ch.to_uppercase().to_string());
+    }
+}
+
 fn between_digits(text: &str, start: usize, end: usize) -> bool {
     let previous = text[..start].trim_end_matches(SPACES).chars().next_back();
     let next = text[skip_spaces(text, end)..].chars().next();
@@ -1173,6 +1190,7 @@ pub(crate) fn apply_spoken_punctuation(
     let mut cursor = 0usize;
     let mut changed = false;
     let mut search = 0usize;
+    let mut sentence_starts = Vec::new();
     while let Some(found) = matcher.regex.find_at(text, search) {
         if !is_whole_word(text, found.start(), found.end()) {
             // A phrase inside a longer word ("Querstrich Punkt") must not hide
@@ -1193,6 +1211,7 @@ pub(crate) fn apply_spoken_punctuation(
         };
         let before = &text[cursor..found.start()];
         let copied_from = out.len();
+        let mut starts_sentence = false;
         match preceding_word(before, matcher.language) {
             Preceding::Escape(start) => {
                 out.push_str(&before[..start]);
@@ -1220,13 +1239,20 @@ pub(crate) fn apply_spoken_punctuation(
                 continue;
             }
             Preceding::Other => {
-                if !triggers(command, matcher, text, found.start(), found.end()) {
+                starts_sentence = command.trigger == Trigger::PhraseEnd
+                    && !at_phrase_end(matcher, text, found.end())
+                    && set_off_by_commas(text, found.start(), found.end());
+                if !starts_sentence && !triggers(command, matcher, text, found.start(), found.end())
+                {
                     continue;
                 }
                 out.push_str(before);
             }
         }
         cursor = render(&mut out, text, found.end(), command, copied_from);
+        if starts_sentence {
+            sentence_starts.push(out.len());
+        }
         search = search.max(cursor);
         changed = true;
     }
@@ -1234,6 +1260,9 @@ pub(crate) fn apply_spoken_punctuation(
         return None;
     }
     out.push_str(&text[cursor..]);
+    for at in sentence_starts.into_iter().rev() {
+        capitalize_at(&mut out, at);
+    }
     Some(out)
 }
 
