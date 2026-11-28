@@ -40,6 +40,7 @@ export function AgentProviderRow({
     hasKey,
     isSelected,
     selectedModel,
+    needsLatestModel,
     modelPickerGroups,
     selectedModelItem,
     statusCopy,
@@ -100,6 +101,7 @@ export function AgentProviderRow({
             provider={provider}
             groups={modelPickerGroups}
             selectedItem={selectedModelItem}
+            emptyLabel={needsLatestModel ? "Choose one of the latest models" : undefined}
             disabled={!agentCliReady}
             loading={isModelsLoading(provider.id)}
             onOpen={() => {
