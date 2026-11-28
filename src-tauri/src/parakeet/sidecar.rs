@@ -1032,7 +1032,8 @@ mod swift_log_tests {
         let leaks: Vec<_> = source
             .lines()
             .filter(|line| {
-                line.trim_start().starts_with("log(") && line.contains("localizedDescription")
+                line.trim_start().starts_with("log(")
+                    && (line.contains("localizedDescription") || line.contains("\\(language)"))
             })
             .collect();
         assert!(leaks.is_empty(), "{leaks:#?}");

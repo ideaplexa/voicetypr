@@ -317,6 +317,7 @@ fn classify_reqwest_error(
     error: reqwest::Error,
     timeout_ms: u64,
 ) -> RemoteClientError {
+    let error = error.without_url();
     if error.is_timeout() {
         RemoteClientError::Timeout {
             endpoint,
@@ -719,6 +720,19 @@ mod tests {
             for logged in [error.to_string(), format!("{error:?}")] {
                 assert!(!logged.contains("clinic"), "{logged}");
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_peer_url_never_reaches_the_error_text() {
+        let error = reqwest::Client::new()
+            .get("http://127.0.0.1:1/meet-me-at-the-clinic")
+            .send()
+            .await
+            .unwrap_err();
+        let error = classify_reqwest_error(RemoteEndpoint::Status, error, 1_000);
+        for logged in [error.to_string(), format!("{error:?}")] {
+            assert!(!logged.contains("clinic"), "{logged}");
         }
     }
 
