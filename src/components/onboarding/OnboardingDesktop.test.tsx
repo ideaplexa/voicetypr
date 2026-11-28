@@ -740,6 +740,62 @@ describe("OnboardingDesktop", () => {
     expect(invokeMock).not.toHaveBeenCalledWith("set_active_remote_server", { serverId: null });
   });
 
+  const peer = (id: string, name: string) => ({
+    id, name, host: `10.0.0.${id.length}`, port: 47842, created_at: 1, model: "parakeet-tdt-0.6b-v2", status: "Online",
+  });
+  const deferred = () => {
+    let resolve: (value: unknown) => void = () => {};
+    const promise = new Promise((done) => { resolve = done; });
+    return { promise, resolve };
+  };
+  const routeCalls = () => invokeMock.mock.calls.filter(([command]) => command === "set_active_remote_server").map(([, args]) => args);
+
+  it("waits for every computer still being selected and ends on the newest one", async () => {
+    const user = userEvent.setup();
+    const slow: Record<string, ReturnType<typeof deferred>> = { a: deferred(), b: deferred() };
+    const base = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation((command: string, args?: { serverId?: string | null }) => {
+      if (command === "list_remote_servers") return Promise.resolve([peer("a", "Studio Mac"), peer("b", "Office Mac")]);
+      if (command === "check_remote_server_status") return Promise.resolve(peer(args?.serverId ?? "a", args?.serverId === "b" ? "Office Mac" : "Studio Mac"));
+      if (command === "set_active_remote_server" && args?.serverId) return slow[args.serverId].promise;
+      return base?.(command, args);
+    });
+    renderOnboarding();
+    await openSource(user);
+    await pickSource(user, /^another computer/i);
+    const [useA, useB] = await screen.findAllByRole("button", { name: /^use$/i });
+    await user.click(useA);
+    await user.click(useB);
+    await act(async () => slow.a.resolve(true));
+    expect(screen.getByRole("button", { name: /^back$/i })).toBeDisabled();
+    await act(async () => slow.b.resolve(true));
+    await waitFor(() => expect(screen.getByRole("button", { name: /^back$/i })).toBeEnabled());
+    expect(routeCalls().slice(-1)).toEqual([{ serverId: "b" }]);
+  });
+
+  it("never switches to a computer that finishes connecting after this Mac was chosen", async () => {
+    const user = userEvent.setup();
+    const adding = deferred();
+    const base = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation((command: string, args?: unknown) => {
+      if (command === "discover_remote_servers") {
+        return Promise.resolve([{ name: "Studio Mac", host: "10.0.0.9", port: 47842, model: "parakeet-tdt-0.6b-v2", auth_required: false, machine_id: "m-1" }]);
+      }
+      if (command === "add_remote_server") return adding.promise;
+      return base?.(command, args);
+    });
+    renderOnboarding();
+    await openSource(user);
+    await pickSource(user, /^another computer/i);
+    await user.click(await screen.findByRole("button", { name: /use this computer/i }));
+    await user.click(screen.getByRole("button", { name: /^back$/i }));
+    await user.click(screen.getByRole("button", { name: /^back$/i }));
+    await user.click(await screen.findByRole("radio", { name: /^on this Mac/i }));
+    await act(async () => adding.resolve(peer("late", "Studio Mac")));
+    expect(screen.getByRole("radio", { name: /^on this Mac/i })).toHaveAttribute("aria-checked", "true");
+    expect(routeCalls()).not.toContainEqual({ serverId: "late" });
+  });
+
   it("connects a cloud provider during onboarding", async () => {
     const user = userEvent.setup();
     settingsState.current_model = "";

@@ -343,10 +343,22 @@ export function useOnboardingDesktop({
     };
   }, [settings, hotkeyHydrated]);
 
+  // Every source the user picks is a new choice; a remote activation that
+  // finishes after a newer choice changes nothing on screen.
+  const sourceChoice = useRef(0);
   const confirmSource = (nextSourceType: SourceType) => {
     sourceChosenByUser.current = true;
+    sourceChoice.current += 1;
     if (nextSourceType !== "local") preparation.leaveLocal();
     setSourceType(nextSourceType);
+  };
+
+  // One route change at a time, in the order asked, so the backend ends on the newest choice.
+  const routeQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const setRoute = (serverId: string | null) => {
+    const next = routeQueue.current.catch(() => undefined).then(() => invoke("set_active_remote_server", { serverId }));
+    routeQueue.current = next;
+    return next;
   };
 
   const requestPermission = async (type: "microphone" | "accessibility") => {
@@ -381,7 +393,8 @@ export function useOnboardingDesktop({
     const engine = info?.engine ?? (source === "cloud" ? getCloudProviderByModel(modelName)?.engine : undefined);
     if (!engine) throw new Error("That model is not available");
     sourceChosenByUser.current = true;
-    await invoke("set_active_remote_server", { serverId: null });
+    sourceChoice.current += 1;
+    await setRoute(null);
     setActiveRemoteServerId(null);
     setSourceType(source);
     await updateSettings({
@@ -410,9 +423,37 @@ export function useOnboardingDesktop({
     }
   };
 
-  // A selection still on its way to the backend would land after a change of
-  // source, so Back and Continue wait for it.
-  const [selectingRemote, setSelectingRemote] = useState(false);
+  // Back and Continue wait while any remote selection is on its way to the backend.
+  const [pendingRemote, setPendingRemote] = useState(0);
+  const selectingRemote = pendingRemote > 0;
+
+  /** Activates a peer for the choice `choice`; false when a newer choice came first. */
+  const queuedRemote = useRef(0);
+  const shownRoute = useRef({ sourceType, activeRemoteServerId });
+  useEffect(() => {
+    shownRoute.current = { sourceType, activeRemoteServerId };
+  });
+  const activateRemote = async (serverId: string, choice: number) => {
+    queuedRemote.current += 1;
+    setPendingRemote((count) => count + 1);
+    try {
+      await setRoute(serverId);
+    } finally {
+      queuedRemote.current -= 1;
+      setPendingRemote((count) => count - 1);
+    }
+    if (choice !== sourceChoice.current) {
+      // The backend goes back to what the screen now shows, unless a newer selection is still queued.
+      if (queuedRemote.current === 0) {
+        const shown = shownRoute.current;
+        void setRoute(shown.sourceType === "remote" ? shown.activeRemoteServerId : null).catch((error) =>
+          log.error("[OnboardingDesktop] Failed to undo a late remote selection:", error));
+      }
+      return false;
+    }
+    void preparation.reapplyLanguage().catch(() => toast.error("Could not save your language. Try again."));
+    return true;
+  };
 
   const selectRemoteServer = async (serverId: string) => {
     const server = remoteServers.find((candidate) => candidate.id === serverId);
@@ -421,19 +462,21 @@ export function useOnboardingDesktop({
       return;
     }
 
-    setSelectingRemote(true);
+    const choice = ++sourceChoice.current;
     try {
-      await invoke("set_active_remote_server", { serverId });
-    } finally {
-      setSelectingRemote(false);
+      if (!(await activateRemote(serverId, choice))) return;
+    } catch (error) {
+      log.error("[OnboardingDesktop] Failed to activate remote server:", error);
+      if (choice === sourceChoice.current) toast.error("Couldn’t select that computer. Try again.");
+      return;
     }
     setActiveRemoteServerId(serverId);
     confirmSource("remote");
-    void preparation.reapplyLanguage().catch(() => toast.error("Could not save your language. Try again."));
     toast.success("Remote Voicetypr selected");
   };
 
-  const handleRemoteServerAdded = (server: SavedConnection) => {
+  /** `choice` is the source choice the add started under; a newer one keeps the peer listed but not active. */
+  const handleRemoteServerAdded = (server: SavedConnection, choice?: number) => {
     setRemoteServers((prev) => {
       const existingIndex = prev.findIndex((candidate) => candidate.id === server.id);
       if (existingIndex >= 0) {
@@ -448,17 +491,18 @@ export function useOnboardingDesktop({
         (candidate) => !(candidate.host === server.host && candidate.port === server.port),
       ),
     );
-    setActiveRemoteServerId(server.id);
-    setSelectingRemote(true);
-    void invoke("set_active_remote_server", { serverId: server.id })
-      .then(() => preparation.reapplyLanguage().catch(() => toast.error("Could not save your language. Try again.")))
-      .catch((error) => {
-        log.error("[OnboardingDesktop] Failed to activate remote server:", error);
-        toast.error("Remote Voicetypr was added, but could not be selected");
-      })
-      .finally(() => setSelectingRemote(false));
-    confirmSource("remote");
     void loadRemoteServers();
+    if (choice !== undefined && choice !== sourceChoice.current) return false;
+    setActiveRemoteServerId(server.id);
+    confirmSource("remote");
+    const current = sourceChoice.current;
+    void activateRemote(server.id, current).catch((error) => {
+      log.error("[OnboardingDesktop] Failed to activate remote server:", error);
+      if (current !== sourceChoice.current) return;
+      setActiveRemoteServerId(null);
+      toast.error("Remote Voicetypr was added, but could not be selected");
+    });
+    return true;
   };
 
   const handleAddDiscoveredRemoteServer = async (server: DiscoveredRemoteServer) => {
@@ -468,6 +512,7 @@ export function useOnboardingDesktop({
       return;
     }
 
+    const choice = sourceChoice.current;
     try {
       const added = await invoke<SavedConnection>("add_remote_server", {
         host: server.host,
@@ -475,8 +520,7 @@ export function useOnboardingDesktop({
         password: null,
         name: server.name,
       });
-      handleRemoteServerAdded(added);
-      toast.success(`${server.name} selected`);
+      if (handleRemoteServerAdded(added, choice)) toast.success(`${server.name} selected`);
     } catch (error) {
       log.error("[OnboardingDesktop] Failed to add discovered remote server:", error);
       toast.error(error instanceof Error ? error.message : "Failed to add remote Voicetypr");
@@ -607,7 +651,7 @@ export function useOnboardingDesktop({
     if (!preparation.recommended) return false;
     const recommended = preparation.recommended;
     const pick = picks.current;
-    await invoke("set_active_remote_server", { serverId: null });
+    await setRoute(null);
     setActiveRemoteServerId(null);
     if (pick !== picks.current) return true;
     await preparation.prepare(recommended);
@@ -670,7 +714,7 @@ export function useOnboardingDesktop({
   // refresh can never leave a network computer active behind "this Mac".
   const leaveSource = async () => {
     if (sourceType === "remote") return;
-    await invoke("set_active_remote_server", { serverId: null });
+    await setRoute(null);
     setActiveRemoteServerId(null);
   };
 
@@ -796,7 +840,9 @@ export function useOnboardingDesktop({
       onSelectRemote: (serverId: string) => {
         void selectRemoteServer(serverId);
       },
-      onServerAdded: handleRemoteServerAdded,
+      onServerAdded: (server: SavedConnection) => {
+        handleRemoteServerAdded(server);
+      },
       onAddModalOpenChange: (open: boolean) => {
         setShowAddRemoteModal(open);
         if (!open) {
