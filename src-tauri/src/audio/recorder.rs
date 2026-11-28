@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
 use super::level_meter::AudioLevelMeter;
-use super::silence_detector::{SilenceDetector, SilenceDetectorEvent};
+use super::silence_detector::{EndOfSpeech, SilenceDetector, SilenceDetectorEvent};
 use super::stream_tap::{self, StreamTapRt, StreamTapSinkFactory, StreamTapWorkerSummary};
 
 // Type-safe recording size limits
@@ -508,6 +508,7 @@ pub struct AudioRecorder {
     audio_level_receiver: Arc<Mutex<Option<mpsc::Receiver<f64>>>>,
     silence_event_receiver: Arc<Mutex<Option<mpsc::Receiver<SilenceDetectorEvent>>>>,
     last_capture_metrics: Arc<Mutex<Option<CaptureAudioMetrics>>>,
+    end_of_speech: Option<EndOfSpeech>,
 }
 
 #[path = "recorder_control.rs"]
@@ -564,7 +565,14 @@ impl AudioRecorder {
             audio_level_receiver: Arc::new(Mutex::new(None)),
             silence_event_receiver: Arc::new(Mutex::new(None)),
             last_capture_metrics: Arc::new(Mutex::new(None)),
+            end_of_speech: None,
         }
+    }
+
+    /// Make the next capture report a terminal silence event when the speaker
+    /// stops talking. Read the events with take_silence_event_receiver.
+    pub fn set_end_of_speech(&mut self, end_of_speech: Option<EndOfSpeech>) {
+        self.end_of_speech = end_of_speech;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -610,6 +618,7 @@ impl AudioRecorder {
         let (ready_tx, ready_rx) = oneshot::channel();
         let stop_tx_clone = stop_tx.clone();
         let last_capture_metrics = self.last_capture_metrics.clone();
+        let end_of_speech = self.end_of_speech;
 
         // Create audio level channel (f64 for EBU R128 loudness values)
         let (audio_level_tx, audio_level_rx) = mpsc::sync_channel::<f64>(8);
@@ -662,7 +671,9 @@ impl AudioRecorder {
             let chunk_capacity = max_callback_samples(&device, &config);
 
             // Initialize silence detector and level meter
-            let silence_detector = Arc::new(Mutex::new(SilenceDetector::new()));
+            let silence_detector = Arc::new(Mutex::new(
+                SilenceDetector::new().with_end_of_speech(end_of_speech),
+            ));
             let capture_metrics = Arc::new(CaptureMetricsAccumulator::new(
                 config.sample_rate().0,
                 config.channels(),

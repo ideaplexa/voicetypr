@@ -12,6 +12,7 @@ use tauri::async_runtime::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use tauri::Manager;
 
 use crate::audio::recorder::{AudioRecorder, CaptureInterrupt};
+use crate::audio::silence_detector::{EndOfSpeech, SilenceDetectorEvent};
 use crate::commands::ai::{ai_provider_key_names, cache_ai_api_key, CacheApiKeyArgs};
 use crate::commands::audio::{
     recording_license_state, transcribe_audio_file_for_cli, RecordingLicenseState,
@@ -152,7 +153,8 @@ struct TranscribeArgs {
 
 #[derive(Args, Debug, Clone)]
 struct RecordArgs {
-    /// Stop recording automatically after a stretch of silence (currently required).
+    /// Stop recording automatically about 2 seconds after you stop speaking (currently required).
+    /// Gives up if no speech is heard within 30 seconds.
     #[arg(long)]
     until_silence: bool,
     /// Model to use (e.g. "base", "large-v3-turbo"); defaults to the app's selected model. Run `voicetypr models` to list installed models.
@@ -654,6 +656,30 @@ fn cli_license_decision(
 }
 
 const RECORDING_CANCELLED: &str = "Recording cancelled. Nothing was saved.";
+const NO_SPEECH_HEARD: &str = "No speech heard in 30 seconds. Nothing was transcribed.";
+const RECORD_END_OF_SPEECH: EndOfSpeech = EndOfSpeech {
+    silence_after: Duration::from_secs(2),
+    no_speech_after: Duration::from_secs(30),
+};
+
+#[derive(Debug, PartialEq, Eq)]
+enum CaptureEnd {
+    Silence,
+    NoSpeech,
+    /// The capture ended on its own: Ctrl+C, a device error or shutdown.
+    Ended,
+}
+
+fn wait_for_capture_end(events: &std::sync::mpsc::Receiver<SilenceDetectorEvent>) -> CaptureEnd {
+    for event in events {
+        match event {
+            SilenceDetectorEvent::TimeoutWithSpeech => return CaptureEnd::Silence,
+            SilenceDetectorEvent::TimeoutNoSpeech => return CaptureEnd::NoSpeech,
+            _ => {}
+        }
+    }
+    CaptureEnd::Ended
+}
 
 fn resolve_cli_model_selection(
     model: Option<&str>,
@@ -728,6 +754,7 @@ async fn run_record(app: &tauri::AppHandle, args: RecordArgs) -> Result<(), Box<
     });
 
     let mut recorder = AudioRecorder::new();
+    recorder.set_end_of_speech(Some(RECORD_END_OF_SPEECH));
     recorder.start_recording(
         output_path
             .to_str()
@@ -740,12 +767,22 @@ async fn run_record(app: &tauri::AppHandle, args: RecordArgs) -> Result<(), Box<
         None,
         std::time::Instant::now(),
     )?;
-    eprintln!("Recording… stop by silence, or press Ctrl+C to cancel.");
-    let capture = recorder.wait_for_recording_end();
+    eprintln!("Recording… stops when you stop speaking, or press Ctrl+C to cancel.");
+    let end = recorder
+        .take_silence_event_receiver()
+        .map_or(CaptureEnd::Ended, |events| wait_for_capture_end(&events));
+    // Silence is not a user stop, so the capture ends now without post-roll.
+    let capture = match end {
+        CaptureEnd::Silence | CaptureEnd::NoSpeech => recorder.stop_recording(),
+        CaptureEnd::Ended => recorder.wait_for_recording_end(),
+    };
     if cancel_requested.load(Ordering::SeqCst) {
         return Err(RECORDING_CANCELLED.into());
     }
     let stop_message = capture?;
+    if end == CaptureEnd::NoSpeech {
+        return Err(NO_SPEECH_HEARD.into());
+    }
     // Only finalized, usable captures are offered for retry.
     recording_guard.capture_finished()?;
 
@@ -1109,6 +1146,26 @@ fn format_availability(snap: &crate::RecognitionAvailabilitySnapshot) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn record_stops_on_the_first_terminal_silence_event() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        for event in [
+            SilenceDetectorEvent::Clear,
+            SilenceDetectorEvent::LongSilenceWarn,
+            SilenceDetectorEvent::TimeoutWithSpeech,
+        ] {
+            tx.send(event).unwrap();
+        }
+        assert_eq!(wait_for_capture_end(&rx), CaptureEnd::Silence);
+
+        tx.send(SilenceDetectorEvent::TimeoutNoSpeech).unwrap();
+        assert_eq!(wait_for_capture_end(&rx), CaptureEnd::NoSpeech);
+
+        tx.send(SilenceDetectorEvent::DeadMicWarn).unwrap();
+        drop(tx);
+        assert_eq!(wait_for_capture_end(&rx), CaptureEnd::Ended);
+    }
 
     #[test]
     fn cli_reports_executed_soniox_model_not_the_legacy_argument() {
