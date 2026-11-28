@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { LicenseStatus, ModelInfo } from "@/types";
@@ -766,6 +766,8 @@ describe("OnboardingDesktop", () => {
     const [useA, useB] = await screen.findAllByRole("button", { name: /^use$/i });
     await user.click(useA);
     await user.click(useB);
+    // B is only sent once A has answered.
+    expect(routeCalls().filter((args) => (args as { serverId: string | null }).serverId)).toEqual([{ serverId: "a" }]);
     await act(async () => slow.a.resolve(true));
     expect(screen.getByRole("button", { name: /^back$/i })).toBeDisabled();
     await act(async () => slow.b.resolve(true));
@@ -787,13 +789,38 @@ describe("OnboardingDesktop", () => {
     renderOnboarding();
     await openSource(user);
     await pickSource(user, /^another computer/i);
-    await user.click(await screen.findByRole("button", { name: /use this computer/i }));
+    await user.click(await screen.findByRole("button", { name: /add a server by address/i }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText(/host address/i), "10.0.0.9");
+    await user.click(within(dialog).getByRole("button", { name: /^add/i }));
+    await user.click(within(dialog).getByRole("button", { name: /close/i }));
     await user.click(screen.getByRole("button", { name: /^back$/i }));
     await user.click(screen.getByRole("button", { name: /^back$/i }));
     await user.click(await screen.findByRole("radio", { name: /^on this Mac/i }));
     await act(async () => adding.resolve(peer("late", "Studio Mac")));
     expect(screen.getByRole("radio", { name: /^on this Mac/i })).toHaveAttribute("aria-checked", "true");
     expect(routeCalls()).not.toContainEqual({ serverId: "late" });
+  });
+
+  it("holds Back while a computer found on the network is still being added", async () => {
+    const user = userEvent.setup();
+    const adding = deferred();
+    const base = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation((command: string, args?: unknown) => {
+      if (command === "discover_remote_servers") {
+        return Promise.resolve([{ name: "Studio Mac", host: "10.0.0.9", port: 47842, model: "parakeet-tdt-0.6b-v2", auth_required: false, machine_id: "m-1" }]);
+      }
+      if (command === "add_remote_server") return adding.promise;
+      return base?.(command, args);
+    });
+    renderOnboarding();
+    await openSource(user);
+    await pickSource(user, /^another computer/i);
+    await user.click(await screen.findByRole("button", { name: /use this computer/i }));
+    expect(screen.getByRole("button", { name: /^back$/i })).toBeDisabled();
+    await act(async () => adding.resolve(peer("found", "Studio Mac")));
+    await waitFor(() => expect(routeCalls()).toContainEqual({ serverId: "found" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: /^back$/i })).toBeEnabled());
   });
 
   it("connects a cloud provider during onboarding", async () => {
