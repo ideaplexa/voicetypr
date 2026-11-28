@@ -44,6 +44,8 @@ export function useOfflinePreparation(management: OnboardingDesktopProps["modelM
   const [savingLanguage, setSavingLanguage] = useState(false);
   const savingLanguageRef = useRef(false);
   const [target, setTarget] = useState<string | null>(null);
+  // The language the user picked; the saved one can be narrowed by the source active at the time.
+  const picked = useRef<string | null>(null);
   const [warning, setWarning] = useState<{ model: string; language: string } | null>(null);
   const language = settings?.speech_language ?? "en";
   // A warning belongs to the language it was raised for.
@@ -113,6 +115,7 @@ export function useOfflinePreparation(management: OnboardingDesktopProps["modelM
       setSavingLanguage(true);
       try {
         await updateSettings({ speech_language: value, ...languageModelPatch(management, settings?.current_model, value) });
+        picked.current = value;
         localStorage.setItem(LANGUAGE_CHOSEN, "true");
         setTarget(null);
         setWarningModel(null);
@@ -131,6 +134,10 @@ export function useOfflinePreparation(management: OnboardingDesktopProps["modelM
     },
     /** A cancelled download stops being the model later steps wait for. */
     forget: (modelName: string) => setTarget((current) => (current === modelName ? null : current)),
+    /** Another computer just became the source: save the picked language again, checked against it. */
+    reapplyLanguage: async () => {
+      if (picked.current) await updateSettings({ speech_language: picked.current });
+    },
     /** Leaving this computer as the source: a download finishing later must not take over. */
     leaveLocal: () => setTarget(null),
     dismissWarning: () => setWarningModel(null),

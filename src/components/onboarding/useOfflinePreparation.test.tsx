@@ -53,6 +53,25 @@ it("keeps an explicit English choice on relaunch instead of suggesting the local
   expect(mocks.save).not.toHaveBeenCalled();
 });
 
+it("saves the picked language again once another computer is the source", async () => {
+  // With no computer active yet, the backend narrows Swahili to the current cloud model's English.
+  mocks.save.mockImplementation(async (updates: Partial<AppSettings>) => {
+    Object.assign(mocks.settings, updates, updates.speech_language === "sw" && !remoteActive ? { speech_language: "en" } : {});
+  });
+  let remoteActive = false;
+  const { result, rerender } = renderHook(() => useOfflinePreparation(management()));
+  await act(async () => {});
+  await act(async () => result.current.changeLanguage("sw"));
+  rerender();
+  expect(result.current.language).toBe("en");
+
+  remoteActive = true;
+  await act(async () => result.current.reapplyLanguage());
+  rerender();
+  expect(mocks.save).toHaveBeenLastCalledWith({ speech_language: "sw" });
+  expect(result.current.language).toBe("sw");
+});
+
 it("warns before downloading an incompatible model and never selects it", async () => {
   mocks.settings.speech_language = "bn";
   mocks.settings.current_model = "base";
