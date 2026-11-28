@@ -113,6 +113,17 @@ fn a_period_word_between_recognizer_commas_ends_the_sentence() {
         de("Er zog einen Strich, Punkt, dann noch einen."),
         "Er zog einen Strich. Dann noch einen."
     );
+    assert_eq!(
+        de("Fertig, Punkt, „er kommt morgen“"),
+        "Fertig. „Er kommt morgen“"
+    );
+    // A comma a dictated "Komma" already used does not wrap the next word.
+    assert_eq!(de("Linie Komma, Punkt, Fläche"), "Linie, Punkt, Fläche");
+    // A later command that replaces the period leaves the case alone.
+    assert_eq!(
+        de("Fertig, Punkt, Befehl Semikolon, so geht es weiter"),
+        "Fertig; so geht es weiter"
+    );
     let cases = [
         (
             "en",
@@ -162,8 +173,13 @@ fn a_period_word_with_a_comma_on_one_side_only_stays_a_word() {
         "Der erste Punkt, den ich nenne, ist die Frist.",
         "Wir treffen uns, Punkt 12 Uhr, am Bahnhof.",
         "Linie, wörtlich Punkt, Fläche",
+        "Linie, wörtlich, Punkt, Fläche",
     ] {
-        assert_eq!(de(prose), prose.replace("wörtlich ", ""), "{prose}");
+        assert_eq!(
+            de(prose),
+            prose.replace("wörtlich, ", "").replace("wörtlich ", ""),
+            "{prose}"
+        );
     }
     for (language, prose) in [
         ("en", "The trial period, which ends today, is free."),

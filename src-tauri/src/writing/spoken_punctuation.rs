@@ -1146,18 +1146,35 @@ fn at_phrase_end(matcher: &Matcher, text: &str, end: usize) -> bool {
 }
 
 /// Whisper writes the pauses around a dictated period word as commas
-/// ("zweimal täglich, Punkt, Lisinopril").
-fn set_off_by_commas(text: &str, start: usize, end: usize) -> bool {
-    text[..start].trim_end_matches(SPACES).ends_with(',')
+/// ("zweimal täglich, Punkt, Lisinopril"). The comma before must still be in
+/// the uncopied transcript (`before`), not one a previous command consumed.
+fn set_off_by_commas(before: &str, text: &str, end: usize) -> bool {
+    before.trim_end_matches(SPACES).ends_with(',')
         && text[skip_spaces(text, end)..].starts_with(',')
 }
 
+/// Capitalise the word that starts at `at`, after spaces and opening symbols,
+/// while the period written before it is still there.
 fn capitalize_at(out: &mut String, at: usize) {
-    let Some(ch) = out.get(at..).and_then(|rest| rest.chars().next()) else {
+    if !out
+        .get(..at)
+        .is_some_and(|written| written.trim_end_matches(SPACES).ends_with('.'))
+    {
+        return;
+    }
+    let Some((offset, ch)) = out[at..]
+        .char_indices()
+        .find(|(_, ch)| !ch.is_whitespace() && !OPENING_SYMBOLS.contains(ch) && *ch != '"')
+    else {
         return;
     };
-    if ch.is_lowercase() {
-        out.replace_range(at..at + ch.len_utf8(), &ch.to_uppercase().to_string());
+    let mut upper = ch.to_uppercase();
+    if let (Some(single), None) = (upper.next(), upper.next()) {
+        let start = at + offset;
+        out.replace_range(
+            start..start + ch.len_utf8(),
+            single.encode_utf8(&mut [0; 4]),
+        );
     }
 }
 
@@ -1241,7 +1258,7 @@ pub(crate) fn apply_spoken_punctuation(
             Preceding::Other => {
                 starts_sentence = command.trigger == Trigger::PhraseEnd
                     && !at_phrase_end(matcher, text, found.end())
-                    && set_off_by_commas(text, found.start(), found.end());
+                    && set_off_by_commas(before, text, found.end());
                 if !starts_sentence && !triggers(command, matcher, text, found.start(), found.end())
                 {
                     continue;
