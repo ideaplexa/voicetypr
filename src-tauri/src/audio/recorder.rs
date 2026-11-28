@@ -1273,6 +1273,18 @@ impl AudioRecorder {
         }
     }
 
+    /// Whether the capture thread has returned (or never started).
+    pub fn capture_thread_finished(&self) -> bool {
+        self.recording_handle
+            .lock()
+            .map(|guard| {
+                guard
+                    .as_ref()
+                    .is_none_or(|handle| handle.thread_handle.is_finished())
+            })
+            .unwrap_or(true)
+    }
+
     pub fn take_silence_event_receiver(&mut self) -> Option<mpsc::Receiver<SilenceDetectorEvent>> {
         self.silence_event_receiver
             .lock()

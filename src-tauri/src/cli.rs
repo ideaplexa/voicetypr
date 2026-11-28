@@ -11,7 +11,9 @@ use serde_json::json;
 use tauri::async_runtime::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use tauri::Manager;
 
-use crate::audio::recorder::{AudioRecorder, CaptureInterrupt};
+use crate::audio::recorder::{
+    wait_for_readiness, AudioRecorder, CaptureInterrupt, RecordingReadiness,
+};
 use crate::audio::silence_detector::{EndOfSpeech, SilenceDetectorEvent};
 use crate::commands::ai::{ai_provider_key_names, cache_ai_api_key, CacheApiKeyArgs};
 use crate::commands::audio::{
@@ -656,7 +658,6 @@ fn cli_license_decision(
 }
 
 const RECORDING_CANCELLED: &str = "Recording cancelled. Nothing was saved.";
-const NO_SPEECH_HEARD: &str = "No speech heard in 30 seconds. Nothing was transcribed.";
 const RECORD_END_OF_SPEECH: EndOfSpeech = EndOfSpeech {
     silence_after: Duration::from_secs(2),
     no_speech_after: Duration::from_secs(30),
@@ -670,15 +671,24 @@ enum CaptureEnd {
     Ended,
 }
 
-fn wait_for_capture_end(events: &std::sync::mpsc::Receiver<SilenceDetectorEvent>) -> CaptureEnd {
-    for event in events {
-        match event {
-            SilenceDetectorEvent::TimeoutWithSpeech => return CaptureEnd::Silence,
-            SilenceDetectorEvent::TimeoutNoSpeech => return CaptureEnd::NoSpeech,
-            _ => {}
+/// Wait for the first terminal silence event, or for the capture to end on its
+/// own. The channel alone is not enough: a native audio thread can keep its
+/// sender alive after the recorder thread has returned.
+fn wait_for_capture_end(
+    events: &std::sync::mpsc::Receiver<SilenceDetectorEvent>,
+    capture_ended: impl Fn() -> bool,
+) -> CaptureEnd {
+    use std::sync::mpsc::RecvTimeoutError;
+    loop {
+        match events.recv_timeout(Duration::from_millis(100)) {
+            Ok(SilenceDetectorEvent::TimeoutWithSpeech) => return CaptureEnd::Silence,
+            Ok(SilenceDetectorEvent::TimeoutNoSpeech) => return CaptureEnd::NoSpeech,
+            Ok(_) => {}
+            Err(RecvTimeoutError::Timeout) if capture_ended() => return CaptureEnd::Ended,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return CaptureEnd::Ended,
         }
     }
-    CaptureEnd::Ended
 }
 
 fn resolve_cli_model_selection(
@@ -755,7 +765,8 @@ async fn run_record(app: &tauri::AppHandle, args: RecordArgs) -> Result<(), Box<
 
     let mut recorder = AudioRecorder::new();
     recorder.set_end_of_speech(Some(RECORD_END_OF_SPEECH));
-    recorder.start_recording(
+    let readiness_interrupt = capture_interrupt.clone();
+    let readiness = recorder.start_recording(
         output_path
             .to_str()
             .ok_or_else(|| "Invalid recording path".to_string())?,
@@ -767,10 +778,23 @@ async fn run_record(app: &tauri::AppHandle, args: RecordArgs) -> Result<(), Box<
         None,
         std::time::Instant::now(),
     )?;
+    if let Some(RecordingReadiness::Failed(error)) =
+        wait_for_readiness(readiness, &readiness_interrupt).await
+    {
+        let _ = recorder.stop_recording();
+        if cancel_requested.load(Ordering::SeqCst) {
+            return Err(RECORDING_CANCELLED.into());
+        }
+        return Err(error.into());
+    }
     eprintln!("Recording… stops when you stop speaking, or press Ctrl+C to cancel.");
     let end = recorder
         .take_silence_event_receiver()
-        .map_or(CaptureEnd::Ended, |events| wait_for_capture_end(&events));
+        .map_or(CaptureEnd::Ended, |events| {
+            wait_for_capture_end(&events, || {
+                cancel_requested.load(Ordering::SeqCst) || recorder.capture_thread_finished()
+            })
+        });
     // Silence is not a user stop, so the capture ends now without post-roll.
     let capture = match end {
         CaptureEnd::Silence | CaptureEnd::NoSpeech => recorder.stop_recording(),
@@ -779,10 +803,12 @@ async fn run_record(app: &tauri::AppHandle, args: RecordArgs) -> Result<(), Box<
     if cancel_requested.load(Ordering::SeqCst) {
         return Err(RECORDING_CANCELLED.into());
     }
-    let stop_message = capture?;
-    if end == CaptureEnd::NoSpeech {
-        return Err(NO_SPEECH_HEARD.into());
-    }
+    let stop_message = match end {
+        CaptureEnd::Silence => capture.map(|_| "Stopped after silence".to_string())?,
+        // A quiet speaker may still be on the recording, so it is transcribed, not dropped.
+        CaptureEnd::NoSpeech => capture.map(|_| "No speech heard in 30 seconds".to_string())?,
+        CaptureEnd::Ended => capture?,
+    };
     // Only finalized, usable captures are offered for retry.
     recording_guard.capture_finished()?;
 
@@ -1157,14 +1183,17 @@ mod tests {
         ] {
             tx.send(event).unwrap();
         }
-        assert_eq!(wait_for_capture_end(&rx), CaptureEnd::Silence);
+        assert_eq!(wait_for_capture_end(&rx, || false), CaptureEnd::Silence);
 
         tx.send(SilenceDetectorEvent::TimeoutNoSpeech).unwrap();
-        assert_eq!(wait_for_capture_end(&rx), CaptureEnd::NoSpeech);
+        assert_eq!(wait_for_capture_end(&rx, || false), CaptureEnd::NoSpeech);
 
+        // The capture ended (Ctrl+C, device error) while a sender is still alive.
         tx.send(SilenceDetectorEvent::DeadMicWarn).unwrap();
+        assert_eq!(wait_for_capture_end(&rx, || true), CaptureEnd::Ended);
+
         drop(tx);
-        assert_eq!(wait_for_capture_end(&rx), CaptureEnd::Ended);
+        assert_eq!(wait_for_capture_end(&rx, || false), CaptureEnd::Ended);
     }
 
     #[test]

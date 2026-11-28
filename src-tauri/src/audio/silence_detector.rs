@@ -118,7 +118,9 @@ impl SilenceDetector {
         }
 
         if let Some(rules) = self.end_of_speech {
+            // A voice run still building up to MIN_VOICE_DURATION is speech resuming.
             if self.speech_detected
+                && self.voice_run_start.is_none()
                 && now.saturating_duration_since(self.last_voice_time) >= rules.silence_after
             {
                 return self.emit_if_changed(SilenceDetectorEvent::TimeoutWithSpeech);
@@ -214,6 +216,26 @@ mod tests {
         assert_eq!(
             detector.update_at(SPEECH, spoke_again + Duration::from_secs(5)),
             None
+        );
+    }
+
+    #[test]
+    fn end_of_speech_waits_for_speech_that_resumes_just_before_the_deadline() {
+        let start = t0();
+        let mut detector = SilenceDetector::new_at(start).with_end_of_speech(Some(RULES));
+        let spoke = confirm_speech(&mut detector, start);
+        let mut now = spoke + Duration::from_millis(1_900);
+        while now <= spoke + Duration::from_millis(2_400) {
+            assert_eq!(detector.update_at(SPEECH, now), None);
+            now += Duration::from_millis(10);
+        }
+        assert_eq!(
+            detector.update_at(QUIET_SIGNAL, now + Duration::from_secs(1)),
+            None
+        );
+        assert_eq!(
+            detector.update_at(QUIET_SIGNAL, now + RULES.silence_after),
+            Some(SilenceDetectorEvent::TimeoutWithSpeech)
         );
     }
 
