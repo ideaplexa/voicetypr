@@ -145,4 +145,22 @@ export const isAgentCliReady = (probe?: AgentCliProbe): boolean =>
 export const isDefaultAgentCliModel = (model: AIProviderModel) =>
   Boolean(model.cliDefault) || model.id === "";
 
+/** Asked only when a provider offers no default to use instead of the saved model. */
+export const CHOOSE_LATEST_MODEL = "Choose one of the latest models in Polish settings.";
+
+/**
+ * The model the picker shows and Polish uses: the saved one while the provider still lists it,
+ * else the provider's current default. A custom endpoint, Claude Code's aliases and a list that
+ * hasn't loaded keep the saved model.
+ */
+export const currentModelFor = (providerId: string, saved: string, offered: AIProviderModel[]): string => {
+  if (!saved || providerId === "custom" || providerId === "claude-code") return saved;
+  const listed = offered.filter((model) => !isDefaultAgentCliModel(model));
+  if (listed.length === 0 || listed.some((model) => model.id === saved)) return saved;
+  const latest = isAgentCliProvider(providerId)
+    ? (offered.find(isDefaultAgentCliModel) ?? fallbackAgentCliDefault(providerId))
+    : offered.find((model) => model.recommended);
+  return latest ? latest.id : saved;
+};
+
 export { CLAUDE_CODE_MODELS, fallbackAgentCliDefault };

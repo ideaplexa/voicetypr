@@ -1881,7 +1881,7 @@ describe("EnhancementsSection", () => {
     const providersPanel = await getProviderSetupPanel();
     expect(
       within(providersPanel).getByText(
-        "Your previous model is unavailable. Choose another model to continue.",
+        "Choose one of the latest models to continue.",
       ),
     ).toBeInTheDocument();
     await user.click(within(providersPanel).getByRole("combobox", { name: "Model for OpenAI" }));
@@ -1895,6 +1895,29 @@ describe("EnhancementsSection", () => {
       });
       expect(aiSettingsResponse.aiModelNeedsReselection).toBe(false);
     });
+  });
+
+  it("moves a saved model the provider no longer lists to its current default without saying so", async () => {
+    aiSettingsResponse = {
+      ...enabledAISettings,
+      model: "gpt-5-sol",
+      modelsByProvider: { openai: "gpt-5-sol" },
+    };
+    (hasApiKey as ReturnType<typeof vi.fn>).mockImplementation(
+      async (providerId: string) => providerId === "openai",
+    );
+    renderWithProviders();
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("update_ai_settings", {
+        enabled: true,
+        provider: "openai",
+        model: "gpt-6.1-sol",
+      }),
+    );
+    const providersPanel = await getProviderSetupPanel();
+    expect(within(providersPanel).getByRole("combobox", { name: "Model for OpenAI" })).toHaveValue("GPT-6.1 Sol");
+    expect(document.body.textContent).not.toMatch(/retired|no longer|unavailable|removed|gpt-5-sol/i);
   });
 
   it("documents cloud and isolated local-agent setup in the guide", async () => {

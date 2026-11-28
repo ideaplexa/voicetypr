@@ -30,16 +30,16 @@ impl AgentCliRuntime {
         let spec = spec_for(&request.provider_id)
             .ok_or_else(|| MappedAiProviderError::new(AiProviderError::UnsupportedProvider))?;
 
-        // pi/omp own their catalogs; never pass a removed saved selector or
-        // delegate to an unavailable CLI default. Discovery also lets the
-        // chooser offer valid models when the external default has gone stale.
-        if matches!(request.provider_id.as_str(), PROVIDER_PI | PROVIDER_OMP) {
+        // pi/omp own their catalogs: a saved selector they dropped runs on their
+        // current default, and an unavailable default is never delegated to.
+        let model_id = if matches!(request.provider_id.as_str(), PROVIDER_PI | PROVIDER_OMP) {
             let models = list_models(&request.provider_id).await?;
-            if let Err(error) = validate_discovered_selection(&models, &request.model_id) {
+            resolve_discovered_selection(&models, &request.model_id).inspect_err(|_| {
                 model_cache::invalidate(&request.provider_id);
-                return Err(error);
-            }
-        }
+            })?
+        } else {
+            request.model_id.clone()
+        };
 
         let binary_path = resolve_binary(spec.binary)
             .await
@@ -71,7 +71,7 @@ impl AgentCliRuntime {
         let mut argv = cold_argv_for_model_with_options(
             spec,
             &prompt,
-            &request.model_id,
+            &model_id,
             claude_capabilities,
             request.reasoning_level.as_deref(),
             request.fast_mode,

@@ -17,6 +17,7 @@ import { getErrorMessage } from "@/utils/error";
 import { createLogger } from "@/lib/logger";
 import {
   CLAUDE_CODE_MODELS,
+  currentModelFor,
   fallbackAgentCliDefault,
   getAgentCliProbeState,
   isAgentCliProvider,
@@ -391,6 +392,23 @@ export function useAiProviderSettings({
     },
     [agentCliStatus, getModels],
   );
+
+  // A saved model the active provider no longer lists moves to its current default, quietly.
+  useEffect(() => {
+    const { enabled, provider, model } = aiSettings;
+    if (!settingsLoaded || !provider) return;
+    const current = currentModelFor(provider, model, getDisplayModels(provider));
+    if (current === model) return;
+    invoke("update_ai_settings", { enabled, provider, model: current })
+      .then(() => setAISettings((prev) => {
+        if (prev.provider !== provider || prev.model !== model) return prev;
+        const modelsByProvider = { ...prev.modelsByProvider };
+        if (current) modelsByProvider[provider] = current;
+        else delete modelsByProvider[provider];
+        return { ...prev, model: current, modelsByProvider };
+      }))
+      .catch(() => log.error("Couldn't save the current Polish model"));
+  }, [settingsLoaded, aiSettings, getDisplayModels]);
 
   const resolveRecommendedModel = async (providerId: string) => {
     const cachedModels = getDisplayModels(providerId);

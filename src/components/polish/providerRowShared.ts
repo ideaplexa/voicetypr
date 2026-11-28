@@ -4,6 +4,7 @@ import type { AIProviderConfig, AIProviderModel, AgentCliProbe } from "@/types/p
 import {
   AGENT_CLI_DEFAULT_LABEL,
   CLI_DEFAULT_MODEL_VALUE,
+  currentModelFor,
   fallbackAgentCliDefault,
   defaultAgentCliReasoning,
   getAgentCliProbeState,
@@ -121,14 +122,18 @@ export function buildProviderRowViewModel(props: ProviderRowProps): ProviderRowV
   const isSelected = aiSettings.provider === provider.id;
   const hasSelectedProviderModel =
     Object.prototype.hasOwnProperty.call(aiSettings.modelsByProvider, provider.id) || isSelected;
+  const discoveredModels = getDisplayModels(provider.id);
   const selectedModel = provider.isCustom
     ? aiSettings.modelsByProvider.custom || customModelName
-    : Object.prototype.hasOwnProperty.call(aiSettings.modelsByProvider, provider.id)
-      ? aiSettings.modelsByProvider[provider.id]
-      : aiSettings.provider === provider.id
-        ? aiSettings.model
-        : "";
-  const discoveredModels = getDisplayModels(provider.id);
+    : currentModelFor(
+        provider.id,
+        Object.prototype.hasOwnProperty.call(aiSettings.modelsByProvider, provider.id)
+          ? aiSettings.modelsByProvider[provider.id]
+          : aiSettings.provider === provider.id
+            ? aiSettings.model
+            : "",
+        discoveredModels,
+      );
   const defaultAgentCliModel = agentCli
     ? (discoveredModels.find(isDefaultAgentCliModel) ?? fallbackAgentCliDefault(provider.id))
     : undefined;
