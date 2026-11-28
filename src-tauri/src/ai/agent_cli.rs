@@ -46,7 +46,7 @@ mod catalog_refresh;
 mod early_result;
 use catalog_refresh::{
     apply_claude_effort_env, curated_claude_models, parse_omp_default_model,
-    parse_pi_default_model, resolve_discovered_selection,
+    parse_pi_default_model, resolve_discovered_selection, CHOOSE_LATEST_MODEL,
 };
 
 use super::contract::AiPolishRequest;

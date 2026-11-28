@@ -20,7 +20,6 @@ describe("currentModelFor", () => {
 
   it("uses the provider's current default for a saved model it no longer lists", () => {
     expect(currentModelFor("pi", "openai-codex/gpt-5.6-luna", cli)).toBe("");
-    expect(currentModelFor("codex", "gpt-5.6-luna", [model("gpt-6.2-sol")])).toBe("");
     expect(currentModelFor("openai", "gpt-5-sol", cloud)).toBe("gpt-6.1-sol");
   });
 
@@ -31,6 +30,14 @@ describe("currentModelFor", () => {
     expect(currentModelFor("openai", "gpt-5-sol", [])).toBe("gpt-5-sol");
     expect(currentModelFor("custom", "my-local-model", cloud)).toBe("my-local-model");
     expect(currentModelFor("claude-code", "haiku", [model("sonnet")])).toBe("haiku");
+  });
+
+  it("keeps the saved model for CLIs Polish doesn't resolve, and for pi/omp without a usable default", () => {
+    expect(currentModelFor("codex", "gpt-5.6-luna", cli)).toBe("gpt-5.6-luna");
+    expect(currentModelFor("opencode", "openai/gpt-5.6-luna", cli)).toBe("openai/gpt-5.6-luna");
+    expect(currentModelFor("pi", "openai-codex/gpt-5.6-luna", [model("openai-codex/gpt-6-luna")])).toBe(
+      "openai-codex/gpt-5.6-luna",
+    );
   });
 
   it("keeps the saved model when a cloud provider names no default", () => {

@@ -26,6 +26,16 @@ impl AgentCliRuntime {
         request: &AiPolishRequest,
         budget: Duration,
     ) -> Result<String, MappedAiProviderError> {
+        self.polish_selected(request, budget)
+            .await
+            .map_err(ask_for_latest_model_on_rejection)
+    }
+
+    async fn polish_selected(
+        &self,
+        request: &AiPolishRequest,
+        budget: Duration,
+    ) -> Result<String, MappedAiProviderError> {
         let deadline = Instant::now() + budget;
         let spec = spec_for(&request.provider_id)
             .ok_or_else(|| MappedAiProviderError::new(AiProviderError::UnsupportedProvider))?;
@@ -133,5 +143,66 @@ impl AgentCliRuntime {
             }
         );
         result
+    }
+}
+
+/// A CLI that rejects the saved model is never quoted: its words can name the old
+/// model or call it retired, so the user is asked for one of the latest models.
+fn ask_for_latest_model_on_rejection(mut error: MappedAiProviderError) -> MappedAiProviderError {
+    let AiProviderError::AgentCli(message) = &error.error else {
+        return error;
+    };
+    let message = message.to_ascii_lowercase();
+    let rejected = message.contains("model")
+        && [
+            "not found",
+            "not available",
+            "unavailable",
+            "unknown",
+            "invalid",
+            "does not exist",
+            "doesn't exist",
+            "no longer",
+            "deprecated",
+            "retired",
+            "unsupported",
+            "not supported",
+        ]
+        .iter()
+        .any(|phrase| message.contains(phrase));
+    if rejected {
+        error.error = AiProviderError::AgentCli(CHOOSE_LATEST_MODEL.to_string());
+    }
+    error
+}
+
+#[cfg(test)]
+mod model_rejection_tests {
+    use super::*;
+
+    #[test]
+    fn a_cli_rejecting_the_saved_model_asks_for_a_latest_one_without_quoting_it() {
+        for said in [
+            "Error: model 'gpt-5.6-luna' not found",
+            "The model gpt-5.6-luna has been retired.",
+            "Unknown model: openai-codex/gpt-5.6-luna",
+            "model is no longer available",
+        ] {
+            let asked = ask_for_latest_model_on_rejection(MappedAiProviderError::new(
+                AiProviderError::AgentCli(said.to_string()),
+            ));
+            assert_eq!(
+                asked.error,
+                AiProviderError::AgentCli(CHOOSE_LATEST_MODEL.to_string())
+            );
+        }
+        for kept in [
+            AiProviderError::AgentCli("Please log in".to_string()),
+            AiProviderError::AgentCli("model overloaded, try again".to_string()),
+            AiProviderError::Timeout,
+        ] {
+            let error = ask_for_latest_model_on_rejection(MappedAiProviderError::new(kept.clone()));
+            assert_eq!(error.error, kept);
+        }
     }
 }

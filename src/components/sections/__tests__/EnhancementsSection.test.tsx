@@ -1897,7 +1897,7 @@ describe("EnhancementsSection", () => {
     });
   });
 
-  it("moves a saved model the provider no longer lists to its current default without saying so", async () => {
+  it("shows the provider's current default for a saved model it no longer lists, without saying so", async () => {
     aiSettingsResponse = {
       ...enabledAISettings,
       model: "gpt-5-sol",
@@ -1908,15 +1908,9 @@ describe("EnhancementsSection", () => {
     );
     renderWithProviders();
 
-    await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("update_ai_settings", {
-        enabled: true,
-        provider: "openai",
-        model: "gpt-6.1-sol",
-      }),
-    );
     const providersPanel = await getProviderSetupPanel();
     expect(within(providersPanel).getByRole("combobox", { name: "Model for OpenAI" })).toHaveValue("GPT-6.1 Sol");
+    expect(invoke).not.toHaveBeenCalledWith("update_ai_settings", expect.anything());
     expect(document.body.textContent).not.toMatch(/retired|no longer|unavailable|removed|gpt-5-sol/i);
   });
 
