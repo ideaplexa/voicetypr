@@ -1065,7 +1065,9 @@ describe("EnhancementsSection", () => {
       const picker = await within(providersPanel).findByRole("button", { name: "Model for pi" });
       await waitFor(() => expect(picker).toHaveTextContent("Choose one of the latest models"));
       expect(providersPanel.textContent).not.toMatch(/gpt-5-sol|GPT 5 Sol|retired|no longer|unavailable/i);
-      await user.click(within(providersPanel).getByRole("button", { name: "Select pi" }));
+      const row = within(providersPanel).getByRole("button", { name: "Select pi" });
+      fireEvent.click(row);
+      fireEvent.keyDown(row, { key: "Enter" });
       expect(invoke).not.toHaveBeenCalledWith("update_ai_settings", expect.anything());
     } finally {
       providerModels.pi = listed;
