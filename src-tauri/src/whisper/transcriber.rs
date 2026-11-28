@@ -1299,7 +1299,6 @@ mod tests {
         assert!(speech_gaps(&[span(-1, -1), span(3000, 4000)], &audio).is_empty());
     }
 
-
     #[test]
     fn whisper_centiseconds_convert_to_milliseconds() {
         assert_eq!(whisper_centiseconds_to_ms(0), Some(0));
