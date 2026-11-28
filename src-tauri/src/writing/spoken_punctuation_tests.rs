@@ -116,6 +116,15 @@ fn a_period_after_a_word_ending_in_strich_still_converts() {
 fn german_triggers_keep_working() {
     assert_eq!(de("Das ist der Vertrag Punkt"), "Das ist der Vertrag.");
     assert_eq!(de("Das ist der Vertrag Punkt."), "Das ist der Vertrag.");
+    assert_eq!(de("Das ist der Vertrag Punkt,"), "Das ist der Vertrag.");
+    assert_eq!(
+        de("Er zeichnete einen Strich Punkt,"),
+        "Er zeichnete einen Strich."
+    );
+    assert_eq!(
+        de("Am Ende steht ein Querstrich Punkt,"),
+        "Am Ende steht ein Querstrich."
+    );
     assert_eq!(de("3 Komma 5"), "3 Komma 5");
     assert_eq!(de("3 Befehl Komma 5"), "3, 5");
     assert_eq!(
