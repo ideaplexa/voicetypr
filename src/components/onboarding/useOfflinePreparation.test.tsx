@@ -90,9 +90,39 @@ it("replays the suggested language and a pick from before a relaunch once anothe
   suggested.unmount();
   const relaunched = renderHook(() => useOfflinePreparation(management()));
   await act(async () => {});
+  expect(mocks.settings.speech_language).toBe("en");
+  mocks.save.mockClear();
   remoteActive = true;
   await act(async () => relaunched.result.current.reapplyLanguage());
-  expect(mocks.save).toHaveBeenLastCalledWith({ speech_language: "sw" });
+  expect(mocks.save).toHaveBeenCalledWith({ speech_language: "sw" });
+  expect(mocks.settings.speech_language).toBe("sw");
+});
+
+it("never replays a language whose save failed", async () => {
+  const { result } = renderHook(() => useOfflinePreparation(management()));
+  await act(async () => {});
+  await act(async () => result.current.changeLanguage("de"));
+  mocks.save.mockRejectedValueOnce(new Error("offline"));
+  await act(async () => result.current.changeLanguage("fr"));
+  await act(async () => result.current.reapplyLanguage());
+  expect(mocks.save).toHaveBeenLastCalledWith({ speech_language: "de" });
+});
+
+it("keeps a pick made while the model list is loading over the one stored from before", async () => {
+  localStorage.setItem("onboarding-language-chosen", "de");
+  const loading = { ...management(), isLoading: true } as OnboardingDesktopProps["modelManagement"];
+  let models = loading;
+  const { result, rerender } = renderHook(() => useOfflinePreparation(models));
+  let finish = () => {};
+  mocks.save.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+  let saving: Promise<void> = Promise.resolve();
+  act(() => { saving = result.current.changeLanguage("fr"); });
+  models = management();
+  rerender();
+  await act(async () => {});
+  await act(async () => { finish(); await saving; });
+  await act(async () => result.current.reapplyLanguage());
+  expect(mocks.save).toHaveBeenLastCalledWith({ speech_language: "fr" });
 });
 
 it("replays a pick that is still saving, not the one before it", async () => {

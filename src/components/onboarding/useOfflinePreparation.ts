@@ -57,11 +57,11 @@ export function useOfflinePreparation(management: OnboardingDesktopProps["modelM
     // Remember explicit English as well: it is indistinguishable from the backend default.
     const chosen = localStorage.getItem(LANGUAGE_CHOSEN);
     if (chosen) {
-      if (languages.some((option) => option.value === chosen)) picked.current = chosen;
+      if (languages.some((option) => option.value === chosen)) picked.current ??= chosen;
       return;
     }
     const suggestion = suggestedSpeechLanguage(settings.speech_language, navigator.languages);
-    picked.current = suggestion;
+    picked.current ??= suggestion;
     if (suggestion === language) return;
     void updateSettings({ speech_language: suggestion, ...languageModelPatch(management, settings.current_model, suggestion) }).catch(() => {
       toast.error("Could not save your language. Try again.");
@@ -119,6 +119,7 @@ export function useOfflinePreparation(management: OnboardingDesktopProps["modelM
       savingLanguageRef.current = true;
       setSavingLanguage(true);
       // Set before the save, so a peer activation landing meanwhile replays this pick, not the last one.
+      const previous = picked.current;
       picked.current = value;
       try {
         await updateSettings({ speech_language: value, ...languageModelPatch(management, settings?.current_model, value) });
@@ -126,6 +127,7 @@ export function useOfflinePreparation(management: OnboardingDesktopProps["modelM
         setTarget(null);
         setWarningModel(null);
       } catch {
+        if (picked.current === value) picked.current = previous;
         toast.error("Could not save your language. Try again.");
       } finally {
         savingLanguageRef.current = false;
