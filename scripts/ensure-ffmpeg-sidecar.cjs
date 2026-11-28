@@ -42,11 +42,11 @@ function download(url, outFile) {
 function unzip(zipFile, outDir) {
   ensureDir(outDir);
   if (process.platform === 'win32') {
-    // Use PowerShell Expand-Archive
-    cp.execSync(
-      `powershell -Command "Expand-Archive -Path '${zipFile.replace(/'/g, "''")}' -DestinationPath '${outDir.replace(/'/g, "''")}' -Force"`,
-      { stdio: 'inherit' }
-    );
+    // Windows' own bsdtar reads zip. Expand-Archive breaks when Windows PowerShell
+    // loads pwsh 7's Archive module (windows-2022, Nov 2026), and a Git tar on
+    // PATH cannot read zip, so call System32's copy by path.
+    const tar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+    run(tar, ['-xf', zipFile, '-C', outDir]);
   } else {
     // macOS has unzip by default
     run('unzip', ['-o', zipFile, '-d', outDir]);
@@ -57,18 +57,20 @@ function chmodx(p) {
   try { if (process.platform !== 'win32') fs.chmodSync(p, 0o755); } catch (_) {}
 }
 
+// Aliases and copies are what Tauri packages, so failing to point them at the
+// verified binaries is fatal.
 function ensureSymlink(target, link) {
   try {
-    if (fs.existsSync(link)) fs.unlinkSync(link);
+    fs.rmSync(link, { force: true });
     fs.symlinkSync(path.basename(target), link);
   } catch (err) {
-    console.warn(`[ensure-ffmpeg-sidecar] Failed to create symlink ${link}: ${err}`);
+    fail(`Failed to create symlink ${link}: ${err}`);
   }
 }
 
 function ensureCopy(src, dst) {
-  try { if (!fs.existsSync(dst)) fs.copyFileSync(src, dst); } catch (err) {
-    console.warn(`[ensure-ffmpeg-sidecar] Failed to create copy ${dst}: ${err}`);
+  try { fs.copyFileSync(src, dst); } catch (err) {
+    fail(`Failed to create copy ${dst}: ${err}`);
   }
 }
 
@@ -93,9 +95,8 @@ function sha256File(file) {
 }
 
 function verifyChecksum(file, expected, label) {
-  if (!expected) {
-    console.log(`[ensure-ffmpeg-sidecar] Skipping checksum for ${label} (no expected hash provided).`);
-    return;
+  if (!/^[0-9a-f]{64}$/i.test(expected || '')) {
+    fail(`Missing or malformed SHA256 for ${label}; refusing to install an unverified binary.`);
   }
   const actual = sha256File(file);
   if (actual.toLowerCase() !== expected.toLowerCase()) {
@@ -172,8 +173,8 @@ function removeObsoleteDoubleExtensionCopies(distDir) {
     const ffprobeDst = path.join(distDir, 'ffprobe');
     const ffmpegX64Dst = path.join(distDir, 'ffmpeg-x86_64-apple-darwin');
     const ffprobeX64Dst = path.join(distDir, 'ffprobe-x86_64-apple-darwin');
-    const macFfmpegBinSha = process.env.FFMPEG_MAC_BIN_SHA256 || '77d2c853f431318d55ec02676d9b2f185ebfdddb9f7677a251fbe453affe025a';
-    const macFfprobeBinSha = process.env.FFPROBE_MAC_BIN_SHA256 || 'babf170e86bd6b0b2fefee5fa56f57721b0acb98ad2794b095d8030b02857dfe';
+    const macFfmpegBinSha = process.env.FFMPEG_MAC_BIN_SHA256 || '992c6457adb4f79c0ee51dd4fed002b236692c013bf355f91039ce822c130bdf';
+    const macFfprobeBinSha = process.env.FFPROBE_MAC_BIN_SHA256 || '18849ebcca51c0d0a97ed0baae6e56492506fbda9578cecc67ae13f3f0265a3a';
     // Pinned macOS Intel 9.0.1 from Martin Riedl's build server (override via env if needed)
     const ffmpegX64Url = process.env.FFMPEG_MAC_X64_URL || 'https://ffmpeg.martin-riedl.de/download/macos/amd64/1787081194_9.0.1/ffmpeg.zip';
     const ffprobeX64Url = process.env.FFPROBE_MAC_X64_URL || 'https://ffmpeg.martin-riedl.de/download/macos/amd64/1787081194_9.0.1/ffprobe.zip';
@@ -231,9 +232,10 @@ function removeObsoleteDoubleExtensionCopies(distDir) {
       return;
     }
 
-    // Pinned macOS Apple Silicon 8.0 from OSXExperts.NET (override via env if needed)
-    const ffmpegZipUrl = process.env.FFMPEG_MAC_URL || 'https://www.osxexperts.net/ffmpeg80arm.zip';
-    const ffprobeZipUrl = process.env.FFPROBE_MAC_URL || 'https://www.osxexperts.net/ffprobe80arm.zip';
+    // Pinned macOS Apple Silicon 8.0 from Martin Riedl's build server (OSXExperts.NET's
+    // 8.0 archives are gone; override via env if needed)
+    const ffmpegZipUrl = process.env.FFMPEG_MAC_URL || 'https://ffmpeg.martin-riedl.de/download/macos/arm64/1756401489_8.0/ffmpeg.zip';
+    const ffprobeZipUrl = process.env.FFPROBE_MAC_URL || 'https://ffmpeg.martin-riedl.de/download/macos/arm64/1756401489_8.0/ffprobe.zip';
 
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fftools-'));
     try {
@@ -246,7 +248,7 @@ function removeObsoleteDoubleExtensionCopies(distDir) {
       unzip(ffmpegZip, tmp);
       unzip(ffprobeZip, tmp);
 
-      // OSXExperts zips contain a single binary named ffmpeg/ffprobe at tmp
+      // Each zip contains a single binary named ffmpeg/ffprobe at tmp
       if (!fs.existsSync(outFfmpeg) || !fs.existsSync(outFfprobe)) {
         fail('Downloaded archives did not contain expected ffmpeg/ffprobe binaries.');
       }
@@ -306,7 +308,11 @@ function removeObsoleteDoubleExtensionCopies(distDir) {
   if (isWin) {
     const ffmpegDst = path.join(distDir, 'ffmpeg.exe');
     const ffprobeDst = path.join(distDir, 'ffprobe.exe');
+    const winFfmpegBinSha = process.env.FFMPEG_WIN_BIN_SHA256 || '3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec';
+    const winFfprobeBinSha = process.env.FFPROBE_WIN_BIN_SHA256 || 'f0d36ecbbdd3bcfac3efa078c96c7271c2e68b3810595552ac3b7f17e9a65c52';
     if (fs.existsSync(ffmpegDst) && fs.existsSync(ffprobeDst)) {
+      verifyChecksum(ffmpegDst, winFfmpegBinSha, 'Windows ffmpeg.exe');
+      verifyChecksum(ffprobeDst, winFfprobeBinSha, 'Windows ffprobe.exe');
       // Tauri externalBin entries are extensionless and require target-triple copies.
       ensureCopy(ffmpegDst, path.join(distDir, 'ffmpeg-x86_64-pc-windows-msvc.exe'));
       ensureCopy(ffprobeDst, path.join(distDir, 'ffprobe-x86_64-pc-windows-msvc.exe'));
@@ -314,32 +320,16 @@ function removeObsoleteDoubleExtensionCopies(distDir) {
       return;
     }
 
-    // Use gyan.dev essentials latest (or override). This is version-agnostic latest link.
-    const zipUrl = process.env.FFMPEG_WIN_URL || 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip';
+    // Pinned gyan.dev essentials 9.0.2, the build 2.0.12 shipped (override via env).
+    const zipUrl = process.env.FFMPEG_WIN_URL || 'https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.0.2-essentials_build.zip';
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fftools-'));
     try {
       const zipFile = path.join(tmp, 'ffmpeg.zip');
       download(zipUrl, zipFile);
-      // Optional checksum verification (provide env or attempt to fetch .sha256 sidecar)
-      let winSha = process.env.FFMPEG_WIN_ZIP_SHA256;
-      if (!winSha) {
-        try {
-          const shaFile = path.join(tmp, 'ffmpeg.zip.sha256');
-          const shaUrl = zipUrl + '.sha256';
-          download(shaUrl, shaFile);
-          const txt = fs.readFileSync(shaFile, 'utf8');
-          // Typical format: <sha256> *ffmpeg-release-essentials.zip
-          winSha = (txt.split(/\s+/)[0] || '').trim();
-        } catch (err) {
-          // No checksum available from remote and none provided via env.
-          // Refuse to install unverified binaries.
-          fail(
-            'Missing SHA256 for Windows ffmpeg.zip.\n' +
-              'Provide FFMPEG_WIN_ZIP_SHA256 env to pin a known archive, or ensure the .sha256 file is accessible.\n' +
-              'Example: FFMPEG_WIN_URL + FFMPEG_WIN_ZIP_SHA256.'
-          );
-        }
-      }
+      // An overridden URL needs its own pinned FFMPEG_WIN_ZIP_SHA256.
+      const winSha =
+        process.env.FFMPEG_WIN_ZIP_SHA256 ||
+        (process.env.FFMPEG_WIN_URL ? '' : '60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba');
       verifyChecksum(zipFile, winSha, 'Windows ffmpeg.zip');
       const outDir = path.join(tmp, 'out');
       unzip(zipFile, outDir);
@@ -354,6 +344,8 @@ function removeObsoleteDoubleExtensionCopies(distDir) {
       if (!fs.existsSync(srcFfmpeg) || !fs.existsSync(srcFfprobe)) {
         fail('Downloaded Windows archive missing ffmpeg.exe/ffprobe.exe');
       }
+      verifyChecksum(srcFfmpeg, winFfmpegBinSha, 'Windows ffmpeg.exe');
+      verifyChecksum(srcFfprobe, winFfprobeBinSha, 'Windows ffprobe.exe');
       fs.copyFileSync(srcFfmpeg, ffmpegDst);
       fs.copyFileSync(srcFfprobe, ffprobeDst);
       ensureCopy(ffmpegDst, path.join(distDir, 'ffmpeg-x86_64-pc-windows-msvc.exe'));
