@@ -187,7 +187,8 @@ where
                     );
                     preserve_gpu_status = true;
                     log::warn!(
-                        "GPU sidecar failed, unloading sidecar before CPU fallback: {error}"
+                        "GPU sidecar failed, unloading sidecar before CPU fallback: {}",
+                        crate::utils::ring_log::redact_all_paths(&error.to_string())
                     );
                     gpu_client.abort_active_process().await;
                 }
@@ -572,7 +573,7 @@ mod tests {
             },
             ActiveEngineSelection::Cloud {
                 provider: crate::cloud_stt::CloudProvider::Openai,
-                model_name: "gpt-4o-mini-transcribe".to_string(),
+                model_name: "gpt-transcribe".to_string(),
             },
             ActiveEngineSelection::Remote {
                 server_id: "server".to_string(),
