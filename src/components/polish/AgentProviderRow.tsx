@@ -59,11 +59,11 @@ export function AgentProviderRow({
       aria-label={hasKey ? `Select ${provider.name}` : undefined}
       className={providerRowShellClass(isSelected, hasKey)}
       onClick={(event) => {
-        if (!hasKey) return;
+        if (!hasKey || needsLatestModel) return;
         if (
           event.target instanceof Element &&
           event.target.closest(
-            "button, input, [role='combobox'], [role='listbox'], [role='option'], [role='switch'], [role='dialog']",
+            "button, input, label, [role='combobox'], [role='listbox'], [role='option'], [role='switch'], [role='dialog']",
           )
         ) {
           return;
@@ -71,7 +71,7 @@ export function AgentProviderRow({
         void onSelectModel(provider.id, selectedModel);
       }}
       onKeyDown={(event) => {
-        if (!hasKey) return;
+        if (!hasKey || needsLatestModel) return;
         if (event.key !== "Enter" && event.key !== " ") return;
         if (event.target instanceof Element && event.target !== event.currentTarget) {
           return;

@@ -1047,6 +1047,31 @@ describe("EnhancementsSection", () => {
     expect(within(providersPanel).getByText("Installed · Refreshing…")).toBeInTheDocument();
   });
 
+  it("asks for one of the latest pi models when pi reports no usable default, and the row can't save nothing", async () => {
+    agentCliProbeResponse = { state: "ready", reasoningLevels: [], supportsFastMode: false };
+    const listed = providerModels.pi;
+    providerModels.pi = listed.filter((model) => !model.cliDefault);
+    aiSettingsResponse = {
+      ...baseAISettings,
+      provider: "pi",
+      model: "openai/gpt-5-sol",
+      modelsByProvider: { pi: "openai/gpt-5-sol" },
+    };
+    try {
+      const user = userEvent.setup();
+      renderWithProviders();
+      const providersPanel = await getProviderSetupPanel();
+      await user.click(within(providersPanel).getByRole("tab", { name: "Local Agents" }));
+      const picker = await within(providersPanel).findByRole("button", { name: "Model for pi" });
+      await waitFor(() => expect(picker).toHaveTextContent("Choose one of the latest models"));
+      expect(providersPanel.textContent).not.toMatch(/gpt-5-sol|GPT 5 Sol|retired|no longer|unavailable/i);
+      await user.click(within(providersPanel).getByRole("button", { name: "Select pi" }));
+      expect(invoke).not.toHaveBeenCalledWith("update_ai_settings", expect.anything());
+    } finally {
+      providerModels.pi = listed;
+    }
+  });
+
   it("persists the selected local-agent thinking level", async () => {
     agentCliProbeResponse = {
       state: "ready",
