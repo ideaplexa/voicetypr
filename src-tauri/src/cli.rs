@@ -675,7 +675,16 @@ fn resolve_cli_model_selection(
         .map(str::to_owned)
         // Pin the inferred provider before replacing its shorthand with an API
         // model id: the engine resolver cannot infer Soniox from stt-async-v6.
-        .or_else(|| crate::cloud_stt::CloudProvider::from_id(model).map(|p| p.id().to_string()));
+        .or_else(|| {
+            crate::cloud_stt::CloudProvider::from_id(model)
+                .or_else(|| {
+                    crate::cloud_stt::CloudProvider::ALL
+                        .iter()
+                        .copied()
+                        .find(|provider| provider.model_by_id(model).is_some())
+                })
+                .map(|p| p.id().to_string())
+        });
     let provider = engine
         .as_deref()
         .map(str::to_ascii_lowercase)
@@ -1140,6 +1149,30 @@ mod tests {
                 model
             );
         }
+    }
+
+    #[test]
+    fn a_cloud_model_id_selects_its_provider_without_an_engine_flag() {
+        let settings = crate::commands::settings::Settings {
+            current_model: "deepgram".to_string(),
+            current_model_engine: "deepgram".to_string(),
+            ..Default::default()
+        };
+        for (model, engine) in [
+            ("nova-2", "deepgram"),
+            ("nova-3", "deepgram"),
+            ("stt-async-v6", "soniox"),
+            ("whisper-large-v3", "groq"),
+        ] {
+            assert_eq!(
+                resolve_cli_model_selection(Some(model), None, &settings).unwrap(),
+                (model.to_string(), Some(engine.to_string()))
+            );
+        }
+        assert_eq!(
+            resolve_cli_model_selection(Some("large-v3"), None, &settings).unwrap(),
+            ("large-v3".to_string(), None)
+        );
     }
 
     #[test]
