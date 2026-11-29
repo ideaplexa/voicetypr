@@ -750,6 +750,7 @@ export function useOnboardingDesktop({
         // Continuing accepts the source on screen, so a saved computer read late never replaces it.
         sourceChosenByUser.current = true;
         sourceChoice.current += 1;
+        setSourceType(sourceType);
       }
       if (currentStep === "language" && preparation.savingLanguage) return;
       if (currentStep === "shortcut") await saveHotkeySettings();
