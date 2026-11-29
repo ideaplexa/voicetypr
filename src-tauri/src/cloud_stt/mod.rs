@@ -320,12 +320,14 @@ impl CloudProvider {
     pub async fn transcribe_diarized(
         self,
         app: &AppHandle,
+        requested_model: &str,
         audio_path: &Path,
         language: Option<&str>,
     ) -> Result<CloudTranscript, String> {
         let key = crate::secure_store::secure_get(app, self.key_name())?
             .ok_or_else(|| format!("{} API key not set", self.display_name()))?;
-        self.transcribe_typed_diarized(app, &key, audio_path, language)
+        let model = self.execution_model_id(requested_model, || self.selected_model(app).id);
+        self.transcribe_typed_diarized(app, &key, model, audio_path, language)
             .await
             .map_err(|e| e.message(self.display_name()))
     }
@@ -334,10 +336,10 @@ impl CloudProvider {
         self,
         app: &AppHandle,
         api_key: &str,
+        model: &'static str,
         audio_path: &Path,
         language: Option<&str>,
     ) -> Result<CloudTranscript, common::SttError> {
-        let model = self.selected_model(app).id;
         match self {
             Self::Deepgram => {
                 deepgram::transcribe_typed_diarized(app, api_key, model, audio_path, language).await
@@ -404,6 +406,16 @@ mod tests {
             soniox.model_by_id("stt-async-v6")
         );
         assert!(CloudProvider::Openai.model_by_id("stt-async-v5").is_none());
+    }
+
+    #[test]
+    fn requested_cloud_model_wins_over_the_saved_one() {
+        let deepgram = CloudProvider::Deepgram;
+        assert_eq!(deepgram.execution_model_id("nova-2", || "nova-3"), "nova-2");
+        assert_eq!(
+            deepgram.execution_model_id("deepgram", || "nova-2"),
+            "nova-2"
+        );
     }
 
     #[tokio::test]
