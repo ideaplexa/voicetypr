@@ -87,9 +87,107 @@ fn ordinary_strich_punkt_klammer_and_komma_stay_words() {
         "Die Klammer aufheben, bitte.",
         "Bewerte folgenden Punkt:",
         "Markiere den oberen Strich\nPunkt eins folgt",
-        "Er zog einen Strich, Punkt, dann noch einen.",
     ] {
         assert_eq!(de(prose), prose);
+    }
+}
+
+#[test]
+fn a_period_word_between_recognizer_commas_ends_the_sentence() {
+    // Whisper on a real medical dictation (corti/med-dictate de/sample_1).
+    assert_eq!(
+        de("Metformin 1000 mg oral, zweimal täglich, Punkt, Lisinopril 20 Milligramm täglich"),
+        "Metformin 1000 mg oral, zweimal täglich. Lisinopril 20 Milligramm täglich"
+    );
+    assert_eq!(
+        de("Arterielle Hypertonie, Punkt, Hyperlipidämie, Punkt."),
+        "Arterielle Hypertonie. Hyperlipidämie."
+    );
+    assert_eq!(
+        de("3 bis 4 mal täglich, Punkt, er berichtet über Übelkeit"),
+        "3 bis 4 mal täglich. Er berichtet über Übelkeit"
+    );
+    // A comma between "Strich" and "Punkt" is a pause, so this is a period,
+    // not a semicolon.
+    assert_eq!(
+        de("Er zog einen Strich, Punkt, dann noch einen."),
+        "Er zog einen Strich. Dann noch einen."
+    );
+    assert_eq!(
+        de("Fertig, Punkt, „er kommt morgen“"),
+        "Fertig. „Er kommt morgen“"
+    );
+    // A comma a dictated "Komma" already used does not wrap the next word.
+    assert_eq!(de("Linie Komma, Punkt, Fläche"), "Linie, Punkt, Fläche");
+    // A later command that replaces the period leaves the case alone.
+    assert_eq!(
+        de("Fertig, Punkt, Befehl Semikolon, so geht es weiter"),
+        "Fertig; so geht es weiter"
+    );
+    let cases = [
+        (
+            "en",
+            "twice daily, period, lisinopril 20 milligrams",
+            "twice daily. Lisinopril 20 milligrams",
+        ),
+        (
+            "fr",
+            "fréquence régulière, point, l'auscultation est normale",
+            "fréquence régulière. L'auscultation est normale",
+        ),
+        (
+            "es",
+            "dos veces al día, punto, lisinopril 20 miligramos",
+            "dos veces al día. Lisinopril 20 miligramos",
+        ),
+        (
+            "it",
+            "due volte al giorno, punto, lisinopril 20 milligrammi",
+            "due volte al giorno. Lisinopril 20 milligrammi",
+        ),
+        (
+            "pt",
+            "duas vezes ao dia, ponto, lisinopril 20 miligramas",
+            "duas vezes ao dia. Lisinopril 20 miligramas",
+        ),
+        (
+            "nl",
+            "twee keer per dag, punt, lisinopril 20 milligram",
+            "twee keer per dag. Lisinopril 20 milligram",
+        ),
+        (
+            "pl",
+            "dwa razy dziennie, kropka, lizynopryl 20 miligramów",
+            "dwa razy dziennie. Lizynopryl 20 miligramów",
+        ),
+    ];
+    for (language, raw, expected) in cases {
+        assert_eq!(convert(raw, language), expected, "{language}: {raw}");
+    }
+}
+
+#[test]
+fn a_period_word_with_a_comma_on_one_side_only_stays_a_word() {
+    for prose in [
+        "Ein Punkt auf der Liste fehlt.",
+        "Der erste Punkt, den ich nenne, ist die Frist.",
+        "Wir treffen uns, Punkt 12 Uhr, am Bahnhof.",
+        "Linie, wörtlich Punkt, Fläche",
+        "Linie, wörtlich, Punkt, Fläche",
+    ] {
+        assert_eq!(
+            de(prose),
+            prose.replace("wörtlich, ", "").replace("wörtlich ", ""),
+            "{prose}"
+        );
+    }
+    for (language, prose) in [
+        ("en", "The trial period, which ends today, is free."),
+        ("fr", "Le point, c'est que tout va bien."),
+        ("es", "El punto, sin embargo, es otro."),
+        ("nl", "Het punt, zei hij, is duidelijk."),
+    ] {
+        assert_eq!(convert(prose, language), prose, "{language}: {prose}");
     }
 }
 
