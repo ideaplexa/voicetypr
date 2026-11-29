@@ -143,7 +143,10 @@ export function useOnboardingDesktop({
   const setRoute = (serverId: string | null) => {
     routeChanges.current += 1;
     if (serverId === null) intendedRoute.current = null;
-    const next = routeQueue.current.catch(() => undefined).then(() => invoke("set_active_remote_server", { serverId }));
+    const next = routeQueue.current.catch(() => undefined).then(() => invoke("set_active_remote_server", { serverId }))
+      .finally(() => {
+        routeChanges.current += 1;
+      });
     routeQueue.current = next;
     return next;
   };
@@ -450,12 +453,15 @@ export function useOnboardingDesktop({
 
   // Back and Continue wait while any remote add or selection is on its way to the backend.
   const [pendingRemote, setPendingRemote] = useState(0);
+  const pendingRemoteNow = useRef(0);
   const selectingRemote = pendingRemote > 0;
   const whilePending = async <T,>(work: () => Promise<T>) => {
+    pendingRemoteNow.current += 1;
     setPendingRemote((count) => count + 1);
     try {
       return await work();
     } finally {
+      pendingRemoteNow.current -= 1;
       setPendingRemote((count) => count - 1);
     }
   };
@@ -759,6 +765,7 @@ export function useOnboardingDesktop({
   };
 
   const handleBack = async () => {
+    if (pendingRemoteNow.current > 0) return;
     if (currentStep === "source") {
       try {
         await leaveSource();
@@ -797,7 +804,11 @@ export function useOnboardingDesktop({
     sourceType,
     preparation,
     sourceReady,
-    confirmSource,
+    /** A source picked on screen; ignored while a network computer is still being added or selected. */
+    confirmSource: (nextSourceType: SourceType) => {
+      if (pendingRemoteNow.current > 0) return;
+      confirmSource(nextSourceType);
+    },
     after,
     /** The fork after the result: the tour, or straight on. */
     leaveFork: (deeper: boolean) => {
