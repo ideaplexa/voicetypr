@@ -36,6 +36,7 @@ export function VoiceSourceStep({
               type="button"
               role="radio"
               aria-checked={on}
+              disabled={busy}
               onClick={() => onConfirmSource(source)}
               className={cn(
                 "flex items-center gap-4 rounded-[14px] px-5 py-[18px] text-left",
