@@ -136,6 +136,8 @@ export function useOnboardingDesktop({
   const intendedRoute = useRef<string | null>(null);
   // Peer activations sent and not yet answered.
   const queuedRemote = useRef(0);
+  // Remote adds, activations and route repairs still running.
+  const pendingRemoteNow = useRef(0);
   // Bumped by every route change, so a refresh that read the route before one keeps its hands off.
   const routeChanges = useRef(0);
   // One route change at a time, in the order asked, so the backend ends on the newest choice.
@@ -269,7 +271,7 @@ export function useOnboardingDesktop({
       const allServers = savedServers;
 
       // A refresh that started before a newer choice, or races a selection, keeps the screen's own route.
-      if (choice === sourceChoice.current && changes === routeChanges.current && queuedRemote.current === 0) {
+      if (choice === sourceChoice.current && changes === routeChanges.current && pendingRemoteNow.current === 0) {
         intendedRoute.current = activeServer;
         setActiveRemoteServerId(activeServer);
       }
@@ -453,7 +455,6 @@ export function useOnboardingDesktop({
 
   // Back and Continue wait while any remote add or selection is on its way to the backend.
   const [pendingRemote, setPendingRemote] = useState(0);
-  const pendingRemoteNow = useRef(0);
   const selectingRemote = pendingRemote > 0;
   const whilePending = async <T,>(work: () => Promise<T>) => {
     pendingRemoteNow.current += 1;
@@ -745,6 +746,11 @@ export function useOnboardingDesktop({
         return;
       }
 
+      if (currentStep === "source") {
+        // Continuing accepts the source on screen, so a saved computer read late never replaces it.
+        sourceChosenByUser.current = true;
+        sourceChoice.current += 1;
+      }
       if (currentStep === "language" && preparation.savingLanguage) return;
       if (currentStep === "shortcut") await saveHotkeySettings();
       setCurrentStep(after(currentStep));

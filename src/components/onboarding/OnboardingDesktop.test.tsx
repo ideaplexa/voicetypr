@@ -518,6 +518,29 @@ describe("OnboardingDesktop", () => {
     expect(screen.getByRole("radio", { name: /^another computer/i })).toHaveAttribute("aria-checked", "false");
   });
 
+  it("keeps this Mac when Continue accepted it before a saved computer was read", async () => {
+    const user = userEvent.setup();
+    let resolveActiveRemote!: (serverId: string | null) => void;
+    const activeRemote = new Promise<string | null>((resolve) => {
+      resolveActiveRemote = resolve;
+    });
+    const base = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation((command: string, ...rest: unknown[]) =>
+      command === "get_active_remote_server" ? activeRemote : base?.(command, ...rest));
+
+    renderOnboarding();
+    await openSource(user);
+    expect(screen.getByRole("radio", { name: /^on this Mac/i })).toHaveAttribute("aria-checked", "true");
+    await user.click(screen.getByRole("button", { name: /^continue$/i }));
+    await screen.findByRole("heading", { name: "Which language do you speak?" });
+    await act(async () => {
+      resolveActiveRemote("remote-1");
+      await activeRemote;
+    });
+    await user.click(screen.getByRole("button", { name: /^continue$/i }));
+    expect(await screen.findByRole("heading", { name: /choose a model for this mac/i })).toBeInTheDocument();
+  });
+
   it("does not overwrite a selected model when remote restore resolves late", async () => {
     const user = userEvent.setup();
     settingsState.current_model = "";
