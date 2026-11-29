@@ -136,9 +136,12 @@ export function useOnboardingDesktop({
   const intendedRoute = useRef<string | null>(null);
   // Peer activations sent and not yet answered.
   const queuedRemote = useRef(0);
+  // Bumped by every route change, so a refresh that read the route before one keeps its hands off.
+  const routeChanges = useRef(0);
   // One route change at a time, in the order asked, so the backend ends on the newest choice.
   const routeQueue = useRef<Promise<unknown>>(Promise.resolve());
   const setRoute = (serverId: string | null) => {
+    routeChanges.current += 1;
     if (serverId === null) intendedRoute.current = null;
     const next = routeQueue.current.catch(() => undefined).then(() => invoke("set_active_remote_server", { serverId }));
     routeQueue.current = next;
@@ -243,6 +246,7 @@ export function useOnboardingDesktop({
   const loadRemoteServers = useCallback(async () => {
     setIsLoadingRemoteServers(true);
     const choice = sourceChoice.current;
+    const changes = routeChanges.current;
     try {
       const [savedServers, activeServer, discoveredServers] = await Promise.all([
         invoke<SavedConnection[]>("list_remote_servers"),
@@ -262,7 +266,7 @@ export function useOnboardingDesktop({
       const allServers = savedServers;
 
       // A refresh that started before a newer choice, or races a selection, keeps the screen's own route.
-      if (choice === sourceChoice.current && queuedRemote.current === 0) {
+      if (choice === sourceChoice.current && changes === routeChanges.current && queuedRemote.current === 0) {
         intendedRoute.current = activeServer;
         setActiveRemoteServerId(activeServer);
       }
@@ -410,8 +414,10 @@ export function useOnboardingDesktop({
     const engine = info?.engine ?? (source === "cloud" ? getCloudProviderByModel(modelName)?.engine : undefined);
     if (!engine) throw new Error("That model is not available");
     sourceChosenByUser.current = true;
-    sourceChoice.current += 1;
+    const choice = ++sourceChoice.current;
     await setRoute(null);
+    // A source chosen while the route was clearing stays chosen.
+    if (choice !== sourceChoice.current) return;
     setActiveRemoteServerId(null);
     setSourceType(source);
     await updateSettings({
@@ -459,19 +465,25 @@ export function useOnboardingDesktop({
     whilePending(async () => {
       queuedRemote.current += 1;
       let accepted = false;
+      let failure: unknown = null;
       try {
         await setRoute(serverId);
         accepted = choice === sourceChoice.current;
+      } catch (error) {
+        failure = error;
       } finally {
         queuedRemote.current -= 1;
-        if (accepted) intendedRoute.current = serverId;
-        // A late or failed selection puts the backend back on the screen's route, unless a newer one is queued.
-        else if (queuedRemote.current === 0) {
-          void setRoute(intendedRoute.current).catch((error) =>
-            log.error("[OnboardingDesktop] Failed to restore the network route:", error));
-        }
       }
-      if (accepted) void preparation.reapplyLanguage().catch(() => toast.error("Could not save your language. Try again."));
+      if (accepted) {
+        intendedRoute.current = serverId;
+        void preparation.reapplyLanguage().catch(() => toast.error("Could not save your language. Try again."));
+      } else if (queuedRemote.current === 0) {
+        // A late or failed selection puts the backend back on the screen's route,
+        // unless a newer one is queued; Back and Continue wait for it.
+        await setRoute(intendedRoute.current).catch((error) =>
+          log.error("[OnboardingDesktop] Failed to restore the network route:", error));
+      }
+      if (failure) throw failure;
       return accepted;
     });
 
@@ -869,6 +881,8 @@ export function useOnboardingDesktop({
         handleRemoteServerAdded(server, dialogChoice.current);
       },
       onAddModalOpenChange: (open: boolean) => {
+        // An add still running when the dialog is dismissed only lists the computer.
+        if (!open) dialogChoice.current = -1;
         setShowAddRemoteModal(open);
         if (!open) {
           setSelectedDiscoveredServer(null);
