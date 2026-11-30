@@ -361,6 +361,13 @@ pub(super) async fn snapshot(
         } else {
             (None, false)
         };
+    let mic_access = crate::audio::mic_test::microphone_permission_status()
+        .await
+        .unwrap_or("denied");
+    if crate::audio::mic_test::note_microphone_status(mic_access) {
+        use tauri::Emitter;
+        let _ = app.emit("microphone-granted", ());
+    }
     let snapshot = super::model::Snapshot {
         windows: cfg!(target_os = "windows"),
         engine,
@@ -372,12 +379,7 @@ pub(super) async fn snapshot(
         polish: polish.into(),
         engines,
         mic: selected_microphone,
-        devices: listed_microphones(
-            crate::audio::mic_test::get_microphone_permission_status()
-                .await
-                .unwrap_or("denied"),
-            audio::recorder::AudioRecorder::get_devices,
-        ),
+        devices: listed_microphones(mic_access, audio::recorder::AudioRecorder::get_devices),
         language: text("speech_language", "en"),
         languages,
         hold: text("recording_mode", "toggle") == "push_to_talk",
