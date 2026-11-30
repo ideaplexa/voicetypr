@@ -9,7 +9,8 @@
 //! convert. Comma words convert unless they sit between two digits ("3 Komma
 //! 5"). Period words ("period", "Punkt", "point") convert only at a phrase end:
 //! the end of the dictation, before a recognizer-added `. ? !`, a line break,
-//! or another unambiguous command. Words that are mostly prose ("colon",
+//! or another unambiguous command, or between two recognizer commas
+//! ("täglich, Punkt, Lisinopril"), where the next word starts a sentence. Words that are mostly prose ("colon",
 //! "dos puntos") convert only after the language's prefix ("command colon").
 //! A command right after an article stays a word ("a new line of products").
 //! The prefix forces any command; the escape word ("literal period") keeps the
@@ -880,7 +881,7 @@ fn build_matcher(language: &'static Language) -> Matcher {
                 .collect::<Vec<_>>()
                 // Whisper puts commas inside spoken phrases: "open, quote".
                 .join(if SPLIT_WORDS.contains(phrase) {
-                    r"\s+"
+                    r"[ \t]+"
                 } else {
                     r"(?:\s*,\s*|\s+)"
                 })
@@ -1125,7 +1126,7 @@ fn preceding_word(before: &str, language: &Language) -> Preceding {
     }
 }
 
-/// End of the dictation (a recognizer mark may trail: "Punkt,"), a
+/// End of the dictation (a recognizer comma may trail: "Punkt,"), a
 /// recognizer's sentence end or line break, or an unambiguous command. A
 /// speculative period word never qualifies another.
 fn at_phrase_end(matcher: &Matcher, text: &str, end: usize) -> bool {
@@ -1133,7 +1134,7 @@ fn at_phrase_end(matcher: &Matcher, text: &str, end: usize) -> bool {
     match text[pos..].chars().next() {
         None | Some('.' | '?' | '!' | '…' | '\n') => true,
         Some(_) => {
-            if skip_following_mark(text, pos, ENGINE_MARKS) == text.len() {
+            if skip_following_mark(text, pos, &[',']) == text.len() {
                 return true;
             }
             let pos = skip_following_mark(text, pos, &[',']);
@@ -1141,6 +1142,39 @@ fn at_phrase_end(matcher: &Matcher, text: &str, end: usize) -> bool {
                 matches!(next.trigger, Trigger::Always | Trigger::NotBetweenDigits)
             })
         }
+    }
+}
+
+/// Whisper writes the pauses around a dictated period word as commas
+/// ("zweimal täglich, Punkt, Lisinopril"). The comma before must still be in
+/// the uncopied transcript (`before`), not one a previous command consumed.
+fn set_off_by_commas(before: &str, text: &str, end: usize) -> bool {
+    before.trim_end_matches(SPACES).ends_with(',')
+        && text[skip_spaces(text, end)..].starts_with(',')
+}
+
+/// Capitalise the word that starts at `at`, after spaces and opening symbols,
+/// while the period written before it is still there.
+fn capitalize_at(out: &mut String, at: usize) {
+    if !out
+        .get(..at)
+        .is_some_and(|written| written.trim_end_matches(SPACES).ends_with('.'))
+    {
+        return;
+    }
+    let Some((offset, ch)) = out[at..]
+        .char_indices()
+        .find(|(_, ch)| !ch.is_whitespace() && !OPENING_SYMBOLS.contains(ch) && *ch != '"')
+    else {
+        return;
+    };
+    let mut upper = ch.to_uppercase();
+    if let (Some(single), None) = (upper.next(), upper.next()) {
+        let start = at + offset;
+        out.replace_range(
+            start..start + ch.len_utf8(),
+            single.encode_utf8(&mut [0; 4]),
+        );
     }
 }
 
@@ -1173,6 +1207,7 @@ pub(crate) fn apply_spoken_punctuation(
     let mut cursor = 0usize;
     let mut changed = false;
     let mut search = 0usize;
+    let mut sentence_starts = Vec::new();
     while let Some(found) = matcher.regex.find_at(text, search) {
         if !is_whole_word(text, found.start(), found.end()) {
             // A phrase inside a longer word ("Querstrich Punkt") must not hide
@@ -1193,6 +1228,7 @@ pub(crate) fn apply_spoken_punctuation(
         };
         let before = &text[cursor..found.start()];
         let copied_from = out.len();
+        let mut starts_sentence = false;
         match preceding_word(before, matcher.language) {
             Preceding::Escape(start) => {
                 out.push_str(&before[..start]);
@@ -1220,13 +1256,20 @@ pub(crate) fn apply_spoken_punctuation(
                 continue;
             }
             Preceding::Other => {
-                if !triggers(command, matcher, text, found.start(), found.end()) {
+                starts_sentence = command.trigger == Trigger::PhraseEnd
+                    && !at_phrase_end(matcher, text, found.end())
+                    && set_off_by_commas(before, text, found.end());
+                if !starts_sentence && !triggers(command, matcher, text, found.start(), found.end())
+                {
                     continue;
                 }
                 out.push_str(before);
             }
         }
         cursor = render(&mut out, text, found.end(), command, copied_from);
+        if starts_sentence {
+            sentence_starts.push(out.len());
+        }
         search = search.max(cursor);
         changed = true;
     }
@@ -1234,6 +1277,9 @@ pub(crate) fn apply_spoken_punctuation(
         return None;
     }
     out.push_str(&text[cursor..]);
+    for at in sentence_starts.into_iter().rev() {
+        capitalize_at(&mut out, at);
+    }
     Some(out)
 }
 
