@@ -185,6 +185,8 @@ pub async fn request_microphone_permission(app: tauri::AppHandle) -> Result<bool
 
             // Try to start device watcher if onboarding is complete
             try_start_device_watcher_if_ready(&app).await;
+            // The tray lists microphones only once access is granted.
+            let _ = crate::commands::settings::update_tray_menu(app.clone()).await;
 
             return Ok(true);
         }
@@ -213,6 +215,7 @@ pub async fn request_microphone_permission(app: tauri::AppHandle) -> Result<bool
 
             // Try to start device watcher if onboarding is complete
             try_start_device_watcher_if_ready(&app).await;
+            let _ = crate::commands::settings::update_tray_menu(app.clone()).await;
         } else {
             let _ = app.emit("microphone-denied", ());
         }

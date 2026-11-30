@@ -117,6 +117,17 @@ pub(crate) fn latest_copyable_transcription_id(
         .max_by(|(left_ts, _), (right_ts, _)| left_ts.cmp(right_ts))
         .map(|(timestamp, _)| timestamp.clone())
 }
+/// The microphones the tray lists. Listing input devices raises the macOS
+/// microphone prompt, which belongs to onboarding's permissions step, so the
+/// list stays empty until access is already granted.
+fn listed_microphones(permission: &str, list: impl FnOnce() -> Vec<String>) -> Vec<String> {
+    if permission == "granted" {
+        list()
+    } else {
+        Vec::new()
+    }
+}
+
 /// Build the tray menu with all submenus (polish, engine, microphone, language)
 pub async fn build_tray_menu(
     app: &tauri::AppHandle,
@@ -361,7 +372,12 @@ pub(super) async fn snapshot(
         polish: polish.into(),
         engines,
         mic: selected_microphone,
-        devices: audio::recorder::AudioRecorder::get_devices(),
+        devices: listed_microphones(
+            crate::audio::mic_test::get_microphone_permission_status()
+                .await
+                .unwrap_or("denied"),
+            audio::recorder::AudioRecorder::get_devices,
+        ),
         language: text("speech_language", "en"),
         languages,
         hold: text("recording_mode", "toggle") == "push_to_talk",
@@ -428,6 +444,20 @@ fn render_item<R: tauri::Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tray_never_lists_microphones_before_access_is_granted() {
+        for permission in ["not_determined", "denied", "restricted"] {
+            let listed = listed_microphones(permission, || {
+                panic!("listing input devices before access raises the system prompt")
+            });
+            assert!(listed.is_empty());
+        }
+        assert_eq!(
+            listed_microphones("granted", || vec!["Studio Mic".to_string()]),
+            vec!["Studio Mic".to_string()]
+        );
+    }
 
     #[test]
     fn effective_active_remote_id_returns_none_when_active_remote_is_filtered_out() {
