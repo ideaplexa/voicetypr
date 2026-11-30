@@ -1,3 +1,12 @@
+## 2.0.13 (2026-11-29)
+
+### Bug Fixes
+
+* **writing:** German spoken punctuation: "Strichpunkt" works when the recognizer writes it as "Strich Punkt" or "Strich-Punkt", Austrian "Glammer auf/zu" gives brackets, and the stray commas the recognizer adds next to quotes and brackets are removed
+* **writing:** a period word at the end of a dictation becomes a period even when the recognizer adds a comma after it ("Das ist der Vertrag Punkt,"); "Bewerte folgenden Punkt:" stays as dictated
+* **writing:** a period word the recognizer sets off with commas ("zweimal täglich, Punkt, Lisinopril") becomes a period and the next word starts the sentence, in every spoken-punctuation language
+* **build:** FFmpeg for Apple Silicon and Windows is downloaded from pinned builds and checked against fixed checksums
+
 ## 2.0.12 (2026-11-12)
 
 ### Features
