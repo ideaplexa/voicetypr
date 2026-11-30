@@ -7735,6 +7735,7 @@ fn cloud_provider_supports_diarized_words(provider: crate::cloud_stt::CloudProvi
 async fn maybe_return_diarized_cloud_upload(
     app: &AppHandle,
     provider: crate::cloud_stt::CloudProvider,
+    model_name: &str,
     audio_path: &Path,
     language: &str,
     transcription_job: &TranscriptionJob,
@@ -7744,7 +7745,7 @@ async fn maybe_return_diarized_cloud_upload(
     }
 
     let budget = watchdog_budget_for(audio_path, &TimeoutPolicy::Upload);
-    let transcribe = provider.transcribe_diarized(app, audio_path, Some(language));
+    let transcribe = provider.transcribe_diarized(app, model_name, audio_path, Some(language));
     let cloud_transcript = match budget {
         Some(deadline) => tokio::time::timeout(deadline, transcribe)
             .await
@@ -7975,7 +7976,10 @@ pub(crate) async fn transcribe_upload_audio(
         let mut _executor_audio_guard: Option<NormalizedTempFile> = None;
         let mut cloud_result = None;
         let (executor_audio_path, format_hint) = match &engine_selection {
-            ActiveEngineSelection::Cloud { provider, .. } => {
+            ActiveEngineSelection::Cloud {
+                provider,
+                model_name,
+            } => {
                 ensure_cloud_task_supported(
                     *provider,
                     translate_to_english,
@@ -7987,6 +7991,7 @@ pub(crate) async fn transcribe_upload_audio(
                     cloud_result = maybe_return_diarized_cloud_upload(
                         app,
                         *provider,
+                        model_name,
                         normalized_file.path(),
                         &language,
                         &transcription_job,

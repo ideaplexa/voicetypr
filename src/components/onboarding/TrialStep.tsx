@@ -99,7 +99,7 @@ export function TrialStep({
         <div role="alert" className="flex flex-col items-center gap-2 text-center text-[13px]">
           <p className="font-medium text-foreground">This email has already been used for a trial</p>
           <p className="text-muted-foreground">To keep using Voicetypr, buy a license. If you think this is a mistake, write to support@voicetypr.com.</p>
-          <SecondaryButton onClick={() => void openExternalLink("https://voicetypr.com/#pricing")}>Buy Voicetypr</SecondaryButton>
+          <SecondaryButton className="mt-1" onClick={() => void openExternalLink("https://voicetypr.com/#pricing")}>Buy Voicetypr</SecondaryButton>
         </div>
       ) : null}
     </form>
