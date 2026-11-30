@@ -1046,7 +1046,7 @@ actor DecodeAheadAsrSession {
             }
             return DecodeAheadDecodeResult(outcome: .success(timings: [], text: text, modelReturnedTimings: false))
         } catch {
-            log("⚠️ decode_ahead: transcribe failed: \(error.localizedDescription)")
+            log("⚠️ decode_ahead: transcribe failed: \((error as NSError).domain) code: \((error as NSError).code)")
             return DecodeAheadDecodeResult(outcome: .failure)
         }
     }
@@ -2080,7 +2080,7 @@ struct ParakeetSidecar {
         let fileURL = URL(fileURLWithPath: audioPath)
         let languageHint = language.flatMap(Language.init(rawValue:))
         if let language, languageHint == nil {
-            log("⚠️ Unsupported language hint: \(language)")
+            log("⚠️ Unsupported language hint (\(language.count) chars)")
         }
         do {
             let finalText: String
@@ -2754,7 +2754,7 @@ struct ParakeetSidecar {
                 let decoderLayers = await sharedManager.decoderLayerCount
                 let language = command["language"] as? String
                 if let language, DecodeAheadAsrSession.languageHint(for: language) == nil {
-                    log("⚠️ Unsupported language hint: \(language)")
+                    log("⚠️ Unsupported language hint (\(language.count) chars)")
                 }
                 let session = DecodeAheadAsrSession(
                     manager: sharedManager, decoderLayers: decoderLayers, language: language, encoder: encoder
@@ -2958,7 +2958,7 @@ struct ParakeetSidecar {
                 await manager.reset()
             }
         } catch {
-            log("⚠️ Stream cancel cleanup failed: \(error.localizedDescription)")
+            log("⚠️ Stream cancel cleanup failed: \((error as NSError).domain) code: \((error as NSError).code)")
         }
         if let finalizationTask = session.finalizationTask {
             await finalizationTask.value
