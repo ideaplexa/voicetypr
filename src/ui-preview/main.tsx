@@ -39,6 +39,8 @@ mockIPC(
     }
     if (command.startsWith("plugin:event|")) return null;
     if (command === "start_trial" && onboardingCase === "offline") throw "trial_unreachable";
+    if (command === "start_trial" && onboardingCase === "email-used") throw "trial_email_used";
+    if (command === "start_trial" && onboardingCase === "rate-limited") throw "trial_rate_limited";
     if (command === "activate_license" && onboardingCase === "key-error") throw "Invalid license key";
     if (command === "check_license_status" && onboardingCase === "check-failed") throw "error sending request";
     if (Object.prototype.hasOwnProperty.call(fixtures, command)) return fixtures[command];

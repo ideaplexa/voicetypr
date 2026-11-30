@@ -28,7 +28,13 @@ export function Frame({
   children: ReactNode;
 }) {
   return (
-    <div className="relative flex min-h-screen w-full flex-col items-center justify-center bg-background px-6 py-16 text-foreground">
+    <div
+      className={cn(
+        "relative flex min-h-screen w-full flex-col items-center justify-center bg-background px-6 text-foreground",
+        // A footer pins to the bottom edge, so tall content keeps clear of it and scrolls; the space is even so content stays centred.
+        footer ? "py-[112px]" : "py-16",
+      )}
+    >
       {progress ? (
         <div
           role="progressbar"
