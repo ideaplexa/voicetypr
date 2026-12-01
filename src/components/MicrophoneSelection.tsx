@@ -35,23 +35,35 @@ export function MicrophoneSelection({ value, onValueChange, className }: Microph
   // default while it is away and switch back when it returns.
   React.useEffect(() => {
     let cancelled = false;
-    const readSystemDefault = () =>
+    let latest = 0;
+    let eventSeen = false;
+    const readSystemDefault = (request: number) =>
       invoke<string>("get_current_audio_device")
+        .then((name) => name, () => undefined)
         .then((name) => {
-          if (!cancelled) setSystemDefault(name);
-        })
-        .catch(() => {
-          if (!cancelled) setSystemDefault(undefined);
+          if (!cancelled && request === latest) setSystemDefault(name);
         });
     const applyDeviceList = (audioDevices: string[]) => {
       setDevices(audioDevices);
-      void readSystemDefault();
+      void readSystemDefault(++latest);
     };
+
+    const listenerPromise = listen<string[]>("audio-devices-updated", ({ payload }) => {
+      if (cancelled) return;
+      eventSeen = true;
+      log.debug("Audio devices updated:", Array.isArray(payload) ? payload.length : 0);
+      applyDeviceList(Array.isArray(payload) ? payload : []);
+    }).catch((error) => {
+      log.warn("Failed to listen for audio device updates:", error);
+      return () => {};
+    });
+
     const initializeDevices = async () => {
       try {
         setLoading(true);
+        await listenerPromise;
         const audioDevices = await invoke<string[]>("get_audio_devices");
-        if (cancelled) return;
+        if (cancelled || eventSeen) return;
         log.debug("Fetched audio devices:", audioDevices.length);
         applyDeviceList(audioDevices);
       } catch (error) {
@@ -63,21 +75,12 @@ export function MicrophoneSelection({ value, onValueChange, className }: Microph
       }
     };
 
-    initializeDevices();
-
-    const listenerPromise = listen<string[]>("audio-devices-updated", ({ payload }) => {
-      if (cancelled) return;
-      log.debug("Audio devices updated:", Array.isArray(payload) ? payload.length : 0);
-      applyDeviceList(Array.isArray(payload) ? payload : []);
-    }).catch((error) => {
-      log.warn("Failed to listen for audio device updates:", error);
-      return () => {};
-    });
+    void initializeDevices();
 
     return () => {
       cancelled = true;
       listenerPromise
-        ?.then((dispose) => {
+        .then((dispose) => {
           dispose();
         })
         .catch((error) => {

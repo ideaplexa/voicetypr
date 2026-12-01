@@ -42,6 +42,28 @@ describe("MicrophoneSelection", () => {
     await waitFor(() => expect(screen.getByRole("combobox")).toHaveTextContent("Default (MacBook Pro Microphone)"));
   });
 
+  it("shows the newest system default when an older lookup answers last", async () => {
+    let answerFirst: (name: string) => void = () => {};
+    let lookups = 0;
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "get_audio_devices") return ["Wireless Microphone", "MacBook Pro Microphone"];
+      if (command === "get_current_audio_device") {
+        lookups += 1;
+        if (lookups === 1) return new Promise<string>((resolve) => (answerFirst = resolve));
+        return "MacBook Pro Microphone";
+      }
+      return null;
+    });
+    render(<MicrophoneSelection value={undefined} onValueChange={vi.fn()} />);
+    await waitFor(() => expect(lookups).toBe(1));
+
+    devicesChanged?.({ payload: ["Wireless Microphone", "MacBook Pro Microphone"] });
+    await waitFor(() => expect(screen.getByRole("combobox")).toHaveTextContent("Default (MacBook Pro Microphone)"));
+    answerFirst("Wireless Microphone");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByRole("combobox")).toHaveTextContent("Default (MacBook Pro Microphone)");
+  });
+
   it("keeps a chosen microphone while it is disconnected so it is used again when it returns", async () => {
     const system = { devices: ["MacBook Pro Microphone"], systemDefault: "MacBook Pro Microphone" };
     mockSystem(system);

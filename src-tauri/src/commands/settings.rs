@@ -1643,6 +1643,9 @@ pub async fn set_audio_device(app: AppHandle, device_name: Option<String>) -> Re
 
     // Get current settings
     let mut settings = get_settings(app.clone()).await?;
+    if settings.selected_microphone == device_name {
+        return Ok(());
+    }
 
     // Use cancellation, not a bare recorder stop: it owns capture-file release,
     // writer finalization, media restoration and the recording generation.

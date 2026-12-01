@@ -184,11 +184,13 @@ pub fn build(s: &Snapshot) -> Vec<Item> {
         )
     }));
     if let Some(away) = s.mic.as_ref().filter(|name| !s.devices.contains(name)) {
-        mics.push(check(
-            &format!("microphone_{away}"),
-            format!("{away} (not connected)"),
-            true,
-        ));
+        mics.push(Item::Action {
+            id: format!("microphone_{away}"),
+            label: format!("{away} (not connected)"),
+            enabled: false,
+            checked: Some(true),
+            accelerator: None,
+        });
     }
     let mic = mic_in_use(s).unwrap_or(system);
     items.push(submenu("microphones", format!("Microphone: {mic}"), mics));
@@ -428,7 +430,7 @@ mod tests {
         assert_eq!(label(mics), "Microphone: Wireless Microphone");
         assert!(matches!(
             item(children(mics), "microphone_AirPods Pro"),
-            Item::Action { label, checked: Some(true), .. } if label == "AirPods Pro (not connected)"
+            Item::Action { label, enabled: false, checked: Some(true), .. } if label == "AirPods Pro (not connected)"
         ));
 
         s.devices.push("AirPods Pro".into());

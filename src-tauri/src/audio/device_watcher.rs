@@ -109,8 +109,8 @@ impl DeviceWatcher {
         let app = self.app.clone();
 
         let handle = thread::spawn(move || {
-            // The first poll is the startup baseline (the tray built during setup
-            // already reflects it), so only later changes rebuild. A chosen device
+            // Every change rebuilds the tray, the first poll included, so the tray
+            // agrees with the watcher however their startups interleave. A chosen device
             // that disconnects stays chosen: each recording falls back to the OS
             // default while it is away and uses it again when it returns.
             let mut last: Option<Inputs> = None;
@@ -125,17 +125,12 @@ impl DeviceWatcher {
                         log::warn!("Failed to emit audio-devices-updated: {}", err);
                     }
 
-                    if last.is_some() {
-                        let app = app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            if let Err(err) = update_tray_menu(app).await {
-                                log::warn!(
-                                    "Failed to update tray menu after device change: {}",
-                                    err
-                                );
-                            }
-                        });
-                    }
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(err) = update_tray_menu(app).await {
+                            log::warn!("Failed to update tray menu after device change: {}", err);
+                        }
+                    });
 
                     last = Some(now);
                 }
