@@ -1954,9 +1954,21 @@ describe("OnboardingDesktop", () => {
       expect(updateSettingsMock).not.toHaveBeenCalledWith({ builtin_polish_enabled: true }, { publishAfterSave: true });
     });
 
+    it("drops the promise and the switch while Voicetypr's server isn't cleaning up dictation", async () => {
+      polishStatus = { ...BUILTIN_READY, builtin: "unreachable" };
+      const user = userEvent.setup();
+      renderOnboarding({ licenseStatus: { status: "none" } });
+      await reachPolish(user);
+      expect(await screen.findByRole("status")).toHaveTextContent(
+        "Voicetypr’s server isn’t cleaning up dictation right now, so your first try shows your words as heard. Your Dictionary and voice commands still apply.",
+      );
+      expect(screen.queryByText(/to be cleaned, then straight back/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("switch", { name: "Clean up what I say" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
+    });
+
     it.each([
       ["not_entitled", "Not available on this device: built-in Polish needs a trial started with your email, or a license."],
-      ["unreachable", "Voicetypr’s server can’t take Polish right now (offline or busy), so nothing is sent and you get your transcript without AI cleanup."],
     ])("shows the saved choice, says why it can't run and lets it be turned off when the server says %s", async (builtin, line) => {
       polishStatus = { ...BUILTIN_READY, builtin };
       const user = userEvent.setup();

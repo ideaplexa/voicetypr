@@ -240,17 +240,23 @@ pub(crate) async fn availability(app: &AppHandle, own_provider_ready: bool) -> A
     let licence_state = {
         let cache = state.license_cache.read().await;
         if !eligible(true, false, &cache) {
-            return if onboarding_unfinished(app) && !matches!(&*cache, RuntimeLicenseCache::Loading)
-            {
-                Availability::FirstTry
-            } else {
-                Availability::NoAccess
-            };
+            if !onboarding_unfinished(app) || matches!(&*cache, RuntimeLicenseCache::Loading) {
+                return Availability::NoAccess;
+            }
+            None
+        } else {
+            match &*cache {
+                RuntimeLicenseCache::Ready(cached) => Some(format!("{:?}", cached.status.status)),
+                _ => return Availability::NoAccess,
+            }
         }
-        match &*cache {
-            RuntimeLicenseCache::Ready(cached) => format!("{:?}", cached.status.status),
-            _ => return Availability::NoAccess,
-        }
+    };
+    let base_url = crate::license::api_client::get_api_base_url();
+    let Some(licence_state) = licence_state else {
+        let Ok(device_hash) = device_hash() else {
+            return Availability::Unreachable;
+        };
+        return first_try_offered(client(), &base_url, device_hash).await;
     };
     let license_key = crate::license::keychain::get_license(app).ok().flatten();
     let entitlement = entitlement_fingerprint(&licence_state, license_key.as_deref());
@@ -260,12 +266,24 @@ pub(crate) async fn availability(app: &AppHandle, own_provider_ready: bool) -> A
     let Ok(device_hash) = device_hash() else {
         return Availability::Unreachable;
     };
-    let base_url = crate::license::api_client::get_api_base_url();
     let answer = check(client(), &base_url, device_hash, license_key.as_deref()).await;
     if let Ok(mut slot) = CONFIRMED.lock() {
         *slot = (answer == Availability::Ready).then(|| (entitlement, Instant::now()));
     }
     answer
+}
+
+/// Before a trial the status route answers "not entitled" while Polish is switched on
+/// and "unavailable" while it is off, so the First try is offered only on the former.
+async fn first_try_offered(
+    client: &reqwest::Client,
+    base_url: &str,
+    device_hash: &str,
+) -> Availability {
+    match check(client, base_url, device_hash, None).await {
+        Availability::Ready | Availability::NotEntitled => Availability::FirstTry,
+        _ => Availability::Unreachable,
+    }
 }
 
 fn onboarding_unfinished(app: &AppHandle) -> bool {
@@ -1279,6 +1297,31 @@ mod tests {
             Availability::Unreachable,
             "a 200 without the answer is not ready"
         );
+    }
+
+    #[tokio::test]
+    async fn the_first_try_is_offered_only_while_the_server_is_cleaning_up_dictation() {
+        for (status, expected) in [
+            (403, Availability::FirstTry),
+            (200, Availability::FirstTry),
+            (503, Availability::Unreachable),
+            (429, Availability::Unreachable),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/polish/status"))
+                .and(body_json(serde_json::json!({ "deviceHash": "abc" })))
+                .respond_with(ResponseTemplate::new(status).set_body_json(
+                    serde_json::json!({ "success": status == 200, "data": { "available": true } }),
+                ))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let answer = first_try_offered(&reqwest::Client::new(), &server.uri(), "abc").await;
+            assert_eq!(answer, expected, "status {status}");
+        }
+        let offline = first_try_offered(&reqwest::Client::new(), "http://127.0.0.1:9", "abc").await;
+        assert_eq!(offline, Availability::Unreachable);
     }
 
     #[test]
