@@ -1,41 +1,58 @@
-## 2.1.0-beta.10 (draft, not released)
+## 2.1.0-beta.10 (beta)
 
-Changes since 2.1.0-beta.7. Betas 8 and 9 were never published, so everything below is new to beta users.
+Changes since 2.1.0-beta.7, including the spoken-punctuation fixes from 2.0.12 and 2.0.13. Betas 8 and 9 were never published, so everything below is new to beta users.
 
 ### New
 
-* **Voice commands (off by default):** say "new line", "new paragraph", "undo that", "delete that", "select all" or "send" as the whole dictation and Voicetypr does it instead of typing it. The same words inside a longer sentence are still typed, and "literal send" types the word. Turn it on in settings.
-* **Dictionary learns your fixes:** when you correct a name or a technical word in History, Voicetypr offers to add it to your Dictionary so it is spelled right next time.
+* **New first-run setup:** setup walks you through your speech source (this computer, a cloud provider or another computer on your network), language and model, permissions, shortcut and Polish. On-device models keep downloading while you finish setup, and the Permissions page has a microphone check once access is granted, which shows your sound level without recording. You can then try a real dictation in setup and take a short tour. If you don't already have a licence or trial, setup ends with buying, entering a licence key or starting a trial.
+* **Free trial starts when you choose it:** the 7-day trial no longer starts when you first open Voicetypr. In setup, choose **Start 7-day trial · No card**, enter your name and email, then press **Start trial**. Under License, fill in the same details and press **Start 7-day trial**. If Voicetypr can't reach the trial server, it tells you so and never says your trial ended.
+* **Built-in Polish:** during a trial, with a licence, or in the first try during setup, Voicetypr can clean up your dictation on Voicetypr's server (using Cloudflare Workers AI) when you haven't set up an AI provider of your own. It is on for new setups and off for existing users until you turn on **Clean up on Voicetypr’s server** in Settings → Polish. It cleans up, it doesn't translate, and your own provider always takes priority. If the cleanup fails, you get your transcript with your dictionary corrections, as with Polish off.
+* **Voice commands (off by default):** say "new line", "new paragraph", "undo that", "delete that", "select all" or "send" as the whole dictation and Voicetypr does it instead of typing it. "Send" presses Return, and "delete that" only runs when Voicetypr can identify the paste to remove. These phrases don't trigger editing actions inside a longer dictation, and "literal send" types the word. Turn it on in settings.
+* **Dictionary suggestions from your fixes:** when you correct a misheard name or term in History, Voicetypr can suggest adding the correction to your Dictionary.
 * **Only failed recordings are kept:** by default, audio is saved only when a dictation fails, so you can retry it with another model. Failed takes stay on this device for up to 7 days, even after a restart, and are removed after a successful retry or when you delete them. You can choose Don't save in Recording settings.
-* **Parakeet on Windows:** the Parakeet V3 speech model now runs on Windows.
-* **Polish knows what you are writing into (macOS):** when Polish is on, it can read the text around your cursor so the cleaned-up sentence fits what is already there. AI chat and agent apps get their own category, so prompts you dictate into them get a fitting hint.
-* **Spoken punctuation (opt-in):** say "comma", "period" or "new line" style commands in English, German, French, Spanish, Italian, Portuguese, Dutch and Polish.
+* **Parakeet on Windows:** the Parakeet V3 speech model now runs on compatible 64-bit Intel and AMD Windows PCs.
+* **Polish can use nearby text (macOS):** with **Use nearby text** on, your Polish provider (including a cloud provider) can see the text before your cursor and your selection, so the cleaned-up sentence fits what is already there. You can switch it off in Settings → Polish. AI chat and agent apps get their own category, so prompts you dictate into them get a fitting hint.
+* **Spoken punctuation (opt-in):** say "comma", "period" or "new line" style commands in English, German, French, Spanish, Italian, Portuguese, Dutch and Polish. Show commands lists them all.
+* **Discover what Voicetypr can do:** on your first seven days of opening Home you may see one tip for a feature you haven't used yet. **What Voicetypr can do** under Help & feedback lists them all, and the main Settings sections now explain what they do.
 
 ### Improvements
 
-* **Smoother first run:** the speech model downloads in the background while you set up, Voicetypr asks which language you speak and lets you test your microphone.
+* **Polish keeps working when a model is retired:** if your saved Polish model disappears from a supported provider's list, Voicetypr shows and uses its default when one is available. If pi or oh-my-pi has no usable default, it asks you to choose another model.
+* **Long Whisper dictations keep more words (Apple Silicon Macs):** Whisper can retry long gaps that appear to contain speech, to recover words it missed on its first pass.
+* **German spoken punctuation:** "Strich Punkt" gives a semicolon, Austrian "Glammer auf/zu" gives parentheses, stray recognizer commas around quotes and brackets are removed, and a period word set off by commas ends the sentence in every spoken-punctuation language. A final "Punkt," becomes a period, and "Bewerte folgenden Punkt:" stays as dictated.
+* **Deepgram outside English:** when you choose a language other than English, Voicetypr asks Deepgram to keep filler-like words such as German "um".
+* **Nemotron 3.5 lists only the languages it supports.** A saved language outside that list switches to English.
+* **OpenAI transcription:** if you had chosen gpt-4o-mini-transcribe, Voicetypr now uses gpt-transcribe. OpenAI plans to shut the older model down on 26 February 2027.
+* **Speaker-labelled uploads** use the cloud model you selected, and get the same local writing clean-up as plain transcription (dictionary and spoken punctuation) without changing the speaker labels. Polish and translation are skipped for them.
 * **Clearer pill:** it shows when the microphone is getting ready and has a visible Stop button, and Stop and Cancel sit neatly inside the pill.
-* **Your clipboard is put back:** after a paste, Voicetypr restores what you had copied, unless you asked to keep the transcript on the clipboard.
+* **Your clipboard is put back:** after a paste, Voicetypr restores the previous clipboard contents it could capture, unless the clipboard changed or you chose to keep the transcript on it. This can include rich formats on Mac; Windows restores plain text.
 * **Faster Claude Code Polish:** the result is used as soon as it is complete.
-* **Better with other languages:** French punctuation spacing is kept, Korean words are spaced correctly, dictation in an unknown language stays in that language unless you asked for a translation, and snippets match accented and other non-English text.
-* **macOS Secure Input:** when a password field blocks the usual shortcut, Voicetypr recovers with a fallback shortcut instead of getting stuck.
+* **Better with other languages:** French punctuation spacing is kept, Voicetypr can add a missing space when pasting Korean text after another word, "Same as transcript" no longer changes the language when the engine doesn't report one, and snippets match accented and other non-English text.
+* **macOS Secure Input:** when a password field blocks the usual shortcut, supported shortcuts fall back to a system hotkey instead of getting stuck. Voicetypr still won't paste into protected fields.
+* **Windows shortcuts inside Voicetypr:** your recording shortcut and double Escape to cancel now work while Voicetypr's own window is focused.
+* **Command line:** `voicetypr record --until-silence` stops about 2 seconds after you stop speaking, or after 30 seconds if no speech is heard, and still tries to transcribe usable audio. Ctrl+C while recording cancels and saves nothing. A recognised cloud model id passed to `--model` selects its provider without `--engine` when you don't use `--server`.
 
 ### Bug fixes
 
+* On macOS, Voicetypr no longer asks for microphone access at launch, before setup asks for it. The tray and pill refresh once access is granted.
 * After a dictation could only be copied, the "Copied" card now clears once a later dictation pastes.
-* A dictation that only reached the clipboard is no longer reported as inserted.
+* When Voicetypr only copies your dictation without sending a paste, the pill shows Copied, not Pasted.
 * Recording no longer starts when you let go of a hold-to-talk key during the startup license check, and dictation stays on the clipboard when a menu is open.
 * Saving several settings quickly no longer loses changes.
-* Uploaded files with several speakers get the same writing clean-up as plain transcription.
 * History shows the Polish label only when Polish actually ran.
-* Reset and cleanup only touch Voicetypr's own temporary files.
-* On Windows, command-line output now reaches a pipe or file when the CLI is run from cmd.exe or a script.
-* The trial label no longer shows a fixed number of days.
+* Cleanup only removes Voicetypr's own temporary files. On Windows, Reset no longer gets stuck deleting the live browser-profile folder, and if Voicetypr can't restart on its own it asks you to reopen it.
+* On Windows, command-line output now reaches a pipe or file when the CLI is run from cmd.exe or a script, and uninstalling removes the command from your PATH.
+* The trial label no longer shows a fixed number of days, and an ended trial reads "Trial ended".
+
+### Licence
+
+* Recording or transcribing from the command line now needs an active trial or licence, including with `--server`, and a computer that transcribes for others on your network needs one too. If Voicetypr can't verify a licence, it reports a verification problem and never says your trial ended.
 
 ### Privacy
 
-* Logs and bug reports no longer include file paths outside your home folder, such as other drives, temporary folders or the app's own location.
-* With network sharing on and no password set, the status page no longer shows your computer's name or its device identifier.
+* Deepgram requests now opt out of Deepgram's model-improvement programme, so your audio and transcripts are not kept for training.
+* App logs and bug-report attachments now redact more local file paths, including paths on other drives and in temporary folders. Parakeet errors redact file paths, and malformed network-sharing replies are redacted in diagnostics.
+* Network sharing shows a separate sharing ID instead of your licence device identifier. Sharing is not encrypted, so use it only on a trusted network.
 
 ## Unreleased
 
