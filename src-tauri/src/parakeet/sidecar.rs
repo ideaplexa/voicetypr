@@ -1048,6 +1048,26 @@ mod tests {
         request_with_timeout, ParakeetStreamHandle, StreamTerminalControl,
     };
     use crate::parakeet::error::ParakeetError;
+
+    #[test]
+    fn sidecar_diagnostics_keep_their_words_but_lose_every_absolute_path() {
+        for (raw, kept, private) in [
+            (
+                "downloadFailed: couldn't write /Users/jane/Library/Application Support/FluidAudio/Models/x.mlmodelc (No space left)",
+                "downloadFailed: couldn't write",
+                "jane",
+            ),
+            ("Error at \"/private/var/folders/ab/T/model.bin\": permission denied", "Error at", "folders"),
+            ("failed to open '/opt/models/v3' now", "failed to open", "models"),
+            ("CoreML error: file:///Volumes/disk/m.mlmodelc missing", "CoreML error:", "Volumes"),
+            (r"load failed: C:\Users\jane\AppData\Local\model", "load failed:", "jane"),
+            ("cache=~/Library/Caches/x failed", "", "Caches"),
+        ] {
+            let logged = crate::utils::ring_log::redact_all_paths(raw);
+            assert!(logged.starts_with(kept), "{logged}");
+            assert!(!logged.contains(private), "{logged}");
+        }
+    }
     use crate::parakeet::messages::{
         ParakeetCommand, ParakeetResponse, SHORT_REQUEST_TIMEOUT_SECS,
     };

@@ -85,6 +85,7 @@ mod tests {
         let settings = Settings {
             polish_keep_words: false,
             polish_context_enabled: false,
+            builtin_polish_enabled: None,
             telemetry_enabled: true,
             hotkey: "CommandOrControl+A".to_string(),
             current_model: "base".to_string(),
@@ -100,6 +101,7 @@ mod tests {
             onboarding_completed: true,
             check_updates_automatically: true,
             selected_microphone: None,
+            starting_polish_style: None,
             recording_mode: "toggle".to_string(),
             use_different_ptt_key: false,
             ptt_hotkey: Some("Alt+Space".to_string()),
@@ -184,6 +186,7 @@ mod tests {
         let settings = Settings {
             polish_keep_words: false,
             polish_context_enabled: true,
+            builtin_polish_enabled: Some(false),
             telemetry_enabled: true,
             hotkey: "CommandOrControl+B".to_string(),
             current_model: "tiny".to_string(),
@@ -199,6 +202,7 @@ mod tests {
             onboarding_completed: false,
             check_updates_automatically: true,
             selected_microphone: Some("USB Microphone".to_string()),
+            starting_polish_style: None,
             recording_mode: "push_to_talk".to_string(),
             use_different_ptt_key: true,
             ptt_hotkey: Some("CommandOrControl+Space".to_string()),
@@ -826,6 +830,7 @@ mod tests {
     fn test_selected_microphone_with_device() {
         let settings = Settings {
             selected_microphone: Some("USB Audio Device".to_string()),
+            starting_polish_style: None,
             ..Settings::default()
         };
 
@@ -963,6 +968,7 @@ mod tests {
         let original = Settings {
             polish_keep_words: false,
             polish_context_enabled: false,
+            builtin_polish_enabled: Some(true),
             telemetry_enabled: true,
             hotkey: "CommandOrControl+Alt+V".to_string(),
             current_model: "large-v3".to_string(),
@@ -978,6 +984,7 @@ mod tests {
             onboarding_completed: true,
             check_updates_automatically: false,
             selected_microphone: Some("Studio Mic".to_string()),
+            starting_polish_style: None,
             recording_mode: "push_to_talk".to_string(),
             use_different_ptt_key: true,
             ptt_hotkey: Some("Alt+R".to_string()),
@@ -1016,6 +1023,7 @@ mod tests {
             original.polish_context_enabled
         );
         assert_eq!(restored.current_model, original.current_model);
+        assert_eq!(restored.builtin_polish_enabled, Some(true));
         assert_eq!(restored.current_model_engine, original.current_model_engine);
         assert_eq!(restored.speech_language, original.speech_language);
         assert_eq!(restored.transcription_task, original.transcription_task);
@@ -1148,6 +1156,7 @@ mod tests {
     fn test_settings_unicode_values() {
         let settings = Settings {
             selected_microphone: Some("マイク 日本語".to_string()),
+            starting_polish_style: None,
             sharing_password: Some("пароль123".to_string()),
             ..Settings::default()
         };
@@ -1198,6 +1207,7 @@ mod tests {
 
         let settings = Settings {
             selected_microphone: Some(long_string.clone()),
+            starting_polish_style: None,
             ..Settings::default()
         };
 

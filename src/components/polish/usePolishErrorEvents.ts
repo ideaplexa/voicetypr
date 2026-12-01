@@ -1,6 +1,7 @@
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { useEnhancementsStore, type PolishErrorKind } from "@/state/enhancements";
 import { toast } from "sonner";
+import { CHOOSE_LATEST_MODEL } from "./agentCli";
 
 export function usePolishErrorEvents() {
   const setPolishError = useEnhancementsStore((s) => s.setPolishError);
@@ -16,7 +17,7 @@ export function usePolishErrorEvents() {
       payload.category === "missing_api_key" || payload.category === "invalid_api_key"
         ? "auth"
         : "generic";
-    setPolishError(kind, payload.message || "Polish failed");
+    setPolishError(kind, payload.category === "invalid_model" ? CHOOSE_LATEST_MODEL : payload.message || "Polish failed");
   });
 
   useTauriEvent("enhancing-completed", () => {

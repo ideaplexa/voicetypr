@@ -98,6 +98,10 @@ pub struct Settings {
     pub polish_keep_words: bool,
     #[serde(default = "default_true")]
     pub polish_context_enabled: bool,
+    /// Built-in Polish through Voicetypr's server; `None` until the user or
+    /// the first run decides, which counts as off.
+    #[serde(default)]
+    pub builtin_polish_enabled: Option<bool>,
     // Settings disclosure mode. Post-cutover this is always "recommended".
     #[serde(default = "default_settings_mode")]
     pub settings_mode: String,
@@ -107,6 +111,9 @@ pub struct Settings {
     pub onboarding_completed: bool,
     pub check_updates_automatically: bool,
     pub selected_microphone: Option<String>,
+    /// Polish style picked in onboarding; applied when Polish first turns on.
+    #[serde(default)]
+    pub starting_polish_style: Option<String>,
     // Push-to-talk support
     pub recording_mode: String, // "toggle" or "push_to_talk"
     pub use_different_ptt_key: bool,
@@ -181,6 +188,7 @@ impl Default for Settings {
             theme: "system".to_string(),
             polish_keep_words: false,
             polish_context_enabled: true,
+            builtin_polish_enabled: None,
             settings_mode: default_settings_mode(),
             transcription_cleanup_days: None, // None means keep forever
             pill_position: None,              // No saved position initially
@@ -188,6 +196,7 @@ impl Default for Settings {
             onboarding_completed: false,      // Default to not completed
             check_updates_automatically: true, // Default to automatic update checks; installs still require confirmation
             selected_microphone: None,         // Default to system default microphone
+            starting_polish_style: None,
             recording_mode: "toggle".to_string(), // Default to toggle mode for backward compatibility
             use_different_ptt_key: false,         // Default to using same key
             ptt_hotkey: None,                     // Empty until the user picks a separate hold key
@@ -547,6 +556,9 @@ pub async fn get_settings(app: AppHandle) -> Result<Settings, String> {
             false,
         ),
         polish_context_enabled: settings_store::load_polish_context(&store),
+        builtin_polish_enabled: store
+            .get(crate::ai::builtin::SETTING_KEY)
+            .and_then(|value| value.as_bool()),
         hotkey: store
             .get("hotkey")
             .and_then(|v| v.as_str().map(|s| s.to_string()))
@@ -603,6 +615,12 @@ pub async fn get_settings(app: AppHandle) -> Result<Settings, String> {
         selected_microphone: store
             .get("selected_microphone")
             .and_then(|v| v.as_str().map(|s| s.to_string())),
+        starting_polish_style: crate::ai::starting_style::normalize(
+            store
+                .get(crate::ai::starting_style::KEY)
+                .as_ref()
+                .and_then(|v| v.as_str()),
+        ),
         recording_mode: store
             .get("recording_mode")
             .and_then(|v| v.as_str().map(|s| s.to_string()))
@@ -785,6 +803,13 @@ pub async fn save_settings(
     settings: Settings,
     update_channel_explicit: Option<bool>,
 ) -> Result<(), String> {
+    // Switching built-in Polish off takes effect before any other save or check
+    // runs, so a dictation that ends meanwhile sends nothing.
+    if settings.builtin_polish_enabled == Some(false) {
+        if let Ok(store) = app.store("settings") {
+            store.set(crate::ai::builtin::SETTING_KEY, json!(false));
+        }
+    }
     let _save_guard = SETTINGS_SAVE_LOCK.lock().await;
     let store = app.store("settings").map_err(|e| e.to_string())?;
 
@@ -913,6 +938,12 @@ pub async fn save_settings(
         json!(settings.check_updates_automatically),
     );
     store.set("selected_microphone", json!(settings.selected_microphone));
+    match crate::ai::starting_style::normalize(settings.starting_polish_style.as_deref()) {
+        Some(style) => store.set(crate::ai::starting_style::KEY, json!(style)),
+        None => {
+            store.delete(crate::ai::starting_style::KEY);
+        }
+    }
 
     // Save push-to-talk settings
     store.set("recording_mode", json!(settings.recording_mode.clone()));
@@ -980,6 +1011,9 @@ pub async fn save_settings(
     );
     store.set("polish_keep_words", json!(settings.polish_keep_words));
     settings_store::save_polish_context(&store, settings.polish_context_enabled);
+    if let Some(enabled) = settings.builtin_polish_enabled {
+        store.set(crate::ai::builtin::SETTING_KEY, json!(enabled));
+    }
     store.set("whisper_speed_mode", json!(settings.whisper_speed_mode));
     store.set("transcription_mode", json!(&normalized_transcription_mode));
     store.set(
@@ -1025,7 +1059,11 @@ pub async fn save_settings(
         if let Some(port) = settings.sharing_port {
             remote_settings.server_config.port = port;
         }
-        save_remote_settings(&app, &remote_settings)?;
+        // Leave nothing half-applied in memory, such as the built-in Polish switch.
+        if let Err(error) = save_remote_settings(&app, &remote_settings) {
+            let _ = store.reload();
+            return Err(error);
+        }
     }
 
     // Recording persistence settings
