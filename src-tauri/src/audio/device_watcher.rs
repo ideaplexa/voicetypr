@@ -7,8 +7,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_store::StoreExt;
 
 use crate::audio::recorder::AudioRecorder;
-use crate::commands::settings::{get_settings, set_audio_device, update_tray_menu};
-use crate::{get_recording_state, RecordingState};
+use crate::commands::settings::update_tray_menu;
 
 /// Check if device watcher should start and start it if conditions are met.
 /// Conditions: onboarding_completed = true AND microphone permission granted.
@@ -45,6 +44,26 @@ pub async fn try_start_device_watcher_if_ready(app: &AppHandle) {
     log::info!("Device watcher: both conditions met, starting watcher");
     let device_watcher = app.state::<DeviceWatcher>();
     device_watcher.start();
+}
+
+/// The inputs a recording can open: the connected devices and the OS default,
+/// which can change while the device list stays the same.
+#[derive(PartialEq)]
+struct Inputs {
+    devices: Vec<String>,
+    default: Option<String>,
+}
+
+impl Inputs {
+    fn current() -> Self {
+        use cpal::traits::{DeviceTrait, HostTrait};
+        Self {
+            devices: AudioRecorder::get_devices(),
+            default: cpal::default_host()
+                .default_input_device()
+                .and_then(|device| device.name().ok()),
+        }
+    }
 }
 
 /// Background watcher that monitors OS microphone devices and emits updates.
@@ -90,75 +109,35 @@ impl DeviceWatcher {
         let app = self.app.clone();
 
         let handle = thread::spawn(move || {
-            // The first enumeration is the startup baseline (the tray built during
-            // setup already reflects it), so we skip just that one redundant rebuild.
-            // Option<> means an empty initial list still counts as the baseline; every
-            // real change afterward rebuilds.
-            let mut last_devices: Option<Vec<String>> = None;
+            // The first poll is the startup baseline (the tray built during setup
+            // already reflects it), so only later changes rebuild. A chosen device
+            // that disconnects stays chosen: each recording falls back to the OS
+            // default while it is away and uses it again when it returns.
+            let mut last: Option<Inputs> = None;
 
             while !stop_flag.load(Ordering::Relaxed) {
-                let devices = AudioRecorder::get_devices();
+                let now = Inputs::current();
 
-                if last_devices.as_deref() != Some(devices.as_slice()) {
-                    log::info!("Audio devices changed; count: {}", devices.len());
+                if last.as_ref() != Some(&now) {
+                    log::info!("Audio inputs changed; count: {}", now.devices.len());
 
-                    if let Err(err) = app.emit("audio-devices-updated", &devices) {
+                    if let Err(err) = app.emit("audio-devices-updated", &now.devices) {
                         log::warn!("Failed to emit audio-devices-updated: {}", err);
                     }
 
-                    let app_for_tasks = app.clone();
-                    let devices_for_tasks = devices.clone();
-                    let skip_tray_rebuild = last_devices.is_none();
-
-                    tauri::async_runtime::spawn(async move {
-                        // Refresh tray on real device changes only (the startup baseline
-                        // is already reflected in the tray built during setup).
-                        if !skip_tray_rebuild {
-                            if let Err(err) = update_tray_menu(app_for_tasks.clone()).await {
+                    if last.is_some() {
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(err) = update_tray_menu(app).await {
                                 log::warn!(
                                     "Failed to update tray menu after device change: {}",
                                     err
                                 );
                             }
-                        }
+                        });
+                    }
 
-                        match get_settings(app_for_tasks.clone()).await {
-                            Ok(settings) => {
-                                if let Some(current) = settings.selected_microphone {
-                                    if !devices_for_tasks.contains(&current) {
-                                        let state = get_recording_state(&app_for_tasks);
-                                        let is_recording = matches!(
-                                            state,
-                                            RecordingState::Starting
-                                                | RecordingState::Recording
-                                                | RecordingState::Stopping
-                                                | RecordingState::Transcribing
-                                        );
-
-                                        if is_recording {
-                                            log::info!("Selected microphone removed during recording; deferring auto-fallback");
-                                        } else {
-                                            log::info!("Selected microphone removed; falling back to default");
-
-                                            if let Err(err) =
-                                                set_audio_device(app_for_tasks.clone(), None).await
-                                            {
-                                                log::warn!(
-                                                    "Failed to reset audio device after removal: {}",
-                                                    err
-                                                );
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            Err(err) => {
-                                log::warn!("Failed to read settings after device change: {}", err);
-                            }
-                        }
-                    });
-
-                    last_devices = Some(devices);
+                    last = Some(now);
                 }
 
                 thread::sleep(Duration::from_millis(1500));
