@@ -2,7 +2,8 @@ import { Button } from "@/components/settings/SettingsButton";
 import { SettingsPaneRow } from "@/components/settings/settings-ui";
 import { Check } from "lucide-react";
 import { isMacOS } from "@/lib/platform";
-import type { LicenseStatus } from "@/types";
+import type { LicenseStatus, TrialStartError } from "@/types";
+import { TrialStartForm } from "@/components/TrialStartForm";
 import { formatLicenseStatus } from "@/components/sections/accountLicenseUtils";
 
 interface LicenseStatusCardProps {
@@ -10,6 +11,7 @@ interface LicenseStatusCardProps {
   isLoading: boolean;
   onCheckStatus: () => void;
   onRevalidate: () => void;
+  onStartTrial: (name: string, email: string) => Promise<TrialStartError | null>;
   onDeactivate: () => void;
 }
 export function LicenseStatusCard({
@@ -17,9 +19,11 @@ export function LicenseStatusCard({
   isLoading,
   onCheckStatus,
   onRevalidate,
+  onStartTrial,
   onDeactivate,
 }: LicenseStatusCardProps) {
   const licensed = status?.status === "licensed";
+  const trialNotStarted = status?.status === "none";
   return (
     <section>
       <SettingsPaneRow
@@ -40,9 +44,12 @@ export function LicenseStatusCard({
               ? "Couldn’t verify your license. Connect to the internet, then recheck."
               : status?.status === "trial"
                 ? `${status.trial_days_left ?? 0} days remaining in your trial`
-                : undefined
+                : trialNotStarted
+                  ? "All of Voicetypr, free for 7 days. No card. The clock starts when you click, not before."
+                  : undefined
         }
       />
+      {trialNotStarted && <TrialStartForm onStart={onStartTrial} className="items-start pb-3" />}
       <div className="flex flex-wrap gap-2 border-t border-border pt-3">
         <Button
           variant="secondary"

@@ -1,3 +1,5 @@
+import type { EnhancementPreset } from "@/types/ai";
+
 /** Data failures prevent success; OS integration warnings do not prevent restart. */
 export interface ResetResult {
   success: boolean;
@@ -121,6 +123,7 @@ export interface ActiveStreamCapabilities {
 export interface AppSettings {
   polish_keep_words?: boolean;
   polish_context_enabled?: boolean; // default true; surrounding text is captured only with Polish on
+  builtin_polish_enabled?: boolean | null; // Voicetypr's server Polish; null until decided, which counts as off
   hotkey: string;
   current_model: string;
   speech_language: string;
@@ -132,6 +135,8 @@ export interface AppSettings {
   onboarding_completed?: boolean;
   check_updates_automatically?: boolean;
   selected_microphone?: string | null;
+  /** Polish style picked in onboarding; becomes the Default style when Polish first turns on. */
+  starting_polish_style?: Exclude<EnhancementPreset, "PersonalDictation"> | null;
   // Push-to-talk support
   recording_mode?: RecordingMode;
   use_different_ptt_key?: boolean;
@@ -225,6 +230,18 @@ export interface TranscriptionHistory {
   writing?: TranscriptionWritingMeta;
 }
 
+/** Whether built-in Polish would clean the next dictation if its switch is on (`polish_status`). */
+export type BuiltinPolishAvailability = "own_provider" | "no_access" | "first_try" | "ready" | "not_entitled" | "unreachable";
+
+/** Where Polish stands for the next dictation, from the same settings dictation reads. */
+export interface PolishStatus {
+  will_run: boolean;
+  own_provider_ready: boolean;
+  own_provider_enabled: boolean;
+  builtin_enabled: boolean;
+  builtin: BuiltinPolishAvailability;
+}
+
 export interface LicenseStatus {
   status: "licensed" | "trial" | "expired" | "none";
   trial_days_left?: number;
@@ -234,6 +251,15 @@ export interface LicenseStatus {
   verification_state?: "verified" | "offline_grace" | "needs_revalidation";
   verification_expires_at?: string;
 }
+
+/** Why `start_trial` failed; mirrors `TrialStartError::code` in Rust. */
+export type TrialStartError =
+  | "trial_unreachable"
+  | "trial_email_used"
+  | "trial_invalid_name"
+  | "trial_invalid_email"
+  | "trial_rate_limited"
+  | "trial_failed";
 
 /** Backend-only app identity: icon_key is opaque and never contains a path. */
 export interface DictationContext {
