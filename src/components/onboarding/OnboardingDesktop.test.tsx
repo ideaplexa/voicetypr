@@ -1960,7 +1960,7 @@ describe("OnboardingDesktop", () => {
       renderOnboarding({ licenseStatus: { status: "none" } });
       await reachPolish(user);
       expect(await screen.findByRole("status")).toHaveTextContent(
-        "Voicetypr’s server isn’t cleaning up dictation right now, so your first try shows your words as heard. Your Dictionary and voice commands still apply.",
+        "Voicetypr’s server isn’t cleaning up dictation right now, so your first try shows your words as heard.",
       );
       expect(screen.queryByText(/to be cleaned, then straight back/)).not.toBeInTheDocument();
       expect(screen.queryByRole("switch", { name: "Clean up what I say" })).not.toBeInTheDocument();
@@ -2050,6 +2050,18 @@ describe("OnboardingDesktop", () => {
 
     it("comes first on the deeper path only when Polish is on", async () => {
       Object.assign(settingsState, { builtin_polish_enabled: false });
+      const user = userEvent.setup();
+      renderOnboarding();
+      await reachPolish(user);
+      await user.click(screen.getByRole("button", { name: /^continue$/i }));
+      await user.click(await screen.findByRole("button", { name: /skip for now/i }));
+      await user.click(await screen.findByRole("button", { name: /^set your style and see what else it does/i }));
+      await reachTourStart();
+      expect(screen.queryByRole("heading", { name: "What will you mostly dictate?" })).not.toBeInTheDocument();
+    });
+
+    it("skips the style pick on the deeper path while Voicetypr's server isn't cleaning up dictation", async () => {
+      polishStatus = { ...BUILTIN_READY, builtin: "unreachable" };
       const user = userEvent.setup();
       renderOnboarding();
       await reachPolish(user);

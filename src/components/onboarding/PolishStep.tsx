@@ -33,7 +33,7 @@ export function PolishStep({
   const serverOff = !ownReady && status?.builtin === "unreachable";
   const on = ownReady ? status?.own_provider_enabled === true : builtin.checked;
   const note = serverOff
-    ? "Voicetypr’s server isn’t cleaning up dictation right now, so your first try shows your words as heard. Your Dictionary and voice commands still apply."
+    ? "Voicetypr’s server isn’t cleaning up dictation right now, so your first try shows your words as heard."
     : ownReady
     ? on
       ? "Polish is on and set up with your own AI provider."

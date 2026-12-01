@@ -577,14 +577,23 @@ pub(crate) async fn first_try_with<R: tauri::Runtime>(
     if !still_current() {
         return None;
     }
-    if entitled
-        && while_current(
+    // Asked again right before the send, so a try never goes out while the step said Polish is off.
+    let offered = if entitled {
+        while_current(
             &still_current,
             check(client, base_url, identity.device_hash, identity.license_key),
         )
         .await?
-            != Availability::Ready
-    {
+            == Availability::Ready
+    } else {
+        while_current(
+            &still_current,
+            first_try_offered(client, base_url, identity.device_hash),
+        )
+        .await?
+            == Availability::FirstTry
+    };
+    if !offered {
         return None;
     }
     if !still_current() || !switch_on() {
@@ -711,6 +720,17 @@ mod tests {
         }
     }
 
+    /// The status route's answer for a device with no trial while Polish is switched on.
+    async fn offer_first_try(server: &MockServer) {
+        Mock::given(method("POST"))
+            .and(path("/polish/status"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(
+                serde_json::json!({ "success": false, "error": "polish_not_entitled" }),
+            ))
+            .mount(server)
+            .await;
+    }
+
     fn cleaned_reply() -> ResponseTemplate {
         ResponseTemplate::new(200)
             .set_body_json(serde_json::json!({ "success": true, "data": { "text": CLEANED } }))
@@ -723,6 +743,7 @@ mod tests {
         let app = mock_app(dir.path());
         licence(&app, ready(LicenseState::None)).await;
         let server = MockServer::start().await;
+        offer_first_try(&server).await;
         Mock::given(method("POST"))
             .and(path("/polish/onboarding"))
             .and(body_json(serde_json::json!({
@@ -866,6 +887,7 @@ mod tests {
     #[tokio::test]
     async fn a_first_try_that_ends_while_its_request_is_out_gets_nothing_back() {
         let server = MockServer::start().await;
+        offer_first_try(&server).await;
         Mock::given(method("POST"))
             .and(path("/polish/onboarding"))
             .respond_with(cleaned_reply().set_delay(Duration::from_secs(5)))
@@ -945,7 +967,9 @@ mod tests {
         );
 
         let server = MockServer::start().await;
+        offer_first_try(&server).await;
         Mock::given(method("POST"))
+            .and(path("/polish/onboarding"))
             .respond_with(cleaned_reply())
             .mount(&server)
             .await;
@@ -1297,6 +1321,38 @@ mod tests {
             Availability::Unreachable,
             "a 200 without the answer is not ready"
         );
+    }
+
+    #[tokio::test]
+    async fn a_first_try_while_polish_is_switched_off_sends_no_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = mock_app(dir.path());
+        licence(&app, ready(LicenseState::None)).await;
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/polish/status"))
+            .respond_with(ResponseTemplate::new(503).set_body_json(
+                serde_json::json!({ "success": false, "error": "polish_unavailable" }),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/polish/onboarding"))
+            .respond_with(cleaned_reply())
+            .expect(0)
+            .mount(&server)
+            .await;
+        let plain = first_try_with(
+            app.handle(),
+            &reqwest::Client::new(),
+            &server.uri(),
+            identity(false),
+            HEARD,
+            || true,
+        )
+        .await;
+        assert_eq!(plain, None, "the try keeps the engine's text");
     }
 
     #[tokio::test]
