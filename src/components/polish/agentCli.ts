@@ -145,4 +145,33 @@ export const isAgentCliReady = (probe?: AgentCliProbe): boolean =>
 export const isDefaultAgentCliModel = (model: AIProviderModel) =>
   Boolean(model.cliDefault) || model.id === "";
 
+/** Asked only when a provider offers no default to use instead of the saved model. */
+export const CHOOSE_LATEST_MODEL = "Choose one of the latest models in Polish settings.";
+
+/** Agent CLIs whose saved model Polish resolves against the CLI's own list before running. */
+const RESOLVED_AGENT_CLIS = ["pi", "omp"];
+
+/** pi/omp listed their models but reported no default Polish can use. */
+export const cliDefaultUnavailable = (providerId: string, offered: AIProviderModel[]) =>
+  RESOLVED_AGENT_CLIS.includes(providerId) &&
+  offered.some((model) => !isDefaultAgentCliModel(model)) &&
+  !offered.some(isDefaultAgentCliModel);
+
+/**
+ * The model the picker shows, matching what Polish runs: the saved one while the provider still
+ * lists it, else the provider's current default (a catalog's recommended model, or pi/omp's own
+ * default when they report a usable one). Null means pi/omp have no model to run, so the user
+ * chooses one of the latest. Anything else keeps the saved model.
+ */
+export const currentModelFor = (providerId: string, saved: string, offered: AIProviderModel[]): string | null => {
+  const agentCli = isAgentCliProvider(providerId);
+  if (providerId === "custom" || (agentCli && !RESOLVED_AGENT_CLIS.includes(providerId))) return saved;
+  const listed = offered.filter((model) => !isDefaultAgentCliModel(model));
+  if (listed.length === 0 || (saved && listed.some((model) => model.id === saved))) return saved;
+  if (cliDefaultUnavailable(providerId, offered)) return null;
+  if (!saved) return saved;
+  const latest = agentCli ? offered.find(isDefaultAgentCliModel) : offered.find((model) => model.recommended);
+  return latest ? latest.id : saved;
+};
+
 export { CLAUDE_CODE_MODELS, fallbackAgentCliDefault };
