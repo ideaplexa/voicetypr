@@ -1,3 +1,15 @@
+## 2.1.0-beta.11 (beta)
+
+### Improvements
+
+* **Your chosen microphone comes back:** while the microphone you picked is disconnected, for example AirPods, new dictations use your system's default input, and they switch back automatically when it reconnects. You no longer have to pick it again.
+* **See which microphone will be used:** the tray and the pill's quick settings name the microphone your next dictation will use, and a chosen microphone that isn't connected shows as "not connected". Settings names the system default and shows which microphone takes over while your choice is disconnected. Changing your system's default input shows up without a restart.
+* Re-selecting your current microphone option no longer cancels a dictation that is running.
+
+### Bug fixes
+
+* **Setup is honest when built-in Polish is unavailable:** when Voicetypr's server isn't cleaning up dictation, the Polish step in setup says so instead of promising a cleaned-up first try. Your first try checks again before sending text for cleanup and shows the unpolished transcript if Polish is unavailable, and the longer setup path skips the dictation-style question.
+
 ## 2.1.0-beta.10 (beta)
 
 Changes since 2.1.0-beta.7, including the spoken-punctuation fixes from 2.0.12 and 2.0.13. Betas 8 and 9 were never published, so everything below is new to beta users.
