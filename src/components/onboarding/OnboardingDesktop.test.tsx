@@ -104,12 +104,14 @@ vi.mock("@/lib/platform", () => platformMock);
 const licenseState = vi.hoisted(() => ({
   status: { status: "trial", trial_days_left: 7 } as { status: string; trial_days_left?: number },
   openPurchasePage: vi.fn(),
+  checkStatus: vi.fn(),
 }));
 vi.mock("@/contexts/LicenseContext", () => ({
   useLicense: () => ({
     status: licenseState.status,
     isLoading: false,
     openPurchasePage: licenseState.openPurchasePage,
+    checkStatus: licenseState.checkStatus,
   }),
 }));
 const onShowLicenseMock = vi.fn();
@@ -898,6 +900,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /save hotkey/i }));
 
     await screen.findByRole("heading", { name: /you're all set/i });
+    expect(licenseState.checkStatus).toHaveBeenCalled();
     expect(screen.getByText("Your free trial has ended")).toBeInTheDocument();
     expect(screen.queryByText(/ready to use/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/upgrade/i)).not.toBeInTheDocument();

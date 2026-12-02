@@ -148,7 +148,7 @@ export function LicenseStatusCard({
                   ? status.trial_days_left > 0
                     ? `${status.trial_days_left} day${status.trial_days_left !== 1 ? "s" : ""} remaining in your trial`
                     : "Trial expires today"
-                  : "Upgrade to Pro to continue"}
+                  : "Buy Voicetypr to keep dictating"}
               </p>
             </div>
           </div>

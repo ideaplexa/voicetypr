@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { HotkeyStep } from "@/components/onboarding/HotkeyStep";
 import { StepDots } from "@/components/onboarding/OnboardingChrome";
 import { PermissionsStep } from "@/components/onboarding/PermissionsStep";
@@ -50,8 +51,13 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     completeOnboarding,
     onOpenAnyway,
   } = useOnboardingDesktop(props);
-  const license = useLicense();
-  const licenseBlocked = license.isLoading ? null : blockedLicenseStatus(license.status);
+  const { status: licenseStatus, checkStatus, openPurchasePage } = useLicense();
+  const licenseBlocked = blockedLicenseStatus(licenseStatus);
+  const onSuccessStep = currentStep === "success";
+
+  useEffect(() => {
+    if (onSuccessStep) void checkStatus();
+  }, [onSuccessStep, checkStatus]);
 
   return (
     <div className="min-h-screen overflow-hidden bg-[radial-gradient(110%_80%_at_50%_-10%,var(--sage-bg),transparent_55%),linear-gradient(180deg,var(--background),var(--background))] text-foreground">
@@ -139,7 +145,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             onOpenAnyway={onOpenAnyway}
             onReportProblem={() => onReportOpenChange(true)}
             licenseBlocked={licenseBlocked}
-            onBuy={() => void license.openPurchasePage()}
+            onBuy={() => void openPurchasePage()}
             onHaveKey={() => {
               props.onShowLicense?.();
               void completeOnboarding();

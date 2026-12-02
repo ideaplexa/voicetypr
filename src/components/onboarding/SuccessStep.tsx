@@ -78,7 +78,12 @@ export function SuccessStep({
       </div>
 
       {licenseBlocked ? (
-        <LicenseRequiredNotice status={licenseBlocked} onBuy={onBuy} onHaveKey={onHaveKey} />
+        <LicenseRequiredNotice
+          status={licenseBlocked}
+          disabled={isSavingCompletion}
+          onBuy={onBuy}
+          onHaveKey={onHaveKey}
+        />
       ) : null}
 
       <p className="w-full rounded-2xl border border-border bg-card p-4 text-left text-sm text-muted-foreground shadow-sm">

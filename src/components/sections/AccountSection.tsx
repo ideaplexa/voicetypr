@@ -11,7 +11,7 @@ import { SettingsHeader, SettingsPage } from "@/components/settings/settings-ui"
 import { useLicense } from "@/contexts/LicenseContext";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { Crown, HelpCircle } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ActivateLicenseCard } from "./ActivateLicenseCard";
 import { LicenseRequiredNotice, blockedLicenseStatus } from "./LicenseRequiredNotice";
 import { LicenseStatusCard } from "./LicenseStatusCard";
@@ -58,7 +58,11 @@ export function AccountSection() {
       status.status === "none" ||
       status.status === "trial");
 
-  const blocked = isLoading ? null : blockedLicenseStatus(status);
+  const blocked = blockedLicenseStatus(status);
+
+  useEffect(() => {
+    void checkStatus();
+  }, [checkStatus]);
 
   return (
     <SettingsPage>
@@ -98,7 +102,7 @@ export function AccountSection() {
                   </p>
                   <p>
                     <strong className="text-foreground">Purchase</strong> opens the checkout flow
-                    when you need to upgrade from trial or free.
+                    when you want to buy Voicetypr.
                   </p>
                 </div>
               </DialogContent>
