@@ -131,6 +131,7 @@ fn show_main_window(app: &tauri::AppHandle) {
         .run_on_main_thread(move || {
             if let Some(window) = main_thread_app.get_webview_window("main") {
                 let _ = window.unminimize();
+                crate::utils::window_fit::fit_to_work_area(&window);
                 let _ = window.show();
                 #[cfg(target_os = "macos")]
                 align_main_window_controls(&window);
