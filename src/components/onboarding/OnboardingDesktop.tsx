@@ -253,7 +253,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
                   setEditingShortcut(false);
                 })}
               >
-                Use {shortcutKeyCaps(flow.defaultShortcut, isMacOS ? "darwin" : "windows").join(" ")}
+                Use {shortcutKeyCaps(flow.defaultShortcut, isMacOS ? "darwin" : "windows").join(" + ")}
               </Button>,
             ) : null}
             onChangeShortcut={() => setEditingShortcut(true)}
@@ -430,7 +430,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
         {frame.body}
       </Frame>
       <Dialog open={flow.isReportOpen} onOpenChange={flow.onReportOpenChange}>
-        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+        <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-2xl">
           <DialogTitle className="sr-only">Report a problem</DialogTitle>
           <ReportProblemSection />
         </DialogContent>
