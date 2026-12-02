@@ -6,7 +6,7 @@ import { BuyStep } from "@/components/onboarding/BuyStep";
 import { DoneConsent, DoneStep } from "@/components/onboarding/DoneStep";
 import { EngineStep } from "@/components/onboarding/EngineStep";
 import { ForkStep } from "@/components/onboarding/ForkStep";
-import { Frame, FrameChip, QuietNext } from "@/components/onboarding/Frame";
+import { Frame, FrameChip, QuietButton, QuietNext } from "@/components/onboarding/Frame";
 import { HotkeyStep } from "@/components/onboarding/HotkeyStep";
 import { KeyStep } from "@/components/onboarding/KeyStep";
 import { LanguageStep } from "@/components/onboarding/LanguageStep";
@@ -118,16 +118,13 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     </div>
   ) : null;
 
-  // A failed save names the problem on its step, with a way on and Help & feedback's report form.
+  // A failed save names the problem on its step, with its one way on; Report a problem stays in the frame.
   const stepNotice = (hint: string, action?: ReactNode) => flow.stepError ? (
     <div role="alert" className="flex flex-col items-center gap-3 text-center text-sm">
       <p>
         <span className="font-semibold text-foreground">{flow.stepError}</span> {hint}
       </p>
-      <div className="flex gap-2">
-        {action}
-        <Button variant="ghost" onClick={() => flow.onReportOpenChange(true)}>Report a problem</Button>
-      </div>
+      {action}
     </div>
   ) : null;
 
@@ -205,7 +202,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             local={local}
             cloud={flow.cloud}
             remote={flow.remote}
-            warning={languageWarning ?? stepNotice("Click Continue to try again. If this keeps happening, send us a report.")}
+            warning={languageWarning ?? stepNotice("Click Continue to try again.")}
             ready={sourceType === "local" || sourceReady}
             busy={busy || flow.nextDisabled}
             onNext={next}
@@ -404,7 +401,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             notice={stepNotice(
               flow.onOpenAnyway
                 ? "Click Start using Voicetypr to try again, or open Voicetypr now. Until setup is saved, some things such as choosing a microphone may not work, and setup will show again next time."
-                : "Click Start using Voicetypr to try again. If this keeps happening, send us a report.",
+                : "Click Start using Voicetypr to try again.",
               flow.onOpenAnyway ? (
                 <Button variant="outline" disabled={flow.isSavingCompletion} onClick={flow.onOpenAnyway}>
                   Open Voicetypr anyway
@@ -415,6 +412,16 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
         );
         break;
     }
+  }
+
+  // Help is always in the same place: the foot of the window, opposite Back, left of any skip link.
+  if (!flow.isEditingHotkey) {
+    frame.right = (
+      <div className="flex items-center gap-6">
+        <QuietButton className="py-1.5 font-normal" onClick={() => flow.onReportOpenChange(true)}>Report a problem</QuietButton>
+        {frame.right}
+      </div>
+    );
   }
 
   const step = PROGRESS[currentStep];
