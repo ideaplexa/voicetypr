@@ -25,7 +25,7 @@ import type {
   ShortcutBinding,
   ShortcutSettings,
 } from "@/types/shortcuts";
-import { isCloudModel, isLocalModel, type ModelInfo } from "@/types";
+import { isCloudModel, isLocalModel, type AppSettings, type ModelInfo } from "@/types";
 import { useOfflinePreparation } from "@/components/onboarding/useOfflinePreparation";
 import type { StartingPolishStyle } from "@/components/onboarding/UseStep";
 
@@ -721,10 +721,31 @@ export function useOnboardingDesktop({
       toast.error("Voicetypr couldn’t save a shortcut. Check it later in Settings → Shortcuts.");
     }
     setHotkeyHydrated(true);
-    // On failure show the last saved shortcut, which is what the engine still binds.
-    setHotkey(saved || settings?.hotkey || fallback);
-    setCapturedBareModifier(null);
-    if (saved) setHoldToTalk(false);
+    if (saved) {
+      setHotkey(saved);
+      setCapturedBareModifier(null);
+      setHoldToTalk(false);
+    } else {
+      // Show what the engine binds now: a saved combo wins, then a bare-modifier
+      // primary, then the fallback (engine_host::rebuild_engine_bindings).
+      try {
+        const [stored, shortcutSettings] = await Promise.all([
+          invoke<AppSettings>("get_settings"),
+          invoke<ShortcutSettings>("get_shortcut_settings"),
+        ]);
+        const primary = findActivePrimaryBinding(shortcutSettings.bindings);
+        if (!stored.hotkey && primary?.modifier) {
+          setCapturedBareModifier(primary.modifier);
+          setHotkey("");
+        } else {
+          setCapturedBareModifier(null);
+          setHotkey(stored.hotkey || fallback);
+        }
+      } catch {
+        setCapturedBareModifier(null);
+        setHotkey(fallback);
+      }
+    }
     setStepError(null);
     // A late answer never undoes the user going Back meanwhile.
     setCurrentStep((step) => (step === "shortcut" ? after("shortcut") : step));
