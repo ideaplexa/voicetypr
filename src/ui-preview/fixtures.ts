@@ -422,7 +422,7 @@ export function createFixtures(options: PreviewOptions) {
       options.platform === "macos" ? "MacBook Pro Microphone" : "Built-in Microphone",
       "USB Microphone",
     ],
-    validate_microphone_selection: false,
+    get_current_audio_device: options.platform === "macos" ? "MacBook Pro Microphone" : "Built-in Microphone",
     check_microphone_permission: true,
     check_accessibility_permission: !(options.onboarding === "permissions" || options.onboardingCase === "ax-skipped"),
     get_tray_status: { available: true, attempts: 0, lastError: null },

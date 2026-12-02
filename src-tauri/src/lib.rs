@@ -1307,7 +1307,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             get_transcription_acceleration_status,
             test_transcription_acceleration,
             set_audio_device,
-            validate_microphone_selection,
             set_global_shortcut,
             get_shortcut_settings,
             get_effective_primary_shortcut,
