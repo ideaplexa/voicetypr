@@ -705,7 +705,26 @@ export function useOnboardingDesktop({
     setCapturedBareModifier(null);
     setHoldToTalk(false);
     setStepError(null);
-    setCurrentStep("success");
+    // A late answer never undoes the user going Back meanwhile.
+    setCurrentStep((step) => (step === "hotkey" ? "success" : step));
+  };
+
+  // Saves the privacy choices as they are now before leaving, so a box changed
+  // after the failed finish is never lost.
+  const openAnyway = async () => {
+    setIsSavingCompletion(true);
+    try {
+      await invoke("set_telemetry_consent", { enabled: telemetryOptIn });
+      await invoke("set_product_analytics_consent", { enabled: analyticsOptIn });
+    } catch (error) {
+      log.error(`Saving privacy choices failed (${describeSaveError(error).kind})`);
+      setCanOpenAnyway(false);
+      setStepError("Voicetypr couldn't save your privacy choices.");
+      return;
+    } finally {
+      setIsSavingCompletion(false);
+    }
+    onOpenAnyway();
   };
 
   const handleBack = () => {
@@ -857,6 +876,10 @@ export function useOnboardingDesktop({
     onTelemetryChange: setTelemetryOptIn,
     onAnalyticsChange: setAnalyticsOptIn,
     completeOnboarding,
-    onOpenAnyway: canOpenAnyway ? onOpenAnyway : undefined,
+    onOpenAnyway: canOpenAnyway
+      ? () => {
+          void openAnyway();
+        }
+      : undefined,
   };
 }

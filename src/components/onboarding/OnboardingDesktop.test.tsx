@@ -340,8 +340,12 @@ describe("OnboardingDesktop", () => {
       await screen.findByText("Voicetypr couldn't save that setup is finished."),
     ).toBeInTheDocument();
     expect(onCompleteMock).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("checkbox", { name: /usage analytics/i }));
     await user.click(screen.getByRole("button", { name: /open voicetypr anyway/i }));
-    expect(onOpenAnywayMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onOpenAnywayMock).toHaveBeenCalledTimes(1));
+    expect(invokeMock).toHaveBeenLastCalledWith("set_product_analytics_consent", {
+      enabled: false,
+    });
   });
 
   it("strips a stale onboarding hold binding when a combo hotkey is saved", async () => {

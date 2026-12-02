@@ -74,6 +74,7 @@ export function SuccessStep({
           <input
             type="checkbox"
             checked={telemetryOptIn}
+            disabled={isSavingCompletion}
             onChange={(event) => onTelemetryChange(event.target.checked)}
             className="mt-0.5 size-4 shrink-0 accent-[var(--sage)]"
           />
@@ -90,6 +91,7 @@ export function SuccessStep({
           <input
             type="checkbox"
             checked={analyticsOptIn}
+            disabled={isSavingCompletion}
             onChange={(event) => onAnalyticsChange(event.target.checked)}
             className="mt-0.5 size-4 shrink-0 accent-[var(--sage)]"
           />
@@ -111,7 +113,12 @@ export function SuccessStep({
           }
           actions={
             onOpenAnyway ? (
-              <Button size="sm" variant="outline" onClick={onOpenAnyway}>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={isSavingCompletion}
+                onClick={onOpenAnyway}
+              >
                 Open Voicetypr anyway
               </Button>
             ) : null

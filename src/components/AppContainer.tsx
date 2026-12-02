@@ -68,7 +68,7 @@ export function AppContainer() {
   const showOnboarding = Boolean(
     (settings?.onboarding_completed === false && !openedWithoutFinishing) ||
     forceShowOnboarding ||
-    modelAvailability.hasModels === false,
+    (modelAvailability.hasModels === false && !openedWithoutFinishing),
   );
 
   useOnboardingRecovery({
