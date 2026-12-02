@@ -291,7 +291,8 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
           <ForkStep
             onDeeper={() => {
               setTourIndex(0);
-              flow.leaveFork(true, polishChosen);
+              // Polish style setup is offered only when Polish can run.
+              flow.leaveFork(true, polishChosen && (ownReady || polishStatus?.builtin !== "unreachable"));
             }}
             onDoneForNow={() => flow.leaveFork(false, false)}
           />

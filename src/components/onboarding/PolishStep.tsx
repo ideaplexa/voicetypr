@@ -29,8 +29,12 @@ export function PolishStep({
   const ownReady = status?.own_provider_ready === true;
   // The First try runs on its own onboarding allowance, so here it counts as ready.
   const builtin = builtinPolishView(status ? (status.builtin === "first_try" ? "ready" : status.builtin) : null, builtinChosen);
+  // The server isn't cleaning up dictation right now, so there is nothing to switch on.
+  const serverOff = !ownReady && status?.builtin === "unreachable";
   const on = ownReady ? status?.own_provider_enabled === true : builtin.checked;
-  const note = ownReady
+  const note = serverOff
+    ? "Voicetypr’s server isn’t cleaning up dictation right now, so your first try shows your words as heard."
+    : ownReady
     ? on
       ? "Polish is on and set up with your own AI provider."
       : `Polish is set up with your own AI provider but off. Turn it on in Settings → Polish, or from Voicetypr’s ${isMacOS ? "menu bar" : "tray"} menu.`
@@ -55,7 +59,7 @@ export function PolishStep({
           <label htmlFor="onboarding-builtin-polish" className="flex-1 text-[17px] leading-[1.2] font-semibold text-foreground">
             Clean up what I say
           </label>
-          {ownReady ? null : (
+          {ownReady || serverOff ? null : (
             <Switch
               id="onboarding-builtin-polish"
               checked={builtin.checked}
