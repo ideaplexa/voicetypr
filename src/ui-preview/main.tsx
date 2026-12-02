@@ -44,6 +44,7 @@ mockIPC(
     if (command === "start_trial" && onboardingCase === "rate-limited") throw "trial_rate_limited";
     if (command === "activate_license" && onboardingCase === "key-error") throw "Invalid license key";
     if (command === "check_license_status" && onboardingCase === "check-failed") throw "error sending request";
+    if (command === "stop_onboarding_try" && onboardingCase === "no-words") return { heard: "" };
     if (Object.prototype.hasOwnProperty.call(fixtures, command)) return fixtures[command];
     if (!unknown.has(command)) {
       unknown.add(command);

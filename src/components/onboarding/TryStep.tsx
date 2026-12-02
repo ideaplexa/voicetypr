@@ -46,7 +46,7 @@ export function TryStep({
 }) {
   const [waited, setWaited] = useState(!engineReady);
   if (!engineReady && !waited) setWaited(true);
-  const { listening, working, allowance, start, stop } = useFirstDictation(engineReady && !waited, holdToTalk, onResult);
+  const { listening, working, allowance, problem, dismissProblem, start, stop } = useFirstDictation(engineReady && !waited, holdToTalk, onResult);
   const micOff = microphone === "denied" || microphone === "restricted";
 
   if (waited) {
@@ -114,6 +114,12 @@ export function TryStep({
           <SecondaryButton onClick={() => void onAllowMicrophone()}>
             {isMacOS ? "Open System Settings" : "Open Privacy settings"}
           </SecondaryButton>
+        </div>
+      ) : null}
+      {problem && !micOff ? (
+        <div role="alert" className="flex items-center gap-3 self-stretch rounded-[14px] bg-warn-bg px-4 py-3 text-left text-sm text-warn">
+          <p className="flex-1">{problem}</p>
+          <SecondaryButton onClick={dismissProblem}>Try again</SecondaryButton>
         </div>
       ) : null}
       <div

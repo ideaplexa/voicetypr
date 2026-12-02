@@ -1,7 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
 
 const ESCAPE_AGAIN_MS = 2000;
 
@@ -31,6 +30,8 @@ export function readFirstDictation(heard: string, cleaned?: string | null): Firs
 export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult: (result: FirstDictation) => void) {
   const [phase, setPhase] = useState<DictationPhase>("idle");
   const [allowance, setAllowance] = useState<TryAllowance | null>(null);
+  /** Why the last try gave no text, shown on the step until the next one starts. */
+  const [problem, setProblem] = useState<string | null>(null);
   const usedUp = useRef(false);
   const keepAllowance = useCallback((allowed: TryAllowance | null) => {
     usedUp.current = allowed?.kind === "usedUp";
@@ -68,11 +69,11 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
       if (epoch !== session.current.epoch) return;
       move("idle");
       if (heard) onResultRef.current(readFirstDictation(heard, cleaned));
-      else toast.error("Voicetypr didn’t hear any words. Try again.");
+      else setProblem("Voicetypr didn’t hear any words. Check the microphone is the one you’re speaking into, then try again.");
     } catch (error) {
       if (epoch !== session.current.epoch) return;
       move("idle");
-      toast.error(typeof error === "string" ? error : "Voicetypr could not transcribe that. Try again.");
+      setProblem(typeof error === "string" ? error : "Voicetypr could not transcribe that. Try again.");
     }
   }, [move]);
 
@@ -82,6 +83,7 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
     session.current.stopQueued = false;
     session.current.cancelQueued = false;
     session.current.attempt++;
+    setProblem(null);
     move("starting");
     try {
       const started = await invoke<{ id: string; left: number | null }>("start_onboarding_try");
@@ -101,7 +103,7 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
       const allowed = await invoke<TryAllowance>("get_onboarding_try").catch(() => null);
       if (epoch !== session.current.epoch) return;
       keepAllowance(allowed);
-      if (allowed?.kind !== "usedUp") toast.error(typeof error === "string" ? error : "Could not start dictation. Try again.");
+      if (allowed?.kind !== "usedUp") setProblem(typeof error === "string" ? error : "Could not start dictation. Try again.");
     }
   }, [move, stop, keepAllowance, end]);
 
@@ -130,7 +132,9 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
       .catch(() => undefined);
     // Leaving the window ends the try in the app as well.
     const blur = () => {
-      if (session.current.phase !== "idle") end();
+      if (session.current.phase === "idle") return;
+      end();
+      setProblem("The try stopped because the Voicetypr window lost focus. Click this window, then try again.");
     };
     // Esc twice within two seconds throws the try away, as it cancels a dictation.
     // A try still starting is cancelled once its start returns, so the start
@@ -168,5 +172,5 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
   const listening = phase === "listening" || phase === "starting";
   const working = phase === "transcribing";
 
-  return { listening, working, allowance, start, stop };
+  return { listening, working, allowance, problem, dismissProblem: () => setProblem(null), start, stop };
 }
