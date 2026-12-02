@@ -30,6 +30,7 @@ export function TryStep({
   onAllowMicrophone,
   onResult,
   onSkip,
+  paused = false,
 }: {
   caps: string[];
   holdToTalk: boolean;
@@ -43,10 +44,12 @@ export function TryStep({
   onResult: (result: FirstDictation) => void;
   /** Moves on without a dictation of their own. */
   onSkip: () => void;
+  /** The shortcut is handed back while something covers the step, such as the report dialog. */
+  paused?: boolean;
 }) {
   const [waited, setWaited] = useState(!engineReady);
   if (!engineReady && !waited) setWaited(true);
-  const { listening, working, allowance, start, stop } = useFirstDictation(engineReady && !waited, holdToTalk, onResult);
+  const { listening, working, allowance, start, stop } = useFirstDictation(engineReady && !waited && !paused, holdToTalk, onResult);
   const micOff = microphone === "denied" || microphone === "restricted";
 
   if (waited) {

@@ -300,6 +300,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
               goTo("result");
             }}
             onSkip={skip}
+            paused={flow.isReportOpen}
           />
         );
         break;

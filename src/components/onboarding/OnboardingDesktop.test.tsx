@@ -286,9 +286,13 @@ describe("OnboardingDesktop", () => {
       renderOnboarding();
       await reachSetup(user);
       await toShortcut(user);
+      expect(screen.getAllByRole("button", { name: /report a problem/i })).toHaveLength(1);
       await user.click(screen.getByRole("button", { name: /^continue$/i }));
 
-      expect(await screen.findByText("Voicetypr can’t use that key as a shortcut.")).toBeInTheDocument();
+      const notice = (await screen.findByText("Voicetypr can’t use that key as a shortcut.")).closest<HTMLElement>("[role=alert]");
+      expect(notice).not.toBeNull();
+      expect(within(notice!).queryByRole("button", { name: /report a problem/i })).not.toBeInTheDocument();
+      expect(screen.getAllByRole("button", { name: /report a problem/i })).toHaveLength(1);
       expect(screen.queryByText(/failed to continue onboarding/i)).not.toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: /report a problem/i }));
       expect(await screen.findByText("Report a problem form")).toBeInTheDocument();
