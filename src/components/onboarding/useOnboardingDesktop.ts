@@ -1,5 +1,6 @@
 import type { BareModifierSpec } from "@/components/HotkeyInput";
 import {
+  DEFAULT_HOTKEY,
   isRemoteServerOnline,
   type DiscoveredRemoteServer,
   type OnboardingDesktopProps,
@@ -30,12 +31,14 @@ const log = createLogger("onboarding");
 
 // Backend errors come back from invoke() as plain strings that may carry key
 // names or file details, so only a coarse kind is logged and shown.
-function describeHotkeySaveError(error: unknown): { kind: string; message: string } {
+function describeSaveError(error: unknown): { kind: string; message: string } {
   const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
-  if (/^Invalid (key combination|shortcut format)|modifier-only|Escape is reserved/.test(raw)) {
+  if (
+    /^Invalid (key combination|shortcut format|hotkey)|modifier-only|Escape is reserved/.test(raw)
+  ) {
     return { kind: "invalid_key", message: "Voicetypr can't use that key as a hotkey." };
   }
-  if (/duplicates|are the same|Duplicate enabled|single-key shortcuts/.test(raw)) {
+  if (/duplicates|are the same|Duplicate enabled/.test(raw)) {
     return {
       kind: "conflict",
       message: "That hotkey is already used by another Voicetypr shortcut.",
@@ -51,6 +54,7 @@ export function useOnboardingDesktop({
   onCompletionStart,
   onCompletionError,
   onComplete,
+  onOpenAnyway,
   modelManagement,
 }: OnboardingDesktopProps) {
   const { settings, updateSettings } = useSettings();
@@ -109,7 +113,7 @@ export function useOnboardingDesktop({
     useState<DiscoveredRemoteServer | null>(null);
   const [isSavingCompletion, setIsSavingCompletion] = useState(false);
   const [holdToTalk, setHoldToTalk] = useState(false);
-  const [hotkeySaveError, setHotkeySaveError] = useState<string | null>(null);
+  const [stepError, setStepError] = useState<string | null>(null);
   const [isReportOpen, setIsReportOpen] = useState(false);
   const [cloudModelSetup, setCloudModelSetup] = useState<string | null>(null);
   const [isSavingCloudKey, setIsSavingCloudKey] = useState(false);
@@ -595,8 +599,8 @@ export function useOnboardingDesktop({
       onComplete();
     } catch (error) {
       onCompletionError?.();
-      log.error("Failed to complete onboarding:", error);
-      toast.error("Failed to finish onboarding. Please try again.");
+      log.error(`Failed to complete onboarding (${describeSaveError(error).kind})`);
+      setStepError("Voicetypr couldn't save that setup is finished.");
     } finally {
       setIsSavingCompletion(false);
     }
@@ -621,9 +625,18 @@ export function useOnboardingDesktop({
 
       if (currentStep === "readiness") {
         if (sourceType !== "remote") {
-          await invoke("set_active_remote_server", { serverId: null });
+          try {
+            await invoke("set_active_remote_server", { serverId: null });
+          } catch (error) {
+            log.error(
+              `[OnboardingDesktop] Clearing remote source failed (${describeSaveError(error).kind})`,
+            );
+            setStepError("Voicetypr couldn't save where dictation runs.");
+            return;
+          }
           setActiveRemoteServerId(null);
         }
+        setStepError(null);
         setCurrentStep("hotkey");
         return;
       }
@@ -632,12 +645,12 @@ export function useOnboardingDesktop({
         try {
           await saveHotkeySettings();
         } catch (error) {
-          const { kind, message } = describeHotkeySaveError(error);
+          const { kind, message } = describeSaveError(error);
           log.error(`[OnboardingDesktop] Hotkey save failed (${kind})`);
-          setHotkeySaveError(message);
+          setStepError(message);
           return;
         }
-        setHotkeySaveError(null);
+        setStepError(null);
         setCurrentStep("success");
         return;
       }
@@ -647,10 +660,13 @@ export function useOnboardingDesktop({
     }
   };
 
-  const continueWithoutHotkey = async () => {
+  // With no saved hotkey the trigger engine binds this default anyway
+  // (engine_host::rebuild_engine_bindings), so skipping saves it explicitly and
+  // every screen shows the hotkey that actually works.
+  const continueWithDefaultHotkey = async () => {
+    let saved = "";
     try {
-      // set_global_shortcut("") is the backend's "clear primary" contract.
-      await invoke("set_global_shortcut", { shortcut: "" });
+      await invoke("set_global_shortcut", { shortcut: DEFAULT_HOTKEY });
       const currentSettings = await invoke<ShortcutSettings>("get_shortcut_settings");
       if ((currentSettings?.bindings ?? []).some((b) => b.id === ONBOARDING_HOLD_ID)) {
         await invoke("update_shortcut_settings", {
@@ -660,29 +676,32 @@ export function useOnboardingDesktop({
         });
       }
       await updateSettings({
-        hotkey: "",
+        hotkey: DEFAULT_HOTKEY,
         recording_mode: "toggle",
         current_model: selectedModelName || "",
         current_model_engine: selectedModel?.engine ?? "whisper",
         speech_language: "en",
         onboarding_completed: false,
       });
+      saved = DEFAULT_HOTKEY;
     } catch (error) {
-      const { kind } = describeHotkeySaveError(error);
-      log.error(`[OnboardingDesktop] Continue without hotkey failed (${kind})`);
-      setHotkeySaveError("Voicetypr couldn't save your settings.");
-      return;
+      // Still move on: the success step says the hotkey was not saved and
+      // points to Settings, so a broken save never traps the user here.
+      log.error(
+        `[OnboardingDesktop] Saving the default hotkey failed (${describeSaveError(error).kind})`,
+      );
     }
-    setHotkey("");
+    setHotkey(saved);
     setCapturedBareModifier(null);
     setHoldToTalk(false);
-    setHotkeySaveError(null);
+    setStepError(null);
     setCurrentStep("success");
   };
 
   const handleBack = () => {
     const previousIndex = currentIndex - 1;
     if (previousIndex >= 0) {
+      setStepError(null);
       setCurrentStep(steps[previousIndex]);
     }
   };
@@ -799,22 +818,25 @@ export function useOnboardingDesktop({
     hotkey,
     holdToTalk,
     capturedBareModifier,
-    hotkeySaveError,
-    onContinueWithoutHotkey: () => {
-      void continueWithoutHotkey();
+    stepError,
+    onContinueWithDefaultHotkey: () => {
+      void continueWithDefaultHotkey();
     },
     isReportOpen,
     onReportOpenChange: setIsReportOpen,
     onHotkeyChange: (value: string) => {
       setHotkey(value);
       setCapturedBareModifier(null);
-      setHotkeySaveError(null);
+      setStepError(null);
     },
-    onEditingChange: setIsEditingHotkey,
+    onEditingChange: (editing: boolean) => {
+      setIsEditingHotkey(editing);
+      if (editing) setStepError(null);
+    },
     onBareModifier: (spec: BareModifierSpec) => {
       setCapturedBareModifier(spec);
       setHotkey("");
-      setHotkeySaveError(null);
+      setStepError(null);
     },
     onHoldToTalkChange: setHoldToTalk,
     telemetryOptIn,
@@ -823,5 +845,6 @@ export function useOnboardingDesktop({
     onTelemetryChange: setTelemetryOptIn,
     onAnalyticsChange: setAnalyticsOptIn,
     completeOnboarding,
+    onOpenAnyway,
   };
 }

@@ -109,7 +109,7 @@ describe("keyboard-normalizer", () => {
         expect(validateKeyCombinationWithRules(key, rules)).toEqual({
           valid: false,
           error:
-            "That key types text, so it can't be a hotkey on its own. Add Ctrl, Alt or Shift, or use a function key such as F9.",
+            "That key can't be a hotkey on its own. Add Ctrl, Alt or Shift, or use a function key such as F9.",
         });
       }
     });

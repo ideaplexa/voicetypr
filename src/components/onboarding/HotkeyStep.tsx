@@ -1,14 +1,20 @@
 import { HotkeyInput, type BareModifierSpec } from "@/components/HotkeyInput";
-import { OnboardingPanel, StepFooter } from "@/components/onboarding/OnboardingChrome";
 import {
+  OnboardingPanel,
+  StepErrorAlert,
+  StepFooter,
+} from "@/components/onboarding/OnboardingChrome";
+import {
+  DEFAULT_HOTKEY,
   formatBareModifierLabel,
   ONBOARDING_HOTKEY_VALIDATION,
 } from "@/components/onboarding/onboardingTypes";
+import { formatPrimaryHotkeyLabel } from "@/lib/shortcut-display";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
-import { AlertCircle, Info, Keyboard } from "lucide-react";
+import { Info, Keyboard } from "lucide-react";
 
 export function HotkeyStep({
   hotkey,
@@ -19,7 +25,7 @@ export function HotkeyStep({
   onBareModifier,
   onHoldToTalkChange,
   saveError,
-  onContinueWithoutHotkey,
+  onContinueWithDefaultHotkey,
   onReportProblem,
   onBack,
   onNext,
@@ -33,7 +39,7 @@ export function HotkeyStep({
   onBareModifier: (spec: BareModifierSpec) => void;
   onHoldToTalkChange: (checked: boolean) => void;
   saveError: string | null;
-  onContinueWithoutHotkey: () => void;
+  onContinueWithDefaultHotkey: () => void;
   onReportProblem: () => void;
   onBack: () => void;
   onNext: () => void | Promise<void>;
@@ -106,24 +112,16 @@ export function HotkeyStep({
             </label>
           </div>
           {saveError ? (
-            <Alert variant="destructive">
-              <AlertCircle className="size-4" />
-              <AlertTitle>{saveError}</AlertTitle>
-              <AlertDescription>
-                <p>
-                  Pick another hotkey above, or continue without one and set it later in Settings →
-                  Recording. If this keeps happening, send us a report.
-                </p>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <Button size="sm" variant="outline" onClick={onContinueWithoutHotkey}>
-                    Continue without a hotkey
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={onReportProblem}>
-                    Report a problem
-                  </Button>
-                </div>
-              </AlertDescription>
-            </Alert>
+            <StepErrorAlert
+              title={saveError}
+              description="Pick another hotkey above, or continue with the default and change it later in Settings → Recording. If this keeps happening, send us a report."
+              actions={
+                <Button size="sm" variant="outline" onClick={onContinueWithDefaultHotkey}>
+                  Continue with {formatPrimaryHotkeyLabel(null, DEFAULT_HOTKEY)}
+                </Button>
+              }
+              onReportProblem={onReportProblem}
+            />
           ) : null}
         </CardContent>
       </Card>

@@ -35,8 +35,8 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     onEditingChange,
     onBareModifier,
     onHoldToTalkChange,
-    hotkeySaveError,
-    onContinueWithoutHotkey,
+    stepError,
+    onContinueWithDefaultHotkey,
     isReportOpen,
     onReportOpenChange,
     telemetryOptIn,
@@ -45,6 +45,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     onTelemetryChange,
     onAnalyticsChange,
     completeOnboarding,
+    onOpenAnyway,
   } = useOnboardingDesktop(props);
 
   return (
@@ -91,6 +92,8 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             onBack={handleBack}
             onNext={handleNext}
             nextDisabled={nextDisabled}
+            continueError={stepError}
+            onReportProblem={() => onReportOpenChange(true)}
             local={local}
             cloud={cloud}
             remote={remote}
@@ -106,8 +109,8 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             onEditingChange={onEditingChange}
             onBareModifier={onBareModifier}
             onHoldToTalkChange={onHoldToTalkChange}
-            saveError={hotkeySaveError}
-            onContinueWithoutHotkey={onContinueWithoutHotkey}
+            saveError={stepError}
+            onContinueWithDefaultHotkey={onContinueWithDefaultHotkey}
             onReportProblem={() => onReportOpenChange(true)}
             onBack={handleBack}
             onNext={handleNext}
@@ -126,6 +129,9 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             onTelemetryChange={onTelemetryChange}
             onAnalyticsChange={onAnalyticsChange}
             onComplete={completeOnboarding}
+            finishError={stepError}
+            onOpenAnyway={onOpenAnyway}
+            onReportProblem={() => onReportOpenChange(true)}
           />
         )}
       </main>

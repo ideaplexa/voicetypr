@@ -1,4 +1,5 @@
 import type { BareModifierSpec } from "@/components/HotkeyInput";
+import { StepErrorAlert } from "@/components/onboarding/OnboardingChrome";
 import { formatBareModifierLabel } from "@/components/onboarding/onboardingTypes";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -15,6 +16,9 @@ export function SuccessStep({
   onTelemetryChange,
   onAnalyticsChange,
   onComplete,
+  finishError,
+  onOpenAnyway,
+  onReportProblem,
 }: {
   capturedBareModifier: BareModifierSpec | null;
   holdToTalk: boolean;
@@ -25,6 +29,9 @@ export function SuccessStep({
   onTelemetryChange: (checked: boolean) => void;
   onAnalyticsChange: (checked: boolean) => void;
   onComplete: () => void | Promise<void>;
+  finishError: string | null;
+  onOpenAnyway: () => void;
+  onReportProblem: () => void;
 }) {
   return (
     <section className="mx-auto flex w-full max-w-xl flex-col items-center gap-6 text-center">
@@ -48,7 +55,7 @@ export function SuccessStep({
               </>
             )
           ) : !hotkey ? (
-            <>You haven't picked a hotkey yet. Set one any time in Settings → Recording.</>
+            <>Voicetypr couldn't save your hotkey. Check it in Settings → Recording.</>
           ) : holdToTalk ? (
             <>Hold {formatHotkey(hotkey)} anywhere to start recording; release to stop.</>
           ) : (
@@ -92,6 +99,19 @@ export function SuccessStep({
           </span>
         </label>
       </div>
+
+      {finishError ? (
+        <StepErrorAlert
+          title={finishError}
+          description="Click Start using Voicetypr to try again, or open Voicetypr now. Setup may show again the next time you open it. If this keeps happening, send us a report."
+          actions={
+            <Button size="sm" variant="outline" onClick={onOpenAnyway}>
+              Open Voicetypr anyway
+            </Button>
+          }
+          onReportProblem={onReportProblem}
+        />
+      ) : null}
 
       <Button size="lg" disabled={isSavingCompletion} onClick={() => void onComplete()}>
         {isSavingCompletion ? <Spinner /> : null}

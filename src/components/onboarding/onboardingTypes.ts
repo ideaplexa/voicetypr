@@ -8,6 +8,8 @@ export interface OnboardingDesktopProps {
   onCompletionStart?: () => void;
   onCompletionError?: () => void;
   onComplete: () => void;
+  /** Leave setup for this session when finishing could not be saved. */
+  onOpenAnyway: () => void;
   modelManagement: ReturnType<typeof useModelManagement>;
 }
 
@@ -50,6 +52,9 @@ export const isRemoteServerOnline = (server?: SavedConnection | null) =>
 
 export const sourceLabel = (sourceType: SourceType) =>
   sourceType === "local" ? "Local setup" : sourceType === "cloud" ? "Cloud setup" : "Remote setup";
+
+/** The hotkey the trigger engine binds when none is saved (engine_host.rs). */
+export const DEFAULT_HOTKEY = "CommandOrControl+Shift+Space";
 
 export const ONBOARDING_HOTKEY_VALIDATION = ValidationPresets.custom({
   minKeys: 1,
