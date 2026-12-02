@@ -65,6 +65,7 @@ export function OnboardingPanel({
 
 export function StepFooter({
   onBack,
+  backDisabled,
   onNext,
   nextDisabled,
   nextLabel,
@@ -72,6 +73,7 @@ export function StepFooter({
   skipLabel,
 }: {
   onBack: () => void;
+  backDisabled?: boolean;
   onNext: () => void | Promise<void>;
   nextDisabled?: boolean;
   nextLabel: string;
@@ -80,7 +82,7 @@ export function StepFooter({
 }) {
   return (
     <div className="flex items-center justify-between gap-4">
-      <Button variant="outline" onClick={onBack}>
+      <Button variant="outline" disabled={backDisabled} onClick={onBack}>
         <ChevronLeft />
         Back
       </Button>

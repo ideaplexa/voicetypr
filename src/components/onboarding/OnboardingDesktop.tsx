@@ -36,6 +36,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     onBareModifier,
     onHoldToTalkChange,
     stepError,
+    isSavingDefaultHotkey,
     onContinueWithDefaultHotkey,
     isReportOpen,
     onReportOpenChange,
@@ -110,6 +111,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             onBareModifier={onBareModifier}
             onHoldToTalkChange={onHoldToTalkChange}
             saveError={stepError}
+            saving={isSavingDefaultHotkey}
             onContinueWithDefaultHotkey={onContinueWithDefaultHotkey}
             onReportProblem={() => onReportOpenChange(true)}
             onBack={handleBack}

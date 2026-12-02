@@ -116,6 +116,7 @@ export function useOnboardingDesktop({
   const [stepError, setStepError] = useState<string | null>(null);
   const [isReportOpen, setIsReportOpen] = useState(false);
   const [canOpenAnyway, setCanOpenAnyway] = useState(false);
+  const [isSavingDefaultHotkey, setIsSavingDefaultHotkey] = useState(false);
   const [cloudModelSetup, setCloudModelSetup] = useState<string | null>(null);
   const [isSavingCloudKey, setIsSavingCloudKey] = useState(false);
   const [hotkeyHydrated, setHotkeyHydrated] = useState(() => Boolean(settings?.hotkey));
@@ -674,6 +675,7 @@ export function useOnboardingDesktop({
   // (engine_host::rebuild_engine_bindings), so skipping saves it explicitly and
   // every screen shows the hotkey that actually works.
   const continueWithDefaultHotkey = async () => {
+    setIsSavingDefaultHotkey(true);
     let saved = "";
     try {
       await invoke("set_global_shortcut", { shortcut: DEFAULT_HOTKEY });
@@ -701,12 +703,12 @@ export function useOnboardingDesktop({
         `[OnboardingDesktop] Saving the default hotkey failed (${describeSaveError(error).kind})`,
       );
     }
+    setIsSavingDefaultHotkey(false);
     setHotkey(saved);
     setCapturedBareModifier(null);
     setHoldToTalk(false);
     setStepError(null);
-    // A late answer never undoes the user going Back meanwhile.
-    setCurrentStep((step) => (step === "hotkey" ? "success" : step));
+    setCurrentStep("success");
   };
 
   // Saves the privacy choices as they are now before leaving, so a box changed
@@ -850,6 +852,7 @@ export function useOnboardingDesktop({
     // Hidden while the hotkey editor captures keys, so Report a problem never
     // opens behind an editor that swallows typing.
     stepError: isEditingHotkey ? null : stepError,
+    isSavingDefaultHotkey,
     onContinueWithDefaultHotkey: () => {
       void continueWithDefaultHotkey();
     },

@@ -25,6 +25,7 @@ export function HotkeyStep({
   onBareModifier,
   onHoldToTalkChange,
   saveError,
+  saving,
   onContinueWithDefaultHotkey,
   onReportProblem,
   onBack,
@@ -39,6 +40,8 @@ export function HotkeyStep({
   onBareModifier: (spec: BareModifierSpec) => void;
   onHoldToTalkChange: (checked: boolean) => void;
   saveError: string | null;
+  /** The default hotkey is being saved; the step waits for it. */
+  saving: boolean;
   onContinueWithDefaultHotkey: () => void;
   onReportProblem: () => void;
   onBack: () => void;
@@ -52,8 +55,9 @@ export function HotkeyStep({
       footer={
         <StepFooter
           onBack={onBack}
+          backDisabled={saving}
           onNext={onNext}
-          nextDisabled={nextDisabled}
+          nextDisabled={nextDisabled || saving}
           nextLabel="Save hotkey"
         />
       }
@@ -116,7 +120,12 @@ export function HotkeyStep({
               title={saveError}
               description="Pick another hotkey above, or continue with the default and change it later in Settings → Recording. If this keeps happening, send us a report."
               actions={
-                <Button size="sm" variant="outline" onClick={onContinueWithDefaultHotkey}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={saving}
+                  onClick={onContinueWithDefaultHotkey}
+                >
                   Continue with {formatPrimaryHotkeyLabel(null, DEFAULT_HOTKEY)}
                 </Button>
               }
