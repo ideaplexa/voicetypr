@@ -87,3 +87,51 @@ describe("AccountSection license verification", () => {
     expect(revalidateLicense).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("AccountSection when dictation is blocked", () => {
+  const openPurchasePage = vi.fn();
+  const withStatus = (status: object) =>
+    mockUseLicense.mockReturnValue({
+      status,
+      isLoading: false,
+      checkStatus: vi.fn(),
+      revalidateLicense: vi.fn(),
+      activateLicense: vi.fn(),
+      deactivateLicense: vi.fn(),
+      openPurchasePage,
+    });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("keeps a trial-ended message at the top with Buy now and I have a key", () => {
+    withStatus({ status: "expired", trial_days_left: 0 });
+    render(<AccountSection />);
+
+    expect(screen.getByText("Your free trial has ended")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /upgrade/i })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Buy now" }));
+    expect(openPurchasePage).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "I have a key" }));
+    expect(screen.getByPlaceholderText("Enter license key")).toHaveFocus();
+  });
+
+  it("never says the trial ended when no trial or license could be confirmed", () => {
+    withStatus({ status: "none" });
+    render(<AccountSection />);
+
+    expect(screen.getByText("No active trial or license on this device")).toBeInTheDocument();
+    expect(screen.queryByText(/trial has ended/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Buy now" })).toBeInTheDocument();
+  });
+
+  it("shows no notice during an active trial", () => {
+    withStatus({ status: "trial", trial_days_left: 5 });
+    render(<AccountSection />);
+
+    expect(screen.queryByRole("button", { name: "Buy now" })).not.toBeInTheDocument();
+  });
+});

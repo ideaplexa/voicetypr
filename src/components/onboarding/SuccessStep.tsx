@@ -1,6 +1,10 @@
 import type { BareModifierSpec } from "@/components/HotkeyInput";
 import { StepErrorAlert } from "@/components/onboarding/OnboardingChrome";
 import { formatBareModifierLabel } from "@/components/onboarding/onboardingTypes";
+import {
+  LicenseRequiredNotice,
+  type blockedLicenseStatus,
+} from "@/components/sections/LicenseRequiredNotice";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { formatHotkey } from "@/lib/hotkey-utils";
@@ -19,6 +23,9 @@ export function SuccessStep({
   finishError,
   onOpenAnyway,
   onReportProblem,
+  licenseBlocked,
+  onBuy,
+  onHaveKey,
 }: {
   capturedBareModifier: BareModifierSpec | null;
   holdToTalk: boolean;
@@ -33,6 +40,11 @@ export function SuccessStep({
   /** Offered only when the privacy choices are saved. */
   onOpenAnyway?: () => void;
   onReportProblem: () => void;
+  /** Set when this device has no active trial or license, so dictation is blocked. */
+  licenseBlocked: ReturnType<typeof blockedLicenseStatus>;
+  onBuy: () => void;
+  /** Finishes setup and opens the License page to enter a key. */
+  onHaveKey: () => void;
 }) {
   return (
     <section className="mx-auto flex w-full max-w-xl flex-col items-center gap-6 text-center">
@@ -42,7 +54,7 @@ export function SuccessStep({
       <div className="flex flex-col gap-3">
         <h1 className="text-4xl font-semibold tracking-[-0.04em]">You're all set</h1>
         <p className="text-muted-foreground">
-          Voicetypr is ready to use.{" "}
+          {licenseBlocked ? null : <>Voicetypr is ready to use. </>}
           {capturedBareModifier ? (
             holdToTalk ? (
               <>
@@ -64,6 +76,10 @@ export function SuccessStep({
           )}
         </p>
       </div>
+
+      {licenseBlocked ? (
+        <LicenseRequiredNotice status={licenseBlocked} onBuy={onBuy} onHaveKey={onHaveKey} />
+      ) : null}
 
       <p className="w-full rounded-2xl border border-border bg-card p-4 text-left text-sm text-muted-foreground shadow-sm">
         Tip: turn on Polish in Settings to clean up your dictation automatically.

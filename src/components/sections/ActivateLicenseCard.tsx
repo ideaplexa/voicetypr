@@ -45,6 +45,7 @@ export function ActivateLicenseCard({
           <p className="text-sm font-medium">Have a license key?</p>
           <div className="flex gap-2">
             <Input
+              id="license-key"
               placeholder="Enter license key"
               value={licenseKey}
               onChange={(e) => onLicenseKeyChange(e.target.value)}

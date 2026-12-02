@@ -106,6 +106,7 @@ export function AppContainer() {
             setOpenedWithoutFinishing(true);
             setForceShowOnboarding(false);
           }}
+          onShowLicense={() => setActiveSection("license")}
           modelManagement={modelManagement}
         />
       </AppErrorBoundary>

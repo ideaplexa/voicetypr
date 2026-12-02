@@ -5,7 +5,9 @@ import { ReadinessStep } from "@/components/onboarding/ReadinessStep";
 import { SourceStep } from "@/components/onboarding/SourceStep";
 import { SuccessStep } from "@/components/onboarding/SuccessStep";
 import { WelcomeStep } from "@/components/onboarding/WelcomeStep";
+import { blockedLicenseStatus } from "@/components/sections/LicenseRequiredNotice";
 import { ReportProblemSection } from "@/components/sections/ReportProblemSection";
+import { useLicense } from "@/contexts/LicenseContext";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { sourceLabel, type OnboardingDesktopProps } from "@/components/onboarding/onboardingTypes";
 import { useOnboardingDesktop } from "@/components/onboarding/useOnboardingDesktop";
@@ -48,6 +50,8 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     completeOnboarding,
     onOpenAnyway,
   } = useOnboardingDesktop(props);
+  const license = useLicense();
+  const licenseBlocked = license.isLoading ? null : blockedLicenseStatus(license.status);
 
   return (
     <div className="min-h-screen overflow-hidden bg-[radial-gradient(110%_80%_at_50%_-10%,var(--sage-bg),transparent_55%),linear-gradient(180deg,var(--background),var(--background))] text-foreground">
@@ -134,6 +138,12 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             finishError={stepError}
             onOpenAnyway={onOpenAnyway}
             onReportProblem={() => onReportOpenChange(true)}
+            licenseBlocked={licenseBlocked}
+            onBuy={() => void license.openPurchasePage()}
+            onHaveKey={() => {
+              props.onShowLicense?.();
+              void completeOnboarding();
+            }}
           />
         )}
       </main>
