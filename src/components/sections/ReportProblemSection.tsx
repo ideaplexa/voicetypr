@@ -182,20 +182,24 @@ export function ReportProblemSection({
         className="[&_h1]:leading-[normal] [&_h1]:tracking-[-0.4px] [&_p]:text-[13.5px] [&_p]:leading-[normal]"
       />
       <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2">
-        <ChoiceLink
-          label="What Voicetypr can do"
-          description="Every feature, what it needs and where it lives."
-          icon={Compass}
-          action="Open"
-          onClick={() => onOpenCapabilities?.()}
-        />
-        <ChoiceLink
-          label="Troubleshooting"
-          description="Permissions, quick fixes and reset."
-          icon={Wrench}
-          action="Open"
-          onClick={() => onNavigateSettingsPane?.("advanced")}
-        />
+        {onOpenCapabilities ? (
+          <ChoiceLink
+            label="What Voicetypr can do"
+            description="Every feature, what it needs and where it lives."
+            icon={Compass}
+            action="Open"
+            onClick={onOpenCapabilities}
+          />
+        ) : null}
+        {onNavigateSettingsPane ? (
+          <ChoiceLink
+            label="Troubleshooting"
+            description="Permissions, quick fixes and reset."
+            icon={Wrench}
+            action="Open"
+            onClick={() => onNavigateSettingsPane("advanced")}
+          />
+        ) : null}
         <ChoiceLink
           label="What's new"
           description={
@@ -208,13 +212,15 @@ export function ReportProblemSection({
           disabled={!version}
           onClick={() => setAnnouncementOpen(true)}
         />
-        <ChoiceLink
-          label="Shortcuts"
-          description="Every shortcut in one place."
-          icon={Keyboard}
-          action="Open"
-          onClick={() => onNavigateSettingsPane?.("shortcuts")}
-        />
+        {onNavigateSettingsPane ? (
+          <ChoiceLink
+            label="Shortcuts"
+            description="Every shortcut in one place."
+            icon={Keyboard}
+            action="Open"
+            onClick={() => onNavigateSettingsPane("shortcuts")}
+          />
+        ) : null}
       </div>
       <SettingsCard
         title="Report a problem"

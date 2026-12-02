@@ -104,6 +104,10 @@ vi.mock("@tauri-apps/api/event", () => ({
   emit: vi.fn().mockResolvedValue(undefined),
 }));
 
+vi.mock("@/components/sections/ReportProblemSection", () => ({
+  ReportProblemSection: () => <p>Report a problem form</p>,
+}));
+
 const shellOpen = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 vi.mock("@tauri-apps/plugin-shell", () => ({ open: shellOpen }));
 
@@ -263,6 +267,85 @@ beforeEach(() => {
 });
 
 describe("OnboardingDesktop", () => {
+  describe("a failed save never dead-ends a step", () => {
+    const failWhen = (fail: (command: string, args?: { shortcut?: string }) => unknown) => {
+      const base = invokeMock.getMockImplementation();
+      invokeMock.mockImplementation((command: string, args?: { shortcut?: string }) => {
+        const error = fail(command, args);
+        return error ? Promise.reject(error) : base?.(command, args);
+      });
+    };
+
+    it("names a refused shortcut and offers the default or a report", async () => {
+      failWhen((command, args) =>
+        command === "set_global_shortcut" && args?.shortcut === "CommandOrControl+Shift+Space"
+          ? "Invalid key combination: Single-key shortcuts must be a function key (F1-F24), a numpad key, or a navigation key"
+          : null,
+      );
+      const user = userEvent.setup();
+      renderOnboarding();
+      await reachSetup(user);
+      await toShortcut(user);
+      await user.click(screen.getByRole("button", { name: /^continue$/i }));
+
+      expect(await screen.findByText("Voicetypr can’t use that key as a shortcut.")).toBeInTheDocument();
+      expect(screen.queryByText(/failed to continue onboarding/i)).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: /report a problem/i }));
+      expect(await screen.findByText("Report a problem form")).toBeInTheDocument();
+      await user.keyboard("{Escape}");
+
+      await user.click(screen.getByRole("button", { name: /^use /i }));
+      await screen.findByRole("heading", { name: "Let AI tidy your words" });
+      expect(invokeMock).toHaveBeenCalledWith("set_global_shortcut", { shortcut: "Alt+Space" });
+      expect(updateSettingsMock).toHaveBeenCalledWith(
+        expect.objectContaining({ hotkey: "Alt+Space", recording_mode: "toggle" }),
+      );
+    });
+
+    it("names the problem when leaving the engine step fails", async () => {
+      const user = userEvent.setup();
+      renderOnboarding();
+      await openEngine(user);
+      failWhen((command) => (command === "set_active_remote_server" ? "Failed to save remote settings" : null));
+      await user.click(screen.getByRole("button", { name: /^continue$/i }));
+
+      expect(await screen.findByText("Voicetypr couldn’t set up where dictation runs.")).toBeInTheDocument();
+      expect(screen.queryByText(/failed to continue onboarding/i)).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /report a problem/i })).toBeInTheDocument();
+    });
+
+    it("does not offer to open Voicetypr while the privacy choice is unsaved", async () => {
+      const onOpenAnyway = vi.fn();
+      const user = userEvent.setup();
+      renderOnboarding({ onOpenAnyway });
+      await finishSetup(user);
+      await screen.findByRole("heading", { name: /welcome back/i });
+
+      failWhen((command) => (command === "set_telemetry_consent" ? "consent store unavailable" : null));
+      await user.click(screen.getByRole("button", { name: /start using voicetypr/i }));
+
+      expect(await screen.findByText("Voicetypr couldn’t save your privacy choice.")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /open voicetypr anyway/i })).not.toBeInTheDocument();
+      expect(onOpenAnyway).not.toHaveBeenCalled();
+    });
+
+    it("lets the user open Voicetypr when finishing cannot be saved", async () => {
+      const onOpenAnyway = vi.fn();
+      const user = userEvent.setup();
+      renderOnboarding({ onOpenAnyway });
+      await finishSetup(user);
+      await screen.findByRole("heading", { name: /welcome back/i });
+
+      updateSettingsMock.mockRejectedValueOnce("Failed to save settings: disk full");
+      await user.click(screen.getByRole("button", { name: /start using voicetypr/i }));
+
+      expect(await screen.findByText("Voicetypr couldn’t save that setup is finished.")).toBeInTheDocument();
+      expect(onCompleteMock).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: /open voicetypr anyway/i }));
+      expect(onOpenAnyway).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("saves the hotkey and reaches the end without a trial step for a licensed device", async () => {
     const user = userEvent.setup();
     renderOnboarding();

@@ -24,6 +24,8 @@ import { VoiceSourceStep } from "@/components/onboarding/VoiceSourceStep";
 import { formatBareModifierLabel, type OnboardingDesktopProps, type Step } from "@/components/onboarding/onboardingTypes";
 import { useOnboardingDesktop } from "@/components/onboarding/useOnboardingDesktop";
 import { usePolishStatus } from "@/components/polish/usePolishStatus";
+import { ReportProblemSection } from "@/components/sections/ReportProblemSection";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/settings/SettingsButton";
 import { useSettings } from "@/contexts/SettingsContext";
 import { isMacOS } from "@/lib/platform";
@@ -116,6 +118,19 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     </div>
   ) : null;
 
+  // A failed save names the problem on its step, with a way on and Help & feedback's report form.
+  const stepNotice = (hint: string, action?: ReactNode) => flow.stepError ? (
+    <div role="alert" className="flex flex-col items-center gap-3 text-center text-sm">
+      <p>
+        <span className="font-semibold text-foreground">{flow.stepError}</span> {hint}
+      </p>
+      <div className="flex gap-2">
+        {action}
+        <Button variant="ghost" onClick={() => flow.onReportOpenChange(true)}>Report a problem</Button>
+      </div>
+    </div>
+  ) : null;
+
   const done = outcome?.kind === "trial"
     ? { title: outcome.firstName ? `You’re set, ${outcome.firstName}` : "You’re set", line: trialLine(licenseStatus) }
     : outcome?.kind === "key" ? { title: "Voicetypr is yours", line: "Your licence is active." }
@@ -190,7 +205,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             local={local}
             cloud={flow.cloud}
             remote={flow.remote}
-            warning={languageWarning}
+            warning={languageWarning ?? stepNotice("Click Continue to try again. If this keeps happening, send us a report.")}
             ready={sourceType === "local" || sourceReady}
             busy={busy || flow.nextDisabled}
             onNext={next}
@@ -223,11 +238,23 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
                   setEditingShortcut(false);
                 }}
                 onNext={() => void run(async () => {
-                  await flow.saveHotkeySettings();
-                  setEditingShortcut(false);
+                  if (await flow.saveShortcut()) setEditingShortcut(false);
                 })}
                 nextDisabled={flow.isEditingHotkey || busy}
               />
+            ) : null}
+            notice={currentStep === "shortcut" ? stepNotice(
+              "Pick another shortcut, or use the default and change it later in Settings → Shortcuts.",
+              <Button
+                variant="outline"
+                onClick={() => void run(async () => {
+                  flow.onEditingChange(false);
+                  await flow.chooseDefaultShortcut();
+                  setEditingShortcut(false);
+                })}
+              >
+                Use {shortcutKeyCaps(flow.defaultShortcut, isMacOS ? "darwin" : "windows").join(" ")}
+              </Button>,
             ) : null}
             onChangeShortcut={() => setEditingShortcut(true)}
             onSkipAccessibility={next}
@@ -373,6 +400,14 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             saving={flow.isSavingCompletion}
             onFinish={() => void flow.completeOnboarding(remembered ?? undefined)}
             onSeeCapabilities={() => void flow.completeOnboarding("capabilities")}
+            notice={stepNotice(
+              flow.onOpenAnyway
+                ? "Click Start using Voicetypr to try again, or open Voicetypr now. Until setup is saved, some things such as choosing a microphone may not work, and setup will show again next time."
+                : "Click Start using Voicetypr to try again. If this keeps happening, send us a report.",
+              flow.onOpenAnyway ? (
+                <Button variant="outline" onClick={flow.onOpenAnyway}>Open Voicetypr anyway</Button>
+              ) : null,
+            )}
           />
         );
         break;
@@ -381,16 +416,24 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
 
   const step = PROGRESS[currentStep];
   return (
-    <Frame
-      progress={frame.progress && step ? { done: step, total: TOTAL } : null}
-      chip={enteringKey || checkFailed || trialEnded ? null : chip}
-      onBack={frame.back}
-      backDisabled={busy || trialPending || flow.selectingRemote}
-      right={frame.right}
-      footer={frame.footer}
-    >
-      {frame.body}
-    </Frame>
+    <>
+      <Frame
+        progress={frame.progress && step ? { done: step, total: TOTAL } : null}
+        chip={enteringKey || checkFailed || trialEnded ? null : chip}
+        onBack={frame.back}
+        backDisabled={busy || trialPending || flow.selectingRemote}
+        right={frame.right}
+        footer={frame.footer}
+      >
+        {frame.body}
+      </Frame>
+      <Dialog open={flow.isReportOpen} onOpenChange={flow.onReportOpenChange}>
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+          <DialogTitle className="sr-only">Report a problem</DialogTitle>
+          <ReportProblemSection />
+        </DialogContent>
+      </Dialog>
+    </>
   );
 };
 

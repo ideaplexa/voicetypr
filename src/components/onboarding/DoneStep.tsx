@@ -3,6 +3,7 @@ import { FrameHeading, FrameKeys, PrimaryButton, QuietButton } from "@/component
 import { WhatsShared } from "@/components/WhatsShared";
 import { isMacOS } from "@/lib/platform";
 import { BatteryFull, Compass, Search, Wifi } from "lucide-react";
+import type { ReactNode } from "react";
 
 /** 13 Done (13b after buying or for a device that already has access): where Voicetypr lives and the shortcut. */
 export function DoneStep({
@@ -13,6 +14,7 @@ export function DoneStep({
   saving,
   onFinish,
   onSeeCapabilities,
+  notice,
 }: {
   title: string;
   /** What access they have, before where Voicetypr lives. */
@@ -23,6 +25,8 @@ export function DoneStep({
   onFinish: () => void;
   /** Finishes setup and opens the capabilities page. */
   onSeeCapabilities: () => void;
+  /** Why finishing failed and how to go on. */
+  notice?: ReactNode;
 }) {
   const now = new Date();
   const clock = now.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
@@ -48,6 +52,7 @@ export function DoneStep({
         <FrameKeys caps={caps} />
         in any app to dictate.
       </p>
+      {notice}
       <div className="flex flex-col items-center gap-3">
         <PrimaryButton disabled={saving} onClick={onFinish}>Start using Voicetypr</PrimaryButton>
         <QuietButton className="text-sage hover:text-sage" disabled={saving} onClick={onSeeCapabilities}>

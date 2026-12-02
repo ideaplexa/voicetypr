@@ -17,6 +17,7 @@ export function SetupStep({
   isRequestingPermission,
   onRequest,
   editor,
+  notice,
   onChangeShortcut,
   onSkipAccessibility,
   onNext,
@@ -32,6 +33,8 @@ export function SetupStep({
   onRequest: (type: "microphone" | "accessibility") => void | Promise<void>;
   /** The shortcut editor while the user is changing it. */
   editor: ReactNode;
+  /** Why saving the shortcut failed and how to go on. */
+  notice?: ReactNode;
   onChangeShortcut: () => void;
   onSkipAccessibility: () => void;
   onNext: () => void;
@@ -105,6 +108,7 @@ export function SetupStep({
           <PrimaryButton disabled={nextDisabled || saving} onClick={onNext}>Continue</PrimaryButton>
         </>
       )}
+      {notice}
     </section>
   );
 }

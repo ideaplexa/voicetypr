@@ -81,8 +81,13 @@ export function AppContainer() {
   // Finishing onboarding while the engine still downloads opens the app; the
   // download carries on and Home shows what is still needed.
   const [finishedOnboarding, setFinishedOnboarding] = useState(false);
+  // Set when finishing setup could not be saved and the user opened the app anyway.
+  const [openedWithoutFinishing, setOpenedWithoutFinishing] = useState(false);
+  if (openedWithoutFinishing && settings?.onboarding_completed === true) {
+    setOpenedWithoutFinishing(false);
+  }
   const showOnboarding = Boolean(
-    settings?.onboarding_completed === false ||
+    (settings?.onboarding_completed === false && !openedWithoutFinishing) ||
     forceShowOnboarding ||
     (modelAvailability.hasModels === false && !finishedOnboarding),
   );
@@ -124,6 +129,11 @@ export function AppContainer() {
             setForceShowOnboarding(false);
             refreshSettings();
             void modelAvailability.checkModels();
+          }}
+          onOpenAnyway={() => {
+            setOpenedWithoutFinishing(true);
+            setFinishedOnboarding(true);
+            setForceShowOnboarding(false);
           }}
           licenseStatus={licenseStatus}
           licenseCheckFailed={checkFailed}

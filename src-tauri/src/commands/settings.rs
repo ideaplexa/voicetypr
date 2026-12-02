@@ -1229,12 +1229,8 @@ pub async fn save_settings(
 #[tauri::command]
 pub async fn set_global_shortcut(app: AppHandle, shortcut: String) -> Result<(), String> {
     log::info!(
-        "Updating global shortcut to: {}",
-        if shortcut.is_empty() {
-            "<clear>"
-        } else {
-            &shortcut
-        }
+        "Updating global shortcut ({})",
+        if shortcut.is_empty() { "clear" } else { "set" }
     );
 
     if shortcut.len() > 100 {
