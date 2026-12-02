@@ -73,7 +73,7 @@ export function ReadinessRemotePanel({
       </div>
 
       <Card className="rounded-2xl border border-border bg-card py-0 shadow-sm">
-        <ScrollArea className="h-[320px]">
+        <ScrollArea className="h-[clamp(160px,calc(100vh-440px),320px)]">
           <div className="flex flex-col gap-3 p-4">
             {isLoadingRemoteServers && remoteServers.length === 0 ? (
               <LoadingState label="Checking remote servers" />
