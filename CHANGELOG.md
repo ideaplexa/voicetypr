@@ -1,3 +1,12 @@
+## 2.0.14 (2026-12-02)
+
+### Bug Fixes
+
+* **onboarding:** the hotkey field refuses a lone letter or ` as soon as it is pressed and says to add Ctrl, Alt or Shift, or use a function key such as F9. Before, Save hotkey failed with "Failed to continue onboarding" and setup could not go on with that key
+* **onboarding:** when the hotkey can't be saved, setup says why and offers to continue with the default hotkey (Ctrl+Shift+Space, or Cmd+Shift+Space on macOS) or to report the problem; if even the default can't be saved, setup still moves on and points to Settings → Recording
+* **onboarding:** when setup can't save where dictation runs, or can't save that it is finished, it names the problem instead of showing a generic error. If finishing fails after your privacy choices were saved, "Open Voicetypr anyway" opens the app, and setup shows again at the next launch
+* **onboarding:** Report a problem opens the report form during setup
+
 ## 2.0.13 (2026-11-29)
 
 ### Bug Fixes
