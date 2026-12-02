@@ -405,7 +405,9 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
                 ? "Click Start using Voicetypr to try again, or open Voicetypr now. Until setup is saved, some things such as choosing a microphone may not work, and setup will show again next time."
                 : "Click Start using Voicetypr to try again. If this keeps happening, send us a report.",
               flow.onOpenAnyway ? (
-                <Button variant="outline" onClick={flow.onOpenAnyway}>Open Voicetypr anyway</Button>
+                <Button variant="outline" disabled={flow.isSavingCompletion} onClick={flow.onOpenAnyway}>
+                  Open Voicetypr anyway
+                </Button>
               ) : null,
             )}
           />

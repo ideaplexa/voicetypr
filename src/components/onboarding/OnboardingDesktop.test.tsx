@@ -341,8 +341,12 @@ describe("OnboardingDesktop", () => {
 
       expect(await screen.findByText("Voicetypr couldn’t save that setup is finished.")).toBeInTheDocument();
       expect(onCompleteMock).not.toHaveBeenCalled();
+      const consent = screen.getByRole("checkbox", { name: /share anonymous crash reports and usage numbers/i });
+      const changedTo = !(consent as HTMLInputElement).checked;
+      await user.click(consent);
       await user.click(screen.getByRole("button", { name: /open voicetypr anyway/i }));
-      expect(onOpenAnyway).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(onOpenAnyway).toHaveBeenCalledTimes(1));
+      expect(invokeMock).toHaveBeenLastCalledWith("set_telemetry_consent", { enabled: changedTo });
     });
   });
 

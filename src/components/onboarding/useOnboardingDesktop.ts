@@ -721,11 +721,30 @@ export function useOnboardingDesktop({
       toast.error("Voicetypr couldn’t save a shortcut. Check it later in Settings → Shortcuts.");
     }
     setHotkeyHydrated(true);
-    setHotkey(saved || fallback);
+    // On failure show the last saved shortcut, which is what the engine still binds.
+    setHotkey(saved || settings?.hotkey || fallback);
     setCapturedBareModifier(null);
-    setHoldToTalk(false);
+    if (saved) setHoldToTalk(false);
     setStepError(null);
-    setCurrentStep(after("shortcut"));
+    // A late answer never undoes the user going Back meanwhile.
+    setCurrentStep((step) => (step === "shortcut" ? after("shortcut") : step));
+  };
+
+  // Saves the privacy choice as it is now before leaving, so a box changed
+  // after the failed finish is never lost.
+  const openAnyway = async () => {
+    setIsSavingCompletion(true);
+    try {
+      if (consentRequired) await invoke("set_telemetry_consent", { enabled: telemetryOptIn });
+    } catch (error) {
+      log.error(`Saving the privacy choice failed (${describeSaveError(error).kind})`);
+      setCanOpenAnyway(false);
+      setStepError("Voicetypr couldn’t save your privacy choice.");
+      return;
+    } finally {
+      setIsSavingCompletion(false);
+    }
+    onOpenAnyway?.();
   };
 
   const handleGpuToggle = async (checked: boolean) => {
@@ -1034,7 +1053,7 @@ export function useOnboardingDesktop({
     stepError: isEditingHotkey ? null : stepError,
     isReportOpen,
     onReportOpenChange: setIsReportOpen,
-    onOpenAnyway: canOpenAnyway ? onOpenAnyway : undefined,
+    onOpenAnyway: canOpenAnyway && onOpenAnyway ? () => void openAnyway() : undefined,
     telemetryOptIn,
     consentRequired,
     isSavingCompletion,
