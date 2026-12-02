@@ -115,6 +115,7 @@ export function useOnboardingDesktop({
   const [holdToTalk, setHoldToTalk] = useState(false);
   const [stepError, setStepError] = useState<string | null>(null);
   const [isReportOpen, setIsReportOpen] = useState(false);
+  const [canOpenAnyway, setCanOpenAnyway] = useState(false);
   const [cloudModelSetup, setCloudModelSetup] = useState<string | null>(null);
   const [isSavingCloudKey, setIsSavingCloudKey] = useState(false);
   const [hotkeyHydrated, setHotkeyHydrated] = useState(() => Boolean(settings?.hotkey));
@@ -577,6 +578,7 @@ export function useOnboardingDesktop({
   const completeOnboarding = async () => {
     setIsSavingCompletion(true);
     onCompletionStart?.();
+    let privacySaved = false;
     try {
       // Persist privacy choices before publishing onboarding completion. The
       // settings context updates optimistically, so setting onboarding_completed
@@ -586,6 +588,7 @@ export function useOnboardingDesktop({
       await invoke("set_product_analytics_consent", {
         enabled: analyticsOptIn,
       });
+      privacySaved = true;
 
       await updateSettings({ onboarding_completed: true }, { publishAfterSave: true });
 
@@ -600,7 +603,14 @@ export function useOnboardingDesktop({
     } catch (error) {
       onCompletionError?.();
       log.error(`Failed to complete onboarding (${describeSaveError(error).kind})`);
-      setStepError("Voicetypr couldn't save that setup is finished.");
+      // Leaving setup is offered only once the privacy choices are saved, so an
+      // opt-out is never lost on the way into the app.
+      setCanOpenAnyway(privacySaved);
+      setStepError(
+        privacySaved
+          ? "Voicetypr couldn't save that setup is finished."
+          : "Voicetypr couldn't save your privacy choices.",
+      );
     } finally {
       setIsSavingCompletion(false);
     }
@@ -818,7 +828,9 @@ export function useOnboardingDesktop({
     hotkey,
     holdToTalk,
     capturedBareModifier,
-    stepError,
+    // Hidden while the hotkey editor captures keys, so Report a problem never
+    // opens behind an editor that swallows typing.
+    stepError: isEditingHotkey ? null : stepError,
     onContinueWithDefaultHotkey: () => {
       void continueWithDefaultHotkey();
     },
@@ -845,6 +857,6 @@ export function useOnboardingDesktop({
     onTelemetryChange: setTelemetryOptIn,
     onAnalyticsChange: setAnalyticsOptIn,
     completeOnboarding,
-    onOpenAnyway,
+    onOpenAnyway: canOpenAnyway ? onOpenAnyway : undefined,
   };
 }

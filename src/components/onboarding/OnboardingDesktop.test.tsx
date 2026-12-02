@@ -264,7 +264,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue with/i }));
 
     await screen.findByRole("heading", { name: /you're all set/i });
-    expect(screen.getByText(/couldn't save your hotkey/i)).toBeInTheDocument();
+    expect(screen.getByText(/couldn't confirm your hotkey/i)).toBeInTheDocument();
   });
 
   it("names the problem when leaving the readiness step fails", async () => {
@@ -293,6 +293,33 @@ describe("OnboardingDesktop", () => {
     expect(screen.queryByText(/failed to continue onboarding/i)).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /report a problem/i }));
     expect(await screen.findByText("Report a problem form")).toBeInTheDocument();
+  });
+
+  it("does not offer to open Voicetypr while the privacy choices are unsaved", async () => {
+    const user = userEvent.setup();
+    renderOnboarding();
+
+    await user.click(screen.getByRole("button", { name: /start setup/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await screen.findByRole("heading", { name: /you're all set/i });
+
+    invokeMock.mockImplementation((command: string) =>
+      command === "set_telemetry_consent"
+        ? Promise.reject("consent store unavailable")
+        : Promise.resolve(null),
+    );
+    await user.click(screen.getByRole("button", { name: /start using voicetypr/i }));
+
+    expect(
+      await screen.findByText("Voicetypr couldn't save your privacy choices."),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /open voicetypr anyway/i }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /report a problem/i })).toBeInTheDocument();
   });
 
   it("lets the user open Voicetypr when finishing setup cannot be saved", async () => {

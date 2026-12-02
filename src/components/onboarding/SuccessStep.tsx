@@ -30,7 +30,8 @@ export function SuccessStep({
   onAnalyticsChange: (checked: boolean) => void;
   onComplete: () => void | Promise<void>;
   finishError: string | null;
-  onOpenAnyway: () => void;
+  /** Offered only when the privacy choices are saved. */
+  onOpenAnyway?: () => void;
   onReportProblem: () => void;
 }) {
   return (
@@ -55,7 +56,7 @@ export function SuccessStep({
               </>
             )
           ) : !hotkey ? (
-            <>Voicetypr couldn't save your hotkey. Check it in Settings → Recording.</>
+            <>Voicetypr couldn't confirm your hotkey. Check it in Settings → Recording.</>
           ) : holdToTalk ? (
             <>Hold {formatHotkey(hotkey)} anywhere to start recording; release to stop.</>
           ) : (
@@ -103,11 +104,17 @@ export function SuccessStep({
       {finishError ? (
         <StepErrorAlert
           title={finishError}
-          description="Click Start using Voicetypr to try again, or open Voicetypr now. Setup may show again the next time you open it. If this keeps happening, send us a report."
+          description={
+            onOpenAnyway
+              ? "Click Start using Voicetypr to try again, or open Voicetypr now. Until setup is saved, some things such as choosing a microphone may not work, and setup will show again next time. If this keeps happening, send us a report."
+              : "Click Start using Voicetypr to try again. If this keeps happening, send us a report."
+          }
           actions={
-            <Button size="sm" variant="outline" onClick={onOpenAnyway}>
-              Open Voicetypr anyway
-            </Button>
+            onOpenAnyway ? (
+              <Button size="sm" variant="outline" onClick={onOpenAnyway}>
+                Open Voicetypr anyway
+              </Button>
+            ) : null
           }
           onReportProblem={onReportProblem}
         />
