@@ -3,7 +3,7 @@
 //! small or highly scaled display. Windows only: on macOS the monitor lookup
 //! is not safe off the main thread and the window manager already keeps
 //! windows clear of the Dock.
-use tauri::{PhysicalPosition, PhysicalSize, WebviewWindow};
+use tauri::{LogicalSize, PhysicalPosition, PhysicalSize, WebviewWindow};
 
 /// The design content size of the main window in logical pixels, matching
 /// `tauri.conf.json`.
@@ -18,25 +18,32 @@ struct Rect {
     height: f64,
 }
 
-/// What to apply, in physical pixels: the minimum content size, a new content
-/// size when the frame must shrink and a new frame origin when it must move.
+/// What to apply, in physical pixels: a new content size with its minimum
+/// when the frame must shrink or may grow back, and a new frame origin when
+/// it must move.
+#[derive(Debug, PartialEq)]
+struct Resize {
+    inner: (f64, f64),
+    minimum: (f64, f64),
+}
+
 #[derive(Debug, PartialEq)]
 struct Fit {
-    minimum: (f64, f64),
-    size: Option<(f64, f64)>,
+    size: Option<Resize>,
     origin: Option<(f64, f64)>,
 }
 
 /// How a window whose frame is `outer` (with `chrome` between its frame and
-/// its content) comes to lie inside `work`. The minimum is the design size
-/// where the work area and the current size allow, so it returns once the
-/// window is on a larger screen. `None` when the work area is unusable.
+/// its content) comes to lie inside `work`. A window below the design size
+/// grows back to it where the work area allows, so a minimum lowered on a
+/// small screen returns on a larger one. `None` when the work area is
+/// unusable.
 fn fitted(work: Rect, outer: Rect, chrome: (f64, f64), design: (f64, f64)) -> Option<Fit> {
     if work.width <= chrome.0 || work.height <= chrome.1 {
         return None;
     }
-    let width = outer.width.min(work.width);
-    let height = outer.height.min(work.height);
+    let width = outer.width.max(design.0 + chrome.0).min(work.width);
+    let height = outer.height.max(design.1 + chrome.1).min(work.height);
     let inner = ((width - chrome.0).floor(), (height - chrome.1).floor());
     let clamp = |at: f64, size: f64, start: f64, span: f64| at.max(start).min(start + span - size);
     let origin = (
@@ -44,8 +51,10 @@ fn fitted(work: Rect, outer: Rect, chrome: (f64, f64), design: (f64, f64)) -> Op
         clamp(outer.y, height, work.y, work.height),
     );
     Some(Fit {
-        minimum: (design.0.min(inner.0), design.1.min(inner.1)),
-        size: (width < outer.width || height < outer.height).then_some(inner),
+        size: (width != outer.width || height != outer.height).then_some(Resize {
+            inner,
+            minimum: (design.0.min(inner.0), design.1.min(inner.1)),
+        }),
         origin: (origin != (outer.x, outer.y)).then_some(origin),
     })
 }
@@ -84,38 +93,34 @@ pub fn fit_to_work_area(window: &WebviewWindow) {
                 outer.height.saturating_sub(inner.height) as f64,
             ),
             ((DESIGN.0 * scale).round(), (DESIGN.1 * scale).round()),
+            scale,
         ))
     })
     .flatten();
-    let Some((work, outer, chrome, design)) = measured else {
+    let Some((work, outer, chrome, design, scale)) = measured else {
         return;
     };
-    let Some(Fit {
-        minimum,
-        size,
-        origin,
-    }) = fitted(work, outer, chrome, design)
-    else {
+    let Some(Fit { size, origin }) = fitted(work, outer, chrome, design) else {
         log::warn!("Skipped fitting the main window: no usable work area");
         return;
     };
-    let minimum_set = window
-        .set_min_size(Some(PhysicalSize::new(minimum.0 as u32, minimum.1 as u32)))
-        .is_ok();
     if size.is_none() && origin.is_none() {
         return;
     }
-    let resized = size.is_none_or(|(width, height)| {
+    let resized = size.is_none_or(|Resize { inner, minimum }| {
         window
-            .set_size(PhysicalSize::new(width as u32, height as u32))
+            .set_min_size(Some(LogicalSize::new(minimum.0 / scale, minimum.1 / scale)))
             .is_ok()
+            && window
+                .set_size(PhysicalSize::new(inner.0 as u32, inner.1 as u32))
+                .is_ok()
     });
     let moved = origin.is_none_or(|(x, y)| {
         window
             .set_position(PhysicalPosition::new(x as i32, y as i32))
             .is_ok()
     });
-    if minimum_set && resized && moved {
+    if resized && moved {
         log::info!("Main window moved inside the work area");
     } else {
         log::warn!("Could not move the main window inside the work area");
@@ -156,7 +161,6 @@ mod tests {
         let fit = fitted(work(3840.0, 2088.0), centred, CHROME, DESIGN_150).unwrap();
         assert_eq!(fit.size, None);
         assert_eq!(fit.origin, None);
-        assert_eq!(fit.minimum, DESIGN_150);
     }
 
     #[test]
@@ -167,14 +171,14 @@ mod tests {
             ..FRAME
         };
         let fit = fitted(work(1920.0, 1008.0), centred, CHROME, DESIGN_150).unwrap();
-        let (width, height) = fit.size.expect("the window must shrink");
+        let Resize { inner, minimum } = fit.size.expect("the window must shrink");
         let (_, y) = fit.origin.expect("the window must move up");
-        assert_eq!(width, 1500.0);
+        assert_eq!(inner.0, 1500.0);
         assert!(
-            y >= 0.0 && y + height + CHROME.1 <= 1008.0,
+            y >= 0.0 && y + inner.1 + CHROME.1 <= 1008.0,
             "the bottom row would sit under the taskbar"
         );
-        assert_eq!(fit.minimum, (width, height));
+        assert_eq!(minimum, inner);
     }
 
     #[test]
@@ -190,19 +194,22 @@ mod tests {
     }
 
     #[test]
-    fn the_design_minimum_returns_on_a_larger_screen() {
+    fn a_shrunk_window_grows_back_to_the_design_size_on_a_larger_screen() {
         let small = fitted(work(1920.0, 1008.0), FRAME, CHROME, DESIGN_150).unwrap();
-        let (width, height) = small.size.unwrap();
-        let shrunk = Rect {
-            width: width + CHROME.0,
-            height: height + CHROME.1,
+        let shrunk = small.size.unwrap().inner;
+        let low = Rect {
+            width: shrunk.0 + CHROME.0,
+            height: shrunk.1 + CHROME.1,
             ..FRAME
         };
-        let large = fitted(work(3840.0, 2088.0), shrunk, CHROME, DESIGN_150).unwrap();
-        assert_eq!(large.size, None);
-        assert_eq!(large.minimum, (width, height));
-        let full = fitted(work(3840.0, 2088.0), FRAME, CHROME, DESIGN_150).unwrap();
-        assert_eq!(full.minimum, DESIGN_150);
+        let large = fitted(work(3840.0, 2088.0), low, CHROME, DESIGN_150).unwrap();
+        assert_eq!(
+            large.size,
+            Some(Resize {
+                inner: DESIGN_150,
+                minimum: DESIGN_150,
+            })
+        );
     }
 
     #[test]
