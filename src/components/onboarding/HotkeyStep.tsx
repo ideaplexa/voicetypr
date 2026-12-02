@@ -1,10 +1,17 @@
 import { HotkeyInput, type BareModifierSpec } from "@/components/HotkeyInput";
-import { OnboardingPanel, StepFooter } from "@/components/onboarding/OnboardingChrome";
 import {
+  OnboardingPanel,
+  StepErrorAlert,
+  StepFooter,
+} from "@/components/onboarding/OnboardingChrome";
+import {
+  DEFAULT_HOTKEY,
   formatBareModifierLabel,
   ONBOARDING_HOTKEY_VALIDATION,
 } from "@/components/onboarding/onboardingTypes";
+import { formatPrimaryHotkeyLabel } from "@/lib/shortcut-display";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import { Info, Keyboard } from "lucide-react";
@@ -17,6 +24,10 @@ export function HotkeyStep({
   onEditingChange,
   onBareModifier,
   onHoldToTalkChange,
+  saveError,
+  saving,
+  onContinueWithDefaultHotkey,
+  onReportProblem,
   onBack,
   onNext,
   nextDisabled,
@@ -28,6 +39,11 @@ export function HotkeyStep({
   onEditingChange: (editing: boolean) => void;
   onBareModifier: (spec: BareModifierSpec) => void;
   onHoldToTalkChange: (checked: boolean) => void;
+  saveError: string | null;
+  /** A hotkey is being saved; the step waits for it. */
+  saving: boolean;
+  onContinueWithDefaultHotkey: () => void;
+  onReportProblem: () => void;
   onBack: () => void;
   onNext: () => void | Promise<void>;
   nextDisabled: boolean;
@@ -39,8 +55,9 @@ export function HotkeyStep({
       footer={
         <StepFooter
           onBack={onBack}
+          backDisabled={saving}
           onNext={onNext}
-          nextDisabled={nextDisabled}
+          nextDisabled={nextDisabled || saving}
           nextLabel="Save hotkey"
         />
       }
@@ -93,11 +110,28 @@ export function HotkeyStep({
             )
           ) : null}
           <div className="flex items-center gap-3">
-            <Switch id="hold-to-talk" checked={holdToTalk} onCheckedChange={onHoldToTalkChange} />
+            <Switch id="hold-to-talk" checked={holdToTalk} disabled={saving} onCheckedChange={onHoldToTalkChange} />
             <label htmlFor="hold-to-talk" className="text-sm cursor-pointer select-none">
               Hold to talk (push-to-talk)
             </label>
           </div>
+          {saveError ? (
+            <StepErrorAlert
+              title={saveError}
+              description="Pick another hotkey above, or continue with the default and change it later in Settings → Recording. If this keeps happening, send us a report."
+              actions={
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={saving}
+                  onClick={onContinueWithDefaultHotkey}
+                >
+                  Continue with {formatPrimaryHotkeyLabel(null, DEFAULT_HOTKEY)}
+                </Button>
+              }
+              onReportProblem={onReportProblem}
+            />
+          ) : null}
         </CardContent>
       </Card>
     </OnboardingPanel>

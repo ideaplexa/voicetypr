@@ -1,4 +1,8 @@
-import { OnboardingPanel, StepFooter } from "@/components/onboarding/OnboardingChrome";
+import {
+  OnboardingPanel,
+  StepErrorAlert,
+  StepFooter,
+} from "@/components/onboarding/OnboardingChrome";
 import {
   ReadinessCloudPanel,
   type ReadinessCloudPanelProps,
@@ -18,6 +22,8 @@ export interface ReadinessStepProps {
   onBack: () => void;
   onNext: () => void | Promise<void>;
   nextDisabled: boolean;
+  continueError: string | null;
+  onReportProblem: () => void;
   local: ReadinessLocalPanelProps;
   cloud: ReadinessCloudPanelProps;
   remote: ReadinessRemotePanelProps;
@@ -28,6 +34,8 @@ export function ReadinessStep({
   onBack,
   onNext,
   nextDisabled,
+  continueError,
+  onReportProblem,
   local,
   cloud,
   remote,
@@ -50,6 +58,16 @@ export function ReadinessStep({
       {sourceType === "cloud" ? <ReadinessCloudPanel {...cloud} /> : null}
 
       {sourceType === "remote" ? <ReadinessRemotePanel {...remote} /> : null}
+
+      {continueError ? (
+        <div className="mx-auto mt-4 w-full max-w-xl">
+          <StepErrorAlert
+            title={continueError}
+            description="Click Continue to try again. If this keeps happening, send us a report."
+            onReportProblem={onReportProblem}
+          />
+        </div>
+      ) : null}
     </OnboardingPanel>
   );
 }

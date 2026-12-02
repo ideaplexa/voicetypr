@@ -5,6 +5,8 @@ import { ReadinessStep } from "@/components/onboarding/ReadinessStep";
 import { SourceStep } from "@/components/onboarding/SourceStep";
 import { SuccessStep } from "@/components/onboarding/SuccessStep";
 import { WelcomeStep } from "@/components/onboarding/WelcomeStep";
+import { ReportProblemSection } from "@/components/sections/ReportProblemSection";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { sourceLabel, type OnboardingDesktopProps } from "@/components/onboarding/onboardingTypes";
 import { useOnboardingDesktop } from "@/components/onboarding/useOnboardingDesktop";
 
@@ -33,12 +35,18 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     onEditingChange,
     onBareModifier,
     onHoldToTalkChange,
+    stepError,
+    isSavingHotkey,
+    onContinueWithDefaultHotkey,
+    isReportOpen,
+    onReportOpenChange,
     telemetryOptIn,
     analyticsOptIn,
     isSavingCompletion,
     onTelemetryChange,
     onAnalyticsChange,
     completeOnboarding,
+    onOpenAnyway,
   } = useOnboardingDesktop(props);
 
   return (
@@ -85,6 +93,8 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             onBack={handleBack}
             onNext={handleNext}
             nextDisabled={nextDisabled}
+            continueError={stepError}
+            onReportProblem={() => onReportOpenChange(true)}
             local={local}
             cloud={cloud}
             remote={remote}
@@ -100,6 +110,10 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             onEditingChange={onEditingChange}
             onBareModifier={onBareModifier}
             onHoldToTalkChange={onHoldToTalkChange}
+            saveError={stepError}
+            saving={isSavingHotkey}
+            onContinueWithDefaultHotkey={onContinueWithDefaultHotkey}
+            onReportProblem={() => onReportOpenChange(true)}
             onBack={handleBack}
             onNext={handleNext}
             nextDisabled={nextDisabled}
@@ -117,9 +131,19 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             onTelemetryChange={onTelemetryChange}
             onAnalyticsChange={onAnalyticsChange}
             onComplete={completeOnboarding}
+            finishError={stepError}
+            onOpenAnyway={onOpenAnyway}
+            onReportProblem={() => onReportOpenChange(true)}
           />
         )}
       </main>
+
+      <Dialog open={isReportOpen} onOpenChange={onReportOpenChange}>
+        <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-2xl">
+          <DialogTitle className="sr-only">Report a problem</DialogTitle>
+          <ReportProblemSection />
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };

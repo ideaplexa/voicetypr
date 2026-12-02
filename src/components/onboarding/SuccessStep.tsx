@@ -1,4 +1,5 @@
 import type { BareModifierSpec } from "@/components/HotkeyInput";
+import { StepErrorAlert } from "@/components/onboarding/OnboardingChrome";
 import { formatBareModifierLabel } from "@/components/onboarding/onboardingTypes";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -15,6 +16,9 @@ export function SuccessStep({
   onTelemetryChange,
   onAnalyticsChange,
   onComplete,
+  finishError,
+  onOpenAnyway,
+  onReportProblem,
 }: {
   capturedBareModifier: BareModifierSpec | null;
   holdToTalk: boolean;
@@ -25,6 +29,10 @@ export function SuccessStep({
   onTelemetryChange: (checked: boolean) => void;
   onAnalyticsChange: (checked: boolean) => void;
   onComplete: () => void | Promise<void>;
+  finishError: string | null;
+  /** Offered only when the privacy choices are saved. */
+  onOpenAnyway?: () => void;
+  onReportProblem: () => void;
 }) {
   return (
     <section className="mx-auto flex w-full max-w-xl flex-col items-center gap-6 text-center">
@@ -47,6 +55,8 @@ export function SuccessStep({
                 recording.
               </>
             )
+          ) : !hotkey ? (
+            <>Voicetypr couldn't confirm your hotkey. Check it in Settings → Recording.</>
           ) : holdToTalk ? (
             <>Hold {formatHotkey(hotkey)} anywhere to start recording; release to stop.</>
           ) : (
@@ -64,6 +74,7 @@ export function SuccessStep({
           <input
             type="checkbox"
             checked={telemetryOptIn}
+            disabled={isSavingCompletion}
             onChange={(event) => onTelemetryChange(event.target.checked)}
             className="mt-0.5 size-4 shrink-0 accent-[var(--sage)]"
           />
@@ -80,6 +91,7 @@ export function SuccessStep({
           <input
             type="checkbox"
             checked={analyticsOptIn}
+            disabled={isSavingCompletion}
             onChange={(event) => onAnalyticsChange(event.target.checked)}
             className="mt-0.5 size-4 shrink-0 accent-[var(--sage)]"
           />
@@ -90,6 +102,30 @@ export function SuccessStep({
           </span>
         </label>
       </div>
+
+      {finishError ? (
+        <StepErrorAlert
+          title={finishError}
+          description={
+            onOpenAnyway
+              ? "Click Start using Voicetypr to try again, or open Voicetypr now. Until setup is saved, some things such as choosing a microphone may not work, and setup will show again next time. If this keeps happening, send us a report."
+              : "Click Start using Voicetypr to try again. If this keeps happening, send us a report."
+          }
+          actions={
+            onOpenAnyway ? (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={isSavingCompletion}
+                onClick={onOpenAnyway}
+              >
+                Open Voicetypr anyway
+              </Button>
+            ) : null
+          }
+          onReportProblem={onReportProblem}
+        />
+      ) : null}
 
       <Button size="lg" disabled={isSavingCompletion} onClick={() => void onComplete()}>
         {isSavingCompletion ? <Spinner /> : null}

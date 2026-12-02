@@ -1,7 +1,9 @@
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import {
+  AlertCircle,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -63,6 +65,7 @@ export function OnboardingPanel({
 
 export function StepFooter({
   onBack,
+  backDisabled,
   onNext,
   nextDisabled,
   nextLabel,
@@ -70,6 +73,7 @@ export function StepFooter({
   skipLabel,
 }: {
   onBack: () => void;
+  backDisabled?: boolean;
   onNext: () => void | Promise<void>;
   nextDisabled?: boolean;
   nextLabel: string;
@@ -78,7 +82,7 @@ export function StepFooter({
 }) {
   return (
     <div className="flex items-center justify-between gap-4">
-      <Button variant="outline" onClick={onBack}>
+      <Button variant="outline" disabled={backDisabled} onClick={onBack}>
         <ChevronLeft />
         Back
       </Button>
@@ -94,6 +98,35 @@ export function StepFooter({
         </Button>
       </div>
     </div>
+  );
+}
+
+/** A setup step that failed: what went wrong, what to do next, and a way to tell us. */
+export function StepErrorAlert({
+  title,
+  description,
+  actions,
+  onReportProblem,
+}: {
+  title: string;
+  description: string;
+  actions?: ReactNode;
+  onReportProblem: () => void;
+}) {
+  return (
+    <Alert variant="destructive" className="text-left">
+      <AlertCircle className="size-4" />
+      <AlertTitle>{title}</AlertTitle>
+      <AlertDescription>
+        <p>{description}</p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          {actions}
+          <Button size="sm" variant="ghost" onClick={onReportProblem}>
+            Report a problem
+          </Button>
+        </div>
+      </AlertDescription>
+    </Alert>
   );
 }
 
