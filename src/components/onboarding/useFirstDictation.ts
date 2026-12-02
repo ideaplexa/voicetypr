@@ -82,7 +82,7 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
     const { epoch } = session.current;
     session.current.stopQueued = false;
     session.current.cancelQueued = false;
-    session.current.attempt++;
+    const attempt = ++session.current.attempt;
     setProblem(null);
     move("starting");
     try {
@@ -98,10 +98,10 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
       move("listening");
       if (session.current.stopQueued) await stop();
     } catch (error) {
-      if (epoch !== session.current.epoch) return;
+      if (epoch !== session.current.epoch || attempt !== session.current.attempt) return;
       move("idle");
       const allowed = await invoke<TryAllowance>("get_onboarding_try").catch(() => null);
-      if (epoch !== session.current.epoch) return;
+      if (epoch !== session.current.epoch || attempt !== session.current.attempt) return;
       keepAllowance(allowed);
       if (allowed?.kind !== "usedUp") setProblem(typeof error === "string" ? error : "Could not start dictation. Try again.");
     }

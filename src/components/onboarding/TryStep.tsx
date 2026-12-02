@@ -119,7 +119,15 @@ export function TryStep({
       {problem && !micOff ? (
         <div role="alert" className="flex items-center gap-3 self-stretch rounded-[14px] bg-warn-bg px-4 py-3 text-left text-sm text-warn">
           <p className="flex-1">{problem}</p>
-          <SecondaryButton onClick={dismissProblem}>Try again</SecondaryButton>
+          <SecondaryButton
+            onClick={() => {
+              if (!holdToTalk) return void start();
+              dismissProblem();
+              document.getElementById("try-hold")?.focus();
+            }}
+          >
+            Try again
+          </SecondaryButton>
         </div>
       ) : null}
       <div
@@ -140,9 +148,18 @@ export function TryStep({
       {clickToTalk ? (
         holdToTalk ? (
           <QuietButton
+            id="try-hold"
             onPointerDown={() => void start()}
             onPointerUp={() => void stop()}
+            onPointerCancel={() => void stop()}
             onPointerLeave={() => { if (listening) void stop(); }}
+            onKeyDown={(event) => {
+              if ((event.key === " " || event.key === "Enter") && !event.repeat) {
+                event.preventDefault();
+                void start();
+              }
+            }}
+            onKeyUp={(event) => { if (event.key === " " || event.key === "Enter") void stop(); }}
           >
             Or press and hold here
           </QuietButton>
