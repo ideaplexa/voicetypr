@@ -40,7 +40,7 @@ export function HotkeyStep({
   onBareModifier: (spec: BareModifierSpec) => void;
   onHoldToTalkChange: (checked: boolean) => void;
   saveError: string | null;
-  /** The default hotkey is being saved; the step waits for it. */
+  /** A hotkey is being saved; the step waits for it. */
   saving: boolean;
   onContinueWithDefaultHotkey: () => void;
   onReportProblem: () => void;
@@ -110,7 +110,7 @@ export function HotkeyStep({
             )
           ) : null}
           <div className="flex items-center gap-3">
-            <Switch id="hold-to-talk" checked={holdToTalk} onCheckedChange={onHoldToTalkChange} />
+            <Switch id="hold-to-talk" checked={holdToTalk} disabled={saving} onCheckedChange={onHoldToTalkChange} />
             <label htmlFor="hold-to-talk" className="text-sm cursor-pointer select-none">
               Hold to talk (push-to-talk)
             </label>
