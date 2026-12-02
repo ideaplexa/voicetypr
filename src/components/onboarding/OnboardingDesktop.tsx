@@ -139,7 +139,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
       </main>
 
       <Dialog open={isReportOpen} onOpenChange={onReportOpenChange}>
-        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+        <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-2xl">
           <DialogTitle className="sr-only">Report a problem</DialogTitle>
           <ReportProblemSection />
         </DialogContent>
