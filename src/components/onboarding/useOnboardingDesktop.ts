@@ -14,6 +14,7 @@ import { useMicrophonePermission } from "@/hooks/useMicrophonePermission";
 import { getCloudProviderByModel, isCloudEngine } from "@/lib/cloudProviders";
 import { createLogger } from "@/lib/logger";
 import { isMacOS } from "@/lib/platform";
+import { loadEffectivePrimaryShortcut } from "@/lib/primary-shortcut";
 import { findActivePrimaryBinding } from "@/lib/shortcut-display";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -25,7 +26,7 @@ import type {
   ShortcutBinding,
   ShortcutSettings,
 } from "@/types/shortcuts";
-import { isCloudModel, isLocalModel, type AppSettings, type ModelInfo } from "@/types";
+import { isCloudModel, isLocalModel, type ModelInfo } from "@/types";
 import { useOfflinePreparation } from "@/components/onboarding/useOfflinePreparation";
 import type { StartingPolishStyle } from "@/components/onboarding/UseStep";
 
@@ -726,24 +727,21 @@ export function useOnboardingDesktop({
       setCapturedBareModifier(null);
       setHoldToTalk(false);
     } else {
-      // Show what the engine binds now: a saved combo wins, then a bare-modifier
-      // primary, then the fallback (engine_host::rebuild_engine_bindings).
+      // Show what the engine binds now, key and mode, as it resolves them.
       try {
-        const [stored, shortcutSettings] = await Promise.all([
-          invoke<AppSettings>("get_settings"),
-          invoke<ShortcutSettings>("get_shortcut_settings"),
-        ]);
-        const primary = findActivePrimaryBinding(shortcutSettings.bindings);
-        if (!stored.hotkey && primary?.modifier) {
-          setCapturedBareModifier(primary.modifier);
+        const effective = await loadEffectivePrimaryShortcut();
+        if (!effective.hotkey && effective.binding?.modifier) {
+          setCapturedBareModifier(effective.binding.modifier);
           setHotkey("");
         } else {
           setCapturedBareModifier(null);
-          setHotkey(stored.hotkey || fallback);
+          setHotkey(effective.hotkey || fallback);
         }
+        setHoldToTalk(effective.mode === "hold");
       } catch {
         setCapturedBareModifier(null);
         setHotkey(fallback);
+        setHoldToTalk(false);
       }
     }
     setStepError(null);

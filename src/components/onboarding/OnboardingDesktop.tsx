@@ -247,6 +247,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
               "Pick another shortcut, or use the default and change it later in Settings → Shortcuts.",
               <Button
                 variant="outline"
+                disabled={busy}
                 onClick={() => void run(async () => {
                   flow.onEditingChange(false);
                   await flow.chooseDefaultShortcut();
