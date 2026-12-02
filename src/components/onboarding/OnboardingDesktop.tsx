@@ -25,7 +25,7 @@ import { formatBareModifierLabel, type OnboardingDesktopProps, type Step } from 
 import { useOnboardingDesktop } from "@/components/onboarding/useOnboardingDesktop";
 import { usePolishStatus } from "@/components/polish/usePolishStatus";
 import { ReportProblemSection } from "@/components/sections/ReportProblemSection";
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/settings/SettingsButton";
 import { useSettings } from "@/contexts/SettingsContext";
 import { isMacOS } from "@/lib/platform";
@@ -431,9 +431,12 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
         {frame.body}
       </Frame>
       <Dialog open={flow.isReportOpen} onOpenChange={flow.onReportOpenChange}>
-        <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-2xl">
-          <DialogTitle className="sr-only">Report a problem</DialogTitle>
-          <ReportProblemSection />
+        <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle>Report a problem</DialogTitle>
+            <DialogDescription>Tell us what happened. We never see your audio or transcripts.</DialogDescription>
+          </DialogHeader>
+          <ReportProblemSection formOnly />
         </DialogContent>
       </Dialog>
     </>
