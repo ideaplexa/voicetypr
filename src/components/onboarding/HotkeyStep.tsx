@@ -5,9 +5,10 @@ import {
   ONBOARDING_HOTKEY_VALIDATION,
 } from "@/components/onboarding/onboardingTypes";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
-import { Info, Keyboard } from "lucide-react";
+import { AlertCircle, Info, Keyboard } from "lucide-react";
 
 export function HotkeyStep({
   hotkey,
@@ -17,6 +18,9 @@ export function HotkeyStep({
   onEditingChange,
   onBareModifier,
   onHoldToTalkChange,
+  saveError,
+  onContinueWithoutHotkey,
+  onReportProblem,
   onBack,
   onNext,
   nextDisabled,
@@ -28,6 +32,9 @@ export function HotkeyStep({
   onEditingChange: (editing: boolean) => void;
   onBareModifier: (spec: BareModifierSpec) => void;
   onHoldToTalkChange: (checked: boolean) => void;
+  saveError: string | null;
+  onContinueWithoutHotkey: () => void;
+  onReportProblem: () => void;
   onBack: () => void;
   onNext: () => void | Promise<void>;
   nextDisabled: boolean;
@@ -98,6 +105,26 @@ export function HotkeyStep({
               Hold to talk (push-to-talk)
             </label>
           </div>
+          {saveError ? (
+            <Alert variant="destructive">
+              <AlertCircle className="size-4" />
+              <AlertTitle>{saveError}</AlertTitle>
+              <AlertDescription>
+                <p>
+                  Pick another hotkey above, or continue without one and set it later in Settings →
+                  Recording. If this keeps happening, send us a report.
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <Button size="sm" variant="outline" onClick={onContinueWithoutHotkey}>
+                    Continue without a hotkey
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={onReportProblem}>
+                    Report a problem
+                  </Button>
+                </div>
+              </AlertDescription>
+            </Alert>
+          ) : null}
         </CardContent>
       </Card>
     </OnboardingPanel>

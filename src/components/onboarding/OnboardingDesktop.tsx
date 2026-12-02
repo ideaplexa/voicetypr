@@ -5,6 +5,8 @@ import { ReadinessStep } from "@/components/onboarding/ReadinessStep";
 import { SourceStep } from "@/components/onboarding/SourceStep";
 import { SuccessStep } from "@/components/onboarding/SuccessStep";
 import { WelcomeStep } from "@/components/onboarding/WelcomeStep";
+import { ReportProblemSection } from "@/components/sections/ReportProblemSection";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { sourceLabel, type OnboardingDesktopProps } from "@/components/onboarding/onboardingTypes";
 import { useOnboardingDesktop } from "@/components/onboarding/useOnboardingDesktop";
 
@@ -33,6 +35,10 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     onEditingChange,
     onBareModifier,
     onHoldToTalkChange,
+    hotkeySaveError,
+    onContinueWithoutHotkey,
+    isReportOpen,
+    onReportOpenChange,
     telemetryOptIn,
     analyticsOptIn,
     isSavingCompletion,
@@ -100,6 +106,9 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             onEditingChange={onEditingChange}
             onBareModifier={onBareModifier}
             onHoldToTalkChange={onHoldToTalkChange}
+            saveError={hotkeySaveError}
+            onContinueWithoutHotkey={onContinueWithoutHotkey}
+            onReportProblem={() => onReportOpenChange(true)}
             onBack={handleBack}
             onNext={handleNext}
             nextDisabled={nextDisabled}
@@ -120,6 +129,13 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
           />
         )}
       </main>
+
+      <Dialog open={isReportOpen} onOpenChange={onReportOpenChange}>
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+          <DialogTitle className="sr-only">Report a problem</DialogTitle>
+          <ReportProblemSection />
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };

@@ -82,6 +82,10 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => invokeMock(...args),
 }));
 
+vi.mock("@/components/sections/ReportProblemSection", () => ({
+  ReportProblemSection: () => <p>Report a problem form</p>,
+}));
+
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn((event: string, handler: (event: { payload: unknown }) => void) => {
     const handlers = eventListeners.get(event) ?? new Set();
@@ -183,6 +187,48 @@ describe("OnboardingDesktop", () => {
     );
     expect(onCompleteMock).toHaveBeenCalledTimes(1);
     expect(onCompleteMock).toHaveBeenCalledWith();
+  });
+
+  it("explains a refused hotkey and lets the user continue without one or send a report", async () => {
+    const user = userEvent.setup();
+    invokeMock.mockImplementation((command: string, args?: { shortcut?: string }) => {
+      switch (command) {
+        case "discover_remote_servers":
+        case "list_remote_servers":
+          return Promise.resolve([]);
+        case "set_global_shortcut":
+          return args?.shortcut
+            ? Promise.reject("Invalid key combination: Single-key shortcuts must be a function key")
+            : Promise.resolve(true);
+        default:
+          return Promise.resolve(null);
+      }
+    });
+    renderOnboarding();
+
+    await user.click(screen.getByRole("button", { name: /start setup/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+
+    expect(
+      await screen.findByText("Voicetypr can't use that key as a hotkey."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/failed to continue onboarding/i)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /report a problem/i }));
+    expect(await screen.findByText("Report a problem form")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+
+    await user.click(screen.getByRole("button", { name: /continue without a hotkey/i }));
+
+    await screen.findByRole("heading", { name: /you're all set/i });
+    expect(screen.getByText(/you haven't picked a hotkey yet/i)).toBeInTheDocument();
+    expect(invokeMock).toHaveBeenCalledWith("set_global_shortcut", { shortcut: "" });
+    expect(updateSettingsMock).toHaveBeenCalledWith(
+      expect.objectContaining({ hotkey: "", recording_mode: "toggle" }),
+    );
   });
 
   it("strips a stale onboarding hold binding when a combo hotkey is saved", async () => {

@@ -28,6 +28,25 @@ import { isCloudModel, isLocalModel, type ModelInfo } from "@/types";
 
 const log = createLogger("onboarding");
 
+// Backend errors come back from invoke() as plain strings that may carry key
+// names or file details, so only a coarse kind is logged and shown.
+function describeHotkeySaveError(error: unknown): { kind: string; message: string } {
+  const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  if (/^Invalid (key combination|shortcut format)|modifier-only|Escape is reserved/.test(raw)) {
+    return { kind: "invalid_key", message: "Voicetypr can't use that key as a hotkey." };
+  }
+  if (/duplicates|are the same|Duplicate enabled|single-key shortcuts/.test(raw)) {
+    return {
+      kind: "conflict",
+      message: "That hotkey is already used by another Voicetypr shortcut.",
+    };
+  }
+  if (/settings store|save settings/i.test(raw)) {
+    return { kind: "settings_save", message: "Voicetypr couldn't save your settings." };
+  }
+  return { kind: "unknown", message: "Voicetypr couldn't save your hotkey." };
+}
+
 export function useOnboardingDesktop({
   onCompletionStart,
   onCompletionError,
@@ -90,6 +109,8 @@ export function useOnboardingDesktop({
     useState<DiscoveredRemoteServer | null>(null);
   const [isSavingCompletion, setIsSavingCompletion] = useState(false);
   const [holdToTalk, setHoldToTalk] = useState(false);
+  const [hotkeySaveError, setHotkeySaveError] = useState<string | null>(null);
+  const [isReportOpen, setIsReportOpen] = useState(false);
   const [cloudModelSetup, setCloudModelSetup] = useState<string | null>(null);
   const [isSavingCloudKey, setIsSavingCloudKey] = useState(false);
   const [hotkeyHydrated, setHotkeyHydrated] = useState(() => Boolean(settings?.hotkey));
@@ -608,7 +629,15 @@ export function useOnboardingDesktop({
       }
 
       if (currentStep === "hotkey") {
-        await saveHotkeySettings();
+        try {
+          await saveHotkeySettings();
+        } catch (error) {
+          const { kind, message } = describeHotkeySaveError(error);
+          log.error(`[OnboardingDesktop] Hotkey save failed (${kind})`);
+          setHotkeySaveError(message);
+          return;
+        }
+        setHotkeySaveError(null);
         setCurrentStep("success");
         return;
       }
@@ -616,6 +645,39 @@ export function useOnboardingDesktop({
       log.error("Failed to advance onboarding:", error);
       toast.error(error instanceof Error ? error.message : "Failed to continue onboarding");
     }
+  };
+
+  const continueWithoutHotkey = async () => {
+    try {
+      // set_global_shortcut("") is the backend's "clear primary" contract.
+      await invoke("set_global_shortcut", { shortcut: "" });
+      const currentSettings = await invoke<ShortcutSettings>("get_shortcut_settings");
+      if ((currentSettings?.bindings ?? []).some((b) => b.id === ONBOARDING_HOLD_ID)) {
+        await invoke("update_shortcut_settings", {
+          settings: {
+            bindings: (currentSettings?.bindings ?? []).filter((b) => b.id !== ONBOARDING_HOLD_ID),
+          },
+        });
+      }
+      await updateSettings({
+        hotkey: "",
+        recording_mode: "toggle",
+        current_model: selectedModelName || "",
+        current_model_engine: selectedModel?.engine ?? "whisper",
+        speech_language: "en",
+        onboarding_completed: false,
+      });
+    } catch (error) {
+      const { kind } = describeHotkeySaveError(error);
+      log.error(`[OnboardingDesktop] Continue without hotkey failed (${kind})`);
+      setHotkeySaveError("Voicetypr couldn't save your settings.");
+      return;
+    }
+    setHotkey("");
+    setCapturedBareModifier(null);
+    setHoldToTalk(false);
+    setHotkeySaveError(null);
+    setCurrentStep("success");
   };
 
   const handleBack = () => {
@@ -737,14 +799,22 @@ export function useOnboardingDesktop({
     hotkey,
     holdToTalk,
     capturedBareModifier,
+    hotkeySaveError,
+    onContinueWithoutHotkey: () => {
+      void continueWithoutHotkey();
+    },
+    isReportOpen,
+    onReportOpenChange: setIsReportOpen,
     onHotkeyChange: (value: string) => {
       setHotkey(value);
       setCapturedBareModifier(null);
+      setHotkeySaveError(null);
     },
     onEditingChange: setIsEditingHotkey,
     onBareModifier: (spec: BareModifierSpec) => {
       setCapturedBareModifier(spec);
       setHotkey("");
+      setHotkeySaveError(null);
     },
     onHoldToTalkChange: setHoldToTalk,
     telemetryOptIn,

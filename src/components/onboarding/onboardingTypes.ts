@@ -55,6 +55,7 @@ export const ONBOARDING_HOTKEY_VALIDATION = ValidationPresets.custom({
   minKeys: 1,
   requireModifier: false,
   requireModifierForMultiKey: true,
+  safeSingleKeyOnly: true,
 });
 
 /** Format a bare modifier spec as a short human-readable label, e.g. "Right ⌥". */

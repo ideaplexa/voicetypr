@@ -47,6 +47,8 @@ export function SuccessStep({
                 recording.
               </>
             )
+          ) : !hotkey ? (
+            <>You haven't picked a hotkey yet. Set one any time in Settings → Recording.</>
           ) : holdToTalk ? (
             <>Hold {formatHotkey(hotkey)} anywhere to start recording; release to stop.</>
           ) : (

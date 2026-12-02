@@ -4,6 +4,8 @@ import {
   validateKeyCombination,
   isSingleModifierKey,
   formatKeyForDisplay,
+  validateKeyCombinationWithRules,
+  ValidationPresets,
 } from "./keyboard-normalizer";
 
 describe("keyboard-normalizer", () => {
@@ -92,6 +94,33 @@ describe("keyboard-normalizer", () => {
       const result = validateKeyCombination("Cmd+Shift+Alt+Ctrl+A+B");
       expect(result.valid).toBe(false);
       expect(result.error).toContain("Maximum 5 keys allowed");
+    });
+  });
+
+  describe("safe single keys (same rule as the backend's set_global_shortcut)", () => {
+    const rules = ValidationPresets.custom({
+      minKeys: 1,
+      requireModifierForMultiKey: true,
+      safeSingleKeyOnly: true,
+    });
+
+    it("refuses typing keys on their own", () => {
+      for (const key of ["Backquote", "A", "1", "Space", "Tab", "Backspace", "Delete", "F25"]) {
+        expect(validateKeyCombinationWithRules(key, rules)).toEqual({
+          valid: false,
+          error:
+            "That key types text, so it can't be a hotkey on its own. Add Ctrl, Alt or Shift, or use a function key such as F9.",
+        });
+      }
+    });
+
+    it("accepts function, numpad and navigation keys, and typing keys with a modifier", () => {
+      for (const key of ["F1", "F24", "Numpad5", "NumpadAdd", "Home", "PageDown", "Up", "Insert"]) {
+        expect(validateKeyCombinationWithRules(key, rules)).toEqual({ valid: true });
+      }
+      expect(validateKeyCombinationWithRules("CommandOrControl+Backquote", rules)).toEqual({
+        valid: true,
+      });
     });
   });
 
