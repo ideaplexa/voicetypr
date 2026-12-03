@@ -54,6 +54,7 @@ use crate::utils::logger::*;
 #[cfg(debug_assertions)]
 use crate::utils::system_monitor;
 use crate::whisper::manager::WhisperManager;
+use crate::state::app_state::update_recording_state_for;
 use crate::{emit_to_window, update_recording_state, AppState, RecordingMode, RecordingState};
 use cpal::traits::{DeviceTrait, HostTrait};
 use once_cell::sync::Lazy;
@@ -4444,7 +4445,7 @@ async fn abort_due_to_missing_model(
         return Err("Dictation discarded".into());
     }
     log::error!("{}", log_message);
-    update_recording_state(app, RecordingState::Error, Some(user_message.to_string()));
+    update_recording_state_for(app, Some(TakeId::new(generation)), RecordingState::Error, Some(user_message.to_string()));
 
     let kind = if log_message == "Selected remote unavailable" {
         RecoveryKind::RemoteOffline
@@ -4467,7 +4468,7 @@ async fn abort_due_to_missing_model(
         }
     }
 
-    update_recording_state(app, RecordingState::Idle, None);
+    update_recording_state_for(app, Some(TakeId::new(generation)), RecordingState::Idle, None);
 
     Err(log_message.to_string())
 }
@@ -5696,7 +5697,7 @@ async fn stop_recording_with_mode_at(
             )
             .await;
             // Frontend will hide pill after showing feedback
-            update_recording_state(&app, RecordingState::Idle, None);
+            update_recording_state_for(&app, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
             finalizer.settled();
             return Ok("".to_string());
         }
@@ -5742,7 +5743,7 @@ async fn stop_recording_with_mode_at(
                 RecoveryKind::NoSpeech,
             )
             .await;
-            update_recording_state(&app, RecordingState::Idle, None);
+            update_recording_state_for(&app, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
 
             finalizer.settled();
             return Ok(String::new());
@@ -5767,7 +5768,7 @@ async fn stop_recording_with_mode_at(
             },
         )
         .await;
-        update_recording_state(&app, RecordingState::Idle, None);
+        update_recording_state_for(&app, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
         finalizer.settled();
         return Ok(String::new());
     }
@@ -5784,7 +5785,7 @@ async fn stop_recording_with_mode_at(
                 RecoveryKind::Integrity,
             )
             .await;
-            update_recording_state(&app, RecordingState::Idle, None);
+            update_recording_state_for(&app, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
             finalizer.settled();
             return Err("Recording configuration unavailable".into());
         }
@@ -6217,7 +6218,7 @@ async fn stop_recording_with_mode_at(
                 )
                 .await;
                 // Frontend will hide pill after showing feedback
-                update_recording_state(&app, RecordingState::Idle, None);
+                update_recording_state_for(&app, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                 finalizer.settled();
                 return Ok("".to_string());
             }
@@ -6303,7 +6304,7 @@ async fn stop_recording_with_mode_at(
         log::debug!("Transcription task started");
 
         // Update state to transcribing
-        update_recording_state(&app_for_task, RecordingState::Transcribing, None);
+        update_recording_state_for(&app_for_task, Some(TakeId::new(task_generation)), RecordingState::Transcribing, None);
         // Also emit legacy event to pill window
         let _ = emit_to_window(&app_for_task, "pill", "transcription-started", ());
         // Give UI a moment to render the loader before heavy CPU work
@@ -6331,7 +6332,7 @@ async fn stop_recording_with_mode_at(
                 }
             }
 
-            update_recording_state(&app_for_task, RecordingState::Idle, None);
+            update_recording_state_for(&app_for_task, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
             return;
         }
 
@@ -6569,7 +6570,7 @@ async fn stop_recording_with_mode_at(
         }
 
         if delivery_aborted(app_state.is_cancellation_requested(), task_generation) {
-            if !recording_generation_is_stale(task_generation) { update_recording_state(&app_for_task, RecordingState::Idle, None); }
+            if !recording_generation_is_stale(task_generation) { update_recording_state_for(&app_for_task, Some(TakeId::new(task_generation)), RecordingState::Idle, None); }
             return;
         }
 
@@ -6608,7 +6609,7 @@ async fn stop_recording_with_mode_at(
                         }
                     }
 
-                    update_recording_state(&app_for_task, RecordingState::Idle, None);
+                    update_recording_state_for(&app_for_task, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                     return;
                 }
 
@@ -6619,7 +6620,7 @@ async fn stop_recording_with_mode_at(
 
                 // Check if transcription is empty or just noise
                 if is_non_speech_transcript(&transcription.raw_text) {
-                    update_recording_state(&app_for_task, RecordingState::Idle, None);
+                    update_recording_state_for(&app_for_task, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                     dictation_telemetry.facts.outcome = if transcription.raw_text.trim().is_empty() {
                         crate::product_analytics::DictationOutcome::Empty
                     } else {
@@ -6648,7 +6649,7 @@ async fn stop_recording_with_mode_at(
                         }
 
                         // Transition back to Idle
-                        update_recording_state(&app_for_hide, RecordingState::Idle, None);
+                        update_recording_state_for(&app_for_hide, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                     });
 
                     return;
@@ -6679,7 +6680,7 @@ async fn stop_recording_with_mode_at(
                                 log::error!("Failed to hide pill window after voice command: {}", e);
                             }
                         }
-                        update_recording_state(&app_for_task, RecordingState::Idle, None);
+                        update_recording_state_for(&app_for_task, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                         return;
                     }
                 };
@@ -6861,7 +6862,7 @@ async fn stop_recording_with_mode_at(
                                 );
                             }
                         }
-                        update_recording_state(&app_for_process, RecordingState::Idle, None);
+                        update_recording_state_for(&app_for_process, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                         return;
                     }
 
@@ -6884,7 +6885,7 @@ async fn stop_recording_with_mode_at(
 
                     if !should_deliver {
                         dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Failed;
-                        update_recording_state(&app_for_process, RecordingState::Idle, None);
+                        update_recording_state_for(&app_for_process, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                         return;
                     }
 
@@ -6912,7 +6913,7 @@ async fn stop_recording_with_mode_at(
                         if let Some(ref saved) = recording_file_for_task {
                             revoke_saved_recording(&app_for_process, saved).await;
                         }
-                        update_recording_state(&app_for_process, RecordingState::Idle, None);
+                        update_recording_state_for(&app_for_process, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                         return;
                     }
 
@@ -6932,7 +6933,7 @@ async fn stop_recording_with_mode_at(
                             if let Some(saved) = &recording_file_for_task {
                                 revoke_saved_recording(&app_for_process, saved).await;
                             }
-                            update_recording_state(&app_for_process, RecordingState::Idle, None);
+                            update_recording_state_for(&app_for_process, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                             return;
                         }
                     }
@@ -6956,7 +6957,7 @@ async fn stop_recording_with_mode_at(
                             if let Some(ref saved) = recording_file_for_task {
                                 revoke_saved_recording(&app_for_process, saved).await;
                             }
-                            update_recording_state(&app_for_process, RecordingState::Idle, None);
+                            update_recording_state_for(&app_for_process, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                             return;
                         };
                         let insertion_start = Instant::now();
@@ -7013,7 +7014,7 @@ async fn stop_recording_with_mode_at(
                             if let Some(ref saved) = recording_file_for_task {
                                 revoke_saved_recording(&app_for_process, saved).await;
                             }
-                            update_recording_state(&app_for_process, RecordingState::Idle, None);
+                            update_recording_state_for(&app_for_process, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                             return;
                         };
                         let insertion_start = Instant::now();
@@ -7066,7 +7067,7 @@ async fn stop_recording_with_mode_at(
                         if let Some(ref saved) = recording_file_for_task {
                             revoke_saved_recording(&app_for_process, saved).await;
                         }
-                        update_recording_state(&app_for_process, RecordingState::Idle, None);
+                        update_recording_state_for(&app_for_process, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                         return;
                     }
 
@@ -7106,7 +7107,7 @@ async fn stop_recording_with_mode_at(
                     });
 
                     // 6. Transition to idle state
-                    update_recording_state(&app_for_process, RecordingState::Idle, None);
+                    update_recording_state_for(&app_for_process, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                 })
                 .await;
             }
@@ -7133,7 +7134,7 @@ async fn stop_recording_with_mode_at(
                                 );
                             }
                         }
-                        update_recording_state(&app_for_task, RecordingState::Idle, None);
+                        update_recording_state_for(&app_for_task, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                     }
                     TranscriptionFailure::Local { message: e, .. } if e.contains("too short") => {
                         // Handle "too short" errors with specific user feedback
@@ -7161,7 +7162,7 @@ async fn stop_recording_with_mode_at(
                                 }
                             }
 
-                            update_recording_state(&app_for_reset, RecordingState::Idle, None);
+                            update_recording_state_for(&app_for_reset, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                         });
                     }
                     TranscriptionFailure::Remote(remote_error) => {
@@ -7205,8 +7206,9 @@ async fn stop_recording_with_mode_at(
                         // Update pill message to guide user to History only when retry is durable
                         crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: can_retry_from_history }));
 
-                        update_recording_state(
+                        update_recording_state_for(
                             &app_for_task,
+                            Some(TakeId::new(task_generation)),
                             RecordingState::Error,
                             Some(failure.message()),
                         );
@@ -7224,7 +7226,7 @@ async fn stop_recording_with_mode_at(
                                     log::error!("Failed to hide pill window: {}", e);
                                 }
                             }
-                            update_recording_state(&app_for_reset, RecordingState::Idle, None);
+                            update_recording_state_for(&app_for_reset, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                         });
                     }
                     TranscriptionFailure::Local { message: e, .. } => {
@@ -7256,8 +7258,9 @@ async fn stop_recording_with_mode_at(
                                 false
                             };
 
-                        update_recording_state(
+                        update_recording_state_for(
                             &app_for_task,
+                            Some(TakeId::new(task_generation)),
                             RecordingState::Error,
                             Some(e.clone()),
                         );
@@ -7297,7 +7300,7 @@ async fn stop_recording_with_mode_at(
                                     log::error!("Failed to hide pill window: {}", e);
                                 }
                             }
-                            update_recording_state(&app_for_reset, RecordingState::Idle, None);
+                            update_recording_state_for(&app_for_reset, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                         });
                     }
                 }
