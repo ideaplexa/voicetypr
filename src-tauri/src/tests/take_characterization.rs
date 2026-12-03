@@ -1,12 +1,11 @@
 //! Characterization of today's take ownership (VOIC-28 section 1).
 //!
-//! Each case pins the owned-take behaviour from PR 1.4; the stop-guard case
-//! still pins the behaviour before the guard became take-owned.
+//! Each case pins the owned-take behaviour from PR 1.4.
 //! The recording generation is process-global, so every case runs in a
 //! private child process.
 use crate::commands::audio::{current_recording_generation, RecorderState};
-use crate::recording::{secure_input::StartPermit, start_source::StartSource};
 use crate::recording::take::TakeId;
+use crate::recording::{secure_input::StartPermit, start_source::StartSource};
 use crate::state::app_state::update_recording_state_for;
 use crate::{AppState, RecordingState};
 use std::sync::{Arc, Mutex};
@@ -227,7 +226,10 @@ fn only_the_owning_take_forces_idle_with_an_error_body() {
         RecordingState::Recording,
         "without an error the owner's Recording -> Idle is refused"
     );
-    assert_eq!(payloads.lock().unwrap().pop().unwrap()["state"], "recording");
+    assert_eq!(
+        payloads.lock().unwrap().pop().unwrap()["state"],
+        "recording"
+    );
 
     update_recording_state_for(
         app.handle(),
@@ -249,27 +251,39 @@ fn only_the_owning_take_forces_idle_with_an_error() {
     );
 }
 
-fn characterizes_an_older_takes_stop_guard_blocking_a_new_takes_stop_body() {
+fn a_new_takes_stop_is_not_blocked_by_an_older_takes_handoff_body() {
     use crate::commands::audio::{begin_recording_generation, StopInFlightGuard};
     let state = AppState::new();
-    begin_recording_generation();
-    // The older take's stop still holds the guard (for example while its
-    // kept::handoff runs) after Cancel ended it, and a new take begins.
-    let older_stop = StopInFlightGuard::try_acquire(state.stop_in_flight.clone()).unwrap();
-    begin_recording_generation();
+    let older = begin_recording_generation();
+    // The older take's stop still holds the guard (its kept::handoff runs on)
+    // after Cancel ended it, and a new take begins.
+    let older_stop = StopInFlightGuard::try_acquire(state.stop_in_flight.clone(), older).unwrap();
+    let newer = begin_recording_generation();
 
+    let newer_stop = StopInFlightGuard::try_acquire(state.stop_in_flight.clone(), newer)
+        .expect("the new take's stop runs");
     assert!(
-        StopInFlightGuard::try_acquire(state.stop_in_flight.clone()).is_none(),
-        "BUG pinned: the new take's stop is treated as a duplicate"
+        StopInFlightGuard::try_acquire(state.stop_in_flight.clone(), newer).is_none(),
+        "a second stop of the new take is still a duplicate"
     );
+    assert!(
+        StopInFlightGuard::try_acquire(state.stop_in_flight.clone(), older).is_none(),
+        "the older take cannot take the guard back"
+    );
+
     drop(older_stop);
-    assert!(StopInFlightGuard::try_acquire(state.stop_in_flight.clone()).is_some());
+    assert!(
+        StopInFlightGuard::is_held(&state.stop_in_flight),
+        "the older handoff finishing does not release the new take's stop"
+    );
+    drop(newer_stop);
+    assert!(!StopInFlightGuard::is_held(&state.stop_in_flight));
 }
 
 #[test]
-fn characterizes_an_older_takes_stop_guard_blocking_a_new_takes_stop() {
+fn a_new_takes_stop_is_not_blocked_by_an_older_takes_handoff() {
     isolated(
-        "characterizes_an_older_takes_stop_guard_blocking_a_new_takes_stop",
-        characterizes_an_older_takes_stop_guard_blocking_a_new_takes_stop_body,
+        "a_new_takes_stop_is_not_blocked_by_an_older_takes_handoff",
+        a_new_takes_stop_is_not_blocked_by_an_older_takes_handoff_body,
     );
 }

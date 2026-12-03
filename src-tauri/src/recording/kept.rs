@@ -1195,10 +1195,11 @@ async fn retry<R: crate::commands::recording_runtime::RecordingRuntime>(
     result.map_err(|error| retry_error_message(error, retained).to_owned())
 }
 fn retry_setup<T>(
-    flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    flag: std::sync::Arc<std::sync::atomic::AtomicU64>,
     setup: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
-    let _guard = audio::StopInFlightGuard::try_acquire(flag).ok_or("Dictation is busy")?;
+    let _guard = audio::StopInFlightGuard::try_acquire(flag, audio::current_recording_generation())
+        .ok_or("Dictation is busy")?;
     setup()
 }
 #[derive(Debug, PartialEq, Eq)]
@@ -1696,11 +1697,8 @@ mod tests {
     }
     #[tokio::test]
     async fn cancel_pending_retry_then_new_recording_can_stop() {
-        use std::sync::{
-            atomic::{AtomicBool, Ordering},
-            Arc,
-        };
-        let flag = Arc::new(AtomicBool::new(false));
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let flag = audio::StopInFlightGuard::flag();
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::default();
         let clip = clip(dir.path(), RecoveryKind::CloudFailed);
@@ -1717,7 +1715,7 @@ mod tests {
             .await
             .is_err());
         assert!(
-            !flag.load(Ordering::SeqCst),
+            !audio::StopInFlightGuard::is_held(&flag),
             "retry must not own capture Stop"
         );
         store.discard_generation(2);
@@ -1727,12 +1725,15 @@ mod tests {
             .is_err());
         // The next take's stop path can acquire the actual StopInFlightGuard.
         let recording = AtomicBool::new(true);
-        let stop =
-            audio::StopInFlightGuard::try_acquire(flag.clone()).expect("next Stop was disabled");
+        let stop = audio::StopInFlightGuard::try_acquire(
+            flag.clone(),
+            audio::current_recording_generation(),
+        )
+        .expect("next Stop was disabled");
         recording.store(false, Ordering::SeqCst);
         drop(stop);
         assert!(!recording.load(Ordering::SeqCst));
-        assert!(!flag.load(Ordering::SeqCst));
+        assert!(!audio::StopInFlightGuard::is_held(&flag));
     }
     #[tokio::test]
     async fn new_take_cancels_retry_and_preserves_the_kept_clip() {

@@ -53,7 +53,7 @@ pub struct AppState {
     pub trigger_engine: Arc<keytrigger::TriggerEngine>,
     pub engine_bindings: Arc<Mutex<Vec<crate::trigger::EngineBinding>>>,
     pub should_cancel_recording: Arc<AtomicBool>,
-    pub stop_in_flight: Arc<AtomicBool>,
+    pub stop_in_flight: Arc<std::sync::atomic::AtomicU64>,
     pub pending_stop_after_start: Arc<AtomicBool>,
     pub pending_stop_requested: Arc<Mutex<Option<Instant>>>,
     pub(crate) capture_interrupts: crate::recording::secure_input::CaptureInterrupts,
@@ -95,7 +95,7 @@ impl AppState {
             trigger_engine: Arc::new(keytrigger::TriggerEngine::new()),
             engine_bindings: Arc::new(Mutex::new(Vec::new())),
             should_cancel_recording: Arc::new(AtomicBool::new(false)),
-            stop_in_flight: Arc::new(AtomicBool::new(false)),
+            stop_in_flight: crate::commands::audio::StopInFlightGuard::flag(),
             pending_stop_after_start: Arc::new(AtomicBool::new(false)),
             pending_stop_requested: Arc::new(Mutex::new(None)),
             capture_interrupts: Default::default(),
@@ -282,7 +282,10 @@ pub(crate) fn update_recording_state_for<
             apply_recording_state(app, Some(take), new_state, error)
         });
     if applied.is_none() {
-        log::debug!("Refused {:?} from a take that is no longer current", new_state);
+        log::debug!(
+            "Refused {:?} from a take that is no longer current",
+            new_state
+        );
     }
 }
 

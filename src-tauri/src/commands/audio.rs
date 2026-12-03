@@ -36,6 +36,7 @@ use crate::remote::client::{
     TranscriptionRequest as RemoteTranscriptionRequest, TranscriptionSource as RemoteTimeoutSource,
 };
 use crate::remote::settings::RemoteSettings;
+use crate::state::app_state::update_recording_state_for;
 use crate::transcription::error::{TranscriptionError, TranscriptionErrorCode};
 use crate::transcription::executor::{
     ensure_cloud_task_supported, transcribe_with_app, watchdog_budget_for,
@@ -54,7 +55,6 @@ use crate::utils::logger::*;
 #[cfg(debug_assertions)]
 use crate::utils::system_monitor;
 use crate::whisper::manager::WhisperManager;
-use crate::state::app_state::update_recording_state_for;
 use crate::{emit_to_window, update_recording_state, AppState, RecordingMode, RecordingState};
 use cpal::traits::{DeviceTrait, HostTrait};
 use once_cell::sync::Lazy;
@@ -1153,19 +1153,55 @@ async fn revoke_saved_recording(app: &AppHandle, filename: &str) {
     };
     delete_persisted_recording(&dir.join("recordings"), filename);
 }
-pub(crate) struct StopInFlightGuard(Arc<AtomicBool>);
+/// One stop in flight, owned by the take it stops. The flag holds that take's
+/// generation, or [`StopInFlightGuard::FREE`].
+pub(crate) struct StopInFlightGuard {
+    flag: Arc<AtomicU64>,
+    generation: u64,
+}
 
 impl StopInFlightGuard {
-    pub(crate) fn try_acquire(flag: Arc<AtomicBool>) -> Option<Self> {
-        flag.compare_exchange(false, true, AtomicOrdering::SeqCst, AtomicOrdering::SeqCst)
-            .ok()
-            .map(|_| Self(flag))
+    pub(crate) const FREE: u64 = u64::MAX;
+
+    pub(crate) fn flag() -> Arc<AtomicU64> {
+        Arc::new(AtomicU64::new(Self::FREE))
+    }
+
+    pub(crate) fn is_held(flag: &AtomicU64) -> bool {
+        flag.load(AtomicOrdering::SeqCst) != Self::FREE
+    }
+
+    /// A stop is a duplicate while the guard is held by the same take, or by the
+    /// current take when this one is older. A guard still held by an older take
+    /// (its kept handoff outliving a Cancel) is taken over by the current take.
+    pub(crate) fn try_acquire(flag: Arc<AtomicU64>, generation: u64) -> Option<Self> {
+        let mut held = flag.load(AtomicOrdering::SeqCst);
+        loop {
+            if held != Self::FREE && (held == generation || !recording_generation_is_stale(held)) {
+                return None;
+            }
+            match flag.compare_exchange(
+                held,
+                generation,
+                AtomicOrdering::SeqCst,
+                AtomicOrdering::SeqCst,
+            ) {
+                Ok(_) => return Some(Self { flag, generation }),
+                Err(now) => held = now,
+            }
+        }
     }
 }
 
 impl Drop for StopInFlightGuard {
     fn drop(&mut self) {
-        self.0.store(false, AtomicOrdering::SeqCst);
+        // A newer take that took the guard over keeps it.
+        let _ = self.flag.compare_exchange(
+            self.generation,
+            Self::FREE,
+            AtomicOrdering::SeqCst,
+            AtomicOrdering::SeqCst,
+        );
     }
 }
 /// Decode journey (PostHog) + terminal outcome. The PostHog log-funnel
@@ -3021,19 +3057,20 @@ mod tests {
 
     #[test]
     fn stop_in_flight_guard_blocks_duplicates_and_resets_on_drop() {
-        let flag = Arc::new(AtomicBool::new(false));
+        let flag = StopInFlightGuard::flag();
+        let take = super::current_recording_generation();
 
         {
-            let _guard = StopInFlightGuard::try_acquire(flag.clone())
+            let _guard = StopInFlightGuard::try_acquire(flag.clone(), take)
                 .expect("first stop owner should acquire guard");
             assert!(
-                StopInFlightGuard::try_acquire(flag.clone()).is_none(),
+                StopInFlightGuard::try_acquire(flag.clone(), take).is_none(),
                 "duplicate stop owner must be rejected"
             );
         }
 
         assert!(
-            StopInFlightGuard::try_acquire(flag).is_some(),
+            StopInFlightGuard::try_acquire(flag, take).is_some(),
             "dropping the guard should release the stop owner flag"
         );
     }
@@ -4445,7 +4482,12 @@ async fn abort_due_to_missing_model(
         return Err("Dictation discarded".into());
     }
     log::error!("{}", log_message);
-    update_recording_state_for(app, Some(TakeId::new(generation)), RecordingState::Error, Some(user_message.to_string()));
+    update_recording_state_for(
+        app,
+        Some(TakeId::new(generation)),
+        RecordingState::Error,
+        Some(user_message.to_string()),
+    );
 
     let kind = if log_message == "Selected remote unavailable" {
         RecoveryKind::RemoteOffline
@@ -4468,7 +4510,12 @@ async fn abort_due_to_missing_model(
         }
     }
 
-    update_recording_state_for(app, Some(TakeId::new(generation)), RecordingState::Idle, None);
+    update_recording_state_for(
+        app,
+        Some(TakeId::new(generation)),
+        RecordingState::Idle,
+        None,
+    );
 
     Err(log_message.to_string())
 }
@@ -5466,12 +5513,14 @@ async fn stop_recording_with_mode_at(
         log::info!("stop_recording during Starting: queueing pending stop after start");
         return Ok(String::new());
     }
-    let Some(stop_guard) = StopInFlightGuard::try_acquire(app_state.stop_in_flight.clone()) else {
+    let task_generation = current_recording_generation();
+    let Some(stop_guard) =
+        StopInFlightGuard::try_acquire(app_state.stop_in_flight.clone(), task_generation)
+    else {
         log::debug!("stop_recording: a stop is already in flight; ignoring duplicate call");
         return Ok(String::new());
     };
     let entry_state = app_state.get_current_state();
-    let task_generation = current_recording_generation();
     if expected_generation.is_some_and(|expected| expected != task_generation) {
         return Ok(String::new());
     }
@@ -5698,7 +5747,12 @@ async fn stop_recording_with_mode_at(
             )
             .await;
             // Frontend will hide pill after showing feedback
-            update_recording_state_for(&app, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
+            update_recording_state_for(
+                &app,
+                Some(TakeId::new(task_generation)),
+                RecordingState::Idle,
+                None,
+            );
             finalizer.settled();
             return Ok("".to_string());
         }
@@ -5744,7 +5798,12 @@ async fn stop_recording_with_mode_at(
                 RecoveryKind::NoSpeech,
             )
             .await;
-            update_recording_state_for(&app, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
+            update_recording_state_for(
+                &app,
+                Some(TakeId::new(task_generation)),
+                RecordingState::Idle,
+                None,
+            );
 
             finalizer.settled();
             return Ok(String::new());
@@ -5769,7 +5828,12 @@ async fn stop_recording_with_mode_at(
             },
         )
         .await;
-        update_recording_state_for(&app, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
+        update_recording_state_for(
+            &app,
+            Some(TakeId::new(task_generation)),
+            RecordingState::Idle,
+            None,
+        );
         finalizer.settled();
         return Ok(String::new());
     }
@@ -5786,7 +5850,12 @@ async fn stop_recording_with_mode_at(
                 RecoveryKind::Integrity,
             )
             .await;
-            update_recording_state_for(&app, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
+            update_recording_state_for(
+                &app,
+                Some(TakeId::new(task_generation)),
+                RecordingState::Idle,
+                None,
+            );
             finalizer.settled();
             return Err("Recording configuration unavailable".into());
         }
@@ -6225,7 +6294,12 @@ async fn stop_recording_with_mode_at(
                 )
                 .await;
                 // Frontend will hide pill after showing feedback
-                update_recording_state_for(&app, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
+                update_recording_state_for(
+                    &app,
+                    Some(TakeId::new(task_generation)),
+                    RecordingState::Idle,
+                    None,
+                );
                 finalizer.settled();
                 return Ok("".to_string());
             }
