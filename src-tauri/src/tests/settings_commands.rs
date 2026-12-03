@@ -69,6 +69,34 @@ mod tests {
     }
 
     #[test]
+    fn whisper_speed_mode_migration_turns_it_on_once_and_respects_later_choice() {
+        use crate::commands::settings::{
+            migrate_whisper_speed_mode_default_on, WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED,
+        };
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::default().build())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            tauri_plugin_store::StoreBuilder::new(app.handle(), dir.path().join("settings"))
+                .build()
+                .unwrap();
+
+        store.set("whisper_speed_mode", json!(false));
+        assert!(!migrate_whisper_speed_mode_default_on(&store, false));
+        assert_eq!(store.get("whisper_speed_mode"), Some(json!(false)));
+        assert!(store.get(WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED).is_none());
+
+        assert!(migrate_whisper_speed_mode_default_on(&store, true));
+        assert_eq!(store.get("whisper_speed_mode"), Some(json!(true)));
+
+        store.set("whisper_speed_mode", json!(false));
+        assert!(!migrate_whisper_speed_mode_default_on(&store, true));
+        assert_eq!(store.get("whisper_speed_mode"), Some(json!(false)));
+    }
+
+    #[test]
     fn test_transcript_format_settings_default_for_old_stores() {
         let mut value = serde_json::to_value(Settings::default()).unwrap();
         let object = value.as_object_mut().unwrap();

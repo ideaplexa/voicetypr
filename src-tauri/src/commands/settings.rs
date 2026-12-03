@@ -292,6 +292,23 @@ fn default_whisper_speed_mode() -> bool {
     DEFAULT_WHISPER_SPEED_MODE
 }
 
+pub(crate) const WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED: &str =
+    "whisper_speed_mode_default_on_migrated";
+
+/// One-time switch of existing installs to the speed-mode default. Returns
+/// whether the store changed; later user choices are never overridden.
+pub(crate) fn migrate_whisper_speed_mode_default_on<R: tauri::Runtime>(
+    store: &tauri_plugin_store::Store<R>,
+    platform_default: bool,
+) -> bool {
+    if !platform_default || store.get(WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED).is_some() {
+        return false;
+    }
+    store.set("whisper_speed_mode", json!(true));
+    store.set(WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED, json!(true));
+    true
+}
+
 fn default_transcription_mode() -> String {
     TRANSCRIPTION_MODE_REGULAR.to_string()
 }
