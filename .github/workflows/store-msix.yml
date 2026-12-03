@@ -96,6 +96,9 @@ jobs:
           persist-credentials: false
           ref: ${{ needs.preflight.outputs.commit_sha }}
 
+      - name: Set GGML CPU baseline
+        uses: ./.github/actions/ggml-cpu-baseline
+
       - name: Setup Node.js
         uses: actions/setup-node@v5
         with:
@@ -163,6 +166,8 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
         with:
+          # whisper-rs-sys does not track GGML_* as Cargo rerun triggers.
+          env-vars: GGML
           shared-key: windows-store-x64-build-vk${{ env.VULKAN_RUNTIME_VERSION }}
           workspaces: |
             src-tauri -> ../../../../b/app
@@ -190,6 +195,10 @@ jobs:
         shell: pwsh
         run: |
           & ./src-tauri/windows/assert-no-vulkan-import.ps1 -ExePath "$env:CARGO_TARGET_DIR\release\voicetypr.exe"
+
+      - name: Check CPU baseline (no AVX-512 code)
+        shell: bash
+        run: bash scripts/check-cpu-baseline.sh D:/b/app/release/voicetypr.exe D:/b/vulkan/release/whisper-vulkan-sidecar.exe
 
       - name: Upload Store MSIX artifact
         uses: actions/upload-artifact@v6
