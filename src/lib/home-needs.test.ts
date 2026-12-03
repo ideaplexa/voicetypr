@@ -8,6 +8,14 @@ describe("homeNeeds", () => {
   it("is empty when nothing needs the user", () => {
     expect(homeNeeds(none)).toEqual([]);
   });
+  it("lists a language the source can't honour with the switch that fixes it, or Models when none is ready", () => {
+    const alternative = { engine: "whisper" as const, model: "large-v3", label: "Whisper Large v3" };
+    const notice = { title: "Base (English) can't transcribe German", description: "It writes English instead.", action: { label: "Use Whisper Large v3 for German", alternative } };
+    expect(homeNeeds({ ...none, language: notice })).toEqual([
+      { id: "language", icon: "language", title: notice.title, description: notice.description, button: "Use Whisper Large v3 for German", action: { kind: "use_source", engine: "whisper", model: "large-v3" } },
+    ]);
+    expect(homeNeeds({ ...none, language: { ...notice, action: null } })[0]).toMatchObject({ button: "Open Models", action: { kind: "screen", screen: "transcription" } });
+  });
   it("does not treat a model download as a problem", () => {
     expect(homeNeeds({ ...none, status: { label: "Downloading", ready: false, pending: true, screen: "transcription" } })).toEqual([]);
   });

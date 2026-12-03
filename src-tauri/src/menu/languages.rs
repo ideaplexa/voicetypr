@@ -92,6 +92,9 @@ pub fn resolve(
         };
     }
     let codes = codes(model, engine, cloud_model);
+    if engine == "parakeet" && PARAKEET_IGNORES_LANGUAGE && codes.len() > 1 {
+        return LanguageResolution::AutoDetects { requested };
+    }
     if !codes.contains(&requested.as_str()) {
         let used = if codes.contains(&"en") {
             "en"
@@ -100,9 +103,6 @@ pub fn resolve(
         }
         .to_string();
         return LanguageResolution::Unsupported { requested, used };
-    }
-    if engine == "parakeet" && PARAKEET_IGNORES_LANGUAGE && codes.len() > 1 {
-        return LanguageResolution::AutoDetects { requested };
     }
     LanguageResolution::Honoured {
         language: requested,
@@ -188,6 +188,18 @@ mod tests {
                     language: "de".into()
                 }
             );
+        }
+        let japanese = resolve("parakeet", "parakeet-tdt-0.6b-v3", None, "ja");
+        if PARAKEET_IGNORES_LANGUAGE {
+            assert_eq!(
+                japanese,
+                LanguageResolution::AutoDetects {
+                    requested: "ja".into()
+                },
+                "a multilingual model that detects never promises English"
+            );
+        } else {
+            assert_eq!(japanese.used(), Some("en"));
         }
         assert_eq!(
             resolve("parakeet", "parakeet-tdt-0.6b-v2", None, "en"),

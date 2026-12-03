@@ -16,6 +16,39 @@ pub(crate) async fn normalize_for_active_source<R: Runtime>(
         .unwrap_or_else(|| crate::whisper::languages::validate_language(Some(language)).to_string())
 }
 
+/// What a local or cloud source will do with the user's language. A cloud
+/// provider's languages depend on its selected model (Deepgram Nova 2 vs 3).
+pub(crate) fn resolve_for_source<R: Runtime>(
+    app: &AppHandle<R>,
+    engine: &str,
+    model: &str,
+    language: &str,
+) -> crate::menu::languages::LanguageResolution {
+    let cloud_model = crate::cloud_stt::CloudProvider::from_id(engine)
+        .map(|provider| provider.selected_model(app).id);
+    crate::menu::languages::resolve(engine, model, cloud_model, language)
+}
+
+/// The language code a source is sent for the user's choice.
+pub(crate) fn language_for_source<R: Runtime>(
+    app: &AppHandle<R>,
+    engine: &str,
+    model: &str,
+    language: &str,
+) -> String {
+    resolve_for_source(app, engine, model, language)
+        .used()
+        .map(str::to_string)
+        .unwrap_or_else(|| crate::whisper::languages::validate_language(Some(language)).to_string())
+}
+
+async fn is_remote<R: Runtime>(app: &AppHandle<R>) -> bool {
+    match app.try_state::<Mutex<RemoteSettings>>() {
+        Some(state) => state.lock().await.get_active_connection().is_some(),
+        None => false,
+    }
+}
+
 /// What the active source will do with the user's language.
 pub(crate) async fn resolve_for_active_source<R: Runtime>(
     app: &AppHandle<R>,
@@ -23,18 +56,10 @@ pub(crate) async fn resolve_for_active_source<R: Runtime>(
     model: &str,
     language: &str,
 ) -> crate::menu::languages::LanguageResolution {
-    let remote = if let Some(state) = app.try_state::<Mutex<RemoteSettings>>() {
-        let settings = state.lock().await;
-        settings.get_active_connection().is_some()
-    } else {
-        false
-    };
-    crate::menu::languages::resolve(
-        if remote { "remote" } else { engine },
-        model,
-        None,
-        language,
-    )
+    if is_remote(app).await {
+        return crate::menu::languages::resolve("remote", model, None, language);
+    }
+    resolve_for_source(app, engine, model, language)
 }
 
 /// A source the user already has that speaks the requested language.
@@ -50,6 +75,9 @@ pub struct LanguageStatus {
     pub resolution: crate::menu::languages::LanguageResolution,
     /// The best ready source that honours the choice, when the current one does not.
     pub alternative: Option<LanguageAlternative>,
+    /// The languages the selected source can be asked for, from the one support
+    /// table; `None` for a remote Voicetypr, which applies its own.
+    pub supported: Option<Vec<String>>,
 }
 
 /// Picks among ready sources in the order of measured accuracy on real speech
@@ -57,17 +85,19 @@ pub struct LanguageStatus {
 /// other cloud engines). Only sources that would honour `language` qualify.
 pub(crate) fn best_alternative(
     language: &str,
-    cloud_with_key: &[(String, String)],
+    cloud_with_key: &[(String, String, String)],
     local: &[(String, String, String, u8)],
 ) -> Option<LanguageAlternative> {
-    let honours = |engine: &str, model: &str| {
-        crate::menu::languages::resolve(engine, model, None, language).honoured()
+    let honours = |engine: &str, model: &str, cloud_model: Option<&str>| {
+        crate::menu::languages::resolve(engine, model, cloud_model, language).honoured()
     };
     let cloud = |id: &str| {
         cloud_with_key
             .iter()
-            .find(|(engine, _)| engine == id && honours(engine, engine))
-            .map(|(engine, label)| LanguageAlternative {
+            .find(|(engine, _, cloud_model)| {
+                engine == id && honours(engine, engine, Some(cloud_model))
+            })
+            .map(|(engine, label, _)| LanguageAlternative {
                 engine: engine.clone(),
                 model: engine.clone(),
                 label: label.clone(),
@@ -75,10 +105,14 @@ pub(crate) fn best_alternative(
     };
     let mut ready: Vec<_> = local
         .iter()
-        .filter(|(engine, model, _, _)| honours(engine, model))
+        .filter(|(engine, model, _, _)| honours(engine, model, None))
         .collect();
-    ready.sort_by_key(|(engine, _, _, accuracy)| {
-        (engine != "whisper", std::cmp::Reverse(*accuracy))
+    ready.sort_by_key(|(engine, model, _, accuracy)| {
+        (
+            engine != "whisper",
+            std::cmp::Reverse(*accuracy),
+            model.clone(),
+        )
     });
     cloud("soniox")
         .or_else(|| {
@@ -93,8 +127,8 @@ pub(crate) fn best_alternative(
         .or_else(|| {
             cloud_with_key
                 .iter()
-                .find(|(engine, _)| honours(engine, engine))
-                .map(|(engine, label)| LanguageAlternative {
+                .find(|(engine, _, cloud_model)| honours(engine, engine, Some(cloud_model)))
+                .map(|(engine, label, _)| LanguageAlternative {
                     engine: engine.clone(),
                     model: engine.clone(),
                     label: label.clone(),
@@ -114,10 +148,24 @@ pub async fn get_language_status(app: AppHandle) -> Result<LanguageStatus, Strin
         &settings.speech_language,
     )
     .await;
+    let supported = if is_remote(&app).await {
+        None
+    } else {
+        let engine = settings.current_model_engine.as_str();
+        let cloud_model = crate::cloud_stt::CloudProvider::from_id(engine)
+            .map(|provider| provider.selected_model(&app).id);
+        Some(
+            crate::menu::languages::supported(&settings.current_model, engine, cloud_model)
+                .into_iter()
+                .map(|(code, _)| code)
+                .collect(),
+        )
+    };
     if resolution.honoured() {
         return Ok(LanguageStatus {
             resolution,
             alternative: None,
+            supported,
         });
     }
     let mut local = Vec::new();
@@ -147,15 +195,16 @@ pub async fn get_language_status(app: AppHandle) -> Result<LanguageStatus, Strin
             }
         }
     }
-    let cloud_with_key: Vec<(String, String)> = crate::cloud_stt::CloudProvider::ALL
+    let cloud_with_key: Vec<(String, String, String)> = crate::cloud_stt::CloudProvider::ALL
         .iter()
         .filter(|provider| {
-            crate::secure_store::secure_has(&app, &provider.key_name()).unwrap_or(false)
+            crate::secure_store::secure_has(&app, provider.key_name()).unwrap_or(false)
         })
         .map(|provider| {
             (
                 provider.id().to_string(),
                 provider.display_name().to_string(),
+                provider.selected_model(&app).id.to_string(),
             )
         })
         .collect();
@@ -163,6 +212,7 @@ pub async fn get_language_status(app: AppHandle) -> Result<LanguageStatus, Strin
     Ok(LanguageStatus {
         resolution,
         alternative,
+        supported,
     })
 }
 
@@ -201,19 +251,66 @@ mod tests {
             pick.model, "large-v3",
             "an English-only Whisper never qualifies"
         );
-        let soniox = vec![("soniox".to_string(), "Soniox v6".to_string())];
+        let soniox = vec![(
+            "soniox".to_string(),
+            "Soniox v6".to_string(),
+            "stt-async-v6".to_string(),
+        )];
         assert_eq!(
             super::best_alternative("de", &soniox, &local)
                 .unwrap()
                 .engine,
             "soniox"
         );
-        let only_cohere = vec![("cohere".to_string(), "Cohere".to_string())];
+        let only_cohere = vec![(
+            "cohere".to_string(),
+            "Cohere".to_string(),
+            "cohere-transcribe-03-2026".to_string(),
+        )];
         assert_eq!(
             super::best_alternative("hi", &only_cohere, &[]),
             None,
             "Cohere has no Hindi"
         );
+        let nova_2 = vec![(
+            "deepgram".to_string(),
+            "Deepgram".to_string(),
+            "nova-2".to_string(),
+        )];
+        assert_eq!(
+            super::best_alternative("ar", &nova_2, &[]),
+            None,
+            "Deepgram's selected model decides, and Nova 2 has no Arabic"
+        );
+    }
+
+    #[test]
+    fn equally_accurate_whisper_models_always_suggest_the_same_one() {
+        let tied = |first: &str, second: &str| {
+            vec![
+                (
+                    "whisper".to_string(),
+                    first.to_string(),
+                    first.to_string(),
+                    9,
+                ),
+                (
+                    "whisper".to_string(),
+                    second.to_string(),
+                    second.to_string(),
+                    9,
+                ),
+            ]
+        };
+        for local in [
+            tied("large-v3", "large-v3-turbo"),
+            tied("large-v3-turbo", "large-v3"),
+        ] {
+            assert_eq!(
+                super::best_alternative("de", &[], &local).unwrap().model,
+                "large-v3"
+            );
+        }
     }
 
     use super::*;

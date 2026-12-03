@@ -105,7 +105,7 @@ export function ModelOptions({
           isEnglishOnlyModel ? "This model speaks English only." : "What you'll speak with this model"
         }
         control={
-          isEnglishOnlyModel ? (
+          isEnglishOnlyModel && !languageNotice ? (
             <span className="rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground">
               English only
             </span>
@@ -113,8 +113,6 @@ export function ModelOptions({
             <LanguageSelection
               className="h-auto w-auto min-w-[100px] rounded-[10px] px-2.5 py-2 text-[13px] leading-[normal]"
               value={languageValue}
-              engine={engine}
-              englishOnly={false}
               supportedLanguages={supportedLanguages}
               onValueChange={(value) => void onLanguageChange(value)}
             />

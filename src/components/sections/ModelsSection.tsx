@@ -121,7 +121,7 @@ export function ModelsSection({
       modelName={language.currentModelName}
       languageValue={language.languageValue}
       isEnglishOnlyModel={language.isEnglishOnlyModel}
-      supportedLanguages={language.supportedLanguages}
+      supportedLanguages={languageStatus?.supported ?? language.supportedLanguages}
       onLanguageChange={language.handleLanguageChange}
       languageNotice={languageNotice(languageStatus, activeSourceName)}
       onUseAlternative={(alternative) => selectModel(alternative.model)}

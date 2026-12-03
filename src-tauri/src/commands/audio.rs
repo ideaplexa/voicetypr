@@ -19,9 +19,9 @@ use crate::commands::dictation_telemetry::{
     dictation_engine_from_id, dictation_transport, DictationCompletionGuard,
 };
 use crate::commands::settings::{
-    get_settings, normalize_final_text_language, normalize_speech_language_for_model,
-    normalize_transcription_task, resolve_pill_indicator_mode, task_uses_translate_to_english,
-    Settings, TRANSCRIPTION_TASK_TRANSCRIBE,
+    get_settings, normalize_final_text_language, normalize_transcription_task,
+    resolve_pill_indicator_mode, task_uses_translate_to_english, Settings,
+    TRANSCRIPTION_TASK_TRANSCRIBE,
 };
 use crate::license::LicenseState;
 use crate::media::MediaPauseController;
@@ -239,7 +239,8 @@ fn build_parakeet_stream_sink_factory(
     let app = app.clone();
     let model_name = config.current_model.clone();
     let language = (!config.speech_language.is_empty()).then(|| {
-        normalize_speech_language_for_model(
+        super::speech_language::language_for_source(
+            &app,
             &config.current_engine,
             &config.current_model,
             &config.speech_language,
@@ -6261,10 +6262,10 @@ async fn stop_recording_with_mode_at(
 
     // Resolved against the engine this take actually uses, from the user's
     // own choice, and kept on the take for the outcome model to present.
-    let language_resolution = crate::menu::languages::resolve(
+    let language_resolution = super::speech_language::resolve_for_source(
+        &app,
         engine_selection.engine_name(),
         engine_selection.model_name(),
-        None,
         config.language.requested(),
     );
     crate::recording::take::set_language(
@@ -7943,7 +7944,8 @@ pub(crate) async fn transcribe_upload_audio(
     )?;
     let translate_to_english = task_uses_translate_to_english(&transcription_task);
 
-    let language = normalize_speech_language_for_model(
+    let language = super::speech_language::language_for_source(
+        app,
         engine_selection.engine_name(),
         engine_selection.model_name(),
         &language,

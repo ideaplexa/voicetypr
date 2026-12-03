@@ -23,6 +23,8 @@ export interface LanguageAlternative {
 export interface LanguageStatus {
   resolution: LanguageResolution;
   alternative: LanguageAlternative | null;
+  /** Languages the selected source can be asked for; null for a remote Voicetypr. */
+  supported: string[] | null;
 }
 
 export interface LanguageNotice {
@@ -56,27 +58,34 @@ export function languageNotice(status: LanguageStatus | null, sourceName: string
   };
 }
 
-/** Re-read whenever the language or the source changes. */
+/** Events after which the selected source, its readiness or its alternatives may differ. */
+const SOURCE_EVENTS = ["model-changed", "sharing-status-changed", "model-downloaded", "model-deleted"];
+
+/** Re-read whenever the language or the source changes; never shows an answer about an older source. */
 export function useLanguageStatus(): LanguageStatus | null {
   const { settings } = useSettings();
-  const [status, setStatus] = useState<LanguageStatus | null>(null);
+  const [status, setStatus] = useState<{ key: string; value: LanguageStatus | null } | null>(null);
   const [revision, setRevision] = useState(0);
-  const key = settings ? `${settings.speech_language}\0${settings.current_model_engine}\0${settings.current_model}` : null;
+  const settingsKey = settings ? `${settings.speech_language}\0${settings.current_model_engine}\0${settings.current_model}` : null;
+  const key = settingsKey === null ? null : `${settingsKey}\0${revision}`;
   useEffect(() => {
-    const unlisten = listen("model-changed", () => setRevision((value) => value + 1));
-    return () => void unlisten.then((stop) => stop());
+    const unlisteners = SOURCE_EVENTS.map((event) => listen(event, () => setRevision((value) => value + 1)));
+    return () => unlisteners.forEach((unlisten) => void unlisten.then((stop) => stop()));
   }, []);
   useEffect(() => {
     if (key === null) return;
     let active = true;
     invoke<LanguageStatus>("get_language_status")
       .then((value) => {
-        if (active && value?.resolution) setStatus(value);
+        if (active) setStatus({ key, value: value?.resolution ? value : null });
       })
-      .catch((error) => log.error("Failed to read language status:", error));
+      .catch((error) => {
+        log.error("Failed to read language status:", error);
+        if (active) setStatus({ key, value: null });
+      });
     return () => {
       active = false;
     };
-  }, [key, revision]);
-  return status;
+  }, [key]);
+  return status && status.key === key ? status.value : null;
 }
