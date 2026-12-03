@@ -1,3 +1,14 @@
+## 2.0.16 (2026-12-04)
+
+### Bug Fixes
+
+* **windows:** your shortcut now works while a Voicetypr window is in front; before, it did nothing there
+* **windows:** setup and the Recording page no longer accept Ctrl, Alt or Shift on its own as a shortcut, and say what to press instead. A lone key you already saved keeps working, with a one-time notice offering Ctrl+Shift+Space
+* **onboarding:** the shortcut step has "Press it now to check" and tells you when Voicetypr heard it
+* **onboarding:** every setup step has "Finish later" and "Report a problem" in the same place
+* **shortcuts:** while you are setting a shortcut, pressing keys no longer starts a recording or fires another shortcut
+* **recording:** a message when the microphone sent no sound, and a different one when no speech was heard
+
 ## 2.0.15 (2026-12-03)
 
 ### Bug Fixes
