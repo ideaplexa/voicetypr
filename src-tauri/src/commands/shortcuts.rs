@@ -448,7 +448,6 @@ pub async fn set_primary_recording_shortcut(
     app: AppHandle,
     request: SetPrimaryRecordingShortcutRequest,
 ) -> Result<EffectivePrimaryShortcut, String> {
-    let store = app.store("settings").map_err(|e| e.to_string())?;
     let written = crate::trigger::policy::write_recording_keys(&app, |saved| {
         let (hotkey, mode, bindings) = replace_primary(
             &saved.hotkey,
@@ -465,10 +464,6 @@ pub async fn set_primary_recording_shortcut(
             ..saved.clone()
         })
     })?;
-    if let Err(error) = store.save() {
-        let _ = store.reload();
-        return Err(format!("Failed to save settings: {error}"));
-    }
     let app_state = app.state::<AppState>();
     sync_runtime_recording_mode(&app_state, &written.recording_mode);
     crate::trigger::engine_host::rebuild_engine_bindings(&app);
@@ -500,10 +495,6 @@ pub fn update_shortcut_settings(
             ..saved.clone()
         })
     })?;
-    app.store("settings")
-        .map_err(|e| e.to_string())?
-        .save()
-        .map_err(|e| e.to_string())?;
     let sanitized = ShortcutSettings {
         bindings: written.bindings,
     };

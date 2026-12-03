@@ -352,6 +352,16 @@ pub fn disable_stale_onboarding_binding<R: Runtime>(
 /// and writes.
 static RECORDING_KEYS_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Rolls the settings store back to what is on disk, under the recording-keys
+/// writer lock. A rollback that ran outside the lock could land between another
+/// write's validation and its staging, leaving that write's checks stale; every
+/// reload of the settings store goes through here.
+pub fn reload_settings_store<R: Runtime>(store: &tauri_plugin_store::Store<R>) {
+    with_recording_keys_lock(|| {
+        let _ = store.reload();
+    });
+}
+
 /// Runs `f` under the recording-keys writer lock.
 pub(crate) fn with_recording_keys_lock<T>(f: impl FnOnce() -> T) -> T {
     let _write = RECORDING_KEYS_WRITE
@@ -364,7 +374,11 @@ pub(crate) fn with_recording_keys_lock<T>(f: impl FnOnce() -> T) -> T {
 /// key, recording bindings) reaches the settings store. Under one process-wide
 /// lock it loads the saved keys, derives the next state from them with `next`,
 /// validates collisions, asks the rule about every key that changes or will
-/// record, then stages the fields that differ. The caller saves the store.
+/// record, stages the fields that differ, and saves the store, all inside the
+/// lock, so a rollback can only land before its checks or after its commit.
+/// `stage_recording_keys` is the same without the save, for `save_settings`,
+/// which commits recording keys with its other settings and rolls back through
+/// `reload_settings_store`.
 ///
 /// A binding whose id is stored exactly as it arrives is kept in its stored form
 /// and is not asked about again, so a saved key keeps working.
@@ -381,9 +395,29 @@ pub fn write_recording_keys<R: Runtime>(
     app: &AppHandle<R>,
     next: impl FnOnce(&RecordingKeys) -> Result<RecordingKeys, String>,
 ) -> Result<RecordingKeys, String> {
-    let _write = RECORDING_KEYS_WRITE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    with_recording_keys_lock(|| {
+        let written = stage_locked(app, next)?;
+        let store = app.store("settings").map_err(|e| e.to_string())?;
+        if let Err(error) = store.save() {
+            let _ = store.reload();
+            return Err(format!("Failed to save settings: {error}"));
+        }
+        Ok(written)
+    })
+}
+
+/// Stages recording keys under the lock without saving; see `write_recording_keys`.
+pub fn stage_recording_keys<R: Runtime>(
+    app: &AppHandle<R>,
+    next: impl FnOnce(&RecordingKeys) -> Result<RecordingKeys, String>,
+) -> Result<RecordingKeys, String> {
+    with_recording_keys_lock(|| stage_locked(app, next))
+}
+
+fn stage_locked<R: Runtime>(
+    app: &AppHandle<R>,
+    next: impl FnOnce(&RecordingKeys) -> Result<RecordingKeys, String>,
+) -> Result<RecordingKeys, String> {
     let saved = RecordingKeys::load(app)?;
     let next = settle_recording_keys(next(&saved)?, &saved, Platform::current())?;
 
@@ -818,6 +852,49 @@ mod tests {
             .build(context)
             .unwrap();
         (app, root)
+    }
+
+    #[test]
+    fn a_failed_save_rolling_back_cannot_activate_a_refused_key_under_a_primary_save() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (app, _root) = mock_app();
+        let store = app.store("settings").unwrap();
+        store.set("hotkey", serde_json::json!("Alt+Space"));
+        store.set("recording_mode", serde_json::json!("toggle"));
+        store.set("use_different_ptt_key", serde_json::json!(true));
+        store.set("ptt_hotkey", serde_json::json!("A"));
+        store.save().unwrap();
+
+        stage_recording_keys(app.handle(), |saved| {
+            Ok(RecordingKeys {
+                ptt_hotkey: Some("F5".to_string()),
+                ..saved.clone()
+            })
+        })
+        .unwrap();
+
+        let (inside, entered) = mpsc::channel();
+        let primary_handle = app.handle().clone();
+        let primary = std::thread::spawn(move || {
+            write_recording_keys(&primary_handle, |saved| {
+                inside.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(200));
+                Ok(RecordingKeys {
+                    recording_mode: "push_to_talk".to_string(),
+                    ..saved.clone()
+                })
+            })
+        });
+        entered.recv().unwrap();
+        reload_settings_store(&store);
+
+        assert!(primary.join().unwrap().is_ok());
+        let after = read_recording_keys(app.handle()).unwrap();
+        assert_ne!(after.active_ptt(), Some("A"));
+        assert_eq!(after.recording_mode, "push_to_talk");
+        assert_eq!(after.ptt_hotkey.as_deref(), Some("F5"));
     }
 
     #[test]

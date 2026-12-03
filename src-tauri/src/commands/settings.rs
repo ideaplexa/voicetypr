@@ -75,7 +75,7 @@ pub(crate) async fn persist_generic_settings<R: tauri::Runtime>(
     crate::cloud_stt::migrate_soniox_model(store);
     if let Err(error) = store.save() {
         // Reload remains inside the same consent transaction.
-        let _ = store.reload();
+        crate::trigger::policy::reload_settings_store(&store);
         return Err(error.to_string());
     }
     crate::commands::ai_lifecycle::invalidate();
@@ -817,7 +817,8 @@ pub async fn save_settings(
     let normalized_update_channel = UpdateChannel::from_stored(Some(&settings.update_channel));
 
     let app_state = app.state::<crate::AppState>();
-    crate::trigger::policy::write_recording_keys(&app, |saved| {
+    // Staged only: saved with the other settings below, rolled back under the lock.
+    crate::trigger::policy::stage_recording_keys(&app, |saved| {
         Ok(crate::trigger::policy::RecordingKeys {
             hotkey: settings.hotkey.clone(),
             recording_mode: settings.recording_mode.clone(),
@@ -987,7 +988,7 @@ pub async fn save_settings(
         }
         // Leave nothing half-applied in memory, such as the built-in Polish switch.
         if let Err(error) = save_remote_settings(&app, &remote_settings) {
-            let _ = store.reload();
+            crate::trigger::policy::reload_settings_store(&store);
             return Err(error);
         }
     }
@@ -1200,22 +1201,14 @@ pub async fn set_global_shortcut(app: AppHandle, shortcut: String) -> Result<(),
         return Err("Invalid shortcut format".to_string());
     }
 
-    let store = app.store("settings").map_err(|e| {
-        log::error!("Failed to get settings store: {}", e);
-        "Failed to access settings store".to_string()
-    })?;
+    // Saves inside the writer lock; a failed save is rolled back there, so
+    // rebuild_engine_bindings cannot apply a change that was not persisted.
     crate::trigger::policy::write_recording_keys(&app, |saved| {
         Ok(crate::trigger::policy::RecordingKeys {
             hotkey: shortcut,
             ..saved.clone()
         })
     })?;
-    if let Err(error) = store.save() {
-        // Discard the uncommitted hotkey so rebuild_engine_bindings cannot
-        // apply a change the user's save failed to persist.
-        let _ = store.reload();
-        return Err(format!("Failed to save settings: {}", error));
-    }
 
     crate::trigger::engine_host::rebuild_engine_bindings(&app);
     log::info!("Successfully updated global shortcut");
