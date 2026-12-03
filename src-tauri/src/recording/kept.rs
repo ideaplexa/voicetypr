@@ -26,7 +26,7 @@ use std::{
 use tauri::{AppHandle, Manager};
 use tauri_plugin_store::StoreExt;
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Recovery {
     generation: u64,
     pub(crate) id: String,
@@ -40,6 +40,12 @@ pub struct Recovery {
     retry_failed: bool,
 }
 impl Recovery {
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+    pub(crate) fn kind(&self) -> RecoveryKind {
+        self.kind
+    }
     fn set_alternative(&mut self, alternative: Option<(String, String)>) {
         self.alt_engine_short = alternative
             .as_ref()
@@ -48,21 +54,10 @@ impl Recovery {
     }
 }
 fn emit_recovery<R: tauri::Runtime>(app: &AppHandle<R>, recovery: &Recovery) {
-    crate::observability::emit(
-        "island_state",
-        vec![("state", "recovery".into())],
-        Some(recovery.generation),
-    );
-    crate::observability::update(
-        recovery.generation,
-        "recovery_kind",
-        serde_json::to_value(recovery.kind).unwrap(),
-    );
-    crate::commands::pill_feedback::cancel_terminal_hide(recovery.generation);
-    crate::commands::pill_feedback::send(
+    crate::outcome::present(
         app,
-        "dictation-recovery",
-        serde_json::to_value(recovery).unwrap(),
+        crate::outcome::Scope::take(recovery.generation),
+        crate::outcome::Outcome::Kept(Box::new(recovery.clone())),
     );
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -721,7 +716,11 @@ pub async fn handoff(app: &AppHandle, generation: u64, path: &Path, kind: Recove
                         ..Default::default()
                     },
                 );
-                super::island::note(app, generation, super::island::Note::StorageFailed);
+                crate::outcome::present(
+                    app,
+                    crate::outcome::Scope::take(generation),
+                    crate::outcome::Outcome::Note(crate::outcome::Note::StorageFailed),
+                );
             }
         }
     }

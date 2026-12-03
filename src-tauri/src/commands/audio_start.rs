@@ -278,15 +278,21 @@ pub(super) fn fail_start<R: RecordingRuntime>(
                 crate::update_recording_state(app, RecordingState::Idle, None);
                 return Ok(false);
             }
-            if microphone_error {
-                if let Some(native) = R::native(app) {
-                    island::mic_blocked(native, generation, &error);
-                }
+            // Headless runtimes never had microphone feedback; keep that.
+            let failure = if !microphone_error {
+                Some(crate::outcome::StartFailure::Other)
             } else {
-                crate::commands::island_notice::notice_at(
+                R::native(app).map(|_| {
+                    crate::outcome::StartFailure::Microphone(
+                        crate::outcome::MicFailure::from_start_error(&error),
+                    )
+                })
+            };
+            if let Some(failure) = failure {
+                crate::outcome::present(
                     app,
-                    crate::commands::island_notice::NoticeKind::RecordingFailed,
-                    generation,
+                    crate::outcome::Scope::take(generation),
+                    crate::outcome::Outcome::StartFailed(failure),
                 );
             }
             crate::update_recording_state(app, RecordingState::Error, Some(error.clone()));

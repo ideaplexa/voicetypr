@@ -88,19 +88,9 @@ pub async fn validate_selected_model(
     availability: &RecognitionAvailabilitySnapshot,
 ) -> Result<(), String> {
     if let Some(message) = selected_model_error(app, availability).await {
-        use crate::recording::island::{self, BlockedKind, IslandAction};
-        island::blocked(
+        crate::outcome::present_now(
             app,
-            crate::commands::audio::current_recording_generation(),
-            BlockedKind::NoEngine,
-            IslandAction::OpenModels,
-        );
-        let _ = island::emit_visible_main(
-            app,
-            "no-models-error",
-            serde_json::json!({
-                "title": "Selected Model Unavailable", "message": message, "action": "open-settings"
-            }),
+            crate::outcome::Outcome::Refused(crate::outcome::Refusal::SelectedModel(message)),
         );
         return Err(message.to_string());
     }

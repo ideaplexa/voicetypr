@@ -1,8 +1,7 @@
 use super::normalized_audio::{normalize_upload_audio, NormalizedTempFile};
 use crate::recording::island::{
-    self, emit_visible_main, plan_translation_failure, polish_was_guarded, recovery_for_failure,
-    validate_recording_license, BlockedKind, DesktopWritingSuccessPlan, IslandAction, Note,
-    PolishReason, RecoveryKind,
+    self, plan_translation_failure, polish_was_guarded, recovery_for_failure,
+    validate_recording_license, DesktopWritingSuccessPlan, Note, PolishReason, RecoveryKind,
 };
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
@@ -1349,7 +1348,11 @@ fn emit_recording_too_short_feedback<R: Runtime>(
     } else {
         false
     };
-    island::too_short(app, generation, hold);
+    crate::outcome::present(
+        app,
+        crate::outcome::Scope::take(generation),
+        crate::outcome::Outcome::NothingHeard(crate::outcome::NothingHeard::TooShort { hold }),
+    );
     0
 }
 
@@ -2192,12 +2195,12 @@ fn emit_enhancing_failed(app: &AppHandle, error: &AiProviderError) {
 
 fn notify_ai_polish_failure(app: &AppHandle, error: &AiProviderError) {
     emit_enhancing_failed(app, error);
-    island::note(
+    crate::outcome::present(
         app,
-        current_recording_generation(),
-        Note::PolishSkipped {
+        crate::outcome::Scope::take(current_recording_generation()),
+        crate::outcome::Outcome::Note(Note::PolishSkipped {
             reason: island::polish_reason(error),
-        },
+        }),
     );
 
     if is_ai_auth_error(error) {
@@ -4448,29 +4451,12 @@ async fn abort_due_to_missing_model(
         RecoveryKind::ModelMissing
     };
     crate::recording::kept::handoff(app, generation, audio_path, kind).await;
-    island::blocked(
+    crate::outcome::present(
         app,
-        generation,
-        if log_message.contains("key not configured") {
-            BlockedKind::CloudKeyMissing
-        } else {
-            BlockedKind::NoEngine
-        },
-        if log_message.contains("key not configured") {
-            IslandAction::OpenCloudKeys
-        } else {
-            IslandAction::OpenModels
-        },
-    );
-
-    // Also emit domain event for main window
-    let _ = emit_visible_main(
-        app,
-        "no-models-error",
-        serde_json::json!({
-            "title": "No Models Installed",
-            "message": user_message,
-            "action": "open-settings"
+        crate::outcome::Scope::take(generation),
+        crate::outcome::Outcome::Refused(crate::outcome::Refusal::EngineMissing {
+            cloud_key_missing: log_message.contains("key not configured"),
+            message: user_message.to_string(),
         }),
     );
 
@@ -4625,52 +4611,24 @@ pub(super) async fn validate_recording_requirements(app: &AppHandle) -> Result<(
         || (availability.remote_selected && !availability.remote_available)
     {
         log::error!("No usable speech recognition engines are ready");
-        let (title, message, error_text) =
-            if availability.remote_selected && !availability.remote_available {
-                (
-                    "Selected Remote Unavailable",
-                    "Selected remote unavailable. Reconnect or choose another source.",
-                    "Selected remote unavailable. Reconnect or choose another source.".to_string(),
-                )
-            } else if availability.cloud_selected && !availability.cloud_ready {
-                (
-                    "No Speech Recognition Sources",
-                    "Please configure your cloud transcription key in Models before recording.",
-                    "Cloud transcription key missing".to_string(),
-                )
-            } else {
-                (
-                "No Speech Recognition Sources",
-                "Connect a cloud provider or download a local model in Models before recording.",
-                "No speech recognition sources available. Please configure a source first."
-                    .to_string(),
-            )
-            };
+        let remote_unavailable = availability.remote_selected && !availability.remote_available;
+        let cloud_key_missing = availability.cloud_selected && !availability.cloud_ready;
+        let error_text = if remote_unavailable {
+            "Selected remote unavailable. Reconnect or choose another source."
+        } else if cloud_key_missing {
+            "Cloud transcription key missing"
+        } else {
+            "No speech recognition sources available. Please configure a source first."
+        };
         // Keep the user in the target app; the island offers setup.
-        island::blocked(
+        crate::outcome::present_now(
             app,
-            current_recording_generation(),
-            if availability.cloud_selected && !availability.cloud_ready {
-                BlockedKind::CloudKeyMissing
-            } else {
-                BlockedKind::NoEngine
-            },
-            if availability.cloud_selected && !availability.cloud_ready {
-                IslandAction::OpenCloudKeys
-            } else {
-                IslandAction::OpenModels
-            },
-        );
-        let _ = emit_visible_main(
-            app,
-            "no-models-error",
-            serde_json::json!({
-                "title": title,
-                "message": message,
-                "action": "open-settings"
+            crate::outcome::Outcome::Refused(crate::outcome::Refusal::NoSource {
+                remote_unavailable,
+                cloud_key_missing,
             }),
         );
-        return Err(error_text);
+        return Err(error_text.to_string());
     }
 
     // Again after the readiness awaits, so a trial that ended meanwhile still stops this start.
@@ -4793,10 +4751,10 @@ fn silence_timeout_disposition(event: SilenceDetectorEvent) -> Option<SilenceTim
 
 fn clear_active_silence_notice(
     app: &AppHandle,
-    active_notice: &mut Option<crate::commands::island_notice::NoticeKind>,
+    active_notice: &mut Option<crate::outcome::NoticeKind>,
 ) {
     if let Some(kind) = active_notice.take() {
-        crate::commands::island_notice::clear(app, kind);
+        crate::outcome::clear_notice(app, kind);
     }
 }
 
@@ -4813,7 +4771,7 @@ fn spawn_silence_event_listener(
     generation: u64,
 ) {
     std::thread::spawn(move || {
-        let mut active_silence_notice: Option<crate::commands::island_notice::NoticeKind> = None;
+        let mut active_silence_notice: Option<crate::outcome::NoticeKind> = None;
 
         while let Ok(event) = silence_event_rx.recv() {
             let current_state = crate::get_recording_state(&app);
@@ -4831,15 +4789,20 @@ fn spawn_silence_event_listener(
                 }
                 SilenceDetectorEvent::DeadMicWarn => {
                     clear_active_silence_notice(&app, &mut active_silence_notice);
-                    island::note(&app, generation, Note::MicSilentLive);
+                    crate::outcome::present(
+                        &app,
+                        crate::outcome::Scope::take(generation),
+                        crate::outcome::Outcome::Note(Note::MicSilentLive),
+                    );
                 }
                 SilenceDetectorEvent::LongSilenceWarn => {
                     clear_active_silence_notice(&app, &mut active_silence_notice);
-                    active_silence_notice = Some(crate::commands::island_notice::notice_at(
+                    crate::outcome::present(
                         &app,
-                        crate::commands::island_notice::NoticeKind::LongSilence,
-                        generation,
-                    ));
+                        crate::outcome::Scope::take(generation),
+                        crate::outcome::Outcome::Live(crate::outcome::Live::LongSilence),
+                    );
+                    active_silence_notice = Some(crate::outcome::NoticeKind::LongSilence);
                 }
                 event @ (SilenceDetectorEvent::TimeoutWithSpeech
                 | SilenceDetectorEvent::TimeoutNoSpeech) => {
@@ -4847,10 +4810,12 @@ fn spawn_silence_event_listener(
                     match silence_timeout_disposition(event) {
                         Some(SilenceTimeoutDisposition::StopAndTranscribe) => {
                             // Speech captured → stop normally so it is transcribed.
-                            crate::commands::island_notice::notice_at(
+                            crate::outcome::present(
                                 &app,
-                                crate::commands::island_notice::NoticeKind::SilenceStopped,
-                                generation,
+                                crate::outcome::Scope::take(generation),
+                                crate::outcome::Outcome::TakeEnded(
+                                    crate::outcome::TakeEnded::SilenceStopped,
+                                ),
                             );
                             let app_for_stop = app.clone();
                             tauri::async_runtime::spawn(async move {
@@ -4877,11 +4842,23 @@ fn spawn_silence_event_listener(
                                 }
                                 match cancel_recording(app_for_cancel.clone()).await {
                                     Ok(()) => {
-                                        crate::commands::island_notice::notice_at(&app_for_cancel, crate::commands::island_notice::NoticeKind::SilenceDiscarded, generation);
+                                        crate::outcome::present(
+                                            &app_for_cancel,
+                                            crate::outcome::Scope::take(generation),
+                                            crate::outcome::Outcome::TakeEnded(
+                                                crate::outcome::TakeEnded::SilenceDiscarded,
+                                            ),
+                                        );
                                     }
                                     Err(e) => {
                                         log::error!("No-speech timeout cancel failed: {}", e);
-                                        crate::commands::island_notice::notice_at(&app_for_cancel, crate::commands::island_notice::NoticeKind::RecordingFailed, generation);
+                                        crate::outcome::present(
+                                            &app_for_cancel,
+                                            crate::outcome::Scope::take(generation),
+                                            crate::outcome::Outcome::TakeEnded(
+                                                crate::outcome::TakeEnded::CancelFailed,
+                                            ),
+                                        );
                                     }
                                 }
                             });
@@ -5727,12 +5704,12 @@ async fn stop_recording_with_mode_at(
     );
 
     if mic_dropped {
-        island::note(
+        crate::outcome::present(
             &app,
-            task_generation,
-            Note::MicDropped {
+            crate::outcome::Scope::take(task_generation),
+            crate::outcome::Outcome::Note(Note::MicDropped {
                 captured_ms: capture_metrics.map(|m| m.duration_ms).unwrap_or(0),
-            },
+            }),
         );
     }
     let evidence_class = classify_speech_evidence(capture_metrics, None);
@@ -5768,7 +5745,11 @@ async fn stop_recording_with_mode_at(
         speech_evidence_attempt.set_outcome(SpeechEvidenceOutcome::SkippedNoInput);
         dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Empty;
         log::info!("Skipping speech engine: capture contained only exact digital zero samples");
-        island::note(&app, task_generation, Note::MicSilent);
+        crate::outcome::present(
+            &app,
+            crate::outcome::Scope::take(task_generation),
+            crate::outcome::Outcome::Note(Note::MicSilent),
+        );
         crate::recording::kept::handoff(
             &app,
             task_generation,
@@ -6009,10 +5990,10 @@ async fn stop_recording_with_mode_at(
                             }),
                         );
 
-                        island::note(
+                        crate::outcome::present(
                             &app,
-                            task_generation,
-                            Note::ModelFallback {
+                            crate::outcome::Scope::take(task_generation),
+                            crate::outcome::Outcome::Note(Note::ModelFallback {
                                 engine_short: crate::pill::context::engine_short_name(
                                     &configured_model,
                                     "whisper",
@@ -6021,7 +6002,7 @@ async fn stop_recording_with_mode_at(
                                     &fallback_model,
                                     "whisper",
                                 ),
-                            },
+                            }),
                         );
 
                         fallback_model
@@ -6560,7 +6541,7 @@ async fn stop_recording_with_mode_at(
             _ => None,
         };
         if matches!(&transcription_result, Err(TranscriptionFailure::Local { code: Some(TranscriptionErrorCode::Unauthorized), .. })) {
-            island::blocked(&app_for_task, task_generation, BlockedKind::CloudKeyRejected, IslandAction::OpenCloudKeys);
+            crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::Refused(crate::outcome::Refusal::CloudKeyRejected));
         }
         if let Some(kind) = recovery_kind.filter(|_| !delivery_aborted(app_state.is_cancellation_requested(), task_generation)) {
             crate::recording::kept::handoff(&app_for_task, task_generation, &audio_path_clone, kind).await;
@@ -6629,7 +6610,7 @@ async fn stop_recording_with_mode_at(
                     log::info!("Whisper returned empty transcription - no speech detected");
 
                     // Emit graceful feedback to user via island feedback
-                    crate::commands::island_notice::notice_at(&app_for_task, crate::commands::island_notice::NoticeKind::NoSpeech, task_generation);
+                    crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::NothingHeard(crate::outcome::NothingHeard::NoSpeech));
 
                     // Wait for feedback to show before hiding pill
                     let app_for_hide = app_for_task.clone();
@@ -6719,10 +6700,10 @@ async fn stop_recording_with_mode_at(
                             Ok(writing_result) => {
                                 let writing_succeeded = writing_result.ai_error.is_none();
                                 if writing_succeeded && polish_was_guarded(&writing_result) {
-                                    island::note(&app_for_process, task_generation, Note::PolishSkipped { reason: PolishReason::Guard });
+                                    crate::outcome::present(&app_for_process, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::Note(Note::PolishSkipped { reason: PolishReason::Guard }));
                                 }
                                 if let Some(error) = writing_result.ai_error.as_ref() {
-                                    island::note(&app_for_process, task_generation, Note::PolishSkipped { reason: island::polish_reason(error) });
+                                    crate::outcome::present(&app_for_process, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::Note(Note::PolishSkipped { reason: island::polish_reason(error) }));
                                     log::warn!(
                                         "AI polish failed with {}; delivering deterministic text",
                                         ai_failure_category(error)
@@ -6791,7 +6772,7 @@ async fn stop_recording_with_mode_at(
                                 )
                             }
                             Err(crate::writing::WritingError::TranslationFailed { target_language, .. }) => {
-                                island::note(&app_for_process, task_generation, Note::TranslateFailed);
+                                crate::outcome::present(&app_for_process, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::Note(Note::TranslateFailed));
                                 if should_emit_enhancing_for_task { let _ = app_for_process.emit("enhancing-failed", ()); }
                                 let plan = plan_translation_failure(&transcription_for_process, &target_language);
                                 (plan.final_text, plan.writing_metadata, plan.should_deliver, false)
@@ -6804,7 +6785,7 @@ async fn stop_recording_with_mode_at(
 
 
                                 {
-                                    island::note(&app_for_process, task_generation, Note::PolishSkipped { reason: PolishReason::Guard });
+                                    crate::outcome::present(&app_for_process, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::Note(Note::PolishSkipped { reason: PolishReason::Guard }));
                                     (text_for_process.clone(), None, true, false)
                                 }
                             }
@@ -6816,7 +6797,7 @@ async fn stop_recording_with_mode_at(
 
 
                                 {
-                                    island::note(&app_for_process, task_generation, Note::PolishSkipped { reason: PolishReason::Guard });
+                                    crate::outcome::present(&app_for_process, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::Note(Note::PolishSkipped { reason: PolishReason::Guard }));
                                     (text_for_process.clone(), None, true, false)
                                 }
                             }
@@ -6979,9 +6960,11 @@ async fn stop_recording_with_mode_at(
                                 dictation_telemetry.facts.paste = crate::product_analytics::DictationPaste::Failed;
                                 log::error!("Failed to insert text: {}", e);
                                 crate::telemetry::capture_error("paste_failed", crate::telemetry::ErrorContext { generation: Some(task_generation), ..Default::default() });
-                                if e.contains("accessibility") || e.contains("permission") {
-                                    island::blocked(&app_for_process, task_generation, BlockedKind::AccessibilityOff, IslandAction::OpenAccessibility);
-                                }
+                                crate::outcome::present(&app_for_process, crate::outcome::Scope::take(task_generation), if e.contains("accessibility") || e.contains("permission") {
+                                    crate::outcome::Outcome::Refused(crate::outcome::Refusal::AccessibilityOff)
+                                } else {
+                                    crate::outcome::Outcome::Unreported(crate::outcome::Unreported::InsertFailed)
+                                });
 
 
 
@@ -7037,7 +7020,7 @@ async fn stop_recording_with_mode_at(
                                 log::error!("Failed to copy text to clipboard: {}", e);
                                 crate::telemetry::capture_error("paste_failed", crate::telemetry::ErrorContext { generation: Some(task_generation), ..Default::default() });
                                 crate::commands::pill_feedback::schedule_terminal_hide(&app_for_process, task_generation, "failed");
-                                crate::commands::island_notice::notice_at(&app_for_process, crate::commands::island_notice::NoticeKind::CopyFailed, task_generation);
+                                crate::outcome::present(&app_for_process, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::Delivered(crate::outcome::Delivered::CopyFailed));
                             }
                         }
                         let insertion_ms = insertion_start
@@ -7201,7 +7184,7 @@ async fn stop_recording_with_mode_at(
                         );
 
                         // Update pill message to guide user to History only when retry is durable
-                        crate::commands::island_notice::notice_at(&app_for_task, if can_retry_from_history {crate::commands::island_notice::NoticeKind::HistoryRetry} else {crate::commands::island_notice::NoticeKind::TranscriptionFailed}, task_generation);
+                        crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: can_retry_from_history }));
 
                         update_recording_state(
                             &app_for_task,
@@ -7264,17 +7247,17 @@ async fn stop_recording_with_mode_at(
                         log::warn!("Local transcription failure: {}", e);
 
                         if can_retry_from_history {
-                            crate::commands::island_notice::notice_at(&app_for_task, crate::commands::island_notice::NoticeKind::HistoryRetry, task_generation);
+                            crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: true }));
                         } else {
                             match classify_local_failure(e) {
                                 LocalFailureKind::AuthInvalid => {
-                                    crate::commands::island_notice::notice_at(&app_for_task, crate::commands::island_notice::NoticeKind::TranscriptionFailed, task_generation);
+                                    crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: false }));
                                 }
                                 LocalFailureKind::ModelUnavailable => {
-                                    crate::commands::island_notice::notice_at(&app_for_task, crate::commands::island_notice::NoticeKind::TranscriptionFailed, task_generation);
+                                    crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: false }));
                                 }
                                 LocalFailureKind::Generic => {
-                                    crate::commands::island_notice::notice_at(&app_for_task, crate::commands::island_notice::NoticeKind::TranscriptionFailed, task_generation);
+                                    crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: false }));
                                 }
                             }
                         }
@@ -8129,7 +8112,11 @@ pub(crate) async fn transcribe_audio_file_impl(
         Err(crate::writing::WritingError::TranslationFailed {
             target_language, ..
         }) if retry_generation.is_some() => {
-            island::note(&app, upload_generation, Note::TranslateFailed);
+            crate::outcome::present(
+                &app,
+                crate::outcome::Scope::take(upload_generation),
+                crate::outcome::Outcome::Note(Note::TranslateFailed),
+            );
             return Ok(UploadTranscription {
                 text: transcription_result.raw_text.clone(),
                 words: None,
@@ -8143,12 +8130,12 @@ pub(crate) async fn transcribe_audio_file_impl(
             "AI polish failed with {}; returning deterministic upload text",
             ai_failure_category(error)
         );
-        island::note(
+        crate::outcome::present(
             &app,
-            upload_generation,
-            Note::PolishSkipped {
+            crate::outcome::Scope::take(upload_generation),
+            crate::outcome::Outcome::Note(Note::PolishSkipped {
                 reason: island::polish_reason(error),
-            },
+            }),
         );
         notify_ai_polish_failure(&app, error);
         // Upload history is persisted by the frontend after this command returns non-blank text.
@@ -8157,12 +8144,12 @@ pub(crate) async fn transcribe_audio_file_impl(
         && writing_result.ai_error.is_none()
         && polish_was_guarded(&writing_result)
     {
-        island::note(
+        crate::outcome::present(
             &app,
-            upload_generation,
-            Note::PolishSkipped {
+            crate::outcome::Scope::take(upload_generation),
+            crate::outcome::Outcome::Note(Note::PolishSkipped {
                 reason: PolishReason::Guard,
-            },
+            }),
         );
     }
     let metadata = Some(build_writing_history_metadata(

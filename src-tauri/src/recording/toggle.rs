@@ -64,9 +64,9 @@ pub(crate) async fn toggle_recording<R: RecordingRuntime>(
             .await?;
         }
         ToggleRoute::Finishing => {
-            crate::commands::island_notice::notice(
+            crate::outcome::present_now(
                 &app,
-                crate::commands::island_notice::NoticeKind::Finishing,
+                crate::outcome::Outcome::Ignored(crate::outcome::Ignored::StillFinishing),
             );
         }
         ToggleRoute::CancelledPendingStart | ToggleRoute::NoChange => {}
