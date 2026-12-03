@@ -32,47 +32,63 @@ $manifestContent = @"
 
 Set-Content -Path $manifestPath -Value $manifestContent -Encoding UTF8
 
-# Build tests first
+# Build tests first. Take the test executables from cargo's structured output of
+# THIS build (not a filename glob over the target dir), so an empty or stale
+# selection cannot pass silently. Diagnostics are rendered to stderr; stdout is JSON.
 Write-Host "Building tests..." -ForegroundColor Cyan
-$buildArgs = @("test", "--no-run")
+$buildArgs = @("test", "--workspace", "--no-run", "--message-format=json-render-diagnostics")
 if ($TestFilter) {
     $buildArgs += $TestFilter
 }
-& cargo $buildArgs
+$cargoMessages = & cargo $buildArgs
 
 if ($LASTEXITCODE -ne 0) {
     Write-Host "Build failed!" -ForegroundColor Red
     exit $LASTEXITCODE
 }
 
-# Find test executables
-$targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "target" }
-$depsDir = Join-Path $targetDir "debug" "deps"
-if (-not (Test-Path $depsDir)) {
-    Write-Host "Test deps directory not found at $depsDir" -ForegroundColor Red
+$testArtifacts = @(
+    $cargoMessages |
+        Where-Object { $_ -like '{*' } |
+        ForEach-Object { $_ | ConvertFrom-Json } |
+        Where-Object { $_.reason -eq "compiler-artifact" -and $_.profile.test -and $_.executable }
+)
+$testExes = @($testArtifacts | ForEach-Object { Get-Item -LiteralPath $_.executable })
+
+if ($testExes.Count -eq 0) {
+    Write-Host "cargo reported no test executables" -ForegroundColor Red
     exit 1
 }
-$testExes = Get-ChildItem -Path $depsDir -Filter "voicetypr*-*.exe" |
-    Where-Object { $_.Name -notmatch '\.d$' }
+
+$expectedSuites = @("voicetypr_lib", "keytrigger")
+$builtSuites = @($testArtifacts | ForEach-Object { $_.target.name })
+$missingSuites = @($expectedSuites | Where-Object { $builtSuites -notcontains $_ })
+if ($missingSuites.Count -gt 0) {
+    Write-Host "Expected test suites missing from cargo output: $($missingSuites -join ', ')" -ForegroundColor Red
+    exit 1
+}
+
+Write-Host "Test executables: $($testExes.Count) ($($builtSuites -join ', '))" -ForegroundColor Cyan
+
+# Use mt.exe to embed manifest (from Windows SDK)
+$mtExe = "C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\mt.exe"
+if (-not (Test-Path $mtExe)) {
+    # Try older SDK version
+    $mtExe = "C:\Program Files (x86)\Windows Kits\10\bin\10.0.22621.0\x64\mt.exe"
+}
+if (-not (Test-Path $mtExe)) {
+    Write-Host "mt.exe not found in Windows SDK; cannot embed the test manifest" -ForegroundColor Red
+    exit 1
+}
 
 foreach ($exe in $testExes) {
     Write-Host "Embedding manifest into $($exe.Name)..." -ForegroundColor Yellow
-
-    # Use mt.exe to embed manifest (from Windows SDK)
-    $mtExe = "C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\mt.exe"
-    if (-not (Test-Path $mtExe)) {
-        # Try older SDK version
-        $mtExe = "C:\Program Files (x86)\Windows Kits\10\bin\10.0.22621.0\x64\mt.exe"
+    & $mtExe -manifest $manifestPath -outputresource:"$($exe.FullName);1" 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "  Manifest embedding failed for $($exe.Name) (exit $LASTEXITCODE)" -ForegroundColor Red
+        exit 1
     }
-
-    if (Test-Path $mtExe) {
-        & $mtExe -manifest $manifestPath -outputresource:"$($exe.FullName);1" 2>$null
-        if ($LASTEXITCODE -eq 0) {
-            Write-Host "  Manifest embedded successfully" -ForegroundColor Green
-        }
-    } else {
-        Write-Host "Warning: mt.exe not found in Windows SDK" -ForegroundColor Yellow
-    }
+    Write-Host "  Manifest embedded successfully" -ForegroundColor Green
 }
 
 # Run the manifest-embedded test exes DIRECTLY. Using `cargo test` here re-links the
