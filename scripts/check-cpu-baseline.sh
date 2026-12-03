@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Fail when a built x86-64 binary holds AVX-512 code above the pinned AVX2 baseline.
 # Usage: scripts/check-cpu-baseline.sh <binary>...
-# A build at the baseline keeps only the runtime-dispatched AVX-512 paths of the
-# crypto libraries and the C runtime (278 zmm instructions in the Windows app,
-# 0 in the Vulkan sidecar); ggml built for an AVX-512 machine adds about 11,000.
+# Functions named *avx512* (aws-lc's runtime-dispatched kernels, visible where the
+# binary keeps symbols: about 73,000 zmm instructions in the Intel macOS app) are
+# not counted. A build at the baseline then keeps 278 zmm instructions in the
+# Windows app, 0 in the Vulkan sidecar and 20 in the Intel macOS app; ggml built
+# for an AVX-512 machine adds about 11,000.
 set -euo pipefail
 
 MAX_ZMM=1000
@@ -24,12 +26,12 @@ fi
 status=0
 for bin in "$@"; do
   if [ ! -f "$bin" ]; then echo "::error::Binary not found: $bin"; exit 1; fi
-  if ! counts=$("$objdump" -d --no-show-raw-insn "$bin" | awk '/^ *[0-9a-f]+:/ { n++ } /%zmm/ { z++ } END { print n + 0, z + 0 }'); then
+  if ! counts=$("$objdump" -d --no-show-raw-insn "$bin" | awk '/^[0-9a-f]+ <.*>:/ { fn = $2 } /^ *[0-9a-f]+:/ { n++ } /%zmm/ { if (fn ~ /avx512/) d++; else z++ } END { print n + 0, z + 0, d + 0 }'); then
     echo "::error::llvm-objdump failed on $bin"; exit 1
   fi
-  read -r total zmm <<< "$counts"
+  read -r total zmm dispatched <<< "$counts"
   if [ "$total" -eq 0 ]; then echo "::error::No instructions disassembled from $bin"; exit 1; fi
-  echo "$bin: $zmm of $total instructions use zmm registers (allowance $MAX_ZMM)"
+  echo "$bin: $zmm of $total instructions use zmm registers (allowance $MAX_ZMM; $dispatched more in *avx512* functions not counted)"
   if [ "$zmm" -gt "$MAX_ZMM" ]; then
     echo "::error::$bin contains AVX-512 code above the AVX2 baseline ($zmm zmm instructions); it would crash on CPUs without AVX-512"
     status=1
