@@ -261,7 +261,7 @@ pub(crate) fn effective_primary(
     recording_mode: &str,
     bindings: &[ShortcutBinding],
 ) -> EffectivePrimaryShortcut {
-    if !hotkey.trim().is_empty() {
+    if crate::trigger::mapping::combo_is_authoritative(hotkey) {
         return EffectivePrimaryShortcut {
             hotkey: Some(hotkey.to_string()),
             binding: None,

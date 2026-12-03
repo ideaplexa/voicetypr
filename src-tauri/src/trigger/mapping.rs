@@ -134,6 +134,13 @@ pub(crate) fn same_shortcut(a: &str, b: &str) -> bool {
     }
 }
 
+/// A stored primary combo wins over a lone-modifier binding only when it is set
+/// and the engine can install it. The engine planner and the Recording page's
+/// resolver both ask this, so they agree on which shortcut records.
+pub(crate) fn combo_is_authoritative(hotkey: &str) -> bool {
+    !hotkey.trim().is_empty() && parse_combo(hotkey).is_ok()
+}
+
 pub(crate) fn parse_combo(shortcut: &str) -> Result<Trigger, String> {
     let normalized = normalize_shortcut_keys(shortcut);
     let mut mods = ModSet::empty();

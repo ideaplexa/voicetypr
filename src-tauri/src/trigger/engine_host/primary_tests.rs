@@ -1,7 +1,7 @@
 //! Characterization of how the stored recording shortcut is resolved and
 //! installed. Pins today's behaviour before the shortcut storage is reshaped.
 
-use super::{migrate_stale_onboarding_primary, plan_engine_bindings, rebuild_engine_bindings};
+use super::{plan_engine_bindings, rebuild_engine_bindings};
 use crate::commands::shortcuts::{
     effective_primary, load_shortcut_settings, ModifierKind, ModifierSpec, ShortcutAction,
     ShortcutBinding, ShortcutSettings, ShortcutTrigger, SideKind, TriggerKind, FALLBACK_PRIMARY,
@@ -102,7 +102,7 @@ fn assert_combo_and_extra_installed(app: &tauri::App<tauri::test::MockRuntime>) 
 }
 
 #[test]
-fn rebuild_installs_the_combo_without_writing_the_store() {
+fn rebuild_persist_disables_the_onboarding_primary_when_a_combo_is_stored() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path());
     store_shortcuts(
@@ -111,24 +111,6 @@ fn rebuild_installs_the_combo_without_writing_the_store() {
         vec![onboarding(ShortcutAction::HoldToRecord, true), extra()],
     );
 
-    rebuild_engine_bindings(app.handle());
-
-    assert!(stored(&app, ONBOARDING).enabled);
-    assert!(stored(&app, EXTRA).enabled);
-    assert_combo_and_extra_installed(&app);
-}
-
-#[test]
-fn startup_migration_disables_the_stale_onboarding_primary_like_the_old_rebuild() {
-    let dir = tempfile::tempdir().unwrap();
-    let app = app(dir.path());
-    store_shortcuts(
-        &app,
-        COMBO,
-        vec![onboarding(ShortcutAction::HoldToRecord, true), extra()],
-    );
-
-    migrate_stale_onboarding_primary(app.handle());
     rebuild_engine_bindings(app.handle());
 
     assert!(!stored(&app, ONBOARDING).enabled);
@@ -137,7 +119,7 @@ fn startup_migration_disables_the_stale_onboarding_primary_like_the_old_rebuild(
 }
 
 #[test]
-fn startup_migration_survives_a_restart() {
+fn rebuild_repair_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     {
         let app = app(dir.path());
@@ -146,7 +128,7 @@ fn startup_migration_survives_a_restart() {
             COMBO,
             vec![onboarding(ShortcutAction::HoldToRecord, true)],
         );
-        migrate_stale_onboarding_primary(app.handle());
+        rebuild_engine_bindings(app.handle());
     }
 
     let reopened = app(dir.path());
@@ -178,7 +160,7 @@ fn rebuild_does_not_persist_legacy_binding_repairs() {
 }
 
 #[test]
-fn startup_migration_redisables_a_recreated_row_and_leaves_settled_bindings_equal() {
+fn rebuild_redisables_a_recreated_row_and_leaves_settled_bindings_equal() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path());
     store_shortcuts(
@@ -186,7 +168,7 @@ fn startup_migration_redisables_a_recreated_row_and_leaves_settled_bindings_equa
         COMBO,
         vec![onboarding(ShortcutAction::HoldToRecord, true)],
     );
-    migrate_stale_onboarding_primary(app.handle());
+    rebuild_engine_bindings(app.handle());
     assert!(!stored(&app, ONBOARDING).enabled);
 
     store_shortcuts(
@@ -194,11 +176,11 @@ fn startup_migration_redisables_a_recreated_row_and_leaves_settled_bindings_equa
         COMBO,
         vec![onboarding(ShortcutAction::HoldToRecord, true)],
     );
-    migrate_stale_onboarding_primary(app.handle());
+    rebuild_engine_bindings(app.handle());
     assert!(!stored(&app, ONBOARDING).enabled);
 
     let settled = app.store("settings").unwrap().get("shortcut_bindings");
-    migrate_stale_onboarding_primary(app.handle());
+    rebuild_engine_bindings(app.handle());
     assert_eq!(
         app.store("settings").unwrap().get("shortcut_bindings"),
         settled
@@ -206,7 +188,7 @@ fn startup_migration_redisables_a_recreated_row_and_leaves_settled_bindings_equa
 }
 
 #[test]
-fn startup_migration_keeps_a_lone_modifier_primary_until_a_combo_is_stored() {
+fn rebuild_keeps_a_lone_modifier_primary_until_a_combo_is_stored() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path());
     store_shortcuts(
@@ -214,21 +196,21 @@ fn startup_migration_keeps_a_lone_modifier_primary_until_a_combo_is_stored() {
         "",
         vec![onboarding(ShortcutAction::HoldToRecord, true)],
     );
-    migrate_stale_onboarding_primary(app.handle());
+    rebuild_engine_bindings(app.handle());
     assert!(stored(&app, ONBOARDING).enabled);
 
     app.store("settings")
         .unwrap()
         .set("hotkey", serde_json::json!(COMBO));
-    migrate_stale_onboarding_primary(app.handle());
+    rebuild_engine_bindings(app.handle());
 
     assert!(!stored(&app, ONBOARDING).enabled);
 }
 
-/// With a duplicate id only the exact row the planner chose is disabled; a
-/// custom combo that shares the id stays enabled on disk.
+/// With a duplicate id only the exact row the planner chose is left out and
+/// disabled; a custom combo that shares the id stays installed and enabled.
 #[test]
-fn startup_migration_disables_only_the_matched_row_of_a_duplicate_id() {
+fn rebuild_repairs_only_the_selected_row_of_a_duplicate_id() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path());
     let custom_combo = ShortcutBinding {
@@ -250,37 +232,54 @@ fn startup_migration_disables_only_the_matched_row_of_a_duplicate_id() {
         ],
     );
 
-    migrate_stale_onboarding_primary(app.handle());
+    rebuild_engine_bindings(app.handle());
 
     let rows = load_shortcut_settings(app.handle()).unwrap().bindings;
     assert_eq!(rows.len(), 2);
     assert!(!rows[0].enabled);
     assert_eq!(rows[0].trigger_kind, TriggerKind::ModifierHold);
     assert_eq!(rows[1], custom_combo);
+    let installed = app
+        .state::<AppState>()
+        .engine_bindings
+        .lock()
+        .unwrap()
+        .clone();
+    assert!(installed
+        .iter()
+        .any(|b| b.id == ONBOARDING && b.action == ShortcutAction::OpenDashboard));
+    assert!(!installed
+        .iter()
+        .any(|b| b.id == ONBOARDING && b.action == ShortcutAction::HoldToRecord));
 }
 
+/// A malformed stored combo is not authoritative: the Recording page shows the
+/// modifier and the engine installs it, and the modifier stays enabled.
 #[test]
-fn startup_migration_keeps_the_modifier_when_the_stored_combo_cannot_install() {
+fn a_combo_that_cannot_install_leaves_the_modifier_shown_installed_and_enabled() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path());
-    store_shortcuts(
-        &app,
-        "CommandOrControl+NotAKey",
-        vec![onboarding(ShortcutAction::HoldToRecord, true)],
-    );
+    let malformed = "CommandOrControl+NotAKey";
+    let bindings = vec![onboarding(ShortcutAction::HoldToRecord, true)];
+    store_shortcuts(&app, malformed, bindings.clone());
 
-    migrate_stale_onboarding_primary(app.handle());
     rebuild_engine_bindings(app.handle());
 
     assert!(stored(&app, ONBOARDING).enabled);
     assert_eq!(installed_ids(&app), vec![ONBOARDING.to_string()]);
+    let shown = effective_primary(malformed, "toggle", &bindings);
+    assert!(shown.hotkey.is_none());
+    assert_eq!(
+        shown.binding.map(|binding| binding.id),
+        Some(ONBOARDING.to_string())
+    );
 }
 
 /// Only an explicit empty string means "a modifier owns recording". An absent
-/// or non-string hotkey resolves to the default combo, as rebuild resolves it,
-/// and that combo wins over the stale modifier.
+/// or non-string hotkey resolves to the default combo, which wins over the
+/// stale modifier.
 #[test]
-fn startup_migration_treats_an_absent_or_non_string_hotkey_as_the_default_combo() {
+fn rebuild_treats_an_absent_or_non_string_hotkey_as_the_default_combo() {
     for stored_hotkey in [None, Some(serde_json::json!(42))] {
         let dir = tempfile::tempdir().unwrap();
         let app = app(dir.path());
@@ -297,7 +296,6 @@ fn startup_migration_treats_an_absent_or_non_string_hotkey_as_the_default_combo(
             }
         }
 
-        migrate_stale_onboarding_primary(app.handle());
         rebuild_engine_bindings(app.handle());
 
         assert!(!stored(&app, ONBOARDING).enabled, "{:?}", stored_hotkey);
@@ -439,6 +437,22 @@ fn shown_primary_matches_installed_bindings_for_every_stored_combination() {
             bindings: vec![onboarding(toggle, true), extra()],
             shown: Shown::Combo(COMBO, "hold"),
             also_records: vec![EXTRA],
+        },
+        Case {
+            name: "combo that cannot install, onboarding enabled",
+            hotkey: Some("CommandOrControl+NotAKey"),
+            recording_mode: "toggle",
+            bindings: vec![onboarding(hold, true)],
+            shown: Shown::Binding(ONBOARDING, "hold"),
+            also_records: vec![],
+        },
+        Case {
+            name: "combo that cannot install, no lone modifier",
+            hotkey: Some("CommandOrControl+NotAKey"),
+            recording_mode: "push_to_talk",
+            bindings: vec![],
+            shown: Shown::Combo(FALLBACK_PRIMARY, "hold"),
+            also_records: vec![],
         },
     ];
 

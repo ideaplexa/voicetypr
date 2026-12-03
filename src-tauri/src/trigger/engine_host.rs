@@ -11,9 +11,6 @@ use crate::{RecordingMode, RecordingState};
 use super::health::{TriggerFailure, TriggerHealth};
 use super::{mapping, EngineBinding};
 
-mod primary_migration;
-pub use primary_migration::migrate_stale_onboarding_primary;
-
 static REBUILD_BINDINGS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Recompute the engine's binding set from the full binding list and apply it.
@@ -147,9 +144,9 @@ fn bindings_needing_release(old: &[EngineBinding], new: &[EngineBinding]) -> Vec
 /// Rebuild the complete native-engine binding list from persisted settings and runtime state.
 ///
 /// Decision logic lives in [`plan_engine_bindings`] (pure, unit-tested). This
-/// wrapper loads persisted state, runs the plan and applies the result. It never
-/// writes the store; the stale-primary repair runs at every startup in
-/// [`migrate_stale_onboarding_primary`].
+/// wrapper loads one locked snapshot of the recording keys, runs the plan,
+/// performs the durable stale-primary repair it requests on that exact row
+/// (under the recording-keys writer lock), and applies the result.
 pub fn rebuild_engine_bindings<R: RecordingRuntime>(app: &AppHandle<R>) {
     rebuild_bindings(app, None);
 }
@@ -186,7 +183,7 @@ fn rebuild_bindings<R: RecordingRuntime>(app: &AppHandle<R>, generation: Option<
     };
     let escape_cancel_active = escape_cancel_eligible(crate::get_recording_state(app));
 
-    let (bindings, _) = plan_engine_bindings(
+    let (bindings, stale_index) = plan_engine_bindings(
         &keys.bindings,
         &keys.hotkey,
         recording_mode,
@@ -194,6 +191,25 @@ fn rebuild_bindings<R: RecordingRuntime>(app: &AppHandle<R>, generation: Option<
         keys.ptt_hotkey.as_deref(),
         escape_cancel_active,
     );
+
+    // Durable repair (Issue A): when the combo hotkey is authoritative,
+    // persist-disable only the onboarding-owned stale primary row the plan
+    // selected. Later rebuilds leave additional recording bindings untouched.
+    if let Some((index, planned)) =
+        stale_index.and_then(|index| keys.bindings.get(index).map(|planned| (index, planned)))
+    {
+        match crate::trigger::policy::disable_stale_onboarding_binding(app, index, planned) {
+            Ok(true) => log::info!(
+                "keytrigger: disabled stale bare-modifier primary '{}' — combo hotkey is authoritative",
+                planned.id
+            ),
+            Ok(false) => {}
+            Err(_) => log::warn!(
+                "keytrigger: failed to persist bare-modifier primary repair for '{}': save failed",
+                planned.id
+            ),
+        }
+    }
 
     apply_engine_bindings(app, &bindings);
 }
@@ -212,13 +228,12 @@ fn escape_cancel_eligible(state: RecordingState) -> bool {
 /// bindings and runtime state, returns:
 ///   * the final engine binding list to install, and
 ///   * the index in `persisted` of the onboarding-owned stale bare-modifier
-///     primary row to persist-disable, or `None`; only the startup migration
-///     ([`migrate_stale_onboarding_primary`]) acts on it.
+///     primary row to persist-disable, or `None`.
 ///
 /// When the combo `hotkey` is non-empty and installable it is authoritative: the combo
 /// `primary` always wins, and a stale enabled bare-modifier recording binding
 /// (left by an older migration) is repaired by removing that single primary
-/// candidate from this rebuild and flagging it for the startup migration. When `hotkey`
+/// candidate row from this rebuild and flagging it for persistence. When `hotkey`
 /// is empty, a remaining bare-modifier primary owns recording and no combo is
 /// synthesized (default-combo fallback otherwise). Other bare-modifier bindings
 /// the user added as additional shortcuts are never touched.
@@ -275,20 +290,16 @@ fn plan_engine_bindings(
     let stale_index = stale_primary_candidate(&installable, hotkey);
     let mut bindings: Vec<ShortcutBinding> = installable
         .into_iter()
+        .filter(|(index, _)| Some(*index) != stale_index)
         .map(|(_, binding)| binding.clone())
         .collect();
-    if let Some(index) = stale_index {
-        let id = &persisted[index].id;
-        bindings.retain(|b| b.id != *id);
-    }
 
-    // Synthesize the combo `primary` when the combo owns recording. With a
-    // non-empty hotkey the combo always wins (the repair above removed any
-    // stale bare-modifier primary). With an empty hotkey, a remaining
-    // bare-modifier primary owns recording and we synthesize no combo; otherwise
-    // fall back to the default combo so the user always has a way to start
-    // recording.
-    let combo_owns_primary = !hotkey.trim().is_empty();
+    // Synthesize the combo `primary` when the combo owns recording. A set
+    // combo the engine can install always wins (the repair above removed the
+    // stale bare-modifier row). Otherwise a remaining bare-modifier primary owns
+    // recording and we synthesize no combo, or we fall back to the default
+    // combo so the user always has a way to start recording.
+    let combo_owns_primary = mapping::combo_is_authoritative(hotkey);
     let has_bare_modifier_primary = bindings.iter().any(|binding| {
         binding.enabled
             && matches!(
@@ -306,10 +317,10 @@ fn plan_engine_bindings(
         // with NO way to start recording by hotkey. The retired
         // global-shortcut startup fell back to this same default for that
         // inconsistent state.
-        let combo_hotkey = if hotkey.trim().is_empty() {
-            crate::commands::shortcuts::FALLBACK_PRIMARY.to_string()
-        } else {
+        let combo_hotkey = if combo_owns_primary {
             hotkey.to_string()
+        } else {
+            crate::commands::shortcuts::FALLBACK_PRIMARY.to_string()
         };
         let hold_to_record = recording_mode == RecordingMode::PushToTalk;
         bindings.push(ShortcutBinding {
@@ -382,7 +393,7 @@ fn stale_primary_candidate(
     installable: &[(usize, &ShortcutBinding)],
     hotkey: &str,
 ) -> Option<usize> {
-    if hotkey.trim().is_empty() || mapping::parse_combo(hotkey).is_err() {
+    if !mapping::combo_is_authoritative(hotkey) {
         return None;
     }
     let is_primary_candidate = |b: &ShortcutBinding| {
