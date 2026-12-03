@@ -7078,39 +7078,37 @@ async fn stop_recording_with_mode_at(
                     }
 
                     super::ai_lifecycle::delivered_if_successful(&app_for_process, task_generation, delivery_journey.succeeded);
-                    // 5. Save transcription to history (async, non-blocking)
-                    let app_for_history = app_for_process.clone();
-                    let history_text = final_text.clone();
-                    let history_model = model_for_process.clone();
-                    let recording_file_for_history = recording_file_for_task.clone();
-                    let writing_metadata_for_history = writing_metadata.clone();
-                    let generation_for_history = task_generation;
-                    tokio::spawn(async move {
-                        match save_transcription_with_recording_if_current(
-                            app_for_history.clone(),
-                            generation_for_history,
-                            history_text,
-                            history_model,
-                            recording_file_for_history,
-                            writing_metadata_for_history,
-                        )
-                        .await
-                        {
-                            Some(Ok(())) => {
-                                // Emit history-updated event to refresh UI
-                                let _ =
-                                    emit_to_window(&app_for_history, "main", "history-updated", ());
-                                log::debug!("Transcription saved to history successfully");
-                            }
-                            Some(Err(e)) => {
-                                log::error!("Failed to save transcription to history: {}", e)
-                            }
-                            None => log::info!(
-                                "Skipped spawned history save for stale/cancelled generation {}",
-                                generation_for_history
-                            ),
+                    // 5. Save to history inside the take, before Idle, so the next
+                    // take cannot make a delivered dictation's save stale.
+                    match save_transcription_with_recording_if_current(
+                        app_for_process.clone(),
+                        task_generation,
+                        final_text.clone(),
+                        model_for_process.clone(),
+                        recording_file_for_task.clone(),
+                        writing_metadata.clone(),
+                    )
+                    .await
+                    {
+                        Some(Ok(())) => {
+                            let _ = emit_to_window(&app_for_process, "main", "history-updated", ());
+                            log::debug!("Transcription saved to history successfully");
                         }
-                    });
+                        Some(Err(e)) => {
+                            log::error!("Failed to save transcription to history: {}", e);
+                            crate::telemetry::capture_error(
+                                "history_save_failed",
+                                crate::telemetry::ErrorContext {
+                                    generation: Some(task_generation),
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                        None => log::info!(
+                            "Skipped history save for stale/cancelled generation {}",
+                            task_generation
+                        ),
+                    }
 
                     // 6. Transition to idle state
                     update_recording_state_for(&app_for_process, Some(TakeId::new(task_generation)), RecordingState::Idle, None);

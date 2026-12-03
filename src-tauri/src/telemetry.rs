@@ -24,6 +24,7 @@ pub const CODES: &[&str] = &[
     "audio_device_failed",
     "transcription_failed",
     "paste_failed",
+    "history_save_failed",
 ];
 static COUNTS: LazyLock<Mutex<HashMap<String, u8>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 pub fn migrated_consent(value: Option<&Value>) -> bool {
