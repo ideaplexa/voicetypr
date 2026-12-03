@@ -93,9 +93,7 @@ export function AppContainer() {
     openSettingsPane,
     setActiveSection,
     setSourceFilter,
-    openPurchasePage,
     setupOpen: showOnboarding,
-    access: licenseStatus?.status,
   });
 
   // Progress is only needed by onboarding; subscribing elsewhere would re-render

@@ -45,33 +45,21 @@ interface UseAppEventsOptions {
   openSettingsPane?: (pane: SettingsPane) => void;
   setActiveSection: Dispatch<SetStateAction<ScreenId>>;
   setSourceFilter: (filter: SourceFilter) => void;
-  /** Opens the pricing page, for "Buy now". */
-  openPurchasePage?: () => Promise<void>;
   /** Setup is on screen, so the trial form is setup's last step, not the License page. */
   setupOpen?: boolean;
-  /** The licence state; the pre-trial ask goes once it changes. */
-  access?: string;
 }
 
 export function useAppEvents({
   openSettingsPane,
   setActiveSection,
   setSourceFilter,
-  openPurchasePage,
   setupOpen = false,
-  access,
 }: UseAppEventsOptions) {
   const { registerEvent } = useEventCoordinator("main");
-  const openPurchasePageRef = useRef(openPurchasePage);
   const setupOpenRef = useRef(setupOpen);
   useEffect(() => {
-    openPurchasePageRef.current = openPurchasePage;
     setupOpenRef.current = setupOpen;
-  }, [openPurchasePage, setupOpen]);
-  // The pre-trial ask names the surface on screen and the access the user has; either changing ends it.
-  useEffect(() => () => {
-    toast.dismiss("trial-not-started");
-  }, [setupOpen, access]);
+  }, [setupOpen]);
   usePolishErrorEvents();
 
   useEffect(() => {
@@ -221,20 +209,10 @@ export function useAppEvents({
           "license-required",
           async (data) => {
             log.debug("License required event received in AppContainer:", data);
+            // Before any trial the pill has said it; setup on screen holds the trial on its last step, so nothing repeats it here.
+            if (data.kind === "trial_not_started" && setupOpenRef.current) return;
             // Navigate to License section to show license management
             setActiveSection("license");
-            // Before any trial or licence the shortcut is answered with the ask itself, and it stays until acted on.
-            if (data.kind === "trial_not_started" && setupOpenRef.current) {
-              // Setup holds the trial on its last step, after the first try.
-              toast(data.title || "Start your free trial", {
-                id: "trial-not-started",
-                description: "Finish setup here to try Voicetypr and start your 7-day trial.",
-                duration: Infinity,
-                closeButton: true,
-                action: { label: "Buy now", onClick: () => void openPurchasePageRef.current?.() },
-              });
-              return;
-            }
             // Said once, on the License page it opens, whose own form and Buy now are the actions.
             if (data.kind === "trial_not_started") {
               showLicenseReason("shortcut-before-trial");
