@@ -352,7 +352,8 @@ use commands::{
     reset::reset_app_data,
     settings::*,
     shortcuts::{
-        arm_hotkey_check, get_shortcut_settings, list_shortcut_actions, update_shortcut_settings,
+        arm_hotkey_check, get_shortcut_settings, hold_shortcuts, list_shortcut_actions,
+        update_shortcut_settings,
     },
     stt::{
         cleanup_soniox_storage, clear_stt_key_cache, get_soniox_storage_counts, validate_stt_key,
@@ -1680,6 +1681,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             get_shortcut_settings,
             update_shortcut_settings,
             arm_hotkey_check,
+            hold_shortcuts,
             list_shortcut_actions,
             get_supported_languages,
             set_model_from_tray,
@@ -1824,6 +1826,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     } else {
                         log::warn!("No tray icon; allowing main window to close (quit) instead of hiding");
                     }
+                }
+            }
+            if let tauri::WindowEvent::Focused(false) = event {
+                if window.label() == "main" {
+                    commands::shortcuts::release_shortcut_hold(window.app_handle());
                 }
             }
             // Refresh the tray icon when the OS theme flips (Windows taskbar).

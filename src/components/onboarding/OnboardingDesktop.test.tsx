@@ -888,28 +888,22 @@ describe("OnboardingDesktop", () => {
     },
   );
 
-  it("holds the recording shortcut while the field captures keys without counting it as the check", async () => {
+  it("holds every shortcut while the hotkey field captures keys", async () => {
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
     const user = userEvent.setup();
     renderOnboarding();
     await user.click(screen.getByRole("button", { name: /start setup/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
+    expect(invokeMock).not.toHaveBeenCalledWith("hold_shortcuts", { held: true });
 
     await user.click(screen.getByTitle("Change hotkey"));
-    await waitFor(() =>
-      expect(invokeMock).toHaveBeenCalledWith("arm_hotkey_check", { armed: true }),
-    );
-    act(() => {
-      for (const handler of eventListeners.get("hotkey-check-heard") ?? [])
-        handler({ payload: "primary" });
-    });
-    expect(screen.queryByText("Voicetypr heard it")).not.toBeInTheDocument();
+    expect(invokeMock).toHaveBeenLastCalledWith("hold_shortcuts", { held: true });
 
     await user.click(screen.getByTitle("Cancel"));
-    await waitFor(() =>
-      expect(invokeMock).toHaveBeenLastCalledWith("arm_hotkey_check", { armed: false }),
-    );
+    expect(invokeMock).toHaveBeenLastCalledWith("hold_shortcuts", { held: false });
+    focus.mockRestore();
   });
 
   it("keeps a shortcut nobody pressed and disarms the check", async () => {

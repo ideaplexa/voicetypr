@@ -63,6 +63,8 @@ pub struct AppState {
     pub hotkey_check_armed_at: Arc<Mutex<Option<Instant>>>,
     /// Bindings whose press the hotkey check took; their release goes to it too.
     pub hotkey_check_claimed: Arc<Mutex<HashSet<String>>>,
+    /// When a hotkey field last asked to hold every shortcut while it captures keys.
+    pub shortcut_hold_at: Arc<Mutex<Option<Instant>>>,
     pub recording_app_context: Arc<Mutex<Option<ContextHint>>>,
 }
 
@@ -98,6 +100,7 @@ impl AppState {
             last_toggle_press: Arc::new(Mutex::new(None)),
             hotkey_check_armed_at: Arc::new(Mutex::new(None)),
             hotkey_check_claimed: Arc::new(Mutex::new(HashSet::new())),
+            shortcut_hold_at: Arc::new(Mutex::new(None)),
             recording_app_context: Arc::new(Mutex::new(None)),
         }
     }

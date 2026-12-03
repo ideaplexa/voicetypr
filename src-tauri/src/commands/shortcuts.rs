@@ -229,6 +229,75 @@ pub fn arm_hotkey_check(
     Ok(())
 }
 
+/// Holds every shortcut while a hotkey field captures keys: no key is
+/// swallowed, so each press reaches the field, and no press fires its action.
+/// The field renews the hold; a hold that is not renewed lapses after the
+/// hotkey check's time limit, and the main window losing focus releases it.
+/// The lease and the engine change together under one lock, so a lapse can
+/// never undo a newer renewal.
+#[tauri::command]
+pub fn hold_shortcuts(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+    held: bool,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Only the main window can hold shortcuts".to_string());
+    }
+    let held_at = held.then(std::time::Instant::now);
+    {
+        let mut lease = state
+            .shortcut_hold_at
+            .lock()
+            .map_err(|error| error.to_string())?;
+        *lease = held_at;
+        state.trigger_engine.set_held(held);
+    }
+    log::info!(
+        "keytrigger: shortcuts {}",
+        if held {
+            "held while a hotkey field captures keys"
+        } else {
+            "released"
+        }
+    );
+    let Some(held_at) = held_at else {
+        return Ok(());
+    };
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(crate::trigger::dispatch::HOTKEY_CHECK_TTL).await;
+        if release_shortcut_hold_if(&app, |lease| lease == Some(held_at)) {
+            log::warn!("keytrigger: shortcut hold lapsed without a release");
+        }
+    });
+    Ok(())
+}
+
+/// Gives every shortcut back when the main window loses focus, whatever the
+/// hotkey field believes; the field asks again when the window regains focus.
+pub fn release_shortcut_hold(app: &AppHandle) {
+    if release_shortcut_hold_if(app, |lease| lease.is_some()) {
+        log::info!("keytrigger: shortcuts released because the main window lost focus");
+    }
+}
+
+fn release_shortcut_hold_if(
+    app: &AppHandle,
+    applies: impl FnOnce(Option<std::time::Instant>) -> bool,
+) -> bool {
+    let state = app.state::<AppState>();
+    let Ok(mut lease) = state.shortcut_hold_at.lock() else {
+        return false;
+    };
+    if !applies(*lease) {
+        return false;
+    }
+    *lease = None;
+    state.trigger_engine.set_held(false);
+    true
+}
+
 #[tauri::command]
 pub fn update_shortcut_settings(
     app: AppHandle,

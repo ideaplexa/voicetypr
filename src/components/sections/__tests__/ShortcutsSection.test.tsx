@@ -177,6 +177,21 @@ describe("ShortcutsSection", () => {
     });
   });
 
+  it("holds every shortcut while a shortcut row captures keys", async () => {
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const user = userEvent.setup();
+    render(<ShortcutsSection />);
+
+    const copyRow = await screen.findByRole("group", { name: "Copy Last Transcription" });
+    expect(invoke).not.toHaveBeenCalledWith("hold_shortcuts", { held: true });
+    await user.click(within(copyRow).getByRole("button", { name: "Set shortcut" }));
+    expect(invoke).toHaveBeenLastCalledWith("hold_shortcuts", { held: true });
+
+    await user.click(within(copyRow).getByRole("button", { name: "Cancel" }));
+    expect(invoke).toHaveBeenLastCalledWith("hold_shortcuts", { held: false });
+    focus.mockRestore();
+  });
+
   it("blocks duplicate shortcuts before saving and names the assigned action", async () => {
     const user = userEvent.setup();
     arrangeInvoke({

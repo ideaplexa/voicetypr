@@ -12,6 +12,7 @@ import {
   type HotkeyCaptureHandlerContext,
 } from "./hotkeyCaptureHandlers";
 import type { BareModifierSpec, HotkeyInputProps } from "./types";
+import { holdShortcuts } from "@/lib/shortcut-hold";
 
 export function useHotkeyCapture({
   onChange,
@@ -54,6 +55,11 @@ export function useHotkeyCapture({
   useEffect(() => {
     handleCancelRef.current = handleCancel;
   });
+  useEffect(() => {
+    if (mode !== "edit" && !inline) return;
+    return holdShortcuts();
+  }, [mode, inline]);
+
   useEffect(() => {
     if (mode !== "edit" && !inline) return;
 

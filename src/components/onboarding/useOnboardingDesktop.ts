@@ -674,10 +674,8 @@ export function useOnboardingDesktop({
   // re-armed before the backend's two-minute expiry.
   // The prompt shows only once the backend has acknowledged the arm; a failed
   // arm or renewal ends the check with a line saying so. Only the binding this
-  // step saved can satisfy it. It is also armed while the field captures keys,
-  // so pressing a saved shortcut there never starts a recording; a press heard
-  // then does not count as the check.
-  const checkingHotkey = currentStep === "hotkey" && (hotkeyCheck !== "off" || isEditingHotkey);
+  // step saved can satisfy it.
+  const checkingHotkey = currentStep === "hotkey" && hotkeyCheck !== "off";
   const expectedBindingId = capturedBareModifier ? ONBOARDING_HOLD_ID : "primary";
   useEffect(() => {
     if (!checkingHotkey) return;
@@ -696,9 +694,7 @@ export function useOnboardingDesktop({
     };
     const arm = () => invoke("arm_hotkey_check", { armed: true });
     const heard = listen<string>("hotkey-check-heard", ({ payload }) => {
-      if (!disposed && payload === expectedBindingId) {
-        setHotkeyCheck((current) => (current === "off" ? current : "heard"));
-      }
+      if (!disposed && payload === expectedBindingId) setHotkeyCheck("heard");
     });
     void heard
       .then(() => (disposed ? undefined : arm()))
