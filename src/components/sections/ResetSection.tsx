@@ -2,6 +2,7 @@ import { SettingsCard, SettingRow } from "@/components/settings/settings-ui";
 import { Button } from "@/components/settings/SettingsButton";
 import { useSettings } from "@/contexts/SettingsContext";
 import { createLogger } from "@/lib/logger";
+import { forgetResumeStep } from "@/components/onboarding/setupSteps";
 import type { ResetResult } from "@/types";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -19,6 +20,8 @@ export function ResetSection({ pane = false }: { pane?: boolean } = {}) {
 
   const handleResetOnboarding = async () => {
     try {
+      // Forgotten first, so the setup this opens starts at the welcome.
+      forgetResumeStep();
       await updateSettings({ onboarding_completed: false });
       toast.success("Onboarding reset!");
     } catch (error) {

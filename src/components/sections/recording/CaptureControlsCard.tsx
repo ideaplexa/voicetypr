@@ -14,6 +14,12 @@ import { formatPrimaryHotkeyLabel } from "@/lib/shortcut-display";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import {
+  formatSuggestedShortcut,
+  loneModifierShortcut,
+  RECORDING_CAPTURE_RULES,
+  useRecordingShortcutVerdict,
+} from "@/hooks/useRecordingShortcutVerdict";
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Check, X } from "lucide-react";
 import { toast } from "sonner";
@@ -22,6 +28,9 @@ import { useRecordingHotkey } from "./useRecordingHotkey";
 const log = createLogger("recording-settings");
 
 const METER_SEGMENTS = 24;
+
+/** Set once the user dismisses the notice about a saved shortcut the rule now refuses. */
+export const SAVED_SHORTCUT_NOTICE_DISMISSED_KEY = "recording-shortcut-refused-notice-dismissed";
 
 /**
  * Mic meter. Tells the backend it is mounted (so `audio-level` is emitted to the
@@ -106,7 +115,7 @@ export function MicLevelMeter() {
 }
 
 export function CaptureControlsCard() {
-  const { settings } = useSettings();
+  const { settings, refreshSettings } = useSettings();
   const canAutoInsert = useCanAutoInsert();
   const [recording, setRecording] = useState(false);
   useEffect(() => {
@@ -147,6 +156,46 @@ export function CaptureControlsCard() {
     handleSaveHotkey,
     changeRecordingMode,
   } = useRecordingHotkey();
+  const pendingVerdict = useRecordingShortcutVerdict(
+    !isEditingHotkey
+      ? null
+      : pendingBareModifier
+        ? loneModifierShortcut(pendingBareModifier, holdToTalk)
+        : pendingHotkey
+          ? { kind: "combo", shortcut: pendingHotkey }
+          : null,
+  );
+  const pendingRefusal = pendingVerdict?.ok === false ? pendingVerdict : null;
+  const savedModifier = nativeBinding?.modifier;
+  const savedVerdict = useRecordingShortcutVerdict(
+    savedModifier
+      ? loneModifierShortcut(savedModifier, nativeBinding?.trigger_kind === "modifier_hold")
+      : null,
+  );
+  const [noticeDismissed, setNoticeDismissed] = useState(
+    () => localStorage.getItem(SAVED_SHORTCUT_NOTICE_DISMISSED_KEY) === "true",
+  );
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const savedRefused = savedVerdict?.ok === false && savedVerdict.suggested ? savedVerdict : null;
+  const savedRefusal = noticeDismissed ? null : savedRefused;
+  const dismissNotice = () => {
+    localStorage.setItem(SAVED_SHORTCUT_NOTICE_DISMISSED_KEY, "true");
+    setNoticeDismissed(true);
+  };
+  const saveSuggested = async (suggested: string, mode: "hold" | "toggle") => {
+    try {
+      await invoke("set_primary_recording_shortcut", {
+        request: { kind: "combo", value: suggested, mode },
+      });
+    } catch (error) {
+      log.error("Failed to save the default shortcut");
+      setSaveError(error instanceof Error ? error.message : String(error));
+      return false;
+    }
+    setSaveError(null);
+    await refreshSettings();
+    return true;
+  };
   if (!settings) return null;
   const hotkey = effective?.hotkey ?? (effective ? undefined : settings.hotkey);
   const label = !effective && !settings.hotkey ? "Loading shortcut…" : formatPrimaryHotkeyLabel(nativeBinding, hotkey ?? undefined);
@@ -166,7 +215,7 @@ export function CaptureControlsCard() {
                   setPendingHotkey(value);
                   setPendingBareModifier(null);
                 }}
-                allowBareModifier
+                validationRules={RECORDING_CAPTURE_RULES}
                 onBareModifier={(spec) => {
                   setPendingBareModifier(spec);
                   setPendingHotkey("");
@@ -179,11 +228,33 @@ export function CaptureControlsCard() {
                   Hold to talk (push-to-talk)
                 </label>
               ) : null}
+              {pendingRefusal ? (
+                <div role="alert" className="space-y-2 text-xs text-destructive">
+                  <p>{pendingRefusal.message}</p>
+                  {saveError ? <p>{saveError}</p> : null}
+                  {pendingRefusal.suggested ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        void saveSuggested(
+                          pendingRefusal.suggested ?? "",
+                          holdToTalk ? "hold" : "toggle",
+                        ).then((saved) => {
+                          if (saved) handleCancelHotkey();
+                        })
+                      }
+                    >
+                      Use {formatSuggestedShortcut(pendingRefusal.suggested)}
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
               <div className="flex gap-2">
                 <Button
                   size="sm"
                   onClick={handleSaveHotkey}
-                  disabled={!pendingHotkey && !pendingBareModifier}
+                  disabled={(!pendingHotkey && !pendingBareModifier) || pendingVerdict?.ok !== true}
                 >
                   <Check className="size-3" />
                   Save
@@ -208,11 +279,45 @@ export function CaptureControlsCard() {
             </>
           )}
         </div>
+        {savedRefusal && !isEditingHotkey ? (
+          <div
+            role="alert"
+            className="mt-3 rounded-lg border border-warn/25 bg-warn-bg p-3 text-xs text-foreground"
+          >
+            <div className="flex items-start gap-2">
+              <AlertCircle className="mt-0.5 size-4 shrink-0 text-warn" />
+              <p className="flex-1">{savedRefusal.message}</p>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label="Dismiss"
+                onClick={dismissNotice}
+              >
+                <X className="size-3" />
+              </Button>
+            </div>
+            {saveError ? <p className="mt-2 text-destructive">{saveError}</p> : null}
+            <Button
+              size="sm"
+              variant="outline"
+              className="mt-2"
+              onClick={() =>
+                void saveSuggested(savedRefusal.suggested ?? "", effective?.mode ?? "toggle")
+              }
+            >
+              Use {formatSuggestedShortcut(savedRefusal.suggested ?? "")}
+            </Button>
+          </div>
+        ) : null}
         <div className="mt-3">
           <Segmented
             label="Recording mode"
             value={effective?.mode === "hold" ? "push_to_talk" : "toggle"}
             onValueChange={(value) => {
+              if (savedRefused) {
+                setNoticeDismissed(false);
+                return;
+              }
               void changeRecordingMode(value as "toggle" | "push_to_talk");
             }}
             options={[

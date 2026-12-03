@@ -1,13 +1,18 @@
 import { HotkeyInput, type BareModifierSpec } from "@/components/HotkeyInput";
 import { OnboardingPanel, StepFooter } from "@/components/onboarding/OnboardingChrome";
-import {
-  formatBareModifierLabel,
-  ONBOARDING_HOTKEY_VALIDATION,
-} from "@/components/onboarding/onboardingTypes";
+import { formatBareModifierLabel } from "@/components/onboarding/onboardingTypes";
+import { Button } from "@/components/settings/SettingsButton";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/settings/SettingsSwitch";
-import { Info, Keyboard } from "lucide-react";
+import {
+  formatSuggestedShortcut,
+  loneModifierShortcut,
+  RECORDING_CAPTURE_RULES,
+  useRecordingShortcutVerdict,
+} from "@/hooks/useRecordingShortcutVerdict";
+import type { RecordingShortcut } from "@/types/shortcuts";
+import { AlertCircle, Info, Keyboard } from "lucide-react";
 
 export function HotkeyStep({
   hotkey,
@@ -32,6 +37,13 @@ export function HotkeyStep({
   onNext: () => void | Promise<void>;
   nextDisabled: boolean;
 }) {
+  const candidate: RecordingShortcut | null = capturedBareModifier
+    ? loneModifierShortcut(capturedBareModifier, holdToTalk)
+    : hotkey
+      ? { kind: "combo", shortcut: hotkey }
+      : null;
+  const verdict = useRecordingShortcutVerdict(candidate);
+  const refusal = verdict?.ok === false ? verdict : null;
   return (
     <OnboardingPanel
       title="Pick your hotkey and recording mode"
@@ -40,7 +52,7 @@ export function HotkeyStep({
         <StepFooter
           onBack={onBack}
           onNext={onNext}
-          nextDisabled={nextDisabled}
+          nextDisabled={nextDisabled || (candidate !== null && verdict?.ok !== true)}
           nextLabel="Save hotkey"
         />
       }
@@ -61,8 +73,7 @@ export function HotkeyStep({
             onChange={onHotkeyChange}
             onEditingChange={onEditingChange}
             onBareModifier={onBareModifier}
-            allowBareModifier
-            validationRules={ONBOARDING_HOTKEY_VALIDATION}
+            validationRules={RECORDING_CAPTURE_RULES}
             placeholder={
               capturedBareModifier
                 ? holdToTalk
@@ -71,7 +82,25 @@ export function HotkeyStep({
                 : undefined
             }
           />
-          {capturedBareModifier ? (
+          {refusal ? (
+            <Alert variant="destructive">
+              <AlertCircle className="size-4" />
+              <AlertTitle>This shortcut can’t be saved</AlertTitle>
+              <AlertDescription>
+                {refusal.message}
+                {refusal.suggested ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="mt-2"
+                    onClick={() => onHotkeyChange(refusal.suggested ?? "")}
+                  >
+                    Use {formatSuggestedShortcut(refusal.suggested)}
+                  </Button>
+                ) : null}
+              </AlertDescription>
+            </Alert>
+          ) : capturedBareModifier ? (
             holdToTalk ? (
               <Alert>
                 <Info className="size-4" />

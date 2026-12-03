@@ -115,7 +115,7 @@ it("keeps a pick made while the model list is loading over the one stored from b
   const { result, rerender } = renderHook(() => useOfflinePreparation(models));
   let finish = () => {};
   mocks.save.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
-  let saving: Promise<void> = Promise.resolve();
+  let saving: Promise<unknown> = Promise.resolve();
   act(() => { saving = result.current.changeLanguage("fr"); });
   models = management();
   rerender();
@@ -131,7 +131,7 @@ it("replays a pick that is still saving, not the one before it", async () => {
   await act(async () => {});
   await act(async () => result.current.changeLanguage("de"));
   mocks.save.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
-  let saving: Promise<void> = Promise.resolve();
+  let saving: Promise<unknown> = Promise.resolve();
   act(() => { saving = result.current.changeLanguage("fr"); });
   await act(async () => result.current.reapplyLanguage());
   expect(mocks.save).toHaveBeenLastCalledWith({ speech_language: "fr" });

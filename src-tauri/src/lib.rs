@@ -25,6 +25,7 @@ mod media;
 mod menu;
 mod observability;
 mod onnx_runtime;
+mod outcome;
 mod parakeet;
 mod perf;
 mod pill;
@@ -338,6 +339,7 @@ pub use state::{
 /// Shared log filter predicate applied to every tauri_plugin_log target.
 /// Drops noisy third-party logs:
 /// - Audio crates (always): whisper_rs, cpal, rubato, hound, audio::level_meter
+/// - Symphonia crates (always): their probe and demuxers log bytes read from the file
 /// - HTTP/transport crates below Warn: h2, hyper, hyper_util, reqwest, tower
 fn log_filter_predicate(metadata: &log::Metadata) -> bool {
     let target = metadata.target();
@@ -347,6 +349,7 @@ fn log_filter_predicate(metadata: &log::Metadata) -> bool {
         || target.contains("cpal")
         || target.contains("rubato")
         || target.contains("hound")
+        || target.starts_with("symphonia")
     {
         return false;
     }
@@ -952,6 +955,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
             migrate_ai_settings_before_key_cache(&app.handle().clone());
 
+            if let Ok(store) = app.store("settings") {
+                if crate::commands::settings::migrate_whisper_speed_mode_default_on(
+                    &store,
+                    crate::commands::settings::DEFAULT_WHISPER_SPEED_MODE,
+                ) {
+                    if let Err(error) = store.save() {
+                        log::warn!("Failed to save Whisper speed mode migration: {error}");
+                    }
+                }
+            }
+
             // Warm AI API key cache from secure store BEFORE startup checks run.
             // This ensures persisted credentials are visible to perform_startup_checks()
             // without depending on frontend React mount timing.
@@ -1278,6 +1292,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             recording::kept::discard_kept_dictation,
             recording::kept::list_kept_dictations,
             recording::island::island_action,
+            trigger::health::get_trigger_health,
             menu::quick::island_quick_options,
             menu::quick::island_quick_set,
             start_recording,
@@ -1313,6 +1328,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             get_effective_primary_shortcut,
             set_primary_recording_shortcut,
             update_shortcut_settings,
+            trigger::policy::check_recording_shortcut,
             list_shortcut_actions,
             get_supported_languages,
             set_model_from_tray,
@@ -1463,6 +1479,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             test_remote_connection,
             test_remote_server,
             set_active_remote_server,
+            commands::place::apply_dictation_place,
             get_active_remote_server,
             transcribe_remote,
             refresh_remote_servers,
@@ -1544,6 +1561,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             tauri::RunEvent::Exit => {
                 recording::onboarding_try::forget_on_exit();
                 let mut vad_quit = audio::vad_shadow::begin_shutdown();
+                // No hook restart during teardown. Lock-free; the engine itself
+                // is not stopped here (it never was): process exit ends its threads.
+                app_handle
+                    .state::<AppState>()
+                    .trigger_engine
+                    .close_for_exit();
                 tauri::async_runtime::block_on(async {
                     if let Some(cache) = app_handle.try_state::<AsyncMutex<TranscriberCache>>() {
                         cache.lock().await.clear();

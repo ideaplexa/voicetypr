@@ -12,7 +12,7 @@ use crate::commands::key_normalizer::{
 };
 use crate::AppState;
 
-const SHORTCUT_BINDINGS_KEY: &str = "shortcut_bindings";
+pub(crate) const SHORTCUT_BINDINGS_KEY: &str = "shortcut_bindings";
 const RETIRED_FORMATTING_SHORTCUTS_NOTICE_KEY: &str = "retired_formatting_shortcuts_notice_shown";
 
 pub const MAX_SINGLE_KEY_BINDINGS: usize = 5;
@@ -448,58 +448,35 @@ pub async fn set_primary_recording_shortcut(
     app: AppHandle,
     request: SetPrimaryRecordingShortcutRequest,
 ) -> Result<EffectivePrimaryShortcut, String> {
-    let store = app.store("settings").map_err(|e| e.to_string())?;
-    let old_hotkey = store
-        .get("hotkey")
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_else(|| FALLBACK_PRIMARY.to_string());
-    let old_mode = store
-        .get("recording_mode")
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_else(|| "toggle".to_string());
-    let old_bindings = load_shortcut_settings(&app)?;
-    let (hotkey, mode, bindings) =
-        replace_primary(&old_hotkey, &old_mode, &old_bindings, &request)?;
-    let ptt_hotkey = if mode == "push_to_talk"
-        && store
-            .get("use_different_ptt_key")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false)
-    {
-        store
-            .get("ptt_hotkey")
-            .and_then(|value| value.as_str().map(str::to_string))
-            .filter(|value| !value.trim().is_empty())
-    } else {
-        None
-    };
-    let prepared = prepare_shortcut_settings(
-        bindings,
-        &ExistingShortcutStrings {
-            primary_hotkey: Some(hotkey.clone()),
-            ptt_hotkey,
-        },
-    )?;
-    let bindings = ShortcutSettings { bindings: prepared };
-    store.set("hotkey", serde_json::json!(hotkey));
-    store.set("recording_mode", serde_json::json!(mode));
-    store.set(
-        SHORTCUT_BINDINGS_KEY,
-        serde_json::to_value(&bindings).map_err(|e| e.to_string())?,
-    );
-    if let Err(error) = store.save() {
-        let _ = store.reload();
-        return Err(format!("Failed to save settings: {error}"));
-    }
+    let written = crate::trigger::policy::write_recording_keys(&app, |saved| {
+        let (hotkey, mode, bindings) = replace_primary(
+            &saved.hotkey,
+            &saved.recording_mode,
+            &ShortcutSettings {
+                bindings: saved.bindings.clone(),
+            },
+            &request,
+        )?;
+        Ok(crate::trigger::policy::RecordingKeys {
+            hotkey,
+            recording_mode: mode,
+            bindings: bindings.bindings,
+            ..saved.clone()
+        })
+    })?;
     let app_state = app.state::<AppState>();
-    sync_runtime_recording_mode(&app_state, &mode);
+    sync_runtime_recording_mode(&app_state, &written.recording_mode);
     crate::trigger::engine_host::rebuild_engine_bindings(&app);
     clear_active_custom_shortcut_state(&app_state);
     if let Err(error) = crate::commands::settings::update_tray_menu(app.clone()).await {
         log::warn!("Failed to update tray menu after primary shortcut change: {error}");
     }
     let _ = app.emit("shortcut-settings-changed", ());
-    Ok(effective_primary(&hotkey, &mode, &bindings.bindings))
+    Ok(effective_primary(
+        &written.hotkey,
+        &written.recording_mode,
+        &written.bindings,
+    ))
 }
 
 #[tauri::command]
@@ -512,13 +489,15 @@ pub fn update_shortcut_settings(
     app: AppHandle,
     settings: ShortcutSettings,
 ) -> Result<ShortcutSettings, String> {
-    let existing = current_existing_shortcuts(&app);
-    let prepared = prepare_shortcut_settings(settings, &existing)?;
+    let written = crate::trigger::policy::write_recording_keys(&app, |saved| {
+        Ok(crate::trigger::policy::RecordingKeys {
+            bindings: settings.bindings,
+            ..saved.clone()
+        })
+    })?;
     let sanitized = ShortcutSettings {
-        bindings: prepared.clone(),
+        bindings: written.bindings,
     };
-
-    save_shortcut_settings(&app, &sanitized)?;
 
     // Apply after the settings commit so runtime state reflects the durable source of truth.
     crate::trigger::engine_host::rebuild_engine_bindings(&app);
@@ -658,9 +637,10 @@ pub async fn toggle_ai_formatting(app: AppHandle) -> Result<(), String> {
                 std::convert::identity,
             )
             .await?;
-            crate::commands::island_notice::notice(
+            crate::outcome::present(
                 &app,
-                crate::commands::island_notice::NoticeKind::PolishOn,
+                crate::outcome::Scope::Session,
+                crate::outcome::Outcome::Changed(crate::outcome::Changed::PolishOn),
             );
             let _ = crate::emit_to_window(&app, "main", "ai-enabled-changed", true);
         }
@@ -675,16 +655,18 @@ pub async fn toggle_ai_formatting(app: AppHandle) -> Result<(), String> {
                 std::convert::identity,
             )
             .await?;
-            crate::commands::island_notice::notice(
+            crate::outcome::present(
                 &app,
-                crate::commands::island_notice::NoticeKind::PolishOff,
+                crate::outcome::Scope::Session,
+                crate::outcome::Outcome::Changed(crate::outcome::Changed::PolishOff),
             );
             let _ = crate::emit_to_window(&app, "main", "ai-enabled-changed", false);
         }
         None => {
-            crate::commands::island_notice::notice(
+            crate::outcome::present(
                 &app,
-                crate::commands::island_notice::NoticeKind::PolishSetup,
+                crate::outcome::Scope::Session,
+                crate::outcome::Outcome::Changed(crate::outcome::Changed::PolishNeedsSetup),
             );
         }
     }
@@ -831,50 +813,70 @@ fn prepare_enabled_shortcut(
     Ok(())
 }
 
+/// Reads the bindings and persists any legacy migration. The migration write
+/// runs under the recording-keys writer lock and re-reads inside it, so it can't
+/// overwrite a save made in between. It never asks the rule: it keeps the user's
+/// keys and only changes their stored shape.
 pub(crate) fn load_shortcut_settings<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+) -> Result<ShortcutSettings, String> {
+    let (settings, should_notice) =
+        crate::trigger::policy::with_recording_keys_lock(|| migrate_stored_shortcut_settings(app))?;
+    if should_notice {
+        let message = "Formatting-mode shortcuts were retired.";
+        crate::outcome::present(
+            app,
+            crate::outcome::Scope::Session,
+            crate::outcome::Outcome::Changed(crate::outcome::Changed::ShortcutsRetired),
+        );
+        let _ = app.emit("shortcut-bindings-retired", message);
+    }
+    Ok(settings)
+}
+
+/// Reads the bindings without writing anything, for callers that already hold
+/// the recording-keys writer lock.
+pub(crate) fn read_shortcut_settings<R: tauri::Runtime>(
     app: &AppHandle<R>,
 ) -> Result<ShortcutSettings, String> {
     let store = app.store("settings").map_err(|e| e.to_string())?;
     match store.get(SHORTCUT_BINDINGS_KEY) {
-        Some(value) => {
-            let loaded = decode_shortcut_settings_value(value.clone())?;
-            let should_notice = loaded.dropped_unknown_actions
-                && !store
-                    .get(RETIRED_FORMATTING_SHORTCUTS_NOTICE_KEY)
-                    .and_then(|value| value.as_bool())
-                    .unwrap_or(false);
-
-            if loaded.migrated_tap_bindings || loaded.dropped_unknown_actions {
-                store.set(
-                    SHORTCUT_BINDINGS_KEY,
-                    serde_json::to_value(&loaded.settings)
-                        .map_err(|e| format!("Failed to serialize shortcut settings: {}", e))?,
-                );
-            }
-            if should_notice {
-                store.set(
-                    RETIRED_FORMATTING_SHORTCUTS_NOTICE_KEY,
-                    serde_json::Value::Bool(true),
-                );
-            }
-            if loaded.migrated_tap_bindings || loaded.dropped_unknown_actions || should_notice {
-                store.save().map_err(|e| e.to_string())?;
-            }
-            drop(store);
-
-            if should_notice {
-                let message = "Formatting-mode shortcuts were retired.";
-                crate::commands::island_notice::notice(
-                    app,
-                    crate::commands::island_notice::NoticeKind::ShortcutsRetired,
-                );
-                let _ = app.emit("shortcut-bindings-retired", message);
-            }
-
-            Ok(loaded.settings)
-        }
+        Some(value) => Ok(decode_shortcut_settings_value(value)?.settings),
         None => Ok(ShortcutSettings::default()),
     }
+}
+
+fn migrate_stored_shortcut_settings<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+) -> Result<(ShortcutSettings, bool), String> {
+    let store = app.store("settings").map_err(|e| e.to_string())?;
+    let Some(value) = store.get(SHORTCUT_BINDINGS_KEY) else {
+        return Ok((ShortcutSettings::default(), false));
+    };
+    let loaded = decode_shortcut_settings_value(value)?;
+    let should_notice = loaded.dropped_unknown_actions
+        && !store
+            .get(RETIRED_FORMATTING_SHORTCUTS_NOTICE_KEY)
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+
+    if loaded.migrated_tap_bindings || loaded.dropped_unknown_actions {
+        store.set(
+            SHORTCUT_BINDINGS_KEY,
+            serde_json::to_value(&loaded.settings)
+                .map_err(|e| format!("Failed to serialize shortcut settings: {}", e))?,
+        );
+    }
+    if should_notice {
+        store.set(
+            RETIRED_FORMATTING_SHORTCUTS_NOTICE_KEY,
+            serde_json::Value::Bool(true),
+        );
+    }
+    if loaded.migrated_tap_bindings || loaded.dropped_unknown_actions || should_notice {
+        store.save().map_err(|e| e.to_string())?;
+    }
+    Ok((loaded.settings, should_notice))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -942,57 +944,6 @@ fn migrate_legacy_tap_bindings(value: &mut serde_json::Value) -> bool {
     }
 
     changed
-}
-
-pub(crate) fn save_shortcut_settings<R: tauri::Runtime>(
-    app: &AppHandle<R>,
-    settings: &ShortcutSettings,
-) -> Result<(), String> {
-    let store = app.store("settings").map_err(|e| e.to_string())?;
-    store.set(
-        SHORTCUT_BINDINGS_KEY,
-        serde_json::to_value(settings)
-            .map_err(|e| format!("Failed to serialize shortcut settings: {}", e))?,
-    );
-    store.save().map_err(|e| e.to_string())
-}
-
-fn current_existing_shortcuts(app: &AppHandle) -> ExistingShortcutStrings {
-    let store = match app.store("settings") {
-        Ok(store) => store,
-        Err(_) => {
-            return ExistingShortcutStrings {
-                primary_hotkey: Some(FALLBACK_PRIMARY.to_string()),
-                ptt_hotkey: None,
-            }
-        }
-    };
-
-    let primary_hotkey = store
-        .get("hotkey")
-        .and_then(|value| value.as_str().map(str::to_string))
-        .or_else(|| Some(FALLBACK_PRIMARY.to_string()));
-
-    let recording_mode = store
-        .get("recording_mode")
-        .and_then(|value| value.as_str().map(str::to_string))
-        .unwrap_or_else(|| "toggle".to_string());
-    let use_different_ptt_key = store
-        .get("use_different_ptt_key")
-        .and_then(|value| value.as_bool())
-        .unwrap_or(false);
-    let ptt_hotkey = if recording_mode == "push_to_talk" && use_different_ptt_key {
-        store
-            .get("ptt_hotkey")
-            .and_then(|value| value.as_str().map(str::to_string))
-    } else {
-        None
-    };
-
-    ExistingShortcutStrings {
-        primary_hotkey,
-        ptt_hotkey,
-    }
 }
 
 fn validate_enabled_binding(binding: &ShortcutBinding) -> Result<(), String> {

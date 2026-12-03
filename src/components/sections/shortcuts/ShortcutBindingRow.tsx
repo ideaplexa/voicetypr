@@ -2,10 +2,16 @@ import { KeyCaps } from "@/components/KeyCaps";
 import { HotkeyInput } from "@/components/HotkeyInput";
 import { Button } from "@/components/settings/SettingsButton";
 import { Spinner } from "@/components/ui/spinner";
+import {
+  formatSuggestedShortcut,
+  loneModifierShortcut,
+  RECORDING_CAPTURE_RULES,
+  useRecordingShortcutVerdict,
+} from "@/hooks/useRecordingShortcutVerdict";
 import { ValidationPresets } from "@/lib/keyboard-normalizer";
 import type { ShortcutActionDefinition, ShortcutBinding } from "@/types/shortcuts";
 import { Check, Pencil, Trash2, X } from "lucide-react";
-import type { Dispatch, SetStateAction } from "react";
+import { useState, type Dispatch, type SetStateAction } from "react";
 import { formatBindingDisplay, singleKeyValidation, type EditingCapture } from "@/components/sections/shortcuts/shortcutUtils";
 
 type ShortcutBindingRowProps = {
@@ -41,6 +47,16 @@ export function ShortcutBindingRow({
   setEditingCapture,
 }: ShortcutBindingRowProps) {
   const isEditing = editingCapture?.bindingId === binding.id;
+  const capture = isEditing && showRecordingCheckbox ? editingCapture : null;
+  const verdict = useRecordingShortcutVerdict(
+    capture?.bareModifier
+      ? loneModifierShortcut(capture.bareModifier, action.action === "hold_to_record")
+      : capture?.combo
+        ? { kind: "combo", shortcut: capture.combo }
+        : null,
+  );
+  const refusal = verdict?.ok === false ? verdict : null;
+  const [captureRevision, setCaptureRevision] = useState(0);
 
   if (isEditing && editingCapture) {
     return (
@@ -50,6 +66,7 @@ export function ShortcutBindingRow({
       >
         <div className="flex items-start gap-2">
           <HotkeyInput
+            key={captureRevision}
             inline
             value={editingCapture.combo}
             onChange={(combo) =>
@@ -65,19 +82,25 @@ export function ShortcutBindingRow({
             }
             placeholder="Press a key or key combo"
             validationRules={
-              action.allows_single_key ? singleKeyValidation : ValidationPresets.standard()
+              showRecordingCheckbox
+                ? RECORDING_CAPTURE_RULES
+                : action.allows_single_key
+                  ? singleKeyValidation
+                  : ValidationPresets.standard()
             }
-            allowBareModifier={showRecordingCheckbox}
-            onBareModifier={(spec) =>
-              setEditingCapture((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      bareModifier: spec,
-                      combo: "",
-                    }
-                  : prev,
-              )
+            onBareModifier={
+              showRecordingCheckbox
+                ? (spec) =>
+                    setEditingCapture((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            bareModifier: spec,
+                            combo: "",
+                          }
+                        : prev,
+                    )
+                : undefined
             }
           />
           <Button
@@ -85,7 +108,11 @@ export function ShortcutBindingRow({
             size="icon-sm"
             aria-label="Save"
             className="bg-green-600 text-white hover:bg-green-600/90"
-            disabled={isSaving || (!editingCapture.combo && !editingCapture.bareModifier)}
+            disabled={
+              isSaving ||
+              (!editingCapture.combo && !editingCapture.bareModifier) ||
+              (showRecordingCheckbox && verdict?.ok !== true)
+            }
             onClick={saveEdit}
           >
             {isSaving ? <Spinner className="h-4 w-4" /> : <Check className="h-4 w-4" />}
@@ -102,7 +129,26 @@ export function ShortcutBindingRow({
           </Button>
         </div>
 
-        {!editingCapture.bareModifier && (
+        {refusal ? (
+          <div role="alert" className="space-y-2 text-xs text-destructive">
+            <p>{refusal.message}</p>
+            {refusal.suggested ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setEditingCapture((prev) =>
+                    prev ? { ...prev, combo: refusal.suggested ?? "", bareModifier: null } : prev,
+                  );
+                  setCaptureRevision((revision) => revision + 1);
+                }}
+              >
+                Use {formatSuggestedShortcut(refusal.suggested)}
+              </Button>
+            ) : null}
+          </div>
+        ) : !editingCapture.bareModifier && (
           <p className="text-xs text-muted-foreground">
             Use a key combo, a function key, or a numpad/navigation key. A bare letter or number
             won&apos;t work — it would block typing.

@@ -1,6 +1,5 @@
-//! Closed, content-free notices for feedback outside the recovery contract.
+//! Closed, content-free notice kinds. Only `crate::outcome` sends them.
 use serde::Serialize;
-use tauri::{AppHandle, Runtime};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NoticeKind {
@@ -22,29 +21,6 @@ pub enum NoticeKind {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     SecureInput,
 }
-pub fn notice<R: Runtime>(app: &AppHandle<R>, kind: NoticeKind) -> NoticeKind {
-    notice_at(
-        app,
-        kind,
-        crate::commands::audio::current_recording_generation(),
-    )
-}
-pub fn notice_at<R: Runtime>(app: &AppHandle<R>, kind: NoticeKind, generation: u64) -> NoticeKind {
-    crate::observability::emit(
-        "island_state",
-        vec![("state", serde_json::to_value(kind).unwrap())],
-        Some(generation),
-    );
-    super::pill_feedback::send(app, "island-notice", serde_json::json!({ "kind": kind }));
-    kind
-}
-pub fn clear<R: Runtime>(app: &AppHandle<R>, kind: NoticeKind) {
-    super::pill_feedback::send(
-        app,
-        "island-notice-clear",
-        serde_json::json!({ "kind": kind }),
-    );
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -58,7 +34,11 @@ mod tests {
         let b = crate::commands::audio::begin_recording_generation();
         crate::observability::begin(b);
         crate::product_analytics::take_test_captures();
-        notice_at(app.handle(), NoticeKind::CopyFailed, a);
+        crate::outcome::present(
+            app.handle(),
+            crate::outcome::Scope::take(a),
+            crate::outcome::Outcome::Delivered(crate::outcome::Delivered::CopyFailed),
+        );
         let events = crate::product_analytics::take_test_captures();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].1, a);
