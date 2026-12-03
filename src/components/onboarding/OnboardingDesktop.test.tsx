@@ -2378,10 +2378,24 @@ describe("OnboardingDesktop", () => {
       expect(localStorage.getItem("setup_left_for_later")).toBe("1");
     });
 
-    it("reopens on the step that asks for what this session knew", async () => {
+    it("reopens one step before the first try, so it is never armed straight from Home", async () => {
       localStorage.setItem("setup_resume_step", "try");
       renderOnboarding();
-      expect(await screen.findByRole("heading", { name: "Try it for real" })).toBeInTheDocument();
+      expect(await screen.findByRole("heading", { name: "Let AI tidy your words" })).toBeInTheDocument();
+    });
+
+    it("offers Skip on Where only once the place in force has been read", async () => {
+      const base = invokeMock.getMockImplementation();
+      let answer: (id: string | null) => void = () => {};
+      invokeMock.mockImplementation((command: string, ...rest: unknown[]) =>
+        command === "get_active_remote_server" ? new Promise((resolve) => { answer = resolve; }) : base?.(command, ...rest),
+      );
+      const user = userEvent.setup();
+      renderOnboarding();
+      await openSource(user);
+      expect(screen.queryByRole("button", { name: /skip/i })).toBeNull();
+      await act(async () => answer("remote-1"));
+      expect(await screen.findByRole("button", { name: /skip/i })).toBeInTheDocument();
     });
 
     it("opens the app for this session when leaving for later can't be saved", async () => {

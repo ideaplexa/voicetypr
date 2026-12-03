@@ -865,6 +865,11 @@ export function useOnboardingDesktop({
         setSourceType(sourceType);
         // This Mac or the cloud: from here on no dictation goes to another computer.
         try {
+          // This Mac means no audio leaves it. The cloud engine stops first, so a
+          // route that then fails to clear leaves the computer that was in use, never the cloud.
+          if (sourceType === "local" && isCloudEngine(settings?.current_model_engine ?? "")) {
+            await updateSettings({ current_model: "", current_model_engine: "whisper" });
+          }
           await leaveSource();
         } catch (error) {
           log.error(`Leaving the source step failed (${describeSaveError(error).kind})`);
@@ -889,10 +894,6 @@ export function useOnboardingDesktop({
     if (sourceType === "remote") return;
     await setRoute(null);
     setActiveRemoteServerId(null);
-    // This Mac means no audio leaves it: a cloud engine in force stops until a model here is chosen.
-    if (sourceType === "local" && isCloudEngine(settings?.current_model_engine ?? "")) {
-      await updateSettings({ current_model: "", current_model_engine: "whisper" });
-    }
   };
 
   const handleBack = async () => {
@@ -1076,6 +1077,8 @@ export function useOnboardingDesktop({
       sourceChoice.current += 1;
       picks.current += 1;
     },
+    /** Whether the place dictation runs now has been read; until then it can't be named. */
+    sourceKnown: sourceRestored,
     /** The place dictation runs now, replacing a radio choice Continue never applied. */
     restoreAppliedSource: () => {
       sourceChoice.current += 1;
