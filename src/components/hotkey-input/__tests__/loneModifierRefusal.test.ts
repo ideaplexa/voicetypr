@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  cancelPendingRefusal,
   handleHotkeyKeyDown,
   handleHotkeyKeyUp,
   LONE_MODIFIER_REFUSAL_DELAY_MS,
@@ -126,4 +127,48 @@ describe("lone modifier refusal", () => {
       );
     });
   }
+
+  it("starts a new attempt when a key is pressed while a lone Ctrl waits to be refused", () => {
+    const ctx = context(true);
+    vi.useFakeTimers();
+    try {
+      handleHotkeyKeyDown(
+        new KeyboardEvent("keydown", { key: "Control", code: "ControlLeft", ctrlKey: true }),
+        ctx,
+      );
+      handleHotkeyKeyUp(new KeyboardEvent("keyup", { key: "Control", code: "ControlLeft" }), ctx);
+      vi.advanceTimersByTime(100);
+      handleHotkeyKeyDown(
+        new KeyboardEvent("keydown", { key: "Alt", code: "AltLeft", altKey: true }),
+        ctx,
+      );
+      handleHotkeyKeyDown(
+        new KeyboardEvent("keydown", { key: "F8", code: "F8", altKey: true }),
+        ctx,
+      );
+      handleHotkeyKeyUp(new KeyboardEvent("keyup", { key: "F8", code: "F8", altKey: true }), ctx);
+      vi.advanceTimersByTime(LONE_MODIFIER_REFUSAL_DELAY_MS);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(ctx.setPendingHotkey).toHaveBeenLastCalledWith("Alt+F8");
+    expect(ctx.setValidationError).not.toHaveBeenCalledWith(expect.stringMatching(/on its own/));
+  });
+
+  it("drops a waiting refusal when capture stops", () => {
+    const ctx = context(true);
+    vi.useFakeTimers();
+    try {
+      handleHotkeyKeyDown(
+        new KeyboardEvent("keydown", { key: "Control", code: "ControlLeft", ctrlKey: true }),
+        ctx,
+      );
+      handleHotkeyKeyUp(new KeyboardEvent("keyup", { key: "Control", code: "ControlLeft" }), ctx);
+      cancelPendingRefusal(ctx);
+      vi.advanceTimersByTime(LONE_MODIFIER_REFUSAL_DELAY_MS);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(ctx.setValidationError).not.toHaveBeenCalledWith(expect.stringMatching(/on its own/));
+  });
 });

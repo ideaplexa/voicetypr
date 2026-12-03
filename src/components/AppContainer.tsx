@@ -1,8 +1,9 @@
-import { useCallback, useRef, useState, type SetStateAction } from "react";
+import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
 import { AppErrorBoundary } from "./ErrorBoundary";
 import { AppShell } from "./AppShell";
 import type { ScreenId } from "./navigation";
 import { OnboardingDesktop } from "./onboarding/OnboardingDesktop";
+import { ONBOARDING_RESET_EVENT } from "./onboarding/onboardingTypes";
 import { UpdateAnnouncementDialog } from "./UpdateAnnouncementDialog";
 import { PrivacyConsentDialog } from "./PrivacyConsentDialog";
 import { useReadiness } from "@/contexts/ReadinessContext";
@@ -39,13 +40,11 @@ export function AppContainer() {
   // Set when the user left setup for the app without finishing it; it lasts
   // until setup is finished, setup is reset, or the app restarts.
   const [openedWithoutFinishing, setOpenedWithoutFinishing] = useState(false);
-  const [previousCompleted, setPreviousCompleted] = useState(settings?.onboarding_completed);
-  if (settings?.onboarding_completed !== previousCompleted) {
-    setPreviousCompleted(settings?.onboarding_completed);
-    if (previousCompleted === true && settings?.onboarding_completed === false) {
-      setOpenedWithoutFinishing(false);
-    }
-  }
+  useEffect(() => {
+    const reopenSetup = () => setOpenedWithoutFinishing(false);
+    window.addEventListener(ONBOARDING_RESET_EVENT, reopenSetup);
+    return () => window.removeEventListener(ONBOARDING_RESET_EVENT, reopenSetup);
+  }, []);
   const { checkAccessibilityPermission, checkMicrophonePermission } = useReadiness();
   const modelAvailability = useModelAvailabilityContext();
 

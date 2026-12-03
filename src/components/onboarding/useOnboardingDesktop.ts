@@ -519,6 +519,17 @@ export function useOnboardingDesktop({
   // accumulating stale bindings.
   const ONBOARDING_HOLD_ID = "onboarding-primary-hold";
 
+  const disableOnboardingHold = async () => {
+    const current = await invoke<ShortcutSettings>("get_shortcut_settings");
+    const bindings = current?.bindings ?? [];
+    if (!bindings.some((b) => b.id === ONBOARDING_HOLD_ID && b.enabled)) return;
+    await invoke("update_shortcut_settings", {
+      settings: {
+        bindings: bindings.map((b) => (b.id === ONBOARDING_HOLD_ID ? { ...b, enabled: false } : b)),
+      },
+    });
+  };
+
   // Leaving setup early saves only the hotkey; the rest is setup's to save.
   const saveHotkeySettings = async ({ hotkeyOnly = false }: { hotkeyOnly?: boolean } = {}) => {
     const setupFields = hotkeyOnly
@@ -586,16 +597,12 @@ export function useOnboardingDesktop({
       // 1. Register the new primary shortcut (also saves hotkey to store).
       await invoke("set_global_shortcut", { shortcut: hotkey });
 
-      // 2. Remove any onboarding-created HoldToRecord binding so there is
+      // 2. Disable any onboarding-created bare-modifier binding so there is
       //    never BOTH a primary global shortcut and a modifier_hold binding.
-      const currentSettings = await invoke<ShortcutSettings>("get_shortcut_settings");
-      if ((currentSettings?.bindings ?? []).some((b) => b.id === ONBOARDING_HOLD_ID)) {
-        await invoke("update_shortcut_settings", {
-          settings: {
-            bindings: (currentSettings?.bindings ?? []).filter((b) => b.id !== ONBOARDING_HOLD_ID),
-          },
-        });
-      }
+      //    The row stays: the trigger engine reads a disabled primary as a
+      //    finished migration, and deleting it would make it pick another
+      //    lone-modifier shortcut the user added.
+      await disableOnboardingHold();
 
       // 3. Persist the remaining settings.
       await updateSettings({
@@ -798,14 +805,7 @@ export function useOnboardingDesktop({
     let saved = "";
     try {
       await invoke("set_global_shortcut", { shortcut: DEFAULT_HOTKEY });
-      const currentSettings = await invoke<ShortcutSettings>("get_shortcut_settings");
-      if ((currentSettings?.bindings ?? []).some((b) => b.id === ONBOARDING_HOLD_ID)) {
-        await invoke("update_shortcut_settings", {
-          settings: {
-            bindings: (currentSettings?.bindings ?? []).filter((b) => b.id !== ONBOARDING_HOLD_ID),
-          },
-        });
-      }
+      await disableOnboardingHold();
       await updateSettings({
         hotkey: DEFAULT_HOTKEY,
         recording_mode: keepHold ? "push_to_talk" : "toggle",

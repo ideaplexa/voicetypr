@@ -6,6 +6,7 @@ import {
 } from "@/lib/keyboard-normalizer";
 import { formatBareModifierDisplay } from "./formatBareModifierDisplay";
 import {
+  cancelPendingRefusal,
   handleHotkeyKeyDown,
   handleHotkeyKeyUp,
   type HotkeyCaptureHandlerContext,
@@ -81,6 +82,7 @@ export function useHotkeyCapture({
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("keyup", handleKeyUp);
+      cancelPendingRefusal(ctx);
     };
   }, [mode, allowBareModifier, refuseBareModifier, inline]);
 

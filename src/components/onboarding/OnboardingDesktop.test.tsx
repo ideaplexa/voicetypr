@@ -385,7 +385,7 @@ describe("OnboardingDesktop", () => {
     });
   });
 
-  it("strips a stale onboarding hold binding when a combo hotkey is saved", async () => {
+  it("disables a stale onboarding hold binding when a combo hotkey is saved", async () => {
     const user = userEvent.setup();
     const userBinding = {
       id: "user-custom",
@@ -407,6 +407,11 @@ describe("OnboardingDesktop", () => {
       trigger_kind: "modifier_hold",
       modifier: { modifier: "alt", side: "right" },
     };
+    const userModifier = {
+      ...onboardingHold,
+      id: "user-extra-modifier",
+      modifier: { modifier: "control", side: "left" },
+    };
     invokeMock.mockImplementation((command: string) => {
       switch (command) {
         case "discover_remote_servers":
@@ -418,7 +423,7 @@ describe("OnboardingDesktop", () => {
         case "set_global_shortcut":
           return Promise.resolve(true);
         case "get_shortcut_settings":
-          return Promise.resolve({ bindings: [userBinding, onboardingHold] });
+          return Promise.resolve({ bindings: [userBinding, onboardingHold, userModifier] });
         default:
           return Promise.resolve(null);
       }
@@ -433,14 +438,15 @@ describe("OnboardingDesktop", () => {
 
     await screen.findByRole("heading", { name: /you're all set/i });
 
-    // Combo save registers the primary global shortcut AND removes only the
+    // Combo save registers the primary global shortcut AND disables only the
     // onboarding-created hold binding, so recording can never fire from both a
-    // global shortcut and a modifier_hold trigger at once.
+    // global shortcut and a modifier_hold trigger at once. The disabled row
+    // stays, and the user's own lone-modifier shortcut stays enabled.
     expect(invokeMock).toHaveBeenCalledWith("set_global_shortcut", {
       shortcut: "CommandOrControl+Shift+Space",
     });
     expect(invokeMock).toHaveBeenCalledWith("update_shortcut_settings", {
-      settings: { bindings: [userBinding] },
+      settings: { bindings: [userBinding, { ...onboardingHold, enabled: false }, userModifier] },
     });
   });
 

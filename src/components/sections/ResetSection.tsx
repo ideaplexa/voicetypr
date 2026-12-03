@@ -1,3 +1,4 @@
+import { ONBOARDING_RESET_EVENT } from "@/components/onboarding/onboardingTypes";
 import { SettingsCard, SettingRow } from "@/components/settings/settings-ui";
 import { Button } from "@/components/ui/button";
 import { useSettings } from "@/contexts/SettingsContext";
@@ -24,6 +25,7 @@ export function ResetSection() {
   const handleResetOnboarding = async () => {
     try {
       await updateSettings({ onboarding_completed: false });
+      window.dispatchEvent(new Event(ONBOARDING_RESET_EVENT));
       toast.success("Onboarding reset!");
     } catch (error) {
       log.error("Failed to reset onboarding:", error);

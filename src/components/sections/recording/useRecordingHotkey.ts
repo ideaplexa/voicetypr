@@ -141,11 +141,14 @@ export function useRecordingHotkey() {
   const saveComboHotkey = async (shortcut: string) => {
     try {
       // Replacing a bare-modifier primary with a combo: disable that exact
-      // primary so only the combo fires. It is read before the combo is saved,
-      // because saving can already disable it, and a second read would pick
-      // another lone-modifier shortcut the user added in Shortcuts.
+      // primary so only the combo fires. A combo hotkey already owns recording,
+      // so a combo-to-combo change disables nothing. The primary is read before
+      // the combo is saved, because saving can already disable it, and a second
+      // read would pick another lone-modifier shortcut the user added.
       const before = await invoke<ShortcutSettings>("get_shortcut_settings");
-      const primaryId = findActivePrimaryBinding(before.bindings)?.id;
+      const primaryId = settings?.hotkey
+        ? undefined
+        : findActivePrimaryBinding(before.bindings)?.id;
       await invoke("set_global_shortcut", { shortcut });
       const existing = await invoke<ShortcutSettings>("get_shortcut_settings");
       if (existing.bindings.some((b) => b.id === primaryId && b.enabled)) {

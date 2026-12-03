@@ -187,4 +187,36 @@ describe("GeneralSettings combo-hotkey save", () => {
     const cancel = bindings.find((b) => b.id === "cancel-recording");
     expect(cancel?.enabled).toBe(true);
   });
+
+  it("leaves lone-modifier shortcuts alone when one combo replaces another", async () => {
+    mockSettings = { ...baseSettings, hotkey: "CommandOrControl+Alt+K" };
+    const extraModifier: ShortcutBinding = {
+      ...nativePrimary,
+      id: "user-extra-modifier",
+      modifier: { modifier: "control", side: "left" },
+    };
+    const defaultInvoke = mockInvoke.getMockImplementation();
+    mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_shortcut_settings") {
+        return { bindings: [{ ...nativePrimary, enabled: false }, extraModifier, cancelBinding] };
+      }
+      return defaultInvoke?.(cmd, args);
+    });
+    render(<RecordingSettings />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    });
+    await act(async () => {
+      hotkeyInput.onChange?.("CommandOrControl+Shift+Space");
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+
+    await waitFor(() => {
+      expect(mockUpdateSettings).toHaveBeenCalledWith({ hotkey: "CommandOrControl+Shift+Space" });
+    });
+    expect(mockInvoke).not.toHaveBeenCalledWith("update_shortcut_settings", expect.anything());
+  });
 });

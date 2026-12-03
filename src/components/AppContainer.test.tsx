@@ -1,6 +1,7 @@
 import { render, screen, waitFor, act, fireEvent } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { AppContainer } from "./AppContainer";
+import { ONBOARDING_RESET_EVENT } from "./onboarding/onboardingTypes";
 
 const {
   toastErrorMock,
@@ -150,7 +151,8 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 vi.mock("@/components/onboarding/OnboardingDesktop", () => ({
-  OnboardingDesktop: ({ onCompletionStart, onCompletionError, onComplete }: any) => {
+  OnboardingDesktop: ({ onCompletionStart, onCompletionError, onComplete, onOpenAnyway }: any) => {
+    (window as any).__testOnboardingOpenAnyway = onOpenAnyway;
     (window as any).__testOnboardingStart = onCompletionStart;
     (window as any).__testOnboardingError = onCompletionError;
     (window as any).__testOnboardingComplete = onComplete;
@@ -395,6 +397,22 @@ describe("AppContainer", () => {
     });
 
     expect(screen.queryByTestId("sidebar")).not.toBeInTheDocument();
+  });
+
+  it("shows setup again when onboarding is reset after leaving it unfinished", async () => {
+    mockSettings.onboarding_completed = false;
+    render(<AppContainer />);
+    await screen.findByTestId("onboarding");
+
+    act(() => {
+      (window as any).__testOnboardingOpenAnyway();
+    });
+    expect(await screen.findByTestId("sidebar")).toBeInTheDocument();
+
+    act(() => {
+      window.dispatchEvent(new Event(ONBOARDING_RESET_EVENT));
+    });
+    expect(await screen.findByTestId("onboarding")).toBeInTheDocument();
   });
 
   it("runs post-onboarding side effects after real completion", async () => {

@@ -37,11 +37,13 @@ export const LONE_MODIFIER_REFUSAL_DELAY_MS = 250;
 
 const pendingRefusals = new WeakMap<object, ReturnType<typeof setTimeout>>();
 
-function cancelPendingRefusal(ctx: HotkeyCaptureHandlerContext) {
+/** Cancels a deferred lone-modifier refusal; returns whether one was pending. */
+export function cancelPendingRefusal(ctx: Pick<HotkeyCaptureHandlerContext, "keysRef">) {
   const timer = pendingRefusals.get(ctx.keysRef);
-  if (timer === undefined) return;
+  if (timer === undefined) return false;
   clearTimeout(timer);
   pendingRefusals.delete(ctx.keysRef);
+  return true;
 }
 
 function refuseLoneModifier(ctx: HotkeyCaptureHandlerContext, modifiers: string[]) {
@@ -134,7 +136,8 @@ export function handleHotkeyKeyDown(e: KeyboardEvent, ctx: HotkeyCaptureHandlerC
   e.preventDefault();
   e.stopPropagation();
 
-  cancelPendingRefusal(ctx);
+  // Every modifier was already up, so this press starts a new attempt.
+  const startsNewAttempt = cancelPendingRefusal(ctx);
   const key = e.key;
   const code = e.code || ""; // Get physical key code with fallback for older browsers
 
@@ -144,7 +147,7 @@ export function handleHotkeyKeyDown(e: KeyboardEvent, ctx: HotkeyCaptureHandlerC
     return;
   }
 
-  const newKeys = new Set(ctx.keysRef.current);
+  const newKeys = new Set(startsNewAttempt ? [] : ctx.keysRef.current);
 
   // Add modifier keys - handle platform differences correctly
   if (isMacOS) {
@@ -309,7 +312,7 @@ export function handleHotkeyKeyUp(e: KeyboardEvent, ctx: HotkeyCaptureHandlerCon
       cancelPendingRefusal(ctx);
       keys = new Set(keys);
       addMappedKey(keys, e.code ? mapCodeToKey(e.code) : e.key);
-      ctx.keysRef.current = keys;
+      ctx.keysRef.current = new Set();
       ctx.setKeys(keys);
       ({ modifiers, regularKeys } = partitionKeys(keys));
     }

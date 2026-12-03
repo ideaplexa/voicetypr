@@ -78,22 +78,24 @@ export function HotkeyStep({
           <CardDescription>Double tap Esc cancels an active recording.</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
-          <HotkeyInput
-            value={hotkey}
-            onChange={onHotkeyChange}
-            onEditingChange={onEditingChange}
-            onBareModifier={onBareModifier}
-            allowBareModifier={!isWindows}
-            refuseBareModifier={isWindows}
-            validationRules={ONBOARDING_HOTKEY_VALIDATION}
-            placeholder={
-              capturedBareModifier
-                ? holdToTalk
-                  ? `Hold ${formatBareModifierLabel(capturedBareModifier)} · push-to-talk`
-                  : `Tap ${formatBareModifierLabel(capturedBareModifier)} · toggle on/off`
-                : undefined
-            }
-          />
+          <fieldset disabled={saving} className="min-w-0">
+            <HotkeyInput
+              value={hotkey}
+              onChange={onHotkeyChange}
+              onEditingChange={onEditingChange}
+              onBareModifier={onBareModifier}
+              allowBareModifier={!isWindows}
+              refuseBareModifier={isWindows}
+              validationRules={ONBOARDING_HOTKEY_VALIDATION}
+              placeholder={
+                capturedBareModifier
+                  ? holdToTalk
+                    ? `Hold ${formatBareModifierLabel(capturedBareModifier)} · push-to-talk`
+                    : `Tap ${formatBareModifierLabel(capturedBareModifier)} · toggle on/off`
+                  : undefined
+              }
+            />
+          </fieldset>
           {capturedBareModifier ? (
             holdToTalk ? (
               <Alert>

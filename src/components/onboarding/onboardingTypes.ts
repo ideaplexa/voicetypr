@@ -15,6 +15,9 @@ export interface OnboardingDesktopProps {
   modelManagement: ReturnType<typeof useModelManagement>;
 }
 
+/** Dispatched on window when Settings resets onboarding, so setup shows again. */
+export const ONBOARDING_RESET_EVENT = "voicetypr:onboarding-reset";
+
 export type Step = "welcome" | "source" | "permissions" | "readiness" | "hotkey" | "success";
 
 /** The hotkey step's press check: off until a save, then arming, waiting until heard,
