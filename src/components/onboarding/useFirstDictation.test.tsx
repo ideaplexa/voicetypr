@@ -83,3 +83,50 @@ describe("useFirstDictation Esc Esc", () => {
     expect(cancels()).toHaveLength(0);
   });
 });
+
+describe("useFirstDictation keeps the reason a try gave no text", () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockInvoke.mockReset();
+  });
+
+  const respond = (stop: () => Promise<unknown>, start?: () => Promise<unknown>) =>
+    mockInvoke.mockImplementation(async (command: string) => {
+      if (command === "get_onboarding_try") return { kind: "tries", left: 9 };
+      if (command === "start_onboarding_try") return start ? start() : { id: "00000000000000aa", left: 8 };
+      if (command === "stop_onboarding_try") return stop();
+      return undefined;
+    });
+
+  it("says no words were heard until the next try starts", async () => {
+    respond(async () => ({ heard: "" }));
+    const { hook, onResult } = await startTry();
+    await act(async () => handlers.get("onboarding-try-key")?.({ payload: true }));
+
+    expect(onResult).not.toHaveBeenCalled();
+    expect(hook.result.current.problem).toMatch(/didn’t hear any words/);
+    await act(async () => handlers.get("onboarding-try-key")?.({ payload: true }));
+    expect(hook.result.current.problem).toBeNull();
+  });
+
+  it("shows the engine's error and the start error", async () => {
+    respond(async () => Promise.reject("The engine is not ready. Try again."));
+    const { hook } = await startTry();
+    await act(async () => handlers.get("onboarding-try-key")?.({ payload: true }));
+    expect(hook.result.current.problem).toBe("The engine is not ready. Try again.");
+
+    respond(async () => ({ heard: "" }), async () => Promise.reject("Could not start the microphone"));
+    await act(async () => handlers.get("onboarding-try-key")?.({ payload: true }));
+    expect(hook.result.current.problem).toBe("Could not start the microphone");
+  });
+
+  it("explains a try that ended because the window lost focus", async () => {
+    respond(async () => ({ heard: "hello there" }));
+    const { hook } = await startTry();
+    expect(hook.result.current.listening).toBe(true);
+
+    act(() => window.dispatchEvent(new Event("blur")));
+    expect(hook.result.current.listening).toBe(false);
+    expect(hook.result.current.problem).toMatch(/lost focus/);
+  });
+});

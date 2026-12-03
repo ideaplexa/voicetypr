@@ -37,7 +37,6 @@ describe("AccountSection license verification", () => {
       status: {
         status: "licensed",
         license_type: "pro",
-        license_key: "VT-TEST-LICENSE-1234",
         expires_at: "89 days offline remaining",
         verification_state: "needs_revalidation",
       },
@@ -69,7 +68,6 @@ describe("AccountSection license verification", () => {
       status: {
         status: "licensed",
         license_type: "pro",
-        license_key: "VT-TEST-LICENSE-1234",
         verification_state: "verified",
         verification_expires_at: "2026-07-24T00:00:00Z",
       },
@@ -104,7 +102,7 @@ describe("AccountSection license verification", () => {
     await waitFor(() =>
       expect(screen.getByRole("textbox", { name: "License key" })).toHaveValue(""),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Upgrade now" }));
+    fireEvent.click(screen.getByRole("button", { name: "Buy now" }));
     expect(openPurchasePage).toHaveBeenCalledTimes(1);
     const keyWindow = await screen.findByRole("dialog", { name: "Activate your license" });
     await waitFor(() => expect(within(keyWindow).getByRole("textbox", { name: "License key" })).toHaveFocus());
@@ -132,6 +130,22 @@ describe("AccountSection license verification", () => {
       "Deactivating your license will make the app unusable.",
       expect.objectContaining({ title: "Deactivate License" }),
     );
+  });
+
+  it("never shows an older expiry as current after a failed check", () => {
+    mockUseLicense.mockReturnValue({ ...mockUseLicense(), status: { status: "expired" }, checkFailed: true });
+    render(<AccountSection />);
+    expect(screen.queryByText(/trial ended/i)).toBeNull();
+    expect(screen.getByText("Couldn’t check your license")).toBeInTheDocument();
+    expect(screen.getByText("Voicetypr couldn’t reach the license server. Check your connection and try again.")).toBeInTheDocument();
+  });
+
+  it("rechecks the licence once when the page opens", () => {
+    const checkStatus = vi.fn();
+    mockUseLicense.mockReturnValue({ ...mockUseLicense(), status: { status: "expired" }, checkStatus });
+    const view = render(<AccountSection />);
+    view.rerender(<AccountSection />);
+    expect(checkStatus).toHaveBeenCalledTimes(1);
   });
 
   it("shows a lifetime plan without expiry and retries status collection", () => {

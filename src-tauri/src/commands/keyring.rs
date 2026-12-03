@@ -3,10 +3,12 @@ use tauri::AppHandle;
 
 /// Validate key names to prevent edge cases and security issues
 fn validate_key(key: &str) -> Result<(), String> {
-    // Values only the app itself may change: the try count and the trial clock.
+    // Values only the app itself may read or change: the try count, the trial
+    // clock and the paid licence key.
     if [
         crate::license::access::TRY_KEY,
         crate::license::trial_clock::KEY,
+        crate::license::keychain::LICENSE_KEY_NAME,
     ]
     .contains(&key)
     {
@@ -100,5 +102,10 @@ mod tests {
         assert!(validate_key(crate::license::access::TRY_KEY).is_err());
         assert!(validate_key(crate::license::trial_clock::KEY).is_err());
         assert!(validate_key("stt_api_key_deepgram").is_ok());
+    }
+
+    #[test]
+    fn the_app_window_cannot_read_or_replace_the_licence_key() {
+        assert!(validate_key(crate::license::keychain::LICENSE_KEY_NAME).is_err());
     }
 }

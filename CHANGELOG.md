@@ -1,3 +1,16 @@
+## 2.1.0-beta.12 (beta)
+
+### Improvements
+
+* **Clearer shortcut setup:** setup refuses a shortcut that would type text, such as a lone letter, shows on the step why a shortcut couldn't be saved, and offers the default instead.
+* **An easier first dictation:** the setup window fits your screen, keeps Back and Skip for now in view, shows what to do when a try fails, and gives Windows a button to talk with.
+* **Help in the setup footer:** "Report a problem" sits at the bottom of every setup step.
+* **An up-to-date licence:** the License page and setup's Buy step check your licence when you open them, and offer Recheck when setup couldn't confirm it.
+
+### Privacy
+
+* **Your licence key stays in secure storage:** Voicetypr no longer saves a copy of your licence key in its cache file.
+
 ## 2.1.0-beta.11 (beta)
 
 ### Improvements

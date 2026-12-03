@@ -30,6 +30,7 @@ use crate::parakeet::messages::{ParakeetResponse, ParakeetStreamConfig, Parakeet
 use crate::parakeet::sidecar::ParakeetStreamHandle;
 use crate::parakeet::ParakeetManager;
 use crate::provider_capabilities::ProviderEngine;
+use crate::recording::take::TakeId;
 use crate::remote::client::{
     self, timeout_ms_for_wav_file, RemoteClientError, RemoteServerConnection,
     TranscriptionRequest as RemoteTranscriptionRequest, TranscriptionSource as RemoteTimeoutSource,
@@ -975,18 +976,27 @@ fn build_deepgram_stream_sink_factory(
 /// Open a new recording generation. Called at the top of `start_recording`
 /// before `Starting` is published, so every stop/cancel and spawned
 /// transcription task within this attempt observes the same generation.
-pub(crate) fn begin_recording_generation() -> u64 {
+pub(crate) fn begin_take() -> TakeId {
     let generation =
         crate::commands::pill_feedback::advance_recording_generation(&RECORDING_GENERATION);
     crate::observability::begin(generation);
     super::ai_lifecycle::begin_recording(generation);
     crate::context_capture::reset(generation);
-    generation
+    TakeId::new(generation)
+}
+
+pub(crate) fn begin_recording_generation() -> u64 {
+    begin_take().generation()
+}
+
+/// The most recently begun take.
+pub(crate) fn current_take() -> TakeId {
+    TakeId::new(RECORDING_GENERATION.load(AtomicOrdering::SeqCst))
 }
 
 /// The generation of the most recently begun recording.
 pub(crate) fn current_recording_generation() -> u64 {
-    RECORDING_GENERATION.load(AtomicOrdering::SeqCst)
+    current_take().generation()
 }
 
 /// True when `captured` belongs to a recording generation that is no longer
@@ -2343,7 +2353,6 @@ mod tests {
             status,
             trial_days_left: None,
             license_type: None,
-            license_key: None,
             expires_at: Some((chrono::Utc::now() + chrono::Duration::days(3)).to_rfc3339()),
             verification_state: None,
             verification_expires_at: None,
