@@ -53,10 +53,8 @@ describe("where setup reopens", () => {
     expect(savedResumeStep()).toBe("source");
     rememberResumeStep("done");
     expect(savedResumeStep()).toBe("buy");
-    rememberResumeStep("try");
-    expect(savedResumeStep()).toBe("polish");
     localStorage.setItem("setup_resume_step", "result");
-    expect(savedResumeStep()).toBe("polish");
+    expect(savedResumeStep()).toBe("try");
     forgetResumeStep();
     expect(savedResumeStep()).toBeNull();
   });

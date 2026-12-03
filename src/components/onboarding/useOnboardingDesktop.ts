@@ -145,10 +145,16 @@ export function useOnboardingDesktop({
   const routeChanges = useRef(0);
   // One route change at a time, in the order asked, so the backend ends on the newest choice.
   const routeQueue = useRef<Promise<unknown>>(Promise.resolve());
+  // The other computer the backend routes to: undefined until read, null for none.
+  const [appliedPeer, setAppliedPeer] = useState<string | null | undefined>(undefined);
   const setRoute = (serverId: string | null) => {
     routeChanges.current += 1;
     if (serverId === null) intendedRoute.current = null;
     const next = routeQueue.current.catch(() => undefined).then(() => invoke("set_active_remote_server", { serverId }))
+      .then((result) => {
+        setAppliedPeer(serverId);
+        return result;
+      })
       .finally(() => {
         routeChanges.current += 1;
       });
@@ -333,6 +339,8 @@ export function useOnboardingDesktop({
         if (!cancelled) setSourceRestored(true);
       })
       .then((serverId) => {
+        // What the backend routes to is recorded whatever the radio shows meanwhile.
+        if (!cancelled) setAppliedPeer((known) => (known === undefined ? serverId ?? null : known));
         if (!cancelled && serverId && sourceChoice.current === 0) {
           intendedRoute.current = serverId;
           setActiveRemoteServerId(serverId);
@@ -898,14 +906,8 @@ export function useOnboardingDesktop({
 
   const handleBack = async () => {
     if (pendingRemoteNow.current > 0) return;
+    // Back only moves: a place picked on Where applies on Continue, never on the way back.
     if (currentStep === "source") {
-      try {
-        await leaveSource();
-      } catch (error) {
-        log.error("Failed to leave the source step:", error);
-        toast.error("Couldn’t switch where dictation runs. Try again.");
-        return;
-      }
       setCurrentStep(before("source"));
       return;
     }
@@ -1078,11 +1080,11 @@ export function useOnboardingDesktop({
       picks.current += 1;
     },
     /** Whether the place dictation runs now has been read; until then it can't be named. */
-    sourceKnown: sourceRestored,
+    sourceKnown: appliedPeer !== undefined,
     /** The place dictation runs now, replacing a radio choice Continue never applied. */
     restoreAppliedSource: () => {
       sourceChoice.current += 1;
-      setSourceType(activeRemoteServerId ? "remote" : isCloudEngine(settings?.current_model_engine ?? "") ? "cloud" : "local");
+      setSourceType(appliedPeer ? "remote" : isCloudEngine(settings?.current_model_engine ?? "") ? "cloud" : "local");
     },
     isReportOpen,
     onReportOpenChange: setIsReportOpen,

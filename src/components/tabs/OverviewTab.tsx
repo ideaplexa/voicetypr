@@ -77,9 +77,11 @@ export function OverviewTab({ onNavigate, onNavigateSettingsPane, onSourceFilter
     else if (action.kind === "restart") void update.restartNow();
     else if (action.kind === "pane") onNavigateSettingsPane?.(action.pane);
     // Setup shows again, on the step it remembered.
+    // Setup shows once reopening is saved, so its first try is armed only when the backend allows it.
     else if (action.kind === "setup") {
-      continueSetup();
-      void Promise.resolve(updateSettings({ onboarding_completed: false })).catch(() => { toast.error("Couldn't reopen setup. Try again."); });
+      void Promise.resolve(updateSettings({ onboarding_completed: false }, { publishAfterSave: true }))
+        .catch(() => { toast.error("Couldn't reopen setup. Try again."); })
+        .finally(continueSetup);
     }
     else if (action.kind === "screen") { if (action.source) onSourceFilterChange?.(action.source); onNavigate?.(action.screen); }
     else if (action.kind === "discard") void invoke("discard_kept_dictation", { id: action.id }).catch(() => { toast.error("Couldn't discard that recording."); }).finally(() => void refreshKept());

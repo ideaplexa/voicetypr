@@ -44,9 +44,8 @@ export const SETUP_STEPS: Readonly<Record<Step, StepSpec>> = {
   permissions: { progress: 4, skip: "ask-later", resume: "permissions", label: "permissions" },
   shortcut: { progress: 5, skip: "default-shortcut", resume: "shortcut", label: "your shortcut" },
   polish: { progress: 6, skip: "keep", resume: "polish", label: "Polish" },
-  // The first try reopens one step early, so it is armed only after setup's reopening has been saved.
-  try: { progress: 7, skip: "pass", skipTo: "fork", resume: "polish", label: "your first try" },
-  result: { progress: 8, resume: "polish", label: "your first try" },
+  try: { progress: 7, skip: "pass", skipTo: "fork", resume: "try", label: "your first try" },
+  result: { progress: 8, resume: "try", label: "your first try" },
   fork: { progress: 9, resume: "fork", label: "going deeper" },
   use: { progress: 9, skip: "pass", resume: "fork", label: "your Polish style" },
   tour: { progress: 9, skip: "pass", resume: "fork", label: "the tour" },

@@ -694,7 +694,7 @@ describe("OnboardingDesktop", () => {
     expect(await screen.findByRole("heading", { name: /let voicetypr hear you/i })).toBeInTheDocument();
   });
 
-  it("stops using the network computer when the user picks this Mac and goes back", async () => {
+  it("Back from Where keeps the computer in use and drops the pick never continued", async () => {
     const base = invokeMock.getMockImplementation();
     invokeMock.mockImplementation((command: string, ...rest: unknown[]) =>
       command === "get_active_remote_server" ? Promise.resolve("remote-1") : base?.(command, ...rest),
@@ -705,7 +705,28 @@ describe("OnboardingDesktop", () => {
     await waitFor(() => expect(screen.getByRole("radio", { name: /^another computer/i })).toHaveAttribute("aria-checked", "true"));
     await user.click(screen.getByRole("radio", { name: /^on this Mac/i }));
     await user.click(screen.getByRole("button", { name: /^back$/i }));
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("set_active_remote_server", { serverId: null }));
+    await user.click(screen.getByRole("button", { name: "Finish later" }));
+    await waitFor(() => expect(onCompleteMock).toHaveBeenCalledWith("home"));
+    expect(invokeMock).not.toHaveBeenCalledWith("set_active_remote_server", expect.anything());
+    expect(updateSettingsMock).not.toHaveBeenCalledWith(expect.objectContaining({ current_model: expect.anything() }));
+  });
+
+  it("Skip on Where keeps the computer the backend routes to, even after a radio click during the read", async () => {
+    const base = invokeMock.getMockImplementation();
+    let answer: (id: string | null) => void = () => {};
+    invokeMock.mockImplementation((command: string, ...rest: unknown[]) =>
+      command === "get_active_remote_server" ? new Promise((resolve) => { answer = resolve; }) : base?.(command, ...rest),
+    );
+    const user = userEvent.setup();
+    renderOnboarding();
+    await openSource(user);
+    await user.click(screen.getByRole("radio", { name: /cloud, with your key/i }));
+    await act(async () => answer("remote-1"));
+    await user.click(await screen.findByRole("button", { name: /^skip for now/i }));
+    await screen.findByRole("heading", { name: "Which language do you speak?" });
+    expect(invokeMock).not.toHaveBeenCalledWith("set_active_remote_server", { serverId: null });
+    await user.click(screen.getByRole("button", { name: /^continue$/i }));
+    expect(await screen.findByRole("heading", { name: "Use another computer on your network" })).toBeInTheDocument();
   });
 
   it("stops using the network computer as soon as Continue accepts this Mac", async () => {
@@ -2378,10 +2399,10 @@ describe("OnboardingDesktop", () => {
       expect(localStorage.getItem("setup_left_for_later")).toBe("1");
     });
 
-    it("reopens one step before the first try, so it is never armed straight from Home", async () => {
+    it("reopens on the step that asks for what this session knew", async () => {
       localStorage.setItem("setup_resume_step", "try");
       renderOnboarding();
-      expect(await screen.findByRole("heading", { name: "Let AI tidy your words" })).toBeInTheDocument();
+      expect(await screen.findByRole("heading", { name: "Try it for real" })).toBeInTheDocument();
     });
 
     it("offers Skip on Where only once the place in force has been read", async () => {
