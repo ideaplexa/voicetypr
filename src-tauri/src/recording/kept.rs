@@ -1198,8 +1198,8 @@ fn retry_setup<T>(
     flag: std::sync::Arc<std::sync::atomic::AtomicU64>,
     setup: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
-    let _guard = audio::StopInFlightGuard::try_acquire(flag, audio::current_recording_generation())
-        .ok_or("Dictation is busy")?;
+    let _guard =
+        audio::StopInFlightGuard::try_acquire_for_retry(flag).ok_or("Dictation is busy")?;
     setup()
 }
 #[derive(Debug, PartialEq, Eq)]

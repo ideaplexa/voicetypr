@@ -1162,6 +1162,8 @@ pub(crate) struct StopInFlightGuard {
 
 impl StopInFlightGuard {
     pub(crate) const FREE: u64 = u64::MAX;
+    /// Held by a kept retry's setup, which no stop may take over.
+    const RETRY_SETUP: u64 = u64::MAX - 1;
 
     pub(crate) fn flag() -> Arc<AtomicU64> {
         Arc::new(AtomicU64::new(Self::FREE))
@@ -1178,7 +1180,11 @@ impl StopInFlightGuard {
     pub(crate) fn try_acquire(flag: Arc<AtomicU64>, generation: u64) -> Option<Self> {
         let mut held = flag.load(AtomicOrdering::SeqCst);
         loop {
-            if held != Self::FREE && (held == generation || !recording_generation_is_stale(held)) {
+            if held != Self::FREE
+                && (held == generation
+                    || held == Self::RETRY_SETUP
+                    || !recording_generation_is_stale(held))
+            {
                 return None;
             }
             match flag.compare_exchange(
@@ -1191,6 +1197,23 @@ impl StopInFlightGuard {
                 Err(now) => held = now,
             }
         }
+    }
+}
+
+impl StopInFlightGuard {
+    /// Retry setup runs only while no stop at all is in flight.
+    pub(crate) fn try_acquire_for_retry(flag: Arc<AtomicU64>) -> Option<Self> {
+        flag.compare_exchange(
+            Self::FREE,
+            Self::RETRY_SETUP,
+            AtomicOrdering::SeqCst,
+            AtomicOrdering::SeqCst,
+        )
+        .ok()
+        .map(|_| Self {
+            flag,
+            generation: Self::RETRY_SETUP,
+        })
     }
 }
 
@@ -3074,6 +3097,22 @@ mod tests {
             StopInFlightGuard::try_acquire(flag, take).is_some(),
             "dropping the guard should release the stop owner flag"
         );
+    }
+
+    #[test]
+    fn a_stop_never_takes_over_a_kept_retry_setup() {
+        let flag = StopInFlightGuard::flag();
+        let take = super::current_recording_generation();
+
+        let setup = StopInFlightGuard::try_acquire_for_retry(flag.clone()).unwrap();
+        assert!(StopInFlightGuard::try_acquire(flag.clone(), take).is_none());
+        assert!(StopInFlightGuard::try_acquire(flag.clone(), take.wrapping_add(1)).is_none());
+        drop(setup);
+
+        let stop = StopInFlightGuard::try_acquire(flag.clone(), take).unwrap();
+        assert!(StopInFlightGuard::try_acquire_for_retry(flag.clone()).is_none());
+        drop(stop);
+        assert!(!StopInFlightGuard::is_held(&flag));
     }
 
     #[test]
@@ -6367,7 +6406,24 @@ async fn stop_recording_with_mode_at(
     // Use the generation captured when stop_recording took ownership of this
     // audio path, before any model-selection/normalization awaits. Capturing
     // here would let a stale stop adopt a newer recording's generation.
-    set_in_flight_transcription_audio(task_generation, audio_path_clone.clone());
+    // A cancelled or replaced take never claims the transcription slots: after
+    // Cancel a newer take's stop may run beside this one.
+    let claimed = app_state
+        .pending_start
+        .with_current(task_generation, || {
+            let owned = !app_state.is_cancellation_requested();
+            if owned {
+                set_in_flight_transcription_audio(task_generation, audio_path_clone.clone());
+            }
+            owned
+        })
+        .unwrap_or(false);
+    if !claimed {
+        log::info!("Stop no longer owns its take; skipping transcription");
+        let _ = std::fs::remove_file(&audio_path_clone);
+        finalizer.settled();
+        return Ok(String::new());
+    }
     let engine_selection_for_task = engine_selection;
     let language_for_task = language.clone();
     let selected_model_name_for_task = selected_model_name.clone();
@@ -6388,7 +6444,9 @@ async fn stop_recording_with_mode_at(
         // Update state to transcribing
         update_recording_state_for(&app_for_task, Some(TakeId::new(task_generation)), RecordingState::Transcribing, None);
         // Also emit legacy event to pill window
-        let _ = emit_to_window(&app_for_task, "pill", "transcription-started", ());
+        if !recording_generation_is_stale(task_generation) {
+            let _ = emit_to_window(&app_for_task, "pill", "transcription-started", ());
+        }
         // Give UI a moment to render the loader before heavy CPU work
         tokio::task::yield_now().await;
 
@@ -7390,15 +7448,20 @@ async fn stop_recording_with_mode_at(
         ),
     );
 
-    // Track the transcription task
+    // Track the transcription task, only while this take is still current, so a
+    // retired stop can never abort or replace a newer take's task.
     let app_state = app.state::<AppState>();
-    if let Ok(mut task_guard) = app_state.transcription_task.lock() {
-        // Cancel any existing task
-        if let Some(existing_task) = task_guard.take() {
-            existing_task.abort();
+    let mut task_handle = Some(task_handle);
+    app_state.pending_start.with_current(task_generation, || {
+        if let Ok(mut task_guard) = app_state.transcription_task.lock() {
+            if let Some(existing_task) = task_guard.take() {
+                existing_task.abort();
+            }
+            *task_guard = task_handle.take();
         }
-        // Store the new task handle
-        *task_guard = Some(task_handle);
+    });
+    if let Some(retired) = task_handle {
+        retired.abort();
     }
     finalizer.settled();
 
@@ -7606,13 +7669,17 @@ async fn save_transcription_with_recording_internal(
             // Emit the new transcription data to frontend for append-only update
             let _ = emit_to_window(&app, "main", "transcription-added", transcription_data);
 
-            // Refresh tray menu (best-effort) so Recent Transcriptions stays updated
-            if let Err(e) = crate::commands::settings::update_tray_menu(app.clone()).await {
-                log::warn!(
-                    "Failed to update tray menu after saving transcription: {}",
-                    e
-                );
-            }
+            // Refresh tray menu (best-effort, off the take's critical path) so
+            // Recent Transcriptions stays updated
+            let tray_app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = crate::commands::settings::update_tray_menu(tray_app).await {
+                    log::warn!(
+                        "Failed to update tray menu after saving transcription: {}",
+                        e
+                    );
+                }
+            });
 
             log::info!("Saved transcription with {} characters", text.len());
             Some(Ok(()))
