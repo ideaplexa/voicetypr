@@ -94,6 +94,7 @@ export function AppContainer() {
     setActiveSection,
     setSourceFilter,
     setupOpen: showOnboarding,
+    pillShown: settings?.pill_indicator_mode !== "never",
   });
 
   // Progress is only needed by onboarding; subscribing elsewhere would re-render

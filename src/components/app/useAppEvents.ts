@@ -47,6 +47,8 @@ interface UseAppEventsOptions {
   setSourceFilter: (filter: SourceFilter) => void;
   /** Setup is on screen, so the trial form is setup's last step, not the License page. */
   setupOpen?: boolean;
+  /** The pill shows refusals; it is off when the recording indicator is set to Never. */
+  pillShown?: boolean;
 }
 
 export function useAppEvents({
@@ -54,12 +56,15 @@ export function useAppEvents({
   setActiveSection,
   setSourceFilter,
   setupOpen = false,
+  pillShown = true,
 }: UseAppEventsOptions) {
   const { registerEvent } = useEventCoordinator("main");
   const setupOpenRef = useRef(setupOpen);
+  const pillShownRef = useRef(pillShown);
   useEffect(() => {
     setupOpenRef.current = setupOpen;
-  }, [setupOpen]);
+    pillShownRef.current = pillShown;
+  }, [setupOpen, pillShown]);
   usePolishErrorEvents();
 
   useEffect(() => {
@@ -209,8 +214,19 @@ export function useAppEvents({
           "license-required",
           async (data) => {
             log.debug("License required event received in AppContainer:", data);
-            // Before any trial the pill has said it; setup on screen holds the trial on its last step, so nothing repeats it here.
-            if (data.kind === "trial_not_started" && setupOpenRef.current) return;
+            // Setup on screen holds the trial on its last step. The pill says why a press did nothing;
+            // only with the pill off does setup say it, once, until closed.
+            if (data.kind === "trial_not_started" && setupOpenRef.current) {
+              if (!pillShownRef.current) {
+                toast("Dictation starts with a 7-day trial", {
+                  id: "trial-not-started",
+                  description: "Setup offers it at the end, after your first try.",
+                  duration: Infinity,
+                  closeButton: true,
+                });
+              }
+              return;
+            }
             // Navigate to License section to show license management
             setActiveSection("license");
             // Said once, on the License page it opens, whose own form and Buy now are the actions.
