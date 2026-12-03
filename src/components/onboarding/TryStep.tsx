@@ -69,26 +69,29 @@ export function TryStep({
           <div className="flex flex-col gap-3 self-stretch rounded-2xl border border-border bg-card p-6">
             <div className="flex items-center">
               <span className="flex-1 text-base font-semibold text-foreground">{download.model}</span>
-              <span className="text-sm text-muted-foreground tabular-nums">
-                {download.size ? `${mb((download.size * percent) / 100)} of ${mb(download.size)} MB` : `${percent}%`}
-              </span>
+              {download.error ? null : (
+                <span className="text-sm text-muted-foreground tabular-nums">
+                  {download.size ? `${mb((download.size * percent) / 100)} of ${mb(download.size)} MB` : `${percent}%`}
+                </span>
+              )}
             </div>
-            <span
-              role="progressbar"
-              aria-label={`Downloading ${download.model}`}
-              aria-valuenow={percent}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              className="relative h-1.5 self-stretch overflow-hidden rounded-[3px] bg-border"
-            >
-              <span className="absolute inset-y-0 left-0 rounded-[3px] bg-sage" style={{ width: `${percent}%` }} />
-            </span>
             {download.error ? (
               <p role="alert" className="flex items-center justify-between gap-3 text-sm text-destructive">
                 The download stopped. {failureReason(download.error)}
                 <SecondaryButton onClick={download.onRetry}>Retry</SecondaryButton>
               </p>
-            ) : null}
+            ) : (
+              <span
+                role="progressbar"
+                aria-label={`Downloading ${download.model}`}
+                aria-valuenow={percent}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                className="relative h-1.5 self-stretch overflow-hidden rounded-[3px] bg-border"
+              >
+                <span className="absolute inset-y-0 left-0 rounded-[3px] bg-sage" style={{ width: `${percent}%` }} />
+              </span>
+            )}
           </div>
         ) : null}
         <PrimaryButton disabled={!engineReady} onClick={() => setWaited(false)}>Try it</PrimaryButton>

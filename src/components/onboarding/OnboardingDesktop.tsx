@@ -312,7 +312,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             caps={caps}
             holdToTalk={holdToTalk}
             engineReady={sourceReady}
-            download={sourceType === "local" && downloading && !local.localReady ? {
+            download={sourceType === "local" && downloading && !local.localReady && (progress !== undefined || !!downloadError) ? {
               model: downloading.display_name,
               progress,
               size: downloading.size,
