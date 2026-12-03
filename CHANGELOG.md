@@ -4,9 +4,11 @@
 
 * **windows:** your shortcut now works while a Voicetypr window is in front; before, Windows often missed it there
 * **windows:** setup and Settings → Recording no longer accept Ctrl, Alt or Shift on its own as a shortcut, and say to add a key, like Ctrl+Shift+Space. If you already record with one of those keys, it stays; Recording says Windows may miss it and asks once whether to keep it or use Ctrl+Shift+Space
-* **onboarding:** after you save your shortcut, setup says "Press it now to check" and tells you when Voicetypr heard it
+* **onboarding:** after you save your shortcut, setup says "Press it now to check", tells you when Voicetypr heard it, and says when it did not hear a press
 * **onboarding:** "Report a problem" is in the same place on every setup step, and "Finish later" on every step before the last; Finish later opens the app and setup comes back at the next launch
 * **shortcuts:** while you are setting a shortcut, pressing keys no longer starts a recording or fires another shortcut
+* **shortcuts:** changing the main shortcut no longer turns off other single-key shortcuts you set up
+* **privacy:** finishing setup no longer turns diagnostics or usage data back on when your saved choice could not be loaded
 * **recording:** when your microphone sent no sound, Voicetypr says so and points you to the microphone setting; "No speech detected" now stays on screen longer
 
 ## 2.0.15 (2026-12-03)
