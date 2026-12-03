@@ -67,13 +67,15 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   const { settings, updateSettings } = useSettings();
   const { status: polishStatus } = usePolishStatus(`${licenseStatus?.status}:${currentStep}`);
 
-  // Setup shows a failed download on the model's own row with Retry; no toast covers it here.
+  // Engine, the first try and the steps with the download chip show a failed download themselves; elsewhere the toast says it.
+  const showsDownloadFailure = currentStep === "engine" || CHIP_STEPS.includes(currentStep);
   useEffect(() => {
-    downloadFailuresShownInline.current = true;
+    if (!showsDownloadFailure) return;
+    downloadFailuresShownInline.owners += 1;
     return () => {
-      downloadFailuresShownInline.current = false;
+      downloadFailuresShownInline.owners -= 1;
     };
-  }, []);
+  }, [showsDownloadFailure]);
 
   // A key activated or a recheck that finds a license or trial goes straight to Done.
   const licensed = licenseStatus?.status === "licensed" || licenseStatus?.status === "trial";

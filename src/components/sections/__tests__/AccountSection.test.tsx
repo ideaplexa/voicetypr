@@ -110,7 +110,7 @@ describe("AccountSection license verification", () => {
     expect(within(keyWindow).getByRole("button", { name: "Recheck" })).toBeInTheDocument();
   });
 
-  it("says once why a shortcut press opened License, and only while there is no trial or licence", () => {
+  it("says once why a shortcut press opened License, and only while there is no trial or license", () => {
     showLicenseReason("shortcut-before-trial");
     try {
       const reasonLine = "You pressed your shortcut. Dictation starts with a 7-day trial or a license.";
@@ -120,6 +120,10 @@ describe("AccountSection license verification", () => {
       mockUseLicense.mockReturnValue({ ...mockUseLicense(), status: { status: "none" } });
       rerender(<AccountSection />);
       expect(screen.getAllByText(reasonLine)).toHaveLength(1);
+
+      mockUseLicense.mockReturnValue({ ...mockUseLicense(), status: { status: "trial", trial_days_left: 7 } });
+      rerender(<AccountSection />);
+      expect(screen.queryByText(reasonLine)).not.toBeInTheDocument();
 
       clearLicenseReason();
       rerender(<AccountSection />);

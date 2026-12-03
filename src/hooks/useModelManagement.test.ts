@@ -365,7 +365,39 @@ describe("useModelManagement", () => {
     expect(result.current.downloadErrors["parakeet-tdt-0.6b-v3"]).toBeTruthy();
   });
 
-  it("leaves a failed download to its row, with no toast, while setup is on screen", async () => {
+  it("leaves a failed download to the setup screen that shows it, and toasts again once that screen is gone", async () => {
+    const { result } = renderHook(() => useModelManagement());
+    await waitFor(() => {
+      expect(result.current.models["parakeet-tdt-0.6b-v3"]).toBeDefined();
+      expect(eventHandlers.has("download-error")).toBe(true);
+    });
+    const failDownload = async (index: number) => {
+      await act(async () => {
+        await result.current.downloadModel("parakeet-tdt-0.6b-v3");
+      });
+      await act(async () => {
+        await emitModelEvent("download-error", {
+          model: "parakeet-tdt-0.6b-v3",
+          requestId: getDownloadRequestId(index),
+          error: "network_error",
+        });
+      });
+    };
+
+    downloadFailuresShownInline.owners += 1;
+    try {
+      await failDownload(0);
+      expect(result.current.downloadErrors["parakeet-tdt-0.6b-v3"]).toBe("network_error");
+      expect(toast.error).not.toHaveBeenCalled();
+    } finally {
+      downloadFailuresShownInline.owners -= 1;
+    }
+
+    await failDownload(1);
+    expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a rejected download start off the toasts while setup shows it", async () => {
     mockInvoke.mockImplementation((command: string) => {
       if (command === "get_model_status") {
         return Promise.resolve({ models: [parakeetModel] });
@@ -375,36 +407,17 @@ describe("useModelManagement", () => {
       }
       return Promise.resolve(null);
     });
-    downloadFailuresShownInline.current = true;
+    downloadFailuresShownInline.owners += 1;
     try {
       const { result } = renderHook(() => useModelManagement());
-      await waitFor(() => {
-        expect(result.current.models["parakeet-tdt-0.6b-v3"]).toBeDefined();
-        expect(eventHandlers.has("download-error")).toBe(true);
-      });
-
+      await waitFor(() => expect(result.current.models["parakeet-tdt-0.6b-v3"]).toBeDefined());
       await act(async () => {
         await result.current.downloadModel("parakeet-tdt-0.6b-v3");
       });
-      await waitFor(() => {
-        expect(result.current.downloadErrors["parakeet-tdt-0.6b-v3"]).toBeTruthy();
-      });
-
-      await act(async () => {
-        await result.current.downloadModel("parakeet-tdt-0.6b-v3");
-      });
-      await act(async () => {
-        await emitModelEvent("download-error", {
-          model: "parakeet-tdt-0.6b-v3",
-          requestId: getDownloadRequestId(1),
-          error: "network_error",
-        });
-      });
-
-      expect(result.current.downloadErrors["parakeet-tdt-0.6b-v3"]).toBeTruthy();
+      await waitFor(() => expect(result.current.downloadErrors["parakeet-tdt-0.6b-v3"]).toBeTruthy());
       expect(toast.error).not.toHaveBeenCalled();
     } finally {
-      downloadFailuresShownInline.current = false;
+      downloadFailuresShownInline.owners -= 1;
     }
   });
 });

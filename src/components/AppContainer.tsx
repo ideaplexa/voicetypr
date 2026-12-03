@@ -52,13 +52,14 @@ export function AppContainer() {
   const openSettingsPane = useCallback((pane: SettingsPane) => {
     setNavigation((current) => ({ ...current, settingsPane: pane }));
   }, []);
-  // Why the app opened License is said there once; leaving the page ends it.
-  useEffect(() => {
-    if (settingsPane !== "license") clearLicenseReason();
-  }, [settingsPane]);
   const { settings, refreshSettings } = useSettings();
   const { checkAccessibilityPermission, checkMicrophonePermission } = useReadiness();
   const { status: licenseStatus, checkFailed, startTrial, activateLicense, checkStatus, openPurchasePage } = useLicense();
+  // Why the app opened License is said there once; leaving the page or gaining access ends it.
+  const hasAccess = licenseStatus?.status === "trial" || licenseStatus?.status === "licensed";
+  useEffect(() => {
+    if (settingsPane !== "license" || hasAccess) clearLicenseReason();
+  }, [settingsPane, hasAccess]);
   const modelAvailability = useModelAvailabilityContext();
 
   // Use the model management context for onboarding

@@ -94,8 +94,9 @@ export function sortModels(
   });
 }
 
-/** Set while setup is on screen, which shows a failed download on the model's own row. */
-export const downloadFailuresShownInline = { current: false };
+/** Counts the setup screens on view that show a failed download themselves; while any does, no toast repeats it. */
+export const downloadFailuresShownInline = { owners: 0 };
+const failureToastAllowed = () => downloadFailuresShownInline.owners === 0;
 
 export function useModelManagement(options: UseModelManagementOptions = {}) {
   const { windowId = "main", showToasts = true, trackProgress = true } = options;
@@ -241,7 +242,7 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
             ...prev,
             [modelName]: errorText,
           }));
-          if (showToasts && !downloadFailuresShownInline.current) {
+          if (showToasts && failureToastAllowed()) {
             toast.error(
               `Failed to download ${getModelDisplayName(modelName, models)}: ${errorText}`,
             );
@@ -256,7 +257,7 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
           "[useModelManagement.downloadModel] Failed to start download:",
           downloadErrorClass(errorText),
         );
-        if (showToasts && !downloadFailuresShownInline.current) {
+        if (showToasts && failureToastAllowed()) {
           toast.error(
             `Failed to start ${getModelDisplayName(modelName, models)} download: ${errorText}`,
           );
@@ -596,7 +597,7 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
         clearDownloadState(modelName);
 
         // Setup shows the failure on its own model row, with Retry; the toast would cover it.
-        if (!isDownloadCancellation(errorText) && showToasts && !downloadFailuresShownInline.current) {
+        if (!isDownloadCancellation(errorText) && showToasts && failureToastAllowed()) {
           toast.error("Download Failed", {
             description: `Failed to download ${getModelDisplayName(modelName, modelsRef.current)}. Please try again.`,
             duration: 5000,
