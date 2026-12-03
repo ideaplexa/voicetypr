@@ -29,11 +29,25 @@ pub(super) fn show<R: tauri::Runtime>(app: &AppHandle<R>, scope: Scope, outcome:
         ),
         _ => {}
     }
-    if (blocked.is_some() || matches!(outcome, Outcome::Note(_)))
-        && take.is_some_and(crate::commands::audio::recording_generation_is_stale)
-    {
-        return;
+    // A stale take loses its pill and tray feedback, never its dashboard message.
+    let stale = (blocked.is_some() || matches!(outcome, Outcome::Note(_)))
+        && take.is_some_and(crate::commands::audio::recording_generation_is_stale);
+    if !stale {
+        show_fresh(app, scope, generation, blocked, &outcome);
     }
+    if let Some((event, payload)) = dashboard_event(&outcome) {
+        let _ = emit_visible_main(app, event, payload);
+    }
+}
+
+fn show_fresh<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    scope: Scope,
+    generation: u64,
+    blocked: Option<(BlockedKind, IslandAction)>,
+    outcome: &Outcome,
+) {
+    let take = scope.generation();
     if let Some((kind, action)) = blocked {
         crate::observability::emit(
             "dictation_blocked",
@@ -45,10 +59,10 @@ pub(super) fn show<R: tauri::Runtime>(app: &AppHandle<R>, scope: Scope, outcome:
         }
         pill_feedback::cancel_terminal_hide(generation);
     }
-    if let Some(state) = island_state(&outcome) {
+    if let Some(state) = island_state(outcome) {
         crate::observability::emit("island_state", vec![("state", state)], Some(generation));
     }
-    if let Outcome::Kept(recovery) = &outcome {
+    if let Outcome::Kept(recovery) = outcome {
         crate::observability::update(
             recovery.generation(),
             "recovery_kind",
@@ -56,20 +70,17 @@ pub(super) fn show<R: tauri::Runtime>(app: &AppHandle<R>, scope: Scope, outcome:
         );
         pill_feedback::cancel_terminal_hide(recovery.generation());
     }
-    let paste = paste_outcome_for(take, &outcome);
+    let paste = paste_outcome_for(take, outcome);
     if let Some((_, payload)) = &paste {
         let _ = app.emit_to("main", "paste-outcome", payload.clone());
     }
-    for (event, payload) in pill_events(scope, &outcome) {
+    for (event, payload) in pill_events(scope, outcome) {
         pill_feedback::send(app, event, payload);
     }
     if let (Some((name, _)), Some(take)) = (paste, take) {
         if let Some(native) = native(app) {
             pill_feedback::schedule_terminal_hide(native, take, name);
         }
-    }
-    if let Some((event, payload)) = dashboard_event(&outcome) {
-        let _ = emit_visible_main(app, event, payload);
     }
 }
 

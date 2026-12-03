@@ -53,6 +53,8 @@ pub enum Ignored {
     /// The last take is still transcribing.
     StillFinishing,
     /// macOS Secure Input took the shortcut; the fallback may not cover it.
+    // macOS-only producer; kept everywhere so the variant set is the same.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     SecureInput,
 }
 

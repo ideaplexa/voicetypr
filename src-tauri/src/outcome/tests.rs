@@ -53,7 +53,7 @@ fn blocked(kind: &str, action: &str) -> Vec<(&'static str, Value)> {
     )]
 }
 
-/// Today's wire, one row per outcome. PR 1 must not change any row.
+/// Today's pill payloads, one row per outcome. PR 1 must not change any row.
 fn golden() -> Vec<(Outcome, Vec<(&'static str, Value)>)> {
     use crate::commands::text::PasteOutcome;
     vec![
@@ -291,7 +291,7 @@ fn every_variant_has_an_example() {
 }
 
 #[test]
-fn each_outcome_maps_to_todays_pill_wire() {
+fn each_outcome_maps_to_todays_pill_payload() {
     for (outcome, expected) in golden() {
         assert_eq!(
             pill_events(Scope::take(7), &outcome),
@@ -303,9 +303,9 @@ fn each_outcome_maps_to_todays_pill_wire() {
 
 #[test]
 fn only_unreported_outcomes_show_nothing() {
-    for (outcome, events) in golden() {
+    for (outcome, _) in golden() {
         assert_eq!(
-            events.is_empty(),
+            pill_events(Scope::take(7), &outcome).is_empty(),
             matches!(outcome, Outcome::Unreported(_)),
             "{outcome:?}"
         );
@@ -361,10 +361,25 @@ fn session_text_has_no_generation() {
 }
 
 #[test]
-fn a_stale_take_cannot_put_its_blocker_or_note_on_a_newer_take() {
+fn a_stale_take_keeps_its_dashboard_message_but_not_its_pill_feedback() {
+    use std::sync::{Arc, Mutex};
+    use tauri::Listener;
+    let _lifecycle_guard = crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let app = tauri::test::mock_app();
+    let _main =
+        tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::App("index.html".into()))
+            .build()
+            .unwrap();
+    let seen = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+    for event in ["dictation-blocked", "dictation-note", "license-required"] {
+        let seen = seen.clone();
+        app.listen_any(event, move |_| seen.lock().unwrap().push(event));
+    }
     let stale = crate::commands::audio::begin_recording_generation();
-    let _current = crate::commands::audio::begin_recording_generation();
+    let current = crate::commands::audio::begin_recording_generation();
+
     present(
         app.handle(),
         Scope::take(stale),
@@ -375,13 +390,25 @@ fn a_stale_take_cannot_put_its_blocker_or_note_on_a_newer_take() {
         Scope::take(stale),
         Outcome::Note(Note::MicSilent),
     );
-    let leaked = crate::commands::pill_feedback::with_queue_for_test(|queued| {
-        queued
-            .iter()
-            .filter(|(_, payload)| payload.get("generation") == Some(&json!(stale)))
-            .count()
-    });
-    assert_eq!(leaked, 0);
+    assert_eq!(
+        std::mem::take(&mut *seen.lock().unwrap()),
+        vec!["license-required"]
+    );
+
+    present(
+        app.handle(),
+        Scope::take(current),
+        Outcome::Refused(Refusal::TrialEnded),
+    );
+    present(
+        app.handle(),
+        Scope::take(current),
+        Outcome::Note(Note::MicSilent),
+    );
+    assert_eq!(
+        std::mem::take(&mut *seen.lock().unwrap()),
+        vec!["dictation-blocked", "license-required", "dictation-note"]
+    );
 }
 
 #[test]

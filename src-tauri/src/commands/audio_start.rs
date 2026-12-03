@@ -278,17 +278,23 @@ pub(super) fn fail_start<R: RecordingRuntime>(
                 crate::update_recording_state(app, RecordingState::Idle, None);
                 return Ok(false);
             }
-            crate::outcome::present(
-                app,
-                crate::outcome::Scope::take(generation),
-                crate::outcome::Outcome::StartFailed(if microphone_error {
+            // Headless runtimes never had microphone feedback; keep that.
+            let failure = if !microphone_error {
+                Some(crate::outcome::StartFailure::Other)
+            } else {
+                R::native(app).map(|_| {
                     crate::outcome::StartFailure::Microphone(
                         crate::outcome::MicFailure::from_start_error(&error),
                     )
-                } else {
-                    crate::outcome::StartFailure::Other
-                }),
-            );
+                })
+            };
+            if let Some(failure) = failure {
+                crate::outcome::present(
+                    app,
+                    crate::outcome::Scope::take(generation),
+                    crate::outcome::Outcome::StartFailed(failure),
+                );
+            }
             crate::update_recording_state(app, RecordingState::Error, Some(error.clone()));
             Err(error)
         })
