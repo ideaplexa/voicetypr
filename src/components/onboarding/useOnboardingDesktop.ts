@@ -30,6 +30,7 @@ import { isCloudModel, isLocalModel, type ModelInfo } from "@/types";
 import { useOfflinePreparation } from "@/components/onboarding/useOfflinePreparation";
 import type { StartingPolishStyle } from "@/components/onboarding/UseStep";
 import { forgetResumeStep, rememberResumeStep, savedResumeStep, walkSteps } from "@/components/onboarding/setupSteps";
+import { placeInForce, placeWrites, type Applied } from "@/components/onboarding/placeExits";
 
 // Matches the backend default (FALLBACK_PRIMARY in commands/shortcuts.rs).
 const defaultHotkey = () => (isMacOS ? "Alt+Space" : "Control+Space");
@@ -871,14 +872,15 @@ export function useOnboardingDesktop({
         sourceChosenByUser.current = true;
         sourceChoice.current += 1;
         setSourceType(sourceType);
-        // This Mac or the cloud: from here on no dictation goes to another computer.
+        // The only exit from Where that writes; placeWrites decides what.
         try {
-          // This Mac means no audio leaves it. The cloud engine stops first, so a
-          // route that then fails to clear leaves the computer that was in use, never the cloud.
-          if (sourceType === "local" && isCloudEngine(settings?.current_model_engine ?? "")) {
-            await updateSettings({ current_model: "", current_model_engine: "whisper" });
+          for (const write of placeWrites("continue", sourceType, applied)) {
+            if (write === "stop-cloud") await updateSettings({ current_model: "", current_model_engine: "whisper" });
+            else {
+              await setRoute(null);
+              setActiveRemoteServerId(null);
+            }
           }
-          await leaveSource();
         } catch (error) {
           log.error(`Leaving the source step failed (${describeSaveError(error).kind})`);
           setStepError("Voicetypr couldn’t switch dictation away from the other computer.");
@@ -904,10 +906,29 @@ export function useOnboardingDesktop({
     setActiveRemoteServerId(null);
   };
 
+  // What the backend has in force, for placeWrites and the screen after an exit that writes nothing.
+  const applied: Applied = appliedPeer === undefined || !settings
+    ? { known: false }
+    : {
+      known: true,
+      peer: appliedPeer,
+      // A local model that isn't ready runs nothing, so it counts as none.
+      engine: isCloudEngine(settings.current_model_engine ?? "") ? "cloud"
+        : settings.current_model && isModelReady(settings.current_model) ? "local" : "none",
+    };
+  // A pick still on its way no longer applies, and the screen shows the place in force.
+  const restorePlace = () => {
+    sourceChoice.current += 1;
+    picks.current += 1;
+    const inForce = placeInForce(applied);
+    if (inForce) setSourceType(inForce);
+  };
+
   const handleBack = async () => {
     if (pendingRemoteNow.current > 0) return;
     // Back only moves: a place picked on Where applies on Continue, never on the way back.
     if (currentStep === "source") {
+      restorePlace();
       setCurrentStep(before("source"));
       return;
     }
@@ -1063,29 +1084,9 @@ export function useOnboardingDesktop({
     stepError: isEditingHotkey ? null : stepError,
     /** Names why the step on screen failed; its notice offers the way on. */
     failStep: setStepError,
-    /**
-     * Drops whatever engine choice is half-made: a late key save or network
-     * selection no longer applies, and the backend routes to no other computer.
-     * Rejects when the route can't be cleared.
-     */
-    dropEngineChoice: async () => {
-      sourceChoice.current += 1;
-      picks.current += 1;
-      await setRoute(null);
-      setActiveRemoteServerId(null);
-    },
-    /** A key save or model pick still on its way no longer applies once setup is left. */
-    abandonUnapplied: () => {
-      sourceChoice.current += 1;
-      picks.current += 1;
-    },
-    /** Whether the place dictation runs now has been read; until then it can't be named. */
-    sourceKnown: appliedPeer !== undefined,
-    /** The place dictation runs now, replacing a radio choice Continue never applied. */
-    restoreAppliedSource: () => {
-      sourceChoice.current += 1;
-      setSourceType(appliedPeer ? "remote" : isCloudEngine(settings?.current_model_engine ?? "") ? "cloud" : "local");
-    },
+    /** What is in force; an exit other than Continue writes nothing and shows it again (placeExits.ts). */
+    applied,
+    restorePlace,
     isReportOpen,
     onReportOpenChange: setIsReportOpen,
     onOpenAnyway: canOpenAnyway && onOpenAnyway ? () => void openAnyway() : undefined,

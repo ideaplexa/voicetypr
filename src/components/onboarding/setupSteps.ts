@@ -3,14 +3,14 @@ import type { Step } from "@/components/onboarding/onboardingTypes";
 /**
  * What "Skip for now" leaves in place on a step. Every default is safe: the
  * app opens, and dictation works or Home says what is still missing.
- * - `in-force`: dictation keeps running where it runs now; a place picked on screen but never continued is dropped.
+ * - `in-force`: dictation keeps running where it runs now and nothing is written; a place or
+ *   pick never continued is dropped (the rules are in `placeExits.ts`).
  * - `keep`: the step's choice stays as it is on screen (language, Polish).
- * - `no-engine`: no engine is chosen and no other computer stays routed; a model already downloading keeps going.
  * - `ask-later`: nothing is asked now; Home shows what is still off.
  * - `default-shortcut`: the default shortcut is saved.
  * - `pass`: the step is passed over (no first try, no starting style, no tour).
  */
-export type SkipDefault = "in-force" | "keep" | "no-engine" | "ask-later" | "default-shortcut" | "pass";
+export type SkipDefault = "in-force" | "keep" | "ask-later" | "default-shortcut" | "pass";
 
 export interface StepSpec {
   /** "N of 13" on the progress bar; absent on screens outside the count. */
@@ -40,7 +40,7 @@ export const SETUP_STEPS: Readonly<Record<Step, StepSpec>> = {
   promise: { resume: "promise", label: "getting started" },
   source: { progress: 1, skip: "in-force", resume: "source", label: "where dictation runs" },
   language: { progress: 2, skip: "keep", resume: "source", label: "your language" },
-  engine: { progress: 3, skip: "no-engine", resume: "source", label: "choosing a model" },
+  engine: { progress: 3, skip: "in-force", resume: "source", label: "choosing a model" },
   permissions: { progress: 4, skip: "ask-later", resume: "permissions", label: "permissions" },
   shortcut: { progress: 5, skip: "default-shortcut", resume: "shortcut", label: "your shortcut" },
   polish: { progress: 6, skip: "keep", resume: "polish", label: "Polish" },

@@ -31,26 +31,16 @@ export function useSetupExits(
     const step = currentStep;
     const next = SETUP_STEPS[step].skipTo ?? flow.after(step);
     const say = (kind: SkipNote) => setNote({ kind, on: next });
-    // Nothing half-chosen stays behind a skip: no late key save or network
-    // selection applies, and no other computer stays routed behind this one.
-    const drop = async () => {
-      try {
-        await flow.dropEngineChoice();
-        return true;
-      } catch {
-        log.error("Clearing the network route on skip failed");
-        flow.failStep("Voicetypr couldn’t switch dictation away from the other computer.");
-        return false;
-      }
-    };
     switch (SETUP_STEPS[step].skip) {
       case undefined:
         return;
-      case "no-engine": {
-        if (!(flow.sourceType === "remote" && flow.sourceReady) && !(await drop())) return;
-        const downloading = flow.sourceType === "local" && preparation.name !== null
+      case "in-force": {
+        // Writes nothing (placeExits.ts): a pick in flight is dropped and the place in force stays.
+        flow.restorePlace();
+        const downloading = preparation.name !== null
           && local.downloadProgress[preparation.name] !== undefined && !local.downloadErrors[preparation.name];
-        if (!flow.sourceReady && !downloading) say("no-engine");
+        const nothingInForce = flow.applied.known && flow.applied.peer === null && flow.applied.engine === "none";
+        if (nothingInForce && !downloading) say("no-engine");
         break;
       }
       case "ask-later":
@@ -61,9 +51,6 @@ export function useSetupExits(
         // Saving the default moves on by itself, whatever the outcome.
         say((await flow.chooseDefaultShortcut()) ? "shortcut" : "shortcut-unsaved");
         return;
-      case "in-force":
-        flow.restoreAppliedSource();
-        break;
       case "keep":
       case "pass":
         break;
@@ -79,7 +66,7 @@ export function useSetupExits(
   const finishLater = async () => {
     const open: ScreenId = "home";
     setLeaving(true);
-    flow.abandonUnapplied();
+    flow.restorePlace();
     if (!previewStep) leaveSetupForLater(currentStep);
     onCompletionStart?.(open);
     try {
@@ -113,7 +100,7 @@ export function useSetupExits(
 
   return {
     // Keeping what is in force needs it read first.
-    canSkip: spec.skip !== undefined && (spec.skip !== "in-force" || flow.sourceKnown),
+    canSkip: spec.skip !== undefined && (spec.skip !== "in-force" || flow.applied.known),
     skip,
     // Done finishes setup; leaving it is offered only when finishing failed.
     canFinishLater: currentStep !== "done" || flow.stepError !== null,

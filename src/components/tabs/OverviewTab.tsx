@@ -65,7 +65,8 @@ export function OverviewTab({ onNavigate, onNavigateSettingsPane, onSourceFilter
   if (polish.on && polishStyle) polish.label = polishStyle;
 
   // Home is on screen only once setup was left, even when saving that failed this session.
-  const setupStep = setupLeftForLater();
+  // The row waits for settings, so Continue setup always has something to save.
+  const setupStep = settings ? setupLeftForLater() : null;
   const needs = homeNeeds({ kept, updateVersion: update.install === "restart_pending" ? update.restartVersion : (update.available?.version ?? null), updateInstall: update.install, status, accessibilityMissing: isMacOS && readiness.hasAccessibilityPermission === false, setupLeftAt: setupStep ? SETUP_STEPS[setupStep].label : null });
   const dictionaryEmpty = writingLoaded ? writing.custom_words.length + writing.replacements.length + writing.snippets.length === 0 : null;
   const tips = homeTips({ polishOn: polish.on, dictionaryEmpty });

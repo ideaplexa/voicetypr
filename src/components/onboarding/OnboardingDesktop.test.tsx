@@ -2303,7 +2303,8 @@ describe("OnboardingDesktop", () => {
       expect(updateSettingsMock).not.toHaveBeenCalledWith(expect.objectContaining({ speech_language: expect.anything() }));
     });
 
-    it("Skip on a cloud provider with no key leaves no engine, clears the network route and says so next", async () => {
+    it("Skip on a cloud provider with no key writes nothing and says no model is in force", async () => {
+      settingsState.current_model = "";
       const user = userEvent.setup();
       renderOnboarding();
       await openSource(user);
@@ -2312,7 +2313,28 @@ describe("OnboardingDesktop", () => {
       await skipForNow(user);
       expect(await screen.findByRole("heading", { name: PERMISSIONS })).toBeInTheDocument();
       expect(screen.getByText("No model yet. Home shows it until you choose one.")).toBeInTheDocument();
-      expect(invokeMock).toHaveBeenCalledWith("set_active_remote_server", { serverId: null });
+      expect(invokeMock).not.toHaveBeenCalledWith("set_active_remote_server", expect.anything());
+    });
+
+    it("Skip on Engine keeps another computer in force over a cloud engine, never falling to the cloud", async () => {
+      settingsState.current_model = "soniox";
+      settingsState.current_model_engine = "soniox";
+      const base = invokeMock.getMockImplementation();
+      invokeMock.mockImplementation((command: string, ...rest: unknown[]) =>
+        command === "get_active_remote_server" ? Promise.resolve("remote-1") : base?.(command, ...rest),
+      );
+      const user = userEvent.setup();
+      renderOnboarding();
+      await openSource(user);
+      await waitFor(() => expect(screen.getByRole("radio", { name: /^another computer/i })).toHaveAttribute("aria-checked", "true"));
+      await user.click(screen.getByRole("button", { name: /^continue$/i }));
+      await screen.findByRole("heading", { name: "Which language do you speak?" });
+      await user.click(screen.getByRole("button", { name: /^continue$/i }));
+      await screen.findByRole("heading", { name: "Use another computer on your network" });
+      await skipForNow(user);
+      expect(await screen.findByRole("heading", { name: PERMISSIONS })).toBeInTheDocument();
+      expect(invokeMock).not.toHaveBeenCalledWith("set_active_remote_server", expect.anything());
+      expect(updateSettingsMock).not.toHaveBeenCalledWith(expect.objectContaining({ current_model: expect.anything() }));
     });
 
     it("a denied microphone says why beside its recovery, Skip moves on, and the next screen says it is still off", async () => {
