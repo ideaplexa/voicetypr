@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CircleCheck, Download } from "lucide-react";
-import { toast } from "sonner";
 import type { ScreenId } from "@/components/navigation";
 import { BuyStep } from "@/components/onboarding/BuyStep";
 import { DoneConsent, DoneStep } from "@/components/onboarding/DoneStep";
@@ -23,7 +22,11 @@ import type { FirstDictation } from "@/components/onboarding/useFirstDictation";
 import { VoiceSourceStep } from "@/components/onboarding/VoiceSourceStep";
 import { formatBareModifierLabel, type OnboardingDesktopProps, type Step } from "@/components/onboarding/onboardingTypes";
 import { useOnboardingDesktop } from "@/components/onboarding/useOnboardingDesktop";
+import { SETUP_STEPS, SETUP_TOTAL } from "@/components/onboarding/setupSteps";
+import { useSetupExits } from "@/components/onboarding/useSetupExits";
 import { usePolishStatus } from "@/components/polish/usePolishStatus";
+import { showDownloadFailuresOnScreen } from "@/hooks/useModelManagement";
+import { shownLocalModels } from "@/components/onboarding/ReadinessLocalPanel";
 import { ReportProblemSection } from "@/components/sections/ReportProblemSection";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/settings/SettingsButton";
@@ -33,11 +36,6 @@ import { shortcutKeyCaps } from "@/lib/shortcut-key-caps";
 import type { LicenseStatus } from "@/types";
 
 const noop = async () => {};
-const TOTAL = 13;
-/** "N of 13" on each screen's progress bar, as the frames count them. */
-const PROGRESS: Partial<Record<Step, number>> = {
-  source: 1, language: 2, engine: 3, permissions: 4, shortcut: 5, polish: 6, try: 7, result: 8, fork: 9, use: 9, tour: 9, buy: 10, trial: 11, done: 12,
-};
 const CHIP_STEPS: Step[] = ["permissions", "shortcut", "polish", "try", "result", "fork", "use"];
 
 function trialLine(status: LicenseStatus | null | undefined) {
@@ -53,6 +51,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   const { licenseStatus, licenseCheckFailed, onStartTrial, onActivateLicense, onRecheckLicense, onOpenPricing } = props;
   const [outcome, setOutcome] = useState<{ kind: "trial"; firstName: string } | { kind: "key" } | null>(null);
   const flow = useOnboardingDesktop(props);
+  const exits = useSetupExits(flow, props);
   const { currentStep, goTo, sourceType, preparation, sourceReady, local, permissions, hotkey, holdToTalk, capturedBareModifier } = flow;
 
   const [busy, setBusy] = useState(false);
@@ -68,6 +67,14 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
 
   const { settings, updateSettings } = useSettings();
   const { status: polishStatus } = usePolishStatus(`${licenseStatus?.status}:${currentStep}`);
+
+  // The models whose failed download this screen shows with its reason and Retry (Engine's model list, the first
+  // try's download card); everywhere else, the chip included, the toast says it.
+  const failuresOnScreen = sourceType !== "local" ? ""
+    : currentStep === "engine" ? shownLocalModels(local.localModelNames, local.recommendedModel, local.models).join("\n")
+    : currentStep === "try" && !local.localReady && preparation.name ? preparation.name
+    : "";
+  useEffect(() => (failuresOnScreen ? showDownloadFailuresOnScreen(failuresOnScreen.split("\n")) : undefined), [failuresOnScreen]);
 
   // A key activated or a recheck that finds a license or trial goes straight to Done.
   const licensed = licenseStatus?.status === "licensed" || licenseStatus?.status === "trial";
@@ -98,7 +105,9 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   const caps = capturedBareModifier
     ? [formatBareModifierLabel(capturedBareModifier)]
     : shortcutKeyCaps(hotkey, isMacOS ? "darwin" : "windows");
+  // One step action at a time: Continue and Back never overlap.
   const run = async (action: () => Promise<void>) => {
+    if (busy) return;
     setBusy(true);
     try { await action(); } finally { setBusy(false); }
   };
@@ -111,12 +120,16 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   const downloading = preparation.name ? local.models[preparation.name] : undefined;
   const progress = preparation.name ? local.downloadProgress[preparation.name] : undefined;
   const downloadError = preparation.name ? local.downloadErrors[preparation.name] : undefined;
-  const chip = sourceType === "local" && downloading && CHIP_STEPS.includes(currentStep) ? (
+  const verifying = !downloadError && !!preparation.name && local.verifyingModels.has(preparation.name);
+  const downloadStarted = progress !== undefined || !!downloadError || verifying;
+  // The chip follows a download that is running, checked, stopped or done; the first try's own card replaces it there.
+  const chipShown = local.localReady ? true : downloadStarted && currentStep !== "try";
+  const chip = sourceType === "local" && downloading && CHIP_STEPS.includes(currentStep) && chipShown ? (
     local.localReady ? (
       <FrameChip icon={<CircleCheck aria-hidden="true" className="size-[13px] text-sage" />}>{downloading.display_name} is ready</FrameChip>
     ) : (
       <FrameChip icon={<Download aria-hidden="true" className="size-[13px] text-sage" />}>
-        {downloading.display_name} · {downloadError ? "download stopped" : `${Math.round(progress ?? 0)}%`}
+        {downloading.display_name} · {downloadError ? "download stopped" : verifying ? "checking" : `${Math.round(progress ?? 0)}%`}
       </FrameChip>
     )
   ) : null;
@@ -132,13 +145,15 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     </div>
   ) : null;
 
-  // A failed save names the problem on its step, with its one way on; Report a problem stays in the frame.
-  const stepNotice = (hint: string, action?: ReactNode) => flow.stepError ? (
+  const skipStep = () => void run(exits.skip);
+  // A failed step names why, with its one way on: the recovery, otherwise Skip
+  // this step; null when the recovery is already on the step. Report a problem stays in the frame.
+  const stepNotice = (hint: string, action?: ReactNode, reason = flow.stepError) => reason ? (
     <div role="alert" className="flex flex-col items-center gap-3 text-center text-sm">
       <p>
-        <span className="font-semibold text-foreground">{flow.stepError}</span> {hint}
+        <span className="font-semibold text-foreground">{reason}</span> {hint}
       </p>
-      {action}
+      {action !== undefined ? action : exits.canSkip ? <Button variant="outline" disabled={busy} onClick={skipStep}>Skip this step</Button> : null}
     </div>
   ) : null;
 
@@ -152,7 +167,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   const checkFailed = paid && Boolean(licenseCheckFailed) && !licensed;
   const trialEnded = paid && !checkFailed && licenseStatus?.status === "expired";
 
-  let frame: { back?: () => void; right?: ReactNode; footer?: ReactNode; progress: boolean; body: ReactNode };
+  let frame: { back?: () => void; right?: ReactNode; footer?: ReactNode; progress: boolean; body: ReactNode; notice?: ReactNode };
   if (enteringKey && !licensed) {
     frame = {
       progress: false,
@@ -188,7 +203,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   } else if (trialEnded) {
     frame = { progress: false, body: <TrialEndedStep onBuy={buy} onHaveKey={() => setEnteringKey(true)} /> };
   } else {
-    frame = { progress: currentStep !== "promise", back: () => void flow.handleBack(), body: null };
+    frame = { progress: currentStep !== "promise", back: () => void run(flow.handleBack), body: null };
     switch (currentStep) {
       case "promise":
         frame.back = undefined;
@@ -204,7 +219,8 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
           <LanguageStep
             language={preparation.language}
             busy={busy || flow.nextDisabled}
-            onLanguageChange={(value) => void preparation.changeLanguage(value)}
+            onLanguageChange={(value) => void preparation.changeLanguage(value)
+              .then((saved) => flow.failStep(saved ? null : "Voicetypr couldn’t save your language."))}
             onNext={next}
           />
         );
@@ -216,7 +232,9 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             local={local}
             cloud={flow.cloud}
             remote={flow.remote}
-            warning={languageWarning ?? stepNotice("Click Continue to try again.")}
+            warning={languageWarning ?? stepNotice(
+              sourceType === "local" || sourceReady ? "Check your connection and click Continue to try again." : "Check the key or connection and try again.",
+            )}
             ready={sourceType === "local" || sourceReady}
             busy={busy || flow.nextDisabled}
             onNext={next}
@@ -260,8 +278,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
                 variant="outline"
                 disabled={busy}
                 onClick={() => void run(async () => {
-                  flow.onEditingChange(false);
-                  await flow.chooseDefaultShortcut();
+                  await exits.skip();
                   setEditingShortcut(false);
                 })}
               >
@@ -282,7 +299,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             status={polishStatus}
             builtinChosen={builtinChosen}
             onBuiltinChange={(on) => void run(() => Promise.resolve(updateSettings({ builtin_polish_enabled: on }, { publishAfterSave: true }))
-              .catch(() => { toast.error("Couldn’t save the Polish switch. Try again."); }))}
+              .then(() => flow.failStep(null), () => flow.failStep("Voicetypr couldn’t save the Polish switch.")))}
             saving={busy}
             ownProviderLater={remembered === "polish"}
             onOwnProvider={() => setRemembered("polish")}
@@ -292,18 +309,17 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
         break;
       case "try": {
         // A try the user already made stays theirs: Buy shows their own words.
-        const skip = () => goTo("fork");
-        frame.right = <QuietNext onClick={skip}>Skip for now</QuietNext>;
         frame.body = (
           <TryStep
             caps={caps}
             holdToTalk={holdToTalk}
             engineReady={sourceReady}
-            download={sourceType === "local" && downloading && !local.localReady ? {
+            download={sourceType === "local" && downloading && !local.localReady && downloadStarted ? {
               model: downloading.display_name,
               progress,
               size: downloading.size,
               error: downloadError,
+              verifying,
               onRetry: () => { if (preparation.name) local.onDownload(preparation.name); },
             } : null}
             microphone={permissions.microphone.status}
@@ -313,7 +329,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
               setFirstTry(result);
               goTo("result");
             }}
-            onSkip={skip}
+            onSkip={skipStep}
             paused={flow.isReportOpen}
           />
         );
@@ -346,13 +362,12 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
               // Set it now unless a provider of the user's own is set up but off; that waits for it to turn on.
               applyNow: ownPolishOn || !ownReady,
               keepForOwnProvider: !ownPolishOn,
-            }))}
+            }).catch(() => flow.failStep("Voicetypr couldn’t save your style.")))}
           />
         );
         break;
       case "tour":
-        frame.back = () => (tourIndex > 0 ? setTourIndex(tourIndex - 1) : void flow.handleBack());
-        frame.right = <QuietNext onClick={() => void run(flow.handleNext)}>Skip the tour</QuietNext>;
+        frame.back = () => (tourIndex > 0 ? setTourIndex(tourIndex - 1) : void run(flow.handleBack));
         frame.body = (
           <TourStep
             index={tourIndex}
@@ -429,28 +444,41 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     }
   }
 
-  // Help is always in the same place: the foot of the window, opposite Back, left of any skip link.
-  if (!flow.isEditingHotkey) {
-    frame.right = (
-      <div className="flex items-center gap-6">
-        <QuietButton className="py-1.5 font-normal" onClick={() => flow.onReportOpenChange(true)}>Report a problem</QuietButton>
-        {frame.right}
-      </div>
-    );
-  }
+  // A failure on a step that has no place of its own for it shows under the step.
+  frame.notice ??= ["engine", "shortcut", "done"].includes(currentStep) ? null : stepNotice("");
 
-  const step = PROGRESS[currentStep];
+  // The ways out are always in the same place, the foot of the window opposite Back:
+  // Report a problem, Finish later, then Skip for now. All three wait while the shortcut editor captures keys.
+  // A trial request on its way never holds the user; its late answer changes nothing once they've left.
+  const leaveDisabled = busy || exits.leaving || flow.selectingRemote || flow.isSavingCompletion;
+  const right = flow.isEditingHotkey ? null : (
+    <div className="flex items-center gap-6">
+      <QuietButton className="py-1.5 font-normal" onClick={() => flow.onReportOpenChange(true)}>Report a problem</QuietButton>
+      {exits.canFinishLater ? (
+        <QuietButton className="py-1.5" disabled={leaveDisabled} onClick={() => void exits.finishLater()}>Finish later</QuietButton>
+      ) : null}
+      {exits.canSkip && !enteringKey ? <QuietNext disabled={leaveDisabled} onClick={skipStep}>Skip for now</QuietNext> : null}
+    </div>
+  );
+
+  const step = SETUP_STEPS[currentStep].progress;
   return (
     <>
       <Frame
-        progress={frame.progress && step ? { done: step, total: TOTAL } : null}
+        progress={frame.progress && step ? { done: step, total: SETUP_TOTAL } : null}
         chip={(enteringKey && !licensed) || checkFailed || trialEnded ? null : chip}
+        note={enteringKey && !licensed ? null : exits.noteText(caps.join(" + "))}
         onBack={frame.back}
         backDisabled={busy || trialPending || flow.selectingRemote}
-        right={frame.right}
+        right={right}
         footer={frame.footer}
       >
-        {frame.body}
+        {frame.notice ? (
+          <div className="flex flex-col items-center gap-6">
+            {frame.body}
+            {frame.notice}
+          </div>
+        ) : frame.body}
       </Frame>
       <Dialog open={flow.isReportOpen} onOpenChange={flow.onReportOpenChange}>
         <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-xl">

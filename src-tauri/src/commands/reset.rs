@@ -215,7 +215,18 @@ pub async fn reset_app_data(app: AppHandle) -> Result<ResetResult, String> {
     ] {
         match app.store(name) {
             Ok(store) => {
+                let speed_mode_migrated = (name == "settings")
+                    .then(|| {
+                        store.get(crate::commands::settings::WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED)
+                    })
+                    .flatten();
                 store.clear();
+                if let Some(marker) = speed_mode_migrated {
+                    store.set(
+                        crate::commands::settings::WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED,
+                        marker,
+                    );
+                }
                 if name == "transcriptions" {
                     crate::commands::history_index::note_reset(&app);
                 }

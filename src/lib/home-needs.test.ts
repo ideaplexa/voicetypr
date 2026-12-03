@@ -22,6 +22,11 @@ describe("homeNeeds", () => {
     expect(rows[0].description).toContain("2 more minutes");
     expect(rows[0].action).toEqual({ kind: "retry", id: "a", engine: null });
   });
+  it("puts setup left for later before what it would have set up, reopening setup where it was left", () => {
+    const rows = homeNeeds({ ...none, setupLeftAt: "your shortcut", status: { label: "No model yet", ready: false, screen: "transcription" } });
+    expect(rows.map((row) => row.id)).toEqual(["setup", "source"]);
+    expect(rows[0]).toMatchObject({ title: "Finish setting up", description: "Pick up where you left off: your shortcut.", button: "Continue setup", action: { kind: "setup" } });
+  });
   it("disables the update row while installing and offers Restart once installed", () => {
     const [installing] = homeNeeds({ ...none, updateVersion: "2.1.0", updateInstall: "installing" });
     expect(installing).toMatchObject({ button: "Installing…", disabled: true, action: { kind: "install" } });

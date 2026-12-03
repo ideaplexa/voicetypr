@@ -3,6 +3,7 @@ import { SecondaryButton, Tag } from "@/components/onboarding/Frame";
 import type { PermissionState } from "@/components/onboarding/onboardingTypes";
 import { useMicrophoneTest } from "@/components/onboarding/useMicrophoneTest";
 import { useSettings } from "@/contexts/SettingsContext";
+import { isMacOS } from "@/lib/platform";
 import { Accessibility, Mic, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
@@ -52,6 +53,7 @@ export function PermissionsStep({
   isRequestingPermission: string | null;
   onRequest: (type: Kind) => void | Promise<void>;
 }) {
+  const micOff = permissions.microphone.status === "denied" || permissions.microphone.status === "restricted";
   const action = (type: Kind) => {
     const status = permissions[type].status;
     if (status === "granted") return <Tag>Allowed</Tag>;
@@ -70,9 +72,13 @@ export function PermissionsStep({
   return (
     <div className="flex flex-col self-stretch overflow-hidden rounded-[14px] border border-border bg-card">
       <Row icon={Mic} title="Microphone" action={action("microphone")}>
-        {permissions.microphone.status === "granted"
-          ? <Listening />
-          : <p className="text-[14.5px] text-muted-foreground">So Voicetypr can hear you.</p>}
+        {permissions.microphone.status === "granted" ? <Listening /> : (
+          <p aria-live="polite" className={micOff ? "text-[14.5px] text-foreground" : "text-[14.5px] text-muted-foreground"}>
+            {micOff
+              ? `The microphone is off for Voicetypr. Switch it on in ${isMacOS ? "System Settings" : "Settings"}.`
+              : "So Voicetypr can hear you."}
+          </p>
+        )}
       </Row>
       <Row icon={Accessibility} title="Accessibility" action={action("accessibility")}>
         <p className="text-[14.5px] text-muted-foreground">So your words can be typed into any app.</p>

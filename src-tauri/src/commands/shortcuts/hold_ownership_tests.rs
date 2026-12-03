@@ -37,7 +37,10 @@ fn app(dir: &std::path::Path) -> tauri::App<tauri::test::MockRuntime> {
 }
 
 fn store_bindings(app: &tauri::App<tauri::test::MockRuntime>, bindings: Vec<ShortcutBinding>) {
-    save_shortcut_settings(app.handle(), &ShortcutSettings { bindings }).unwrap();
+    app.store("settings").unwrap().set(
+        SHORTCUT_BINDINGS_KEY,
+        serde_json::to_value(ShortcutSettings { bindings }).unwrap(),
+    );
 }
 
 fn hold(app: &tauri::App<tauri::test::MockRuntime>, phase: KeyPhase) -> CustomHoldTransition {

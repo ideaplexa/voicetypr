@@ -1,9 +1,9 @@
 //! Startup repair of a stale onboarding recording shortcut.
 
 use tauri::{AppHandle, Runtime};
-use tauri_plugin_store::StoreExt;
 
-use crate::commands::shortcuts::{load_shortcut_settings, FALLBACK_PRIMARY, SHORTCUT_BINDINGS_KEY};
+use crate::commands::shortcuts::load_shortcut_settings;
+use crate::trigger::policy::{disable_stale_onboarding_binding, read_recording_keys};
 use crate::RecordingMode;
 
 /// Runs on every launch before the first rebuild; rebuilds never write the
@@ -14,52 +14,37 @@ use crate::RecordingMode;
 /// resolves it: an explicit empty string means a modifier owns recording and
 /// nothing changes; an absent or non-string value means the default combo,
 /// which is authoritative; a combo that cannot install keeps the modifier.
-/// Idempotent: with nothing stale it writes nothing. A failed save is rolled
-/// back and retried at the next launch.
+/// Only the exact row the planner matched is disabled, under the recording-keys
+/// writer lock. Idempotent: with nothing stale it writes nothing. A failed save
+/// is rolled back and retried at the next launch.
 pub fn migrate_stale_onboarding_primary<R: Runtime>(app: &AppHandle<R>) {
-    let Ok(store) = app.store("settings") else {
-        log::warn!("keytrigger: stale primary migration skipped: settings store unavailable");
-        return;
-    };
-    let Ok(mut settings) = load_shortcut_settings(app) else {
+    if load_shortcut_settings(app).is_err() {
         log::warn!("keytrigger: stale primary migration skipped: shortcut bindings unreadable");
         return;
+    }
+    let Ok(keys) = read_recording_keys(app) else {
+        log::warn!("keytrigger: stale primary migration skipped: recording keys unreadable");
+        return;
     };
-    let hotkey = store
-        .get("hotkey")
-        .and_then(|value| value.as_str().map(str::to_string))
-        .unwrap_or_else(|| FALLBACK_PRIMARY.to_string());
     let (_, stale_index) = super::plan_engine_bindings(
-        &settings.bindings,
-        &hotkey,
+        &keys.bindings,
+        &keys.hotkey,
         RecordingMode::Toggle,
         false,
         None,
         false,
     );
-    let Some(stale) = stale_index.and_then(|index| settings.bindings.get_mut(index)) else {
+    let Some(planned) = stale_index.and_then(|index| keys.bindings.get(index)) else {
         return;
     };
-    stale.enabled = false;
-    let id = stale.id.clone();
-    let Ok(value) = serde_json::to_value(&settings) else {
-        log::warn!("keytrigger: stale primary migration skipped: bindings not serializable");
-        return;
-    };
-    let original_bindings = store.get(SHORTCUT_BINDINGS_KEY);
-    store.set(SHORTCUT_BINDINGS_KEY, value);
-    if store.save().is_err() {
-        match original_bindings {
-            Some(original) => store.set(SHORTCUT_BINDINGS_KEY, original),
-            None => {
-                store.delete(SHORTCUT_BINDINGS_KEY);
-            }
-        }
-        log::warn!("keytrigger: failed to persist stale primary migration; retrying next launch");
-        return;
+    match disable_stale_onboarding_binding(app, planned) {
+        Ok(true) => log::info!(
+            "keytrigger: disabled stale bare-modifier primary '{}' — combo hotkey is authoritative",
+            planned.id
+        ),
+        Ok(false) => {}
+        Err(_) => log::warn!(
+            "keytrigger: failed to persist stale primary migration; retrying next launch"
+        ),
     }
-    log::info!(
-        "keytrigger: disabled stale bare-modifier primary '{}' — combo hotkey is authoritative",
-        id
-    );
 }

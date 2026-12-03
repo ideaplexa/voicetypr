@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { LicenseKeyDialog } from "@/components/LicenseKeyDialog";
 import { ActivateLicenseCard } from "@/components/sections/ActivateLicenseCard";
 import { LicenseStatusCard } from "@/components/sections/LicenseStatusCard";
+import { useLicenseReason } from "@/lib/license-reason";
 
 export function AccountSection({ embedded = false }: { embedded?: boolean } = {}) {
   const {
@@ -54,6 +55,7 @@ export function AccountSection({ embedded = false }: { embedded?: boolean } = {}
   useEffect(() => {
     void recheckOnOpen.current();
   }, []);
+  const reason = useLicenseReason();
 
   return (
     <SettingsPage
@@ -61,6 +63,11 @@ export function AccountSection({ embedded = false }: { embedded?: boolean } = {}
     >
       {!embedded && (
         <PageHeader title="License" description="Trial status and lifetime Pro license." />
+      )}
+      {reason === "shortcut-before-trial" && status?.status === "none" && (
+        <p className="text-[14.5px] text-foreground">
+          You pressed your shortcut. Dictation starts with a 7-day trial or a license.
+        </p>
       )}
 
       <LicenseStatusCard
