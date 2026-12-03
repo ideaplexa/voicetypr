@@ -10,6 +10,8 @@ export interface OnboardingDesktopProps {
   onComplete: () => void;
   /** Leave setup for this session when finishing could not be saved. */
   onOpenAnyway: () => void;
+  /** Land on the License page once setup closes. */
+  onShowLicense?: () => void;
   modelManagement: ReturnType<typeof useModelManagement>;
 }
 

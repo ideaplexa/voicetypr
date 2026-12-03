@@ -101,6 +101,21 @@ const onOpenAnywayMock = vi.fn();
 const platformMock = vi.hoisted(() => ({ isMacOS: true, isWindows: false, isLinux: false }));
 vi.mock("@/lib/platform", () => platformMock);
 
+const licenseState = vi.hoisted(() => ({
+  status: { status: "trial", trial_days_left: 7 } as { status: string; trial_days_left?: number },
+  openPurchasePage: vi.fn(),
+  checkStatus: vi.fn(),
+}));
+vi.mock("@/contexts/LicenseContext", () => ({
+  useLicense: () => ({
+    status: licenseState.status,
+    isLoading: false,
+    openPurchasePage: licenseState.openPurchasePage,
+    checkStatus: licenseState.checkStatus,
+  }),
+}));
+const onShowLicenseMock = vi.fn();
+
 const renderOnboarding = () =>
   render(
     <OnboardingDesktop
@@ -108,6 +123,7 @@ const renderOnboarding = () =>
       onCompletionError={onCompletionErrorMock}
       onComplete={onCompleteMock}
       onOpenAnyway={onOpenAnywayMock}
+      onShowLicense={onShowLicenseMock}
       modelManagement={modelManagement as never}
     />,
   );
@@ -115,6 +131,7 @@ const renderOnboarding = () =>
 beforeEach(() => {
   vi.clearAllMocks();
   Object.assign(platformMock, { isMacOS: true, isWindows: false, isLinux: false });
+  licenseState.status = { status: "trial", trial_days_left: 7 };
   eventListeners.clear();
   Object.assign(settingsState, {
     hotkey: "CommandOrControl+Shift+Space",
@@ -869,6 +886,75 @@ describe("OnboardingDesktop", () => {
       });
       expect(invokeMock).toHaveBeenCalledWith("record_onboarding_completed");
     });
+  });
+
+  it("tells a device whose trial has ended at the last step, with Buy now and I have a key", async () => {
+    licenseState.status = { status: "expired", trial_days_left: 0 };
+    const user = userEvent.setup();
+    renderOnboarding();
+
+    await user.click(screen.getByRole("button", { name: /start setup/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+
+    await screen.findByRole("heading", { name: "Setup is done" });
+    expect(licenseState.checkStatus).toHaveBeenCalled();
+    expect(screen.queryByRole("heading", { name: /you're all set/i })).toBeNull();
+    expect(screen.getByText("Your free trial has ended")).toBeInTheDocument();
+    expect(screen.queryByText(/ready to use/i)).toBeNull();
+    expect(screen.queryByText(/anywhere to start recording/i)).toBeNull();
+    expect(screen.queryByText(/tip: turn on polish/i)).toBeNull();
+    expect(screen.queryByText(/upgrade/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: /start using voicetypr/i })).toBeNull();
+    expect(screen.getByRole("button", { name: "Open Voicetypr" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Buy now" }));
+    expect(licenseState.openPurchasePage).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: "I have a key" }));
+    expect(onShowLicenseMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("record_onboarding_completed");
+    });
+  });
+
+  it("stays in setup without opening License when I have a key cannot finish setup", async () => {
+    licenseState.status = { status: "expired", trial_days_left: 0 };
+    updateSettingsMock.mockImplementation(async (patch: Record<string, unknown>) => {
+      if (patch.onboarding_completed) throw new Error("save failed");
+    });
+    const user = userEvent.setup();
+    renderOnboarding();
+
+    await user.click(screen.getByRole("button", { name: /start setup/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await screen.findByRole("heading", { name: "Setup is done" });
+
+    await user.click(screen.getByRole("button", { name: "I have a key" }));
+    await screen.findByText(/couldn't save that setup is finished/i);
+    expect(onShowLicenseMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps the last step free of licence notices during an active trial", async () => {
+    const user = userEvent.setup();
+    renderOnboarding();
+
+    await user.click(screen.getByRole("button", { name: /start setup/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+
+    await screen.findByRole("heading", { name: /you're all set/i });
+    expect(screen.getByText(/ready to use/i)).toBeInTheDocument();
+    expect(screen.getByText(/tip: turn on polish/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /start using voicetypr/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Buy now" })).not.toBeInTheDocument();
   });
 
   it("persists an analytics opt-out independently during onboarding", async () => {

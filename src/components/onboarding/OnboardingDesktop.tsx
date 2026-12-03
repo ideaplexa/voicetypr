@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { HotkeyStep } from "@/components/onboarding/HotkeyStep";
 import { StepDots } from "@/components/onboarding/OnboardingChrome";
 import { PermissionsStep } from "@/components/onboarding/PermissionsStep";
@@ -5,7 +6,12 @@ import { ReadinessStep } from "@/components/onboarding/ReadinessStep";
 import { SourceStep } from "@/components/onboarding/SourceStep";
 import { SuccessStep } from "@/components/onboarding/SuccessStep";
 import { WelcomeStep } from "@/components/onboarding/WelcomeStep";
+import {
+  blockedLicenseStatus,
+  focusLicenseKeyOnOpen,
+} from "@/components/sections/LicenseRequiredNotice";
 import { ReportProblemSection } from "@/components/sections/ReportProblemSection";
+import { useLicense } from "@/contexts/LicenseContext";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { sourceLabel, type OnboardingDesktopProps } from "@/components/onboarding/onboardingTypes";
 import { useOnboardingDesktop } from "@/components/onboarding/useOnboardingDesktop";
@@ -48,6 +54,13 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     completeOnboarding,
     onOpenAnyway,
   } = useOnboardingDesktop(props);
+  const { status: licenseStatus, checkStatus, openPurchasePage } = useLicense();
+  const licenseBlocked = blockedLicenseStatus(licenseStatus);
+  const onSuccessStep = currentStep === "success";
+
+  useEffect(() => {
+    if (onSuccessStep) void checkStatus();
+  }, [onSuccessStep, checkStatus]);
 
   return (
     <div className="min-h-screen overflow-hidden bg-[radial-gradient(110%_80%_at_50%_-10%,var(--sage-bg),transparent_55%),linear-gradient(180deg,var(--background),var(--background))] text-foreground">
@@ -130,10 +143,20 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             isSavingCompletion={isSavingCompletion}
             onTelemetryChange={onTelemetryChange}
             onAnalyticsChange={onAnalyticsChange}
-            onComplete={completeOnboarding}
+            onComplete={async () => {
+              await completeOnboarding();
+            }}
             finishError={stepError}
             onOpenAnyway={onOpenAnyway}
             onReportProblem={() => onReportOpenChange(true)}
+            licenseBlocked={licenseBlocked}
+            onBuy={() => void openPurchasePage()}
+            onHaveKey={async () => {
+              if (await completeOnboarding()) {
+                focusLicenseKeyOnOpen();
+                props.onShowLicense?.();
+              }
+            }}
           />
         )}
       </main>

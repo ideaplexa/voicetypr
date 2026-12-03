@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AccountSection } from "../AccountSection";
+import { focusLicenseKeyOnOpen } from "../LicenseRequiredNotice";
 
 const mockUseLicense = vi.fn();
 const revalidateLicense = vi.fn();
@@ -85,5 +86,73 @@ describe("AccountSection license verification", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Revalidate License" }));
     expect(revalidateLicense).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("AccountSection when dictation is blocked", () => {
+  const openPurchasePage = vi.fn();
+  const checkStatus = vi.fn();
+  const withStatus = (status: object) =>
+    mockUseLicense.mockReturnValue({
+      status,
+      isLoading: false,
+      checkStatus,
+      revalidateLicense: vi.fn(),
+      activateLicense: vi.fn(),
+      deactivateLicense: vi.fn(),
+      openPurchasePage,
+    });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("says once that the trial has ended, with one Buy now button", () => {
+    withStatus({ status: "expired", trial_days_left: 0 });
+    render(<AccountSection />);
+
+    expect(screen.getAllByText("Your free trial has ended")).toHaveLength(1);
+    expect(screen.queryByText("Trial Expired")).toBeNull();
+    expect(
+      screen.getByText("Buy Voicetypr to keep dictating, or enter the key you already have."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/upgrade/i)).toBeNull();
+    expect(screen.getAllByRole("button", { name: /buy/i })).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Buy now" }));
+    expect(openPurchasePage).toHaveBeenCalledTimes(1);
+  });
+
+  it("never says the trial ended when no trial or license could be confirmed", () => {
+    withStatus({ status: "none" });
+    render(<AccountSection />);
+
+    expect(screen.getByText("No active trial or license on this device")).toBeInTheDocument();
+    expect(screen.queryByText("No License")).toBeNull();
+    expect(screen.queryByText(/trial has ended/i)).toBeNull();
+    expect(screen.getAllByRole("button", { name: /buy/i })).toHaveLength(1);
+  });
+
+  it("focuses the key field when setup's I have a key opened the page", () => {
+    withStatus({ status: "expired", trial_days_left: 0 });
+    focusLicenseKeyOnOpen();
+    render(<AccountSection />);
+
+    expect(screen.getByLabelText("Have a license key?")).toHaveFocus();
+  });
+
+  it("leaves focus alone when the page is opened any other way", () => {
+    withStatus({ status: "expired", trial_days_left: 0 });
+    render(<AccountSection />);
+
+    expect(screen.getByLabelText("Have a license key?")).not.toHaveFocus();
+  });
+
+  it("rechecks the licence when the page opens, so the message follows the native state", () => {
+    withStatus({ status: "trial", trial_days_left: 5 });
+    render(<AccountSection />);
+
+    expect(checkStatus).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/trial has ended/i)).toBeNull();
   });
 });

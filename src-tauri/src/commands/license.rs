@@ -686,12 +686,8 @@ async fn check_license_status_impl(app: AppHandle) -> Result<LicenseStatus, Stri
                             );
 
                             let status = LicenseStatus {
-                                status: if days_left > 0 {
-                                    LicenseState::Trial
-                                } else {
-                                    LicenseState::Expired
-                                },
-                                trial_days_left: Some(days_left.max(0)),
+                                status: LicenseState::Trial,
+                                trial_days_left: Some(days_left),
                                 license_type: None,
                                 license_key: None,
                                 expires_at: Some(format!(

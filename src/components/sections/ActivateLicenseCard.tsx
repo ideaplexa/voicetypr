@@ -23,13 +23,13 @@ export function ActivateLicenseCard({
     <SettingsCard
       icon={Crown}
       title="Activate license"
-      description="Upgrade to Pro or enter an existing license key."
+      description="Purchase, manage or enter your license key."
     >
       <div className="mt-4 space-y-4">
         <div className="flex gap-2">
           <Button onClick={onPurchase} className="flex-1" size="sm">
             <Crown className="mr-1.5 h-3.5 w-3.5" />
-            Buy License
+            Buy now
           </Button>
           <Button
             onClick={() => openExternalLink("https://polar.sh/ideaplexa/portal")}
@@ -42,9 +42,12 @@ export function ActivateLicenseCard({
         </div>
 
         <div className="space-y-2 border-t border-border/50 pt-4">
-          <p className="text-sm font-medium">Have a license key?</p>
+          <label htmlFor="license-key" className="block text-sm font-medium">
+            Have a license key?
+          </label>
           <div className="flex gap-2">
             <Input
+              id="license-key"
               placeholder="Enter license key"
               value={licenseKey}
               onChange={(e) => onLicenseKeyChange(e.target.value)}

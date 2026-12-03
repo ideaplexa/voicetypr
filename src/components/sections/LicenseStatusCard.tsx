@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { SettingsCard, SettingRow } from "@/components/settings/settings-ui";
 import { AlertTriangle, Check, Clock, RefreshCw, Shield } from "lucide-react";
 import type { LicenseStatus } from "@/types";
+import { BLOCKED_COPY, blockedLicenseStatus } from "./LicenseRequiredNotice";
 import {
   formatLicenseStatus,
   getStatusBadgeVariant,
@@ -24,20 +25,23 @@ export function LicenseStatusCard({
   onRevalidate,
   onDeactivate,
 }: LicenseStatusCardProps) {
+  const blocked = blockedLicenseStatus(status);
   return (
     <SettingsCard
       icon={Shield}
       title="License status"
       description="Your current trial or Pro license state."
     >
-      <SettingRow
-        title="Status"
-        control={
-          <Badge variant={getStatusBadgeVariant(status)} className="font-medium">
-            {formatLicenseStatus(status, isLoading)}
-          </Badge>
-        }
-      />
+      {blocked ? null : (
+        <SettingRow
+          title="Status"
+          control={
+            <Badge variant={getStatusBadgeVariant(status)} className="font-medium">
+              {formatLicenseStatus(status, isLoading)}
+            </Badge>
+          }
+        />
+      )}
 
       {!isLoading && !status && (
         <SettingRow
@@ -133,7 +137,7 @@ export function LicenseStatusCard({
         </div>
       )}
 
-      {status && (status.status === "trial" || status.status === "expired") && (
+      {status && (status.status === "trial" || blocked) && (
         <div className="mt-4 rounded-lg border border-amber-500/20 bg-amber-500/10 p-4">
           <div className="flex items-start gap-3">
             <div className="rounded-md bg-amber-500/10 p-1.5">
@@ -141,14 +145,16 @@ export function LicenseStatusCard({
             </div>
             <div className="flex-1 space-y-1">
               <p className="text-sm font-medium text-amber-900 dark:text-amber-400">
-                {status.status === "trial" ? "Trial Active" : "Trial Expired"}
+                {blocked ? BLOCKED_COPY[blocked].title : "Trial Active"}
               </p>
               <p className="text-xs text-amber-800 dark:text-amber-500">
-                {status.status === "trial" && status.trial_days_left !== undefined
-                  ? status.trial_days_left > 0
-                    ? `${status.trial_days_left} day${status.trial_days_left !== 1 ? "s" : ""} remaining in your trial`
-                    : "Trial expires today"
-                  : "Upgrade to Pro to continue"}
+                {blocked
+                  ? BLOCKED_COPY[blocked].description
+                  : status.trial_days_left !== undefined
+                    ? status.trial_days_left > 0
+                      ? `${status.trial_days_left} day${status.trial_days_left !== 1 ? "s" : ""} remaining in your trial`
+                      : "Trial expires today"
+                    : "Buy Voicetypr to keep dictating"}
               </p>
             </div>
           </div>
