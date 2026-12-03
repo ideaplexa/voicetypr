@@ -160,7 +160,7 @@ pub struct Settings {
     #[serde(default = "default_transcription_acceleration")]
     pub transcription_acceleration: String,
     // Whisper context-load speed optimization. Only applied on Apple-Silicon Metal.
-    #[serde(default)]
+    #[serde(default = "default_whisper_speed_mode")]
     pub whisper_speed_mode: bool,
     // Product-facing streaming preview mode: "regular" | "live_preview"
     #[serde(default = "default_transcription_mode")]
@@ -286,6 +286,10 @@ fn update_channel_to_persist(
 
 fn default_transcription_acceleration() -> String {
     "auto".to_string()
+}
+
+fn default_whisper_speed_mode() -> bool {
+    DEFAULT_WHISPER_SPEED_MODE
 }
 
 fn default_transcription_mode() -> String {

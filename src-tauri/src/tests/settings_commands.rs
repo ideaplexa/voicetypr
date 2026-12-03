@@ -55,6 +55,20 @@ mod tests {
     }
 
     #[test]
+    fn test_whisper_speed_mode_follows_platform_default_and_keeps_explicit_off() {
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value.as_object_mut().unwrap().remove("whisper_speed_mode");
+        let restored: Settings = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(
+            restored.whisper_speed_mode,
+            cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        );
+        value["whisper_speed_mode"] = json!(false);
+        let opted_out: Settings = serde_json::from_value(value).unwrap();
+        assert!(!opted_out.whisper_speed_mode);
+    }
+
+    #[test]
     fn test_transcript_format_settings_default_for_old_stores() {
         let mut value = serde_json::to_value(Settings::default()).unwrap();
         let object = value.as_object_mut().unwrap();
