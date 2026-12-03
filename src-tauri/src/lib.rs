@@ -1279,6 +1279,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             recording::kept::discard_kept_dictation,
             recording::kept::list_kept_dictations,
             recording::island::island_action,
+            trigger::health::get_trigger_health,
             menu::quick::island_quick_options,
             menu::quick::island_quick_set,
             start_recording,
@@ -1545,6 +1546,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             tauri::RunEvent::Exit => {
                 recording::onboarding_try::forget_on_exit();
                 let mut vad_quit = audio::vad_shadow::begin_shutdown();
+                // No hook restart during teardown. Lock-free; the engine itself
+                // is not stopped here (it never was): process exit ends its threads.
+                app_handle
+                    .state::<AppState>()
+                    .trigger_engine
+                    .close_for_exit();
                 tauri::async_runtime::block_on(async {
                     if let Some(cache) = app_handle.try_state::<AsyncMutex<TranscriberCache>>() {
                         cache.lock().await.clear();
