@@ -1168,6 +1168,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 log::info!("Recording mode set to: {:?}", recording_mode);
             }
 
+            crate::trigger::engine_host::migrate_stale_onboarding_primary(app.app_handle());
             crate::trigger::engine_host::start_engine(app.app_handle());
             crate::trigger::engine_host::rebuild_engine_bindings(app.app_handle());
             log_complete("HOTKEY_SETUP", 0);

@@ -1,7 +1,7 @@
 //! Characterization of how the stored recording shortcut is resolved and
 //! installed. Pins today's behaviour before the shortcut storage is reshaped.
 
-use super::{plan_engine_bindings, rebuild_engine_bindings};
+use super::{migrate_stale_onboarding_primary, plan_engine_bindings, rebuild_engine_bindings};
 use crate::commands::shortcuts::{
     effective_primary, load_shortcut_settings, ModifierKind, ModifierSpec, ShortcutAction,
     ShortcutBinding, ShortcutSettings, ShortcutTrigger, SideKind, TriggerKind, FALLBACK_PRIMARY,
@@ -94,8 +94,15 @@ fn stored(app: &tauri::App<tauri::test::MockRuntime>, id: &str) -> ShortcutBindi
         .unwrap()
 }
 
+fn assert_combo_and_extra_installed(app: &tauri::App<tauri::test::MockRuntime>) {
+    let installed = installed_ids(app);
+    assert!(installed.contains(&"primary".to_string()));
+    assert!(installed.contains(&EXTRA.to_string()));
+    assert!(!installed.contains(&ONBOARDING.to_string()));
+}
+
 #[test]
-fn rebuild_persist_disables_the_onboarding_primary_when_a_combo_is_stored() {
+fn rebuild_installs_the_combo_without_writing_the_store() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path());
     store_shortcuts(
@@ -106,12 +113,117 @@ fn rebuild_persist_disables_the_onboarding_primary_when_a_combo_is_stored() {
 
     rebuild_engine_bindings(app.handle());
 
+    assert!(stored(&app, ONBOARDING).enabled);
+    assert!(stored(&app, EXTRA).enabled);
+    assert_combo_and_extra_installed(&app);
+}
+
+#[test]
+fn startup_migration_disables_the_stale_onboarding_primary_like_the_old_rebuild() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    store_shortcuts(
+        &app,
+        COMBO,
+        vec![onboarding(ShortcutAction::HoldToRecord, true), extra()],
+    );
+
+    migrate_stale_onboarding_primary(app.handle());
+    rebuild_engine_bindings(app.handle());
+
     assert!(!stored(&app, ONBOARDING).enabled);
     assert!(stored(&app, EXTRA).enabled);
-    let installed = installed_ids(&app);
-    assert!(installed.contains(&"primary".to_string()));
-    assert!(installed.contains(&EXTRA.to_string()));
-    assert!(!installed.contains(&ONBOARDING.to_string()));
+    assert_combo_and_extra_installed(&app);
+}
+
+#[test]
+fn startup_migration_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let app = app(dir.path());
+        store_shortcuts(
+            &app,
+            COMBO,
+            vec![onboarding(ShortcutAction::HoldToRecord, true)],
+        );
+        migrate_stale_onboarding_primary(app.handle());
+    }
+
+    let reopened = app(dir.path());
+    assert!(!stored(&reopened, ONBOARDING).enabled);
+    assert_eq!(
+        reopened
+            .store("settings")
+            .unwrap()
+            .get("stale_onboarding_primary_migrated"),
+        Some(serde_json::json!(true))
+    );
+}
+
+#[test]
+fn rebuild_does_not_persist_legacy_binding_repairs() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    let legacy = serde_json::json!({ "bindings": [{
+        "id": "legacy-tap",
+        "action": "toggle_recording",
+        "shortcut": "",
+        "trigger": "pressed",
+        "enabled": true,
+        "allow_risky_combo": false,
+        "trigger_kind": concat!("double", "_tap"),
+        "modifier": { "modifier": "alt", "side": "right" }
+    }]});
+    store_shortcuts(&app, COMBO, vec![]);
+    let store = app.store("settings").unwrap();
+    store.set("shortcut_bindings", legacy.clone());
+
+    rebuild_engine_bindings(app.handle());
+
+    assert_eq!(store.get("shortcut_bindings"), Some(legacy));
+    assert!(installed_ids(&app).contains(&"legacy-tap".to_string()));
+}
+
+#[test]
+fn startup_migration_runs_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    store_shortcuts(
+        &app,
+        COMBO,
+        vec![onboarding(ShortcutAction::HoldToRecord, true)],
+    );
+    migrate_stale_onboarding_primary(app.handle());
+    assert!(!stored(&app, ONBOARDING).enabled);
+
+    store_shortcuts(
+        &app,
+        COMBO,
+        vec![onboarding(ShortcutAction::HoldToRecord, true)],
+    );
+    migrate_stale_onboarding_primary(app.handle());
+
+    assert!(stored(&app, ONBOARDING).enabled);
+}
+
+#[test]
+fn startup_migration_keeps_a_lone_modifier_primary_and_is_still_marked_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    store_shortcuts(
+        &app,
+        "",
+        vec![onboarding(ShortcutAction::HoldToRecord, true)],
+    );
+    migrate_stale_onboarding_primary(app.handle());
+    assert!(stored(&app, ONBOARDING).enabled);
+
+    app.store("settings")
+        .unwrap()
+        .set("hotkey", serde_json::json!(COMBO));
+    migrate_stale_onboarding_primary(app.handle());
+
+    assert!(stored(&app, ONBOARDING).enabled);
 }
 
 #[test]

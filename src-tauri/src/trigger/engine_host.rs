@@ -11,6 +11,9 @@ use crate::{RecordingMode, RecordingState};
 
 use super::{mapping, EngineBinding};
 
+mod primary_migration;
+pub use primary_migration::migrate_stale_onboarding_primary;
+
 static REBUILD_BINDINGS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Recompute the engine's binding set from the full binding list and apply it.
@@ -145,8 +148,9 @@ fn bindings_needing_release(old: &[EngineBinding], new: &[EngineBinding]) -> Vec
 /// Rebuild the complete native-engine binding list from persisted settings and runtime state.
 ///
 /// Decision logic lives in [`plan_engine_bindings`] (pure, unit-tested). This
-/// wrapper loads persisted state, runs the plan, performs the one-time durable
-/// bare-modifier-primary migration it requests, and applies the result.
+/// wrapper loads persisted state, runs the plan and applies the result. It never
+/// writes the store; the stale-primary repair runs once at startup in
+/// [`migrate_stale_onboarding_primary`].
 pub fn rebuild_engine_bindings<R: RecordingRuntime>(app: &AppHandle<R>) {
     rebuild_bindings(app, None);
 }
@@ -167,7 +171,7 @@ fn rebuild_bindings<R: RecordingRuntime>(app: &AppHandle<R>, generation: Option<
     if generation.is_some_and(crate::commands::audio::recording_generation_is_stale) {
         return;
     }
-    let settings = match crate::commands::shortcuts::load_shortcut_settings(app) {
+    let settings = match crate::commands::shortcuts::read_shortcut_settings(app) {
         Ok(settings) => settings,
         Err(error) => {
             log::error!("keytrigger: failed to load shortcut settings: {}", error);
@@ -202,7 +206,7 @@ fn rebuild_bindings<R: RecordingRuntime>(app: &AppHandle<R>, generation: Option<
         .and_then(|value| value.as_str().map(str::to_string));
     let escape_cancel_active = escape_cancel_eligible(crate::get_recording_state(app));
 
-    let (bindings, stale_id) = plan_engine_bindings(
+    let (bindings, _) = plan_engine_bindings(
         &settings.bindings,
         &hotkey,
         recording_mode,
@@ -210,27 +214,6 @@ fn rebuild_bindings<R: RecordingRuntime>(app: &AppHandle<R>, generation: Option<
         ptt_hotkey.as_deref(),
         escape_cancel_active,
     );
-
-    // One-time durable migration (Issue A): when the combo hotkey is
-    // authoritative, persist-disable only the onboarding-owned stale primary.
-    // Later rebuilds leave additional recording bindings untouched.
-    if let Some(id) = stale_id {
-        let mut repaired = settings;
-        if let Some(binding) = repaired.bindings.iter_mut().find(|b| b.id == id) {
-            binding.enabled = false;
-            match crate::commands::shortcuts::save_shortcut_settings(app, &repaired) {
-                Ok(()) => log::info!(
-                    "keytrigger: disabled stale bare-modifier primary '{}' — combo hotkey is authoritative",
-                    id
-                ),
-                Err(error) => log::warn!(
-                    "keytrigger: failed to persist bare-modifier primary migration for '{}': {}",
-                    id,
-                    error
-                ),
-            }
-        }
-    }
 
     apply_engine_bindings(app, &bindings);
 }
@@ -249,12 +232,13 @@ fn escape_cancel_eligible(state: RecordingState) -> bool {
 /// bindings and runtime state, returns:
 ///   * the final engine binding list to install, and
 ///   * the id of the onboarding-owned stale bare-modifier primary to
-///     persist-disable as a one-time migration, or `None`.
+///     persist-disable, or `None`; only the startup migration
+///     ([`migrate_stale_onboarding_primary`]) acts on it.
 ///
 /// When the combo `hotkey` is non-empty it is authoritative: the combo
 /// `primary` always wins, and a stale enabled bare-modifier recording binding
 /// (left by an older migration) is repaired by removing that single primary
-/// candidate from this rebuild and flagging it for persistence. When `hotkey`
+/// candidate from this rebuild and flagging it for the startup migration. When `hotkey`
 /// is empty, a remaining bare-modifier primary owns recording and no combo is
 /// synthesized (default-combo fallback otherwise). Other bare-modifier bindings
 /// the user added as additional shortcuts are never touched.

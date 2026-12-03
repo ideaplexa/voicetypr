@@ -12,7 +12,7 @@ use crate::commands::key_normalizer::{
 };
 use crate::AppState;
 
-const SHORTCUT_BINDINGS_KEY: &str = "shortcut_bindings";
+pub(crate) const SHORTCUT_BINDINGS_KEY: &str = "shortcut_bindings";
 const RETIRED_FORMATTING_SHORTCUTS_NOTICE_KEY: &str = "retired_formatting_shortcuts_notice_shown";
 
 pub const MAX_SINGLE_KEY_BINDINGS: usize = 5;
@@ -829,6 +829,17 @@ fn prepare_enabled_shortcut(
     }
 
     Ok(())
+}
+
+/// Decode the stored bindings without persisting any compatibility repair.
+pub(crate) fn read_shortcut_settings<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+) -> Result<ShortcutSettings, String> {
+    let store = app.store("settings").map_err(|e| e.to_string())?;
+    match store.get(SHORTCUT_BINDINGS_KEY) {
+        Some(value) => decode_shortcut_settings_value(value).map(|loaded| loaded.settings),
+        None => Ok(ShortcutSettings::default()),
+    }
 }
 
 pub(crate) fn load_shortcut_settings<R: tauri::Runtime>(
