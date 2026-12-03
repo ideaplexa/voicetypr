@@ -64,7 +64,7 @@ export function useOnboardingDesktop({
   licenseStatus,
 }: OnboardingDesktopProps) {
   const needsTrial = licenseStatus?.status !== "licensed" && licenseStatus?.status !== "trial";
-  const { settings, updateSettings, savesSettled } = useSettings();
+  const { settings, updateSettings, savesSettled, refreshSettings } = useSettings();
   const preparation = useOfflinePreparation(modelManagement);
   const {
     permissionStatus: microphonePermissionStatus,
@@ -909,6 +909,8 @@ export function useOnboardingDesktop({
               : "Voicetypr couldn’t switch dictation away from the other computer.");
             return;
           }
+          // This window's settings take the native change before anything here can save them again.
+          await refreshSettings();
         }
         setStepError(null);
       }
@@ -952,7 +954,12 @@ export function useOnboardingDesktop({
     dropPicks();
     const live = await invoke<string | null>("get_active_remote_server").catch(() => undefined);
     const peer = live === undefined ? appliedPeer ?? null : live ?? null;
-    if (live !== undefined) setAppliedPeer(peer);
+    if (live !== undefined) {
+      // What is in force now is also what a later failed pick falls back to.
+      setAppliedPeer(peer);
+      intendedRoute.current = peer;
+      setActiveRemoteServerId(peer);
+    }
     const now: Applied = settings ? appliedOf(peer, settings) : applied;
     if (now.known && (now.peer !== null || now.engine !== "none")) preparation.leaveLocal();
     const inForce = placeInForce(now);

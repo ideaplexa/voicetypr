@@ -63,6 +63,7 @@ vi.mock("@/contexts/SettingsContext", () => ({
   useSettings: () => ({
     settings: settingsView.current,
     updateSettings: updateSettingsMock,
+    refreshSettings: async () => {},
   }),
 }));
 

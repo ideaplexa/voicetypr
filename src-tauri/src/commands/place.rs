@@ -50,10 +50,20 @@ pub(crate) trait PlaceBackend {
 
 pub(crate) async fn apply<B: PlaceBackend>(place: Place, backend: &B) -> PlaceOutcome {
     let failed = run(place, backend).await.err();
+    let peer = backend.peer().await;
+    let cloud = backend.cloud_engine().await;
+    // Success means the place holds as read now: a route or a cloud engine set by
+    // another writer meanwhile (the tray) turns it into the step it undid.
+    let failed = failed.or(match place {
+        Place::OtherComputer => None,
+        Place::ThisComputer if cloud => Some(PlaceStep::StopCloud),
+        _ if peer.is_some() => Some(PlaceStep::EndRoute),
+        _ => None,
+    });
     PlaceOutcome {
         failed,
-        peer: backend.peer().await,
-        cloud: backend.cloud_engine().await,
+        peer,
+        cloud,
     }
 }
 
@@ -132,6 +142,10 @@ mod tests {
         cloud: RefCell<bool>,
         peer: RefCell<Option<String>>,
         fail: Option<PlaceStep>,
+        /// The failing step changes state before it fails, as the real setters can.
+        fail_after_change: bool,
+        /// Another writer (the tray) sets this route while the route is ending.
+        tray_peer: Option<String>,
         steps: RefCell<Vec<PlaceStep>>,
     }
 
@@ -142,6 +156,7 @@ mod tests {
                 peer: RefCell::new(peer.map(str::to_string)),
                 fail,
                 steps: RefCell::default(),
+                ..Self::default()
             }
         }
     }
@@ -152,10 +167,13 @@ mod tests {
         }
         async fn stop_cloud(&self) -> Result<(), String> {
             self.steps.borrow_mut().push(PlaceStep::StopCloud);
-            if self.fail == Some(PlaceStep::StopCloud) {
+            let failing = self.fail == Some(PlaceStep::StopCloud);
+            if !failing || self.fail_after_change {
+                *self.cloud.borrow_mut() = false;
+            }
+            if failing {
                 return Err("disk".into());
             }
-            *self.cloud.borrow_mut() = false;
             Ok(())
         }
         async fn peer(&self) -> Option<String> {
@@ -163,10 +181,13 @@ mod tests {
         }
         async fn end_route(&self) -> Result<(), String> {
             self.steps.borrow_mut().push(PlaceStep::EndRoute);
-            if self.fail == Some(PlaceStep::EndRoute) {
+            let failing = self.fail == Some(PlaceStep::EndRoute);
+            if !failing || self.fail_after_change {
+                *self.peer.borrow_mut() = self.tray_peer.clone();
+            }
+            if failing {
                 return Err("disk".into());
             }
-            *self.peer.borrow_mut() = None;
             Ok(())
         }
     }
@@ -220,6 +241,59 @@ mod tests {
                 cloud: false
             }
         );
+    }
+
+    #[test]
+    fn a_step_that_changes_state_and_then_fails_is_answered_as_it_now_is() {
+        let fake = Fake {
+            fail_after_change: true,
+            ..Fake::new(true, Some("peer"), Some(PlaceStep::EndRoute))
+        };
+        let outcome = apply_to(Place::ThisComputer, &fake);
+        assert_eq!(
+            outcome,
+            PlaceOutcome {
+                failed: Some(PlaceStep::EndRoute),
+                peer: None,
+                cloud: false
+            }
+        );
+        let fake = Fake {
+            fail_after_change: true,
+            ..Fake::new(true, Some("peer"), Some(PlaceStep::StopCloud))
+        };
+        let outcome = apply_to(Place::ThisComputer, &fake);
+        assert_eq!(
+            outcome,
+            PlaceOutcome {
+                failed: Some(PlaceStep::StopCloud),
+                peer: Some("peer".into()),
+                cloud: false
+            }
+        );
+    }
+
+    #[test]
+    fn a_route_set_elsewhere_meanwhile_is_never_called_success() {
+        let fake = Fake {
+            tray_peer: Some("tray".into()),
+            ..Fake::new(false, Some("peer"), None)
+        };
+        let outcome = apply_to(Place::ThisComputer, &fake);
+        assert_eq!(
+            outcome,
+            PlaceOutcome {
+                failed: Some(PlaceStep::EndRoute),
+                peer: Some("tray".into()),
+                cloud: false
+            }
+        );
+        let fake = Fake {
+            tray_peer: Some("tray".into()),
+            ..Fake::new(true, None, None)
+        };
+        let outcome = apply_to(Place::Cloud, &fake);
+        assert_eq!(outcome.failed, Some(PlaceStep::EndRoute));
     }
 
     #[test]
