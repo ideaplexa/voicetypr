@@ -6,7 +6,9 @@ import type { ButtonHTMLAttributes, ReactNode } from "react";
 /**
  * The round-3c onboarding frame (renders/VOIC-4/round-3): a 160px progress
  * bar, an optional download chip, the screen's content centred, Back at the
- * bottom left and an optional quiet action at the bottom right.
+ * bottom left and an optional quiet action at the bottom right. Both stay pinned
+ * to the window, so content taller than a small screen scrolls under them
+ * instead of pushing the way on out of sight.
  */
 export function Frame({
   progress,
@@ -54,14 +56,14 @@ export function Frame({
           type="button"
           disabled={backDisabled}
           onClick={onBack}
-          className="absolute bottom-[21px] left-[22px] flex items-center gap-1.5 rounded-md px-2 py-1.5 text-sm font-medium text-muted-foreground hover:text-foreground disabled:opacity-50"
+          className="fixed bottom-[21px] left-[22px] flex items-center gap-1.5 rounded-md px-2 py-1.5 text-sm font-medium text-muted-foreground hover:text-foreground disabled:opacity-50"
         >
           <ChevronLeft className="size-[15px]" />
           Back
         </button>
       ) : null}
       {footer ? <div className="pointer-events-none absolute inset-x-0 bottom-[33px] flex justify-center *:pointer-events-auto">{footer}</div> : null}
-      {right ? <div className="absolute right-[22px] bottom-[21px]">{right}</div> : null}
+      {right ? <div className="fixed right-[22px] bottom-[21px]">{right}</div> : null}
     </div>
   );
 }

@@ -6,7 +6,6 @@ pub struct LicenseStatus {
     pub status: LicenseState,
     pub trial_days_left: Option<i32>,
     pub license_type: Option<String>,
-    pub license_key: Option<String>,
     pub expires_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification_state: Option<LicenseVerificationState>,

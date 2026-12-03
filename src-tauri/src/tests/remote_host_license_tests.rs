@@ -64,7 +64,6 @@ fn cache(status: LicenseState) -> RuntimeLicenseCache {
         status,
         trial_days_left: None,
         license_type: None,
-        license_key: None,
         expires_at,
         verification_state: None,
         verification_expires_at: None,

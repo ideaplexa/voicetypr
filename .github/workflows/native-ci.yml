@@ -98,7 +98,7 @@ jobs:
         run: pnpm build
 
       - name: Rust tests
-        run: cd src-tauri && cargo test
+        run: cd src-tauri && cargo test --workspace
 
       - name: Clippy
         run: cd src-tauri && cargo clippy --workspace --all-targets -- -D warnings

@@ -134,7 +134,6 @@ pub(crate) fn licensed_host_cache() -> Arc<RwLock<RuntimeLicenseCache>> {
             status: crate::license::LicenseState::Licensed,
             trial_days_left: None,
             license_type: None,
-            license_key: None,
             expires_at: None,
             verification_state: None,
             verification_expires_at: None,
