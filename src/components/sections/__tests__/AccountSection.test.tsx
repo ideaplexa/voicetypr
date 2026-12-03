@@ -104,7 +104,7 @@ describe("AccountSection license verification", () => {
     await waitFor(() =>
       expect(screen.getByRole("textbox", { name: "License key" })).toHaveValue(""),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Upgrade now" }));
+    fireEvent.click(screen.getByRole("button", { name: "Buy now" }));
     expect(openPurchasePage).toHaveBeenCalledTimes(1);
     const keyWindow = await screen.findByRole("dialog", { name: "Activate your license" });
     await waitFor(() => expect(within(keyWindow).getByRole("textbox", { name: "License key" })).toHaveFocus());
@@ -138,7 +138,8 @@ describe("AccountSection license verification", () => {
     mockUseLicense.mockReturnValue({ ...mockUseLicense(), status: { status: "expired" }, checkFailed: true });
     render(<AccountSection />);
     expect(screen.queryByText(/trial ended/i)).toBeNull();
-    expect(screen.getByText("Couldn’t load license status")).toBeInTheDocument();
+    expect(screen.getByText("Couldn’t check your license")).toBeInTheDocument();
+    expect(screen.getByText("Voicetypr couldn’t reach the license server. Check your connection and try again.")).toBeInTheDocument();
   });
 
   it("rechecks the licence once when the page opens", () => {
