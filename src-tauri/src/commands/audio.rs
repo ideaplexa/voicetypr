@@ -6092,28 +6092,30 @@ async fn stop_recording_with_mode_at(
                         normalized.path
                     }
                     other => {
-                        let other_err = match &other {
+                        let reason = match &other {
                             Ok(Ok(_)) => unreachable!(),
-                            Ok(Err(e)) => e.clone(),
-                            Err(e) => e.to_string(),
+                            Ok(Err(_)) => "normalizer error",
+                            Err(e) if e.is_panic() => "task panicked",
+                            Err(_) => "task cancelled",
                         };
                         log::warn!(
-                            "In-process audio normalization failed; falling back to streaming decode: {:?}",
-                            other_err
+                            "In-process audio normalization failed; falling back to streaming decode (reason={})",
+                            reason
                         );
                         let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
                         let out_path = parent_dir.join(format!("normalized_{}.wav", ts));
-                        if let Err(e) = crate::audio::decode::normalize_to_wav_async(
+                        if crate::audio::decode::normalize_to_wav_async(
                             audio_path.to_path_buf(),
                             out_path.to_path_buf(),
                         )
                         .await
+                        .is_err()
                         {
                             speech_evidence_attempt
                                 .set_outcome(SpeechEvidenceOutcome::PreparationFailure);
                             dictation_telemetry.facts.outcome =
                                 crate::product_analytics::DictationOutcome::Failed;
-                            log::error!("Audio normalization (decode) failed: {}", e);
+                            log::error!("Audio normalization (decode) failed");
                             update_recording_state(
                                 &app,
                                 RecordingState::Error,
