@@ -66,7 +66,7 @@ export function useSetupExits(
   const finishLater = async () => {
     const open: ScreenId = "home";
     setLeaving(true);
-    flow.restorePlace();
+    flow.leavePlace();
     if (!previewStep) leaveSetupForLater(currentStep);
     onCompletionStart?.(open);
     try {

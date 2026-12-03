@@ -26,7 +26,7 @@ import type {
   ShortcutBinding,
   ShortcutSettings,
 } from "@/types/shortcuts";
-import { isCloudModel, isLocalModel, type ModelInfo } from "@/types";
+import { isCloudModel, isLocalModel, type AppSettings, type ModelInfo } from "@/types";
 import { useOfflinePreparation } from "@/components/onboarding/useOfflinePreparation";
 import type { StartingPolishStyle } from "@/components/onboarding/UseStep";
 import { forgetResumeStep, rememberResumeStep, savedResumeStep, walkSteps } from "@/components/onboarding/setupSteps";
@@ -284,6 +284,7 @@ export function useOnboardingDesktop({
       if (choice === sourceChoice.current && changes === routeChanges.current && pendingRemoteNow.current === 0) {
         intendedRoute.current = activeServer;
         setActiveRemoteServerId(activeServer);
+        setAppliedPeer(activeServer);
       }
       setRemoteServers(allServers);
       setDiscoveredRemoteServers(discoveredCandidates);
@@ -389,13 +390,8 @@ export function useOnboardingDesktop({
     sourceChosenByUser.current = true;
     sourceChoice.current += 1;
     if (nextSourceType !== "local") preparation.leaveLocal();
-    if (nextSourceType !== "remote") {
-      intendedRoute.current = null;
-      // A selection already sent would otherwise become the route behind this choice.
-      if (queuedRemote.current > 0) {
-        void setRoute(null).catch((error) => log.error("[OnboardingDesktop] Failed to clear the network route:", error));
-      }
-    }
+    // A radio click is a draft: it writes nothing and leaves the route to fall back on as it is.
+    // A selection still on its way lands as stale and puts that route back (activateRemote).
     setSourceType(nextSourceType);
   };
 
@@ -872,9 +868,13 @@ export function useOnboardingDesktop({
         sourceChosenByUser.current = true;
         sourceChoice.current += 1;
         setSourceType(sourceType);
-        // The only exit from Where that writes; placeWrites decides what.
+        // The only exit from Where that writes; placeWrites decides what, from the
+        // backend's live state, so a route set elsewhere (the tray) is never missed.
         try {
-          for (const write of placeWrites("continue", sourceType, applied)) {
+          // Settings as saved, else as this window last loaded them; the route is ended whatever it is.
+          const saved = (await invoke<AppSettings | null>("get_settings").catch(() => null)) ?? settings;
+          const inForce = saved ? appliedOf(appliedPeer ?? null, saved) : ({ known: false } as const);
+          for (const write of placeWrites("continue", sourceType, inForce)) {
             if (write === "stop-cloud") await updateSettings({ current_model: "", current_model_engine: "whisper" });
             else {
               await setRoute(null);
@@ -907,19 +907,25 @@ export function useOnboardingDesktop({
   };
 
   // What the backend has in force, for placeWrites and the screen after an exit that writes nothing.
-  const applied: Applied = appliedPeer === undefined || !settings
-    ? { known: false }
-    : {
-      known: true,
-      peer: appliedPeer,
-      // A local model that isn't ready runs nothing, so it counts as none.
-      engine: isCloudEngine(settings.current_model_engine ?? "") ? "cloud"
-        : settings.current_model && isModelReady(settings.current_model) ? "local" : "none",
-    };
-  // A pick still on its way no longer applies, and the screen shows the place in force.
-  const restorePlace = () => {
+  const appliedOf = (peer: string | null, saved: Pick<AppSettings, "current_model" | "current_model_engine">): Applied => ({
+    known: true,
+    peer,
+    // A local model that isn't ready runs nothing, so it counts as none.
+    engine: isCloudEngine(saved.current_model_engine ?? "") ? "cloud"
+      : saved.current_model && isModelReady(saved.current_model) ? "local" : "none",
+  });
+  const applied: Applied = appliedPeer === undefined || !settings ? { known: false } : appliedOf(appliedPeer, settings);
+  // Picks not yet sent no longer apply; a key save or peer selection in flight lands as stale.
+  const dropPicks = () => {
     sourceChoice.current += 1;
     picks.current += 1;
+  };
+  // A download started here takes over on arrival only when nothing else is in force to replace.
+  const somethingInForce = applied.known && (applied.peer !== null || applied.engine !== "none");
+  // Skip: drops picks (and a download's takeover of what is in force) and shows the place in force.
+  const restorePlace = () => {
+    dropPicks();
+    if (somethingInForce) preparation.leaveLocal();
     const inForce = placeInForce(applied);
     if (inForce) setSourceType(inForce);
   };
@@ -932,6 +938,8 @@ export function useOnboardingDesktop({
       setCurrentStep(before("source"));
       return;
     }
+    // A key save or peer selection still on its way from Engine no longer applies.
+    if (currentStep === "engine") dropPicks();
     if (currentStep === "use") setWantsUse(false);
     setStepError(null);
     setCurrentStep(before(currentStep));
@@ -1087,6 +1095,11 @@ export function useOnboardingDesktop({
     /** What is in force; an exit other than Continue writes nothing and shows it again (placeExits.ts). */
     applied,
     restorePlace,
+    /** Finish later: picks in flight stop applying, and nothing on screen changes on the way out. */
+    leavePlace: () => {
+      dropPicks();
+      if (somethingInForce) preparation.leaveLocal();
+    },
     isReportOpen,
     onReportOpenChange: setIsReportOpen,
     onOpenAnyway: canOpenAnyway && onOpenAnyway ? () => void openAnyway() : undefined,

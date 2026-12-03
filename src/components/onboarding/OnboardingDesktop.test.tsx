@@ -2310,10 +2310,12 @@ describe("OnboardingDesktop", () => {
       await openSource(user);
       await pickSource(user, /cloud, with your key/i);
       expect(screen.getByRole("button", { name: /^continue$/i })).toBeDisabled();
+      const before = invokeMock.mock.calls.length;
       await skipForNow(user);
       expect(await screen.findByRole("heading", { name: PERMISSIONS })).toBeInTheDocument();
       expect(screen.getByText("No model yet. Home shows it until you choose one.")).toBeInTheDocument();
-      expect(invokeMock).not.toHaveBeenCalledWith("set_active_remote_server", expect.anything());
+      expect(invokeMock.mock.calls.slice(before).map(([command]) => command)).not.toContain("set_active_remote_server");
+      expect(updateSettingsMock).not.toHaveBeenCalledWith(expect.objectContaining({ current_model: expect.anything() }));
     });
 
     it("Skip on Engine keeps another computer in force over a cloud engine, never falling to the cloud", async () => {

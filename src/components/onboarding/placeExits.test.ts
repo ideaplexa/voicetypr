@@ -35,6 +35,12 @@ describe("where dictation runs, leaving Where or Engine", () => {
     }
   });
 
+  it("ends the route on Continue even when the screen read none, so a route set elsewhere never survives", () => {
+    const none: Applied = { known: true, peer: null, engine: "local" };
+    expect(placeWrites("continue", "local", none)).toEqual(["end-route"]);
+    expect(placeWrites("continue", "cloud", none)).toEqual(["end-route"]);
+  });
+
   it("stops the cloud before ending a route, so a failed route never falls to the cloud", () => {
     for (const { draft, applied } of every.filter((c) => c.exit === "continue")) {
       const writes = placeWrites("continue", draft, applied);
@@ -46,7 +52,7 @@ describe("where dictation runs, leaving Where or Engine", () => {
     for (const applied of APPLIED) {
       expect(placeWrites("continue", "cloud", applied)).not.toContain("stop-cloud");
       expect(placeWrites("continue", "remote", applied)).toEqual([]);
-      if (applied.known && applied.peer) expect(placeWrites("continue", "cloud", applied)).toEqual(["end-route"]);
+      expect(placeWrites("continue", "cloud", applied)).toEqual(["end-route"]);
     }
   });
 

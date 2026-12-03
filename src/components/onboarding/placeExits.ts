@@ -8,7 +8,7 @@ import type { SourceType } from "@/components/onboarding/onboardingTypes";
  *
  * The rules, which `placeWrites` is the only implementation of:
  * - Continue on Where is the one exit that writes. "This Mac" stops a cloud
- *   engine, then ends any route; "the cloud" ends any route; "another computer"
+ *   engine (read as saved), then ends the route whatever it is; "the cloud" ends the route; "another computer"
  *   writes nothing (the computer is picked, and applied, on Engine).
  * - Back, Skip and Finish later, from Where or Engine, write nothing. A pick
  *   still in flight is dropped, and the screen goes back to the place in force.
@@ -31,7 +31,8 @@ export function placeWrites(exit: PlaceExit, draft: SourceType, applied: Applied
   const writes: PlaceWrite[] = [];
   // The cloud stops first, so a route that then fails to end leaves the computer in use, never the cloud.
   if (draft === "local" && (!applied.known || applied.engine === "cloud")) writes.push("stop-cloud");
-  if (!applied.known || applied.peer !== null) writes.push("end-route");
+  // Always: a route set elsewhere (the tray) since the screen last read it ends too.
+  writes.push("end-route");
   return writes;
 }
 
