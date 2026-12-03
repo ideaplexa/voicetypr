@@ -600,10 +600,13 @@ async fn process_transcription_with_options(
     let settings = load_writing_settings(&app).map_err(WritingError::Config)?;
     let inputs = read_pipeline_config_inputs(&app).map_err(WritingError::Config)?;
     let ai_enabled = inputs.ai_state.stored_ai_enabled || inputs.ai_state.builtin_polish;
-    let mut active_app = app
-        .try_state::<crate::state::AppState>()
-        .and_then(|state| state.take_recording_app_context())
-        .or_else(|| (generation == 0).then(capture_active_app_context).flatten());
+    // Generation 0 is not a take: it never consumes a take's pinned app.
+    let mut active_app = match generation {
+        0 => capture_active_app_context(),
+        generation => app.try_state::<crate::state::AppState>().and_then(|state| {
+            state.take_recording_app_context_for(crate::recording::take::TakeId::new(generation))
+        }),
+    };
     let pipeline_config = resolve_pipeline_config(
         &settings,
         inputs.global_preset,

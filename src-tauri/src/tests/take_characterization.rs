@@ -1,7 +1,7 @@
 //! Characterization of today's take ownership (VOIC-28 section 1).
 //!
-//! These tests pin CURRENT behaviour, including the bugs the review names. The
-//! follow-up behaviour PR (1.4) flips them to the owned-take expectations.
+//! Cases (a) and (c) now pin the owned-take behaviour from PR 1.4; (b) and (d)
+//! still pin today's unkeyed state writes, which part 2 flips.
 //! The recording generation is process-global, so every case runs in a
 //! private child process.
 use crate::commands::audio::{current_recording_generation, RecorderState};
@@ -84,7 +84,7 @@ fn publish(app: &AppHandle<MockRuntime>) -> Result<Option<u64>, String> {
         .map(|published| published.map(|(generation, _)| generation))
 }
 
-fn characterizes_start_publish_advancing_generation_before_refusal_body() {
+fn start_publish_from_a_busy_take_is_a_quiet_no_start_body() {
     for (busy, label) in [
         (RecordingState::Stopping, "stopping"),
         (RecordingState::Transcribing, "transcribing"),
@@ -99,29 +99,23 @@ fn characterizes_start_publish_advancing_generation_before_refusal_body() {
 
         let result = publish(app.handle());
 
-        assert_eq!(
-            result,
-            Err("Cannot start recording in current state".to_string()),
-            "publish from {busy:?}"
-        );
+        assert_eq!(result, Ok(None), "publish from {label}");
         assert_eq!(state.get_current_state(), busy);
-        let refusal = payloads.lock().unwrap().pop().unwrap();
-        assert_eq!(refusal["state"], label);
+        assert!(payloads.lock().unwrap().is_empty());
         assert_eq!(
-            refusal["generation"],
-            owner + 1,
-            "BUG pinned: the generation advanced before Starting was refused, \
-             so the in-flight {busy:?} take is already stale"
+            current_recording_generation(),
+            owner,
+            "the in-flight {label} take stays current"
         );
-        assert_eq!(current_recording_generation(), owner + 1);
+        assert!(state.capture_interrupts.is_active(owner));
     }
 }
 
 #[test]
-fn characterizes_start_publish_advancing_generation_before_refusal() {
+fn start_publish_from_a_busy_take_is_a_quiet_no_start() {
     isolated(
-        "characterizes_start_publish_advancing_generation_before_refusal",
-        characterizes_start_publish_advancing_generation_before_refusal_body,
+        "start_publish_from_a_busy_take_is_a_quiet_no_start",
+        start_publish_from_a_busy_take_is_a_quiet_no_start_body,
     );
 }
 
@@ -172,7 +166,7 @@ fn characterizes_forced_error_emitting_the_global_generation() {
     );
 }
 
-fn characterizes_licence_reset_leaving_a_live_take_owned_body() {
+fn licence_reset_leaves_a_live_take_recording_body() {
     let app = mock_app();
     let generation = publish(app.handle()).unwrap().unwrap();
     let state = app.state::<AppState>();
@@ -185,13 +179,9 @@ fn characterizes_licence_reset_leaving_a_live_take_owned_body() {
         .replace(generation, path.clone()));
 
     // What activation, restore and deactivation do in commands/license.rs.
-    state.recording_state.reset().unwrap();
+    assert!(!state.recording_state.reset_if_settled().unwrap());
 
-    assert_eq!(
-        state.get_current_state(),
-        RecordingState::Idle,
-        "BUG pinned: the state machine says Idle while the take still owns capture"
-    );
+    assert_eq!(state.get_current_state(), RecordingState::Recording);
     assert_eq!(current_recording_generation(), generation);
     assert!(state.capture_interrupts.is_active(generation));
     assert_eq!(state.current_recording_path.get(generation), Some(path));
@@ -199,10 +189,10 @@ fn characterizes_licence_reset_leaving_a_live_take_owned_body() {
 }
 
 #[test]
-fn characterizes_licence_reset_leaving_a_live_take_owned() {
+fn licence_reset_leaves_a_live_take_recording() {
     isolated(
-        "characterizes_licence_reset_leaving_a_live_take_owned",
-        characterizes_licence_reset_leaving_a_live_take_owned_body,
+        "licence_reset_leaves_a_live_take_recording",
+        licence_reset_leaves_a_live_take_recording_body,
     );
 }
 
