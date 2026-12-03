@@ -227,14 +227,29 @@ impl AppState {
     }
 }
 
-/// Helper function to update recording state and emit event
+/// Helper function to update recording state and emit event for the current take
 pub fn update_recording_state<R: crate::commands::recording_runtime::RecordingRuntime>(
     app: &tauri::AppHandle<R>,
     new_state: RecordingState,
     error: Option<String>,
 ) {
+    update_recording_state_for(app, None, new_state, error);
+}
+
+/// Update recording state and emit the event stamped with the caller's take;
+/// `None` stamps the current take, read after the state lookup as before.
+pub(crate) fn update_recording_state_for<
+    R: crate::commands::recording_runtime::RecordingRuntime,
+>(
+    app: &tauri::AppHandle<R>,
+    take: Option<crate::recording::take::TakeId>,
+    new_state: RecordingState,
+    error: Option<String>,
+) {
     let app_state = app.state::<AppState>();
-    let generation = crate::commands::audio::current_recording_generation();
+    let generation = take
+        .unwrap_or_else(crate::commands::audio::current_take)
+        .generation();
 
     let final_state =
         match app_state
