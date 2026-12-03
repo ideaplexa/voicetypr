@@ -27,6 +27,34 @@ export interface HotkeyCaptureHandlerContext {
   setCurrentKeysDisplay: (display: string) => void;
 }
 
+const MODIFIER_KEYS = ["Control", "Shift", "Alt", "Meta"];
+
+/**
+ * How long a released lone modifier waits for the release of a key whose press
+ * the Windows hook took, before it is refused.
+ */
+export const LONE_MODIFIER_REFUSAL_DELAY_MS = 250;
+
+const pendingRefusals = new WeakMap<object, ReturnType<typeof setTimeout>>();
+
+function cancelPendingRefusal(ctx: HotkeyCaptureHandlerContext) {
+  const timer = pendingRefusals.get(ctx.keysRef);
+  if (timer === undefined) return;
+  clearTimeout(timer);
+  pendingRefusals.delete(ctx.keysRef);
+}
+
+function refuseLoneModifier(ctx: HotkeyCaptureHandlerContext, modifiers: string[]) {
+  ctx.setValidationError(bareModifierRefusal(modifiers));
+  ctx.setPendingHotkey("");
+  ctx.keysRef.current = new Set();
+  ctx.setKeys(new Set());
+  ctx.setCurrentKeysDisplay("");
+  if (ctx.inline) {
+    ctx.onChangeRef.current("");
+  }
+}
+
 function addMappedKey(newKeys: Set<string>, mappedKey: string) {
   if (mappedKey === "Enter") {
     newKeys.add("Return"); // Tauri expects "Return" not "Enter"
@@ -106,6 +134,7 @@ export function handleHotkeyKeyDown(e: KeyboardEvent, ctx: HotkeyCaptureHandlerC
   e.preventDefault();
   e.stopPropagation();
 
+  cancelPendingRefusal(ctx);
   const key = e.key;
   const code = e.code || ""; // Get physical key code with fallback for older browsers
 
@@ -245,8 +274,8 @@ export function handleHotkeyKeyUp(e: KeyboardEvent, ctx: HotkeyCaptureHandlerCon
   e.stopPropagation();
 
   if (ctx.keysRef.current.size > 0) {
-    // Format the shortcut
-    const { modifiers, regularKeys } = partitionKeys(ctx.keysRef.current);
+    let keys = ctx.keysRef.current;
+    let { modifiers, regularKeys } = partitionKeys(keys);
 
     // ── Bare modifier release ─────────────────────────────────────────
     // When allowBareModifier is true and the released sequence has no
@@ -258,22 +287,31 @@ export function handleHotkeyKeyUp(e: KeyboardEvent, ctx: HotkeyCaptureHandlerCon
     }
     // ─────────────────────────────────────────────────────────────────
 
-    // Only a released modifier ends a lone-modifier attempt. The Windows hook
-    // takes the press of a key that completes a registered shortcut, so only its
-    // release arrives here; that release stands for the press it lost.
+    // The Windows hook takes the press of a key that completes a registered
+    // shortcut, so only its release arrives here, possibly after the modifiers
+    // were let go. That release completes the chord with the modifiers held for
+    // it. A lone modifier is refused only once every modifier is up and no such
+    // release follows.
     if (ctx.refuseBareModifier && regularKeys.length === 0) {
-      if (!["Control", "Shift", "Alt", "Meta"].includes(e.key)) {
-        handleHotkeyKeyDown(e, ctx);
+      if (MODIFIER_KEYS.includes(e.key)) {
+        if (e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return;
+        cancelPendingRefusal(ctx);
+        pendingRefusals.set(
+          ctx.keysRef,
+          setTimeout(() => {
+            pendingRefusals.delete(ctx.keysRef);
+            refuseLoneModifier(ctx, modifiers);
+          }, LONE_MODIFIER_REFUSAL_DELAY_MS),
+        );
         return;
       }
-      ctx.setValidationError(bareModifierRefusal(modifiers));
-      ctx.setPendingHotkey("");
-      ctx.setKeys(new Set());
-      ctx.setCurrentKeysDisplay("");
-      if (ctx.inline) {
-        ctx.onChangeRef.current("");
-      }
-      return;
+      if (e.key === "Escape") return;
+      cancelPendingRefusal(ctx);
+      keys = new Set(keys);
+      addMappedKey(keys, e.code ? mapCodeToKey(e.code) : e.key);
+      ctx.keysRef.current = keys;
+      ctx.setKeys(keys);
+      ({ modifiers, regularKeys } = partitionKeys(keys));
     }
 
     // Standard order: CommandOrControl+Control+Alt+Shift+Key

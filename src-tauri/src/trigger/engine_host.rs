@@ -239,7 +239,7 @@ fn plan_engine_bindings(
     // would otherwise suppress combo synthesis below; repair it by removing the
     // SINGLE active-primary candidate from this rebuild and flagging it for a
     // durable disable. Additional bare-modifier shortcuts are preserved.
-    let stale_id = stale_primary_candidate(&bindings, hotkey);
+    let stale_id = stale_primary_candidate(persisted, hotkey);
     if let Some(id) = &stale_id {
         bindings.retain(|b| b.id != *id);
     }
@@ -331,33 +331,31 @@ fn plan_engine_bindings(
 
 /// Identify the single stale bare-modifier recording primary to disable so a
 /// non-empty combo `hotkey` can own recording. Returns its id, or `None` when
-/// the combo is not authoritative (empty hotkey) or no enabled recording
-/// bare-modifier binding exists.
+/// the combo is not authoritative (empty hotkey) or that primary is already
+/// disabled.
 ///
-/// Precedence mirrors the frontend's primary selection (GeneralSettings.tsx /
-/// shortcut-display.ts): prefer the binding whose id is `onboarding-primary-hold`,
-/// else the FIRST enabled recording bare-modifier binding. Only this single
-/// candidate is ever returned; any additional bare-modifier recording bindings
-/// the user added as separate shortcuts are preserved. Pure (no app state).
+/// The primary is the binding whose id is `onboarding-primary-hold`, else the
+/// FIRST recording bare-modifier binding, whether or not it is enabled. Once it
+/// is disabled the migration is done, so a later rebuild never moves on to an
+/// additional bare-modifier shortcut the user added. Pure (no app state).
 fn stale_primary_candidate(bindings: &[ShortcutBinding], hotkey: &str) -> Option<String> {
     if hotkey.trim().is_empty() {
         return None;
     }
-    let is_primary_candidate = |b: &ShortcutBinding| {
-        b.enabled
-            && matches!(
-                b.action,
-                ShortcutAction::HoldToRecord | ShortcutAction::ToggleRecording
-            )
-            && matches!(
-                b.trigger_kind,
-                TriggerKind::ModifierHold | TriggerKind::IsolatedTap
-            )
+    let is_bare_recording = |b: &ShortcutBinding| {
+        matches!(
+            b.action,
+            ShortcutAction::HoldToRecord | ShortcutAction::ToggleRecording
+        ) && matches!(
+            b.trigger_kind,
+            TriggerKind::ModifierHold | TriggerKind::IsolatedTap
+        )
     };
     bindings
         .iter()
-        .find(|b| b.id == "onboarding-primary-hold" && is_primary_candidate(b))
-        .or_else(|| bindings.iter().find(|b| is_primary_candidate(b)))
+        .find(|b| b.id == "onboarding-primary-hold" && is_bare_recording(b))
+        .or_else(|| bindings.iter().find(|b| is_bare_recording(b)))
+        .filter(|b| b.enabled)
         .map(|b| b.id.clone())
 }
 
@@ -669,6 +667,35 @@ mod tests {
         assert!(bindings
             .iter()
             .any(|b| b.id == "primary" && b.trigger_kind == TriggerKind::Combo));
+    }
+
+    /// Once the primary is disabled, later rebuilds leave every additional
+    /// bare-modifier shortcut enabled, with or without the onboarding id.
+    #[test]
+    fn disabled_primary_ends_the_migration_for_later_rebuilds() {
+        for primary_id in ["onboarding-primary-hold", "legacy-hold"] {
+            let mut primary = modifier_hold_binding(primary_id);
+            primary.enabled = false;
+            let mut extra = modifier_hold_binding("my-extra-mod");
+            extra.modifier = Some(ModifierSpec {
+                modifier: ModifierKind::Control,
+                side: SideKind::Left,
+            });
+            let (bindings, stale_id) = plan_engine_bindings(
+                &[primary, extra],
+                "CommandOrControl+Shift+Space",
+                RecordingMode::Toggle,
+                false,
+                None,
+                false,
+            );
+
+            assert_eq!(stale_id, None, "{primary_id}");
+            assert!(bindings.iter().any(|b| b.id == "my-extra-mod" && b.enabled));
+            assert!(bindings
+                .iter()
+                .any(|b| b.id == "primary" && b.trigger_kind == TriggerKind::Combo));
+        }
     }
 
     /// `stale_primary_candidate` is a pure no-op for an empty hotkey even when a

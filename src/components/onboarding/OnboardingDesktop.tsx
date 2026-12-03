@@ -38,7 +38,6 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     holdToTalk,
     capturedBareModifier,
     hotkeyCheck,
-    usesDefaultHotkey,
     onHotkeyChange,
     onEditingChange,
     onBareModifier,
@@ -68,7 +67,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   }, [onSuccessStep, checkStatus]);
 
   return (
-    <div className="flex min-h-screen flex-col overflow-hidden bg-[radial-gradient(110%_80%_at_50%_-10%,var(--sage-bg),transparent_55%),linear-gradient(180deg,var(--background),var(--background))] text-foreground">
+    <div className="flex h-screen flex-col overflow-hidden bg-[radial-gradient(110%_80%_at_50%_-10%,var(--sage-bg),transparent_55%),linear-gradient(180deg,var(--background),var(--background))] text-foreground">
       {currentStep !== "success" && (
         <div className="mx-auto flex w-full max-w-5xl items-center justify-between gap-4 px-8 py-6">
           <div>
@@ -79,90 +78,91 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
         </div>
       )}
 
-      <main className="mx-auto flex w-full max-w-5xl flex-1 items-center justify-center px-8 pb-6">
-        {currentStep === "welcome" && <WelcomeStep onNext={handleNext} />}
+      <main className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto flex min-h-full w-full max-w-5xl items-center justify-center px-8 pb-6">
+          {currentStep === "welcome" && <WelcomeStep onNext={handleNext} />}
 
-        {currentStep === "source" && (
-          <SourceStep
-            sourceType={sourceType}
-            onConfirmSource={confirmSource}
-            onBack={handleBack}
-            onNext={handleNext}
-            nextDisabled={nextDisabled}
-          />
-        )}
+          {currentStep === "source" && (
+            <SourceStep
+              sourceType={sourceType}
+              onConfirmSource={confirmSource}
+              onBack={handleBack}
+              onNext={handleNext}
+              nextDisabled={nextDisabled}
+            />
+          )}
 
-        {currentStep === "permissions" && (
-          <PermissionsStep
-            permissions={permissions}
-            checkingPermissions={checkingPermissions}
-            isRequestingPermission={isRequestingPermission}
-            onCheck={checkSinglePermission}
-            onRequest={requestPermission}
-            onBack={handleBack}
-            onNext={handleNext}
-            nextDisabled={nextDisabled}
-          />
-        )}
+          {currentStep === "permissions" && (
+            <PermissionsStep
+              permissions={permissions}
+              checkingPermissions={checkingPermissions}
+              isRequestingPermission={isRequestingPermission}
+              onCheck={checkSinglePermission}
+              onRequest={requestPermission}
+              onBack={handleBack}
+              onNext={handleNext}
+              nextDisabled={nextDisabled}
+            />
+          )}
 
-        {currentStep === "readiness" && (
-          <ReadinessStep
-            sourceType={sourceType}
-            onBack={handleBack}
-            onNext={handleNext}
-            nextDisabled={nextDisabled}
-            continueError={stepError}
-            local={local}
-            cloud={cloud}
-            remote={remote}
-          />
-        )}
+          {currentStep === "readiness" && (
+            <ReadinessStep
+              sourceType={sourceType}
+              onBack={handleBack}
+              onNext={handleNext}
+              nextDisabled={nextDisabled}
+              continueError={stepError}
+              local={local}
+              cloud={cloud}
+              remote={remote}
+            />
+          )}
 
-        {currentStep === "hotkey" && (
-          <HotkeyStep
-            hotkey={hotkey}
-            holdToTalk={holdToTalk}
-            capturedBareModifier={capturedBareModifier}
-            hotkeyCheck={hotkeyCheck}
-            usesDefaultHotkey={usesDefaultHotkey}
-            onHotkeyChange={onHotkeyChange}
-            onEditingChange={onEditingChange}
-            onBareModifier={onBareModifier}
-            onHoldToTalkChange={onHoldToTalkChange}
-            saveError={stepError}
-            saving={isSavingHotkey}
-            onContinueWithDefaultHotkey={onContinueWithDefaultHotkey}
-            onBack={handleBack}
-            onNext={handleNext}
-            nextDisabled={nextDisabled}
-          />
-        )}
+          {currentStep === "hotkey" && (
+            <HotkeyStep
+              hotkey={hotkey}
+              holdToTalk={holdToTalk}
+              capturedBareModifier={capturedBareModifier}
+              hotkeyCheck={hotkeyCheck}
+              onHotkeyChange={onHotkeyChange}
+              onEditingChange={onEditingChange}
+              onBareModifier={onBareModifier}
+              onHoldToTalkChange={onHoldToTalkChange}
+              saveError={stepError}
+              saving={isSavingHotkey || isLeavingSetup}
+              onContinueWithDefaultHotkey={onContinueWithDefaultHotkey}
+              onBack={handleBack}
+              onNext={handleNext}
+              nextDisabled={nextDisabled}
+            />
+          )}
 
-        {currentStep === "success" && (
-          <SuccessStep
-            capturedBareModifier={capturedBareModifier}
-            holdToTalk={holdToTalk}
-            hotkey={hotkey}
-            telemetryOptIn={telemetryOptIn}
-            analyticsOptIn={analyticsOptIn}
-            isSavingCompletion={isSavingCompletion}
-            onTelemetryChange={onTelemetryChange}
-            onAnalyticsChange={onAnalyticsChange}
-            onComplete={async () => {
-              await completeOnboarding();
-            }}
-            finishError={stepError}
-            onOpenAnyway={onOpenAnyway}
-            licenseBlocked={licenseBlocked}
-            onBuy={() => void openPurchasePage()}
-            onHaveKey={async () => {
-              if (await completeOnboarding()) {
-                focusLicenseKeyOnOpen();
-                props.onShowLicense?.();
-              }
-            }}
-          />
-        )}
+          {currentStep === "success" && (
+            <SuccessStep
+              capturedBareModifier={capturedBareModifier}
+              holdToTalk={holdToTalk}
+              hotkey={hotkey}
+              telemetryOptIn={telemetryOptIn}
+              analyticsOptIn={analyticsOptIn}
+              isSavingCompletion={isSavingCompletion}
+              onTelemetryChange={onTelemetryChange}
+              onAnalyticsChange={onAnalyticsChange}
+              onComplete={async () => {
+                await completeOnboarding();
+              }}
+              finishError={stepError}
+              onOpenAnyway={onOpenAnyway}
+              licenseBlocked={licenseBlocked}
+              onBuy={() => void openPurchasePage()}
+              onHaveKey={async () => {
+                if (await completeOnboarding()) {
+                  focusLicenseKeyOnOpen();
+                  props.onShowLicense?.();
+                }
+              }}
+            />
+          )}
+        </div>
       </main>
 
       <SetupFooterLinks

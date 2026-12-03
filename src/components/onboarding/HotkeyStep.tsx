@@ -23,7 +23,6 @@ export function HotkeyStep({
   holdToTalk,
   capturedBareModifier,
   hotkeyCheck,
-  usesDefaultHotkey,
   onHotkeyChange,
   onEditingChange,
   onBareModifier,
@@ -39,7 +38,6 @@ export function HotkeyStep({
   holdToTalk: boolean;
   capturedBareModifier: BareModifierSpec | null;
   hotkeyCheck: HotkeyCheck;
-  usesDefaultHotkey: boolean;
   onHotkeyChange: (value: string) => void;
   onEditingChange: (editing: boolean) => void;
   onBareModifier: (spec: BareModifierSpec) => void;
@@ -53,12 +51,8 @@ export function HotkeyStep({
   nextDisabled: boolean;
 }) {
   const defaultLabel = formatPrimaryHotkeyLabel(null, DEFAULT_HOTKEY);
-  const nextLabel =
-    hotkeyCheck === "off"
-      ? "Save hotkey"
-      : hotkeyCheck === "heard" || hotkeyCheck === "unavailable" || usesDefaultHotkey
-        ? "Continue"
-        : `Continue with ${defaultLabel}`;
+  // The check never blocks and never swaps the shortcut: Continue keeps it.
+  const nextLabel = hotkeyCheck === "off" ? "Save hotkey" : "Continue";
   return (
     <OnboardingPanel
       title="Pick your hotkey and recording mode"
@@ -132,7 +126,7 @@ export function HotkeyStep({
               Hold to talk (push-to-talk)
             </label>
           </div>
-          {hotkeyCheck === "waiting" || hotkeyCheck === "heard" || hotkeyCheck === "unavailable" ? (
+          {hotkeyCheck !== "off" && hotkeyCheck !== "arming" ? (
             <div
               role="status"
               aria-live="polite"
@@ -148,6 +142,14 @@ export function HotkeyStep({
                   <Info className="size-4 text-muted-foreground" />
                   <span className="text-foreground">
                     Voicetypr couldn't check the shortcut. Continue keeps it.
+                  </span>
+                </>
+              ) : hotkeyCheck === "unheard" ? (
+                <>
+                  <Info className="size-4 text-muted-foreground" />
+                  <span className="text-foreground">
+                    Voicetypr hasn't heard it yet. Press it again, or pick another shortcut with the
+                    pencil.
                   </span>
                 </>
               ) : (

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   handleHotkeyKeyDown,
   handleHotkeyKeyUp,
+  LONE_MODIFIER_REFUSAL_DELAY_MS,
   type HotkeyCaptureHandlerContext,
 } from "../hotkeyCaptureHandlers";
 import { ValidationPresets } from "@/lib/keyboard-normalizer";
@@ -43,7 +44,13 @@ describe("lone modifier refusal", () => {
       ctx,
     );
     expect(ctx.setValidationError).toHaveBeenLastCalledWith("");
-    handleHotkeyKeyUp(new KeyboardEvent("keyup", { key: "Control", code: "ControlLeft" }), ctx);
+    vi.useFakeTimers();
+    try {
+      handleHotkeyKeyUp(new KeyboardEvent("keyup", { key: "Control", code: "ControlLeft" }), ctx);
+      vi.advanceTimersByTime(LONE_MODIFIER_REFUSAL_DELAY_MS);
+    } finally {
+      vi.useRealTimers();
+    }
     expect(ctx.setValidationError).toHaveBeenLastCalledWith(
       expect.stringMatching(
         /on its own doesn't work as a hotkey on Windows\. Add a key, like Ctrl \+ Shift \+ Space\./,
@@ -75,11 +82,16 @@ describe("lone modifier refusal", () => {
     expect(ctx.setPendingHotkey).toHaveBeenLastCalledWith(expect.stringMatching(/\+Shift\+Space$/));
     expect(ctx.setValidationError).toHaveBeenLastCalledWith("");
   });
-  for (const order of [
-    ["Shift", "Control"],
-    ["Control", "Shift"],
+  // The Windows hook took the press of Space; only its release arrives, in any
+  // order relative to the modifiers.
+  for (const releases of [
+    [" ", "Shift", "Control"],
+    [" ", "Control", "Shift"],
+    ["Control", " ", "Shift"],
+    ["Shift", "Control", " "],
+    ["Control", "Shift", " "],
   ]) {
-    it(`accepts a shortcut whose key press the system took, releasing ${order.join(" then ")}`, () => {
+    it(`accepts Ctrl+Shift+Space whose Space press the system took, releasing ${releases.join(" then ")}`, () => {
       const ctx = context(true);
       handleHotkeyKeyDown(
         new KeyboardEvent("keydown", { key: "Control", code: "ControlLeft", ctrlKey: true }),
@@ -94,12 +106,19 @@ describe("lone modifier refusal", () => {
         }),
         ctx,
       );
-      handleHotkeyKeyUp(
-        new KeyboardEvent("keyup", { key: " ", code: "Space", ctrlKey: true, shiftKey: true }),
-        ctx,
-      );
-      for (const key of order) {
-        handleHotkeyKeyUp(new KeyboardEvent("keyup", { key, code: `${key}Left` }), ctx);
+      const held = { ctrlKey: true, shiftKey: true };
+      vi.useFakeTimers();
+      try {
+        for (const key of releases) {
+          if (key === "Control") held.ctrlKey = false;
+          if (key === "Shift") held.shiftKey = false;
+          const code = key === " " ? "Space" : `${key}Left`;
+          handleHotkeyKeyUp(new KeyboardEvent("keyup", { key, code, ...held }), ctx);
+          vi.advanceTimersByTime(100);
+        }
+        vi.advanceTimersByTime(LONE_MODIFIER_REFUSAL_DELAY_MS);
+      } finally {
+        vi.useRealTimers();
       }
       expect(ctx.setValidationError).not.toHaveBeenCalledWith(expect.stringMatching(/on its own/));
       expect(ctx.setPendingHotkey).toHaveBeenLastCalledWith(

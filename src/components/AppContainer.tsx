@@ -37,8 +37,15 @@ export function AppContainer() {
   const [forceShowOnboarding, setForceShowOnboarding] = useState(false);
   const { settings, refreshSettings } = useSettings();
   // Set when the user left setup for the app without finishing it; it lasts
-  // until setup is finished or the app restarts.
+  // until setup is finished, setup is reset, or the app restarts.
   const [openedWithoutFinishing, setOpenedWithoutFinishing] = useState(false);
+  const [previousCompleted, setPreviousCompleted] = useState(settings?.onboarding_completed);
+  if (settings?.onboarding_completed !== previousCompleted) {
+    setPreviousCompleted(settings?.onboarding_completed);
+    if (previousCompleted === true && settings?.onboarding_completed === false) {
+      setOpenedWithoutFinishing(false);
+    }
+  }
   const { checkAccessibilityPermission, checkMicrophonePermission } = useReadiness();
   const modelAvailability = useModelAvailabilityContext();
 

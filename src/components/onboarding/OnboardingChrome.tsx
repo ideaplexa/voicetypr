@@ -138,7 +138,7 @@ export function SetupFooterLinks({
   showReportProblem: boolean;
 }) {
   return (
-    <footer className="mx-auto flex w-full max-w-5xl items-center justify-between gap-4 px-8 pb-5">
+    <footer className="mx-auto flex w-full max-w-5xl items-center justify-between gap-4 px-8 pt-3 pb-5">
       {showFinishLater ? (
         <Button
           variant="link"

@@ -19,7 +19,7 @@ export type Step = "welcome" | "source" | "permissions" | "readiness" | "hotkey"
 
 /** The hotkey step's press check: off until a save, then arming, waiting until heard,
  *  or unavailable when the check could not run. */
-export type HotkeyCheck = "off" | "arming" | "waiting" | "heard" | "unavailable";
+export type HotkeyCheck = "off" | "arming" | "waiting" | "unheard" | "heard" | "unavailable";
 
 export type SourceType = "local" | "cloud" | "remote";
 export type PermissionStatus = "checking" | "granted" | "denied" | "error";

@@ -150,7 +150,7 @@ export function CaptureControlsCard() {
                 </p>
                 <p className="text-xs text-amber-800 dark:text-amber-500">
                   Windows can miss a lone {formatModifierLabel(loneModifier)}, so recording may not
-                  start or stop. A shortcut with a key is more reliable.
+                  start or stop. A two-key shortcut is reliable.
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">

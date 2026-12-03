@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { OnboardingDesktop } from "./OnboardingDesktop";
+import { HOTKEY_CHECK_QUIET_MS } from "./useOnboardingDesktop";
 
 const {
   invokeMock,
@@ -785,6 +786,31 @@ describe("OnboardingDesktop", () => {
     expect(screen.queryByText(/use gpu acceleration/i)).not.toBeInTheDocument();
   });
 
+  it("cannot save or advance while the field is refusing a lone Ctrl on Windows", async () => {
+    platformMock.isMacOS = false;
+    platformMock.isWindows = true;
+    const user = userEvent.setup();
+    renderOnboarding();
+    await user.click(screen.getByRole("button", { name: /start setup/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+
+    await user.click(screen.getByTitle("Change hotkey"));
+    fireEvent.keyDown(window, { key: "Control", code: "ControlLeft", ctrlKey: true });
+    fireEvent.keyUp(window, { key: "Control", code: "ControlLeft" });
+
+    expect(
+      await screen.findByText(/on its own doesn't work as a hotkey on Windows/),
+    ).toBeInTheDocument();
+    const saves = screen.getAllByRole("button", { name: /^save hotkey$/i });
+    for (const save of saves) {
+      expect(save).toBeDisabled();
+      await user.click(save);
+    }
+    expect(invokeMock).not.toHaveBeenCalledWith("set_global_shortcut", expect.anything());
+    expect(screen.queryByText("Press it now to check")).not.toBeInTheDocument();
+  });
+
   it("ignores a different recording shortcut and keeps waiting for the saved one", async () => {
     const user = userEvent.setup();
     renderOnboarding();
@@ -825,7 +851,38 @@ describe("OnboardingDesktop", () => {
     expect(invokeMock).toHaveBeenCalledWith("arm_hotkey_check", { armed: false });
   });
 
-  it("swaps a shortcut nobody pressed for the default and disarms the check", async () => {
+  it(
+    "says when it hasn't heard the shortcut and still hears a later press",
+    { timeout: 20_000 },
+    async () => {
+      const user = userEvent.setup();
+      renderOnboarding();
+      await user.click(screen.getByRole("button", { name: /start setup/i }));
+      await user.click(screen.getByRole("button", { name: /continue/i }));
+      await user.click(screen.getByRole("button", { name: /continue/i }));
+      await user.click(screen.getByRole("button", { name: /continue/i }));
+      await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+      await screen.findByText("Press it now to check");
+
+      expect(
+        await screen.findByText(
+          "Voicetypr hasn't heard it yet. Press it again, or pick another shortcut with the pencil.",
+          undefined,
+          { timeout: HOTKEY_CHECK_QUIET_MS + 2_000 },
+        ),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /^continue$/i })).toBeEnabled();
+
+      act(() => {
+        for (const handler of eventListeners.get("hotkey-check-heard") ?? [])
+          handler({ payload: "primary" });
+      });
+      expect(screen.getByText("Voicetypr heard it")).toBeInTheDocument();
+      expect(screen.queryByText(/hasn't heard it yet/)).not.toBeInTheDocument();
+    },
+  );
+
+  it("keeps a shortcut nobody pressed and disarms the check", async () => {
     const user = userEvent.setup();
     renderOnboarding();
 
@@ -847,12 +904,16 @@ describe("OnboardingDesktop", () => {
     );
     expect(invokeMock.mock.calls.map(([command]) => command)).not.toContain("start_recording");
 
-    await user.click(screen.getByRole("button", { name: /continue with/i }));
+    expect(screen.queryByRole("button", { name: /continue with/i })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^continue$/i }));
 
     await screen.findByRole("heading", { name: /you're all set/i });
-    expect(invokeMock).toHaveBeenCalledWith("set_global_shortcut", {
+    expect(invokeMock).not.toHaveBeenCalledWith("set_global_shortcut", {
       shortcut: "CommandOrControl+Shift+Space",
     });
+    expect(updateSettingsMock).not.toHaveBeenCalledWith(
+      expect.objectContaining({ hotkey: "CommandOrControl+Shift+Space" }),
+    );
     expect(invokeMock).toHaveBeenCalledWith("arm_hotkey_check", { armed: false });
   });
 
@@ -1321,6 +1382,50 @@ describe("setup footer links", () => {
     const commands = invokeMock.mock.calls.map(([command]) => command);
     expect(commands).not.toContain("set_telemetry_consent");
     expect(commands).not.toContain("set_product_analytics_consent");
+  });
+
+  it("never writes a privacy box whose stored value loads while finishing", async () => {
+    const user = userEvent.setup();
+    const base = invokeMock.getMockImplementation();
+    let loadStored: (() => void) | undefined;
+    const stored = new Promise<void>((resolve) => {
+      loadStored = resolve;
+    });
+    let finishTelemetryWrite: (() => void) | undefined;
+    invokeMock.mockImplementation((command: string, args?: unknown) => {
+      if (command === "get_telemetry_status") return stored.then(() => ({ enabled: true }));
+      if (command === "get_product_analytics_status")
+        return stored.then(() => ({ enabled: false }));
+      if (command === "set_telemetry_consent")
+        return new Promise<void>((resolve) => {
+          finishTelemetryWrite = resolve;
+        });
+      return base?.(command, args);
+    });
+    renderOnboarding();
+    await goTo(user, "success");
+
+    await user.click(screen.getByRole("checkbox", { name: /crash & error reporting/i }));
+    await user.click(screen.getByRole("button", { name: /start using voicetypr/i }));
+    await waitFor(() => expect(finishTelemetryWrite).toBeDefined());
+    await act(async () => {
+      loadStored?.();
+      await stored;
+    });
+    await act(async () => {
+      finishTelemetryWrite?.();
+    });
+
+    await waitFor(() =>
+      expect(updateSettingsMock).toHaveBeenCalledWith(
+        expect.objectContaining({ onboarding_completed: true }),
+        expect.anything(),
+      ),
+    );
+    expect(invokeMock).toHaveBeenCalledWith("set_telemetry_consent", { enabled: false });
+    expect(invokeMock.mock.calls.map(([command]) => command)).not.toContain(
+      "set_product_analytics_consent",
+    );
   });
 
   it("keeps a privacy choice made before the stored ones finish loading", async () => {
