@@ -64,7 +64,7 @@ export function useOnboardingDesktop({
   licenseStatus,
 }: OnboardingDesktopProps) {
   const needsTrial = licenseStatus?.status !== "licensed" && licenseStatus?.status !== "trial";
-  const { settings, updateSettings, savesSettled, adoptSaved } = useSettings();
+  const { settings, updateSettings, inSaveQueue, adoptSaved } = useSettings();
   const preparation = useOfflinePreparation(modelManagement);
   const {
     permissionStatus: microphonePermissionStatus,
@@ -892,9 +892,14 @@ export function useOnboardingDesktop({
         if (place) {
           let outcome: PlaceOutcome | undefined;
           try {
-            // Engine saves already queued land first (a read-only wait), so none lands after this.
-            await savesSettled?.();
-            outcome = await applyPlace(place);
+            // In turn with this window's saves: those queued before land first, and any queued
+            // meanwhile (a language save) builds its snapshot only after the engine is adopted.
+            outcome = await (inSaveQueue ?? ((work) => work()))(async () => {
+              const answer = await applyPlace(place);
+              // The engine as the backend saved it, on any outcome, taken without saving again.
+              adoptSaved?.({ current_model: answer.model, current_model_engine: answer.engine });
+              return answer;
+            });
           } catch (error) {
             log.error(`Leaving the source step failed (${describeSaveError(error).kind})`);
           }
@@ -902,9 +907,6 @@ export function useOnboardingDesktop({
             intendedRoute.current = outcome.peer;
             setAppliedPeer(outcome.peer);
             setActiveRemoteServerId(outcome.peer);
-            // This window takes the engine as the backend saved it, on any outcome and without
-            // saving again, so no later save from here (Finish later) can write an older one back.
-            adoptSaved?.({ current_model: outcome.model, current_model_engine: outcome.engine });
           }
           if (!outcome || outcome.failed) {
             setStepError(outcome?.failed === "stop-cloud"

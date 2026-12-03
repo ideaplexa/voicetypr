@@ -25,8 +25,11 @@ interface SettingsContextType {
     updates: Partial<AppSettings>,
     options?: { publishAfterSave?: boolean },
   ) => Promise<void>;
-  /** Resolves once every save queued so far has landed; writes nothing. */
-  savesSettled?: () => Promise<void>;
+  /**
+   * Runs work in turn with this window's saves: after every save queued so far,
+   * and before any queued meanwhile, which build their snapshots once it is done.
+   */
+  inSaveQueue?: <T>(work: () => Promise<T>) => Promise<T>;
   /**
    * Takes values the backend already saved into this window's copy without saving
    * again, so later saves carry them and no earlier save in flight reverts them.
@@ -67,6 +70,12 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       pending = saveQueue.current;
       await pending;
     } while (pending !== saveQueue.current);
+  }, []);
+
+  const inSaveQueue = useCallback(<T,>(work: () => Promise<T>) => {
+    const run = saveQueue.current.then(work);
+    saveQueue.current = run.then(() => undefined, () => undefined);
+    return run;
   }, []);
 
   const adoptSaved = useCallback((values: Partial<AppSettings>) => {
@@ -201,10 +210,10 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       error,
       refreshSettings: loadSettings,
       updateSettings,
-      savesSettled,
+      inSaveQueue,
       adoptSaved,
     }),
-    [settings, isLoading, error, loadSettings, updateSettings, savesSettled, adoptSaved],
+    [settings, isLoading, error, loadSettings, updateSettings, inSaveQueue, adoptSaved],
   );
 
   return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;
