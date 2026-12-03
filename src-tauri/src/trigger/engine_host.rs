@@ -194,8 +194,9 @@ fn rebuild_bindings<R: RecordingRuntime>(app: &AppHandle<R>, generation: Option<
     // One-time durable migration (Issue A): when the combo hotkey is
     // authoritative, persist-disable only the onboarding-owned stale primary.
     // Later rebuilds leave additional recording bindings untouched.
-    if let Some(id) = stale_id {
-        match crate::trigger::policy::disable_stale_onboarding_binding(app, &id) {
+    if let Some(planned) = stale_id.and_then(|id| keys.bindings.iter().find(|b| b.id == id)) {
+        let id = &planned.id;
+        match crate::trigger::policy::disable_stale_onboarding_binding(app, planned) {
             Ok(true) => log::info!(
                 "keytrigger: disabled stale bare-modifier primary '{}' — combo hotkey is authoritative",
                 id

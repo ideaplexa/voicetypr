@@ -13,7 +13,7 @@ use crate::commands::key_normalizer::{
     validate_key_combination_allowing_safe_single_key,
 };
 use crate::commands::shortcuts::{
-    load_shortcut_settings, validate_shortcut_settings, ExistingShortcutStrings, ModifierKind,
+    read_shortcut_settings, validate_shortcut_settings, ExistingShortcutStrings, ModifierKind,
     ShortcutAction, ShortcutBinding, ShortcutSettings, SideKind, TriggerKind, FALLBACK_PRIMARY,
     SHORTCUT_BINDINGS_KEY,
 };
@@ -222,7 +222,7 @@ impl RecordingKeys {
                 .and_then(|value| value.as_bool())
                 .unwrap_or(false),
             ptt_hotkey: string("ptt_hotkey"),
-            bindings: load_shortcut_settings(app)?.bindings,
+            bindings: read_shortcut_settings(app)?.bindings,
         })
     }
 
@@ -310,13 +310,14 @@ pub fn read_recording_keys<R: Runtime>(app: &AppHandle<R>) -> Result<RecordingKe
     RecordingKeys::load(app)
 }
 
-/// Compatibility migration: disables the stale onboarding binding `id` once a
-/// combo hotkey is authoritative. Under the writer lock it re-reads the list,
-/// changes only that row, and saves; it does nothing if the hotkey was cleared
-/// or the row changed meanwhile. Returns whether it disabled the row.
+/// Compatibility migration: disables the stale onboarding binding the engine
+/// planned to disable once a combo hotkey is authoritative. Under the writer lock
+/// it re-reads the list and disables only a row still identical to `planned`; it
+/// does nothing if the hotkey was cleared or the row changed in any way meanwhile.
+/// Returns whether it disabled the row.
 pub fn disable_stale_onboarding_binding<R: Runtime>(
     app: &AppHandle<R>,
-    id: &str,
+    planned: &ShortcutBinding,
 ) -> Result<bool, String> {
     let _write = RECORDING_KEYS_WRITE
         .lock()
@@ -328,7 +329,7 @@ pub fn disable_stale_onboarding_binding<R: Runtime>(
     let Some(binding) = keys
         .bindings
         .iter_mut()
-        .find(|binding| binding.id == id && binding.enabled)
+        .find(|binding| *binding == planned && binding.enabled)
     else {
         return Ok(false);
     };
@@ -351,6 +352,14 @@ pub fn disable_stale_onboarding_binding<R: Runtime>(
 /// and writes.
 static RECORDING_KEYS_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Runs `f` under the recording-keys writer lock.
+pub(crate) fn with_recording_keys_lock<T>(f: impl FnOnce() -> T) -> T {
+    let _write = RECORDING_KEYS_WRITE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    f()
+}
+
 /// The only way a recording key (hotkey, recording mode, push-to-talk switch and
 /// key, recording bindings) reaches the settings store. Under one process-wide
 /// lock it loads the saved keys, derives the next state from them with `next`,
@@ -363,7 +372,8 @@ static RECORDING_KEYS_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// The only other writers of these keys are compatibility migrations of keys the
 /// user already had, which keep the same key and never ask the rule:
 /// - `commands::shortcuts::load_shortcut_settings` rewrites legacy `double_tap`
-///   bindings as `isolated_tap` and drops retired actions;
+///   bindings as `isolated_tap` and drops retired actions, under the same lock
+///   and re-reading inside it;
 /// - `disable_stale_onboarding_binding` (called by the engine rebuild) disables a
 ///   stale onboarding binding once a combo hotkey is authoritative, under the
 ///   same lock and touching only that row.
@@ -696,13 +706,7 @@ mod tests {
         use std::sync::mpsc;
         use std::time::Duration;
 
-        let root = tempfile::tempdir().unwrap();
-        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
-        context.config_mut().identifier = root.path().to_str().unwrap().into();
-        let app = tauri::test::mock_builder()
-            .plugin(tauri_plugin_store::Builder::default().build())
-            .build(context)
-            .unwrap();
+        let (app, _root) = mock_app();
         let store = app.store("settings").unwrap();
         store.set("hotkey", serde_json::json!("Alt+Space"));
         store.set("recording_mode", serde_json::json!("toggle"));
@@ -745,13 +749,7 @@ mod tests {
         use std::sync::mpsc;
         use std::time::Duration;
 
-        let root = tempfile::tempdir().unwrap();
-        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
-        context.config_mut().identifier = root.path().to_str().unwrap().into();
-        let app = tauri::test::mock_builder()
-            .plugin(tauri_plugin_store::Builder::default().build())
-            .build(context)
-            .unwrap();
+        let (app, _root) = mock_app();
         let store = app.store("settings").unwrap();
         store.set("hotkey", serde_json::json!("Alt+Space"));
         store.set("recording_mode", serde_json::json!("toggle"));
@@ -809,6 +807,111 @@ mod tests {
 
         assert_eq!(settled.bindings[0], padded);
         assert_eq!(settled.bindings[1].shortcut, "CommandOrControl+Shift+B");
+    }
+
+    fn mock_app() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
+        let root = tempfile::tempdir().unwrap();
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.config_mut().identifier = root.path().to_str().unwrap().into();
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::default().build())
+            .build(context)
+            .unwrap();
+        (app, root)
+    }
+
+    #[test]
+    fn the_stale_row_repair_leaves_a_row_that_changed_under_the_same_id() {
+        let (app, _root) = mock_app();
+        let store = app.store("settings").unwrap();
+        let planned = lone_binding("onboarding-primary-hold", TriggerKind::ModifierHold);
+        let swapped = ShortcutBinding {
+            modifier: Some(ModifierSpec {
+                modifier: ModifierKind::Control,
+                side: SideKind::Left,
+            }),
+            ..planned.clone()
+        };
+        store.set("hotkey", serde_json::json!("Alt+Space"));
+        store.set(
+            SHORTCUT_BINDINGS_KEY,
+            serde_json::json!({ "bindings": [swapped.clone()] }),
+        );
+
+        assert_eq!(
+            disable_stale_onboarding_binding(app.handle(), &planned),
+            Ok(false)
+        );
+        assert_eq!(
+            read_shortcut_settings(app.handle()).unwrap().bindings,
+            vec![swapped]
+        );
+
+        store.set(
+            SHORTCUT_BINDINGS_KEY,
+            serde_json::json!({ "bindings": [planned.clone()] }),
+        );
+        assert_eq!(
+            disable_stale_onboarding_binding(app.handle(), &planned),
+            Ok(true)
+        );
+        assert!(!read_shortcut_settings(app.handle()).unwrap().bindings[0].enabled);
+    }
+
+    #[test]
+    fn a_legacy_migration_waits_for_a_save_and_does_not_undo_it() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (app, _root) = mock_app();
+        let store = app.store("settings").unwrap();
+        store.set("hotkey", serde_json::json!("Alt+Space"));
+        store.set(
+            SHORTCUT_BINDINGS_KEY,
+            serde_json::json!({ "bindings": [{
+                "id": "legacy-tap",
+                "action": "toggle_recording",
+                "shortcut": "",
+                "trigger": "pressed",
+                "enabled": true,
+                "allow_risky_combo": false,
+                "trigger_kind": concat!("double", "_tap"),
+                "modifier": { "modifier": "alt", "side": "right" },
+            }]}),
+        );
+        let saved_by_user = vec![ShortcutBinding {
+            id: "paste".to_string(),
+            action: ShortcutAction::PasteLastTranscription,
+            shortcut: "CommandOrControl+Shift+V".to_string(),
+            trigger: ShortcutTrigger::Pressed,
+            enabled: true,
+            allow_risky_combo: false,
+            trigger_kind: TriggerKind::Combo,
+            modifier: None,
+        }];
+
+        let (inside, entered) = mpsc::channel();
+        let writer_handle = app.handle().clone();
+        let user_bindings = saved_by_user.clone();
+        let writer = std::thread::spawn(move || {
+            write_recording_keys(&writer_handle, |saved| {
+                inside.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(200));
+                Ok(RecordingKeys {
+                    bindings: user_bindings,
+                    ..saved.clone()
+                })
+            })
+        });
+        entered.recv().unwrap();
+        let loaded = crate::commands::shortcuts::load_shortcut_settings(app.handle()).unwrap();
+
+        assert!(writer.join().unwrap().is_ok());
+        assert_eq!(loaded.bindings, saved_by_user);
+        assert_eq!(
+            read_shortcut_settings(app.handle()).unwrap().bindings,
+            saved_by_user
+        );
     }
 
     #[test]

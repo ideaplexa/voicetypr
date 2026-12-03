@@ -819,50 +819,69 @@ fn prepare_enabled_shortcut(
     Ok(())
 }
 
+/// Reads the bindings and persists any legacy migration. The migration write
+/// runs under the recording-keys writer lock and re-reads inside it, so it can't
+/// overwrite a save made in between. It never asks the rule: it keeps the user's
+/// keys and only changes their stored shape.
 pub(crate) fn load_shortcut_settings<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+) -> Result<ShortcutSettings, String> {
+    let (settings, should_notice) =
+        crate::trigger::policy::with_recording_keys_lock(|| migrate_stored_shortcut_settings(app))?;
+    if should_notice {
+        let message = "Formatting-mode shortcuts were retired.";
+        crate::commands::island_notice::notice(
+            app,
+            crate::commands::island_notice::NoticeKind::ShortcutsRetired,
+        );
+        let _ = app.emit("shortcut-bindings-retired", message);
+    }
+    Ok(settings)
+}
+
+/// Reads the bindings without writing anything, for callers that already hold
+/// the recording-keys writer lock.
+pub(crate) fn read_shortcut_settings<R: tauri::Runtime>(
     app: &AppHandle<R>,
 ) -> Result<ShortcutSettings, String> {
     let store = app.store("settings").map_err(|e| e.to_string())?;
     match store.get(SHORTCUT_BINDINGS_KEY) {
-        Some(value) => {
-            let loaded = decode_shortcut_settings_value(value.clone())?;
-            let should_notice = loaded.dropped_unknown_actions
-                && !store
-                    .get(RETIRED_FORMATTING_SHORTCUTS_NOTICE_KEY)
-                    .and_then(|value| value.as_bool())
-                    .unwrap_or(false);
-
-            if loaded.migrated_tap_bindings || loaded.dropped_unknown_actions {
-                store.set(
-                    SHORTCUT_BINDINGS_KEY,
-                    serde_json::to_value(&loaded.settings)
-                        .map_err(|e| format!("Failed to serialize shortcut settings: {}", e))?,
-                );
-            }
-            if should_notice {
-                store.set(
-                    RETIRED_FORMATTING_SHORTCUTS_NOTICE_KEY,
-                    serde_json::Value::Bool(true),
-                );
-            }
-            if loaded.migrated_tap_bindings || loaded.dropped_unknown_actions || should_notice {
-                store.save().map_err(|e| e.to_string())?;
-            }
-            drop(store);
-
-            if should_notice {
-                let message = "Formatting-mode shortcuts were retired.";
-                crate::commands::island_notice::notice(
-                    app,
-                    crate::commands::island_notice::NoticeKind::ShortcutsRetired,
-                );
-                let _ = app.emit("shortcut-bindings-retired", message);
-            }
-
-            Ok(loaded.settings)
-        }
+        Some(value) => Ok(decode_shortcut_settings_value(value)?.settings),
         None => Ok(ShortcutSettings::default()),
     }
+}
+
+fn migrate_stored_shortcut_settings<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+) -> Result<(ShortcutSettings, bool), String> {
+    let store = app.store("settings").map_err(|e| e.to_string())?;
+    let Some(value) = store.get(SHORTCUT_BINDINGS_KEY) else {
+        return Ok((ShortcutSettings::default(), false));
+    };
+    let loaded = decode_shortcut_settings_value(value)?;
+    let should_notice = loaded.dropped_unknown_actions
+        && !store
+            .get(RETIRED_FORMATTING_SHORTCUTS_NOTICE_KEY)
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+
+    if loaded.migrated_tap_bindings || loaded.dropped_unknown_actions {
+        store.set(
+            SHORTCUT_BINDINGS_KEY,
+            serde_json::to_value(&loaded.settings)
+                .map_err(|e| format!("Failed to serialize shortcut settings: {}", e))?,
+        );
+    }
+    if should_notice {
+        store.set(
+            RETIRED_FORMATTING_SHORTCUTS_NOTICE_KEY,
+            serde_json::Value::Bool(true),
+        );
+    }
+    if loaded.migrated_tap_bindings || loaded.dropped_unknown_actions || should_notice {
+        store.save().map_err(|e| e.to_string())?;
+    }
+    Ok((loaded.settings, should_notice))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
