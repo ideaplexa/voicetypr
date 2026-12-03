@@ -59,6 +59,9 @@ pub(crate) const PTT_START_ABORTED_AFTER_RELEASE: &str =
 /// Atomic counter for toast IDs to prevent race conditions
 static TOAST_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Matches the longest timed pill toast on stable (transcription-failure notices).
+const PRE_ENGINE_NOTICE_MS: u64 = 6000;
+
 /// Global media pause controller for pausing/resuming system media during recording
 static MEDIA_CONTROLLER: Lazy<MediaPauseController> = Lazy::new(MediaPauseController::new);
 
@@ -5086,7 +5089,7 @@ async fn stop_recording_with_mode(
                 &app,
                 "No speech detected",
                 "Try speaking closer to the microphone",
-                1500,
+                PRE_ENGINE_NOTICE_MS,
                 None,
             );
             if should_hide_pill(&app).await {
@@ -5106,6 +5109,13 @@ async fn stop_recording_with_mode(
             log::debug!("Failed to remove no-input recording: {}", error);
         }
         update_recording_state(&app, RecordingState::Idle, None);
+        pill_toast_with_suggestion(
+            &app,
+            "Your microphone sent no sound",
+            "Pick the microphone in Recording",
+            PRE_ENGINE_NOTICE_MS,
+            Some(PillToastVariant::Warning),
+        );
         if should_hide_pill(&app).await {
             if let Err(error) = crate::commands::window::hide_pill_widget(app.clone()).await {
                 log::error!(
