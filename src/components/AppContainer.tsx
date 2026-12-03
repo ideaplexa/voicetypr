@@ -74,8 +74,8 @@ export function AppContainer() {
 
   // In-app fallback: toggle recording when the global hotkey is swallowed by a
   // focused WebView2 text field (e.g. Ctrl+Space in the bug-report box). Off in
-  // setup, where nothing records. Off on Windows, where the trigger engine's hook
-  // now hears keys in our own windows and the fallback would toggle a second time.
+  // setup. Off on Windows, where the trigger engine's hook now hears keys in our
+  // own windows, so a lone-modifier tap would otherwise toggle twice.
   useInAppRecordingHotkey(!showOnboarding && !isWindows);
 
   useOnboardingRecovery({
