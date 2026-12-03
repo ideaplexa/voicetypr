@@ -278,11 +278,13 @@ describe("useAppEvents registration lifecycle", () => {
       expect(options.setActiveSection).not.toHaveBeenCalled();
     });
 
-    it("ends the pill-off trial line once setup closes, access comes or the pill is back", () => {
-      const options = { setActiveSection: vi.fn(), setSourceFilter: vi.fn(), setupOpen: true, pillShown: false, access: "none" };
+    it("ends the pill-off trial line only once setup closes, access is granted or the pill is back", () => {
+      const options = { setActiveSection: vi.fn(), setSourceFilter: vi.fn(), setupOpen: true, pillShown: false, hasAccess: false };
       const mounted = renderHook((props: typeof options) => useAppEvents(props), { initialProps: options });
       expect(toast.dismiss).not.toHaveBeenCalled();
-      for (const change of [{ access: "trial" }, { setupOpen: false }, { pillShown: true }]) {
+      mounted.rerender({ ...options });
+      expect(toast.dismiss).not.toHaveBeenCalled();
+      for (const change of [{ hasAccess: true }, { setupOpen: false }, { pillShown: true }]) {
         vi.mocked(toast.dismiss).mockClear();
         mounted.rerender({ ...options, ...change });
         expect(toast.dismiss).toHaveBeenCalledWith("trial-not-started");

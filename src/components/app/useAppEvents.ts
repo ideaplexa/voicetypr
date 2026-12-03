@@ -49,8 +49,8 @@ interface UseAppEventsOptions {
   setupOpen?: boolean;
   /** The pill shows refusals; it is off when the recording indicator is set to Never. */
   pillShown?: boolean;
-  /** The licence state; the pill-off trial line goes once it changes. */
-  access?: string;
+  /** A trial or licence is active; the pill-off trial line goes once it is. */
+  hasAccess?: boolean;
 }
 
 export function useAppEvents({
@@ -59,19 +59,21 @@ export function useAppEvents({
   setSourceFilter,
   setupOpen = false,
   pillShown = true,
-  access,
+  hasAccess = false,
 }: UseAppEventsOptions) {
   const { registerEvent } = useEventCoordinator("main");
   const setupOpenRef = useRef(setupOpen);
   const pillShownRef = useRef(pillShown);
+  const hasAccessRef = useRef(hasAccess);
   useEffect(() => {
     setupOpenRef.current = setupOpen;
     pillShownRef.current = pillShown;
-  }, [setupOpen, pillShown]);
+    hasAccessRef.current = hasAccess;
+  }, [setupOpen, pillShown, hasAccess]);
   // The pill-off trial line belongs to setup with no access and no pill: leaving setup, gaining access or the pill ends it.
   useEffect(() => () => {
     toast.dismiss("trial-not-started");
-  }, [setupOpen, pillShown, access]);
+  }, [setupOpen, pillShown, hasAccess]);
   usePolishErrorEvents();
 
   useEffect(() => {
@@ -224,7 +226,7 @@ export function useAppEvents({
             // Setup on screen holds the trial on its last step. The pill says why a press did nothing;
             // only with the pill off does setup say it, once, until closed.
             if (data.kind === "trial_not_started" && setupOpenRef.current) {
-              if (!pillShownRef.current) {
+              if (!pillShownRef.current && !hasAccessRef.current) {
                 toast("Dictation starts with a 7-day trial", {
                   id: "trial-not-started",
                   description: "Setup offers it at the end, after your first try.",
