@@ -932,19 +932,6 @@ fn migrate_legacy_tap_bindings(value: &mut serde_json::Value) -> bool {
     changed
 }
 
-pub(crate) fn save_shortcut_settings<R: tauri::Runtime>(
-    app: &AppHandle<R>,
-    settings: &ShortcutSettings,
-) -> Result<(), String> {
-    let store = app.store("settings").map_err(|e| e.to_string())?;
-    store.set(
-        SHORTCUT_BINDINGS_KEY,
-        serde_json::to_value(settings)
-            .map_err(|e| format!("Failed to serialize shortcut settings: {}", e))?,
-    );
-    store.save().map_err(|e| e.to_string())
-}
-
 fn validate_enabled_binding(binding: &ShortcutBinding) -> Result<(), String> {
     if binding.id.is_empty() {
         return Err("Shortcut binding id is required".to_string());

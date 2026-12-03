@@ -259,6 +259,92 @@ pub fn check_recording_keys(
     check_recording_bindings(&next.bindings, &saved.bindings, platform)
 }
 
+/// Validates `next` against `saved` and returns what will be stored: each binding
+/// is paired with its prepared form, and one that arrived exactly as stored keeps
+/// its stored original (padding included) and isn't asked about again.
+fn settle_recording_keys(
+    next: RecordingKeys,
+    saved: &RecordingKeys,
+    platform: Platform,
+) -> Result<RecordingKeys, String> {
+    let kept: Vec<Option<ShortcutBinding>> = next
+        .bindings
+        .iter()
+        .filter(|binding| binding.action != ShortcutAction::Unknown)
+        .map(|binding| {
+            saved
+                .bindings
+                .iter()
+                .find(|stored| stored.id == binding.id && *stored == binding)
+                .cloned()
+        })
+        .collect();
+    let prepared = validate_shortcut_settings(
+        ShortcutSettings {
+            bindings: next.bindings.clone(),
+        },
+        &ExistingShortcutStrings {
+            primary_hotkey: Some(next.hotkey.clone()),
+            ptt_hotkey: next.active_ptt().map(str::to_string),
+        },
+    )?;
+    let next = RecordingKeys {
+        bindings: prepared
+            .bindings
+            .into_iter()
+            .zip(kept)
+            .map(|(prepared, kept)| kept.unwrap_or(prepared))
+            .collect(),
+        ..next
+    };
+    check_recording_keys(&next, saved, platform)?;
+    Ok(next)
+}
+
+/// The recording keys as saved, read under the writer lock so a reader never
+/// sees a half-written state. The engine rebuild plans its bindings from this.
+pub fn read_recording_keys<R: Runtime>(app: &AppHandle<R>) -> Result<RecordingKeys, String> {
+    let _write = RECORDING_KEYS_WRITE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    RecordingKeys::load(app)
+}
+
+/// Compatibility migration: disables the stale onboarding binding `id` once a
+/// combo hotkey is authoritative. Under the writer lock it re-reads the list,
+/// changes only that row, and saves; it does nothing if the hotkey was cleared
+/// or the row changed meanwhile. Returns whether it disabled the row.
+pub fn disable_stale_onboarding_binding<R: Runtime>(
+    app: &AppHandle<R>,
+    id: &str,
+) -> Result<bool, String> {
+    let _write = RECORDING_KEYS_WRITE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut keys = RecordingKeys::load(app)?;
+    if keys.hotkey.is_empty() {
+        return Ok(false);
+    }
+    let Some(binding) = keys
+        .bindings
+        .iter_mut()
+        .find(|binding| binding.id == id && binding.enabled)
+    else {
+        return Ok(false);
+    };
+    binding.enabled = false;
+    let store = app.store("settings").map_err(|e| e.to_string())?;
+    store.set(
+        SHORTCUT_BINDINGS_KEY,
+        serde_json::to_value(ShortcutSettings {
+            bindings: keys.bindings,
+        })
+        .map_err(|e| format!("Failed to serialize shortcut settings: {e}"))?,
+    );
+    store.save().map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 /// Serialises every write of recording keys, so load, validation and staging
 /// happen on one snapshot and two saves can't each pass alone and combine into a
 /// state nobody checked. A std mutex: nothing runs or awaits inside but store reads
@@ -278,8 +364,9 @@ static RECORDING_KEYS_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// user already had, which keep the same key and never ask the rule:
 /// - `commands::shortcuts::load_shortcut_settings` rewrites legacy `double_tap`
 ///   bindings as `isolated_tap` and drops retired actions;
-/// - `trigger::engine_host::rebuild_engine_bindings` persist-disables a stale
-///   onboarding binding once a combo hotkey is authoritative.
+/// - `disable_stale_onboarding_binding` (called by the engine rebuild) disables a
+///   stale onboarding binding once a combo hotkey is authoritative, under the
+///   same lock and touching only that row.
 pub fn write_recording_keys<R: Runtime>(
     app: &AppHandle<R>,
     next: impl FnOnce(&RecordingKeys) -> Result<RecordingKeys, String>,
@@ -288,40 +375,7 @@ pub fn write_recording_keys<R: Runtime>(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let saved = RecordingKeys::load(app)?;
-    let next = next(&saved)?;
-    let stored = |binding: &ShortcutBinding| {
-        saved
-            .bindings
-            .iter()
-            .find(|stored| stored.id == binding.id)
-            .filter(|stored| *stored == binding)
-            .cloned()
-    };
-    let unchanged: Vec<ShortcutBinding> = next.bindings.iter().filter_map(stored).collect();
-    let prepared = validate_shortcut_settings(
-        ShortcutSettings {
-            bindings: next.bindings.clone(),
-        },
-        &ExistingShortcutStrings {
-            primary_hotkey: Some(next.hotkey.clone()),
-            ptt_hotkey: next.active_ptt().map(str::to_string),
-        },
-    )?;
-    let next = RecordingKeys {
-        bindings: prepared
-            .bindings
-            .into_iter()
-            .map(|binding| {
-                unchanged
-                    .iter()
-                    .find(|kept| kept.id == binding.id)
-                    .cloned()
-                    .unwrap_or(binding)
-            })
-            .collect(),
-        ..next
-    };
-    check_recording_keys(&next, &saved, Platform::current())?;
+    let next = settle_recording_keys(next(&saved)?, &saved, Platform::current())?;
 
     let store = app.store("settings").map_err(|e| e.to_string())?;
     if next.hotkey != saved.hotkey {
@@ -684,6 +738,77 @@ mod tests {
             store.get("recording_mode"),
             Some(serde_json::json!("toggle"))
         );
+    }
+
+    #[test]
+    fn the_engine_reads_recording_keys_only_between_writes() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.config_mut().identifier = root.path().to_str().unwrap().into();
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::default().build())
+            .build(context)
+            .unwrap();
+        let store = app.store("settings").unwrap();
+        store.set("hotkey", serde_json::json!("Alt+Space"));
+        store.set("recording_mode", serde_json::json!("toggle"));
+        store.set("ptt_hotkey", serde_json::json!("F5"));
+
+        let (inside, entered) = mpsc::channel();
+        let writer_handle = app.handle().clone();
+        let writer = std::thread::spawn(move || {
+            write_recording_keys(&writer_handle, |saved| {
+                inside.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(200));
+                Ok(RecordingKeys {
+                    recording_mode: "push_to_talk".to_string(),
+                    use_different_ptt_key: true,
+                    ..saved.clone()
+                })
+            })
+        });
+        entered.recv().unwrap();
+        let read = read_recording_keys(app.handle()).unwrap();
+
+        assert!(writer.join().unwrap().is_ok());
+        assert_eq!(read.recording_mode, "push_to_talk");
+        assert!(read.use_different_ptt_key);
+    }
+
+    #[test]
+    fn an_untouched_padded_id_lone_modifier_survives_an_unrelated_edit_on_windows() {
+        let mut padded = lone_binding(" onboarding-primary-hold ", TriggerKind::ModifierHold);
+        padded.shortcut = String::new();
+        let paste = ShortcutBinding {
+            id: "paste".to_string(),
+            action: ShortcutAction::PasteLastTranscription,
+            shortcut: "CommandOrControl+Shift+V".to_string(),
+            trigger: ShortcutTrigger::Pressed,
+            enabled: true,
+            allow_risky_combo: false,
+            trigger_kind: TriggerKind::Combo,
+            modifier: None,
+        };
+        let saved = RecordingKeys {
+            bindings: vec![padded.clone(), paste.clone()],
+            ..keys("Alt+Space", "toggle", false, None)
+        };
+        let edited_paste = ShortcutBinding {
+            shortcut: " CommandOrControl+Shift+B ".to_string(),
+            ..paste
+        };
+        let next = RecordingKeys {
+            bindings: vec![padded.clone(), edited_paste],
+            ..saved.clone()
+        };
+
+        let settled = settle_recording_keys(next, &saved, Platform::Windows).unwrap();
+
+        assert_eq!(settled.bindings[0], padded);
+        assert_eq!(settled.bindings[1].shortcut, "CommandOrControl+Shift+B");
     }
 
     #[test]

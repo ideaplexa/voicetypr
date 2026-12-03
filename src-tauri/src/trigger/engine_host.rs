@@ -3,7 +3,6 @@
 use crate::commands::recording_runtime::RecordingRuntime;
 use keytrigger::KeyPhase;
 use tauri::{AppHandle, Manager};
-use tauri_plugin_store::StoreExt;
 
 use crate::commands::shortcuts::{ShortcutAction, ShortcutBinding, ShortcutTrigger, TriggerKind};
 use crate::state::app_state::AppState;
@@ -167,47 +166,28 @@ fn rebuild_bindings<R: RecordingRuntime>(app: &AppHandle<R>, generation: Option<
     if generation.is_some_and(crate::commands::audio::recording_generation_is_stale) {
         return;
     }
-    let settings = match crate::commands::shortcuts::load_shortcut_settings(app) {
-        Ok(settings) => settings,
+    // One locked snapshot of every recording key, so a concurrent save can't be
+    // seen half-written.
+    let keys = match crate::trigger::policy::read_recording_keys(app) {
+        Ok(keys) => keys,
         Err(error) => {
             log::error!("keytrigger: failed to load shortcut settings: {}", error);
             return;
         }
     };
-
-    let store = app.store("settings").ok();
-    let hotkey = store
-        .as_ref()
-        .and_then(|store| store.get("hotkey"))
-        .and_then(|value| value.as_str().map(str::to_string))
-        .unwrap_or_else(|| crate::commands::shortcuts::FALLBACK_PRIMARY.to_string());
-    let recording_mode_str = store
-        .as_ref()
-        .and_then(|store| store.get("recording_mode"))
-        .and_then(|value| value.as_str().map(str::to_string))
-        .unwrap_or_else(|| "toggle".to_string());
-    let recording_mode = if recording_mode_str == "push_to_talk" {
+    let recording_mode = if keys.recording_mode == "push_to_talk" {
         RecordingMode::PushToTalk
     } else {
         RecordingMode::Toggle
     };
-    let use_different_ptt_key = store
-        .as_ref()
-        .and_then(|store| store.get("use_different_ptt_key"))
-        .and_then(|value| value.as_bool())
-        .unwrap_or(false);
-    let ptt_hotkey = store
-        .as_ref()
-        .and_then(|store| store.get("ptt_hotkey"))
-        .and_then(|value| value.as_str().map(str::to_string));
     let escape_cancel_active = escape_cancel_eligible(crate::get_recording_state(app));
 
     let (bindings, stale_id) = plan_engine_bindings(
-        &settings.bindings,
-        &hotkey,
+        &keys.bindings,
+        &keys.hotkey,
         recording_mode,
-        use_different_ptt_key,
-        ptt_hotkey.as_deref(),
+        keys.use_different_ptt_key,
+        keys.ptt_hotkey.as_deref(),
         escape_cancel_active,
     );
 
@@ -215,20 +195,17 @@ fn rebuild_bindings<R: RecordingRuntime>(app: &AppHandle<R>, generation: Option<
     // authoritative, persist-disable only the onboarding-owned stale primary.
     // Later rebuilds leave additional recording bindings untouched.
     if let Some(id) = stale_id {
-        let mut repaired = settings;
-        if let Some(binding) = repaired.bindings.iter_mut().find(|b| b.id == id) {
-            binding.enabled = false;
-            match crate::commands::shortcuts::save_shortcut_settings(app, &repaired) {
-                Ok(()) => log::info!(
-                    "keytrigger: disabled stale bare-modifier primary '{}' — combo hotkey is authoritative",
-                    id
-                ),
-                Err(error) => log::warn!(
-                    "keytrigger: failed to persist bare-modifier primary migration for '{}': {}",
-                    id,
-                    error
-                ),
-            }
+        match crate::trigger::policy::disable_stale_onboarding_binding(app, &id) {
+            Ok(true) => log::info!(
+                "keytrigger: disabled stale bare-modifier primary '{}' — combo hotkey is authoritative",
+                id
+            ),
+            Ok(false) => {}
+            Err(error) => log::warn!(
+                "keytrigger: failed to persist bare-modifier primary migration for '{}': {}",
+                id,
+                error
+            ),
         }
     }
 
