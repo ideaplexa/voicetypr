@@ -49,7 +49,7 @@ pub(crate) use pipeline::effective_transcript_language;
 #[allow(unused_imports)]
 pub(crate) use pipeline::{
     language_scope_matches, normalize_language_scope, process_diarized_transcription_at,
-    smart_formatting_ai_context,
+    process_upload_transcription_at, smart_formatting_ai_context,
 };
 pub(crate) use spoken_punctuation::apply_spoken_punctuation;
 pub use spoken_punctuation::{spoken_punctuation_reference, SpokenPunctuationLanguage};

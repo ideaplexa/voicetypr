@@ -7789,6 +7789,7 @@ async fn process_diarized_upload(
     app: &AppHandle,
     transcription: &TranscriptionResult,
     generation: u64,
+    take: Option<TakeId>,
 ) -> Result<crate::writing::WritingResult, crate::writing::WritingError> {
     let words = transcription
         .words
@@ -7819,7 +7820,8 @@ async fn process_diarized_upload(
         run.raw_text = join_tokens(&tokens);
         run.words = Some(run_words.to_vec());
         let mut writing =
-            crate::writing::process_diarized_transcription_at(app.clone(), run, generation).await?;
+            crate::writing::process_diarized_transcription_at(app.clone(), run, generation, take)
+                .await?;
         let prefix = speaker
             .map(|speaker| format!("{speaker}: "))
             .unwrap_or_default();
@@ -8117,13 +8119,16 @@ pub(crate) async fn transcribe_audio_file_impl(
             return Err("Retry discarded".into());
         }
     }
+    // Only a kept retry is a take; a plain upload never reads a take's pinned app.
+    let upload_take = retry_generation.map(TakeId::new);
     let writing = if diarized_upload {
-        process_diarized_upload(&app, &transcription_result, upload_generation).await
+        process_diarized_upload(&app, &transcription_result, upload_generation, upload_take).await
     } else {
-        crate::writing::process_transcription_at(
+        crate::writing::process_upload_transcription_at(
             app.clone(),
             transcription_result.clone(),
             upload_generation,
+            upload_take,
         )
         .await
     };
