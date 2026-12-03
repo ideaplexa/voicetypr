@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Fail when a built x86-64 binary holds AVX-512 code above the pinned AVX2 baseline.
+# Usage: scripts/check-cpu-baseline.sh <binary>...
+# A build at the baseline keeps only the runtime-dispatched AVX-512 paths of the
+# crypto libraries and the C runtime (278 zmm instructions in the Windows app,
+# 0 in the Vulkan sidecar); ggml built for an AVX-512 machine adds about 11,000.
+set -euo pipefail
+
+MAX_ZMM=1000
+
+objdump=$(command -v llvm-objdump || true)
+if [ -z "$objdump" ] && command -v xcrun >/dev/null; then objdump=$(xcrun -f llvm-objdump 2>/dev/null || true); fi
+if [ -z "$objdump" ] && [ -x "/c/Program Files/LLVM/bin/llvm-objdump.exe" ]; then objdump="/c/Program Files/LLVM/bin/llvm-objdump.exe"; fi
+if [ -z "$objdump" ]; then echo "::error::llvm-objdump not found"; exit 1; fi
+
+if command -v powershell >/dev/null; then
+  echo "Build CPU: $(powershell -NoProfile -Command '(Get-CimInstance Win32_Processor).Name' | tr -d '\r')"
+elif command -v sysctl >/dev/null; then
+  echo "Build CPU: $(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo unknown)"
+fi
+
+status=0
+for bin in "$@"; do
+  if [ ! -f "$bin" ]; then echo "::error::Binary not found: $bin"; exit 1; fi
+  read -r total zmm < <("$objdump" -d --no-show-raw-insn "$bin" | awk '/^ *[0-9a-f]+:/ { n++ } /%zmm/ { z++ } END { print n + 0, z + 0 }')
+  if [ "$total" -eq 0 ]; then echo "::error::No instructions disassembled from $bin"; exit 1; fi
+  echo "$bin: $zmm of $total instructions use zmm registers (allowance $MAX_ZMM)"
+  if [ "$zmm" -gt "$MAX_ZMM" ]; then
+    echo "::error::$bin contains AVX-512 code above the AVX2 baseline ($zmm zmm instructions); it would crash on CPUs without AVX-512"
+    status=1
+  fi
+done
+exit $status

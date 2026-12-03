@@ -304,6 +304,9 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.base_sha }}
 
+      - name: Set GGML CPU baseline
+        uses: ./.github/actions/ggml-cpu-baseline
+
       - name: Select Swift 6 toolchain and configure Clang runtime
         run: |
           xcode=$(find /Applications -maxdepth 1 \( -type d -o -type l \) \( -name 'Xcode_1[6-9]*.app' -o -name 'Xcode_[2-9][0-9]*.app' \) | sort -V | tail -1)
@@ -371,6 +374,8 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
+          # whisper-rs-sys does not track GGML_* as Cargo rerun triggers.
+          env-vars: GGML
           workspaces: src-tauri
 
       - name: Install dependencies
@@ -407,6 +412,10 @@ jobs:
         run: |
           TAURI_CONFIG_OVERRIDE=$(jq -nc --arg identity "$APPLE_SIGNING_IDENTITY" '{bundle:{macOS:{signingIdentity:$identity}}}')
           pnpm tauri build --target x86_64-apple-darwin --bundles app,dmg --config src-tauri/tauri.macos.conf.json --config "$TAURI_CONFIG_OVERRIDE" --ci --verbose
+
+      - name: Check CPU baseline (no AVX-512 code)
+        shell: bash
+        run: bash scripts/check-cpu-baseline.sh src-tauri/target/x86_64-apple-darwin/release/voicetypr
 
       - name: Create app.tar.gz for updater
         run: |
@@ -510,6 +519,9 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.base_sha }}
 
+      - name: Set GGML CPU baseline
+        uses: ./.github/actions/ggml-cpu-baseline
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -528,6 +540,8 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
+          # whisper-rs-sys does not track GGML_* as Cargo rerun triggers.
+          env-vars: GGML
           shared-key: windows-x64-build-vk${{ env.VULKAN_RUNTIME_VERSION }}
           workspaces: |
             src-tauri -> ../../../../b/app
@@ -622,6 +636,10 @@ jobs:
         shell: pwsh
         run: |
           & ./src-tauri/windows/assert-no-vulkan-import.ps1 -ExePath "$env:CARGO_TARGET_DIR\x86_64-pc-windows-msvc\release\voicetypr.exe"
+
+      - name: Check CPU baseline (no AVX-512 code)
+        shell: bash
+        run: bash scripts/check-cpu-baseline.sh D:/b/app/x86_64-pc-windows-msvc/release/voicetypr.exe D:/b/vulkan/release/whisper-vulkan-sidecar.exe
 
       - name: Sign installer for updates
         env:
