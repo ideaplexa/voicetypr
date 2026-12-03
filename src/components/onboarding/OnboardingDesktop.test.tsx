@@ -1836,7 +1836,7 @@ describe("OnboardingDesktop", () => {
     expect(since()).not.toContainEqual(["arm_onboarding_try", { armed: false }]);
     const fromPress = invokeMock.mock.calls.length;
     emit("onboarding-try-key", true);
-    expect(await screen.findByText("Voicetypr heard a recording shortcut, so shortcuts reach it.")).toBeInTheDocument();
+    expect(await screen.findByText("Voicetypr heard that press. Your shortcut works.")).toBeInTheDocument();
     expect(screen.queryByText(/clicked to talk/)).not.toBeInTheDocument();
     // The step stays armed after the proof, so a second press is still not a recording.
     emit("onboarding-try-key", true);

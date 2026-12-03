@@ -35,7 +35,7 @@ export function ResultStep({
   const shortcutLine = shortcutProof === "try" && result.via === "shortcut"
     ? "You started this with your shortcut, so it works."
     : shortcutProof
-      ? "Voicetypr heard a recording shortcut, so shortcuts reach it."
+      ? "Voicetypr heard that press. Your shortcut works."
       : listening === "ready"
         ? `${why} Press ${shortcut} once now to check it.`
         : listening === "failed"

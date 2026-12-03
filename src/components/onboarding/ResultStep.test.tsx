@@ -24,7 +24,7 @@ describe("ResultStep's shortcut line", () => {
 
   it("never says a shortcut proven after the try started it", () => {
     show("shortcut", "press");
-    expect(screen.getByText("Voicetypr heard a recording shortcut, so shortcuts reach it.")).toBeInTheDocument();
+    expect(screen.getByText("Voicetypr heard that press. Your shortcut works.")).toBeInTheDocument();
     expect(screen.queryByText(/You started this/)).not.toBeInTheDocument();
   });
 
