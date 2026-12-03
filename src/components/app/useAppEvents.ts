@@ -46,6 +46,8 @@ interface UseAppEventsOptions {
   setSourceFilter: (filter: SourceFilter) => void;
   /** Opens the pricing page, for "Buy now". */
   openPurchasePage?: () => Promise<void>;
+  /** Setup is on screen, so the trial form is setup's last step, not the License page. */
+  setupOpen?: boolean;
 }
 
 export function useAppEvents({
@@ -53,12 +55,15 @@ export function useAppEvents({
   setActiveSection,
   setSourceFilter,
   openPurchasePage,
+  setupOpen = false,
 }: UseAppEventsOptions) {
   const { registerEvent } = useEventCoordinator("main");
   const openPurchasePageRef = useRef(openPurchasePage);
+  const setupOpenRef = useRef(setupOpen);
   useEffect(() => {
     openPurchasePageRef.current = openPurchasePage;
-  }, [openPurchasePage]);
+    setupOpenRef.current = setupOpen;
+  }, [openPurchasePage, setupOpen]);
   usePolishErrorEvents();
 
   useEffect(() => {
@@ -211,6 +216,17 @@ export function useAppEvents({
             // Navigate to License section to show license management
             setActiveSection("license");
             // Before any trial or licence the shortcut is answered with the ask itself, and it stays until acted on.
+            if (data.kind === "trial_not_started" && setupOpenRef.current) {
+              // Setup holds the trial on its last step, after the first try.
+              toast(data.title || "Start your free trial", {
+                id: "trial-not-started",
+                description: "Finish setup here to try Voicetypr and start your 7-day trial.",
+                duration: Infinity,
+                closeButton: true,
+                action: { label: "Buy now", onClick: () => void openPurchasePageRef.current?.() },
+              });
+              return;
+            }
             if (data.kind === "trial_not_started") {
               toast(data.title || "Start your free trial", {
                 id: "trial-not-started",

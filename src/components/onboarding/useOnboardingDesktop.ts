@@ -863,6 +863,15 @@ export function useOnboardingDesktop({
         sourceChosenByUser.current = true;
         sourceChoice.current += 1;
         setSourceType(sourceType);
+        // This Mac or the cloud: from here on no dictation goes to another computer.
+        try {
+          await leaveSource();
+        } catch (error) {
+          log.error(`Leaving the source step failed (${describeSaveError(error).kind})`);
+          setStepError("Voicetypr couldn’t switch dictation away from the other computer.");
+          return;
+        }
+        setStepError(null);
       }
       if (currentStep === "language" && preparation.savingLanguage) return;
       setCurrentStep(after(currentStep));

@@ -708,6 +708,21 @@ describe("OnboardingDesktop", () => {
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("set_active_remote_server", { serverId: null }));
   });
 
+  it("stops using the network computer as soon as Continue accepts this Mac", async () => {
+    const base = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation((command: string, ...rest: unknown[]) =>
+      command === "get_active_remote_server" ? Promise.resolve("remote-1") : base?.(command, ...rest),
+    );
+    const user = userEvent.setup();
+    renderOnboarding();
+    await openSource(user);
+    await waitFor(() => expect(screen.getByRole("radio", { name: /^another computer/i })).toHaveAttribute("aria-checked", "true"));
+    await user.click(screen.getByRole("radio", { name: /^on this Mac/i }));
+    await user.click(screen.getByRole("button", { name: /^continue$/i }));
+    await screen.findByRole("heading", { name: "Which language do you speak?" });
+    expect(invokeMock).toHaveBeenCalledWith("set_active_remote_server", { serverId: null });
+  });
+
   it("lists the models on the source step and downloads the one picked there", async () => {
     modelManagement.models["small.en"] = {
       ...modelManagement.models["base.en"],

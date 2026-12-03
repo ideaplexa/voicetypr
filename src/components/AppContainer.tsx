@@ -67,13 +67,6 @@ export function AppContainer() {
 
   const { justUpdatedVersion, setJustUpdatedVersion } = useAppBootstrap(settings);
 
-  useAppEvents({
-    openSettingsPane,
-    setActiveSection,
-    setSourceFilter,
-    openPurchasePage,
-  });
-
   // Finishing onboarding while the engine still downloads opens the app; the
   // download carries on and Home shows what is still needed.
   const [finishedOnboarding, setFinishedOnboarding] = useState(false);
@@ -88,6 +81,14 @@ export function AppContainer() {
     (settings?.onboarding_completed === false && !openedWithoutFinishing) ||
     (modelAvailability.hasModels === false && !finishedOnboarding && settings?.onboarding_completed !== true),
   );
+  useAppEvents({
+    openSettingsPane,
+    setActiveSection,
+    setSourceFilter,
+    openPurchasePage,
+    setupOpen: showOnboarding,
+  });
+
   // Progress is only needed by onboarding; subscribing elsewhere would re-render
   // this container on every tick.
   const downloadProgress = useDownloadProgress(showOnboarding ? progressOf : noProgress);

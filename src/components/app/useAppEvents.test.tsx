@@ -224,11 +224,12 @@ describe("useAppEvents registration lifecycle", () => {
       act(() => {
         for (const handler of listeners.get(eventName) ?? []) handler({ payload } as Event<unknown>);
       });
-    const mount = () => {
+    const mount = (setupOpen = false) => {
       const options = {
         setActiveSection: vi.fn(),
         setSourceFilter: vi.fn(),
         openPurchasePage: vi.fn(async () => {}),
+        setupOpen,
       };
       renderHook(() => useAppEvents(options));
       return options;
@@ -249,6 +250,20 @@ describe("useAppEvents registration lifecycle", () => {
       expect(options.openPurchasePage).toHaveBeenCalledTimes(1);
       expect(options.setActiveSection).toHaveBeenCalledWith("license");
       expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it("points a press before any trial back to setup while setup is open", async () => {
+      const options = mount(true);
+      await act(async () => pendingOverview.forEach((resolve) => resolve()));
+      await waitFor(() => expect(listeners.get("license-required")?.size).toBe(1));
+      fire("license-required", { title: "Start your free trial", message: "Start your free trial here to dictate.", kind: "trial_not_started" });
+      await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
+      const [, shown] = vi.mocked(toast).mock.calls[0] as unknown as [string, { description: string; duration: number; action: { label: string; onClick: () => void }; cancel?: unknown }];
+      expect(shown.duration).toBe(Infinity);
+      expect(shown.description).toMatch(/finish setup/i);
+      expect(shown.cancel).toBeUndefined();
+      shown.action.onClick();
+      expect(options.openPurchasePage).toHaveBeenCalledTimes(1);
     });
 
     it("opens Home for a missing engine instead of forcing setup back", async () => {
