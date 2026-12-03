@@ -25,6 +25,7 @@ mod media;
 mod menu;
 mod observability;
 mod onnx_runtime;
+mod outcome;
 mod parakeet;
 mod perf;
 mod pill;

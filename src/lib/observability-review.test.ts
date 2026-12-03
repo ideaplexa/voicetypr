@@ -78,7 +78,7 @@ describe('O1 review integration contracts', () => {
     expect(audio).toContain('DeliveryJourneyGuard::new(task_generation)');
     expect(audio).not.toMatch(/product_analytics::capture\(/);
     expect(audio).not.toContain('island_notice::notice(');
-    expect(rust('commands/island_notice')).toContain('Some(generation)');
+    expect(rust('outcome/wire')).toContain('Some(generation)');
     expect(audio.match(/writing::process_transcription_at\(/g)).toHaveLength(2);
     const polish = section(rust('commands/ai'), 'pub async fn polish_text_typed(', '#[derive(Debug, Serialize');
     expect(polish).not.toContain('current_recording_generation');

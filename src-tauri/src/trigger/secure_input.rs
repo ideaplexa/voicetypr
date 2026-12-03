@@ -116,10 +116,7 @@ fn reconcile(app: &AppHandle) {
         let mut slot = slot.borrow_mut();
         if !state.enabled {
             slot.take();
-            crate::commands::island_notice::clear(
-                app,
-                crate::commands::island_notice::NoticeKind::SecureInput,
-            );
+            crate::outcome::clear_notice(app, crate::outcome::NoticeKind::SecureInput);
             return;
         }
         if slot
@@ -160,9 +157,9 @@ fn reconcile(app: &AppHandle) {
         }));
         let Ok(manager) = GlobalHotKeyManager::new() else {
             log::warn!("Secure Input: fallback registration unavailable");
-            crate::commands::island_notice::notice(
+            crate::outcome::present_now(
                 app,
-                crate::commands::island_notice::NoticeKind::SecureInput,
+                crate::outcome::Outcome::Ignored(crate::outcome::Ignored::SecureInput),
             );
             return;
         };
@@ -186,9 +183,9 @@ fn reconcile(app: &AppHandle) {
             desired,
             keys,
         });
-        crate::commands::island_notice::notice(
+        crate::outcome::present_now(
             app,
-            crate::commands::island_notice::NoticeKind::SecureInput,
+            crate::outcome::Outcome::Ignored(crate::outcome::Ignored::SecureInput),
         );
     });
 }

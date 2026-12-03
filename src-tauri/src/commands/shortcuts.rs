@@ -658,9 +658,10 @@ pub async fn toggle_ai_formatting(app: AppHandle) -> Result<(), String> {
                 std::convert::identity,
             )
             .await?;
-            crate::commands::island_notice::notice(
+            crate::outcome::present(
                 &app,
-                crate::commands::island_notice::NoticeKind::PolishOn,
+                crate::outcome::Scope::Session,
+                crate::outcome::Outcome::Changed(crate::outcome::Changed::PolishOn),
             );
             let _ = crate::emit_to_window(&app, "main", "ai-enabled-changed", true);
         }
@@ -675,16 +676,18 @@ pub async fn toggle_ai_formatting(app: AppHandle) -> Result<(), String> {
                 std::convert::identity,
             )
             .await?;
-            crate::commands::island_notice::notice(
+            crate::outcome::present(
                 &app,
-                crate::commands::island_notice::NoticeKind::PolishOff,
+                crate::outcome::Scope::Session,
+                crate::outcome::Outcome::Changed(crate::outcome::Changed::PolishOff),
             );
             let _ = crate::emit_to_window(&app, "main", "ai-enabled-changed", false);
         }
         None => {
-            crate::commands::island_notice::notice(
+            crate::outcome::present(
                 &app,
-                crate::commands::island_notice::NoticeKind::PolishSetup,
+                crate::outcome::Scope::Session,
+                crate::outcome::Outcome::Changed(crate::outcome::Changed::PolishNeedsSetup),
             );
         }
     }
@@ -864,9 +867,10 @@ pub(crate) fn load_shortcut_settings<R: tauri::Runtime>(
 
             if should_notice {
                 let message = "Formatting-mode shortcuts were retired.";
-                crate::commands::island_notice::notice(
+                crate::outcome::present(
                     app,
-                    crate::commands::island_notice::NoticeKind::ShortcutsRetired,
+                    crate::outcome::Scope::Session,
+                    crate::outcome::Outcome::Changed(crate::outcome::Changed::ShortcutsRetired),
                 );
                 let _ = app.emit("shortcut-bindings-retired", message);
             }

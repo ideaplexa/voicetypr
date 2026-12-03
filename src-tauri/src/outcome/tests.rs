@@ -1,0 +1,463 @@
+use super::wire::pill_events;
+use super::*;
+use serde_json::{json, Value};
+
+fn name(outcome: &Outcome) -> &'static str {
+    // No wildcard: a new variant does not compile until it is listed here,
+    // and `every_variant_has_an_example` then demands an example for it.
+    match outcome {
+        Outcome::Ignored(_) => "ignored",
+        Outcome::Refused(_) => "refused",
+        Outcome::StartFailed(_) => "start_failed",
+        Outcome::TakeEnded(_) => "take_ended",
+        Outcome::NothingHeard(_) => "nothing_heard",
+        Outcome::TranscribeFailed(_) => "transcribe_failed",
+        Outcome::Kept(_) => "kept",
+        Outcome::Delivered(_) => "delivered",
+        Outcome::Note(_) => "note",
+        Outcome::Changed(_) => "changed",
+        Outcome::Live(_) => "live",
+        Outcome::Unreported(_) => "unreported",
+    }
+}
+const VARIANTS: [&str; 12] = [
+    "ignored",
+    "refused",
+    "start_failed",
+    "take_ended",
+    "nothing_heard",
+    "transcribe_failed",
+    "kept",
+    "delivered",
+    "note",
+    "changed",
+    "live",
+    "unreported",
+];
+
+fn recovery() -> crate::recording::kept::Recovery {
+    serde_json::from_value(json!({
+        "generation": 7, "id": "clip", "kind": "cloud_failed", "engine_short": "Soniox",
+        "alt_engine_short": null, "alt_engine_id": null, "expires_in_ms": 600000, "retry_ready": true
+    }))
+    .unwrap()
+}
+
+fn notice(kind: &str) -> Vec<(&'static str, Value)> {
+    vec![("island-notice", json!({ "kind": kind }))]
+}
+fn blocked(kind: &str, action: &str) -> Vec<(&'static str, Value)> {
+    vec![(
+        "dictation-blocked",
+        json!({"generation": 7, "kind": kind, "action": action}),
+    )]
+}
+
+/// Today's pill payloads, one row per outcome. PR 1 must not change any row.
+fn golden() -> Vec<(Outcome, Vec<(&'static str, Value)>)> {
+    use crate::commands::text::PasteOutcome;
+    vec![
+        (
+            Outcome::Ignored(Ignored::Throttled),
+            notice("shortcut_throttled"),
+        ),
+        (
+            Outcome::Ignored(Ignored::StillFinishing),
+            notice("finishing"),
+        ),
+        (
+            Outcome::Ignored(Ignored::SecureInput),
+            notice("secure_input"),
+        ),
+        (
+            Outcome::Refused(Refusal::LicenseCheckFailed),
+            blocked("license_check_failed", "recheck_license"),
+        ),
+        (
+            Outcome::Refused(Refusal::LicenseVerifyRequired),
+            blocked("license_verify_required", "recheck_license"),
+        ),
+        (
+            Outcome::Refused(Refusal::TrialNotStarted),
+            blocked("trial_not_started", "open_license"),
+        ),
+        (
+            Outcome::Refused(Refusal::TrialEnded),
+            blocked("trial_ended", "open_license"),
+        ),
+        (
+            Outcome::Refused(Refusal::LicenseLoading),
+            blocked("starting_up", "recheck_license"),
+        ),
+        (
+            Outcome::Refused(Refusal::NoSource {
+                remote_unavailable: true,
+                cloud_key_missing: false,
+            }),
+            blocked("no_engine", "open_models"),
+        ),
+        (
+            Outcome::Refused(Refusal::NoSource {
+                remote_unavailable: false,
+                cloud_key_missing: true,
+            }),
+            blocked("cloud_key_missing", "open_cloud_keys"),
+        ),
+        (
+            Outcome::Refused(Refusal::SelectedModel("x")),
+            blocked("no_engine", "open_models"),
+        ),
+        (
+            Outcome::Refused(Refusal::EngineMissing {
+                cloud_key_missing: true,
+                message: "x".into(),
+            }),
+            blocked("cloud_key_missing", "open_cloud_keys"),
+        ),
+        (
+            Outcome::Refused(Refusal::EngineMissing {
+                cloud_key_missing: false,
+                message: "x".into(),
+            }),
+            blocked("no_engine", "open_models"),
+        ),
+        (
+            Outcome::Refused(Refusal::CloudKeyRejected),
+            blocked("cloud_key_rejected", "open_cloud_keys"),
+        ),
+        (
+            Outcome::Refused(Refusal::SonioxStorageFull),
+            blocked("soniox_storage_full", "open_storage"),
+        ),
+        (
+            Outcome::Refused(Refusal::AccessibilityOff),
+            blocked("accessibility_off", "open_accessibility"),
+        ),
+        (
+            Outcome::StartFailed(StartFailure::Microphone(MicFailure::PermissionDenied)),
+            blocked("mic_permission_denied", "open_mic_settings"),
+        ),
+        (
+            Outcome::StartFailed(StartFailure::Microphone(MicFailure::Busy)),
+            blocked("mic_busy", "choose_mic"),
+        ),
+        (
+            Outcome::StartFailed(StartFailure::Microphone(MicFailure::Missing)),
+            blocked("mic_missing", "choose_mic"),
+        ),
+        (
+            Outcome::StartFailed(StartFailure::Other),
+            notice("recording_failed"),
+        ),
+        (
+            Outcome::TakeEnded(TakeEnded::SilenceStopped),
+            notice("silence_stopped"),
+        ),
+        (
+            Outcome::TakeEnded(TakeEnded::SilenceDiscarded),
+            notice("silence_discarded"),
+        ),
+        (
+            Outcome::TakeEnded(TakeEnded::MicrophoneChanged),
+            notice("recording_failed"),
+        ),
+        (
+            Outcome::TakeEnded(TakeEnded::CancelFailed),
+            notice("recording_failed"),
+        ),
+        (
+            Outcome::NothingHeard(NothingHeard::TooShort { hold: true }),
+            vec![(
+                "recording-too-short",
+                json!({"generation": 7, "mode": "hold"}),
+            )],
+        ),
+        (
+            Outcome::NothingHeard(NothingHeard::TooShort { hold: false }),
+            vec![(
+                "recording-too-short",
+                json!({"generation": 7, "mode": "toggle"}),
+            )],
+        ),
+        (
+            Outcome::NothingHeard(NothingHeard::NoSpeech),
+            notice("no_speech"),
+        ),
+        (
+            Outcome::TranscribeFailed(TranscribeFailed {
+                retry_from_history: true,
+            }),
+            notice("history_retry"),
+        ),
+        (
+            Outcome::TranscribeFailed(TranscribeFailed {
+                retry_from_history: false,
+            }),
+            notice("transcription_failed"),
+        ),
+        (
+            Outcome::Kept(Box::new(recovery())),
+            vec![(
+                "dictation-recovery",
+                json!({
+                    "generation": 7, "id": "clip", "kind": "cloud_failed", "engine_short": "Soniox",
+                    "alt_engine_short": null, "alt_engine_id": null, "expires_in_ms": 600000, "retry_ready": true
+                }),
+            )],
+        ),
+        (
+            Outcome::Delivered(Delivered::Text {
+                paste: PasteOutcome::Pasted,
+                words: 3,
+                polished: true,
+            }),
+            vec![(
+                "paste-outcome",
+                json!({"generation": 7, "outcome": "pasted", "words": 3, "polished": true}),
+            )],
+        ),
+        (
+            Outcome::Delivered(Delivered::Text {
+                paste: PasteOutcome::LeftInClipboard,
+                words: 3,
+                polished: false,
+            }),
+            vec![(
+                "paste-outcome",
+                json!({"generation": 7, "outcome": "copied", "words": 3, "polished": false}),
+            )],
+        ),
+        (
+            Outcome::Delivered(Delivered::Text {
+                paste: PasteOutcome::NoPermission,
+                words: 3,
+                polished: false,
+            }),
+            vec![(
+                "paste-outcome",
+                json!({"generation": 7, "outcome": "no_permission", "words": 3, "polished": false}),
+            )],
+        ),
+        (
+            Outcome::Delivered(Delivered::CopyFailed),
+            notice("copy_failed"),
+        ),
+        (
+            Outcome::Note(Note::MicDropped { captured_ms: 1200 }),
+            vec![(
+                "dictation-note",
+                json!({"generation": 7, "kind": "mic_dropped", "captured_ms": 1200}),
+            )],
+        ),
+        (
+            Outcome::Note(Note::PolishSkipped {
+                reason: PolishReason::Guard,
+            }),
+            vec![(
+                "dictation-note",
+                json!({"generation": 7, "kind": "polish_skipped", "reason": "guard"}),
+            )],
+        ),
+        (Outcome::Changed(Changed::PolishOn), notice("polish_on")),
+        (Outcome::Changed(Changed::PolishOff), notice("polish_off")),
+        (
+            Outcome::Changed(Changed::PolishNeedsSetup),
+            notice("polish_setup"),
+        ),
+        (
+            Outcome::Changed(Changed::ShortcutsRetired),
+            notice("shortcuts_retired"),
+        ),
+        (Outcome::Live(Live::LongSilence), notice("long_silence")),
+        (Outcome::Unreported(Unreported::StartError), vec![]),
+        (Outcome::Unreported(Unreported::StopError), vec![]),
+        (Outcome::Unreported(Unreported::InsertFailed), vec![]),
+        (Outcome::Unreported(Unreported::CancelError), vec![]),
+        (
+            Outcome::Unreported(Unreported::LastTranscriptionUnavailable),
+            vec![],
+        ),
+        (Outcome::Unreported(Unreported::PolishToggleFailed), vec![]),
+        (Outcome::Unreported(Unreported::OpenDashboardFailed), vec![]),
+    ]
+}
+
+#[test]
+fn every_variant_has_an_example() {
+    let named: Vec<_> = golden().iter().map(|(outcome, _)| name(outcome)).collect();
+    for variant in VARIANTS {
+        assert!(named.contains(&variant), "no example for {variant}");
+    }
+}
+
+#[test]
+fn each_outcome_maps_to_todays_pill_payload() {
+    for (outcome, expected) in golden() {
+        assert_eq!(
+            pill_events(Scope::take(7), &outcome),
+            expected,
+            "{outcome:?}"
+        );
+    }
+}
+
+#[test]
+fn only_unreported_outcomes_show_nothing() {
+    for (outcome, _) in golden() {
+        assert_eq!(
+            pill_events(Scope::take(7), &outcome).is_empty(),
+            matches!(outcome, Outcome::Unreported(_)),
+            "{outcome:?}"
+        );
+    }
+}
+
+#[test]
+fn pill_payloads_carry_only_closed_keys() {
+    let allowed = [
+        "generation",
+        "kind",
+        "action",
+        "mode",
+        "outcome",
+        "words",
+        "polished",
+        "reason",
+        "captured_ms",
+        "engine_short",
+        "alt_engine_short",
+        "alt_engine_id",
+        "id",
+        "expires_in_ms",
+        "retry_ready",
+        "retry_failed",
+    ];
+    for (outcome, _) in golden() {
+        for (_, payload) in pill_events(Scope::take(7), &outcome) {
+            for key in payload.as_object().unwrap().keys() {
+                assert!(allowed.contains(&key.as_str()), "{key} in {outcome:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn session_text_has_no_generation() {
+    let events = pill_events(
+        Scope::Session,
+        &Outcome::Delivered(Delivered::Text {
+            paste: crate::commands::text::PasteOutcome::Pasted,
+            words: 1,
+            polished: false,
+        }),
+    );
+    assert_eq!(
+        events,
+        vec![(
+            "paste-outcome",
+            json!({"outcome": "pasted", "words": 1, "polished": false})
+        )]
+    );
+}
+
+#[test]
+fn a_stale_take_keeps_its_dashboard_message_but_not_its_pill_feedback() {
+    use std::sync::{Arc, Mutex};
+    use tauri::Listener;
+    let _lifecycle_guard = crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let app = tauri::test::mock_app();
+    let _main =
+        tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::App("index.html".into()))
+            .build()
+            .unwrap();
+    let seen = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+    for event in ["dictation-blocked", "dictation-note", "license-required"] {
+        let seen = seen.clone();
+        app.listen_any(event, move |_| seen.lock().unwrap().push(event));
+    }
+    let stale = crate::commands::audio::begin_recording_generation();
+    let current = crate::commands::audio::begin_recording_generation();
+
+    present(
+        app.handle(),
+        Scope::take(stale),
+        Outcome::Refused(Refusal::TrialEnded),
+    );
+    present(
+        app.handle(),
+        Scope::take(stale),
+        Outcome::Note(Note::MicSilent),
+    );
+    assert_eq!(
+        std::mem::take(&mut *seen.lock().unwrap()),
+        vec!["license-required"]
+    );
+
+    present(
+        app.handle(),
+        Scope::take(current),
+        Outcome::Refused(Refusal::TrialEnded),
+    );
+    present(
+        app.handle(),
+        Scope::take(current),
+        Outcome::Note(Note::MicSilent),
+    );
+    assert_eq!(
+        std::mem::take(&mut *seen.lock().unwrap()),
+        vec!["dictation-blocked", "license-required", "dictation-note"]
+    );
+}
+
+#[test]
+fn mic_start_errors_keep_todays_classification() {
+    assert_eq!(
+        MicFailure::from_start_error("Permission denied"),
+        MicFailure::PermissionDenied
+    );
+    assert_eq!(
+        MicFailure::from_start_error("device in use"),
+        MicFailure::Busy
+    );
+    assert_eq!(
+        MicFailure::from_start_error("Microphone initialization failed"),
+        MicFailure::Missing
+    );
+}
+
+#[test]
+fn only_the_outcome_module_sends_pill_feedback() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut offenders = vec![];
+    let mut stack = vec![root.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let relative = path
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if relative.starts_with("outcome/") || relative.starts_with("commands/pill_feedback") {
+                continue;
+            }
+            if path.extension().is_some_and(|ext| ext == "rs")
+                && std::fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("pill_feedback::send(")
+            {
+                offenders.push(relative);
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "send feedback through outcome::present: {offenders:?}"
+    );
+}
