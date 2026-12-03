@@ -62,6 +62,9 @@ mod audio_recording_tests;
 mod recording_state_characterization;
 
 #[cfg(test)]
+mod take_characterization;
+
+#[cfg(test)]
 mod tray_menu_tests;
 
 #[cfg(test)]
