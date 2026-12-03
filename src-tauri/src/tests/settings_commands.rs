@@ -35,7 +35,10 @@ mod tests {
         assert!(!settings.save_recordings);
         assert!(settings.save_failed_recordings);
         assert_eq!(settings.recording_retention_days, Some(30));
-        assert!(!settings.whisper_speed_mode);
+        assert_eq!(
+            settings.whisper_speed_mode,
+            cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        );
         assert_eq!(settings.transcription_mode, "regular");
         assert!(settings.transcript_paragraphs);
         assert!(!settings.transcript_remove_fillers);

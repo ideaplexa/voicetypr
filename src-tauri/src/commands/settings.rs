@@ -35,6 +35,8 @@ pub const TRANSCRIPTION_TASK_TRANSLATE_TO_ENGLISH: &str = "translate_to_english"
 pub const FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT: &str = "same_as_transcript";
 pub const TRANSCRIPTION_MODE_REGULAR: &str = "regular";
 pub const TRANSCRIPTION_MODE_LIVE_PREVIEW: &str = "live_preview";
+pub const DEFAULT_WHISPER_SPEED_MODE: bool =
+    cfg!(all(target_os = "macos", target_arch = "aarch64"));
 
 pub(crate) async fn persist_settings_and_invalidate<F, M>(
     app: &AppHandle,
@@ -219,7 +221,7 @@ impl Default for Settings {
             save_failed_recordings: true,
             recording_retention_days: Some(30), // Default cleanup period when saving is enabled
             transcription_acceleration: "auto".to_string(),
-            whisper_speed_mode: false,
+            whisper_speed_mode: DEFAULT_WHISPER_SPEED_MODE,
             transcription_mode: TRANSCRIPTION_MODE_REGULAR.to_string(),
             transcript_paragraphs: true,
             transcript_remove_fillers: false,
@@ -313,7 +315,7 @@ pub(crate) fn read_whisper_speed_mode(app: &AppHandle) -> bool {
         .ok()
         .and_then(|store| store.get("whisper_speed_mode"))
         .and_then(|value| value.as_bool())
-        .unwrap_or(false)
+        .unwrap_or(DEFAULT_WHISPER_SPEED_MODE)
 }
 
 pub fn normalize_transcription_mode(value: Option<&str>) -> String {
@@ -683,7 +685,7 @@ pub async fn get_settings(app: AppHandle) -> Result<Settings, String> {
         whisper_speed_mode: store
             .get("whisper_speed_mode")
             .and_then(|v| v.as_bool())
-            .unwrap_or_else(|| Settings::default().whisper_speed_mode),
+            .unwrap_or(DEFAULT_WHISPER_SPEED_MODE),
         transcription_mode: normalize_transcription_mode(
             store
                 .get("transcription_mode")
