@@ -49,6 +49,8 @@ interface UseAppEventsOptions {
   setupOpen?: boolean;
   /** The pill shows refusals; it is off when the recording indicator is set to Never. */
   pillShown?: boolean;
+  /** The licence state; the pill-off trial line goes once it changes. */
+  access?: string;
 }
 
 export function useAppEvents({
@@ -57,6 +59,7 @@ export function useAppEvents({
   setSourceFilter,
   setupOpen = false,
   pillShown = true,
+  access,
 }: UseAppEventsOptions) {
   const { registerEvent } = useEventCoordinator("main");
   const setupOpenRef = useRef(setupOpen);
@@ -65,6 +68,10 @@ export function useAppEvents({
     setupOpenRef.current = setupOpen;
     pillShownRef.current = pillShown;
   }, [setupOpen, pillShown]);
+  // The pill-off trial line belongs to setup with no access and no pill: leaving setup, gaining access or the pill ends it.
+  useEffect(() => () => {
+    toast.dismiss("trial-not-started");
+  }, [setupOpen, pillShown, access]);
   usePolishErrorEvents();
 
   useEffect(() => {

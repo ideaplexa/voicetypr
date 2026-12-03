@@ -278,6 +278,18 @@ describe("useAppEvents registration lifecycle", () => {
       expect(options.setActiveSection).not.toHaveBeenCalled();
     });
 
+    it("ends the pill-off trial line once setup closes, access comes or the pill is back", () => {
+      const options = { setActiveSection: vi.fn(), setSourceFilter: vi.fn(), setupOpen: true, pillShown: false, access: "none" };
+      const mounted = renderHook((props: typeof options) => useAppEvents(props), { initialProps: options });
+      expect(toast.dismiss).not.toHaveBeenCalled();
+      for (const change of [{ access: "trial" }, { setupOpen: false }, { pillShown: true }]) {
+        vi.mocked(toast.dismiss).mockClear();
+        mounted.rerender({ ...options, ...change });
+        expect(toast.dismiss).toHaveBeenCalledWith("trial-not-started");
+        mounted.rerender(options);
+      }
+    });
+
     it("opens Home for a missing engine instead of forcing setup back", async () => {
       localStorage.setItem("setup_resume_step", "source");
       localStorage.setItem("setup_left_for_later", "1");

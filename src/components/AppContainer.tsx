@@ -95,6 +95,7 @@ export function AppContainer() {
     setSourceFilter,
     setupOpen: showOnboarding,
     pillShown: settings?.pill_indicator_mode !== "never",
+    access: licenseStatus?.status,
   });
 
   // Progress is only needed by onboarding; subscribing elsewhere would re-render
