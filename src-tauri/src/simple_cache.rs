@@ -81,6 +81,28 @@ pub fn set<R: tauri::Runtime>(
     store.save().map_err(|e| e.to_string())
 }
 
+/// Replaces an entry's data, keeping when it was cached and its TTL.
+pub fn replace_data<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    key: &str,
+    value: Value,
+) -> Result<(), String> {
+    let store = open_store(app)?;
+    let replaced = match store
+        .get(key)
+        .and_then(|v| serde_json::from_value::<CacheEnvelope>(v).ok())
+    {
+        Some(env) => serde_json::to_value(CacheEnvelope {
+            __meta: env.__meta,
+            data: value,
+        })
+        .unwrap_or(Value::Null),
+        None => value,
+    };
+    store.set(key, replaced);
+    store.save().map_err(|e| e.to_string())
+}
+
 pub fn remove<R: tauri::Runtime>(app: &tauri::AppHandle<R>, key: &str) -> Result<(), String> {
     let store = open_store(app)?;
     store.delete(key);

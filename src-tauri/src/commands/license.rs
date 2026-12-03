@@ -235,7 +235,7 @@ async fn seed_runtime_license_cache(app: &AppHandle, status: &LicenseStatus) {
     *perf_cache = RuntimeLicenseCache::Ready(CachedLicense::new(status.clone()));
 }
 
-fn cache_license_status(app: &AppHandle, status: &LicenseStatus) {
+fn cache_license_status<R: tauri::Runtime>(app: &AppHandle<R>, status: &LicenseStatus) {
     let wrapped_status = CachedLicenseStatus {
         status: status.clone(),
         cached_at: Utc::now(),
@@ -255,8 +255,34 @@ fn cache_license_status(app: &AppHandle, status: &LicenseStatus) {
     }
 }
 
+/// Reads the cached status. Versions before 2.1 wrote the paid key into it;
+/// any key still there is dropped from the stored entry before it is returned.
+fn read_license_status_cache<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+) -> Result<Option<serde_json::Value>, String> {
+    let Some(mut cached) = scache::get(app, LICENSE_CACHE_KEY)? else {
+        return Ok(None);
+    };
+    if strip_license_key(&mut cached) {
+        if let Err(error) = scache::replace_data(app, LICENSE_CACHE_KEY, cached.clone()) {
+            log::warn!("Failed to scrub cached license status: {}", error);
+        }
+    }
+    Ok(Some(cached))
+}
+
+fn strip_license_key(cached: &mut serde_json::Value) -> bool {
+    let serde_json::Value::Object(entry) = cached else {
+        return false;
+    };
+    let mut stripped = entry.remove("license_key").is_some();
+    for value in entry.values_mut() {
+        stripped |= strip_license_key(value);
+    }
+    stripped
+}
+
 fn licensed_status(
-    license_key: String,
     verification_state: LicenseVerificationState,
     expires_at: Option<String>,
     verification_expires_at: Option<DateTime<Utc>>,
@@ -265,7 +291,6 @@ fn licensed_status(
         status: LicenseState::Licensed,
         trial_days_left: None,
         license_type: Some("pro".to_string()),
-        license_key: Some(license_key),
         expires_at,
         verification_state: Some(verification_state),
         verification_expires_at,
@@ -297,10 +322,7 @@ fn record_successful_validation(app: &AppHandle) -> DateTime<Utc> {
     validation_time + Duration::days(OFFLINE_GRACE_PERIOD_DAYS)
 }
 
-fn preserve_paid_entitlement(
-    app: &AppHandle,
-    license_key: String,
-) -> Result<LicenseStatus, String> {
+fn preserve_paid_entitlement(app: &AppHandle) -> Result<LicenseStatus, String> {
     let now = Utc::now();
     let validation_time = match last_successful_validation(app) {
         Some(validation_time) => validation_time,
@@ -353,7 +375,6 @@ fn preserve_paid_entitlement(
     let days_remaining = ((seconds_remaining + 86_399) / 86_400).max(1);
     let failures = record_validation_failure(app);
     let status = licensed_status(
-        license_key,
         verification_state_for_failures(failures),
         Some(format!("{} days offline remaining", days_remaining)),
         Some(verification_expires_at),
@@ -400,7 +421,7 @@ async fn check_license_status_impl(app: AppHandle) -> Result<LicenseStatus, Stri
     // let cache = app.cache();
 
     // Try to get cached status (cache is cleared on app start)
-    match scache::get(&app, LICENSE_CACHE_KEY) {
+    match read_license_status_cache(&app) {
         Ok(Some(cached_json)) => {
             log::info!("📦 Cache hit: Found cached license status");
 
@@ -509,7 +530,6 @@ async fn check_license_status_impl(app: AppHandle) -> Result<LicenseStatus, Stri
                 log::info!("License is valid");
                 let verification_expires_at = record_successful_validation(&app);
                 let status = licensed_status(
-                    license_key,
                     LicenseVerificationState::Verified,
                     None,
                     Some(verification_expires_at),
@@ -549,7 +569,7 @@ async fn check_license_status_impl(app: AppHandle) -> Result<LicenseStatus, Stri
                         }
                     }
 
-                    return preserve_paid_entitlement(&app, license_key);
+                    return preserve_paid_entitlement(&app);
                 }
             }
             Err(error)
@@ -563,7 +583,7 @@ async fn check_license_status_impl(app: AppHandle) -> Result<LicenseStatus, Stri
                 log::warn!(
                     "License verification unavailable after bounded retries; preserving offline access"
                 );
-                return preserve_paid_entitlement(&app, license_key);
+                return preserve_paid_entitlement(&app);
             }
         }
     }
@@ -581,7 +601,6 @@ async fn check_license_status_impl(app: AppHandle) -> Result<LicenseStatus, Stri
                     status: LicenseState::None,
                     trial_days_left: None,
                     license_type: None,
-                    license_key: None,
                     expires_at: None,
                     verification_state: None,
                     verification_expires_at: None,
@@ -592,7 +611,6 @@ async fn check_license_status_impl(app: AppHandle) -> Result<LicenseStatus, Stri
                     status: LicenseState::Expired,
                     trial_days_left: Some(0),
                     license_type: None,
-                    license_key: None,
                     expires_at: None,
                     verification_state: None,
                     verification_expires_at: None,
@@ -610,7 +628,6 @@ async fn check_license_status_impl(app: AppHandle) -> Result<LicenseStatus, Stri
                     status: LicenseState::Trial,
                     trial_days_left: Some(trial_days_left),
                     license_type: None,
-                    license_key: None,
                     expires_at: response.data.expires_at.clone(),
                     verification_state: None,
                     verification_expires_at: None,
@@ -705,7 +722,6 @@ async fn check_license_status_impl(app: AppHandle) -> Result<LicenseStatus, Stri
                             status: LicenseState::Trial,
                             trial_days_left: None,
                             license_type: None,
-                            license_key: None,
                             expires_at: Some(expires_at_str.clone()),
                             verification_state: None,
                             verification_expires_at: None,
@@ -758,7 +774,7 @@ async fn check_license_status_impl(app: AppHandle) -> Result<LicenseStatus, Stri
             }
 
             // Check if we have a cached license status to fall back on
-            if let Ok(Some(cached_json)) = scache::get(&app, LICENSE_CACHE_KEY) {
+            if let Ok(Some(cached_json)) = read_license_status_cache(&app) {
                 if let Ok(cached) = serde_json::from_value::<CachedLicenseStatus>(cached_json) {
                     let age = Utc::now().signed_duration_since(cached.cached_at);
 
@@ -791,7 +807,6 @@ async fn check_license_status_impl(app: AppHandle) -> Result<LicenseStatus, Stri
                 status: LicenseState::None,
                 trial_days_left: None,
                 license_type: None,
-                license_key: None,
                 expires_at: None,
                 verification_state: None,
                 verification_expires_at: None,
@@ -844,7 +859,6 @@ pub async fn restore_license(app: AppHandle) -> Result<LicenseStatus, String> {
                 }
 
                 let status = licensed_status(
-                    license_key,
                     LicenseVerificationState::Verified,
                     None,
                     Some(verification_expires_at),
@@ -877,7 +891,7 @@ pub async fn restore_license(app: AppHandle) -> Result<LicenseStatus, String> {
         }
         Err(_) => {
             log::warn!("License restore verification unavailable; preserving offline access");
-            let status = preserve_paid_entitlement(&app, license_key)?;
+            let status = preserve_paid_entitlement(&app)?;
             seed_runtime_license_cache(&app, &status).await;
             let app_state = app.state::<AppState>();
             if let Err(error) = app_state.recording_state.reset() {
@@ -988,7 +1002,6 @@ async fn activate_license_internal(
                 }
 
                 let status = licensed_status(
-                    license_key,
                     LicenseVerificationState::Verified,
                     None,
                     Some(verification_expires_at),
@@ -1293,7 +1306,6 @@ mod tests {
         assert!(matches!(failed, RuntimeLicenseCache::Failed));
 
         let recovered = licensed_status(
-            "VT-RECOVERED-TEST".to_string(),
             LicenseVerificationState::Verified,
             None,
             Some(Utc::now() + Duration::days(90)),
@@ -1303,10 +1315,6 @@ mod tests {
             panic!("successful reactivation must replace the failed state");
         };
         assert_eq!(cached.status.status, LicenseState::Licensed);
-        assert_eq!(
-            cached.status.license_key.as_deref(),
-            Some("VT-RECOVERED-TEST")
-        );
         assert!(cached.is_valid());
     }
 
@@ -1327,7 +1335,6 @@ mod tests {
 
         let deadline = Utc::now() + Duration::days(90);
         let status = licensed_status(
-            "VT-TEST-LICENSE".to_string(),
             verification_state_for_failures(3),
             Some("90 days offline remaining".to_string()),
             Some(deadline),
@@ -1344,12 +1351,7 @@ mod tests {
     #[test]
     fn verified_license_requires_revalidation_at_exact_deadline() {
         let deadline = Utc::now() + Duration::days(90);
-        let status = licensed_status(
-            "VT-TEST-LICENSE".to_string(),
-            LicenseVerificationState::Verified,
-            None,
-            Some(deadline),
-        );
+        let status = licensed_status(LicenseVerificationState::Verified, None, Some(deadline));
 
         assert!(!status.verification_window_expired(deadline - Duration::milliseconds(1)));
         assert!(status.verification_window_expired(deadline));
@@ -1380,5 +1382,146 @@ mod tests {
 
         assert_eq!(status.status, LicenseState::Licensed);
         assert_eq!(status.verification_state, None);
+    }
+
+    const OLD_KEY: &str = "VT-OLD-CACHED-KEY-1234";
+
+    fn mock_app(dir: &std::path::Path) -> tauri::App<tauri::test::MockRuntime> {
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.config_mut().identifier = dir.to_str().unwrap().to_string();
+        tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::default().build())
+            .build(context)
+            .unwrap()
+    }
+
+    fn cache_file(dir: &std::path::Path) -> serde_json::Value {
+        let text = std::fs::read_to_string(dir.join("cache")).expect("cache file is written");
+        assert!(!text.contains(OLD_KEY), "cache file holds the licence key");
+        assert!(
+            !text.contains("license_key"),
+            "cache file holds a licence key field"
+        );
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn the_status_returned_to_the_window_carries_no_key() {
+        let licensed = licensed_status(
+            LicenseVerificationState::Verified,
+            None,
+            Some(Utc::now() + Duration::days(90)),
+        );
+        let payload = serde_json::to_value(&licensed).unwrap();
+        assert_eq!(payload["status"], "licensed");
+        assert!(payload.get("license_key").is_none());
+    }
+
+    #[test]
+    fn the_cached_status_after_activation_holds_no_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = mock_app(dir.path());
+        let deadline = Utc::now() + Duration::days(OFFLINE_GRACE_PERIOD_DAYS);
+        cache_license_status(
+            app.handle(),
+            &licensed_status(LicenseVerificationState::Verified, None, Some(deadline)),
+        );
+
+        let file = cache_file(dir.path());
+        let status = &file[LICENSE_CACHE_KEY]["data"]["status"];
+        assert_eq!(status["status"], "licensed");
+        assert_eq!(status["verification_state"], "verified");
+    }
+
+    #[test]
+    fn an_old_cache_holding_the_key_is_scrubbed_and_still_grants_the_licence() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = mock_app(dir.path());
+        let deadline = Utc::now() + Duration::days(60);
+        let cached_at = Utc::now() - Duration::hours(1);
+        scache::set(
+            app.handle(),
+            LICENSE_CACHE_KEY,
+            serde_json::json!({
+                "status": {
+                    "status": "licensed",
+                    "trial_days_left": null,
+                    "license_type": "pro",
+                    "license_key": OLD_KEY,
+                    "expires_at": null,
+                    "verification_state": "verified",
+                    "verification_expires_at": deadline,
+                },
+                "cached_at": cached_at,
+            }),
+            Some(SetItemOptions {
+                ttl: Some(CACHE_TTL_HOURS * 60 * 60),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        let ttl_before = serde_json::from_str::<serde_json::Value>(
+            &std::fs::read_to_string(dir.path().join("cache")).unwrap(),
+        )
+        .unwrap()[LICENSE_CACHE_KEY]["__meta"]
+            .clone();
+
+        let cached: CachedLicenseStatus =
+            serde_json::from_value(read_license_status_cache(app.handle()).unwrap().unwrap())
+                .unwrap();
+        assert_eq!(cached.status.status, LicenseState::Licensed);
+        assert_eq!(
+            cached.status.verification_state,
+            Some(LicenseVerificationState::Verified)
+        );
+        assert_eq!(cached.status.verification_expires_at, Some(deadline));
+        assert_eq!(cached.cached_at, cached_at);
+        assert!(!cached.status.verification_window_expired(Utc::now()));
+
+        let file = cache_file(dir.path());
+        assert_eq!(file[LICENSE_CACHE_KEY]["__meta"], ttl_before);
+        assert_eq!(
+            file[LICENSE_CACHE_KEY]["data"]["status"]["status"],
+            "licensed"
+        );
+    }
+
+    #[test]
+    fn a_damaged_envelope_holding_the_key_is_scrubbed() {
+        let mut cached = serde_json::json!({
+            "__meta": { "cached_at": "not a time" },
+            "data": { "status": { "status": "licensed", "license_key": OLD_KEY } },
+        });
+        assert!(strip_license_key(&mut cached));
+        assert!(!cached.to_string().contains(OLD_KEY));
+        assert_eq!(cached["data"]["status"]["status"], "licensed");
+    }
+
+    #[test]
+    fn a_pre_envelope_cache_holding_the_key_is_scrubbed() {
+        use tauri_plugin_store::StoreExt;
+        let dir = tempfile::tempdir().unwrap();
+        let app = mock_app(dir.path());
+        let store = app.store("cache").unwrap();
+        store.set(
+            LICENSE_CACHE_KEY,
+            serde_json::json!({
+                "status": "licensed",
+                "trial_days_left": null,
+                "license_type": "pro",
+                "license_key": OLD_KEY,
+                "expires_at": null,
+            }),
+        );
+        store.save().unwrap();
+
+        let status: LicenseStatus =
+            serde_json::from_value(read_license_status_cache(app.handle()).unwrap().unwrap())
+                .unwrap();
+        assert_eq!(status.status, LicenseState::Licensed);
+        assert_eq!(
+            cache_file(dir.path())[LICENSE_CACHE_KEY]["status"],
+            "licensed"
+        );
     }
 }

@@ -49,7 +49,7 @@ export function TryStep({
 }) {
   const [waited, setWaited] = useState(!engineReady);
   if (!engineReady && !waited) setWaited(true);
-  const { listening, working, allowance, start, stop } = useFirstDictation(engineReady && !waited && !paused, holdToTalk, onResult);
+  const { listening, working, allowance, problem, dismissProblem, start, stop } = useFirstDictation(engineReady && !waited && !paused, holdToTalk, onResult);
   const micOff = microphone === "denied" || microphone === "restricted";
 
   if (waited) {
@@ -119,6 +119,20 @@ export function TryStep({
           </SecondaryButton>
         </div>
       ) : null}
+      {problem && !micOff ? (
+        <div role="alert" className="flex items-center gap-3 self-stretch rounded-[14px] bg-warn-bg px-4 py-3 text-left text-sm text-warn">
+          <p className="flex-1">{problem}</p>
+          <SecondaryButton
+            onClick={() => {
+              if (!holdToTalk) return void start();
+              dismissProblem();
+              document.getElementById("try-hold")?.focus();
+            }}
+          >
+            Try again
+          </SecondaryButton>
+        </div>
+      ) : null}
       <div
         tabIndex={0}
         aria-label="Try it here"
@@ -137,9 +151,18 @@ export function TryStep({
       {clickToTalk ? (
         holdToTalk ? (
           <QuietButton
+            id="try-hold"
             onPointerDown={() => void start()}
             onPointerUp={() => void stop()}
+            onPointerCancel={() => void stop()}
             onPointerLeave={() => { if (listening) void stop(); }}
+            onKeyDown={(event) => {
+              if ((event.key === " " || event.key === "Enter") && !event.repeat) {
+                event.preventDefault();
+                void start();
+              }
+            }}
+            onKeyUp={(event) => { if (event.key === " " || event.key === "Enter") void stop(); }}
           >
             Or press and hold here
           </QuietButton>
