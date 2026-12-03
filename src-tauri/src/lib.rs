@@ -339,6 +339,7 @@ pub use state::{
 /// Shared log filter predicate applied to every tauri_plugin_log target.
 /// Drops noisy third-party logs:
 /// - Audio crates (always): whisper_rs, cpal, rubato, hound, audio::level_meter
+/// - Symphonia crates (always): their probe and demuxers log bytes read from the file
 /// - HTTP/transport crates below Warn: h2, hyper, hyper_util, reqwest, tower
 fn log_filter_predicate(metadata: &log::Metadata) -> bool {
     let target = metadata.target();
@@ -348,6 +349,7 @@ fn log_filter_predicate(metadata: &log::Metadata) -> bool {
         || target.contains("cpal")
         || target.contains("rubato")
         || target.contains("hound")
+        || target.starts_with("symphonia")
     {
         return false;
     }
