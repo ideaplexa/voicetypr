@@ -5464,7 +5464,7 @@ async fn stop_recording_with_mode_at(
         log::info!("stop_recording during Starting: queueing pending stop after start");
         return Ok(String::new());
     }
-    let Some(_stop_guard) = StopInFlightGuard::try_acquire(app_state.stop_in_flight.clone()) else {
+    let Some(stop_guard) = StopInFlightGuard::try_acquire(app_state.stop_in_flight.clone()) else {
         log::debug!("stop_recording: a stop is already in flight; ignoring duplicate call");
         return Ok(String::new());
     };
@@ -5478,7 +5478,7 @@ async fn stop_recording_with_mode_at(
     // Update state to stopping
     log_state_transition("RECORDING", "recording", "stopping", true, None);
     start_cleanup::update_state(&app, task_generation, RecordingState::Stopping, None);
-    let mut finalizer = TakeFinalizer::arm(&app, task_generation);
+    let mut finalizer = TakeFinalizer::arm(&app, task_generation, stop_guard);
     // DO NOT request cancellation here - we want transcription to complete!
     // Cancellation should only happen in cancel_recording command
 
@@ -6225,7 +6225,7 @@ async fn stop_recording_with_mode_at(
             normalized_path
         }
     };
-    finalizer.holds(audio_path.clone());
+    finalizer.holds(audio_path.clone(), capture_files.clone());
 
     log_with_context(
         log::Level::Debug,
@@ -7307,7 +7307,6 @@ async fn stop_recording_with_mode_at(
         ),
     );
 
-    finalizer.settled();
     // Track the transcription task
     let app_state = app.state::<AppState>();
     if let Ok(mut task_guard) = app_state.transcription_task.lock() {
@@ -7318,6 +7317,7 @@ async fn stop_recording_with_mode_at(
         // Store the new task handle
         *task_guard = Some(task_handle);
     }
+    finalizer.settled();
 
     // Return immediately so front-end promise resolves before timeout
     Ok(String::new())
