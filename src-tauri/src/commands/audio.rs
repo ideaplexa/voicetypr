@@ -4594,6 +4594,9 @@ pub(crate) fn recording_license_state(
 }
 /// Pre-recording validation using the readiness state
 pub(super) async fn validate_recording_requirements(app: &AppHandle) -> Result<(), String> {
+    // The licence answers first, so a press before any trial always gets the
+    // trial ask, engine or not; the engine is checked once dictation is allowed.
+    validate_recording_license(app).await?;
     let validate_start = std::time::Instant::now();
     log::debug!("⏱️ [VALIDATE] starting recognition_availability_snapshot");
     let availability = crate::recognition_availability_snapshot(app).await;
@@ -4628,6 +4631,7 @@ pub(super) async fn validate_recording_requirements(app: &AppHandle) -> Result<(
         return Err(error_text.to_string());
     }
 
+    // Again after the readiness awaits, so a trial that ended meanwhile still stops this start.
     validate_recording_license(app).await
 }
 

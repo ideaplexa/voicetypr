@@ -19,7 +19,7 @@ use tauri::async_runtime::Mutex as AsyncMutex;
 /// Generation counter for tray menu updates to prevent race conditions.
 /// Each update increments this and checks if it's still current before applying.
 static TRAY_MENU_GENERATION: AtomicU64 = AtomicU64::new(0);
-static SETTINGS_SAVE_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
+pub(crate) static SETTINGS_SAVE_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};

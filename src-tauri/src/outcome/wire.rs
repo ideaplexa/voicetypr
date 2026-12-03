@@ -249,7 +249,8 @@ fn dashboard_event(outcome: &Outcome) -> Option<(&'static str, Value)> {
             json!({
                 "title": "Start your free trial",
                 "message": "Start your free trial here to dictate. If you already purchased a license, enter your key instead.",
-                "action": "restore"
+                "action": "restore",
+                "kind": "trial_not_started"
             }),
         ),
         Refusal::TrialEnded => (
@@ -257,7 +258,8 @@ fn dashboard_event(outcome: &Outcome) -> Option<(&'static str, Value)> {
             json!({
                 "title": "License Required",
                 "message": "No active license or trial was found. If you already purchased a license, re-enter your existing key here to activate it again.",
-                "action": "restore"
+                "action": "restore",
+                "kind": "trial_ended"
             }),
         ),
         Refusal::NoSource {

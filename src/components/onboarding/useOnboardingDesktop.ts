@@ -26,9 +26,11 @@ import type {
   ShortcutBinding,
   ShortcutSettings,
 } from "@/types/shortcuts";
-import { isCloudModel, isLocalModel, type ModelInfo } from "@/types";
+import { isCloudModel, isLocalModel, type AppSettings, type ModelInfo } from "@/types";
 import { useOfflinePreparation } from "@/components/onboarding/useOfflinePreparation";
 import type { StartingPolishStyle } from "@/components/onboarding/UseStep";
+import { forgetResumeStep, rememberResumeStep, savedResumeStep, walkSteps } from "@/components/onboarding/setupSteps";
+import { placeInForce, placeToApply, type Applied, type NativePlace, type PlaceOutcome } from "@/components/onboarding/placeExits";
 
 // Matches the backend default (FALLBACK_PRIMARY in commands/shortcuts.rs).
 const defaultHotkey = () => (isMacOS ? "Alt+Space" : "Control+Space");
@@ -50,7 +52,6 @@ function describeSaveError(error: unknown): { kind: string; message: string } {
   }
   return { kind: "unknown", message: "Voicetypr couldn’t save your shortcut." };
 }
-const REACHED_BUY = "onboarding_reached_buy";
 const NO_DOWNLOAD_ERRORS: Readonly<Record<string, string>> = Object.freeze({});
 
 export function useOnboardingDesktop({
@@ -63,7 +64,7 @@ export function useOnboardingDesktop({
   licenseStatus,
 }: OnboardingDesktopProps) {
   const needsTrial = licenseStatus?.status !== "licensed" && licenseStatus?.status !== "trial";
-  const { settings, updateSettings } = useSettings();
+  const { settings, updateSettings, inSaveQueue, adoptSaved } = useSettings();
   const preparation = useOfflinePreparation(modelManagement);
   const {
     permissionStatus: microphonePermissionStatus,
@@ -94,10 +95,8 @@ export function useOnboardingDesktop({
     isLoading,
   } = modelManagement;
 
-  // Closed at Buy or the trial page: the next launch reopens at Buy.
-  const [currentStep, setCurrentStep] = useState<Step>(() =>
-    previewStep ?? (localStorage.getItem(REACHED_BUY) ? "buy" : "promise"),
-  );
+  // Setup reopens where the user left it, by Finish later or by quitting.
+  const [currentStep, setCurrentStep] = useState<Step>(() => previewStep ?? savedResumeStep() ?? "promise");
   const [stepError, setStepError] = useState<string | null>(null);
   const [isReportOpen, setIsReportOpen] = useState(false);
   const [canOpenAnyway, setCanOpenAnyway] = useState(false);
@@ -106,40 +105,18 @@ export function useOnboardingDesktop({
     setCurrentStep(step);
   }, []);
   useEffect(() => {
-    if (currentStep === "buy" || currentStep === "trial") localStorage.setItem(REACHED_BUY, "true");
-  }, [currentStep]);
-  // The steps in order: the essentials, Polish, the first try and its result,
-  // a fork (go deeper or done for now), then Buy, and the trial's name and
-  // email only after "Start 7-day trial". A step that no longer applies is skipped.
+    if (!previewStep) rememberResumeStep(currentStep);
+  }, [currentStep, previewStep]);
+  // A step that no longer applies is passed over: Buy and the trial page with
+  // access, the trial page before "Start 7-day trial", and the deeper path
+  // unless the fork chose it.
   const [wantsTrial, setWantsTrial] = useState(false);
   const [wantsTour, setWantsTour] = useState(false);
   const [wantsUse, setWantsUse] = useState(false);
-  const steps: Step[] = [
-    "promise",
-    "source",
-    "language",
-    "engine",
-    "permissions",
-    "shortcut",
-    "polish",
-    "try",
-    "result",
-    "fork",
-    "use",
-    "tour",
-    "buy",
-    "trial",
-    "done",
-  ];
   const paid = (step: Step) => step === "buy" || step === "trial";
-  const skipped = (step: Step) =>
+  const passedOver = (step: Step) =>
     (paid(step) && !needsTrial) || (step === "trial" && !wantsTrial) || (step === "tour" && !wantsTour) || (step === "use" && !wantsUse);
-  const walk = (from: Step, by: 1 | -1): Step => {
-    for (let i = steps.indexOf(from) + by; i >= 0 && i < steps.length; i += by) {
-      if (!skipped(steps[i])) return steps[i];
-    }
-    return from;
-  };
+  const walk = (from: Step, by: 1 | -1) => walkSteps(from, by, passedOver);
   const after = (step: Step) => walk(step, 1);
   const before = (step: Step) => walk(step, -1);
   // Sharing is opt-in: the box starts unticked unless the user already chose.
@@ -169,10 +146,33 @@ export function useOnboardingDesktop({
   const routeChanges = useRef(0);
   // One route change at a time, in the order asked, so the backend ends on the newest choice.
   const routeQueue = useRef<Promise<unknown>>(Promise.resolve());
+  // The other computer the backend routes to: undefined until read, null for none.
+  const [appliedPeer, setAppliedPeer] = useState<string | null | undefined>(undefined);
   const setRoute = (serverId: string | null) => {
     routeChanges.current += 1;
-    if (serverId === null) intendedRoute.current = null;
     const next = routeQueue.current.catch(() => undefined).then(() => invoke("set_active_remote_server", { serverId }))
+      .then((result) => {
+        if (serverId === null) intendedRoute.current = null;
+        setAppliedPeer(serverId);
+        return result;
+      }, async (error: unknown) => {
+        // A failed change may still have moved the backend's route: show what it is now,
+        // but keep the route to fall back on, so a failed pick is never retried as its own rollback.
+        const live = await invoke<string | null>("get_active_remote_server").catch(() => undefined);
+        if (live !== undefined) setAppliedPeer(live ?? null);
+        throw error;
+      })
+      .finally(() => {
+        routeChanges.current += 1;
+      });
+    routeQueue.current = next;
+    return next;
+  };
+  // A place from Where, applied natively in the same queue as every other route change.
+  const applyPlace = (place: NativePlace) => {
+    routeChanges.current += 1;
+    const next = routeQueue.current.catch(() => undefined)
+      .then(() => invoke<PlaceOutcome>("apply_dictation_place", { place }))
       .finally(() => {
         routeChanges.current += 1;
       });
@@ -301,6 +301,7 @@ export function useOnboardingDesktop({
       if (choice === sourceChoice.current && changes === routeChanges.current && pendingRemoteNow.current === 0) {
         intendedRoute.current = activeServer;
         setActiveRemoteServerId(activeServer);
+        setAppliedPeer(activeServer);
       }
       setRemoteServers(allServers);
       setDiscoveredRemoteServers(discoveredCandidates);
@@ -352,13 +353,17 @@ export function useOnboardingDesktop({
   const [sourceRestored, setSourceRestored] = useState(false);
   useEffect(() => {
     let cancelled = false;
+    const changes = routeChanges.current;
     void invoke<string | null>("get_active_remote_server")
       .finally(() => {
         if (!cancelled) setSourceRestored(true);
       })
       .then((serverId) => {
+        // What the backend routes to is recorded whatever the radio shows meanwhile: it is
+        // the route a failed selection falls back to, unless a route change came after the read.
+        if (!cancelled) setAppliedPeer((known) => (known === undefined ? serverId ?? null : known));
+        if (!cancelled && changes === routeChanges.current) intendedRoute.current = serverId ?? null;
         if (!cancelled && serverId && sourceChoice.current === 0) {
-          intendedRoute.current = serverId;
           setActiveRemoteServerId(serverId);
           if (!sourceChosenByUser.current) {
             setSourceType("remote");
@@ -404,13 +409,8 @@ export function useOnboardingDesktop({
     sourceChosenByUser.current = true;
     sourceChoice.current += 1;
     if (nextSourceType !== "local") preparation.leaveLocal();
-    if (nextSourceType !== "remote") {
-      intendedRoute.current = null;
-      // A selection already sent would otherwise become the route behind this choice.
-      if (queuedRemote.current > 0) {
-        void setRoute(null).catch((error) => log.error("[OnboardingDesktop] Failed to clear the network route:", error));
-      }
-    }
+    // A radio click is a draft: it writes nothing and leaves the route to fall back on as it is.
+    // A selection still on its way lands as stale and puts that route back (activateRemote).
     setSourceType(nextSourceType);
   };
 
@@ -471,10 +471,11 @@ export function useOnboardingDesktop({
       // A source chosen while the key was saving stays chosen.
       if (choice === sourceChoice.current) await selectCloudModel(activeCloudProvider.modelName);
       setCloudModelSetup(null);
+      setStepError(null);
       toast.success(`${activeCloudProvider.providerName} connected`);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      toast.error(`Failed to connect ${activeCloudProvider.providerName}: ${message}`);
+      log.error(`Connecting a cloud provider failed (${describeSaveError(error).kind})`);
+      setStepError(`Voicetypr couldn’t connect ${activeCloudProvider.providerName}.`);
     } finally {
       setIsSavingCloudKey(false);
     }
@@ -657,7 +658,6 @@ export function useOnboardingDesktop({
       await updateSettings({
         hotkey: "",
         recording_mode: holdToTalk ? "push_to_talk" : "toggle",
-        onboarding_completed: false,
       });
     } else {
       // ── Combo / safe single-key path ──────────────────────────────────
@@ -679,7 +679,6 @@ export function useOnboardingDesktop({
       await updateSettings({
         hotkey,
         recording_mode: holdToTalk ? "push_to_talk" : "toggle",
-        onboarding_completed: false,
       });
     }
   };
@@ -700,7 +699,7 @@ export function useOnboardingDesktop({
 
   // With no saved shortcut the trigger engine binds this default anyway
   // (FALLBACK_PRIMARY), so it is saved explicitly and every screen shows the
-  // shortcut that actually works.
+  // shortcut that actually works. Resolves to whether it was saved.
   const chooseDefaultShortcut = async () => {
     const fallback = defaultHotkey();
     let saved = "";
@@ -714,12 +713,11 @@ export function useOnboardingDesktop({
           },
         });
       }
-      await updateSettings({ hotkey: fallback, recording_mode: "toggle", onboarding_completed: false });
+      await updateSettings({ hotkey: fallback, recording_mode: "toggle" });
       saved = fallback;
     } catch (error) {
-      // Still move on: a broken save never traps the user on this step.
+      // Still move on: a broken save never traps the user on this step; the next screen says so.
       log.error(`Saving the default shortcut failed (${describeSaveError(error).kind})`);
-      toast.error("Voicetypr couldn’t save a shortcut. Check it later in Settings → Shortcuts.");
     }
     setHotkeyHydrated(true);
     if (saved) {
@@ -747,6 +745,7 @@ export function useOnboardingDesktop({
     setStepError(null);
     // A late answer never undoes the user going Back meanwhile.
     setCurrentStep((step) => (step === "shortcut" ? after("shortcut") : step));
+    return Boolean(saved);
   };
 
   // Saves the privacy choice as it is now before leaving, so a box changed
@@ -784,7 +783,7 @@ export function useOnboardingDesktop({
 
 
       await updateSettings({ onboarding_completed: true }, { publishAfterSave: true });
-      localStorage.removeItem(REACHED_BUY);
+      forgetResumeStep();
       onComplete(open);
 
       try {
@@ -814,8 +813,7 @@ export function useOnboardingDesktop({
     if (!preparation.recommended) return false;
     const recommended = preparation.recommended;
     const pick = picks.current;
-    await setRoute(null);
-    setActiveRemoteServerId(null);
+    // The route was ended when This Mac was continued; starting a model never ends a route by itself.
     if (pick !== picks.current) return true;
     await preparation.prepare(recommended);
     return true;
@@ -888,6 +886,36 @@ export function useOnboardingDesktop({
         sourceChosenByUser.current = true;
         sourceChoice.current += 1;
         setSourceType(sourceType);
+        // The only exit from Where that writes (placeExits.ts): one native call applies
+        // the place and answers with what is in force, failure included.
+        const place = placeToApply("continue", sourceType);
+        if (place) {
+          let outcome: PlaceOutcome | undefined;
+          try {
+            // In turn with this window's saves: those queued before land first, and any queued
+            // meanwhile (a language save) builds its snapshot only after the engine is adopted.
+            outcome = await (inSaveQueue ?? ((work) => work()))(async () => {
+              const answer = await applyPlace(place);
+              // The engine as the backend saved it, on any outcome, taken without saving again.
+              adoptSaved?.({ current_model: answer.model, current_model_engine: answer.engine });
+              return answer;
+            });
+          } catch (error) {
+            log.error(`Leaving the source step failed (${describeSaveError(error).kind})`);
+          }
+          if (outcome) {
+            intendedRoute.current = outcome.peer;
+            setAppliedPeer(outcome.peer);
+            setActiveRemoteServerId(outcome.peer);
+          }
+          if (!outcome || outcome.failed) {
+            setStepError(outcome?.failed === "stop-cloud"
+              ? "Voicetypr couldn’t stop the cloud engine on this Mac."
+              : "Voicetypr couldn’t switch dictation away from the other computer.");
+            return;
+          }
+        }
+        setStepError(null);
       }
       if (currentStep === "language" && preparation.savingLanguage) return;
       setCurrentStep(after(currentStep));
@@ -907,19 +935,51 @@ export function useOnboardingDesktop({
     setActiveRemoteServerId(null);
   };
 
+  // What the backend has in force, for placeWrites and the screen after an exit that writes nothing.
+  const appliedOf = (peer: string | null, saved: Pick<AppSettings, "current_model" | "current_model_engine">): Applied => ({
+    known: true,
+    peer,
+    // A local model that isn't ready runs nothing, so it counts as none.
+    engine: isCloudEngine(saved.current_model_engine ?? "") ? "cloud"
+      : saved.current_model && isModelReady(saved.current_model) ? "local" : "none",
+  });
+  const applied: Applied = appliedPeer === undefined || !settings ? { known: false } : appliedOf(appliedPeer, settings);
+  // Picks not yet sent no longer apply; a key save or peer selection in flight lands as stale.
+  const dropPicks = () => {
+    sourceChoice.current += 1;
+    picks.current += 1;
+  };
+  // A download started here takes over on arrival only when nothing else is in force to replace.
+  const somethingInForce = applied.known && (applied.peer !== null || applied.engine !== "none");
+  // Skip and Back: drop picks (and a download's takeover of what is in force) and show the
+  // place in force, read again so a computer chosen from the tray meanwhile is never missed.
+  const restorePlace = async () => {
+    dropPicks();
+    const live = await invoke<string | null>("get_active_remote_server").catch(() => undefined);
+    const peer = live === undefined ? appliedPeer ?? null : live ?? null;
+    if (live !== undefined) {
+      // What is in force now is also what a later failed pick falls back to.
+      setAppliedPeer(peer);
+      intendedRoute.current = peer;
+      setActiveRemoteServerId(peer);
+    }
+    const now: Applied = settings ? appliedOf(peer, settings) : applied;
+    if (now.known && (now.peer !== null || now.engine !== "none")) preparation.leaveLocal();
+    const inForce = placeInForce(now);
+    if (inForce) setSourceType(inForce);
+    return now;
+  };
+
   const handleBack = async () => {
     if (pendingRemoteNow.current > 0) return;
+    // Back only moves: a place picked on Where applies on Continue, never on the way back.
     if (currentStep === "source") {
-      try {
-        await leaveSource();
-      } catch (error) {
-        log.error("Failed to leave the source step:", error);
-        toast.error("Couldn’t switch where dictation runs. Try again.");
-        return;
-      }
+      await restorePlace();
       setCurrentStep(before("source"));
       return;
     }
+    // A key save or peer selection still on its way from Engine no longer applies.
+    if (currentStep === "engine") dropPicks();
     if (currentStep === "use") setWantsUse(false);
     setStepError(null);
     setCurrentStep(before(currentStep));
@@ -1070,6 +1130,16 @@ export function useOnboardingDesktop({
     // Hidden while the shortcut editor captures keys, so Report a problem never
     // opens behind an editor that swallows typing.
     stepError: isEditingHotkey ? null : stepError,
+    /** Names why the step on screen failed; its notice offers the way on. */
+    failStep: setStepError,
+    /** What is in force; an exit other than Continue writes nothing and shows it again (placeExits.ts). */
+    applied,
+    restorePlace,
+    /** Finish later: picks in flight stop applying, and nothing on screen changes on the way out. */
+    leavePlace: () => {
+      dropPicks();
+      if (somethingInForce) preparation.leaveLocal();
+    },
     isReportOpen,
     onReportOpenChange: setIsReportOpen,
     onOpenAnyway: canOpenAnyway && onOpenAnyway ? () => void openAnyway() : undefined,

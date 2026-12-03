@@ -1,7 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { toast } from "sonner";
 import type { LicenseStatus, ModelInfo } from "@/types";
 import { OnboardingDesktop } from "./OnboardingDesktop";
 import type { OnboardingDesktopProps } from "./onboardingTypes";
@@ -9,6 +8,7 @@ import type { OnboardingDesktopProps } from "./onboardingTypes";
 const {
   invokeMock,
   updateSettingsMock,
+  adoptSavedMock,
   onCompleteMock,
   onCompletionStartMock,
   onCompletionErrorMock,
@@ -19,6 +19,7 @@ const {
 } = vi.hoisted(() => ({
   invokeMock: vi.fn(),
   updateSettingsMock: vi.fn(),
+  adoptSavedMock: vi.fn(),
   onCompleteMock: vi.fn(),
   onCompletionStartMock: vi.fn(),
   onCompletionErrorMock: vi.fn(),
@@ -64,6 +65,7 @@ vi.mock("@/contexts/SettingsContext", () => ({
   useSettings: () => ({
     settings: settingsView.current,
     updateSettings: updateSettingsMock,
+    adoptSaved: adoptSavedMock,
   }),
 }));
 
@@ -253,6 +255,8 @@ beforeEach(() => {
         return Promise.resolve([]);
       case "get_active_remote_server":
         return Promise.resolve(null);
+      case "apply_dictation_place":
+        return Promise.resolve({ failed: null, peer: null, cloud: false, model: "base.en", engine: "whisper" });
       case "set_active_remote_server":
       case "set_global_shortcut":
         return Promise.resolve(true);
@@ -404,6 +408,8 @@ describe("OnboardingDesktop", () => {
           return Promise.resolve([]);
         case "get_active_remote_server":
           return Promise.resolve(null);
+        case "apply_dictation_place":
+          return Promise.resolve({ failed: null, peer: null, cloud: false, model: "base.en", engine: "whisper" });
         case "set_active_remote_server":
         case "set_global_shortcut":
           return Promise.resolve(true);
@@ -476,6 +482,8 @@ describe("OnboardingDesktop", () => {
           return Promise.resolve([server]);
         case "get_active_remote_server":
           return Promise.resolve(null);
+        case "apply_dictation_place":
+          return Promise.resolve({ failed: null, peer: null, cloud: false, model: "base.en", engine: "whisper" });
         case "check_remote_server_status":
           return Promise.resolve(server);
         case "set_active_remote_server":
@@ -539,6 +547,8 @@ describe("OnboardingDesktop", () => {
           return Promise.resolve([]);
         case "get_active_remote_server":
           return Promise.resolve(null);
+        case "apply_dictation_place":
+          return Promise.resolve({ failed: null, peer: null, cloud: false, model: "base.en", engine: "whisper" });
         case "get_shortcut_settings":
           return Promise.resolve({ bindings: [existingHold] });
         case "set_active_remote_server":
@@ -607,6 +617,7 @@ describe("OnboardingDesktop", () => {
       resolveActiveRemote = resolve;
     });
     invokeMock.mockImplementation((command: string) => {
+      if (command === "apply_dictation_place") return Promise.resolve({ failed: null, peer: null, cloud: false, model: "base.en", engine: "whisper" });
       if (command === "get_audio_devices") return Promise.resolve([]);
       if (command === "get_active_remote_server") return activeRemote;
       if (command === "discover_remote_servers" || command === "list_remote_servers") {
@@ -659,6 +670,7 @@ describe("OnboardingDesktop", () => {
       resolveActiveRemote = resolve;
     });
     invokeMock.mockImplementation((command: string) => {
+      if (command === "apply_dictation_place") return Promise.resolve({ failed: null, peer: null, cloud: false, model: "base.en", engine: "whisper" });
       if (command === "get_audio_devices") return Promise.resolve([]);
       if (command === "get_active_remote_server") return activeRemote;
       if (command === "discover_remote_servers" || command === "list_remote_servers") {
@@ -695,7 +707,7 @@ describe("OnboardingDesktop", () => {
     expect(await screen.findByRole("heading", { name: /let voicetypr hear you/i })).toBeInTheDocument();
   });
 
-  it("stops using the network computer when the user picks this Mac and goes back", async () => {
+  it("Back from Where keeps the computer in use and drops the pick never continued", async () => {
     const base = invokeMock.getMockImplementation();
     invokeMock.mockImplementation((command: string, ...rest: unknown[]) =>
       command === "get_active_remote_server" ? Promise.resolve("remote-1") : base?.(command, ...rest),
@@ -706,7 +718,81 @@ describe("OnboardingDesktop", () => {
     await waitFor(() => expect(screen.getByRole("radio", { name: /^another computer/i })).toHaveAttribute("aria-checked", "true"));
     await user.click(screen.getByRole("radio", { name: /^on this Mac/i }));
     await user.click(screen.getByRole("button", { name: /^back$/i }));
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("set_active_remote_server", { serverId: null }));
+    await user.click(screen.getByRole("button", { name: "Finish later" }));
+    await waitFor(() => expect(onCompleteMock).toHaveBeenCalledWith("home"));
+    expect(invokeMock).not.toHaveBeenCalledWith("set_active_remote_server", expect.anything());
+    expect(updateSettingsMock).not.toHaveBeenCalledWith(expect.objectContaining({ current_model: expect.anything() }));
+  });
+
+  it("Skip on Where keeps the computer the backend routes to, even after a radio click during the read", async () => {
+    const base = invokeMock.getMockImplementation();
+    let answer: (id: string | null) => void = () => {};
+    const read = new Promise<string | null>((resolve) => { answer = resolve; });
+    invokeMock.mockImplementation((command: string, ...rest: unknown[]) =>
+      command === "get_active_remote_server" ? read : base?.(command, ...rest),
+    );
+    const user = userEvent.setup();
+    renderOnboarding();
+    await openSource(user);
+    await user.click(screen.getByRole("radio", { name: /cloud, with your key/i }));
+    await act(async () => answer("remote-1"));
+    await user.click(await screen.findByRole("button", { name: /^skip for now/i }));
+    await screen.findByRole("heading", { name: "Which language do you speak?" });
+    expect(invokeMock).not.toHaveBeenCalledWith("set_active_remote_server", { serverId: null });
+    await user.click(screen.getByRole("button", { name: /^continue$/i }));
+    expect(await screen.findByRole("heading", { name: "Use another computer on your network" })).toBeInTheDocument();
+  });
+
+  it("stops using the network computer as soon as Continue accepts this Mac", async () => {
+    const base = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation((command: string, ...rest: unknown[]) =>
+      command === "get_active_remote_server" ? Promise.resolve("remote-1") : base?.(command, ...rest),
+    );
+    const user = userEvent.setup();
+    renderOnboarding();
+    await openSource(user);
+    await waitFor(() => expect(screen.getByRole("radio", { name: /^another computer/i })).toHaveAttribute("aria-checked", "true"));
+    await user.click(screen.getByRole("radio", { name: /^on this Mac/i }));
+    await user.click(screen.getByRole("button", { name: /^continue$/i }));
+    await screen.findByRole("heading", { name: "Which language do you speak?" });
+    expect(invokeMock).toHaveBeenCalledWith("apply_dictation_place", { place: "this-computer" });
+    expect(invokeMock).not.toHaveBeenCalledWith("set_active_remote_server", expect.anything());
+  });
+
+  it("Continue on another computer reads and writes nothing on the way to Engine", async () => {
+    const user = userEvent.setup();
+    renderOnboarding();
+    await openSource(user);
+    await user.click(screen.getByRole("radio", { name: /^another computer/i }));
+    const before = invokeMock.mock.calls.length;
+    await user.click(screen.getByRole("button", { name: /^continue$/i }));
+    await screen.findByRole("heading", { name: "Which language do you speak?" });
+    const sent = invokeMock.mock.calls.slice(before).map(([command]) => command);
+    expect(sent).not.toContain("get_settings");
+    expect(sent).not.toContain("set_active_remote_server");
+    expect(updateSettingsMock).not.toHaveBeenCalled();
+  });
+
+  it("stays on Where with the reason when the native step can't end the route, never keeping a stopped cloud", async () => {
+    settingsState.current_model = "soniox";
+    settingsState.current_model_engine = "soniox";
+    const base = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation((command: string, ...rest: unknown[]) =>
+      command === "apply_dictation_place"
+        ? Promise.resolve({ failed: "end-route", peer: "remote-1", cloud: false, model: "", engine: "whisper" })
+        : base?.(command, ...rest),
+    );
+    const user = userEvent.setup();
+    renderOnboarding();
+    await openSource(user);
+    await user.click(screen.getByRole("radio", { name: /^on this Mac/i }));
+    await user.click(screen.getByRole("button", { name: /^continue$/i }));
+    expect(await screen.findByText("Voicetypr couldn’t switch dictation away from the other computer.")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Which language do you speak?" })).toBeNull();
+    // The native step stopped the cloud before failing; this window takes that as saved,
+    // without saving again, so Finish later can't restore the cloud.
+    expect(adoptSavedMock).toHaveBeenCalledWith({ current_model: "", current_model_engine: "whisper" });
+    expect(updateSettingsMock).not.toHaveBeenCalledWith(expect.objectContaining({ current_model: expect.anything() }));
   });
 
   it("lists the models on the source step and downloads the one picked there", async () => {
@@ -836,6 +922,8 @@ describe("OnboardingDesktop", () => {
           ]);
         case "get_active_remote_server":
           return Promise.resolve(null);
+        case "apply_dictation_place":
+          return Promise.resolve({ failed: null, peer: null, cloud: false, model: "base.en", engine: "whisper" });
         case "check_remote_server_status":
           return Promise.resolve({
             id: args?.serverId ?? "remote-1",
@@ -888,6 +976,7 @@ describe("OnboardingDesktop", () => {
     const slow: Record<string, ReturnType<typeof deferred>> = { a: deferred(), b: deferred() };
     const base = invokeMock.getMockImplementation();
     invokeMock.mockImplementation((command: string, args?: { serverId?: string | null }) => {
+      if (command === "apply_dictation_place") return Promise.resolve({ failed: null, peer: null, cloud: false, model: "base.en", engine: "whisper" });
       if (command === "list_remote_servers") return Promise.resolve([peer("a", "Studio Mac"), peer("b", "Office Mac")]);
       if (command === "check_remote_server_status") return Promise.resolve(peer(args?.serverId ?? "a", args?.serverId === "b" ? "Office Mac" : "Studio Mac"));
       if (command === "set_active_remote_server" && args?.serverId) return slow[args.serverId].promise;
@@ -913,6 +1002,7 @@ describe("OnboardingDesktop", () => {
     const adding = deferred();
     const base = invokeMock.getMockImplementation();
     invokeMock.mockImplementation((command: string, args?: unknown) => {
+      if (command === "apply_dictation_place") return Promise.resolve({ failed: null, peer: null, cloud: false, model: "base.en", engine: "whisper" });
       if (command === "discover_remote_servers") {
         return Promise.resolve([{ name: "Studio Mac", host: "10.0.0.9", port: 47842, model: "parakeet-tdt-0.6b-v2", auth_required: false, machine_id: "m-1" }]);
       }
@@ -940,6 +1030,7 @@ describe("OnboardingDesktop", () => {
     const slow: Record<string, ReturnType<typeof deferred>> = { a: deferred(), x: deferred() };
     const base = invokeMock.getMockImplementation();
     invokeMock.mockImplementation((command: string, args?: { serverId?: string | null }) => {
+      if (command === "apply_dictation_place") return Promise.resolve({ failed: null, peer: null, cloud: false, model: "base.en", engine: "whisper" });
       if (command === "list_remote_servers") return Promise.resolve([peer("x", "Home Mac"), peer("a", "Studio Mac"), peer("b", "Office Mac")]);
       if (command === "get_active_remote_server") return Promise.resolve("x");
       if (command === "check_remote_server_status") return Promise.resolve(peer(args?.serverId ?? "x", "Peer"));
@@ -988,6 +1079,7 @@ describe("OnboardingDesktop", () => {
     const adding = deferred();
     const base = invokeMock.getMockImplementation();
     invokeMock.mockImplementation((command: string, args?: unknown) => {
+      if (command === "apply_dictation_place") return Promise.resolve({ failed: null, peer: null, cloud: false, model: "base.en", engine: "whisper" });
       if (command === "discover_remote_servers") {
         return Promise.resolve([{ name: "Studio Mac", host: "10.0.0.9", port: 47842, model: "parakeet-tdt-0.6b-v2", auth_required: false, machine_id: "m-1" }]);
       }
@@ -1242,6 +1334,7 @@ describe("OnboardingDesktop", () => {
       resolveAnalytics = resolve;
     });
     invokeMock.mockImplementation((command: string) => {
+      if (command === "apply_dictation_place") return Promise.resolve({ failed: null, peer: null, cloud: false, model: "base.en", engine: "whisper" });
       if (command === "set_telemetry_consent") return analyticsPersisted;
       if (command === "discover_remote_servers" || command === "list_remote_servers" || command === "get_audio_devices") {
         return Promise.resolve([]);
@@ -1277,6 +1370,7 @@ describe("OnboardingDesktop", () => {
   it("keeps onboarding recoverable when saving the sharing choice fails", async () => {
     const user = userEvent.setup();
     invokeMock.mockImplementation((command: string) => {
+      if (command === "apply_dictation_place") return Promise.resolve({ failed: null, peer: null, cloud: false, model: "base.en", engine: "whisper" });
       if (command === "set_telemetry_consent") {
         return Promise.reject(new Error("analytics consent store unavailable"));
       }
@@ -1367,7 +1461,7 @@ describe("OnboardingDesktop", () => {
       }
       await toShortcut(user);
       expect(screen.getByRole("radio", { name: /^press to start, press to stop/i })).toHaveAttribute("aria-checked", "true");
-      expect(screen.queryByRole("button", { name: /skip for now/i })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /skip for now/i })).toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: /^continue$/i }));
       expect(await screen.findByRole("heading", { name: "Let AI tidy your words" })).toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: /^continue$/i }));
@@ -1379,7 +1473,7 @@ describe("OnboardingDesktop", () => {
       expect(screen.getByRole("progressbar", { name: "Setup progress" })).toHaveAttribute("aria-valuenow", "9");
       await user.click(screen.getByRole("button", { name: /^continue$/i }));
       for (let step = 0; step < 7; step++) {
-        expect(await screen.findByRole("button", { name: "Skip the tour" })).toBeInTheDocument();
+        expect(await screen.findByRole("button", { name: /skip for now/i })).toBeInTheDocument();
         await user.click(screen.getByRole("button", { name: /^next$/i }));
       }
       await screen.findByRole("heading", { name: /welcome back/i });
@@ -1461,6 +1555,13 @@ describe("OnboardingDesktop", () => {
       expect(screen.queryByRole("heading", { name: "Try it for real" })).not.toBeInTheDocument();
 
       modelManagement.downloadProgress = {};
+      modelManagement.verifyingModels = new Set(["base.en"]);
+      rerender();
+      expect(screen.getByText("Checking Parakeet. This happens once, and you can try it the moment it’s done.")).toBeInTheDocument();
+      expect(screen.queryByText(/isn’t connected yet/)).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Try it" })).toBeDisabled();
+      modelManagement.verifyingModels = new Set<string>();
+
       Object.assign(modelManagement, { downloadErrors: { "base.en": "error sending request: connection reset" } });
       view.rerender(
         <OnboardingDesktop
@@ -1469,8 +1570,10 @@ describe("OnboardingDesktop", () => {
           modelManagement={modelManagement as never}
         />,
       );
-      expect(screen.getByRole("alert")).toHaveTextContent("The download stopped.");
-      expect(screen.getByText("Parakeet · download stopped")).toBeInTheDocument();
+      expect(screen.getByRole("alert")).toHaveTextContent("The download stopped. The connection dropped. Check your internet and try again.");
+      expect(screen.getByText("Parakeet has to finish downloading before you can try it.")).toBeInTheDocument();
+      expect(screen.queryByText(/still downloading/)).not.toBeInTheDocument();
+      expect(screen.queryByText("Parakeet · download stopped")).not.toBeInTheDocument();
       expect(screen.queryByText(/connection reset/)).not.toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: /retry/i }));
       expect(modelManagement.downloadModel).toHaveBeenCalledTimes(2);
@@ -1602,7 +1705,7 @@ describe("OnboardingDesktop", () => {
     await user.click(await screen.findByRole("button", { name: /^set your style and see what else it does/i }));
     await screen.findByRole("heading", { name: "What will you mostly dictate?" });
     await user.click(screen.getByRole("button", { name: /^continue$/i }));
-    await user.click(await screen.findByRole("button", { name: "Skip the tour" }));
+    await user.click(await screen.findByRole("button", { name: /skip for now/i }));
     expect(await screen.findByRole("heading", { name: "Keep talking like that, everywhere" })).toBeInTheDocument();
     expect(screen.getByText("You said it. Voicetypr typed it.")).toBeInTheDocument();
     expect(screen.getByText("um so Friday at three")).toBeInTheDocument();
@@ -1976,13 +2079,17 @@ describe("OnboardingDesktop", () => {
       expect(screen.queryByRole("button", { name: /^back$/i })).not.toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: /recheck/i }));
       expect(recheck).toHaveBeenCalledTimes(1);
+      // Never held: the app opens, where dictation without a trial is refused with its reason.
+      await user.click(screen.getByRole("button", { name: "Finish later" }));
+      await waitFor(() => expect(onCompleteMock).toHaveBeenCalledWith("home"));
+      expect(localStorage.getItem("setup_resume_step")).toBe("buy");
     });
 
     it("reopens at Buy after the window closed there, and forgets it once onboarding completes", async () => {
       const user = userEvent.setup();
       const first = renderOnboarding({ licenseStatus: { status: "none" }, onStartTrial: vi.fn().mockResolvedValue(null) });
       await reachBuy(user);
-      expect(localStorage.getItem("onboarding_reached_buy")).not.toBeNull();
+      expect(localStorage.getItem("setup_resume_step")).toBe("buy");
       first.unmount();
 
       renderOnboarding({ licenseStatus: { status: "none" }, onStartTrial: vi.fn().mockResolvedValue(null) });
@@ -1992,7 +2099,7 @@ describe("OnboardingDesktop", () => {
       await user.click(screen.getByRole("button", { name: "Start trial" }));
       await user.click(await screen.findByRole("button", { name: "Start using Voicetypr" }));
       await waitFor(() => expect(onCompleteMock).toHaveBeenCalledTimes(1));
-      expect(localStorage.getItem("onboarding_reached_buy")).toBeNull();
+      expect(localStorage.getItem("setup_resume_step")).toBeNull();
     });
   });
 
@@ -2012,7 +2119,7 @@ describe("OnboardingDesktop", () => {
       const user = userEvent.setup();
       renderOnboarding();
       await reachTour(user);
-      await user.click(screen.getByRole("button", { name: "Skip the tour" }));
+      await user.click(screen.getByRole("button", { name: /skip for now/i }));
       await screen.findByRole("heading", { name: "Welcome back" });
       await user.click(screen.getByRole("button", { name: "See what Voicetypr can do" }));
       await waitFor(() => expect(onCompleteMock).toHaveBeenCalledWith("capabilities"));
@@ -2028,7 +2135,7 @@ describe("OnboardingDesktop", () => {
       expect(await screen.findByRole("heading", { name: "Say “new line”" })).toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: /^back$/i }));
       expect(await screen.findByRole("button", { name: "Opens after setup" })).toBeInTheDocument();
-      await user.click(screen.getByRole("button", { name: "Skip the tour" }));
+      await user.click(screen.getByRole("button", { name: /skip for now/i }));
       await screen.findByRole("heading", { name: "Welcome back" });
       await user.click(screen.getByRole("button", { name: "Start using Voicetypr" }));
       await waitFor(() => expect(onCompleteMock).toHaveBeenCalledWith("dictionary"));
@@ -2038,7 +2145,7 @@ describe("OnboardingDesktop", () => {
       const user = userEvent.setup();
       renderOnboarding({ licenseStatus: { status: "none" } });
       await reachTour(user);
-      await user.click(screen.getByRole("button", { name: "Skip the tour" }));
+      await user.click(screen.getByRole("button", { name: /skip for now/i }));
       expect(await screen.findByRole("heading", { name: "Keep talking like that, everywhere" })).toBeInTheDocument();
     });
   });
@@ -2140,14 +2247,15 @@ describe("OnboardingDesktop", () => {
       await waitFor(() => expect(onCompleteMock).toHaveBeenCalledWith("polish"));
     });
 
-    it("says so when the switch couldn't be saved", async () => {
-      const toastError = vi.spyOn(toast, "error");
+    it("says so on the step when the switch couldn't be saved, and offers to skip it", async () => {
       const user = userEvent.setup();
       renderOnboarding();
       await reachPolish(user);
       updateSettingsMock.mockImplementationOnce(() => Promise.reject(new Error("disk")));
       await user.click(screen.getByRole("switch", { name: "Clean up what I say" }));
-      await waitFor(() => expect(toastError).toHaveBeenCalledWith("Couldn’t save the Polish switch. Try again."));
+      expect(await screen.findByRole("alert")).toHaveTextContent("Voicetypr couldn’t save the Polish switch.");
+      await user.click(screen.getByRole("button", { name: "Skip this step" }));
+      expect(await screen.findByRole("heading", { name: "Try it for real" })).toBeInTheDocument();
     });
   });
 
@@ -2244,6 +2352,195 @@ describe("OnboardingDesktop", () => {
       await screen.findByRole("heading", { name: "What will you mostly dictate?" });
       await user.click(screen.getByRole("button", { name: /^back$/i }));
       await screen.findByRole("heading", { name: "That’s the essentials" });
+    });
+  });
+
+  describe("every step can be skipped or left for later", () => {
+    const skipForNow = async (user: User) => user.click(screen.getByRole("button", { name: /^skip for now/i }));
+    const PERMISSIONS = "Let Voicetypr hear you and type for you";
+
+    it("Skip on Where keeps dictation where it runs and drops a pick never continued", async () => {
+      const user = userEvent.setup();
+      renderOnboarding();
+      await openSource(user);
+      await user.click(screen.getByRole("radio", { name: /cloud, with your key/i }));
+      await skipForNow(user);
+      await screen.findByRole("heading", { name: "Which language do you speak?" });
+      await user.click(screen.getByRole("button", { name: /^continue$/i }));
+      expect(await screen.findByRole("heading", { name: "Choose a model for this Mac" })).toBeInTheDocument();
+    });
+
+    it("Skip on the language keeps the language on screen", async () => {
+      const user = userEvent.setup();
+      renderOnboarding();
+      await openSource(user);
+      await user.click(screen.getByRole("button", { name: /^continue$/i }));
+      await screen.findByRole("heading", { name: "Which language do you speak?" });
+      await skipForNow(user);
+      expect(await screen.findByRole("heading", { name: ENGINE_HEADING })).toBeInTheDocument();
+      expect(updateSettingsMock).not.toHaveBeenCalledWith(expect.objectContaining({ speech_language: expect.anything() }));
+    });
+
+    it("Skip on a cloud provider with no key writes nothing and says no model is in force", async () => {
+      settingsState.current_model = "";
+      const user = userEvent.setup();
+      renderOnboarding();
+      await openSource(user);
+      await pickSource(user, /cloud, with your key/i);
+      expect(screen.getByRole("button", { name: /^continue$/i })).toBeDisabled();
+      const before = invokeMock.mock.calls.length;
+      await skipForNow(user);
+      expect(await screen.findByRole("heading", { name: PERMISSIONS })).toBeInTheDocument();
+      expect(screen.getByText("No model yet. Home shows it until you choose one.")).toBeInTheDocument();
+      expect(invokeMock.mock.calls.slice(before).map(([command]) => command)).not.toContain("set_active_remote_server");
+      expect(updateSettingsMock).not.toHaveBeenCalledWith(expect.objectContaining({ current_model: expect.anything() }));
+    });
+
+    it("Skip on Engine keeps another computer in force over a cloud engine, never falling to the cloud", async () => {
+      settingsState.current_model = "soniox";
+      settingsState.current_model_engine = "soniox";
+      const base = invokeMock.getMockImplementation();
+      invokeMock.mockImplementation((command: string, ...rest: unknown[]) =>
+        command === "get_active_remote_server" ? Promise.resolve("remote-1") : base?.(command, ...rest),
+      );
+      const user = userEvent.setup();
+      renderOnboarding();
+      await openSource(user);
+      await waitFor(() => expect(screen.getByRole("radio", { name: /^another computer/i })).toHaveAttribute("aria-checked", "true"));
+      await user.click(screen.getByRole("button", { name: /^continue$/i }));
+      await screen.findByRole("heading", { name: "Which language do you speak?" });
+      await user.click(screen.getByRole("button", { name: /^continue$/i }));
+      await screen.findByRole("heading", { name: "Use another computer on your network" });
+      await skipForNow(user);
+      expect(await screen.findByRole("heading", { name: PERMISSIONS })).toBeInTheDocument();
+      expect(invokeMock).not.toHaveBeenCalledWith("set_active_remote_server", expect.anything());
+      expect(updateSettingsMock).not.toHaveBeenCalledWith(expect.objectContaining({ current_model: expect.anything() }));
+    });
+
+    it("a denied microphone says why beside its recovery, Skip moves on, and the next screen says it is still off", async () => {
+      permissionState.microphone = "denied";
+      const user = userEvent.setup();
+      renderOnboarding();
+      await reachSetup(user);
+      expect(screen.getByRole("button", { name: /^continue$/i })).toBeDisabled();
+      expect(await screen.findByText(/The microphone is off for Voicetypr\. Switch it on in System Settings\./)).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByRole("button", { name: "Open System Settings" })).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: /^skip for now/i }));
+      expect(await screen.findByRole("heading", { name: "Your shortcut" })).toBeInTheDocument();
+      expect(screen.getByText(/microphone is still off for Voicetypr/)).toBeInTheDocument();
+    });
+
+    it("Skip on the shortcut saves the default and names it on the next screen", async () => {
+      const user = userEvent.setup();
+      renderOnboarding();
+      await reachSetup(user);
+      await toShortcut(user);
+      await skipForNow(user);
+      expect(await screen.findByRole("heading", { name: "Let AI tidy your words" })).toBeInTheDocument();
+      expect(invokeMock).toHaveBeenCalledWith("set_global_shortcut", { shortcut: "Alt+Space" });
+      expect(updateSettingsMock).toHaveBeenCalledWith(expect.objectContaining({ hotkey: "Alt+Space", recording_mode: "toggle" }));
+      expect(screen.getByText(/^Your shortcut is .*Space\. Change it any time in Settings → Shortcuts\.$/)).toBeInTheDocument();
+    });
+
+    it("Skip on the shortcut still moves on when no shortcut can be saved, and says so", async () => {
+      const base = invokeMock.getMockImplementation();
+      invokeMock.mockImplementation((command: string, args?: unknown) =>
+        command === "set_global_shortcut" ? Promise.reject("Failed to register") : base?.(command, args));
+      const user = userEvent.setup();
+      renderOnboarding();
+      await reachSetup(user);
+      await toShortcut(user);
+      await skipForNow(user);
+      expect(await screen.findByRole("heading", { name: "Let AI tidy your words" })).toBeInTheDocument();
+      expect(screen.getByText("Voicetypr couldn’t save or check a shortcut. Set one in Settings → Shortcuts.")).toBeInTheDocument();
+    });
+
+    it("Skip on Polish keeps the switch as it is", async () => {
+      const user = userEvent.setup();
+      renderOnboarding();
+      await reachPolish(user);
+      await skipForNow(user);
+      expect(await screen.findByRole("heading", { name: "Try it for real" })).toBeInTheDocument();
+      expect(updateSettingsMock).not.toHaveBeenCalledWith(expect.objectContaining({ builtin_polish_enabled: expect.anything() }), expect.anything());
+    });
+
+    it("Skip on the style keeps today's style and goes on to the tour", async () => {
+      const user = userEvent.setup();
+      renderOnboarding();
+      await reachPolish(user);
+      await user.click(screen.getByRole("button", { name: /^continue$/i }));
+      await skipForNow(user);
+      await user.click(await screen.findByRole("button", { name: /^set your style and see what else it does/i }));
+      await screen.findByRole("heading", { name: "What will you mostly dictate?" });
+      await skipForNow(user);
+      expect(await screen.findByRole("button", { name: /^next$/i })).toBeInTheDocument();
+      expect(invokeMock).not.toHaveBeenCalledWith("update_enhancement_options", expect.anything());
+      expect(updateSettingsMock).not.toHaveBeenCalledWith(expect.objectContaining({ starting_polish_style: expect.anything() }));
+    });
+
+    it("Finish later opens the app on Home and remembers the step", async () => {
+      const user = userEvent.setup();
+      renderOnboarding();
+      await reachSetup(user);
+      await toShortcut(user);
+      await user.click(screen.getByRole("button", { name: "Finish later" }));
+      await waitFor(() => expect(onCompleteMock).toHaveBeenCalledWith("home"));
+      expect(updateSettingsMock).toHaveBeenCalledWith({ onboarding_completed: true }, { publishAfterSave: true });
+      expect(localStorage.getItem("setup_resume_step")).toBe("shortcut");
+    });
+
+    it("Finish later applies nothing Continue hasn't: the engine stays as it was", async () => {
+      const user = userEvent.setup();
+      renderOnboarding();
+      await openSource(user);
+      await user.click(screen.getByRole("radio", { name: /cloud, with your key/i }));
+      await user.click(screen.getByRole("button", { name: "Finish later" }));
+      await waitFor(() => expect(onCompleteMock).toHaveBeenCalledWith("home"));
+      expect(invokeMock).not.toHaveBeenCalledWith("set_active_remote_server", expect.anything());
+      expect(updateSettingsMock).not.toHaveBeenCalledWith(expect.objectContaining({ current_model: expect.anything() }));
+      expect(localStorage.getItem("setup_left_for_later")).toBe("1");
+    });
+
+    it("reopens on the step that asks for what this session knew", async () => {
+      localStorage.setItem("setup_resume_step", "try");
+      renderOnboarding();
+      expect(await screen.findByRole("heading", { name: "Try it for real" })).toBeInTheDocument();
+    });
+
+    it("offers Skip on Where only once the place in force has been read", async () => {
+      const base = invokeMock.getMockImplementation();
+      let answer: (id: string | null) => void = () => {};
+      invokeMock.mockImplementation((command: string, ...rest: unknown[]) =>
+        command === "get_active_remote_server" ? new Promise((resolve) => { answer = resolve; }) : base?.(command, ...rest),
+      );
+      const user = userEvent.setup();
+      renderOnboarding();
+      await openSource(user);
+      expect(screen.queryByRole("button", { name: /skip/i })).toBeNull();
+      await act(async () => answer("remote-1"));
+      expect(await screen.findByRole("button", { name: /skip/i })).toBeInTheDocument();
+    });
+
+    it("opens the app for this session when leaving for later can't be saved", async () => {
+      const onOpenAnyway = vi.fn();
+      const user = userEvent.setup();
+      renderOnboarding({ onOpenAnyway });
+      await openSource(user);
+      updateSettingsMock.mockImplementationOnce(() => Promise.reject(new Error("disk")));
+      await user.click(screen.getByRole("button", { name: "Finish later" }));
+      await waitFor(() => expect(onOpenAnyway).toHaveBeenCalledTimes(1));
+      expect(onCompleteMock).not.toHaveBeenCalled();
+      expect(onCompletionErrorMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("offers Finish later but no skip on Buy, where the choice is the user's own", async () => {
+      const user = userEvent.setup();
+      renderOnboarding({ licenseStatus: { status: "none" } });
+      await finishSetup(user);
+      expect(await screen.findByRole("heading", { name: "Keep talking like that, everywhere" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Finish later" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /^skip for now/i })).not.toBeInTheDocument();
     });
   });
 });

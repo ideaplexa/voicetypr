@@ -1478,6 +1478,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             test_remote_connection,
             test_remote_server,
             set_active_remote_server,
+            commands::place::apply_dictation_place,
             get_active_remote_server,
             transcribe_remote,
             refresh_remote_servers,
