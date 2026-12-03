@@ -27,7 +27,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::cloud_stt::common::SttError;
-use crate::cloud_stt::deepgram::is_nova3;
+use crate::cloud_stt::deepgram::{is_nova3, keeps_filler_words};
 use crate::cloud_stt::deepgram_rt::{DeepgramRtFolder, DeepgramRtPartial, DeepgramRtResponse};
 
 /// Deepgram realtime WebSocket endpoint — SAME origin as the REST API
@@ -189,6 +189,10 @@ fn build_listen_url(config: &DeepgramStreamConfig) -> Result<reqwest::Url, SttEr
         q.append_pair("channels", &config.channels.to_string());
         q.append_pair("interim_results", "true");
         q.append_pair("smart_format", "true");
+        q.append_pair("mip_opt_out", "true");
+        if keeps_filler_words(config.language.as_deref()) {
+            q.append_pair("filler_words", "true");
+        }
         if is_nova3(&config.model) {
             for term in &config.keyterms {
                 q.append_pair("keyterm", term);
@@ -420,12 +424,36 @@ mod tests {
         assert_eq!(key_of("channels").as_deref(), Some("1"));
         assert_eq!(key_of("interim_results").as_deref(), Some("true"));
         assert_eq!(key_of("smart_format").as_deref(), Some("true"));
+        assert_eq!(key_of("mip_opt_out").as_deref(), Some("true"));
 
-        // Language omitted when empty/None.
+        // Language omitted when empty/None, and Deepgram's filler default kept.
         assert!(key_of("language").is_none());
+        assert!(key_of("filler_words").is_none());
 
         // API key is NOT in the URL.
         assert!(!url.as_str().contains("secret-key"));
+    }
+
+    #[test]
+    fn build_listen_url_keeps_filler_words_outside_english() {
+        let url_for = |language: &str| {
+            build_listen_url(&DeepgramStreamConfig {
+                model: "nova-3".to_string(),
+                api_key: "k".to_string(),
+                sample_rate: 16_000,
+                channels: 1,
+                language: Some(language.to_string()),
+                keyterms: vec![],
+            })
+            .unwrap()
+        };
+        let fillers = |url: &reqwest::Url| {
+            url.query_pairs()
+                .find(|(k, _)| k == "filler_words")
+                .map(|(_, v)| v.to_string())
+        };
+        assert_eq!(fillers(&url_for("de")).as_deref(), Some("true"));
+        assert_eq!(fillers(&url_for("en")), None);
     }
 
     #[test]

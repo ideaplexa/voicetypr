@@ -1,11 +1,9 @@
 //! Island problem events and recovery policies. Never serialize provider errors.
-use crate::commands::audio::{
-    current_recording_generation, RecordingLicenseState, TranscriptionFailure,
-};
+use crate::commands::audio::{RecordingLicenseState, TranscriptionFailure};
 use crate::transcription::{engines::ActiveEngineSelection, error::TranscriptionErrorCode};
 use crate::AppState;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tauri::{AppHandle, Emitter, Manager};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -34,6 +32,7 @@ pub enum BlockedKind {
     LicenseCheckFailed,
     LicenseVerifyRequired,
     TrialEnded,
+    TrialNotStarted,
     NoEngine,
     CloudKeyMissing,
     CloudKeyRejected,
@@ -92,85 +91,16 @@ pub enum Note {
         reason: crate::insertion::voice_keys::SkipReason,
     },
 }
+/// The `dictation-note` wire shape. Only `crate::outcome` sends it.
 #[derive(Clone, Serialize)]
-struct NoteEvent {
-    generation: u64,
+pub(crate) struct NoteEvent {
+    pub(crate) generation: u64,
     #[serde(flatten)]
-    note: Note,
-}
-#[derive(Clone, Serialize)]
-struct BlockedEvent {
-    generation: u64,
-    kind: BlockedKind,
-    action: IslandAction,
+    pub(crate) note: Note,
 }
 /// Enumerated withdrawal, scoped to the take. Never contains capture context.
 pub fn withdraw_live_mic_silent(app: &AppHandle, generation: u64) {
     crate::commands::pill_feedback::withdraw_live_mic_silent(app, generation);
-}
-pub fn note(app: &AppHandle, generation: u64, note: Note) {
-    if matches!(&note, Note::MicDropped { .. }) {
-        crate::telemetry::capture_error(
-            "audio_device_failed",
-            crate::telemetry::ErrorContext {
-                generation: Some(generation),
-                ..Default::default()
-            },
-        );
-    }
-    if !crate::commands::audio::recording_generation_is_stale(generation) {
-        if let Some(kind) = serde_json::to_value(&note)
-            .ok()
-            .and_then(|v| v.get("kind").and_then(|v| v.as_str()).map(str::to_owned))
-        {
-            crate::observability::emit(
-                "island_state",
-                vec![("state", kind.into())],
-                Some(generation),
-            );
-        }
-        crate::commands::pill_feedback::send(
-            app,
-            "dictation-note",
-            serde_json::to_value(NoteEvent { generation, note }).unwrap(),
-        );
-    }
-}
-pub fn blocked(app: &AppHandle, generation: u64, kind: BlockedKind, action: IslandAction) {
-    if !crate::commands::audio::recording_generation_is_stale(generation) {
-        crate::observability::emit(
-            "dictation_blocked",
-            vec![("kind", serde_json::to_value(kind).unwrap())],
-            Some(generation),
-        );
-        crate::menu::runtime::blocked(app, kind, action);
-        crate::commands::pill_feedback::cancel_terminal_hide(generation);
-        crate::commands::pill_feedback::send(
-            app,
-            "dictation-blocked",
-            serde_json::to_value(BlockedEvent {
-                generation,
-                kind,
-                action,
-            })
-            .unwrap(),
-        );
-    }
-}
-pub fn mic_blocked(app: &AppHandle, generation: u64, error: &str) {
-    crate::telemetry::capture_error("audio_device_failed", crate::telemetry::current_context());
-    let error = error.to_ascii_lowercase();
-    let (kind, action) = if error.contains("permission") || error.contains("access") {
-        (
-            BlockedKind::MicPermissionDenied,
-            IslandAction::OpenMicSettings,
-        )
-    } else if error.contains("busy") || error.contains("in use") {
-        (BlockedKind::MicBusy, IslandAction::ChooseMic)
-    } else {
-        (BlockedKind::MicMissing, IslandAction::ChooseMic)
-    };
-    blocked(app, generation, kind, action);
 }
 pub fn polish_reason(error: &crate::ai::error::AiProviderError) -> PolishReason {
     use crate::ai::error::AiProviderError;
@@ -181,19 +111,6 @@ pub fn polish_reason(error: &crate::ai::error::AiProviderError) -> PolishReason 
         _ => PolishReason::Error,
     }
 }
-pub fn too_short<R: Runtime>(app: &AppHandle<R>, generation: u64, hold: bool) {
-    crate::observability::emit(
-        "island_state",
-        vec![("state", "recording_too_short".into())],
-        Some(generation),
-    );
-    crate::commands::pill_feedback::send(
-        app,
-        "recording-too-short",
-        serde_json::json!({"generation":generation,"mode":if hold {"hold"} else {"toggle"}}),
-    );
-}
-
 /// User-initiated navigation is the only place recovery may activate a window.
 #[tauri::command]
 pub async fn island_action(app: AppHandle, action: IslandAction) -> Result<(), String> {
@@ -242,11 +159,21 @@ async fn island_action_inner(
             crate::commands::permissions::open_accessibility_settings()
         }
         _ => {
+            // The pill's Open carries the same pre-trial kind as the refusal, so the app answers alike.
+            let trial_not_started = matches!(action, IslandAction::OpenLicense)
+                && matches!(
+                    &*app.state::<AppState>().license_cache.read().await,
+                    crate::commands::license::RuntimeLicenseCache::Ready(cached)
+                        if cached.status.status == crate::license::LicenseState::None
+                );
             match action {
                 IslandAction::OpenLicense => app.emit_to(
                     "main",
                     "license-required",
-                    serde_json::json!({"action":"restore"}),
+                    serde_json::json!({
+                        "action": "restore",
+                        "kind": if trial_not_started { "trial_not_started" } else { "trial_ended" }
+                    }),
                 ),
                 IslandAction::OpenStorage => app.emit_to(
                     "main",
@@ -294,22 +221,6 @@ pub fn polish_was_guarded(result: &crate::writing::WritingResult) -> bool {
                 .any(|op| op.kind == crate::writing::WritingOperationKind::FinalGuard))
 }
 
-pub fn emit_visible_main<S: serde::Serialize + Clone>(
-    app: &AppHandle,
-    event: &str,
-    payload: S,
-) -> Result<(), tauri::Error> {
-    if app
-        .get_webview_window("main")
-        .and_then(|w| w.is_visible().ok())
-        .unwrap_or(false)
-    {
-        app.emit_to("main", event, payload)
-    } else {
-        Ok(())
-    }
-}
-
 pub fn recovery_for_failure(
     failure: &TranscriptionFailure,
     selection: &ActiveEngineSelection,
@@ -351,7 +262,9 @@ pub fn recovery_for_failure(
 }
 
 pub async fn validate_recording_license(app: &AppHandle) -> Result<(), String> {
+    use crate::outcome::{present_now, Outcome, Refusal};
     // Wait only while startup is checking. Never bypass invalid/expired licenses.
+    crate::license::trial_clock::observe(app);
     let app_state = app.state::<AppState>();
     let license_state =
         crate::license::recording_readiness::wait_for_recording_license(&app_state.license_cache)
@@ -360,80 +273,38 @@ pub async fn validate_recording_license(app: &AppHandle) -> Result<(), String> {
     match license_state {
         RecordingLicenseState::CheckFailed => {
             log::warn!("Recording blocked: license check failed; recovery required");
-            let message = "License check failed. Open License and retry, or re-enter your existing license key to activate it again.";
-            blocked(
-                app,
-                current_recording_generation(),
-                BlockedKind::LicenseCheckFailed,
-                IslandAction::RecheckLicense,
-            );
-            let _ = emit_visible_main(
-                app,
-                "license-required",
-                serde_json::json!({
-                    "title": "License Check Failed",
-                    "message": message,
-                    "action": "restore"
-                }),
-            );
-            return Err(message.to_string());
+            present_now(app, Outcome::Refused(Refusal::LicenseCheckFailed));
+            Err("License check failed. Open License and retry, or re-enter your existing license key to activate it again.".to_string())
         }
         RecordingLicenseState::VerificationRequired => {
             log::warn!("Recording blocked: offline license verification window has ended");
-            blocked(
-                app,
-                current_recording_generation(),
-                BlockedKind::LicenseVerifyRequired,
-                IslandAction::RecheckLicense,
-            );
-            let _ = emit_visible_main(
-                app,
-                "license-required",
-                serde_json::json!({
-                    "title": "License Verification Required",
-                    "message": "Connect to the internet and revalidate your license to continue recording.",
-                    "action": "revalidate"
-                }),
-            );
-            return Err("License verification required to record".to_string());
+            present_now(app, Outcome::Refused(Refusal::LicenseVerifyRequired));
+            Err("License verification required to record".to_string())
         }
         RecordingLicenseState::Blocked => {
             log::warn!("Recording blocked: no active license or trial");
-
-            blocked(
-                app,
-                current_recording_generation(),
-                BlockedKind::TrialEnded,
-                IslandAction::OpenLicense,
+            let trial_not_started = matches!(
+                &*app_state.license_cache.read().await,
+                crate::commands::license::RuntimeLicenseCache::Ready(cached)
+                    if cached.status.status == crate::license::LicenseState::None
             );
-
-            let _ = emit_visible_main(
+            present_now(
                 app,
-                "license-required",
-                serde_json::json!({
-                    "title": "License Required",
-                    "message": "No active license or trial was found. If you already purchased a license, re-enter your existing key here to activate it again.",
-                    "action": "restore"
+                Outcome::Refused(if trial_not_started {
+                    Refusal::TrialNotStarted
+                } else {
+                    Refusal::TrialEnded
                 }),
             );
-            return Err("License required to record".to_string());
+            Err("License required to record".to_string())
         }
-        RecordingLicenseState::Ready => {}
+        RecordingLicenseState::Ready => Ok(()),
         RecordingLicenseState::Loading => {
             log::warn!("Recording blocked: license cache not initialized yet");
-            blocked(
-                app,
-                current_recording_generation(),
-                BlockedKind::StartingUp,
-                IslandAction::RecheckLicense,
-            );
-            return Err(
-                "License status is still loading. Please try again in a moment.".to_string(),
-            );
+            present_now(app, Outcome::Refused(Refusal::LicenseLoading));
+            Err("License status is still loading. Please try again in a moment.".to_string())
         }
     }
-
-    Ok(())
 }
 
 #[cfg(test)]

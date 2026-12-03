@@ -69,9 +69,9 @@ pub fn handle(app: &AppHandle, id: &str) {
     tauri::async_runtime::spawn(async move {
         if run(app.clone(), &id).await.is_err() {
             if id == "dictate" {
-                crate::commands::island_notice::notice(
+                crate::outcome::present_now(
                     &app,
-                    crate::commands::island_notice::NoticeKind::RecordingFailed,
+                    crate::outcome::Outcome::StartFailed(crate::outcome::StartFailure::Other),
                 );
             }
             // Keep error payloads content-free, including clipboard/plugin errors.
@@ -311,7 +311,6 @@ mod tests {
             status: LicenseState::Licensed,
             trial_days_left: None,
             license_type: None,
-            license_key: None,
             expires_at: None,
             verification_state: None,
             verification_expires_at: None,

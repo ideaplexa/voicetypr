@@ -132,7 +132,8 @@ fn project(s: &Snapshot) -> QuickOptions {
     }
     let caps = shortcut_keys(&s.shortcut);
     let mut mic = choices("microphones", "System default");
-    mic.current = crate::pill::context::mic_display_name(&mic.current);
+    mic.current = super::model::mic_in_use(s)
+        .unwrap_or_else(|| crate::pill::context::mic_display_name(&mic.current));
     let mic_ok = !s.devices.is_empty();
     let language_options = super::model::language_options(s)
         .iter()

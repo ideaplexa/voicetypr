@@ -36,7 +36,7 @@ describe("UI preview platform", () => {
     expect(osPlugin.arch()).toBe(os.arch);
     expect(isMacOS).toBe(platform === "macos");
     expect(isWindows).toBe(platform === "windows");
-    expect(fixtures.validate_microphone_selection).toBe(false);
+    expect(fixtures.get_audio_devices).toContain(fixtures.get_current_audio_device);
     expect(fixtures.get_audio_devices).toContain(
       (fixtures.get_settings as { selected_microphone: string }).selected_microphone,
     );

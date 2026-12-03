@@ -1130,11 +1130,10 @@ async fn wait_for_cleanup_progress(
 /// Content-free island blocker; dashboard feedback only if already visible.
 async fn notify_storage_limit(app: &AppHandle, generation: u64) {
     use tauri::{Emitter, Manager};
-    crate::recording::island::blocked(
+    crate::outcome::present(
         app,
-        generation,
-        crate::recording::island::BlockedKind::SonioxStorageFull,
-        crate::recording::island::IslandAction::OpenStorage,
+        crate::outcome::Scope::take(generation),
+        crate::outcome::Outcome::Refused(crate::outcome::Refusal::SonioxStorageFull),
     );
     if !app
         .get_webview_window("main")

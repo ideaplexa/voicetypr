@@ -4,6 +4,8 @@ import type { AIProviderConfig, AIProviderModel, AgentCliProbe } from "@/types/p
 import {
   AGENT_CLI_DEFAULT_LABEL,
   CLI_DEFAULT_MODEL_VALUE,
+  cliDefaultUnavailable,
+  currentModelFor,
   fallbackAgentCliDefault,
   defaultAgentCliReasoning,
   getAgentCliProbeState,
@@ -62,6 +64,8 @@ export interface ProviderRowViewModel {
   hasKey: boolean;
   isSelected: boolean;
   selectedModel: string;
+  /** pi/omp have no model Polish can run, so the user chooses one of the latest. */
+  needsLatestModel: boolean;
   modelSelectValue: string | undefined;
   modelPickerGroups: ModelPickerGroup[];
   selectedModelItem: ModelPickerItem | null;
@@ -121,22 +125,30 @@ export function buildProviderRowViewModel(props: ProviderRowProps): ProviderRowV
   const isSelected = aiSettings.provider === provider.id;
   const hasSelectedProviderModel =
     Object.prototype.hasOwnProperty.call(aiSettings.modelsByProvider, provider.id) || isSelected;
-  const selectedModel = provider.isCustom
-    ? aiSettings.modelsByProvider.custom || customModelName
-    : Object.prototype.hasOwnProperty.call(aiSettings.modelsByProvider, provider.id)
-      ? aiSettings.modelsByProvider[provider.id]
-      : aiSettings.provider === provider.id
-        ? aiSettings.model
-        : "";
   const discoveredModels = getDisplayModels(provider.id);
-  const defaultAgentCliModel = agentCli
+  const currentModel = provider.isCustom
+    ? aiSettings.modelsByProvider.custom || customModelName
+    : currentModelFor(
+        provider.id,
+        Object.prototype.hasOwnProperty.call(aiSettings.modelsByProvider, provider.id)
+          ? aiSettings.modelsByProvider[provider.id]
+          : aiSettings.provider === provider.id
+            ? aiSettings.model
+            : "",
+        discoveredModels,
+      );
+  const needsLatestModel = currentModel === null;
+  const selectedModel = currentModel ?? "";
+  const defaultAgentCliModel = agentCli && !cliDefaultUnavailable(provider.id, discoveredModels)
     ? (discoveredModels.find(isDefaultAgentCliModel) ?? fallbackAgentCliDefault(provider.id))
     : undefined;
   const models =
     defaultAgentCliModel && !discoveredModels.some(isDefaultAgentCliModel)
       ? [defaultAgentCliModel, ...discoveredModels]
       : discoveredModels;
-  const modelSelectValue = hasSelectedProviderModel
+  const modelSelectValue = needsLatestModel
+    ? undefined
+    : hasSelectedProviderModel
     ? toModelSelectValue(selectedModel)
     : defaultAgentCliModel
       ? CLI_DEFAULT_MODEL_VALUE
@@ -150,7 +162,7 @@ export function buildProviderRowViewModel(props: ProviderRowProps): ProviderRowV
   const modelPickerItems = modelPickerGroups.flatMap((group) => group.items);
   const selectedModelItem =
     modelPickerItems.find((item) => item.value === modelSelectValue) ??
-    (selectedModel
+    (selectedModel && !needsLatestModel
       ? toPickerItem(provider.id, {
           id: selectedModel,
           name: humanizeModelId(selectedModel),
@@ -196,6 +208,7 @@ export function buildProviderRowViewModel(props: ProviderRowProps): ProviderRowV
     hasKey,
     isSelected,
     selectedModel,
+    needsLatestModel,
     modelSelectValue,
     modelPickerGroups,
     selectedModelItem,

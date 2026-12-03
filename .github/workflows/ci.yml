@@ -229,7 +229,7 @@ jobs:
         run: pnpm build
 
       - name: Rust tests (Intel compile-only)
-        run: cd src-tauri && cargo test --no-run
+        run: cd src-tauri && cargo test --workspace --no-run
 
       - name: Clippy
         run: cd src-tauri && cargo clippy --workspace --all-targets -- -D warnings

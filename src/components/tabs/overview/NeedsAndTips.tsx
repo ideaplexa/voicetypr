@@ -1,5 +1,5 @@
 import type { ComponentType } from "react";
-import { AudioLines, BadgeCheck, BookA, Download, Mic, RotateCcw, ShieldAlert, Sparkles } from "lucide-react";
+import { AudioLines, BadgeCheck, BookA, Compass, Download, Mic, RotateCcw, ShieldAlert, Sparkles } from "lucide-react";
 import { Button } from "@/components/settings/SettingsButton";
 import type { NeedRow, TipRow } from "@/lib/home-needs";
 
@@ -10,6 +10,7 @@ const needIcons: Record<NeedRow["icon"], ComponentType<{ className?: string }>> 
   microphone: Mic,
   accessibility: ShieldAlert,
   source: AudioLines,
+  setup: Compass,
 };
 const tipIcons: Record<TipRow["id"], ComponentType<{ className?: string }>> = { polish: Sparkles, dictionary: BookA };
 

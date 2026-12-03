@@ -7,3 +7,4 @@ pub mod onboarding_logger;
 pub(crate) mod reset_directory;
 pub mod ring_log;
 pub mod system_monitor;
+pub mod window_fit;

@@ -20,7 +20,6 @@ fn ready() -> RuntimeLicenseCache {
         status: LicenseState::Licensed,
         trial_days_left: None,
         license_type: None,
-        license_key: None,
         expires_at: None,
         verification_state: None,
         verification_expires_at: None,
