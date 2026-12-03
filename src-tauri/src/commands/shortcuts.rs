@@ -388,18 +388,18 @@ fn replace_primary(
             // Dispatch resolves an id to its first installed row, so the written
             // row keeps its id only while no other row shares it.
             let unique_id = |index: usize| {
-                let id = &next.bindings[index].id;
+                let id = next.bindings[index].id.trim();
                 (!next
                     .bindings
                     .iter()
                     .enumerate()
-                    .any(|(other, binding)| other != index && &binding.id == id))
-                .then(|| id.clone())
+                    .any(|(other, binding)| other != index && binding.id.trim() == id))
+                .then(|| next.bindings[index].id.clone())
             };
             let id = reuse.and_then(unique_id).unwrap_or_else(|| {
                 let mut id = crate::trigger::mapping::ONBOARDING_PRIMARY_ID.to_string();
                 let mut suffix = 2;
-                while next.bindings.iter().any(|binding| binding.id == id) {
+                while next.bindings.iter().any(|binding| binding.id.trim() == id) {
                     id = format!(
                         "{}-{suffix}",
                         crate::trigger::mapping::ONBOARDING_PRIMARY_ID
@@ -1309,6 +1309,29 @@ mod primary_replacement_tests {
         assert_eq!(reenabled.bindings[0], custom);
         assert!(reenabled.bindings[1].enabled);
         assert_records_on_dispatch(&reenabled, 1);
+
+        let mut padded = bare(
+            "onboarding-primary-hold",
+            ShortcutAction::HoldToRecord,
+            true,
+        );
+        padded.id = " onboarding-primary-hold ".into();
+        let (_, _, saved) = replace_primary(
+            "",
+            "toggle",
+            &ShortcutSettings {
+                bindings: vec![custom.clone(), padded],
+            },
+            &request(
+                PrimaryShortcutKind::BareModifier,
+                "alt:right",
+                PrimaryShortcutMode::Hold,
+            ),
+        )
+        .unwrap();
+        assert_eq!(saved.bindings[0], custom);
+        assert_ne!(saved.bindings[1].id.trim(), custom.id);
+        assert_records_on_dispatch(&saved, 1);
     }
 
     /// Dispatch looks an id up by its first match; the saved modifier's id must

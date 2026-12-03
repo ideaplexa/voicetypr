@@ -144,6 +144,7 @@ pub(crate) fn combo_is_authoritative(hotkey: &str) -> bool {
 /// Ids the primary-shortcut writer mints for its lone-modifier row:
 /// `onboarding-primary-hold`, or `onboarding-primary-hold-N` when that id was taken.
 pub(crate) fn is_onboarding_primary_id(id: &str) -> bool {
+    let id = id.trim();
     id == ONBOARDING_PRIMARY_ID
         || id
             .strip_prefix(ONBOARDING_PRIMARY_ID)
