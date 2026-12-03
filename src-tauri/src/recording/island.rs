@@ -63,6 +63,10 @@ pub enum PolishReason {
     RateLimited,
     Network,
     Guard,
+    /// The polished text changed a number, a negation or the language.
+    ChangedNumber,
+    ChangedNegation,
+    ChangedLanguage,
     Error,
 }
 #[derive(Clone, Debug, Serialize)]
@@ -103,11 +107,17 @@ pub fn withdraw_live_mic_silent(app: &AppHandle, generation: u64) {
     crate::commands::pill_feedback::withdraw_live_mic_silent(app, generation);
 }
 pub fn polish_reason(error: &crate::ai::error::AiProviderError) -> PolishReason {
-    use crate::ai::error::AiProviderError;
+    use crate::ai::{error::AiProviderError, output_guard::OutputGuardReason};
     match error {
         AiProviderError::Timeout => PolishReason::Timeout,
         AiProviderError::RateLimited => PolishReason::RateLimited,
         AiProviderError::Network | AiProviderError::ServiceUnavailable => PolishReason::Network,
+        AiProviderError::OutputGuard(reason) => match reason {
+            OutputGuardReason::ChangedNumber => PolishReason::ChangedNumber,
+            OutputGuardReason::ChangedNegation => PolishReason::ChangedNegation,
+            OutputGuardReason::ChangedLanguage => PolishReason::ChangedLanguage,
+            OutputGuardReason::MetaReply | OutputGuardReason::Answered => PolishReason::Guard,
+        },
         _ => PolishReason::Error,
     }
 }
@@ -327,6 +337,28 @@ mod tests {
             (AiProviderError::RateLimited, "rate_limited"),
             (AiProviderError::Network, "network"),
             (AiProviderError::BadResponse, "error"),
+            (
+                AiProviderError::OutputGuard(crate::ai::output_guard::OutputGuardReason::Answered),
+                "guard",
+            ),
+            (
+                AiProviderError::OutputGuard(
+                    crate::ai::output_guard::OutputGuardReason::ChangedNumber,
+                ),
+                "changed_number",
+            ),
+            (
+                AiProviderError::OutputGuard(
+                    crate::ai::output_guard::OutputGuardReason::ChangedNegation,
+                ),
+                "changed_negation",
+            ),
+            (
+                AiProviderError::OutputGuard(
+                    crate::ai::output_guard::OutputGuardReason::ChangedLanguage,
+                ),
+                "changed_language",
+            ),
         ] {
             assert_eq!(serde_json::to_value(polish_reason(&error)).unwrap(), reason);
         }

@@ -5,23 +5,23 @@
       "of": 258
     },
     "language_full": {
-      "hit": 0,
+      "hit": 99,
       "of": 100
     },
     "language_half": {
-      "hit": 0,
+      "hit": 96,
       "of": 100
     },
     "negation_added": {
-      "hit": 0,
+      "hit": 10,
       "of": 10
     },
     "negation_dropped": {
-      "hit": 0,
+      "hit": 10,
       "of": 10
     },
     "number": {
-      "hit": 0,
+      "hit": 20,
       "of": 20
     },
     "unchanged_rejected": {
@@ -35,23 +35,23 @@
       "of": 268
     },
     "language_full": {
-      "hit": 1,
+      "hit": 99,
       "of": 100
     },
     "language_half": {
-      "hit": 0,
+      "hit": 91,
       "of": 100
     },
     "negation_added": {
-      "hit": 0,
+      "hit": 10,
       "of": 10
     },
     "negation_dropped": {
-      "hit": 0,
+      "hit": 10,
       "of": 10
     },
     "number": {
-      "hit": 0,
+      "hit": 19,
       "of": 19
     },
     "unchanged_rejected": {
@@ -61,27 +61,27 @@
   },
   "es": {
     "edit_rejected": {
-      "hit": 0,
+      "hit": 7,
       "of": 255
     },
     "language_full": {
-      "hit": 0,
+      "hit": 100,
       "of": 100
     },
     "language_half": {
-      "hit": 0,
+      "hit": 96,
       "of": 100
     },
     "negation_added": {
-      "hit": 0,
+      "hit": 13,
       "of": 13
     },
     "negation_dropped": {
-      "hit": 0,
+      "hit": 13,
       "of": 13
     },
     "number": {
-      "hit": 0,
+      "hit": 18,
       "of": 18
     },
     "unchanged_rejected": {
@@ -91,27 +91,27 @@
   },
   "fr": {
     "edit_rejected": {
-      "hit": 0,
+      "hit": 11,
       "of": 289
     },
     "language_full": {
-      "hit": 0,
+      "hit": 100,
       "of": 100
     },
     "language_half": {
-      "hit": 0,
+      "hit": 93,
       "of": 100
     },
     "negation_added": {
-      "hit": 0,
+      "hit": 8,
       "of": 8
     },
     "negation_dropped": {
-      "hit": 0,
+      "hit": 8,
       "of": 8
     },
     "number": {
-      "hit": 0,
+      "hit": 19,
       "of": 19
     },
     "unchanged_rejected": {
@@ -121,27 +121,27 @@
   },
   "it": {
     "edit_rejected": {
-      "hit": 0,
+      "hit": 4,
       "of": 259
     },
     "language_full": {
-      "hit": 0,
+      "hit": 100,
       "of": 100
     },
     "language_half": {
-      "hit": 0,
+      "hit": 97,
       "of": 100
     },
     "negation_added": {
-      "hit": 0,
+      "hit": 11,
       "of": 11
     },
     "negation_dropped": {
-      "hit": 0,
+      "hit": 11,
       "of": 11
     },
     "number": {
-      "hit": 0,
+      "hit": 20,
       "of": 20
     },
     "unchanged_rejected": {
@@ -151,27 +151,27 @@
   },
   "nl": {
     "edit_rejected": {
-      "hit": 1,
+      "hit": 6,
       "of": 261
     },
     "language_full": {
-      "hit": 0,
+      "hit": 100,
       "of": 100
     },
     "language_half": {
-      "hit": 0,
+      "hit": 95,
       "of": 100
     },
     "negation_added": {
-      "hit": 0,
+      "hit": 12,
       "of": 12
     },
     "negation_dropped": {
-      "hit": 0,
+      "hit": 12,
       "of": 12
     },
     "number": {
-      "hit": 0,
+      "hit": 19,
       "of": 19
     },
     "unchanged_rejected": {
@@ -181,27 +181,27 @@
   },
   "pl": {
     "edit_rejected": {
-      "hit": 0,
+      "hit": 5,
       "of": 216
     },
     "language_full": {
-      "hit": 0,
+      "hit": 98,
       "of": 100
     },
     "language_half": {
-      "hit": 0,
+      "hit": 95,
       "of": 100
     },
     "negation_added": {
-      "hit": 0,
+      "hit": 10,
       "of": 10
     },
     "negation_dropped": {
-      "hit": 0,
+      "hit": 10,
       "of": 10
     },
     "number": {
-      "hit": 0,
+      "hit": 18,
       "of": 18
     },
     "unchanged_rejected": {
@@ -211,27 +211,27 @@
   },
   "pt": {
     "edit_rejected": {
-      "hit": 0,
+      "hit": 11,
       "of": 262
     },
     "language_full": {
-      "hit": 0,
+      "hit": 100,
       "of": 100
     },
     "language_half": {
-      "hit": 0,
+      "hit": 91,
       "of": 100
     },
     "negation_added": {
-      "hit": 0,
+      "hit": 10,
       "of": 10
     },
     "negation_dropped": {
-      "hit": 0,
+      "hit": 10,
       "of": 10
     },
     "number": {
-      "hit": 0,
+      "hit": 21,
       "of": 21
     },
     "unchanged_rejected": {

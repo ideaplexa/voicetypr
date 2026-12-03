@@ -7,12 +7,24 @@ pub enum OutputGuardReason {
     MetaReply,
     #[error("answered")]
     Answered,
+    /// The numbers written in the text differ.
+    #[error("changed_number")]
+    ChangedNumber,
+    /// A "not", "never", "kein"... was added or removed.
+    #[error("changed_negation")]
+    ChangedNegation,
+    /// The text, or its second half, switched to another language.
+    #[error("changed_language")]
+    ChangedLanguage,
 }
 impl OutputGuardReason {
     pub fn code(self) -> &'static str {
         match self {
             Self::MetaReply => "meta_reply",
             Self::Answered => "answered",
+            Self::ChangedNumber => "changed_number",
+            Self::ChangedNegation => "changed_negation",
+            Self::ChangedLanguage => "changed_language",
         }
     }
 }
@@ -190,10 +202,146 @@ pub fn check_with_intent(
         && !is_question(output)
         && !content_words(output).is_subset(&content_words(input));
     if expanded || low_overlap || answered_question {
-        Err(OutputGuardReason::Answered)
-    } else {
-        Ok(())
+        return Err(OutputGuardReason::Answered);
     }
+    if translation {
+        return Ok(());
+    }
+    meaning_changed(input, output).map_or(Ok(()), Err)
+}
+
+// Meaning checks, measured on real engine output in
+// perf-corpus/real-speech/guard-baseline.json (real_speech_guard_tests.rs).
+
+/// Lowercase words without accents or apostrophes: "Don't" is "dont", "não" is "nao".
+fn plain_words(text: &str) -> Vec<String> {
+    use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+    text.to_lowercase()
+        .nfkd()
+        .filter(|c| !is_combining_mark(*c) && *c != '\'' && *c != '\u{2019}')
+        .collect::<String>()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Numbers written with digits, thousands separators dropped, in sorted order:
+/// "1,000" and "1000" are the same number, "1.5" and "15" are not.
+fn numbers(text: &str) -> Vec<String> {
+    static NUMBER: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"[0-9]+(?:[.,][0-9]+)*").unwrap());
+    let mut found: Vec<String> = NUMBER
+        .find_iter(text)
+        .map(|found| {
+            let raw = found.as_str();
+            raw.char_indices()
+                .filter(|(index, c)| {
+                    !matches!(c, '.' | ',')
+                        || raw[index + 1..]
+                            .chars()
+                            .take_while(char::is_ascii_digit)
+                            .count()
+                            != 3
+                })
+                .map(|(_, c)| c)
+                .collect()
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+// "ne" is left out: spoken French drops it and cleanup may restore it.
+const NEGATIONS: &str = "not never no nothing nobody none cannot don't doesn't didn't isn't aren't wasn't weren't won't can't couldn't shouldn't wouldn't \
+    nicht nie niemals kein keine keinen keinem keiner keines nichts niemand \
+    pas jamais rien personne aucun aucune \
+    nunca jamás nada nadie ningún ninguno ninguna \
+    non mai niente nulla nessuno nessuna \
+    não ninguém nenhum nenhuma \
+    niet nooit geen niets \
+    nigdy nic nikt żaden żadna żadne";
+
+fn negation_count(text: &str) -> usize {
+    static WORDS: std::sync::LazyLock<BTreeSet<String>> =
+        std::sync::LazyLock::new(|| plain_words(NEGATIONS).into_iter().collect());
+    plain_words(text)
+        .iter()
+        .filter(|word| WORDS.contains(*word))
+        .count()
+}
+
+/// The most frequent words of each language the replay covers.
+const FUNCTION_WORDS: &[(&str, &str)] = &[
+    ("en", "the and of to is in that it was for with are this be by on as from have they which were not has their or an at but his"),
+    ("de", "der die und das ist nicht ein eine zu den von mit sich des auf für im dem auch es werden wird sind aus bei oder nach wie einen einer wurde kann"),
+    ("fr", "le la les et des est une du que qui dans pour pas sur au il plus par sont ce avec se ou mais aux cette leur été ont"),
+    ("es", "el la los las y que en es del por con una un para se su al lo como más pero sus son fue ha este esta también muy hay entre"),
+    ("it", "il la di che e è un una per del della sono non con si gli le nel da al dei delle anche più alla come questo ha ma degli"),
+    ("pt", "o a os as de que e não do da dos das em um uma para com no na por se como ao à foi são também ser seu sua mais pelo pela ele ela isso esse essa muito nos ou"),
+    ("nl", "de het een en van is dat op te in zijn niet met voor die er aan ook als door worden wordt bij naar om dan maar kan dit hun"),
+    ("pl", "i w na się z nie do to że jest jak po od przez dla są ale co tak może oraz który która które ich jego był była było przy jako jej tym tego czy lub także już tylko ze we został została można bardzo"),
+];
+
+/// Function-word hits per language, in FUNCTION_WORDS order.
+fn language_scores(text: &str) -> Vec<usize> {
+    static SETS: std::sync::LazyLock<Vec<BTreeSet<String>>> = std::sync::LazyLock::new(|| {
+        FUNCTION_WORDS
+            .iter()
+            .map(|(_, words)| plain_words(words).into_iter().collect())
+            .collect()
+    });
+    let words = plain_words(text);
+    SETS.iter()
+        .map(|set| words.iter().filter(|word| set.contains(*word)).count())
+        .collect()
+}
+
+/// The language with the most function words; the first listed wins a tie.
+fn leading_language(scores: &[usize]) -> Option<usize> {
+    let (index, best) =
+        scores.iter().enumerate().fold(
+            (0, 0),
+            |best, (index, &score)| if score > best.1 { (index, score) } else { best },
+        );
+    (best > 0).then_some(index)
+}
+
+/// The output, or its second half, leans to another language than the whole
+/// input does, by function words. Half a short sentence is noisy, so the
+/// language is read from the whole input, and a half that already leaned away
+/// in the input is not a switch.
+fn switched_language(input: &str, output: &str) -> bool {
+    let Some(own) = leading_language(&language_scores(input)) else {
+        return false;
+    };
+    let leans_away = |text: &str| {
+        let scores = language_scores(text);
+        leading_language(&scores).is_some_and(|lead| lead != own && scores[lead] > scores[own])
+    };
+    leans_away(output) || (!leans_away(&second_half(input)) && leans_away(&second_half(output)))
+}
+
+fn second_half(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    words[words.len() / 2..].join(" ")
+}
+
+/// A cleanup that changed what was said rather than how it is written. Numbers
+/// are compared only when both sides have digits: "four hundred" becoming "400"
+/// is formatting, and comparing it would reject 7% of good edits instead of 2%.
+fn meaning_changed(input: &str, output: &str) -> Option<OutputGuardReason> {
+    let (before, after) = (numbers(input), numbers(output));
+    if !before.is_empty() && !after.is_empty() && before != after {
+        return Some(OutputGuardReason::ChangedNumber);
+    }
+    if negation_count(input) != negation_count(output) {
+        return Some(OutputGuardReason::ChangedNegation);
+    }
+    if switched_language(input, output) {
+        return Some(OutputGuardReason::ChangedLanguage);
+    }
+    None
 }
 
 #[cfg(test)]
@@ -227,6 +375,57 @@ mod tests {
         assert_eq!(
             check("please send draft tomorrow", "Draft."),
             Err(OutputGuardReason::Answered)
+        );
+    }
+
+    #[test]
+    fn a_cleanup_that_changes_what_was_said_is_rejected_with_its_cause() {
+        assert_eq!(
+            check(
+                "we need 1663 units by friday",
+                "We need 1664 units by Friday."
+            ),
+            Err(OutputGuardReason::ChangedNumber)
+        );
+        assert_eq!(
+            check("i do not want the blue one", "I want the blue one."),
+            Err(OutputGuardReason::ChangedNegation)
+        );
+        assert_eq!(
+            check("das ist nicht gut", "Das ist gut."),
+            Err(OutputGuardReason::ChangedNegation)
+        );
+        assert_eq!(
+            check(
+                "the meeting is on monday and the report is due on friday",
+                "Das Treffen ist am Montag und der Bericht ist am Freitag fällig."
+            ),
+            Err(OutputGuardReason::ChangedLanguage)
+        );
+    }
+
+    #[test]
+    fn formatting_a_cleanup_does_is_not_a_change_of_meaning() {
+        for (input, output) in [
+            ("it costs 1,000 dollars", "It costs 1000 dollars."),
+            ("we sold four hundred of them", "We sold 400 of them."),
+            ("i don't think so", "I dont think so."),
+            ("es gibt keine zeit", "Es gibt keine Zeit."),
+            ("um so the the plan is fine", "So the plan is fine."),
+        ] {
+            assert_eq!(check(input, output), Ok(()), "{output}");
+        }
+    }
+
+    #[test]
+    fn a_translation_may_change_the_language() {
+        assert_eq!(
+            check_with_intent(
+                "the meeting is on monday and the report is due on friday",
+                "Das Treffen ist am Montag und der Bericht ist am Freitag fällig.",
+                true
+            ),
+            Ok(())
         );
     }
 }
