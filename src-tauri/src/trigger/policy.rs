@@ -375,10 +375,11 @@ pub(crate) fn with_recording_keys_lock<T>(f: impl FnOnce() -> T) -> T {
 /// lock it loads the saved keys, derives the next state from them with `next`,
 /// validates collisions, asks the rule about every key that changes or will
 /// record, stages the fields that differ, and saves the store, all inside the
-/// lock, so a rollback can only land before its checks or after its commit.
-/// `stage_recording_keys` is the same without the save, for `save_settings`,
-/// which commits recording keys with its other settings and rolls back through
-/// `reload_settings_store`.
+/// lock, so a rollback can only land before its checks or after its commit. If
+/// the save fails, the recording keys are restored exactly as they were before
+/// staging, keys that were absent included. `save_settings` checks its keys up
+/// front with `check_recording_keys_now` and writes them here only once its other
+/// settings are saved, so a failed generic save never leaves them staged.
 ///
 /// A binding whose id is stored exactly as it arrives is kept in its stored form
 /// and is not asked about again, so a saved key keeps working.
@@ -396,23 +397,55 @@ pub fn write_recording_keys<R: Runtime>(
     next: impl FnOnce(&RecordingKeys) -> Result<RecordingKeys, String>,
 ) -> Result<RecordingKeys, String> {
     with_recording_keys_lock(|| {
-        let written = stage_locked(app, next)?;
         let store = app.store("settings").map_err(|e| e.to_string())?;
+        let before = RECORDING_STORE_KEYS.map(|key| (key, store.get(key)));
+        let restore = || {
+            for (key, value) in &before {
+                match value {
+                    Some(value) => store.set(*key, value.clone()),
+                    None => {
+                        store.delete(*key);
+                    }
+                }
+            }
+        };
+        let written = match stage_locked(app, next) {
+            Ok(written) => written,
+            Err(error) => {
+                restore();
+                return Err(error);
+            }
+        };
         if let Err(error) = store.save() {
-            let _ = store.reload();
+            restore();
             return Err(format!("Failed to save settings: {error}"));
         }
         Ok(written)
     })
 }
 
-/// Stages recording keys under the lock without saving; see `write_recording_keys`.
-pub fn stage_recording_keys<R: Runtime>(
+/// Checks recording keys against the saved state under the lock, without
+/// staging anything, so a save with other work to do can fail early and stage
+/// its recording keys only at its commit point.
+pub fn check_recording_keys_now<R: Runtime>(
     app: &AppHandle<R>,
     next: impl FnOnce(&RecordingKeys) -> Result<RecordingKeys, String>,
-) -> Result<RecordingKeys, String> {
-    with_recording_keys_lock(|| stage_locked(app, next))
+) -> Result<(), String> {
+    with_recording_keys_lock(|| {
+        let saved = RecordingKeys::load(app)?;
+        settle_recording_keys(next(&saved)?, &saved, Platform::current()).map(|_| ())
+    })
 }
+
+/// Every store key that holds recording state; a failed write restores exactly
+/// these, deleting the ones that were absent.
+const RECORDING_STORE_KEYS: [&str; 5] = [
+    "hotkey",
+    "recording_mode",
+    "use_different_ptt_key",
+    "ptt_hotkey",
+    SHORTCUT_BINDINGS_KEY,
+];
 
 fn stage_locked<R: Runtime>(
     app: &AppHandle<R>,
@@ -854,47 +887,97 @@ mod tests {
         (app, root)
     }
 
-    #[test]
-    fn a_failed_save_rolling_back_cannot_activate_a_refused_key_under_a_primary_save() {
-        use std::sync::mpsc;
-        use std::time::Duration;
+    /// Makes the store's file and folder read-only so the next save fails.
+    #[cfg(unix)]
+    fn fail_saves(root: &std::path::Path, failing: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let file = root.join("settings");
+        let (file_mode, dir_mode) = if failing {
+            (0o400, 0o500)
+        } else {
+            (0o600, 0o700)
+        };
+        if file.exists() {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(file_mode)).unwrap();
+        }
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(dir_mode)).unwrap();
+    }
 
-        let (app, _root) = mock_app();
+    #[cfg(unix)]
+    fn on_disk(root: &std::path::Path, key: &str) -> Option<serde_json::Value> {
+        let text = std::fs::read_to_string(root.join("settings")).unwrap();
+        serde_json::from_str::<serde_json::Value>(&text)
+            .unwrap()
+            .get(key)
+            .cloned()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_write_restores_recording_keys_exactly_even_ones_that_were_absent() {
+        let (app, root) = mock_app();
+        let store = app.store("settings").unwrap();
+        store.set("hotkey", serde_json::json!("Alt+Space"));
+        store.save().unwrap();
+        assert_eq!(store.get("recording_mode"), None);
+
+        fail_saves(root.path(), true);
+        let result = write_recording_keys(app.handle(), |saved| {
+            Ok(RecordingKeys {
+                recording_mode: "push_to_talk".to_string(),
+                ..saved.clone()
+            })
+        });
+        fail_saves(root.path(), false);
+
+        assert!(result.is_err());
+        assert_eq!(store.get("recording_mode"), None);
+        assert_eq!(store.get("hotkey"), Some(serde_json::json!("Alt+Space")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_generic_save_that_fails_leaves_no_recording_change_even_after_a_primary_save() {
+        let (app, root) = mock_app();
         let store = app.store("settings").unwrap();
         store.set("hotkey", serde_json::json!("Alt+Space"));
         store.set("recording_mode", serde_json::json!("toggle"));
-        store.set("use_different_ptt_key", serde_json::json!(true));
-        store.set("ptt_hotkey", serde_json::json!("A"));
+        store.set("use_different_ptt_key", serde_json::json!(false));
         store.save().unwrap();
-
-        stage_recording_keys(app.handle(), |saved| {
+        let generic = |saved: &RecordingKeys| {
             Ok(RecordingKeys {
-                ptt_hotkey: Some("F5".to_string()),
+                use_different_ptt_key: true,
+                ptt_hotkey: Some("F6".to_string()),
+                ..saved.clone()
+            })
+        };
+
+        check_recording_keys_now(app.handle(), &generic).unwrap();
+        write_recording_keys(app.handle(), |saved| {
+            Ok(RecordingKeys {
+                recording_mode: "push_to_talk".to_string(),
                 ..saved.clone()
             })
         })
         .unwrap();
+        assert_eq!(on_disk(root.path(), "ptt_hotkey"), None);
+        assert_eq!(store.get("ptt_hotkey"), None);
 
-        let (inside, entered) = mpsc::channel();
-        let primary_handle = app.handle().clone();
-        let primary = std::thread::spawn(move || {
-            write_recording_keys(&primary_handle, |saved| {
-                inside.send(()).unwrap();
-                std::thread::sleep(Duration::from_millis(200));
-                Ok(RecordingKeys {
-                    recording_mode: "push_to_talk".to_string(),
-                    ..saved.clone()
-                })
-            })
-        });
-        entered.recv().unwrap();
-        reload_settings_store(&store);
+        fail_saves(root.path(), true);
+        let result = write_recording_keys(app.handle(), &generic);
+        fail_saves(root.path(), false);
 
-        assert!(primary.join().unwrap().is_ok());
-        let after = read_recording_keys(app.handle()).unwrap();
-        assert_ne!(after.active_ptt(), Some("A"));
-        assert_eq!(after.recording_mode, "push_to_talk");
-        assert_eq!(after.ptt_hotkey.as_deref(), Some("F5"));
+        assert!(result.is_err());
+        assert_eq!(store.get("ptt_hotkey"), None);
+        assert_eq!(
+            store.get("use_different_ptt_key"),
+            Some(serde_json::json!(false))
+        );
+        assert_eq!(on_disk(root.path(), "ptt_hotkey"), None);
+        assert_eq!(
+            on_disk(root.path(), "recording_mode"),
+            Some(serde_json::json!("push_to_talk"))
+        );
     }
 
     #[test]

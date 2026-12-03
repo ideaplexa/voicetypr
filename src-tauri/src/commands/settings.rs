@@ -817,8 +817,9 @@ pub async fn save_settings(
     let normalized_update_channel = UpdateChannel::from_stored(Some(&settings.update_channel));
 
     let app_state = app.state::<crate::AppState>();
-    // Staged only: saved with the other settings below, rolled back under the lock.
-    crate::trigger::policy::stage_recording_keys(&app, |saved| {
+    // Checked now, written only at the commit point below, so a save that fails
+    // before then never leaves recording keys staged in the shared store.
+    let next_recording_keys = |saved: &crate::trigger::policy::RecordingKeys| {
         Ok(crate::trigger::policy::RecordingKeys {
             hotkey: settings.hotkey.clone(),
             recording_mode: settings.recording_mode.clone(),
@@ -829,7 +830,8 @@ pub async fn save_settings(
                 .or_else(|| saved.ptt_hotkey.clone()),
             ..saved.clone()
         })
-    })?;
+    };
+    crate::trigger::policy::check_recording_keys_now(&app, &next_recording_keys)?;
     store.set("current_model", json!(settings.current_model));
     store.set("current_model_engine", json!(settings.current_model_engine));
 
@@ -1006,6 +1008,7 @@ pub async fn save_settings(
     }
 
     persist_generic_settings(&store).await?;
+    crate::trigger::policy::write_recording_keys(&app, &next_recording_keys)?;
 
     crate::commands::shortcuts::sync_runtime_recording_mode(&app_state, &settings.recording_mode);
 
