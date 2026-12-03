@@ -165,6 +165,15 @@ pub async fn check_microphone_permission() -> Result<bool, String> {
     }
 }
 
+/// Refreshes every surface that lists microphones once access is granted.
+pub(crate) async fn on_microphone_granted(app: &tauri::AppHandle) {
+    use tauri::Emitter;
+    crate::audio::mic_test::note_microphone_status("granted");
+    let _ = app.emit("microphone-granted", ());
+    try_start_device_watcher_if_ready(app).await;
+    let _ = crate::commands::settings::update_tray_menu(app.clone()).await;
+}
+
 #[tauri::command]
 pub async fn request_microphone_permission(app: tauri::AppHandle) -> Result<bool, String> {
     #[cfg(target_os = "macos")]
@@ -178,14 +187,7 @@ pub async fn request_microphone_permission(app: tauri::AppHandle) -> Result<bool
         if already_granted {
             log::info!("Microphone permission already granted");
 
-            // Emit microphone-granted event for UI update
-            log::info!("Emitting microphone-granted event");
-            use tauri::Emitter;
-            let _ = app.emit("microphone-granted", ());
-
-            // Try to start device watcher if onboarding is complete
-            try_start_device_watcher_if_ready(&app).await;
-
+            on_microphone_granted(&app).await;
             return Ok(true);
         }
 
@@ -209,10 +211,7 @@ pub async fn request_microphone_permission(app: tauri::AppHandle) -> Result<bool
         // Emit appropriate event based on permission status
         use tauri::Emitter;
         if has_permission {
-            let _ = app.emit("microphone-granted", ());
-
-            // Try to start device watcher if onboarding is complete
-            try_start_device_watcher_if_ready(&app).await;
+            on_microphone_granted(&app).await;
         } else {
             let _ = app.emit("microphone-denied", ());
         }

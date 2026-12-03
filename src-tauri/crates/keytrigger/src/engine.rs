@@ -33,8 +33,15 @@ pub enum Control {
     /// Event stream had a gap (tap re-enabled / session transition): reset the
     /// matcher, synthesizing `Released` for any active trigger.
     ReEnable,
+    /// The event source returned without a stop request (sent by the engine's
+    /// source-thread wrapper, not by backends): reset the matcher like
+    /// `ReEnable`, then tell the host so it can restart the engine.
+    SourceExited,
     /// Swap the binding set.
     SetBindings(Vec<(TriggerId, Trigger)>),
+    /// The OS hook matched (and swallowed) a configured chord. Diagnostic only:
+    /// logged here, off the hook callback's time budget.
+    ChordMatched,
     /// Reset the matcher and stop the dispatcher loop.
     Stop,
 }
@@ -202,6 +209,119 @@ impl KeyEventSource for MockSource {
     }
 }
 
+/// What the host can observe about the engine's event source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngineHealth {
+    /// Never started, or stopped on request.
+    Stopped,
+    /// `start` is waiting for the backend to become ready.
+    Starting,
+    /// The backend is live and delivering events.
+    Running,
+    /// `start` failed; the backend's start error.
+    Failed(String),
+    /// The event source ended without a stop request (for example the Windows
+    /// hook's message pump quit). `start` can run again.
+    Exited,
+}
+
+/// Engine health plus the start it belongs to. Each start and stop begins a
+/// new epoch, so a late report from an older source thread cannot overwrite
+/// the state of a newer one.
+#[derive(Debug)]
+struct HealthCell {
+    epoch: u64,
+    state: EngineHealth,
+}
+
+impl HealthCell {
+    fn begin_start(&mut self) -> u64 {
+        self.epoch += 1;
+        self.state = EngineHealth::Starting;
+        self.epoch
+    }
+
+    /// The backend signalled ready. False if the source already exited:
+    /// `start` must then fail instead of publishing Running.
+    fn ready(&mut self, epoch: u64) -> bool {
+        if epoch == self.epoch && self.state == EngineHealth::Starting {
+            self.state = EngineHealth::Running;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn failed(&mut self, epoch: u64, reason: String) {
+        if epoch == self.epoch {
+            self.state = EngineHealth::Failed(reason);
+        }
+    }
+
+    /// The source thread's `run` returned. True only when a published
+    /// (Running) engine lost its source; an exit while still Starting is left
+    /// for `start` to fail on.
+    fn source_exited(&mut self, epoch: u64) -> bool {
+        if epoch != self.epoch {
+            return false;
+        }
+        match self.state {
+            EngineHealth::Running => {
+                self.state = EngineHealth::Exited;
+                true
+            }
+            EngineHealth::Starting => {
+                self.state = EngineHealth::Exited;
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn stopped(&mut self) {
+        self.epoch += 1;
+        self.state = EngineHealth::Stopped;
+    }
+}
+
+/// Host callbacks, invoked on the dispatcher thread. They must return quickly
+/// and never call `start`/`stop`/`restart_after_exit` (those join the
+/// dispatcher); hand such work to another thread.
+pub struct EngineCallbacks {
+    /// Secure Input changed (macOS).
+    pub on_secure_input: Box<dyn Fn(crate::SecureInputState) + Send>,
+    /// The event source of the start with this epoch exited unexpectedly.
+    pub on_source_exited: Box<dyn Fn(u64) + Send>,
+}
+
+impl Default for EngineCallbacks {
+    fn default() -> Self {
+        Self {
+            on_secure_input: Box::new(|_| {}),
+            on_source_exited: Box::new(|_| {}),
+        }
+    }
+}
+
+/// The result of a start, with the epoch it belongs to (the running start's
+/// epoch for `AlreadyRunning`).
+pub struct StartOutcome {
+    pub epoch: u64,
+    pub result: Result<(), EngineError>,
+}
+
+/// Whether a restart after an unexpected exit was let in.
+pub enum RestartOutcome {
+    /// The engine was started or stopped since that exit, or the app is
+    /// exiting: nothing was done.
+    NotAdmitted,
+    /// A start was attempted.
+    Admitted(StartOutcome),
+}
+
+/// How long `stop` waits for each engine thread before giving up on it.
+const JOIN_TIMEOUT: Duration = Duration::from_secs(2);
+
 struct Inner {
     tx: Sender<Msg>,
     source: Arc<dyn KeyEventSource>,
@@ -211,9 +331,17 @@ struct Inner {
 
 /// The trigger engine. One instance per process.
 pub struct TriggerEngine {
+    /// Serializes start, stop and restart admission (and the joins they do)
+    /// without holding `inner`, which host callbacks may take.
+    lifecycle: Mutex<()>,
     inner: Mutex<Option<Inner>>,
     pending: Mutex<Vec<(TriggerId, Trigger)>>,
-    running: AtomicBool,
+    health: Arc<Mutex<HealthCell>>,
+    /// Set once the app is exiting: no further start is admitted.
+    closed: AtomicBool,
+    /// Threads a bounded stop gave up on. No new engine starts while one is
+    /// alive: it may still swallow keys or call the host.
+    zombies: Mutex<Vec<JoinHandle<()>>>,
     consume: Arc<ArcSwap<ConsumeSet>>,
     secure_input: Arc<AtomicU64>,
 }
@@ -227,16 +355,34 @@ impl Default for TriggerEngine {
 impl TriggerEngine {
     pub fn new() -> Self {
         Self {
+            lifecycle: Mutex::new(()),
             inner: Mutex::new(None),
             pending: Mutex::new(Vec::new()),
-            running: AtomicBool::new(false),
+            health: Arc::new(Mutex::new(HealthCell {
+                epoch: 0,
+                state: EngineHealth::Stopped,
+            })),
+            closed: AtomicBool::new(false),
+            zombies: Mutex::new(Vec::new()),
             consume: Arc::new(ArcSwap::from_pointee(ConsumeSet::default())),
             secure_input: Arc::new(AtomicU64::new(0)),
         }
     }
 
+    /// True only while a started backend is live; false after an unexpected
+    /// source exit, so callers that rely on the event stream fail closed.
     pub fn is_running(&self) -> bool {
-        self.running.load(Ordering::Relaxed)
+        self.health() == EngineHealth::Running
+    }
+
+    pub fn health(&self) -> EngineHealth {
+        self.health.lock().state.clone()
+    }
+
+    /// The app is exiting: refuse any later start or restart. Lock-free, so
+    /// it never waits on a start in progress.
+    pub fn close_for_exit(&self) {
+        self.closed.store(true, Ordering::SeqCst);
     }
 
     pub fn secure_input_state(&self) -> crate::SecureInputState {
@@ -262,6 +408,72 @@ impl TriggerEngine {
         on_secure_input: impl Fn(crate::SecureInputState) + Send + 'static,
     ) -> Result<(), EngineError> {
         self.start_with_source_and_status(Arc::from(platform_source()), on_event, on_secure_input)
+    }
+
+    /// Start with the platform backend and the host callbacks.
+    pub fn start_supervised(
+        &self,
+        on_event: impl Fn(TriggerEvent) + Send + 'static,
+        callbacks: EngineCallbacks,
+    ) -> StartOutcome {
+        let _lifecycle = self.lifecycle.lock();
+        self.start_locked(
+            &mut || true,
+            Arc::from(platform_source()),
+            on_event,
+            callbacks,
+        )
+        .unwrap_or_else(|| self.closed_outcome())
+    }
+
+    /// Restart after the source of start `exited_epoch` exited. Admitted only
+    /// if nothing started or stopped the engine since that exit and the app is
+    /// not exiting; decided under the same lock as start and stop.
+    ///
+    /// `admit` is the host's restart budget: called under that lock right
+    /// before the new start (so a replacement that dies at once already sees
+    /// it charged); returning false refuses the restart.
+    pub fn restart_after_exit(
+        &self,
+        exited_epoch: u64,
+        admit: impl FnOnce() -> bool,
+        on_event: impl Fn(TriggerEvent) + Send + 'static,
+        callbacks: EngineCallbacks,
+    ) -> RestartOutcome {
+        self.restart_with_source(
+            exited_epoch,
+            admit,
+            Arc::from(platform_source()),
+            on_event,
+            callbacks,
+        )
+    }
+
+    fn restart_with_source(
+        &self,
+        exited_epoch: u64,
+        admit: impl FnOnce() -> bool,
+        source: Arc<dyn KeyEventSource>,
+        on_event: impl Fn(TriggerEvent) + Send + 'static,
+        callbacks: EngineCallbacks,
+    ) -> RestartOutcome {
+        let _lifecycle = self.lifecycle.lock();
+        {
+            let cell = self.health.lock();
+            if cell.epoch != exited_epoch || cell.state != EngineHealth::Exited {
+                return RestartOutcome::NotAdmitted;
+            }
+        }
+        let mut admit = Some(admit);
+        match self.start_locked(
+            &mut || admit.take().is_some_and(|admit| admit()),
+            source,
+            on_event,
+            callbacks,
+        ) {
+            Some(outcome) => RestartOutcome::Admitted(outcome),
+            None => RestartOutcome::NotAdmitted,
+        }
     }
 
     /// Set (or replace) the active bindings. Safe to call before `start` (stored
@@ -306,14 +518,65 @@ impl TriggerEngine {
         on_event: impl Fn(TriggerEvent) + Send + 'static,
         on_secure_input: impl Fn(crate::SecureInputState) + Send + 'static,
     ) -> Result<(), EngineError> {
-        let mut guard = self.inner.lock();
-        if guard.is_some() {
-            return Err(EngineError::AlreadyRunning);
+        let _lifecycle = self.lifecycle.lock();
+        self.start_locked(
+            &mut || true,
+            source,
+            on_event,
+            EngineCallbacks {
+                on_secure_input: Box::new(on_secure_input),
+                ..EngineCallbacks::default()
+            },
+        )
+        .unwrap_or_else(|| self.closed_outcome())
+        .result
+    }
+
+    /// Start under the held lifecycle lock. Joins never hold `inner`.
+    /// The one admission point: after reaping an exited engine, a closed
+    /// engine (app exiting) or a refusing `admit` returns None and nothing
+    /// starts. A start admitted before `close_for_exit` may still finish.
+    fn start_locked(
+        &self,
+        admit: &mut dyn FnMut() -> bool,
+        source: Arc<dyn KeyEventSource>,
+        on_event: impl Fn(TriggerEvent) + Send + 'static,
+        callbacks: EngineCallbacks,
+    ) -> Option<StartOutcome> {
+        let exited = {
+            let mut guard = self.inner.lock();
+            let cell = self.health.lock();
+            if cell.state == EngineHealth::Running {
+                return Some(StartOutcome {
+                    epoch: cell.epoch,
+                    result: Err(EngineError::AlreadyRunning),
+                });
+            }
+            guard.take()
+        };
+        // A source that exited leaves its threads behind: reap them first.
+        if let Some(old) = exited {
+            self.shut_down(old);
         }
+        if self.closed.load(Ordering::SeqCst) || !admit() {
+            return None;
+        }
+        let epoch = self.health.lock().begin_start();
+        if self.zombies_alive() {
+            return Some(self.fail(
+                epoch,
+                "a previous engine thread is still running".to_string(),
+            ));
+        }
+        let EngineCallbacks {
+            on_secure_input,
+            on_source_exited,
+        } = callbacks;
 
         let (tx, rx) = mpsc::channel::<Msg>();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
         let initial = self.pending.lock().clone();
+        let initial_bindings = initial.clone();
         let consume_for_dispatch = Arc::clone(&self.consume);
         let consume_for_source = Arc::clone(&self.consume);
         let secure_input = Arc::clone(&self.secure_input);
@@ -369,6 +632,13 @@ impl TriggerEngine {
                             consume_for_dispatch.store(Arc::new(next_consume));
                         }
                         Msg::Control(Control::ReEnable) => matcher.reset(&mut emit),
+                        Msg::Control(Control::SourceExited) => {
+                            matcher.reset(&mut emit);
+                            on_source_exited(epoch);
+                        }
+                        Msg::Control(Control::ChordMatched) => {
+                            log::debug!("keytrigger: configured chord matched at the hook");
+                        }
                         Msg::Control(Control::Stop) => {
                             if gate.transition(false) {
                                 secure_input.store(gate.state.packed(), Ordering::SeqCst);
@@ -380,76 +650,155 @@ impl TriggerEngine {
                         }
                     }
                 }
-            })
-            .map_err(|e| EngineError::Backend(format!("spawn dispatcher: {e}")))?;
+            });
+        let dispatcher = match dispatcher {
+            Ok(h) => h,
+            Err(e) => return Some(self.fail(epoch, format!("spawn dispatcher: {e}"))),
+        };
 
         let src_for_thread = Arc::clone(&source);
         let tx_for_source = tx.clone();
+        let health_for_source = Arc::clone(&self.health);
         let ready = ReadySignal { tx: ready_tx };
         let source_thread = match std::thread::Builder::new()
             .name("keytrigger-source".into())
             .spawn(move || {
-                src_for_thread.run(tx_for_source, ready, consume_for_source);
+                src_for_thread.run(tx_for_source.clone(), ready, consume_for_source);
+                if health_for_source.lock().source_exited(epoch) {
+                    log::warn!("keytrigger: event source exited without a stop request");
+                    let _ = tx_for_source.send(Msg::Control(Control::SourceExited));
+                }
             }) {
             Ok(h) => h,
             Err(e) => {
                 // Unwind the dispatcher we already spawned.
                 let _ = tx.send(Msg::Control(Control::Stop));
-                let _ = dispatcher.join();
-                return Err(EngineError::Backend(format!("spawn source: {e}")));
+                self.join_bounded(dispatcher, "dispatcher");
+                return Some(self.fail(epoch, format!("spawn source: {e}")));
             }
         };
 
         // Bounded wait for the backend to come up (Windows queue handshake / tap
         // creation). A timeout, disconnect, or explicit failure aborts start and
         // tears down the threads we already spawned.
-        match ready_rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => {
-                let _ = tx.send(Msg::Control(Control::Stop));
-                let _ = dispatcher.join();
-                source.request_stop();
-                let _ = source_thread.join();
-                return Err(EngineError::Backend(e));
-            }
-            Err(_) => {
-                let _ = tx.send(Msg::Control(Control::Stop));
-                let _ = dispatcher.join();
-                source.request_stop();
-                let _ = source_thread.join();
-                return Err(EngineError::Backend(
-                    "backend did not become ready".to_string(),
-                ));
-            }
-        }
-
-        *guard = Some(Inner {
+        let failure = match ready_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(())) if self.health.lock().ready(epoch) => None,
+            Ok(Ok(())) => Some("event source exited during start".to_string()),
+            Ok(Err(e)) => Some(e),
+            Err(_) => Some("backend did not become ready".to_string()),
+        };
+        let inner = Inner {
             tx,
             source,
             dispatcher,
             source_thread,
-        });
-        self.running.store(true, Ordering::Relaxed);
-        Ok(())
+        };
+        if let Some(reason) = failure {
+            self.shut_down(inner);
+            return Some(self.fail(epoch, reason));
+        }
+        let mut guard = self.inner.lock();
+        // Bindings set while starting reached `pending` but no dispatcher.
+        let latest = self.pending.lock().clone();
+        if latest != initial_bindings {
+            let next_consume = ConsumeSet::from_bindings(&latest);
+            let current_consume = self.consume.load();
+            self.consume
+                .store(Arc::new(current_consume.intersect(&next_consume)));
+            let _ = inner.tx.send(Msg::Control(Control::SetBindings(latest)));
+        }
+        *guard = Some(inner);
+        Some(StartOutcome {
+            epoch,
+            result: Ok(()),
+        })
+    }
+
+    fn closed_outcome(&self) -> StartOutcome {
+        StartOutcome {
+            epoch: self.health.lock().epoch,
+            result: Err(EngineError::Backend("the app is exiting".to_string())),
+        }
+    }
+
+    fn zombies_alive(&self) -> bool {
+        let mut zombies = self.zombies.lock();
+        zombies.retain(|handle| !handle.is_finished());
+        !zombies.is_empty()
+    }
+
+    /// Join a thread, giving up after JOIN_TIMEOUT: it is then kept in
+    /// `zombies`, which blocks new starts until it ends. Returns whether
+    /// it finished.
+    fn join_bounded(&self, handle: JoinHandle<()>, what: &str) -> bool {
+        let deadline = Instant::now() + JOIN_TIMEOUT;
+        while !handle.is_finished() {
+            if Instant::now() >= deadline {
+                log::warn!("keytrigger: {what} thread did not stop in time");
+                self.zombies.lock().push(handle);
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = handle.join();
+        true
+    }
+
+    fn fail(&self, epoch: u64, reason: String) -> StartOutcome {
+        self.health.lock().failed(epoch, reason.clone());
+        StartOutcome {
+            epoch,
+            result: Err(EngineError::Backend(reason)),
+        }
+    }
+
+    /// Stop the dispatcher (reset + synthetic releases) and the source, and
+    /// wait a bounded time for each.
+    fn shut_down(&self, inner: Inner) {
+        let _ = inner.tx.send(Msg::Control(Control::Stop));
+        inner.source.request_stop();
+        let dispatcher = self.join_bounded(inner.dispatcher, "dispatcher");
+        let source = self.join_bounded(inner.source_thread, "event source");
+        if !(dispatcher && source) {
+            let mut cell = self.health.lock();
+            let epoch = cell.epoch;
+            cell.failed(epoch, "engine thread did not stop".to_string());
+        }
     }
 
     /// Stop the engine: reset the matcher (synth-release), stop the backend, and
-    /// join both threads. Idempotent.
+    /// join both threads (bounded). Idempotent.
     pub fn stop(&self) {
-        let inner = self.inner.lock().take();
+        let _lifecycle = self.lifecycle.lock();
+        let inner = {
+            let mut guard = self.inner.lock();
+            // Before the source is asked to stop, so its exit is not reported
+            // as unexpected and a pending restart is no longer admitted.
+            self.health.lock().stopped();
+            guard.take()
+        };
         if let Some(inner) = inner {
-            let _ = inner.tx.send(Msg::Control(Control::Stop));
-            inner.source.request_stop();
-            let _ = inner.dispatcher.join();
-            let _ = inner.source_thread.join();
+            self.shut_down(inner);
         }
-        self.running.store(false, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+impl TriggerEngine {
+    fn start_locked_for_test(
+        &self,
+        source: Arc<dyn KeyEventSource>,
+        callbacks: EngineCallbacks,
+    ) -> StartOutcome {
+        let _lifecycle = self.lifecycle.lock();
+        self.start_locked(&mut || true, source, |_| {}, callbacks)
+            .expect("admitted")
     }
 }
 
 impl Drop for TriggerEngine {
     fn drop(&mut self) {
-        if self.running.load(Ordering::Relaxed) {
+        if self.inner.get_mut().is_some() {
             self.stop();
         }
     }
@@ -480,8 +829,7 @@ mod tests {
             },
         )]);
 
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&events);
+        let (sink, events) = mpsc::channel();
 
         let script = vec![
             (
@@ -496,14 +844,23 @@ mod tests {
         let source: Arc<dyn KeyEventSource> = Arc::new(MockSource::new(script));
 
         engine
-            .start_with_source(source, move |te| sink.lock().push(te))
+            .start_with_source(source, move |te| {
+                let _ = sink.send(te);
+            })
             .expect("start");
 
-        // Allow the scripted events to flow through the dispatcher.
-        std::thread::sleep(Duration::from_millis(150));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut got = Vec::new();
+        while got.len() < 2 {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match events.recv_timeout(remaining) {
+                Ok(te) => got.push(te),
+                Err(_) => break,
+            }
+        }
         engine.stop();
+        got.extend(events.try_iter());
 
-        let got = events.lock().clone();
         assert_eq!(
             got,
             vec![
@@ -551,6 +908,255 @@ mod tests {
 
         engine.stop();
         assert!(!engine.is_running());
+    }
+
+    /// Signals ready, then returns from `run` when told to (a dead hook pump).
+    struct ExitingSource {
+        exit: Mutex<Option<mpsc::Receiver<()>>>,
+    }
+
+    impl KeyEventSource for ExitingSource {
+        fn run(&self, _tx: Sender<Msg>, ready: ReadySignal, _c: Arc<ArcSwap<ConsumeSet>>) {
+            ready.ok();
+            if let Some(exit) = self.exit.lock().take() {
+                let _ = exit.recv();
+            }
+        }
+        fn request_stop(&self) {}
+    }
+
+    /// Start an engine whose source exits on command; returns the trigger to
+    /// make it exit and a receiver for the exit report (its epoch).
+    fn start_exiting(engine: &TriggerEngine) -> (u64, mpsc::Sender<()>, mpsc::Receiver<u64>) {
+        let (exit_tx, exit_rx) = mpsc::channel();
+        let (report_tx, report_rx) = mpsc::channel();
+        let outcome = engine.start_locked_for_test(
+            Arc::new(ExitingSource {
+                exit: Mutex::new(Some(exit_rx)),
+            }),
+            EngineCallbacks {
+                on_source_exited: Box::new(move |epoch| {
+                    let _ = report_tx.send(epoch);
+                }),
+                ..EngineCallbacks::default()
+            },
+        );
+        outcome.result.expect("start");
+        (outcome.epoch, exit_tx, report_rx)
+    }
+
+    fn quiet() -> Arc<dyn KeyEventSource> {
+        Arc::new(MockSource::new(Vec::new()))
+    }
+
+    fn exit_and_wait(exit: &mpsc::Sender<()>, report: &mpsc::Receiver<u64>) -> u64 {
+        exit.send(()).expect("exit source");
+        report
+            .recv_timeout(Duration::from_secs(2))
+            .expect("exit reported")
+    }
+
+    #[test]
+    fn pump_exit_is_reported_with_its_epoch_and_start_works_again() {
+        let engine = TriggerEngine::new();
+        let (epoch, exit, report) = start_exiting(&engine);
+        assert_eq!(engine.health(), EngineHealth::Running);
+        assert_eq!(exit_and_wait(&exit, &report), epoch);
+        assert_eq!(engine.health(), EngineHealth::Exited);
+        assert!(!engine.is_running());
+        engine
+            .start_with_source(quiet(), |_| {})
+            .expect("start after exit");
+        assert!(engine.is_running());
+        engine.stop();
+    }
+
+    #[test]
+    fn restart_after_exit_is_admitted_once() {
+        let engine = TriggerEngine::new();
+        let (epoch, exit, report) = start_exiting(&engine);
+        exit_and_wait(&exit, &report);
+        let RestartOutcome::Admitted(outcome) =
+            engine.restart_with_source(epoch, || true, quiet(), |_| {}, EngineCallbacks::default())
+        else {
+            panic!("first restart must be admitted");
+        };
+        assert!(outcome.result.is_ok());
+        assert!(outcome.epoch > epoch);
+        assert!(engine.is_running());
+        // The same exit cannot be restarted twice.
+        assert!(matches!(
+            engine.restart_with_source(epoch, || true, quiet(), |_| {}, EngineCallbacks::default()),
+            RestartOutcome::NotAdmitted
+        ));
+        engine.stop();
+    }
+
+    #[test]
+    fn a_stop_after_the_exit_cancels_the_restart() {
+        let engine = TriggerEngine::new();
+        let (epoch, exit, report) = start_exiting(&engine);
+        exit_and_wait(&exit, &report);
+        engine.stop();
+        assert!(matches!(
+            engine.restart_with_source(epoch, || true, quiet(), |_| {}, EngineCallbacks::default()),
+            RestartOutcome::NotAdmitted
+        ));
+        assert_eq!(engine.health(), EngineHealth::Stopped);
+    }
+
+    #[test]
+    fn a_manual_start_after_the_exit_cancels_the_restart() {
+        let engine = TriggerEngine::new();
+        let (epoch, exit, report) = start_exiting(&engine);
+        exit_and_wait(&exit, &report);
+        engine
+            .start_with_source(quiet(), |_| {})
+            .expect("manual start");
+        assert!(matches!(
+            engine.restart_with_source(epoch, || true, quiet(), |_| {}, EngineCallbacks::default()),
+            RestartOutcome::NotAdmitted
+        ));
+        engine.stop();
+    }
+
+    #[test]
+    fn app_exit_cancels_the_restart() {
+        let engine = TriggerEngine::new();
+        let (epoch, exit, report) = start_exiting(&engine);
+        exit_and_wait(&exit, &report);
+        engine.close_for_exit();
+        assert!(matches!(
+            engine.restart_with_source(epoch, || true, quiet(), |_| {}, EngineCallbacks::default()),
+            RestartOutcome::NotAdmitted
+        ));
+        assert!(!engine.is_running());
+    }
+
+    #[test]
+    fn a_stop_racing_the_restart_leaves_one_outcome() {
+        // Barrier: the stop and the restart contend for the lifecycle lock.
+        let engine = Arc::new(TriggerEngine::new());
+        let (epoch, exit, report) = start_exiting(&engine);
+        exit_and_wait(&exit, &report);
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let stopper = {
+            let (engine, barrier) = (Arc::clone(&engine), Arc::clone(&barrier));
+            std::thread::spawn(move || {
+                barrier.wait();
+                engine.stop();
+            })
+        };
+        barrier.wait();
+        let restarted = matches!(
+            engine.restart_with_source(epoch, || true, quiet(), |_| {}, EngineCallbacks::default()),
+            RestartOutcome::Admitted(_)
+        );
+        stopper.join().expect("stopper");
+        // Either the stop came first (restart refused) or second (it stopped
+        // the restarted engine): never a running engine after both.
+        let _ = restarted;
+        assert!(!engine.is_running());
+        engine.stop();
+    }
+
+    #[test]
+    fn failed_start_reports_failed_with_its_epoch_and_can_retry() {
+        struct Refuses;
+        impl KeyEventSource for Refuses {
+            fn run(&self, _tx: Sender<Msg>, ready: ReadySignal, _c: Arc<ArcSwap<ConsumeSet>>) {
+                ready.err("hook install refused");
+            }
+            fn request_stop(&self) {}
+        }
+        let engine = TriggerEngine::new();
+        let outcome = engine.start_locked_for_test(Arc::new(Refuses), EngineCallbacks::default());
+        assert!(matches!(outcome.result, Err(EngineError::Backend(_))));
+        assert_eq!(
+            engine.health(),
+            EngineHealth::Failed("hook install refused".into())
+        );
+        let retry = engine.start_locked_for_test(quiet(), EngineCallbacks::default());
+        assert!(retry.result.is_ok() && retry.epoch > outcome.epoch);
+        engine.stop();
+    }
+
+    #[test]
+    fn a_source_that_never_stops_does_not_hang_stop() {
+        struct Stuck;
+        impl KeyEventSource for Stuck {
+            fn run(&self, _tx: Sender<Msg>, ready: ReadySignal, _c: Arc<ArcSwap<ConsumeSet>>) {
+                ready.ok();
+                std::thread::sleep(Duration::from_secs(4));
+            }
+            fn request_stop(&self) {}
+        }
+        let engine = TriggerEngine::new();
+        engine
+            .start_with_source(Arc::new(Stuck), |_| {})
+            .expect("start");
+        let begun = Instant::now();
+        engine.stop();
+        assert!(begun.elapsed() < Duration::from_secs(3));
+        assert!(matches!(engine.health(), EngineHealth::Failed(_)));
+        // The stuck source could still swallow keys: no new engine meanwhile.
+        assert!(engine.start_with_source(quiet(), |_| {}).is_err());
+    }
+
+    #[test]
+    fn a_refused_restart_budget_leaves_the_engine_exited() {
+        let engine = TriggerEngine::new();
+        let (epoch, exit, report) = start_exiting(&engine);
+        exit_and_wait(&exit, &report);
+        assert!(matches!(
+            engine.restart_with_source(
+                epoch,
+                || false,
+                quiet(),
+                |_| {},
+                EngineCallbacks::default()
+            ),
+            RestartOutcome::NotAdmitted
+        ));
+        assert_eq!(engine.health(), EngineHealth::Exited);
+    }
+
+    #[test]
+    fn the_budget_is_charged_before_a_replacement_can_report_its_exit() {
+        struct ExitsSoon;
+        impl KeyEventSource for ExitsSoon {
+            fn run(&self, _tx: Sender<Msg>, ready: ReadySignal, _c: Arc<ArcSwap<ConsumeSet>>) {
+                ready.ok();
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            fn request_stop(&self) {}
+        }
+        let engine = TriggerEngine::new();
+        let (epoch, exit, report) = start_exiting(&engine);
+        exit_and_wait(&exit, &report);
+        let charged = Arc::new(AtomicBool::new(false));
+        let (seen_tx, seen_rx) = mpsc::channel();
+        let charged_at_exit = Arc::clone(&charged);
+        let outcome = engine.restart_with_source(
+            epoch,
+            || {
+                charged.store(true, Ordering::SeqCst);
+                true
+            },
+            Arc::new(ExitsSoon),
+            |_| {},
+            EngineCallbacks {
+                on_source_exited: Box::new(move |_| {
+                    let _ = seen_tx.send(charged_at_exit.load(Ordering::SeqCst));
+                }),
+                ..EngineCallbacks::default()
+            },
+        );
+        assert!(matches!(outcome, RestartOutcome::Admitted(_)));
+        assert!(seen_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("replacement exit reported"));
+        engine.stop();
     }
 
     fn j() -> KeySpec {

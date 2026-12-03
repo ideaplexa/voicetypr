@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { useEffect } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppSettings } from "@/types";
@@ -182,5 +182,73 @@ describe("SettingsContext refresh", () => {
     await act(async () => latest.refresh());
     await screen.findByText("dark");
     expect(renders.count).toBe(settled + 1);
+  });
+});
+
+describe("SettingsContext adopting values the backend saved", () => {
+  it("carries them in later saves and never reverts them when an earlier save fails", async () => {
+    let failNext = false;
+    const saved: Record<string, unknown>[] = [];
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "get_settings") return { ...initialSettings, current_model: "soniox", current_model_engine: "soniox" };
+      if (command === "save_settings") {
+        saved.push((args as { settings: Record<string, unknown> }).settings);
+        if (failNext) {
+          failNext = false;
+          throw new Error("disk");
+        }
+        return undefined;
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const { result } = renderHook(() => useSettings(), { wrapper: SettingsProvider });
+    await waitFor(() => expect(result.current.settings?.current_model).toBe("soniox"));
+    failNext = true;
+    let failing: Promise<void> | undefined;
+    act(() => {
+      failing = result.current.updateSettings({ current_model: "soniox", current_model_engine: "soniox", theme: "dark" });
+      result.current.adoptSaved?.({ current_model: "", current_model_engine: "whisper" });
+    });
+    await expect(failing).rejects.toThrow("disk");
+    expect(result.current.settings?.current_model).toBe("");
+    await act(async () => {
+      await result.current.updateSettings({ onboarding_completed: true });
+    });
+    expect(saved[saved.length - 1]).toMatchObject({ current_model: "", current_model_engine: "whisper", onboarding_completed: true });
+  });
+});
+
+describe("SettingsContext work in turn with saves", () => {
+  it("makes a save queued meanwhile build its snapshot after the work adopts what the backend saved", async () => {
+    const saved: Record<string, unknown>[] = [];
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "get_settings") return { ...initialSettings, current_model: "soniox", current_model_engine: "soniox" };
+      if (command === "save_settings") {
+        saved.push((args as { settings: Record<string, unknown> }).settings);
+        return undefined;
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const { result } = renderHook(() => useSettings(), { wrapper: SettingsProvider });
+    await waitFor(() => expect(result.current.settings?.current_model).toBe("soniox"));
+    let answer: () => void = () => {};
+    const native = new Promise<void>((resolve) => { answer = resolve; });
+    let work: Promise<void> | undefined;
+    let languageSave: Promise<void> | undefined;
+    act(() => {
+      work = result.current.inSaveQueue?.(async () => {
+        await native;
+        result.current.adoptSaved?.({ current_model: "", current_model_engine: "whisper" });
+      });
+      languageSave = result.current.updateSettings({ speech_language: "de" });
+    });
+    expect(saved).toHaveLength(0);
+    await act(async () => {
+      answer();
+      await work;
+      await languageSave;
+    });
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ current_model: "", current_model_engine: "whisper", speech_language: "de" });
   });
 });

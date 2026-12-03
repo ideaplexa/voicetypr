@@ -14,16 +14,23 @@ pub(super) fn apply_claude_effort_env(command: &mut Command, spec: &AgentCliSpec
     }
 }
 
-pub(super) fn validate_discovered_selection(
+/// Asked only when the CLI offers no default to use instead of the saved model.
+pub(crate) const CHOOSE_LATEST_MODEL: &str = "Choose one of the latest models in Polish settings.";
+
+/// The model to run: the saved one while the CLI still offers it, else the CLI's
+/// own default. Without a usable default the user is asked to choose.
+pub(super) fn resolve_discovered_selection(
     models: &[AgentCliModel],
     selected: &str,
-) -> Result<(), MappedAiProviderError> {
-    if models.iter().any(|model| model.id == selected) {
-        return Ok(());
-    }
-    Err(MappedAiProviderError::new(AiProviderError::AgentCli(
-        "The saved model is no longer available. Choose a model in Polish settings, or update your CLI default.".to_string(),
-    )))
+) -> Result<String, MappedAiProviderError> {
+    models
+        .iter()
+        .find(|model| model.id == selected)
+        .or_else(|| models.iter().find(|model| model.cli_default))
+        .map(|model| model.id.clone())
+        .ok_or_else(|| {
+            MappedAiProviderError::new(AiProviderError::AgentCli(CHOOSE_LATEST_MODEL.to_string()))
+        })
 }
 
 pub(super) fn curated_claude_models() -> Vec<AgentCliModel> {
@@ -176,7 +183,22 @@ mod tests {
     }
 
     #[test]
-    fn pi_and_omp_removed_selections_require_reselection() {
+    fn a_saved_model_the_cli_dropped_runs_on_the_cli_default() {
+        let pi = br#"{"id":"voicetypr-state","data":{"model":{"provider":"openai-codex","id":"gpt-6-luna"}}}
+{"id":"voicetypr-models","data":{"models":[{"provider":"openai-codex","id":"gpt-6-luna","name":"GPT-6 Luna"}]}}"#;
+        let mut models = parse_pi_models(pi).unwrap();
+        models.insert(0, parse_pi_default_model(pi).unwrap());
+        for (saved, runs) in [
+            ("openai-codex/gpt-5.6-luna", ""),
+            ("", ""),
+            ("openai-codex/gpt-6-luna", "openai-codex/gpt-6-luna"),
+        ] {
+            assert_eq!(resolve_discovered_selection(&models, saved).unwrap(), runs);
+        }
+    }
+
+    #[test]
+    fn without_a_cli_default_the_user_is_asked_for_a_latest_model_without_naming_the_old_one() {
         let pi = br#"{"id":"voicetypr-state","data":{"model":{"provider":"openai-codex","id":"gpt-5.6-luna"}}}
 {"id":"voicetypr-models","data":{"models":[{"provider":"openai-codex","id":"gpt-6-luna","name":"GPT-6 Luna"}]}}"#;
         assert_eq!(
@@ -184,9 +206,19 @@ mod tests {
             AiProviderError::InvalidModel
         );
         let models = parse_pi_models(pi).unwrap();
-        assert!(validate_discovered_selection(&models, "openai-codex/gpt-5.6-luna").is_err());
-        assert!(validate_discovered_selection(&models, "").is_err());
-        assert!(validate_discovered_selection(&models, "openai-codex/gpt-6-luna").is_ok());
+        for saved in ["openai-codex/gpt-5.6-luna", ""] {
+            let asked = resolve_discovered_selection(&models, saved)
+                .unwrap_err()
+                .error;
+            assert_eq!(
+                asked,
+                AiProviderError::AgentCli(CHOOSE_LATEST_MODEL.to_string())
+            );
+        }
+        assert_eq!(
+            resolve_discovered_selection(&models, "openai-codex/gpt-6-luna").unwrap(),
+            "openai-codex/gpt-6-luna"
+        );
         assert!(parse_omp_default_model(
             br#"{"value":{"default":"openai-codex/gpt-5.6-luna:high"}}"#,
             &models

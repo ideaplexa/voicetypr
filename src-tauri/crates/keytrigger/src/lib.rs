@@ -23,7 +23,10 @@ pub mod secure_input;
 pub mod types;
 pub use secure_input::SecureInputState;
 
-pub use engine::{ConsumeSet, Control, KeyEventSource, Msg, ReadySignal, TriggerEngine};
+pub use engine::{
+    ConsumeSet, Control, EngineCallbacks, EngineHealth, KeyEventSource, Msg, ReadySignal,
+    RestartOutcome, StartOutcome, TriggerEngine,
+};
 pub use matcher::Matcher;
 pub use types::{
     EngineError, KeyPhase, KeySpec, ModSet, Modifier, ModifierSpec, NamedKey, RawKeyEvent, Side,

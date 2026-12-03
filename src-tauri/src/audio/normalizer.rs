@@ -58,7 +58,7 @@ pub fn normalize_to_whisper_wav_with_metrics(
     out_dir: &Path,
 ) -> Result<NormalizedAudio, String> {
     if !input_wav.exists() {
-        return Err(format!("Input WAV does not exist: {:?}", input_wav));
+        return Err("Input WAV does not exist".to_string());
     }
 
     fs::create_dir_all(out_dir).map_err(|e| format!("Failed to create out_dir: {}", e))?;

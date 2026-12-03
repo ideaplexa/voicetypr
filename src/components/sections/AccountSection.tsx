@@ -2,30 +2,37 @@ import { PageHeader, SettingsPage } from "@/components/settings/settings-ui";
 import { useLicense } from "@/contexts/LicenseContext";
 import { ask } from "@tauri-apps/plugin-dialog";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { LicenseKeyDialog } from "@/components/LicenseKeyDialog";
 import { ActivateLicenseCard } from "@/components/sections/ActivateLicenseCard";
 import { LicenseStatusCard } from "@/components/sections/LicenseStatusCard";
+import { useLicenseReason } from "@/lib/license-reason";
 
 export function AccountSection({ embedded = false }: { embedded?: boolean } = {}) {
   const {
-    status,
+    status: lastStatus,
+    checkFailed,
     isLoading,
     checkStatus,
     revalidateLicense,
+    startTrial,
     activateLicense,
     deactivateLicense,
     openPurchasePage,
   } = useLicense();
+  // A failed check never shows an older trial or expiry as current; only a paid licence keeps its last state.
+  const status = checkFailed && lastStatus?.status !== "licensed" ? null : lastStatus;
   const [licenseKey, setLicenseKey] = useState("");
   const [isActivating, setIsActivating] = useState(false);
+  const [keyWindowOpen, setKeyWindowOpen] = useState(false);
 
   const handleActivate = async () => {
     if (!licenseKey.trim()) return;
 
     setIsActivating(true);
-    await activateLicense(licenseKey.trim());
+    const error = await activateLicense(licenseKey.trim());
     setIsActivating(false);
-    setLicenseKey("");
+    if (!error) setLicenseKey("");
   };
 
   const handleDeactivate = async () => {
@@ -41,12 +48,14 @@ export function AccountSection({ embedded = false }: { embedded?: boolean } = {}
     }
   };
 
-  const isUnlicensed =
-    !isLoading &&
-    (!status ||
-      status.status === "expired" ||
-      status.status === "none" ||
-      status.status === "trial");
+  const isUnlicensed = status ? status.status !== "licensed" : !isLoading;
+
+  // Opening the page rechecks the licence once, so it shows what recording sees now.
+  const recheckOnOpen = useRef(checkStatus);
+  useEffect(() => {
+    void recheckOnOpen.current();
+  }, []);
+  const reason = useLicenseReason();
 
   return (
     <SettingsPage
@@ -55,12 +64,18 @@ export function AccountSection({ embedded = false }: { embedded?: boolean } = {}
       {!embedded && (
         <PageHeader title="License" description="Trial status and lifetime Pro license." />
       )}
+      {reason === "shortcut-before-trial" && status?.status === "none" && (
+        <p className="text-[14.5px] text-foreground">
+          You pressed your shortcut. Dictation starts with a 7-day trial or a license.
+        </p>
+      )}
 
       <LicenseStatusCard
         status={status}
         isLoading={isLoading}
         onCheckStatus={checkStatus}
         onRevalidate={revalidateLicense}
+        onStartTrial={startTrial}
         onDeactivate={() => {
           void handleDeactivate();
         }}
@@ -74,9 +89,18 @@ export function AccountSection({ embedded = false }: { embedded?: boolean } = {}
           onActivate={() => {
             void handleActivate();
           }}
-          onPurchase={openPurchasePage}
+          onPurchase={() => {
+            void openPurchasePage();
+            setKeyWindowOpen(true);
+          }}
         />
       )}
+      <LicenseKeyDialog
+        open={keyWindowOpen}
+        onOpenChange={setKeyWindowOpen}
+        onActivate={(key) => activateLicense(key, { quiet: true })}
+        onRecheck={checkStatus}
+      />
     </SettingsPage>
   );
 }

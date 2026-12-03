@@ -3,12 +3,12 @@
 use crate::commands::recording_runtime::RecordingRuntime;
 use keytrigger::KeyPhase;
 use tauri::{AppHandle, Manager};
-use tauri_plugin_store::StoreExt;
 
 use crate::commands::shortcuts::{ShortcutAction, ShortcutBinding, ShortcutTrigger, TriggerKind};
 use crate::state::app_state::AppState;
 use crate::{RecordingMode, RecordingState};
 
+use super::health::{TriggerFailure, TriggerHealth};
 use super::{mapping, EngineBinding};
 
 static REBUILD_BINDINGS: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -167,68 +167,47 @@ fn rebuild_bindings<R: RecordingRuntime>(app: &AppHandle<R>, generation: Option<
     if generation.is_some_and(crate::commands::audio::recording_generation_is_stale) {
         return;
     }
-    let settings = match crate::commands::shortcuts::load_shortcut_settings(app) {
-        Ok(settings) => settings,
+    // One locked snapshot of every recording key, so a concurrent save can't be
+    // seen half-written.
+    let keys = match crate::trigger::policy::read_recording_keys(app) {
+        Ok(keys) => keys,
         Err(error) => {
             log::error!("keytrigger: failed to load shortcut settings: {}", error);
             return;
         }
     };
-
-    let store = app.store("settings").ok();
-    let hotkey = store
-        .as_ref()
-        .and_then(|store| store.get("hotkey"))
-        .and_then(|value| value.as_str().map(str::to_string))
-        .unwrap_or_else(|| crate::commands::shortcuts::FALLBACK_PRIMARY.to_string());
-    let recording_mode_str = store
-        .as_ref()
-        .and_then(|store| store.get("recording_mode"))
-        .and_then(|value| value.as_str().map(str::to_string))
-        .unwrap_or_else(|| "toggle".to_string());
-    let recording_mode = if recording_mode_str == "push_to_talk" {
+    let recording_mode = if keys.recording_mode == "push_to_talk" {
         RecordingMode::PushToTalk
     } else {
         RecordingMode::Toggle
     };
-    let use_different_ptt_key = store
-        .as_ref()
-        .and_then(|store| store.get("use_different_ptt_key"))
-        .and_then(|value| value.as_bool())
-        .unwrap_or(false);
-    let ptt_hotkey = store
-        .as_ref()
-        .and_then(|store| store.get("ptt_hotkey"))
-        .and_then(|value| value.as_str().map(str::to_string));
     let escape_cancel_active = escape_cancel_eligible(crate::get_recording_state(app));
 
     let (bindings, stale_id) = plan_engine_bindings(
-        &settings.bindings,
-        &hotkey,
+        &keys.bindings,
+        &keys.hotkey,
         recording_mode,
-        use_different_ptt_key,
-        ptt_hotkey.as_deref(),
+        keys.use_different_ptt_key,
+        keys.ptt_hotkey.as_deref(),
         escape_cancel_active,
     );
 
     // One-time durable migration (Issue A): when the combo hotkey is
     // authoritative, persist-disable only the onboarding-owned stale primary.
     // Later rebuilds leave additional recording bindings untouched.
-    if let Some(id) = stale_id {
-        let mut repaired = settings;
-        if let Some(binding) = repaired.bindings.iter_mut().find(|b| b.id == id) {
-            binding.enabled = false;
-            match crate::commands::shortcuts::save_shortcut_settings(app, &repaired) {
-                Ok(()) => log::info!(
-                    "keytrigger: disabled stale bare-modifier primary '{}' — combo hotkey is authoritative",
-                    id
-                ),
-                Err(error) => log::warn!(
-                    "keytrigger: failed to persist bare-modifier primary migration for '{}': {}",
-                    id,
-                    error
-                ),
-            }
+    if let Some(planned) = stale_id.and_then(|id| keys.bindings.iter().find(|b| b.id == id)) {
+        let id = &planned.id;
+        match crate::trigger::policy::disable_stale_onboarding_binding(app, planned) {
+            Ok(true) => log::info!(
+                "keytrigger: disabled stale bare-modifier primary '{}' — combo hotkey is authoritative",
+                id
+            ),
+            Ok(false) => {}
+            Err(error) => log::warn!(
+                "keytrigger: failed to persist bare-modifier primary migration for '{}': {}",
+                id,
+                error
+            ),
         }
     }
 
@@ -432,35 +411,94 @@ fn stale_primary_candidate(bindings: &[ShortcutBinding], hotkey: &str) -> Option
         .map(|b| b.id.clone())
 }
 
-/// Attempt to start the native trigger engine. On macOS without Accessibility
-/// the tap fails to create and `start` returns an error; we log and rely on a
-/// retry when `accessibility-granted` fires. Idempotent.
-pub fn start_engine(app: &AppHandle) {
+/// Attempt to start the native trigger engine and record the outcome in
+/// [`super::health`]. On macOS without Accessibility the tap fails to create;
+/// a retry follows when `accessibility-granted` fires. Idempotent.
+pub fn start_engine(app: &AppHandle) -> TriggerHealth {
     let app_state = app.state::<AppState>();
     if app_state.trigger_engine.is_running() {
-        return;
+        return TriggerHealth::Running;
     }
+    let (on_event, callbacks) = engine_callbacks(app);
+    let outcome = app_state
+        .trigger_engine
+        .start_supervised(on_event, callbacks);
+    record_start(app, outcome);
+    super::health::get_trigger_health()
+}
+
+/// Restart after the source of engine `exited_epoch` exited on its own. The
+/// engine refuses it if anything started or stopped the engine since, or the
+/// app is exiting; only an admitted restart is charged to the budget.
+pub(crate) fn restart_engine(app: &AppHandle, exited_epoch: u64) {
+    let app_state = app.state::<AppState>();
+    let (on_event, callbacks) = engine_callbacks(app);
+    match app_state.trigger_engine.restart_after_exit(
+        exited_epoch,
+        super::health::admit_restart,
+        on_event,
+        callbacks,
+    ) {
+        // Still exited from that start: the budget refused it.
+        keytrigger::RestartOutcome::NotAdmitted
+            if app_state.trigger_engine.health() == keytrigger::EngineHealth::Exited =>
+        {
+            log::warn!(
+                "keytrigger: event source exited again soon after a restart; not restarting"
+            );
+            super::health::publish(
+                app,
+                exited_epoch,
+                TriggerHealth::Failed(TriggerFailure::SourceExited),
+            );
+        }
+        keytrigger::RestartOutcome::NotAdmitted => {
+            log::info!("keytrigger: restart not needed any more");
+        }
+        keytrigger::RestartOutcome::Admitted(outcome) => record_start(app, outcome),
+    }
+}
+
+fn engine_callbacks(
+    app: &AppHandle,
+) -> (
+    impl Fn(keytrigger::TriggerEvent) + Send + 'static,
+    keytrigger::EngineCallbacks,
+) {
     let handle = app.clone();
     let status_handle = app.clone();
-    match app_state.trigger_engine.start_with_secure_input(
+    let exit_handle = app.clone();
+    (
         move |ev| super::dispatch::on_engine_event(&handle, ev),
-        move |state| {
-            #[cfg(target_os = "macos")]
-            crate::recording::secure_input::changed(&status_handle, state);
-            #[cfg(not(target_os = "macos"))]
-            let _ = (&status_handle, state);
+        keytrigger::EngineCallbacks {
+            on_secure_input: Box::new(move |state| {
+                #[cfg(target_os = "macos")]
+                crate::recording::secure_input::changed(&status_handle, state);
+                #[cfg(not(target_os = "macos"))]
+                let _ = (&status_handle, state);
+            }),
+            on_source_exited: Box::new(move |epoch| {
+                super::health::source_exited(&exit_handle, epoch)
+            }),
         },
-    ) {
-        Ok(()) => log::info!("keytrigger: native trigger engine started"),
+    )
+}
+
+fn record_start(app: &AppHandle, outcome: keytrigger::StartOutcome) {
+    let health = match outcome.result {
+        Ok(()) => {
+            log::info!("keytrigger: native trigger engine started");
+            TriggerHealth::Running
+        }
         // Two authorized checks can race before either observes `is_running`.
-        // TriggerEngine serializes startup internally, so this is the expected
-        // idempotent outcome rather than a failed permission retry.
-        Err(keytrigger::EngineError::AlreadyRunning) => {}
-        Err(error) => log::warn!(
-            "keytrigger: trigger engine not started ({}); will retry on permission grant",
-            error
-        ),
-    }
+        // TriggerEngine serializes startup, so this means it is running.
+        Err(keytrigger::EngineError::AlreadyRunning) => TriggerHealth::Running,
+        Err(error) => {
+            log::warn!("keytrigger: trigger engine not started ({})", error);
+            TriggerHealth::Failed(TriggerFailure::StartFailed)
+        }
+    };
+    super::health::publish(app, outcome.epoch, health);
 }
 
 #[cfg(test)]

@@ -110,10 +110,106 @@ pub(crate) fn should_consume_keydown(
     down && !is_repeat && !is_modifier_vk(vk) && side.is_none() && consume.consumes(key, mods)
 }
 
+/// Virtual-key codes, as a fixed 256-bit set: no allocation in the hook.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct KeyBits([u64; 4]);
+
+impl KeyBits {
+    pub(crate) fn contains(&self, vk: u32) -> bool {
+        vk < 256 && self.0[(vk / 64) as usize] & (1 << (vk % 64)) != 0
+    }
+
+    pub(crate) fn insert(&mut self, vk: u32) {
+        if vk < 256 {
+            self.0[(vk / 64) as usize] |= 1 << (vk % 64);
+        }
+    }
+
+    pub(crate) fn remove(&mut self, vk: u32) {
+        if vk < 256 {
+            self.0[(vk / 64) as usize] &= !(1 << (vk % 64));
+        }
+    }
+}
+
+/// What a key-down is, for the hook's own bookkeeping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyDown {
+    /// A new press.
+    Fresh,
+    /// An auto-repeat of a key that is still held.
+    Repeat,
+    /// The hook had this key as down, but the OS says it was up before this
+    /// event: its key-up never reached the hook (lock screen, UAC, secure
+    /// desktop). The hook reports the missed key-up, then a fresh press.
+    MissedUp,
+}
+
+/// Classify a key-down. `held`: the hook has the key as down. `swallowed`:
+/// the hook consumed its press, so the OS never recorded it as down and
+/// cannot vouch for it (its repeats are trusted until one passes through).
+/// `was_down` asks the OS, and is called only for a held, unswallowed key:
+/// inside a low-level hook `GetAsyncKeyState` still reports the state from
+/// before the event being processed.
+pub(crate) fn classify_key_down(
+    held: bool,
+    swallowed: bool,
+    was_down: impl FnOnce() -> bool,
+) -> KeyDown {
+    if !held {
+        KeyDown::Fresh
+    } else if swallowed || was_down() {
+        KeyDown::Repeat
+    } else {
+        KeyDown::MissedUp
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::types::{Modifier, NamedKey};
+
+    #[test]
+    fn a_first_press_is_fresh_and_never_asks_the_os() {
+        assert_eq!(
+            classify_key_down(false, false, || panic!("no OS query for a new key")),
+            KeyDown::Fresh
+        );
+    }
+
+    #[test]
+    fn a_held_key_the_os_still_has_down_is_a_repeat() {
+        assert_eq!(classify_key_down(true, false, || true), KeyDown::Repeat);
+    }
+
+    #[test]
+    fn a_held_key_the_os_had_up_lost_its_key_up() {
+        // Ctrl held, Win+L: the key-up happened on the lock screen. The next
+        // real Ctrl press must be a press again, not a swallowed "repeat".
+        assert_eq!(classify_key_down(true, false, || false), KeyDown::MissedUp);
+    }
+
+    #[test]
+    fn a_swallowed_key_is_trusted_without_asking_the_os() {
+        // The OS never saw the consumed press, so it would read "up".
+        assert_eq!(
+            classify_key_down(true, true, || panic!("swallowed keys are not checked")),
+            KeyDown::Repeat
+        );
+    }
+
+    #[test]
+    fn key_bits_track_each_code_and_ignore_out_of_range() {
+        let mut bits = KeyBits::default();
+        bits.insert(VK_LCONTROL);
+        bits.insert(0x5B);
+        bits.insert(300);
+        assert!(bits.contains(VK_LCONTROL) && bits.contains(0x5B));
+        assert!(!bits.contains(VK_RCONTROL) && !bits.contains(300));
+        bits.remove(VK_LCONTROL);
+        assert!(!bits.contains(VK_LCONTROL) && bits.contains(0x5B));
+    }
 
     /// A consume set containing exactly one bare single key, bypassing
     /// `ConsumeSet::from_bindings` (which now filters bare modifiers) so we can

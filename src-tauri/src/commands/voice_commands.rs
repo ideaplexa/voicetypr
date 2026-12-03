@@ -44,11 +44,10 @@ pub(crate) async fn run(
         .await
         .unwrap_or(false)
     {
-        island::blocked(
+        crate::outcome::present(
             app,
-            generation,
-            island::BlockedKind::AccessibilityOff,
-            island::IslandAction::OpenAccessibility,
+            crate::outcome::Scope::take(generation),
+            crate::outcome::Outcome::Refused(crate::outcome::Refusal::AccessibilityOff),
         );
         return Err(Failure::NoPermission);
     }
@@ -82,7 +81,11 @@ pub(crate) async fn run(
         Ok(()) => Ok(()),
         Err(CommandError::Skipped(reason)) => {
             log::info!("Voice command skipped: {:?}", reason);
-            island::note(app, generation, island::Note::CommandSkipped { reason });
+            crate::outcome::present(
+                app,
+                crate::outcome::Scope::take(generation),
+                crate::outcome::Outcome::Note(island::Note::CommandSkipped { reason }),
+            );
             Err(Failure::Skipped)
         }
         Err(CommandError::Failed(error)) => {

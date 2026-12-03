@@ -23,13 +23,17 @@ export function ActivateLicenseCard({
     <SettingsCard
       icon={Crown}
       title="Activate license"
-      description="Upgrade to Pro or enter an existing license key."
+      description="Buy Voicetypr or enter your license key."
     >
       <div className="mt-4 space-y-4">
         <div className="flex gap-2">
-          <Button onClick={onPurchase} className="flex-1" size="sm">
+          <Button
+            onClick={onPurchase}
+            className="flex-1"
+            size="sm"
+          >
             <Crown className="mr-1.5 h-3.5 w-3.5" />
-            Buy License
+            Buy now
           </Button>
           <Button
             onClick={() => openExternalLink("https://polar.sh/ideaplexa/portal")}

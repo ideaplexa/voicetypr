@@ -3,6 +3,17 @@ use tauri::AppHandle;
 
 /// Validate key names to prevent edge cases and security issues
 fn validate_key(key: &str) -> Result<(), String> {
+    // Values only the app itself may read or change: the try count, the trial
+    // clock and the paid licence key.
+    if [
+        crate::license::access::TRY_KEY,
+        crate::license::trial_clock::KEY,
+        crate::license::keychain::LICENSE_KEY_NAME,
+    ]
+    .contains(&key)
+    {
+        return Err("This key is managed by Voicetypr".to_string());
+    }
     // Check if key is empty
     if key.is_empty() {
         return Err("Key cannot be empty".to_string());
@@ -80,4 +91,21 @@ pub fn keyring_has(app: AppHandle, key: String) -> Result<bool, String> {
 
     // Check secure store
     secure_store::secure_has(&app, &key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_key;
+
+    #[test]
+    fn the_app_window_cannot_reset_the_try_count_or_the_trial_clock() {
+        assert!(validate_key(crate::license::access::TRY_KEY).is_err());
+        assert!(validate_key(crate::license::trial_clock::KEY).is_err());
+        assert!(validate_key("stt_api_key_deepgram").is_ok());
+    }
+
+    #[test]
+    fn the_app_window_cannot_read_or_replace_the_licence_key() {
+        assert!(validate_key(crate::license::keychain::LICENSE_KEY_NAME).is_err());
+    }
 }

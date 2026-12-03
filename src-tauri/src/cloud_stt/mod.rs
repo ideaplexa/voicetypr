@@ -72,16 +72,10 @@ const SONIOX_MODELS: &[CloudSttModel] = &[CloudSttModel {
     display_name: "Soniox v6",
 }];
 
-const OPENAI_MODELS: &[CloudSttModel] = &[
-    CloudSttModel {
-        id: "gpt-transcribe",
-        display_name: "GPT Transcribe",
-    },
-    CloudSttModel {
-        id: "gpt-4o-mini-transcribe",
-        display_name: "GPT-4o mini Transcribe",
-    },
-];
+const OPENAI_MODELS: &[CloudSttModel] = &[CloudSttModel {
+    id: "gpt-transcribe",
+    display_name: "GPT Transcribe",
+}];
 
 const GROQ_MODELS: &[CloudSttModel] = &[
     CloudSttModel {
@@ -326,12 +320,14 @@ impl CloudProvider {
     pub async fn transcribe_diarized(
         self,
         app: &AppHandle,
+        requested_model: &str,
         audio_path: &Path,
         language: Option<&str>,
     ) -> Result<CloudTranscript, String> {
         let key = crate::secure_store::secure_get(app, self.key_name())?
             .ok_or_else(|| format!("{} API key not set", self.display_name()))?;
-        self.transcribe_typed_diarized(app, &key, audio_path, language)
+        let model = self.execution_model_id(requested_model, || self.selected_model(app).id);
+        self.transcribe_typed_diarized(app, &key, model, audio_path, language)
             .await
             .map_err(|e| e.message(self.display_name()))
     }
@@ -340,10 +336,10 @@ impl CloudProvider {
         self,
         app: &AppHandle,
         api_key: &str,
+        model: &'static str,
         audio_path: &Path,
         language: Option<&str>,
     ) -> Result<CloudTranscript, common::SttError> {
-        let model = self.selected_model(app).id;
         match self {
             Self::Deepgram => {
                 deepgram::transcribe_typed_diarized(app, api_key, model, audio_path, language).await
@@ -410,6 +406,16 @@ mod tests {
             soniox.model_by_id("stt-async-v6")
         );
         assert!(CloudProvider::Openai.model_by_id("stt-async-v5").is_none());
+    }
+
+    #[test]
+    fn requested_cloud_model_wins_over_the_saved_one() {
+        let deepgram = CloudProvider::Deepgram;
+        assert_eq!(deepgram.execution_model_id("nova-2", || "nova-3"), "nova-2");
+        assert_eq!(
+            deepgram.execution_model_id("deepgram", || "nova-2"),
+            "nova-2"
+        );
     }
 
     #[tokio::test]
@@ -545,10 +551,7 @@ mod tests {
                 .iter()
                 .map(|m| (m.id, m.display_name))
                 .collect::<Vec<_>>(),
-            vec![
-                ("gpt-transcribe", "GPT Transcribe"),
-                ("gpt-4o-mini-transcribe", "GPT-4o mini Transcribe"),
-            ]
+            vec![("gpt-transcribe", "GPT Transcribe")]
         );
         assert_eq!(
             CloudProvider::Groq
@@ -588,10 +591,8 @@ mod tests {
             Some("gpt-transcribe")
         );
         assert_eq!(
-            CloudProvider::Openai
-                .model_by_id("gpt-4o-mini-transcribe")
-                .map(|m| m.id),
-            Some("gpt-4o-mini-transcribe")
+            CloudProvider::Openai.model_by_id("gpt-4o-mini-transcribe"),
+            None
         );
         assert_eq!(CloudProvider::Openai.model_by_id("GPT-transcribe"), None);
         assert_eq!(CloudProvider::Openai.model_by_id("gpt-4o-transcribe"), None);
@@ -618,11 +619,11 @@ mod tests {
         );
         assert_eq!(
             openai.resolve_model_id(Some("gpt-4o-mini-transcribe")),
-            "gpt-4o-mini-transcribe"
+            "gpt-transcribe"
         );
         assert_eq!(
             openai.resolve_model_id(Some("  gpt-4o-mini-transcribe  ")),
-            "gpt-4o-mini-transcribe"
+            "gpt-transcribe"
         );
         assert_eq!(
             CloudProvider::Groq.resolve_model_id(Some("whisper-large-v3")),

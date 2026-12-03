@@ -4,14 +4,16 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import type { Event } from "@tauri-apps/api/event";
 import { listen } from "@tauri-apps/api/event";
 import { eventCoordinator } from "@/lib/EventCoordinator";
+import { toast } from "sonner";
 import { useAppEvents } from "./useAppEvents";
+import { clearLicenseReason, useLicenseReason } from "@/lib/license-reason";
 
 const listeners = new Map<string, Set<(event: Event<unknown>) => void>>();
 const pendingOverview: Array<() => void> = [];
 
 vi.mock("@/components/polish/usePolishErrorEvents", () => ({ usePolishErrorEvents: () => {} }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
-vi.mock("sonner", () => ({ toast: { error: vi.fn(), warning: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), warning: vi.fn(), dismiss: vi.fn() }) }));
 
 function deferredOverviewListen(eventName: string, handler: (event: Event<unknown>) => void) {
   const active = listeners.get(eventName) ?? new Set<(event: Event<unknown>) => void>();
@@ -45,11 +47,8 @@ describe("useAppEvents registration lifecycle", () => {
   it("keeps the replacement StrictMode listener when registrations resolve out of order", async () => {
     const setActiveSection = vi.fn();
     const options = {
-      checkModels: vi.fn(async () => ({ hasModels: true })),
       setActiveSection,
       setSourceFilter: vi.fn(),
-      setForceShowOnboarding: vi.fn(),
-      forceOnboardingNeedsFreshAvailabilityRef: { current: false },
     };
     const mounted = renderHook(() => useAppEvents(options), { wrapper: StrictMode });
     expect(pendingOverview).toHaveLength(2);
@@ -75,12 +74,9 @@ describe("useAppEvents registration lifecycle", () => {
 
   it("routes tray and island events to main while the island is active", async () => {
     const options = {
-      checkModels: vi.fn(async () => ({ hasModels: true })),
       setActiveSection: vi.fn(),
       setSourceFilter: vi.fn(),
       openSettingsPane: vi.fn(),
-      setForceShowOnboarding: vi.fn(),
-      forceOnboardingNeedsFreshAvailabilityRef: { current: false },
     };
     const mounted = renderHook(() => useAppEvents(options));
     await act(async () => pendingOverview[0]());
@@ -102,11 +98,8 @@ describe("useAppEvents registration lifecycle", () => {
     const setActiveSection = vi.fn();
     renderHook(() =>
       useAppEvents({
-        checkModels: vi.fn(async () => ({ hasModels: true })),
         setActiveSection,
         setSourceFilter: vi.fn(),
-        setForceShowOnboarding: vi.fn(),
-        forceOnboardingNeedsFreshAvailabilityRef: { current: false },
       }),
     );
     await act(async () => pendingOverview[0]());
@@ -148,12 +141,9 @@ describe("useAppEvents registration lifecycle", () => {
     "%s opens every Settings pane without replacing the page",
     async (eventName) => {
       const options = {
-        checkModels: vi.fn(async () => ({ hasModels: true })),
         setActiveSection: vi.fn(),
         setSourceFilter: vi.fn(),
         openSettingsPane: vi.fn(),
-        setForceShowOnboarding: vi.fn(),
-        forceOnboardingNeedsFreshAvailabilityRef: { current: false },
       };
       const mounted = renderHook(() => useAppEvents(options));
       await act(async () => pendingOverview[0]());
@@ -184,12 +174,9 @@ describe("useAppEvents registration lifecycle", () => {
     "%s opens all page destinations including Insights",
     async (eventName) => {
       const options = {
-        checkModels: vi.fn(async () => ({ hasModels: true })),
         setActiveSection: vi.fn(),
         setSourceFilter: vi.fn(),
         openSettingsPane: vi.fn(),
-        setForceShowOnboarding: vi.fn(),
-        forceOnboardingNeedsFreshAvailabilityRef: { current: false },
       };
       const mounted = renderHook(() => useAppEvents(options));
       await act(async () => pendingOverview[0]());
@@ -231,5 +218,88 @@ describe("useAppEvents registration lifecycle", () => {
     });
     expect(secondHandler).toHaveBeenCalledOnce();
     second();
+  });
+
+  describe("a shortcut press that can't dictate yet", () => {
+    const fire = (eventName: string, payload: unknown) =>
+      act(() => {
+        for (const handler of listeners.get(eventName) ?? []) handler({ payload } as Event<unknown>);
+      });
+    const mount = (setupOpen = false, pillShown = true) => {
+      const options = {
+        setActiveSection: vi.fn(),
+        setSourceFilter: vi.fn(),
+        setupOpen,
+        pillShown,
+      };
+      renderHook(() => useAppEvents(options));
+      return options;
+    };
+    afterEach(() => localStorage.clear());
+
+    it("answers before any trial on the License page it opens, with the reason said once and no toast", async () => {
+      const options = mount();
+      const reason = renderHook(() => useLicenseReason());
+      await act(async () => pendingOverview.forEach((resolve) => resolve()));
+      await waitFor(() => expect(listeners.get("license-required")?.size).toBe(1));
+      fire("license-required", { title: "Start your free trial", message: "Start your free trial here to dictate.", kind: "trial_not_started" });
+      await waitFor(() => expect(reason.result.current).toBe("shortcut-before-trial"));
+      expect(options.setActiveSection).toHaveBeenCalledWith("license");
+      expect(toast).not.toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
+      act(() => clearLicenseReason());
+      reason.unmount();
+    });
+
+    it("leaves a press before any trial to the pill while setup is open, with no toast and no page behind setup", async () => {
+      const options = mount(true);
+      const reason = renderHook(() => useLicenseReason());
+      await act(async () => pendingOverview.forEach((resolve) => resolve()));
+      await waitFor(() => expect(listeners.get("license-required")?.size).toBe(1));
+      fire("license-required", { title: "Start your free trial", message: "Start your free trial here to dictate.", kind: "trial_not_started" });
+      expect(toast).not.toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(options.setActiveSection).not.toHaveBeenCalled();
+      expect(reason.result.current).toBeNull();
+      reason.unmount();
+    });
+
+    it("says it once inside setup when the pill is off, so the press is never silent", async () => {
+      const options = mount(true, false);
+      await act(async () => pendingOverview.forEach((resolve) => resolve()));
+      await waitFor(() => expect(listeners.get("license-required")?.size).toBe(1));
+      fire("license-required", { title: "Start your free trial", message: "Start your free trial here to dictate.", kind: "trial_not_started" });
+      fire("license-required", { title: "Start your free trial", message: "Start your free trial here to dictate.", kind: "trial_not_started" });
+      expect(toast).toHaveBeenCalledTimes(2);
+      const [title, shown] = vi.mocked(toast).mock.calls[0] as unknown as [string, { id: string; duration: number }];
+      expect(title).toBe("Dictation starts with a 7-day trial");
+      expect(shown).toMatchObject({ id: "trial-not-started", duration: Infinity });
+      expect(vi.mocked(toast).mock.calls[1][1]).toMatchObject({ id: "trial-not-started" });
+      expect(options.setActiveSection).not.toHaveBeenCalled();
+    });
+
+    it("ends the pill-off trial line only once setup closes, access is granted or the pill is back", () => {
+      const options = { setActiveSection: vi.fn(), setSourceFilter: vi.fn(), setupOpen: true, pillShown: false, hasAccess: false };
+      const mounted = renderHook((props: typeof options) => useAppEvents(props), { initialProps: options });
+      expect(toast.dismiss).not.toHaveBeenCalled();
+      mounted.rerender({ ...options });
+      expect(toast.dismiss).not.toHaveBeenCalled();
+      for (const change of [{ hasAccess: true }, { setupOpen: false }, { pillShown: true }]) {
+        vi.mocked(toast.dismiss).mockClear();
+        mounted.rerender({ ...options, ...change });
+        expect(toast.dismiss).toHaveBeenCalledWith("trial-not-started");
+        mounted.rerender(options);
+      }
+    });
+
+    it("opens Home for a missing engine instead of forcing setup back", async () => {
+      localStorage.setItem("setup_resume_step", "source");
+      localStorage.setItem("setup_left_for_later", "1");
+      const options = mount();
+      await act(async () => pendingOverview.forEach((resolve) => resolve()));
+      await waitFor(() => expect(listeners.get("no-models-error")?.size).toBe(1));
+      fire("no-models-error", { message: "No models" });
+      await waitFor(() => expect(options.setActiveSection).toHaveBeenCalledWith("home"));
+    });
   });
 });

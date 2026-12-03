@@ -65,6 +65,7 @@ pub struct AppState {
     pub license_validation_lock: Arc<tokio::sync::Mutex<()>>,
     pub pill_event_queue: Arc<Mutex<Vec<QueuedPillEvent>>>,
     pub last_toggle_press: Arc<Mutex<Option<Instant>>>,
+    pub last_escape_press: Arc<Mutex<Option<crate::recording::escape_handler::EscapePress>>>,
     pub recording_app_context: Arc<Mutex<Option<ContextHint>>>,
     pub recording_live_preview: AtomicBool,
 }
@@ -104,6 +105,7 @@ impl AppState {
             license_validation_lock: Arc::new(tokio::sync::Mutex::new(())),
             pill_event_queue: Arc::new(Mutex::new(Vec::new())),
             last_toggle_press: Arc::new(Mutex::new(None)),
+            last_escape_press: Arc::new(Mutex::new(None)),
             recording_app_context: Arc::new(Mutex::new(None)),
             recording_live_preview: AtomicBool::new(false),
         }
@@ -225,14 +227,29 @@ impl AppState {
     }
 }
 
-/// Helper function to update recording state and emit event
+/// Helper function to update recording state and emit event for the current take
 pub fn update_recording_state<R: crate::commands::recording_runtime::RecordingRuntime>(
     app: &tauri::AppHandle<R>,
     new_state: RecordingState,
     error: Option<String>,
 ) {
+    update_recording_state_for(app, None, new_state, error);
+}
+
+/// Update recording state and emit the event stamped with the caller's take;
+/// `None` stamps the current take, read after the state lookup as before.
+pub(crate) fn update_recording_state_for<
+    R: crate::commands::recording_runtime::RecordingRuntime,
+>(
+    app: &tauri::AppHandle<R>,
+    take: Option<crate::recording::take::TakeId>,
+    new_state: RecordingState,
+    error: Option<String>,
+) {
     let app_state = app.state::<AppState>();
-    let generation = crate::commands::audio::current_recording_generation();
+    let generation = take
+        .unwrap_or_else(crate::commands::audio::current_take)
+        .generation();
 
     let final_state =
         match app_state

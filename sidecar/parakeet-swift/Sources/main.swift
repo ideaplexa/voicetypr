@@ -1046,7 +1046,7 @@ actor DecodeAheadAsrSession {
             }
             return DecodeAheadDecodeResult(outcome: .success(timings: [], text: text, modelReturnedTimings: false))
         } catch {
-            log("⚠️ decode_ahead: transcribe failed: \(error.localizedDescription)")
+            log("⚠️ decode_ahead: transcribe failed: \((error as NSError).domain) code: \((error as NSError).code)")
             return DecodeAheadDecodeResult(outcome: .failure)
         }
     }
@@ -1387,6 +1387,11 @@ enum DecodeAheadV2Harness {
 
         check("decode_ahead_language_hint_forwarding", DecodeAheadAsrSession.languageHint(for: "de")?.rawValue == "de"
             && DecodeAheadAsrSession.languageHint(for: nil) == nil)
+
+        let norwegianHint = await ParakeetSidecar.nemotronLanguageHint("no")
+        check("nemotron_norwegian_uses_bokmal_prompt", norwegianHint == "nb-NO")
+        let detectedNorwegian = await ParakeetSidecar.voiceTyprLanguageCode("nb-NO")
+        check("nemotron_bokmal_tag_reports_norwegian", detectedNorwegian == "no")
 
         var acrossSlide = DecodeAheadPlanner()
         let start = ("▁Start", 5.0, 5.5)
@@ -1848,6 +1853,7 @@ struct ParakeetSidecar {
         case "ms": return "ms-MY"
         case "mt": return "mt-MT"
         case "ne": return "ne-NP"
+        case "no": return "nb-NO"
         case "si": return "si-LK"
         case "so": return "so-SO"
         case "sw": return "sw-KE"
@@ -1873,7 +1879,8 @@ struct ParakeetSidecar {
               ).first else {
             return nil
         }
-        return bareCode.lowercased()
+        let code = bareCode.lowercased()
+        return code == "nb" ? "no" : code
     }
 
     static func nativeModelDirectory(for model: SupportedModel) -> URL {
@@ -1968,7 +1975,7 @@ struct ParakeetSidecar {
                 } catch {
                     log("❌ Failed to load \(version.rawValue.uppercased()) from cache")
                     log("❌ Error type: \(type(of: error))")
-                    log("❌ Localized: \(error.localizedDescription)")
+                    log("❌ Error domain: \((error as NSError).domain) code: \((error as NSError).code)")
                     sendError("model_not_downloaded", message: "Parakeet \(version.rawValue.uppercased()) is not downloaded. Please download it first. Error: \(error.localizedDescription)", encoder: encoder)
                     return
                 }
@@ -1994,7 +2001,7 @@ struct ParakeetSidecar {
         } catch {
             log("❌ FATAL: Failed to load model \(version.rawValue.uppercased())")
             log("❌ Error type: \(type(of: error))")
-            log("❌ Localized: \(error.localizedDescription)")
+            log("❌ Error domain: \((error as NSError).domain) code: \((error as NSError).code)")
             sendError("model_load_error", message: "Failed to load model: \(error.localizedDescription)", encoder: encoder)
         }
         log("───────────────────────────────────────────────────────")
@@ -2066,14 +2073,14 @@ struct ParakeetSidecar {
             return
         }
         guard FileManager.default.fileExists(atPath: audioPath) else {
-            sendError("file_not_found", message: "Audio file not found: \(audioPath)", encoder: encoder)
+            sendError("file_not_found", message: "Audio file not found", encoder: encoder)
             return
         }
 
         let fileURL = URL(fileURLWithPath: audioPath)
         let languageHint = language.flatMap(Language.init(rawValue:))
         if let language, languageHint == nil {
-            log("⚠️ Unsupported language hint: \(language)")
+            log("⚠️ Unsupported language hint (\(language.count) chars)")
         }
         do {
             let finalText: String
@@ -2174,7 +2181,7 @@ struct ParakeetSidecar {
         } catch {
             log("❌ CTC MODEL DOWNLOAD FAILED")
             log("❌ Error type: \(type(of: error))")
-            log("❌ Localized: \(error.localizedDescription)")
+            log("❌ Error domain: \((error as NSError).domain) code: \((error as NSError).code)")
             sendError("ctc_model_download_failed", message: "Failed to download CTC models: \(error.localizedDescription)", encoder: encoder)
         }
 
@@ -2297,8 +2304,8 @@ struct ParakeetSidecar {
             let elapsedMs = Int(Date().timeIntervalSince(startTime) * 1000.0)
             if warmed {
                 log("✅ Warmup complete in \(elapsedMs)ms")
-            } else if let error {
-                log("⚠️ Warmup skipped/failed after \(elapsedMs)ms: \(error)")
+            } else if error != nil {
+                log("⚠️ Warmup skipped/failed after \(elapsedMs)ms")
             }
             sendResponse(WarmedResponse(warmed: warmed, ms: elapsedMs, error: error), encoder: encoder)
         }
@@ -2747,7 +2754,7 @@ struct ParakeetSidecar {
                 let decoderLayers = await sharedManager.decoderLayerCount
                 let language = command["language"] as? String
                 if let language, DecodeAheadAsrSession.languageHint(for: language) == nil {
-                    log("⚠️ Unsupported language hint: \(language)")
+                    log("⚠️ Unsupported language hint (\(language.count) chars)")
                 }
                 let session = DecodeAheadAsrSession(
                     manager: sharedManager, decoderLayers: decoderLayers, language: language, encoder: encoder
@@ -2951,7 +2958,7 @@ struct ParakeetSidecar {
                 await manager.reset()
             }
         } catch {
-            log("⚠️ Stream cancel cleanup failed: \(error.localizedDescription)")
+            log("⚠️ Stream cancel cleanup failed: \((error as NSError).domain) code: \((error as NSError).code)")
         }
         if let finalizationTask = session.finalizationTask {
             await finalizationTask.value
@@ -3032,7 +3039,7 @@ struct ParakeetSidecar {
 
         guard FileManager.default.fileExists(atPath: audioPath) else {
             log("❌ Audio file not found")
-            sendError("file_not_found", message: "Audio file not found: \(audioPath)", encoder: encoder)
+            sendError("file_not_found", message: "Audio file not found", encoder: encoder)
             return
         }
 
@@ -3052,7 +3059,7 @@ struct ParakeetSidecar {
         } catch {
             log("❌ DIARIZATION FAILED")
             log("❌ Error type: \(type(of: error))")
-            log("❌ Localized: \(error.localizedDescription)")
+            log("❌ Error domain: \((error as NSError).domain) code: \((error as NSError).code)")
             sendError("diarization_failed", message: "Diarization failed: \(error.localizedDescription)", encoder: encoder)
         }
 

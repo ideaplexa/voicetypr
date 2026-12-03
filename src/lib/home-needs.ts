@@ -22,11 +22,12 @@ export type NeedAction =
   | { kind: "install" }
   | { kind: "restart" }
   | { kind: "screen"; screen: ScreenId; source?: SourceFilter }
-  | { kind: "pane"; pane: SettingsPane };
+  | { kind: "pane"; pane: SettingsPane }
+  | { kind: "setup" };
 
 export interface NeedRow {
   id: string;
-  icon: "retry" | "update" | "license" | "microphone" | "accessibility" | "source";
+  icon: "retry" | "update" | "license" | "microphone" | "accessibility" | "source" | "setup";
   title: string;
   description: string;
   button: string;
@@ -52,6 +53,7 @@ export function homeNeeds({
   updateInstall = "idle",
   status,
   accessibilityMissing,
+  setupLeftAt = null,
 }: {
   kept: KeptRecording[];
   updateVersion: string | null;
@@ -59,6 +61,8 @@ export function homeNeeds({
   updateInstall?: "idle" | "prompting" | "installing" | "restart_pending";
   status: HomeStatus;
   accessibilityMissing: boolean;
+  /** What setup still has to do when the user left it with Finish later. */
+  setupLeftAt?: string | null;
 }): NeedRow[] {
   const rows: NeedRow[] = kept.map((clip) => ({
     id: `kept:${clip.id}`,
@@ -95,6 +99,10 @@ export function homeNeeds({
             action: { kind: "install" },
           },
     );
+  }
+  // Setup left for later comes before what it would have set up.
+  if (setupLeftAt) {
+    rows.push({ id: "setup", icon: "setup", title: "Finish setting up", description: `Pick up where you left off: ${setupLeftAt}.`, button: "Continue setup", action: { kind: "setup" } });
   }
   if (!status.ready && !status.pending) {
     const action: NeedAction = status.pane

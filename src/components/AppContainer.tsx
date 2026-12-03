@@ -1,5 +1,6 @@
 import { getOnboardingPreview } from "@/components/onboarding/onboardingPreview";
-import { useCallback, useRef, useState, type SetStateAction } from "react";
+import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
+import { onContinueSetup } from "@/components/onboarding/setupSteps";
 import { AppErrorBoundary } from "@/components/ErrorBoundary";
 import { AppShell } from "@/components/AppShell";
 import { resolveScreen, type ScreenId, type SettingsPane } from "@/components/navigation";
@@ -7,12 +8,14 @@ import { OnboardingDesktop } from "@/components/onboarding/OnboardingDesktop";
 import { UpdateAnnouncementDialog } from "@/components/UpdateAnnouncementDialog";
 import { PrivacyConsentDialog } from "@/components/PrivacyConsentDialog";
 import { useReadiness } from "@/contexts/ReadinessContext";
+import { useLicense } from "@/contexts/LicenseContext";
 import { useSettings } from "@/contexts/SettingsContext";
 import { useInAppRecordingHotkey } from "@/hooks/useInAppRecordingHotkey";
 import { useDownloadProgress, useModelManagementContext } from "@/contexts/ModelManagementContext";
 import { useModelAvailabilityContext } from "@/contexts/ModelAvailabilityContext";
 import { useAppBootstrap } from "@/components/app/useAppBootstrap";
 import { useAppEvents } from "@/components/app/useAppEvents";
+import { clearLicenseReason } from "@/lib/license-reason";
 import { useOnboardingRecovery } from "@/components/app/useOnboardingRecovery";
 
 import type { SourceFilter } from "@/components/sections/models/types";
@@ -49,9 +52,14 @@ export function AppContainer() {
   const openSettingsPane = useCallback((pane: SettingsPane) => {
     setNavigation((current) => ({ ...current, settingsPane: pane }));
   }, []);
-  const [forceShowOnboarding, setForceShowOnboarding] = useState(false);
   const { settings, refreshSettings } = useSettings();
   const { checkAccessibilityPermission, checkMicrophonePermission } = useReadiness();
+  const { status: licenseStatus, checkFailed, startTrial, activateLicense, checkStatus, openPurchasePage } = useLicense();
+  // Why the app opened License is said there once; leaving the page or gaining access ends it.
+  const hasAccess = licenseStatus?.status === "trial" || licenseStatus?.status === "licensed";
+  useEffect(() => {
+    if (settingsPane !== "license" || hasAccess) clearLicenseReason();
+  }, [settingsPane, hasAccess]);
   const modelAvailability = useModelAvailabilityContext();
 
   // Use the model management context for onboarding
@@ -63,41 +71,48 @@ export function AppContainer() {
 
   // Track explicit onboarding completion so recovery-driven onboarding doesn't trigger post-onboarding effects.
   const hasCompletedOnboardingRef = useRef(false);
-  const forceOnboardingNeedsFreshAvailabilityRef = useRef(false);
 
   const { justUpdatedVersion, setJustUpdatedVersion } = useAppBootstrap(settings);
 
+  // Finishing onboarding while the engine still downloads opens the app; the
+  // download carries on and Home shows what is still needed.
+  const [finishedOnboarding, setFinishedOnboarding] = useState(false);
+  // Set when finishing setup could not be saved and the user opened the app anyway.
+  const [openedWithoutFinishing, setOpenedWithoutFinishing] = useState(false);
+  if (openedWithoutFinishing && settings?.onboarding_completed === true) {
+    setOpenedWithoutFinishing(false);
+  }
+  useEffect(() => onContinueSetup(() => setOpenedWithoutFinishing(false)), []);
+  // Finished setup and a ready engine are separate: once setup is finished or
+  // left for later, a missing model never forces it back; Home says what's missing.
+  const showOnboarding = Boolean(
+    (settings?.onboarding_completed === false && !openedWithoutFinishing) ||
+    (modelAvailability.hasModels === false && !finishedOnboarding && settings?.onboarding_completed !== true),
+  );
   useAppEvents({
     openSettingsPane,
-    checkModels: modelAvailability.checkModels,
     setActiveSection,
     setSourceFilter,
-    setForceShowOnboarding,
-    forceOnboardingNeedsFreshAvailabilityRef,
+    setupOpen: showOnboarding,
+    pillShown: settings?.pill_indicator_mode !== "never",
+    hasAccess: licenseStatus?.status === "trial" || licenseStatus?.status === "licensed",
   });
 
-  const showOnboarding = Boolean(
-    settings?.onboarding_completed === false ||
-    forceShowOnboarding ||
-    modelAvailability.hasModels === false,
-  );
   // Progress is only needed by onboarding; subscribing elsewhere would re-render
   // this container on every tick.
   const downloadProgress = useDownloadProgress(showOnboarding ? progressOf : noProgress);
 
   useOnboardingRecovery({
-    forceShowOnboarding,
-    setForceShowOnboarding,
-    hasModels: modelAvailability.hasModels,
-    forceOnboardingNeedsFreshAvailabilityRef,
     showOnboarding,
     hasCompletedOnboardingRef,
     checkAccessibilityPermission,
     checkMicrophonePermission,
   });
 
-  const markOnboardingCompletionStarted = () => {
+  // The destination is set before completion is published, so Home never shows first.
+  const markOnboardingCompletionStarted = (open?: ScreenId) => {
     hasCompletedOnboardingRef.current = true;
+    setActiveSection(open ?? "home");
   };
 
   const clearOnboardingCompletionMarker = () => {
@@ -109,14 +124,24 @@ export function AppContainer() {
     return (
       <AppErrorBoundary>
         <OnboardingDesktop
-          previewPhase={getOnboardingPreview()}
+          previewStep={getOnboardingPreview()}
           onCompletionStart={markOnboardingCompletionStarted}
           onCompletionError={clearOnboardingCompletionMarker}
           onComplete={() => {
-            setForceShowOnboarding(false);
+            setFinishedOnboarding(true);
             refreshSettings();
             void modelAvailability.checkModels();
           }}
+          onOpenAnyway={() => {
+            setOpenedWithoutFinishing(true);
+            setFinishedOnboarding(true);
+          }}
+          licenseStatus={licenseStatus}
+          licenseCheckFailed={checkFailed}
+          onStartTrial={(name, email) => startTrial(name, email, { quiet: true })}
+          onActivateLicense={(key) => activateLicense(key, { quiet: true })}
+          onRecheckLicense={checkStatus}
+          onOpenPricing={openPurchasePage}
           modelManagement={{ ...modelManagement, downloadProgress }}
         />
       </AppErrorBoundary>

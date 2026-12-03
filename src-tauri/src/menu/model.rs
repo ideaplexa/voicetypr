@@ -28,12 +28,23 @@ pub struct Snapshot {
     pub engines: Vec<(String, String, String, bool)>,
     pub mic: Option<String>,
     pub devices: Vec<String>,
+    /// The OS default input, known only once microphone access is granted.
+    pub default_mic: Option<String>,
     pub language: String,
     pub languages: Vec<(String, String)>,
     pub hold: bool,
     /// A copyable dictation exists, so "Copy last dictation" is enabled.
     pub has_history: bool,
     pub updates: bool,
+}
+/// The input a dictation started now would open: the chosen device while it is
+/// connected, otherwise the OS default.
+pub fn mic_in_use(s: &Snapshot) -> Option<String> {
+    s.mic
+        .as_ref()
+        .filter(|name| s.devices.contains(name))
+        .or(s.default_mic.as_ref())
+        .map(|name| crate::pill::context::mic_display_name(name))
 }
 fn action(id: &str, label: impl Into<String>) -> Item {
     Item::Action {
@@ -156,9 +167,13 @@ pub fn build(s: &Snapshot) -> Vec<Item> {
         ),
     ]);
     items.push(submenu("models", format!("Engine: {}", s.engine), engines));
+    let system = wording("System Default", "System default");
     let mut mics = vec![check(
         "microphone_default",
-        wording("System Default", "System default"),
+        match &s.default_mic {
+            Some(name) => format!("{system} ({name})"),
+            None => system.clone(),
+        },
         s.mic.is_none(),
     )];
     mics.extend(s.devices.iter().map(|name| {
@@ -168,11 +183,16 @@ pub fn build(s: &Snapshot) -> Vec<Item> {
             s.mic.as_ref() == Some(name),
         )
     }));
-    let mic = s
-        .mic
-        .as_deref()
-        .map(crate::pill::context::mic_display_name)
-        .unwrap_or_else(|| wording("System Default", "System default"));
+    if let Some(away) = s.mic.as_ref().filter(|name| !s.devices.contains(name)) {
+        mics.push(Item::Action {
+            id: format!("microphone_{away}"),
+            label: format!("{away} (not connected)"),
+            enabled: false,
+            checked: Some(true),
+            accelerator: None,
+        });
+    }
+    let mic = mic_in_use(s).unwrap_or(system);
     items.push(submenu("microphones", format!("Microphone: {mic}"), mics));
     let current_language = s
         .languages
@@ -378,6 +398,45 @@ mod tests {
         assert_eq!(
             label(item(&items, "discard_opaque")),
             "Discard Last Recording"
+        );
+    }
+    #[test]
+    fn the_microphone_menu_names_the_input_a_dictation_would_use() {
+        let mut s = Snapshot {
+            devices: vec![
+                "Wireless Microphone".into(),
+                "MacBook Pro Microphone".into(),
+            ],
+            default_mic: Some("MacBook Pro Microphone".into()),
+            ..Snapshot::default()
+        };
+        let items = build(&s);
+        let mics = item(&items, "microphones");
+        assert_eq!(label(mics), "Microphone: MacBook Pro Microphone");
+        assert_eq!(
+            label(item(children(mics), "microphone_default")),
+            "System Default (MacBook Pro Microphone)"
+        );
+
+        s.default_mic = Some("Wireless Microphone".into());
+        assert_eq!(
+            label(item(&build(&s), "microphones")),
+            "Microphone: Wireless Microphone"
+        );
+
+        s.mic = Some("AirPods Pro".into());
+        let items = build(&s);
+        let mics = item(&items, "microphones");
+        assert_eq!(label(mics), "Microphone: Wireless Microphone");
+        assert!(matches!(
+            item(children(mics), "microphone_AirPods Pro"),
+            Item::Action { label, enabled: false, checked: Some(true), .. } if label == "AirPods Pro (not connected)"
+        ));
+
+        s.devices.push("AirPods Pro".into());
+        assert_eq!(
+            label(item(&build(&s), "microphones")),
+            "Microphone: AirPods Pro"
         );
     }
     #[test]

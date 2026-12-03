@@ -194,13 +194,134 @@ describe("useInAppRecordingHotkey", () => {
     now.mockRestore();
   });
 
-  it("ignores the hotkey when focus is not in an editable field", () => {
+  it("on macOS ignores the hotkey when focus is not in an editable field", () => {
+    platform.isMacOS = true;
     renderHook(() => useInAppRecordingHotkey());
 
     fireHotkey(nonEditable);
 
     expect(mockRecording.toggleRecording).not.toHaveBeenCalled();
     expect(mockRecording.stopRecording).not.toHaveBeenCalled();
+  });
+
+  describe("Esc Esc cancel", () => {
+    const fireEscape = (init: KeyboardEventInit = {}): KeyboardEvent => {
+      const event = new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        code: "Escape",
+        key: "Escape",
+        ...init,
+      });
+      nonEditable.dispatchEvent(event);
+      return event;
+    };
+    const escapeCalls = () => mockInvoke.mock.calls.filter(([command]) => command === "in_app_escape");
+
+    it.each(["starting", "recording", "stopping", "transcribing"])(
+      "on Windows reports each Esc to the backend during %s, without swallowing it",
+      (state) => {
+        mockRecording.state = state;
+        renderHook(() => useInAppRecordingHotkey());
+
+        const first = fireEscape();
+        fireEscape();
+
+        expect(escapeCalls()).toHaveLength(2);
+        expect(first.defaultPrevented).toBe(false);
+        expect(mockRecording.toggleRecording).not.toHaveBeenCalled();
+      },
+    );
+
+    it("ignores Esc while idle and a held Esc's auto-repeat", () => {
+      renderHook(() => useInAppRecordingHotkey());
+      fireEscape();
+      mockRecording.state = "recording";
+      fireEscape({ repeat: true });
+
+      expect(escapeCalls()).toHaveLength(0);
+    });
+
+    it("leaves Esc to the native hook on macOS", () => {
+      platform.isMacOS = true;
+      mockRecording.state = "recording";
+      renderHook(() => useInAppRecordingHotkey());
+      fireEscape();
+
+      expect(escapeCalls()).toHaveLength(0);
+    });
+  });
+
+  it("on Windows toggles from anywhere in the window, where the low-level hook hears nothing", () => {
+    renderHook(() => useInAppRecordingHotkey());
+
+    fireHotkey(nonEditable);
+
+    expect(mockRecording.toggleRecording).toHaveBeenCalledTimes(1);
+    expect(mockRecording.startRecording).not.toHaveBeenCalled();
+  });
+
+  describe("combo release", () => {
+    const releases = () => mockInvoke.mock.calls.filter(([command]) => command === "in_app_hotkey_released");
+    const release = (target: Element) =>
+      target.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, code: "Space", key: " " }));
+
+    it("on Windows reports the release of a press it handled once, for hold to talk", async () => {
+      renderHook(() => useInAppRecordingHotkey());
+
+      fireHotkey(nonEditable);
+      fireHotkey(nonEditable, { repeat: true });
+      release(nonEditable);
+      release(nonEditable);
+
+      await vi.waitFor(() => expect(releases()).toHaveLength(1));
+    });
+
+    it("reports a quick release only after the press reached the backend", async () => {
+      let pressed: (route: null) => void = () => {};
+      mockRecording.toggleRecording.mockImplementationOnce(() => new Promise((resolve) => (pressed = resolve)));
+      renderHook(() => useInAppRecordingHotkey());
+
+      fireHotkey(nonEditable);
+      release(nonEditable);
+      await Promise.resolve();
+      expect(releases()).toHaveLength(0);
+
+      pressed(null);
+      await vi.waitFor(() => expect(releases()).toHaveLength(1));
+    });
+
+    it("keeps a hold going when another key is let go", () => {
+      renderHook(() => useInAppRecordingHotkey());
+
+      fireHotkey(nonEditable);
+      nonEditable.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, code: "KeyA", key: "a" }));
+      expect(releases()).toHaveLength(0);
+      nonEditable.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, code: "ControlLeft", key: "Control" }));
+
+      return vi.waitFor(() => expect(releases()).toHaveLength(1));
+    });
+
+    it("reports nothing for a key that was not the shortcut, or on macOS", () => {
+      renderHook(() => useInAppRecordingHotkey());
+      release(editable);
+      expect(releases()).toHaveLength(0);
+
+      platform.isMacOS = true;
+      renderHook(() => useInAppRecordingHotkey());
+      fireHotkey(editable);
+      release(editable);
+      expect(releases()).toHaveLength(0);
+    });
+  });
+
+  it("on Windows matches the stored default primary Control+Space", () => {
+    mockSettings.hotkey = "Control+Space";
+    renderHook(() => useInAppRecordingHotkey());
+
+    fireHotkey(editable);
+
+    expect(mockRecording.toggleRecording).toHaveBeenCalledTimes(1);
   });
 
   it("ignores a combo that does not match the configured hotkey", () => {

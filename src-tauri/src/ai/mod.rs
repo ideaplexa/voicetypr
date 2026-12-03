@@ -1,5 +1,6 @@
 pub mod agent_cli;
 mod anthropic_current;
+pub(crate) mod builtin;
 pub mod catalog;
 pub mod context_reference;
 pub mod contract;
@@ -44,3 +45,4 @@ pub(crate) mod settings_migration;
 mod fallback_reason;
 
 pub(crate) mod settings_selection;
+pub(crate) mod starting_style;
