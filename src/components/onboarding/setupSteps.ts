@@ -3,14 +3,13 @@ import type { Step } from "@/components/onboarding/onboardingTypes";
 /**
  * What "Skip for now" leaves in place on a step. Every default is safe: the
  * app opens, and dictation works or Home says what is still missing.
- * - `keep`: the step's choice stays as it is on screen (language, Polish).
- * - `this-computer`: dictation runs on this computer.
- * - `no-engine`: no engine is chosen; a model already downloading keeps going.
+ * - `keep`: the step's choice stays as it is on screen (where dictation runs, language, Polish).
+ * - `no-engine`: no engine is chosen and no other computer stays routed; a model already downloading keeps going.
  * - `ask-later`: nothing is asked now; Home shows what is still off.
  * - `default-shortcut`: the default shortcut is saved.
  * - `pass`: the step is passed over (no first try, no starting style, no tour).
  */
-export type SkipDefault = "keep" | "this-computer" | "no-engine" | "ask-later" | "default-shortcut" | "pass";
+export type SkipDefault = "keep" | "no-engine" | "ask-later" | "default-shortcut" | "pass";
 
 export interface StepSpec {
   /** "N of 13" on the progress bar; absent on screens outside the count. */
@@ -22,7 +21,8 @@ export interface StepSpec {
   /**
    * Where setup reopens after Finish later or a quit. A step that needs an
    * answer only this session holds (the place chosen on Where before an engine
-   * is set, the first try's words, the fork's choice) reopens on the step that asks for it.
+   * is set, the first try's words, the fork's choice, the licence Done was
+   * reached with) reopens on the step that asks for it.
    */
   resume: Step;
   /** What is left, for Home's row: "Pick up where you left off: …". */
@@ -37,7 +37,7 @@ export interface StepSpec {
  */
 export const SETUP_STEPS: Readonly<Record<Step, StepSpec>> = {
   promise: { resume: "promise", label: "getting started" },
-  source: { progress: 1, skip: "this-computer", resume: "source", label: "where dictation runs" },
+  source: { progress: 1, skip: "keep", resume: "source", label: "where dictation runs" },
   language: { progress: 2, skip: "keep", resume: "source", label: "your language" },
   engine: { progress: 3, skip: "no-engine", resume: "source", label: "choosing a model" },
   permissions: { progress: 4, skip: "ask-later", resume: "permissions", label: "permissions" },
@@ -50,7 +50,8 @@ export const SETUP_STEPS: Readonly<Record<Step, StepSpec>> = {
   tour: { progress: 9, skip: "pass", resume: "fork", label: "the tour" },
   buy: { progress: 10, resume: "buy", label: "starting your trial" },
   trial: { progress: 11, resume: "buy", label: "starting your trial" },
-  done: { progress: 12, resume: "done", label: "finishing setup" },
+  // Done reopens on Buy, where the licence as it is then decides: Done again, the trial, or a recheck.
+  done: { progress: 12, resume: "buy", label: "finishing setup" },
 };
 
 export const SETUP_TOTAL = 13;

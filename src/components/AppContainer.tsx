@@ -50,7 +50,6 @@ export function AppContainer() {
   const openSettingsPane = useCallback((pane: SettingsPane) => {
     setNavigation((current) => ({ ...current, settingsPane: pane }));
   }, []);
-  const [forceShowOnboarding, setForceShowOnboarding] = useState(false);
   const { settings, refreshSettings } = useSettings();
   const { checkAccessibilityPermission, checkMicrophonePermission } = useReadiness();
   const { status: licenseStatus, checkFailed, startTrial, activateLicense, checkStatus, openPurchasePage } = useLicense();
@@ -65,17 +64,13 @@ export function AppContainer() {
 
   // Track explicit onboarding completion so recovery-driven onboarding doesn't trigger post-onboarding effects.
   const hasCompletedOnboardingRef = useRef(false);
-  const forceOnboardingNeedsFreshAvailabilityRef = useRef(false);
 
   const { justUpdatedVersion, setJustUpdatedVersion } = useAppBootstrap(settings);
 
   useAppEvents({
     openSettingsPane,
-    checkModels: modelAvailability.checkModels,
     setActiveSection,
     setSourceFilter,
-    setForceShowOnboarding,
-    forceOnboardingNeedsFreshAvailabilityRef,
     openPurchasePage,
   });
 
@@ -91,7 +86,6 @@ export function AppContainer() {
   // left for later, a missing model never forces it back; Home says what's missing.
   const showOnboarding = Boolean(
     (settings?.onboarding_completed === false && !openedWithoutFinishing) ||
-    forceShowOnboarding ||
     (modelAvailability.hasModels === false && !finishedOnboarding && settings?.onboarding_completed !== true),
   );
   // Progress is only needed by onboarding; subscribing elsewhere would re-render
@@ -99,10 +93,6 @@ export function AppContainer() {
   const downloadProgress = useDownloadProgress(showOnboarding ? progressOf : noProgress);
 
   useOnboardingRecovery({
-    forceShowOnboarding,
-    setForceShowOnboarding,
-    hasModels: modelAvailability.hasModels,
-    forceOnboardingNeedsFreshAvailabilityRef,
     showOnboarding,
     hasCompletedOnboardingRef,
     checkAccessibilityPermission,
@@ -129,14 +119,12 @@ export function AppContainer() {
           onCompletionError={clearOnboardingCompletionMarker}
           onComplete={() => {
             setFinishedOnboarding(true);
-            setForceShowOnboarding(false);
             refreshSettings();
             void modelAvailability.checkModels();
           }}
           onOpenAnyway={() => {
             setOpenedWithoutFinishing(true);
             setFinishedOnboarding(true);
-            setForceShowOnboarding(false);
           }}
           licenseStatus={licenseStatus}
           licenseCheckFailed={checkFailed}

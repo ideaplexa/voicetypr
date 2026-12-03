@@ -24,8 +24,6 @@ export function useSetupExits(
   const { updateSettings } = useSettings();
   const [note, setNote] = useState<{ kind: SkipNote; on: Step } | null>(null);
   const [leaving, setLeaving] = useState(false);
-  // The network route could not be cleared, so leaving needs the user's say-so.
-  const [routeStuck, setRouteStuck] = useState(false);
   const { currentStep, local, preparation } = flow;
   const spec = SETUP_STEPS[currentStep];
 
@@ -35,9 +33,9 @@ export function useSetupExits(
     const say = (kind: SkipNote) => setNote({ kind, on: next });
     // Nothing half-chosen stays behind a skip: no late key save or network
     // selection applies, and no other computer stays routed behind this one.
-    const drop = async (thisComputer: boolean) => {
+    const drop = async () => {
       try {
-        await flow.dropEngineChoice({ thisComputer });
+        await flow.dropEngineChoice();
         return true;
       } catch {
         log.error("Clearing the network route on skip failed");
@@ -48,11 +46,8 @@ export function useSetupExits(
     switch (SETUP_STEPS[step].skip) {
       case undefined:
         return;
-      case "this-computer":
-        if (!(await drop(true))) return;
-        break;
       case "no-engine": {
-        if (!(flow.sourceType === "remote" && flow.sourceReady) && !(await drop(false))) return;
+        if (!(flow.sourceType === "remote" && flow.sourceReady) && !(await drop())) return;
         const downloading = flow.sourceType === "local" && preparation.name !== null
           && local.downloadProgress[preparation.name] !== undefined && !local.downloadErrors[preparation.name];
         if (!flow.sourceReady && !downloading) say("no-engine");
@@ -73,23 +68,14 @@ export function useSetupExits(
     flow.goTo(next);
   };
 
-  /** Leaves setup for the app; Home's row reopens it on the step it remembers. */
-  const finishLater = async ({ keepRoute = false }: { keepRoute?: boolean } = {}) => {
+  /**
+   * Leaves setup for the app; Home's row reopens it on the step it remembers.
+   * Nothing on screen that Continue hasn't applied is applied on the way out,
+   * so the engine stays as it was before this step, as Home's Engine shows.
+   */
+  const finishLater = async () => {
     const open: ScreenId = "home";
     setLeaving(true);
-    // Only a network computer the user chose stays routed when they leave.
-    if (flow.sourceType !== "remote" && !keepRoute) {
-      try {
-        await flow.dropEngineChoice({ thisComputer: false });
-      } catch {
-        log.error("Clearing the network route before leaving setup failed");
-        flow.failStep("Voicetypr couldn’t switch dictation away from the other computer.");
-        setRouteStuck(true);
-        setLeaving(false);
-        return;
-      }
-    }
-    setRouteStuck(false);
     if (!previewStep) leaveSetupForLater(currentStep);
     onCompletionStart?.(open);
     try {
@@ -127,8 +113,6 @@ export function useSetupExits(
     // Done finishes setup; leaving it is offered only when finishing failed.
     canFinishLater: currentStep !== "done" || flow.stepError !== null,
     finishLater,
-    /** Leaving needs the user's say-so because another computer stays routed. */
-    routeStuck,
     leaving,
     noteText,
   };

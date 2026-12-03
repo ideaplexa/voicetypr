@@ -113,9 +113,10 @@ export function useOfflinePreparation(management: OnboardingDesktopProps["modelM
 
   return {
     language, savingLanguage, recommended, bestMatch, name, model, ready, warningModel,
+    /** Resolves to whether the language was saved; the step shows why when it wasn't. */
     changeLanguage: async (value: string) => {
       // One save at a time, so a later pick can never be overtaken by an earlier one.
-      if (savingLanguageRef.current) return;
+      if (savingLanguageRef.current) return true;
       savingLanguageRef.current = true;
       setSavingLanguage(true);
       // Set before the save, so a peer activation landing meanwhile replays this pick, not the last one.
@@ -126,9 +127,10 @@ export function useOfflinePreparation(management: OnboardingDesktopProps["modelM
         localStorage.setItem(LANGUAGE_CHOSEN, value);
         setTarget(null);
         setWarningModel(null);
+        return true;
       } catch {
         if (picked.current === value) picked.current = previous;
-        toast.error("Could not save your language. Try again.");
+        return false;
       } finally {
         savingLanguageRef.current = false;
         setSavingLanguage(false);

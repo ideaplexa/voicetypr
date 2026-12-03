@@ -126,9 +126,6 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
       {action !== undefined ? action : exits.canSkip ? <Button variant="outline" disabled={busy} onClick={skipStep}>Skip this step</Button> : null}
     </div>
   ) : null;
-  const leaveAnyway = (
-    <Button variant="outline" disabled={exits.leaving} onClick={() => void exits.finishLater({ keepRoute: true })}>Open Voicetypr anyway</Button>
-  );
   const micOff = isMacOS && (permissions.microphone.status === "denied" || permissions.microphone.status === "restricted");
 
   const done = outcome?.kind === "trial"
@@ -193,7 +190,8 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
           <LanguageStep
             language={preparation.language}
             busy={busy || flow.nextDisabled}
-            onLanguageChange={(value) => void preparation.changeLanguage(value)}
+            onLanguageChange={(value) => void preparation.changeLanguage(value)
+              .then((saved) => flow.failStep(saved ? null : "Voicetypr couldn’t save your language."))}
             onNext={next}
           />
         );
@@ -207,7 +205,6 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             remote={flow.remote}
             warning={languageWarning ?? stepNotice(
               sourceType === "local" || sourceReady ? "Check your connection and click Continue to try again." : "Check the key or connection and try again.",
-              exits.routeStuck ? leaveAnyway : undefined,
             )}
             ready={sourceType === "local" || sourceReady}
             busy={busy || flow.nextDisabled}
@@ -425,7 +422,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   }
 
   // A failure on a step that has no place of its own for it shows under the step.
-  frame.notice ??= ["engine", "shortcut", "done"].includes(currentStep) ? null : stepNotice("", exits.routeStuck ? leaveAnyway : undefined);
+  frame.notice ??= ["engine", "shortcut", "done"].includes(currentStep) ? null : stepNotice("");
 
   // The ways out are always in the same place, the foot of the window opposite Back:
   // Report a problem, Finish later, then Skip for now. All three wait while the shortcut editor captures keys.

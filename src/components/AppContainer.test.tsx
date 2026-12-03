@@ -608,7 +608,7 @@ describe("AppContainer", () => {
     expect(screen.queryByTestId("onboarding")).not.toBeInTheDocument();
   });
 
-  it("clears onboarding when a remote server recovers after a no-models error", async () => {
+  it("stays on Home through a no-models error and the remote server's recovery", async () => {
     // Start with remote selected but status unknown (hasModels: null — no local models, remote pending)
     mockModelAvailability.hasModels = null;
     mockModelAvailability.selectedModelAvailable = null;
@@ -638,10 +638,10 @@ describe("AppContainer", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByTestId("onboarding")).toBeInTheDocument();
+      expect(screen.getByTestId("sidebar")).toBeInTheDocument();
     });
+    expect(screen.queryByTestId("onboarding")).not.toBeInTheDocument();
 
-    // Simulate the context updating when the remote server comes online (provider responsibility)
     mockModelAvailability.hasModels = true;
     mockModelAvailability.selectedModelAvailable = true;
     mockModelAvailability.remoteAvailable = true;
@@ -650,9 +650,7 @@ describe("AppContainer", () => {
       rerender(<AppContainer />);
     });
 
-    await waitFor(() => {
-      expect(screen.getByTestId("sidebar")).toBeInTheDocument();
-    });
+    expect(screen.getByTestId("sidebar")).toBeInTheDocument();
     expect(screen.queryByTestId("onboarding")).not.toBeInTheDocument();
 
     expect(checkAccessibilityPermissionMock).not.toHaveBeenCalled();

@@ -46,11 +46,8 @@ describe("useAppEvents registration lifecycle", () => {
   it("keeps the replacement StrictMode listener when registrations resolve out of order", async () => {
     const setActiveSection = vi.fn();
     const options = {
-      checkModels: vi.fn(async () => ({ hasModels: true })),
       setActiveSection,
       setSourceFilter: vi.fn(),
-      setForceShowOnboarding: vi.fn(),
-      forceOnboardingNeedsFreshAvailabilityRef: { current: false },
     };
     const mounted = renderHook(() => useAppEvents(options), { wrapper: StrictMode });
     expect(pendingOverview).toHaveLength(2);
@@ -76,12 +73,9 @@ describe("useAppEvents registration lifecycle", () => {
 
   it("routes tray and island events to main while the island is active", async () => {
     const options = {
-      checkModels: vi.fn(async () => ({ hasModels: true })),
       setActiveSection: vi.fn(),
       setSourceFilter: vi.fn(),
       openSettingsPane: vi.fn(),
-      setForceShowOnboarding: vi.fn(),
-      forceOnboardingNeedsFreshAvailabilityRef: { current: false },
     };
     const mounted = renderHook(() => useAppEvents(options));
     await act(async () => pendingOverview[0]());
@@ -103,11 +97,8 @@ describe("useAppEvents registration lifecycle", () => {
     const setActiveSection = vi.fn();
     renderHook(() =>
       useAppEvents({
-        checkModels: vi.fn(async () => ({ hasModels: true })),
         setActiveSection,
         setSourceFilter: vi.fn(),
-        setForceShowOnboarding: vi.fn(),
-        forceOnboardingNeedsFreshAvailabilityRef: { current: false },
       }),
     );
     await act(async () => pendingOverview[0]());
@@ -149,12 +140,9 @@ describe("useAppEvents registration lifecycle", () => {
     "%s opens every Settings pane without replacing the page",
     async (eventName) => {
       const options = {
-        checkModels: vi.fn(async () => ({ hasModels: true })),
         setActiveSection: vi.fn(),
         setSourceFilter: vi.fn(),
         openSettingsPane: vi.fn(),
-        setForceShowOnboarding: vi.fn(),
-        forceOnboardingNeedsFreshAvailabilityRef: { current: false },
       };
       const mounted = renderHook(() => useAppEvents(options));
       await act(async () => pendingOverview[0]());
@@ -185,12 +173,9 @@ describe("useAppEvents registration lifecycle", () => {
     "%s opens all page destinations including Insights",
     async (eventName) => {
       const options = {
-        checkModels: vi.fn(async () => ({ hasModels: true })),
         setActiveSection: vi.fn(),
         setSourceFilter: vi.fn(),
         openSettingsPane: vi.fn(),
-        setForceShowOnboarding: vi.fn(),
-        forceOnboardingNeedsFreshAvailabilityRef: { current: false },
       };
       const mounted = renderHook(() => useAppEvents(options));
       await act(async () => pendingOverview[0]());
@@ -241,11 +226,8 @@ describe("useAppEvents registration lifecycle", () => {
       });
     const mount = () => {
       const options = {
-        checkModels: vi.fn(async () => ({ hasModels: false })),
         setActiveSection: vi.fn(),
         setSourceFilter: vi.fn(),
-        setForceShowOnboarding: vi.fn(),
-        forceOnboardingNeedsFreshAvailabilityRef: { current: false },
         openPurchasePage: vi.fn(async () => {}),
       };
       renderHook(() => useAppEvents(options));
@@ -269,7 +251,7 @@ describe("useAppEvents registration lifecycle", () => {
       expect(toast.error).not.toHaveBeenCalled();
     });
 
-    it("sends a user who left setup for later to Home instead of forcing setup back", async () => {
+    it("opens Home for a missing engine instead of forcing setup back", async () => {
       localStorage.setItem("setup_resume_step", "source");
       localStorage.setItem("setup_left_for_later", "1");
       const options = mount();
@@ -277,7 +259,6 @@ describe("useAppEvents registration lifecycle", () => {
       await waitFor(() => expect(listeners.get("no-models-error")?.size).toBe(1));
       fire("no-models-error", { message: "No models" });
       await waitFor(() => expect(options.setActiveSection).toHaveBeenCalledWith("home"));
-      expect(options.setForceShowOnboarding).not.toHaveBeenCalled();
     });
   });
 });

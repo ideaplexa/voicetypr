@@ -1050,11 +1050,10 @@ export function useOnboardingDesktop({
     /**
      * Drops whatever engine choice is half-made: a late key save or network
      * selection no longer applies, and the backend routes to no other computer.
-     * `thisComputer` also makes this computer the chosen place. Rejects when the route can't be cleared.
+     * Rejects when the route can't be cleared.
      */
-    dropEngineChoice: async ({ thisComputer }: { thisComputer: boolean }) => {
-      if (thisComputer) confirmSource("local");
-      else sourceChoice.current += 1;
+    dropEngineChoice: async () => {
+      sourceChoice.current += 1;
       picks.current += 1;
       await setRoute(null);
       setActiveRemoteServerId(null);

@@ -2233,11 +2233,11 @@ describe("OnboardingDesktop", () => {
     const skipForNow = async (user: User) => user.click(screen.getByRole("button", { name: /^skip for now/i }));
     const PERMISSIONS = "Let Voicetypr hear you and type for you";
 
-    it("Skip on Where runs dictation on this Mac, whatever was picked", async () => {
+    it("Skip on Where keeps the place on screen, this Mac for a new user", async () => {
       const user = userEvent.setup();
       renderOnboarding();
       await openSource(user);
-      await user.click(screen.getByRole("radio", { name: /cloud, with your key/i }));
+      expect(screen.getByRole("radio", { name: /on this mac/i })).toHaveAttribute("aria-checked", "true");
       await skipForNow(user);
       await screen.findByRole("heading", { name: "Which language do you speak?" });
       await user.click(screen.getByRole("button", { name: /^continue$/i }));
@@ -2339,31 +2339,16 @@ describe("OnboardingDesktop", () => {
       expect(localStorage.getItem("setup_resume_step")).toBe("shortcut");
     });
 
-    it("Finish later after choosing this Mac leaves no other computer routed", async () => {
-      invokeMock.mockImplementation(((base) => (command: string, args?: unknown) =>
-        command === "get_active_remote_server" ? Promise.resolve("peer-1") : base?.(command, args))(invokeMock.getMockImplementation()));
+    it("Finish later applies nothing Continue hasn't: the engine stays as it was", async () => {
       const user = userEvent.setup();
       renderOnboarding();
       await openSource(user);
-      await user.click(screen.getByRole("radio", { name: /on this mac/i }));
+      await user.click(screen.getByRole("radio", { name: /cloud, with your key/i }));
       await user.click(screen.getByRole("button", { name: "Finish later" }));
       await waitFor(() => expect(onCompleteMock).toHaveBeenCalledWith("home"));
-      expect(invokeMock).toHaveBeenCalledWith("set_active_remote_server", { serverId: null });
+      expect(invokeMock).not.toHaveBeenCalledWith("set_active_remote_server", expect.anything());
+      expect(updateSettingsMock).not.toHaveBeenCalledWith(expect.objectContaining({ current_model: expect.anything() }));
       expect(localStorage.getItem("setup_left_for_later")).toBe("1");
-    });
-
-    it("asks before leaving when the other computer can't be unrouted, and leaves on the user's say-so", async () => {
-      const base = invokeMock.getMockImplementation();
-      invokeMock.mockImplementation((command: string, args?: { serverId?: string | null }) =>
-        command === "set_active_remote_server" && args?.serverId === null ? Promise.reject("offline") : base?.(command, args));
-      const user = userEvent.setup();
-      renderOnboarding();
-      await openSource(user);
-      await user.click(screen.getByRole("button", { name: "Finish later" }));
-      expect(await screen.findByRole("alert")).toHaveTextContent("Voicetypr couldn’t switch dictation away from the other computer.");
-      expect(onCompleteMock).not.toHaveBeenCalled();
-      await user.click(screen.getByRole("button", { name: "Open Voicetypr anyway" }));
-      await waitFor(() => expect(onCompleteMock).toHaveBeenCalledWith("home"));
     });
 
     it("reopens on the step that asks for what this session knew", async () => {

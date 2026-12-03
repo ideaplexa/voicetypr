@@ -38,6 +38,8 @@ describe("where setup reopens", () => {
     expect(savedResumeStep()).toBe("buy");
     rememberResumeStep("engine");
     expect(savedResumeStep()).toBe("source");
+    rememberResumeStep("done");
+    expect(savedResumeStep()).toBe("buy");
     forgetResumeStep();
     expect(savedResumeStep()).toBeNull();
   });

@@ -3,7 +3,6 @@ import {
   useEffect,
   useRef,
   type Dispatch,
-  type MutableRefObject,
   type SetStateAction,
 } from "react";
 import { toast } from "sonner";
@@ -43,31 +42,23 @@ interface ErrorEventPayload {
 
 interface UseAppEventsOptions {
   openSettingsPane?: (pane: SettingsPane) => void;
-  checkModels: () => Promise<{ hasModels: boolean | null }>;
   setActiveSection: Dispatch<SetStateAction<ScreenId>>;
   setSourceFilter: (filter: SourceFilter) => void;
-  setForceShowOnboarding: Dispatch<SetStateAction<boolean>>;
-  forceOnboardingNeedsFreshAvailabilityRef: MutableRefObject<boolean>;
   /** Opens the pricing page, for "Buy now". */
   openPurchasePage?: () => Promise<void>;
 }
 
 export function useAppEvents({
-  checkModels,
   openSettingsPane,
   setActiveSection,
   setSourceFilter,
-  setForceShowOnboarding,
-  forceOnboardingNeedsFreshAvailabilityRef,
   openPurchasePage,
 }: UseAppEventsOptions) {
   const { registerEvent } = useEventCoordinator("main");
-  const checkModelsRef = useRef(checkModels);
   const openPurchasePageRef = useRef(openPurchasePage);
   useEffect(() => {
-    checkModelsRef.current = checkModels;
     openPurchasePageRef.current = openPurchasePage;
-  }, [checkModels, openPurchasePage]);
+  }, [openPurchasePage]);
   usePolishErrorEvents();
 
   useEffect(() => {
@@ -266,27 +257,13 @@ export function useAppEvents({
 
         await register<ErrorEventPayload>("no-models-error", async (data) => {
           log.error("No models available:", data);
-          // Setup left for later is not forced back: Home's rows say what to do next.
-          if (setupLeftForLater() !== null) {
-            setActiveSection("home");
-            toast.error(data.title || "No Models Available", {
-              description: "Choose a model to start dictating. Continue setup on Home, or pick one in Models.",
-              duration: 8000,
-            });
-            return;
-          }
-          setForceShowOnboarding(true);
-          forceOnboardingNeedsFreshAvailabilityRef.current = true;
-          const refreshedAvailability = await checkModelsRef.current();
-          if (refreshedAvailability.hasModels === true) {
-            forceOnboardingNeedsFreshAvailabilityRef.current = false;
-            setForceShowOnboarding(false);
-          }
+          // Finished setup and a ready engine are separate: a missing engine opens Home,
+          // whose rows stay until it is fixed, never setup again.
+          setActiveSection("home");
           toast.error(data.title || "No Models Available", {
-            description:
-              data.suggestion ??
-              data.message ??
-              "Connect a cloud provider or download a local model in Models before recording.",
+            description: setupLeftForLater() !== null
+              ? "Choose a model to start dictating. Continue setup on Home, or pick one in Models."
+              : data.suggestion ?? data.message ?? "Connect a cloud provider or download a local model in Models before recording.",
             duration: 8000,
           });
         });
@@ -310,7 +287,5 @@ export function useAppEvents({
     openSettingsPane,
     setActiveSection,
     setSourceFilter,
-    setForceShowOnboarding,
-    forceOnboardingNeedsFreshAvailabilityRef,
   ]);
 }
