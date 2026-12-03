@@ -244,6 +244,8 @@ pub fn hold_shortcuts(
     if window.label() != "main" {
         return Err("Only the main window can hold shortcuts".to_string());
     }
+    // A hold sent before the window lost focus must not outlive that blur.
+    let held = held && window.is_focused().unwrap_or(false);
     let held_at = held.then(std::time::Instant::now);
     {
         let mut lease = state

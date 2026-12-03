@@ -217,8 +217,9 @@ pub struct TriggerEngine {
     running: AtomicBool,
     consume: Arc<ArcSwap<ConsumeSet>>,
     /// The latest requested hold. It outlives a restart, and every consume
-    /// writer checks it, so no writer can publish bindings over a newer hold.
-    held: Arc<AtomicBool>,
+    /// writer publishes under its lock, so no writer can publish bindings over
+    /// a newer hold.
+    held: Arc<Mutex<bool>>,
 }
 
 impl Default for TriggerEngine {
@@ -234,7 +235,7 @@ impl TriggerEngine {
             pending: Mutex::new(Vec::new()),
             running: AtomicBool::new(false),
             consume: Arc::new(ArcSwap::from_pointee(ConsumeSet::default())),
-            held: Arc::new(AtomicBool::new(false)),
+            held: Arc::new(Mutex::new(false)),
         }
     }
 
@@ -271,8 +272,10 @@ impl TriggerEngine {
     /// between is swallowed and then dropped rather than passed through and fired.
     /// A hold requested while stopped applies when the engine starts.
     pub fn set_held(&self, held: bool) {
-        self.held.store(held, Ordering::SeqCst);
-        if let Some(inner) = self.inner.lock().as_ref() {
+        let inner = self.inner.lock();
+        let mut requested = self.held.lock();
+        *requested = held;
+        if let Some(inner) = inner.as_ref() {
             let _ = inner.tx.send(Msg::Control(Control::Hold(held)));
         }
         if held {
@@ -315,7 +318,7 @@ impl TriggerEngine {
                 };
                 let mut bindings_consume = ConsumeSet::from_bindings(&initial);
                 matcher.set_bindings(initial, &mut emit);
-                let mut held = held_requested.load(Ordering::SeqCst);
+                let mut held = *held_requested.lock();
                 if !held {
                     publish_consume(
                         &consume_for_dispatch,
@@ -431,16 +434,13 @@ impl TriggerEngine {
     }
 }
 
-/// Publish a consume set unless a hold is requested. The second check covers a
-/// hold requested while storing: either that hold's own clear lands last, or
-/// this writer sees it and clears.
-fn publish_consume(consume: &ArcSwap<ConsumeSet>, held: &AtomicBool, set: ConsumeSet) {
-    if held.load(Ordering::SeqCst) {
-        return;
-    }
-    consume.store(Arc::new(set));
-    if held.load(Ordering::SeqCst) {
-        consume.store(Arc::new(ConsumeSet::default()));
+/// Publish a consume set unless a hold is requested. Publishers and
+/// [`TriggerEngine::set_held`] serialize on the hold's lock, so a set published
+/// here is never visible after a newer hold has cleared it.
+fn publish_consume(consume: &ArcSwap<ConsumeSet>, held: &Mutex<bool>, set: ConsumeSet) {
+    let held = held.lock();
+    if !*held {
+        consume.store(Arc::new(set));
     }
 }
 
