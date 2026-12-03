@@ -124,12 +124,12 @@ export function ModelOptions({
           <Languages />
           <AlertTitle>{languageNotice.title}</AlertTitle>
           <AlertDescription className="text-muted-foreground">
-            {languageNotice.description}
+            <p>{languageNotice.description}</p>
             {languageNotice.action ? (
               <Button
                 variant="outline"
                 size="sm"
-                className="mt-2"
+                className="mt-2 w-fit"
                 onClick={() => {
                   if (languageNotice.action) onUseAlternative?.(languageNotice.action.alternative);
                 }}
