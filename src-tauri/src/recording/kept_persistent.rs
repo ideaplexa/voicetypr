@@ -141,10 +141,10 @@ impl Store {
             {
                 log::warn!("Could not persist failed recording recovery");
                 if let Some(app) = &self.app {
-                    super::super::island::note(
+                    crate::outcome::present(
                         app,
-                        clip.recovery.generation,
-                        super::super::island::Note::StorageFailed,
+                        crate::outcome::Scope::take(clip.recovery.generation),
+                        crate::outcome::Outcome::Note(crate::outcome::Note::StorageFailed),
                     );
                 }
             }

@@ -25,6 +25,7 @@ mod media;
 mod menu;
 mod observability;
 mod onnx_runtime;
+mod outcome;
 mod parakeet;
 mod perf;
 mod pill;
@@ -79,6 +80,7 @@ fn show_main_window(app: &tauri::AppHandle) {
         .run_on_main_thread(move || {
             if let Some(window) = main_thread_app.get_webview_window("main") {
                 let _ = window.unminimize();
+                crate::utils::window_fit::fit_to_work_area(&window);
                 if window.show().is_ok() {
                     crate::pill::level::main_window_visibility_changed(&window, true);
                 }
@@ -337,6 +339,7 @@ pub use state::{
 /// Shared log filter predicate applied to every tauri_plugin_log target.
 /// Drops noisy third-party logs:
 /// - Audio crates (always): whisper_rs, cpal, rubato, hound, audio::level_meter
+/// - Symphonia crates (always): their probe and demuxers log bytes read from the file
 /// - HTTP/transport crates below Warn: h2, hyper, hyper_util, reqwest, tower
 fn log_filter_predicate(metadata: &log::Metadata) -> bool {
     let target = metadata.target();
@@ -346,6 +349,7 @@ fn log_filter_predicate(metadata: &log::Metadata) -> bool {
         || target.contains("cpal")
         || target.contains("rubato")
         || target.contains("hound")
+        || target.starts_with("symphonia")
     {
         return false;
     }
@@ -640,7 +644,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let exit_code = builder
         .setup(move |app| {
             ai::agent_cli::initialize_private_input(app.path().app_local_data_dir()?);
+            recording::onboarding_try::discard_leftovers(app.handle());
             recording::file_jobs::initialize_temp_dir(&app.config().identifier);
+            if let Ok(store) = app.store("settings") {
+                ai::builtin::default_on_for_fresh_install(&store);
+            }
             app.manage(commands::usage_stats::UsageStatsCache::default());
             let setup_start = Instant::now();
             log::info!("🚀 App setup START - version: {}", app_version);
@@ -946,6 +954,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             app_state.set_window_manager(window_manager);
 
             migrate_ai_settings_before_key_cache(&app.handle().clone());
+
+            if let Ok(store) = app.store("settings") {
+                if crate::commands::settings::migrate_whisper_speed_mode_default_on(
+                    &store,
+                    crate::commands::settings::DEFAULT_WHISPER_SPEED_MODE,
+                ) {
+                    if let Err(error) = store.save() {
+                        log::warn!("Failed to save Whisper speed mode migration: {error}");
+                    }
+                }
+            }
 
             // Warm AI API key cache from secure store BEFORE startup checks run.
             // This ensures persisted credentials are visible to perform_startup_checks()
@@ -1273,11 +1292,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             recording::kept::discard_kept_dictation,
             recording::kept::list_kept_dictations,
             recording::island::island_action,
+            trigger::health::get_trigger_health,
             menu::quick::island_quick_options,
             menu::quick::island_quick_set,
             start_recording,
             stop_recording,
             commands::recording_toggle::toggle_recording,
+            commands::recording_toggle::in_app_escape,
+            commands::recording_toggle::in_app_hotkey_released,
             cancel_recording,
             get_current_recording_state,
             save_transcription,
@@ -1301,12 +1323,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             get_transcription_acceleration_status,
             test_transcription_acceleration,
             set_audio_device,
-            validate_microphone_selection,
             set_global_shortcut,
             get_shortcut_settings,
             get_effective_primary_shortcut,
             set_primary_recording_shortcut,
             update_shortcut_settings,
+            trigger::policy::check_recording_shortcut,
             list_shortcut_actions,
             get_supported_languages,
             set_model_from_tray,
@@ -1356,10 +1378,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             audio::mic_test::get_microphone_permission_status,
             audio::mic_test::start_microphone_test,
             audio::mic_test::stop_microphone_test,
+            recording::onboarding_try::arm_onboarding_try,
+            recording::onboarding_try::get_onboarding_try,
+            recording::onboarding_try::start_onboarding_try,
+            recording::onboarding_try::stop_onboarding_try,
+            recording::onboarding_try::cancel_onboarding_try,
             request_microphone_permission,
             test_automation_permission,
             check_license_status,
             revalidate_license,
+            start_trial,
             restore_license,
             activate_license,
             deactivate_license,
@@ -1372,9 +1400,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::original::copy_last_original,
             commands::dictionary_suggestions::update_transcription_text,
             commands::dictionary_suggestions::list_dictionary_suggestions,
+            commands::first_week::set_first_week_progress,
             commands::dictionary_suggestions::set_dictionary_suggestion_status,
             get_ai_settings,
             get_ai_settings_for_provider,
+            ai::starting_style::polish_can_run,
+            ai::starting_style::polish_status,
             cache_ai_api_key,
             validate_ai_api_key,
             set_openai_config,
@@ -1448,6 +1479,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             test_remote_connection,
             test_remote_server,
             set_active_remote_server,
+            commands::place::apply_dictation_place,
             get_active_remote_server,
             transcribe_remote,
             refresh_remote_servers,
@@ -1461,6 +1493,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
             {
                 crate::pill::level::reset_main_meter();
+                crate::recording::onboarding_try::window_gone();
             }
         })
         .on_window_event(|window, event| {
@@ -1479,10 +1512,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     titlebar::align(&webview);
                 }
             }
+            if let ("main", tauri::WindowEvent::Focused(focused)) = (window.label(), event) {
+                recording::onboarding_try::focus_changed(*focused);
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 // Only hide the window instead of closing it (except for pill)
                 if window.label() == "main" {
                     audio::mic_test::stop_all();
+                    recording::onboarding_try::focus_changed(false);
                     // Close-to-tray ONLY when a tray icon exists. If tray creation
                     // failed at startup, prevent_close + hide would strand the app as a
                     // background process with no way back -> let the close proceed (quit).
@@ -1522,7 +1559,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             // emptied: the local dictation cache (managed `TranscriberCache`), and the
             // strong-host remote server's cache, dropped by stopping/joining its tasks.
             tauri::RunEvent::Exit => {
+                recording::onboarding_try::forget_on_exit();
                 let mut vad_quit = audio::vad_shadow::begin_shutdown();
+                // No hook restart during teardown. Lock-free; the engine itself
+                // is not stopped here (it never was): process exit ends its threads.
+                app_handle
+                    .state::<AppState>()
+                    .trigger_engine
+                    .close_for_exit();
                 tauri::async_runtime::block_on(async {
                     if let Some(cache) = app_handle.try_state::<AsyncMutex<TranscriberCache>>() {
                         cache.lock().await.clear();

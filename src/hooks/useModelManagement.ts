@@ -30,6 +30,21 @@ const isDownloadCancellation = (error: unknown) =>
 
 const getErrorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+/** A download error as a fixed class for the logs: the raw text can hold file paths. */
+const downloadErrorClass = (text: string) => {
+  const lower = text.toLowerCase();
+  const classes: [string, string[]][] = [
+    ["cancelled", ["cancelled", "canceled"]],
+    ["verification_failed", ["verification", "checksum", "sha256", "did not confirm", "hash"]],
+    ["disk_full", ["no space", "disk full", "not enough space", "storage"]],
+    ["permission_denied", ["permission", "access is denied", "read-only"]],
+    ["network", ["network", "timed out", "timeout", "connect", "dns", "http", "request", "rate limit"]],
+    ["sidecar", ["sidecar"]],
+    ["unavailable", ["not available", "unknown"]],
+  ];
+  return classes.find(([, words]) => words.some((word) => lower.includes(word)))?.[0] ?? "other";
+};
+
 const createDownloadRequestId = () => {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
@@ -77,6 +92,21 @@ export function sortModels(
         return calculateBalancedScore(b) - calculateBalancedScore(a);
     }
   });
+}
+
+const failuresShownOnScreen = new Map<string, number>();
+const failureToastAllowed = (modelName: string) => !failuresShownOnScreen.get(modelName);
+
+/** A setup screen that shows these models' failed downloads itself claims them, so no toast repeats it; the returned release ends the claim. */
+export function showDownloadFailuresOnScreen(modelNames: readonly string[]): () => void {
+  for (const name of modelNames) failuresShownOnScreen.set(name, (failuresShownOnScreen.get(name) ?? 0) + 1);
+  return () => {
+    for (const name of modelNames) {
+      const left = (failuresShownOnScreen.get(name) ?? 1) - 1;
+      if (left > 0) failuresShownOnScreen.set(name, left);
+      else failuresShownOnScreen.delete(name);
+    }
+  };
 }
 
 export function useModelManagement(options: UseModelManagementOptions = {}) {
@@ -215,12 +245,15 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
           }
 
           const errorText = getErrorText(error);
-          log.error("[useModelManagement.downloadModel] Failed to download model:", error);
+          log.error(
+            "[useModelManagement.downloadModel] Failed to download model:",
+            downloadErrorClass(errorText),
+          );
           setDownloadErrors((prev) => ({
             ...prev,
             [modelName]: errorText,
           }));
-          if (showToasts) {
+          if (showToasts && failureToastAllowed(modelName)) {
             toast.error(
               `Failed to download ${getModelDisplayName(modelName, models)}: ${errorText}`,
             );
@@ -230,9 +263,12 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
           }
         });
       } catch (error) {
-        log.error("[useModelManagement.downloadModel] Failed to start download:", error);
         const errorText = getErrorText(error);
-        if (showToasts) {
+        log.error(
+          "[useModelManagement.downloadModel] Failed to start download:",
+          downloadErrorClass(errorText),
+        );
+        if (showToasts && failureToastAllowed(modelName)) {
           toast.error(
             `Failed to start ${getModelDisplayName(modelName, models)} download: ${errorText}`,
           );
@@ -571,7 +607,8 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
         }));
         clearDownloadState(modelName);
 
-        if (!isDownloadCancellation(errorText) && showToasts) {
+        // Setup shows the failure on its own model row, with Retry; the toast would cover it.
+        if (!isDownloadCancellation(errorText) && showToasts && failureToastAllowed(modelName)) {
           toast.error("Download Failed", {
             description: `Failed to download ${getModelDisplayName(modelName, modelsRef.current)}. Please try again.`,
             duration: 5000,

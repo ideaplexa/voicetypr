@@ -25,6 +25,16 @@ interface SettingsContextType {
     updates: Partial<AppSettings>,
     options?: { publishAfterSave?: boolean },
   ) => Promise<void>;
+  /**
+   * Runs work in turn with this window's saves: after every save queued so far,
+   * and before any queued meanwhile, which build their snapshots once it is done.
+   */
+  inSaveQueue?: <T>(work: () => Promise<T>) => Promise<T>;
+  /**
+   * Takes values the backend already saved into this window's copy without saving
+   * again, so later saves carry them and no earlier save in flight reverts them.
+   */
+  adoptSaved?: (values: Partial<AppSettings>) => void;
 }
 
 const SettingsContext = createContext<SettingsContextType | null>(null);
@@ -54,13 +64,32 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const revision = useRef(0);
   const keyRevisions = useRef<Partial<Record<keyof AppSettings, number>>>({});
 
+  const savesSettled = useCallback(async () => {
+    let pending: Promise<void>;
+    do {
+      pending = saveQueue.current;
+      await pending;
+    } while (pending !== saveQueue.current);
+  }, []);
+
+  const inSaveQueue = useCallback(<T,>(work: () => Promise<T>) => {
+    const run = saveQueue.current.then(work);
+    saveQueue.current = run.then(() => undefined, () => undefined);
+    return run;
+  }, []);
+
+  const adoptSaved = useCallback((values: Partial<AppSettings>) => {
+    const current = settingsRef.current;
+    if (!current) return;
+    const adoptRevision = ++revision.current;
+    for (const key of Object.keys(values) as (keyof AppSettings)[]) keyRevisions.current[key] = adoptRevision;
+    settingsRef.current = { ...current, ...values };
+    setSettings(settingsRef.current);
+  }, []);
+
   const loadSettings = useCallback(async () => {
     try {
-      let pending: Promise<void>;
-      do {
-        pending = saveQueue.current;
-        await pending;
-      } while (pending !== saveQueue.current);
+      await savesSettled();
       const loadRevision = revision.current;
       const appSettings = await invoke<AppSettings>("get_settings");
       if (loadRevision !== revision.current) return;
@@ -181,8 +210,10 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       error,
       refreshSettings: loadSettings,
       updateSettings,
+      inSaveQueue,
+      adoptSaved,
     }),
-    [settings, isLoading, error, loadSettings, updateSettings],
+    [settings, isLoading, error, loadSettings, updateSettings, inSaveQueue, adoptSaved],
   );
 
   return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;

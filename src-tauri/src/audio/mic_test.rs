@@ -195,8 +195,31 @@ pub async fn stop_microphone_test(session_id: String) -> Result<(), String> {
     .map_err(|_| "Could not stop microphone test".to_string())
 }
 
+static MIC_GRANT_SEEN: AtomicBool = AtomicBool::new(false);
+
+fn first_grant(seen: &AtomicBool, status: &str) -> bool {
+    status == "granted" && !seen.swap(true, Ordering::SeqCst)
+}
+
+/// True only the first time this process observes microphone access as granted.
+pub(crate) fn note_microphone_status(status: &str) -> bool {
+    first_grant(&MIC_GRANT_SEEN, status)
+}
+
 #[tauri::command]
-pub async fn get_microphone_permission_status() -> Result<&'static str, String> {
+pub async fn get_microphone_permission_status(
+    app: tauri::AppHandle,
+) -> Result<&'static str, String> {
+    let status = microphone_permission_status().await?;
+    if note_microphone_status(status) {
+        tauri::async_runtime::spawn(async move {
+            crate::commands::permissions::on_microphone_granted(&app).await;
+        });
+    }
+    Ok(status)
+}
+
+pub(crate) async fn microphone_permission_status() -> Result<&'static str, String> {
     #[cfg(target_os = "macos")]
     {
         use objc2::{class, msg_send};
@@ -221,5 +244,20 @@ pub async fn get_microphone_permission_status() -> Result<&'static str, String> 
                 "denied"
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn microphone_lists_refresh_once_when_access_is_first_granted() {
+        let seen = AtomicBool::new(false);
+        for status in ["not_determined", "denied", "restricted"] {
+            assert!(!first_grant(&seen, status));
+        }
+        assert!(first_grant(&seen, "granted"));
+        assert!(!first_grant(&seen, "granted"));
     }
 }

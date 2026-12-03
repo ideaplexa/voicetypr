@@ -35,7 +35,10 @@ mod tests {
         assert!(!settings.save_recordings);
         assert!(settings.save_failed_recordings);
         assert_eq!(settings.recording_retention_days, Some(30));
-        assert!(!settings.whisper_speed_mode);
+        assert_eq!(
+            settings.whisper_speed_mode,
+            cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        );
         assert_eq!(settings.transcription_mode, "regular");
         assert!(settings.transcript_paragraphs);
         assert!(!settings.transcript_remove_fillers);
@@ -49,6 +52,63 @@ mod tests {
         value.as_object_mut().unwrap().remove("island_live_words");
         let restored: Settings = serde_json::from_value(value).unwrap();
         assert!(restored.island_live_words);
+    }
+
+    #[test]
+    fn test_whisper_speed_mode_follows_platform_default_and_keeps_explicit_off() {
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value.as_object_mut().unwrap().remove("whisper_speed_mode");
+        let restored: Settings = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(
+            restored.whisper_speed_mode,
+            cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        );
+        value["whisper_speed_mode"] = json!(false);
+        let opted_out: Settings = serde_json::from_value(value).unwrap();
+        assert!(!opted_out.whisper_speed_mode);
+    }
+
+    #[test]
+    fn whisper_speed_mode_migration_turns_it_on_once_and_respects_later_choice() {
+        use crate::commands::settings::{
+            migrate_whisper_speed_mode_default_on, WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED,
+        };
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::default().build())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            tauri_plugin_store::StoreBuilder::new(app.handle(), dir.path().join("settings"))
+                .build()
+                .unwrap();
+
+        store.set("whisper_speed_mode", json!(false));
+        assert!(!migrate_whisper_speed_mode_default_on(&store, false));
+        assert_eq!(store.get("whisper_speed_mode"), Some(json!(false)));
+        assert!(store.get(WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED).is_none());
+
+        assert!(migrate_whisper_speed_mode_default_on(&store, true));
+        assert_eq!(store.get("whisper_speed_mode"), Some(json!(true)));
+
+        store.set("whisper_speed_mode", json!(false));
+        store.save().unwrap();
+        drop(store);
+
+        let relaunched = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::default().build())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let reopened =
+            tauri_plugin_store::StoreBuilder::new(relaunched.handle(), dir.path().join("settings"))
+                .build()
+                .unwrap();
+        assert_eq!(
+            reopened.get(WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED),
+            Some(json!(true))
+        );
+        assert!(!migrate_whisper_speed_mode_default_on(&reopened, true));
+        assert_eq!(reopened.get("whisper_speed_mode"), Some(json!(false)));
     }
 
     #[test]
@@ -85,6 +145,7 @@ mod tests {
         let settings = Settings {
             polish_keep_words: false,
             polish_context_enabled: false,
+            builtin_polish_enabled: None,
             telemetry_enabled: true,
             hotkey: "CommandOrControl+A".to_string(),
             current_model: "base".to_string(),
@@ -100,6 +161,7 @@ mod tests {
             onboarding_completed: true,
             check_updates_automatically: true,
             selected_microphone: None,
+            starting_polish_style: None,
             recording_mode: "toggle".to_string(),
             use_different_ptt_key: false,
             ptt_hotkey: Some("Alt+Space".to_string()),
@@ -126,6 +188,7 @@ mod tests {
             transcript_paragraphs: true,
             transcript_remove_fillers: false,
             update_channel: "stable".to_string(),
+            first_week: Default::default(),
         };
 
         // Test serialization
@@ -183,6 +246,7 @@ mod tests {
         let settings = Settings {
             polish_keep_words: false,
             polish_context_enabled: true,
+            builtin_polish_enabled: Some(false),
             telemetry_enabled: true,
             hotkey: "CommandOrControl+B".to_string(),
             current_model: "tiny".to_string(),
@@ -198,6 +262,7 @@ mod tests {
             onboarding_completed: false,
             check_updates_automatically: true,
             selected_microphone: Some("USB Microphone".to_string()),
+            starting_polish_style: None,
             recording_mode: "push_to_talk".to_string(),
             use_different_ptt_key: true,
             ptt_hotkey: Some("CommandOrControl+Space".to_string()),
@@ -224,6 +289,7 @@ mod tests {
             transcript_paragraphs: true,
             transcript_remove_fillers: false,
             update_channel: "beta".to_string(),
+            first_week: Default::default(),
         };
 
         let cloned = settings.clone();
@@ -302,6 +368,14 @@ mod tests {
         assert_eq!(
             normalize_speech_language_for_model("parakeet", "parakeet-tdt-0.6b-v3", "fr"),
             "fr"
+        );
+        assert_eq!(
+            normalize_speech_language_for_model("parakeet", "nemotron-multilingual-1120ms", "sw"),
+            "en"
+        );
+        assert_eq!(
+            normalize_speech_language_for_model("parakeet", "nemotron-multilingual-1120ms", "pl"),
+            "pl"
         );
     }
 
@@ -816,6 +890,7 @@ mod tests {
     fn test_selected_microphone_with_device() {
         let settings = Settings {
             selected_microphone: Some("USB Audio Device".to_string()),
+            starting_polish_style: None,
             ..Settings::default()
         };
 
@@ -953,6 +1028,7 @@ mod tests {
         let original = Settings {
             polish_keep_words: false,
             polish_context_enabled: false,
+            builtin_polish_enabled: Some(true),
             telemetry_enabled: true,
             hotkey: "CommandOrControl+Alt+V".to_string(),
             current_model: "large-v3".to_string(),
@@ -968,6 +1044,7 @@ mod tests {
             onboarding_completed: true,
             check_updates_automatically: false,
             selected_microphone: Some("Studio Mic".to_string()),
+            starting_polish_style: None,
             recording_mode: "push_to_talk".to_string(),
             use_different_ptt_key: true,
             ptt_hotkey: Some("Alt+R".to_string()),
@@ -994,6 +1071,7 @@ mod tests {
             transcript_paragraphs: true,
             transcript_remove_fillers: false,
             update_channel: "beta".to_string(),
+            first_week: Default::default(),
         };
 
         let json = serde_json::to_string(&original).unwrap();
@@ -1005,6 +1083,7 @@ mod tests {
             original.polish_context_enabled
         );
         assert_eq!(restored.current_model, original.current_model);
+        assert_eq!(restored.builtin_polish_enabled, Some(true));
         assert_eq!(restored.current_model_engine, original.current_model_engine);
         assert_eq!(restored.speech_language, original.speech_language);
         assert_eq!(restored.transcription_task, original.transcription_task);
@@ -1137,6 +1216,7 @@ mod tests {
     fn test_settings_unicode_values() {
         let settings = Settings {
             selected_microphone: Some("マイク 日本語".to_string()),
+            starting_polish_style: None,
             sharing_password: Some("пароль123".to_string()),
             ..Settings::default()
         };
@@ -1187,6 +1267,7 @@ mod tests {
 
         let settings = Settings {
             selected_microphone: Some(long_string.clone()),
+            starting_polish_style: None,
             ..Settings::default()
         };
 

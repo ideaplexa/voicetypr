@@ -3,7 +3,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 use tauri_plugin_store::StoreExt;
 
 #[cfg(not(target_os = "macos"))]
@@ -189,21 +189,15 @@ async fn insert_text_with_generation(
     })
     .await
     .map_err(|e| format!("Task failed: {}", e))??;
-    let mut payload = paste_outcome_payload(&outcome, words, polished);
-    payload.generation = generation;
-    let _ = outcome_app.emit_to("main", "paste-outcome", payload.clone());
-    super::pill_feedback::send(
+    crate::outcome::present(
         &outcome_app,
-        "paste-outcome",
-        serde_json::to_value(payload).unwrap(),
+        generation.map_or(crate::outcome::Scope::Session, crate::outcome::Scope::take),
+        crate::outcome::Outcome::Delivered(crate::outcome::Delivered::Text {
+            paste: outcome,
+            words,
+            polished,
+        }),
     );
-    if let Some(generation) = generation {
-        super::pill_feedback::schedule_terminal_hide(
-            &outcome_app,
-            generation,
-            paste_outcome_payload(&outcome, words, polished).outcome,
-        );
-    }
     if outcome == PasteOutcome::NoPermission {
         return Err("No accessibility permission - text copied to clipboard. Please paste manually or grant accessibility permission.".to_string());
     }
@@ -274,8 +268,8 @@ impl ClipboardOps for Clipboard {
 }
 
 /// What happened to the paste attempt — decides restore behavior.
-#[derive(Debug, PartialEq, Eq)]
-enum PasteOutcome {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PasteOutcome {
     Pasted,
     LeftInClipboard,
     NoPermission,
@@ -325,16 +319,29 @@ pub(crate) fn emit_dictation_copy_outcome(
     generation: u64,
     polished: bool,
 ) {
-    if let Some(mut payload) = dictation_copy_payload(succeeded, words, polished) {
-        payload.generation = Some(generation);
-        let _ = app.emit_to("main", "paste-outcome", payload.clone());
-        super::pill_feedback::send(
+    if dictation_copy_payload(succeeded, words, polished).is_some() {
+        crate::outcome::present(
             app,
-            "paste-outcome",
-            serde_json::to_value(&payload).unwrap(),
+            crate::outcome::Scope::take(generation),
+            crate::outcome::Outcome::Delivered(crate::outcome::Delivered::Text {
+                paste: PasteOutcome::LeftInClipboard,
+                words,
+                polished,
+            }),
         );
-        super::pill_feedback::schedule_terminal_hide(app, generation, payload.outcome);
     }
+}
+
+/// The `paste-outcome` wire for `crate::outcome`: its name and payload.
+pub(crate) fn paste_outcome_wire(
+    outcome: &PasteOutcome,
+    words: u32,
+    polished: bool,
+    generation: Option<u64>,
+) -> (&'static str, serde_json::Value) {
+    let mut payload = paste_outcome_payload(outcome, words, polished);
+    payload.generation = generation;
+    (payload.outcome, serde_json::to_value(payload).unwrap())
 }
 
 fn paste_completed_cue_eligible(outcome: &PasteOutcome) -> bool {

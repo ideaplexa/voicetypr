@@ -22,43 +22,25 @@ fn handle_toggle_mode(app: &tauri::AppHandle, app_state: &AppState, event_state:
     }
 
     if !claim_toggle_press(&app_state.toggle_key_held) {
-        log::debug!("Toggle: Ignoring duplicate key press while hotkey is held");
+        log::info!("Toggle: Ignoring duplicate key press while hotkey is held");
+        return;
+    }
+    if super::onboarding_try::claim_hotkey(app, KeyPhase::Pressed) {
+        claim_toggle_window(app_state);
         return;
     }
 
-    let should_throttle = {
-        let now = std::time::Instant::now();
-        match app_state.last_toggle_press.lock() {
-            Ok(mut last_press) => {
-                if let Some(last) = *last_press {
-                    if now.duration_since(last).as_millis() < 300 {
-                        log::debug!("Toggle: Throttling hotkey press (too fast)");
-                        true
-                    } else {
-                        *last_press = Some(now);
-                        false
-                    }
-                } else {
-                    *last_press = Some(now);
-                    false
-                }
-            }
-            Err(e) => {
-                log::error!("Failed to lock last_toggle_press: {}", e);
-                false
-            }
-        }
-    };
-
-    if should_throttle {
-        crate::commands::island_notice::notice(
+    if !claim_toggle_window(app_state) {
+        log::info!("Toggle: Throttling hotkey press (too fast)");
+        crate::outcome::present_now(
             app,
-            crate::commands::island_notice::NoticeKind::ShortcutThrottled,
+            crate::outcome::Outcome::Ignored(crate::outcome::Ignored::Throttled),
         );
         return;
     }
 
     if app_state.pending_start.cancel() {
+        log::info!("Toggle: Cancelled a start that was still validating");
         return;
     }
     // Commit and cancellation are serialized; a just-committed request is now
@@ -82,6 +64,12 @@ fn handle_toggle_mode(app: &tauri::AppHandle, app_state: &AppState, event_state:
                     Err(e) => {
                         log::error!("Toggle: Error starting recording: {}", e);
                         update_recording_state(&app_handle, RecordingState::Error, Some(e));
+                        crate::outcome::present_now(
+                            &app_handle,
+                            crate::outcome::Outcome::Unreported(
+                                crate::outcome::Unreported::StartError,
+                            ),
+                        );
                     }
                 }
             });
@@ -100,7 +88,15 @@ fn handle_toggle_mode(app: &tauri::AppHandle, app_state: &AppState, event_state:
                 let recorder_state = app_handle.state::<RecorderState>();
                 match stop_recording(app_handle.clone(), recorder_state).await {
                     Ok(_) => log::info!("Toggle: Recording stopped successfully"),
-                    Err(e) => log::error!("Toggle: Error stopping recording: {}", e),
+                    Err(e) => {
+                        log::error!("Toggle: Error stopping recording: {}", e);
+                        crate::outcome::present_now(
+                            &app_handle,
+                            crate::outcome::Outcome::Unreported(
+                                crate::outcome::Unreported::StopError,
+                            ),
+                        );
+                    }
                 }
             });
         }
@@ -108,13 +104,35 @@ fn handle_toggle_mode(app: &tauri::AppHandle, app_state: &AppState, event_state:
             log::info!("Toggle: stop requested while starting; will stop after start completes");
         }
         RecordingState::Stopping | RecordingState::Transcribing => {
-            crate::commands::island_notice::notice(
+            crate::outcome::present_now(
                 app,
-                crate::commands::island_notice::NoticeKind::Finishing,
+                crate::outcome::Outcome::Ignored(crate::outcome::Ignored::StillFinishing),
             );
         }
         _ => log::debug!("Toggle: Ignoring hotkey in state {:?}", current_state),
     }
+}
+
+const TOGGLE_WINDOW: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// One press, one toggle: the native hotkey and the main window's in-app
+/// fallback claim the same window, so a press both of them see toggles once.
+pub(crate) fn claim_toggle_window(app_state: &AppState) -> bool {
+    match app_state.last_toggle_press.lock() {
+        Ok(mut last_press) => claim_toggle_at(&mut last_press, std::time::Instant::now()),
+        Err(e) => {
+            log::error!("Failed to lock last_toggle_press: {}", e);
+            true
+        }
+    }
+}
+
+fn claim_toggle_at(last_press: &mut Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    if last_press.is_some_and(|last| now.duration_since(last) < TOGGLE_WINDOW) {
+        return false;
+    }
+    *last_press = Some(now);
+    true
 }
 
 fn claim_toggle_press(toggle_key_held: &AtomicBool) -> bool {
@@ -173,6 +191,12 @@ fn handle_ptt_mode(
     current_state: RecordingState,
     event_state: KeyPhase,
 ) {
+    if super::onboarding_try::claim_hotkey(app, event_state) {
+        if matches!(event_state, KeyPhase::Pressed) {
+            claim_toggle_window(app_state);
+        }
+        return;
+    }
     if app_state.pointer_recording.load(Ordering::SeqCst)
         && matches!(
             current_state,
@@ -213,6 +237,12 @@ fn handle_ptt_mode(
                         Err(e) => {
                             log::error!("PTT: Error starting recording: {}", e);
                             update_recording_state(&app_handle, RecordingState::Error, Some(e));
+                            crate::outcome::present_now(
+                                &app_handle,
+                                crate::outcome::Outcome::Unreported(
+                                    crate::outcome::Unreported::StartError,
+                                ),
+                            );
                         }
                     }
                 });
@@ -247,7 +277,15 @@ fn handle_ptt_mode(
                         let recorder_state = app_handle.state::<RecorderState>();
                         match stop_recording(app_handle.clone(), recorder_state).await {
                             Ok(_) => log::info!("PTT: Recording stopped successfully"),
-                            Err(e) => log::error!("PTT: Error stopping recording: {}", e),
+                            Err(e) => {
+                                log::error!("PTT: Error stopping recording: {}", e);
+                                crate::outcome::present_now(
+                                    &app_handle,
+                                    crate::outcome::Outcome::Unreported(
+                                        crate::outcome::Unreported::StopError,
+                                    ),
+                                );
+                            }
                         }
                     });
                 }
@@ -296,6 +334,7 @@ pub(crate) fn dispatch_action(
         };
 
         if !should_dispatch {
+            log::debug!("Shortcut {id}: press ignored, still marked as pressed");
             return;
         }
     } else if action != ShortcutAction::HoldToRecord {
@@ -316,8 +355,16 @@ pub(crate) fn dispatch_action(
             if event_state == KeyPhase::Pressed {
                 let app_handle = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    if let Err(error) = crate::commands::audio::cancel_recording(app_handle).await {
+                    if let Err(error) =
+                        crate::commands::audio::cancel_recording(app_handle.clone()).await
+                    {
                         log::error!("Shortcut cancel_recording failed: {}", error);
+                        crate::outcome::present_now(
+                            &app_handle,
+                            crate::outcome::Outcome::Unreported(
+                                crate::outcome::Unreported::CancelError,
+                            ),
+                        );
                     }
                 });
             }
@@ -332,13 +379,33 @@ pub(crate) fn dispatch_action(
                                 crate::commands::text::copy_text_to_clipboard(text).await
                             {
                                 log::error!("Shortcut copy_last_transcription failed: {}", error);
+                                crate::outcome::present_now(
+                                    &app_handle,
+                                    crate::outcome::Outcome::Unreported(
+                                        crate::outcome::Unreported::LastTranscriptionUnavailable,
+                                    ),
+                                );
                             }
                         }
-                        Ok(None) => log::debug!(
-                            "Shortcut copy_last_transcription found no copyable history item"
-                        ),
+                        Ok(None) => {
+                            log::debug!(
+                                "Shortcut copy_last_transcription found no copyable history item"
+                            );
+                            crate::outcome::present_now(
+                                &app_handle,
+                                crate::outcome::Outcome::Unreported(
+                                    crate::outcome::Unreported::LastTranscriptionUnavailable,
+                                ),
+                            );
+                        }
                         Err(error) => {
-                            log::error!("Shortcut copy_last_transcription failed: {}", error)
+                            log::error!("Shortcut copy_last_transcription failed: {}", error);
+                            crate::outcome::present_now(
+                                &app_handle,
+                                crate::outcome::Outcome::Unreported(
+                                    crate::outcome::Unreported::LastTranscriptionUnavailable,
+                                ),
+                            );
                         }
                     }
                 });
@@ -354,13 +421,33 @@ pub(crate) fn dispatch_action(
                                 crate::commands::text::insert_text(app_handle.clone(), text).await
                             {
                                 log::error!("Shortcut paste_last_transcription failed: {}", error);
+                                crate::outcome::present_now(
+                                    &app_handle,
+                                    crate::outcome::Outcome::Unreported(
+                                        crate::outcome::Unreported::LastTranscriptionUnavailable,
+                                    ),
+                                );
                             }
                         }
-                        Ok(None) => log::debug!(
-                            "Shortcut paste_last_transcription found no copyable history item"
-                        ),
+                        Ok(None) => {
+                            log::debug!(
+                                "Shortcut paste_last_transcription found no copyable history item"
+                            );
+                            crate::outcome::present_now(
+                                &app_handle,
+                                crate::outcome::Outcome::Unreported(
+                                    crate::outcome::Unreported::LastTranscriptionUnavailable,
+                                ),
+                            );
+                        }
                         Err(error) => {
-                            log::error!("Shortcut paste_last_transcription failed: {}", error)
+                            log::error!("Shortcut paste_last_transcription failed: {}", error);
+                            crate::outcome::present_now(
+                                &app_handle,
+                                crate::outcome::Outcome::Unreported(
+                                    crate::outcome::Unreported::LastTranscriptionUnavailable,
+                                ),
+                            );
                         }
                     }
                 });
@@ -370,8 +457,14 @@ pub(crate) fn dispatch_action(
             if event_state == KeyPhase::Pressed {
                 let app_handle = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    if let Err(e) = shortcuts::toggle_ai_formatting(app_handle).await {
+                    if let Err(e) = shortcuts::toggle_ai_formatting(app_handle.clone()).await {
                         log::error!("Shortcut toggle_ai_formatting failed: {e}");
+                        crate::outcome::present_now(
+                            &app_handle,
+                            crate::outcome::Outcome::Unreported(
+                                crate::outcome::Unreported::PolishToggleFailed,
+                            ),
+                        );
                     }
                 });
             }
@@ -380,9 +473,16 @@ pub(crate) fn dispatch_action(
             if event_state == KeyPhase::Pressed {
                 let app_handle = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    if let Err(error) = crate::commands::window::focus_main_window(app_handle).await
+                    if let Err(error) =
+                        crate::commands::window::focus_main_window(app_handle.clone()).await
                     {
                         log::error!("Shortcut open_dashboard failed: {}", error);
+                        crate::outcome::present_now(
+                            &app_handle,
+                            crate::outcome::Outcome::Unreported(
+                                crate::outcome::Unreported::OpenDashboardFailed,
+                            ),
+                        );
                     }
                 });
             }
@@ -393,6 +493,21 @@ pub(crate) fn dispatch_action(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_press_seen_by_both_routes_toggles_once() {
+        let start = std::time::Instant::now();
+        let mut last = None;
+        assert!(super::claim_toggle_at(&mut last, start));
+        assert!(!super::claim_toggle_at(
+            &mut last,
+            start + std::time::Duration::from_millis(40)
+        ));
+        assert!(super::claim_toggle_at(
+            &mut last,
+            start + std::time::Duration::from_millis(340)
+        ));
+    }
+
     use super::{
         claim_toggle_press, hotkey_stop_needs_dispatch, should_dispatch_custom_pressed_binding,
     };

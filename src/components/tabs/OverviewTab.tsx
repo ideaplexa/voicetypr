@@ -16,19 +16,24 @@ import { homeStatus } from "@/lib/home-readiness";
 import { homeNeeds, homeTips, type NeedRow, type TipRow } from "@/lib/home-needs";
 import { isMacOS } from "@/lib/platform";
 import { shortcutKeyCaps } from "@/lib/shortcut-key-caps";
-import { presetDisplayLabel, type AISettings, type EnhancementOptions } from "@/types/ai";
+import { presetDisplayLabel, type EnhancementOptions } from "@/types/ai";
 import { useWritingSettings } from "@/state/writingSettings";
 import type { ScreenId, SettingsPane } from "@/components/navigation";
 import type { SourceFilter } from "@/components/sections/models/types";
 import { useActiveRemoteLabel } from "./overview/useActiveRemoteLabel";
 import { MoreFromVoicetypr, NeedsYou } from "./overview/NeedsAndTips";
+import { FirstWeekCard } from "./overview/FirstWeekCard";
+import { firstWeekActive } from "@/lib/first-week";
+import { usePolishCanRun } from "@/lib/polish-ready";
+import { SETUP_STEPS, continueSetup, setupLeftForLater } from "@/components/onboarding/setupSteps";
 
 export function OverviewTab({ onNavigate, onNavigateSettingsPane, onSourceFilterChange }: { onNavigate?: (section: ScreenId) => void; onNavigateSettingsPane?: (pane: SettingsPane) => void; onSourceFilterChange?: (source: SourceFilter) => void }) {
   const readiness = useReadiness();
-  const { settings } = useSettings();
+  const { settings, updateSettings } = useSettings();
   const trigger = useActiveTrigger(settings);
+  const polishReady = usePolishCanRun();
   const remoteLabel = useActiveRemoteLabel(readiness.remoteSelected);
-  const [polish, setPolish] = useState<{ label: string; on: boolean | null }>({ label: "Off", on: null });
+  const [polishStyle, setPolishStyle] = useState("");
   const { kept, refresh: refreshKept } = useKeptRecordings();
   const update = useUpdateStatus();
   const writing = useWritingSettings((state) => state.settings);
@@ -46,15 +51,25 @@ export function OverviewTab({ onNavigate, onNavigateSettingsPane, onSourceFilter
 
   useEffect(() => {
     let active = true;
-    void Promise.all([invoke<AISettings>("get_ai_settings"), invoke<EnhancementOptions>("get_enhancement_options")]).then(([ai, options]) => {
-      if (active) setPolish({ on: ai.enabled, label: ai.enabled ? presetDisplayLabel(options.preset).replace(" Dictation", "") : "Off" });
-    }).catch(() => { if (active) setPolish({ label: "Off", on: null }); });
+    void invoke<EnhancementOptions>("get_enhancement_options").then((options) => {
+      if (active) setPolishStyle(presetDisplayLabel(options.preset).replace(" Dictation", ""));
+    }).catch(() => {});
     return () => { active = false; };
   }, []);
   useEffect(() => { void loadWriting(); }, [loadWriting]);
+  // The gate dictation uses decides: built-in Polish waiting on the server is neither on nor off.
+  const polish = {
+    on: polishReady === null || polishReady === "waiting" ? null : polishReady === "works",
+    label: polishReady === null ? "Checking…" : polishReady === "waiting" ? "Not available yet" : "Off",
+  };
+  if (polish.on && polishStyle) polish.label = polishStyle;
 
-  const needs = homeNeeds({ kept, updateVersion: update.install === "restart_pending" ? update.restartVersion : (update.available?.version ?? null), updateInstall: update.install, status, accessibilityMissing: isMacOS && readiness.hasAccessibilityPermission === false });
-  const tips = homeTips({ polishOn: polish.on, dictionaryEmpty: writingLoaded ? writing.custom_words.length + writing.replacements.length + writing.snippets.length === 0 : null });
+  // Home is on screen only once setup was left, even when saving that failed this session.
+  // The row waits for settings, so Continue setup always has something to save.
+  const setupStep = settings ? setupLeftForLater() : null;
+  const needs = homeNeeds({ kept, updateVersion: update.install === "restart_pending" ? update.restartVersion : (update.available?.version ?? null), updateInstall: update.install, status, accessibilityMissing: isMacOS && readiness.hasAccessibilityPermission === false, setupLeftAt: setupStep ? SETUP_STEPS[setupStep].label : null });
+  const dictionaryEmpty = writingLoaded ? writing.custom_words.length + writing.replacements.length + writing.snippets.length === 0 : null;
+  const tips = homeTips({ polishOn: polish.on, dictionaryEmpty });
 
   const goToStatus = () => { if (status.pane) onNavigateSettingsPane?.(status.pane); else if (status.screen) { if (status.source) onSourceFilterChange?.(status.source); onNavigate?.(status.screen); } };
   const act = (row: NeedRow) => {
@@ -62,6 +77,13 @@ export function OverviewTab({ onNavigate, onNavigateSettingsPane, onSourceFilter
     if (action.kind === "install") void update.promptInstall();
     else if (action.kind === "restart") void update.restartNow();
     else if (action.kind === "pane") onNavigateSettingsPane?.(action.pane);
+    // Setup shows again, on the step it remembered.
+    // Setup shows once reopening is saved, so its first try is armed only when the backend allows it.
+    else if (action.kind === "setup") {
+      void Promise.resolve(updateSettings({ onboarding_completed: false }, { publishAfterSave: true }))
+        .catch(() => { toast.error("Couldn't reopen setup. Try again."); })
+        .finally(continueSetup);
+    }
     else if (action.kind === "screen") { if (action.source) onSourceFilterChange?.(action.source); onNavigate?.(action.screen); }
     else if (action.kind === "discard") void invoke("discard_kept_dictation", { id: action.id }).catch(() => { toast.error("Couldn't discard that recording."); }).finally(() => void refreshKept());
     else void invoke(action.anyway ? "transcribe_anyway" : "retry_kept_dictation", action.anyway ? { id: action.id } : { id: action.id, engine: action.engine }).catch(() => { toast.error("Couldn't retry that recording. It may have expired, or the engine may no longer be ready."); }).finally(() => void refreshKept());
@@ -85,6 +107,8 @@ export function OverviewTab({ onNavigate, onNavigateSettingsPane, onSourceFilter
       <div className="pt-2 flex flex-wrap gap-2">{chips.map(({ label, value, screen, icon: Icon }) => <button key={label} type="button" onClick={() => onNavigate?.(screen)} className="inline-flex max-w-full items-center gap-[7px] rounded-[9px] bg-muted px-[11px] py-[7px] text-xs leading-[normal] text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"><Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" /><span className="text-muted-foreground">{label}</span><strong className="truncate font-medium">{value}</strong></button>)}</div>
     </section>
     <NeedsYou rows={needs} onAct={act} />
-    <MoreFromVoicetypr tips={tips} onOpen={openTip} />
+    {firstWeekActive(settings?.first_week)
+      ? <FirstWeekCard sourceReady={status.ready} polishOn={polish.on} polishReady={polishReady} dictionaryEmpty={dictionaryEmpty} holdToTalk={settings ? trigger.mode === "push_to_talk" : null} shortcut={caps} onNavigate={onNavigate} onNavigateSettingsPane={onNavigateSettingsPane} />
+      : <MoreFromVoicetypr tips={tips} onOpen={openTip} />}
   </SettingsPage>;
 }

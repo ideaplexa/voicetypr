@@ -45,6 +45,7 @@ beforeEach(() => {
       return { binding: null, hotkey, mode: args?.request?.mode };
     }
     if (command === "get_autostart_status") return false;
+    if (command === "check_recording_shortcut") return { ok: true };
     return undefined;
   });
 });
@@ -54,6 +55,7 @@ async function saveCombo() {
   await screen.findByLabelText("Current shortcut: Hold Right ⌘ to talk");
   fireEvent.click(screen.getByRole("button", { name: "Change" }));
   act(() => input.onChange?.("CommandOrControl+Shift+Space"));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("set_primary_recording_shortcut", { request: { kind: "combo", value: "CommandOrControl+Shift+Space", mode: "hold" } }));
 }

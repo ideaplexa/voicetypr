@@ -3,7 +3,6 @@ import {
   useEffect,
   useRef,
   type Dispatch,
-  type MutableRefObject,
   type SetStateAction,
 } from "react";
 import { toast } from "sonner";
@@ -22,6 +21,8 @@ import {
 import { useEventCoordinator } from "@/hooks/useEventCoordinator";
 import { updateService } from "@/services/updateService";
 import { createLogger } from "@/lib/logger";
+import { setupLeftForLater } from "@/components/onboarding/setupSteps";
+import { showLicenseReason } from "@/lib/license-reason";
 import { usePolishErrorEvents } from "@/components/polish/usePolishErrorEvents";
 import { useEnhancementsStore } from "@/state/enhancements";
 
@@ -42,26 +43,37 @@ interface ErrorEventPayload {
 
 interface UseAppEventsOptions {
   openSettingsPane?: (pane: SettingsPane) => void;
-  checkModels: () => Promise<{ hasModels: boolean | null }>;
   setActiveSection: Dispatch<SetStateAction<ScreenId>>;
   setSourceFilter: (filter: SourceFilter) => void;
-  setForceShowOnboarding: Dispatch<SetStateAction<boolean>>;
-  forceOnboardingNeedsFreshAvailabilityRef: MutableRefObject<boolean>;
+  /** Setup is on screen, so the trial form is setup's last step, not the License page. */
+  setupOpen?: boolean;
+  /** The pill shows refusals; it is off when the recording indicator is set to Never. */
+  pillShown?: boolean;
+  /** A trial or licence is active; the pill-off trial line goes once it is. */
+  hasAccess?: boolean;
 }
 
 export function useAppEvents({
-  checkModels,
   openSettingsPane,
   setActiveSection,
   setSourceFilter,
-  setForceShowOnboarding,
-  forceOnboardingNeedsFreshAvailabilityRef,
+  setupOpen = false,
+  pillShown = true,
+  hasAccess = false,
 }: UseAppEventsOptions) {
   const { registerEvent } = useEventCoordinator("main");
-  const checkModelsRef = useRef(checkModels);
+  const setupOpenRef = useRef(setupOpen);
+  const pillShownRef = useRef(pillShown);
+  const hasAccessRef = useRef(hasAccess);
   useEffect(() => {
-    checkModelsRef.current = checkModels;
-  }, [checkModels]);
+    setupOpenRef.current = setupOpen;
+    pillShownRef.current = pillShown;
+    hasAccessRef.current = hasAccess;
+  }, [setupOpen, pillShown, hasAccess]);
+  // The pill-off trial line belongs to setup with no access and no pill: leaving setup, gaining access or the pill ends it.
+  useEffect(() => () => {
+    toast.dismiss("trial-not-started");
+  }, [setupOpen, pillShown, hasAccess]);
   usePolishErrorEvents();
 
   useEffect(() => {
@@ -207,12 +219,30 @@ export function useAppEvents({
           }
         });
 
-        await register<{ title: string; message: string; action?: string }>(
+        await register<{ title: string; message: string; action?: string; kind?: string }>(
           "license-required",
           async (data) => {
             log.debug("License required event received in AppContainer:", data);
+            // Setup on screen holds the trial on its last step. The pill says why a press did nothing;
+            // only with the pill off does setup say it, once, until closed.
+            if (data.kind === "trial_not_started" && setupOpenRef.current) {
+              if (!pillShownRef.current && !hasAccessRef.current) {
+                toast("Dictation starts with a 7-day trial", {
+                  id: "trial-not-started",
+                  description: "Setup offers it at the end, after your first try.",
+                  duration: Infinity,
+                  closeButton: true,
+                });
+              }
+              return;
+            }
             // Navigate to License section to show license management
             setActiveSection("license");
+            // Said once, on the License page it opens, whose own form and Buy now are the actions.
+            if (data.kind === "trial_not_started") {
+              showLicenseReason("shortcut-before-trial");
+              return;
+            }
             // Show a toast to inform the user
             toast.error(data.title || "License Required", {
               description: data.message || "Please purchase or restore a license to continue",
@@ -241,18 +271,13 @@ export function useAppEvents({
 
         await register<ErrorEventPayload>("no-models-error", async (data) => {
           log.error("No models available:", data);
-          setForceShowOnboarding(true);
-          forceOnboardingNeedsFreshAvailabilityRef.current = true;
-          const refreshedAvailability = await checkModelsRef.current();
-          if (refreshedAvailability.hasModels === true) {
-            forceOnboardingNeedsFreshAvailabilityRef.current = false;
-            setForceShowOnboarding(false);
-          }
+          // Finished setup and a ready engine are separate: a missing engine opens Home,
+          // whose rows stay until it is fixed, never setup again.
+          setActiveSection("home");
           toast.error(data.title || "No Models Available", {
-            description:
-              data.suggestion ??
-              data.message ??
-              "Connect a cloud provider or download a local model in Models before recording.",
+            description: setupLeftForLater() !== null
+              ? "Choose a model to start dictating. Continue setup on Home, or pick one in Models."
+              : data.suggestion ?? data.message ?? "Connect a cloud provider or download a local model in Models before recording.",
             duration: 8000,
           });
         });
@@ -276,7 +301,5 @@ export function useAppEvents({
     openSettingsPane,
     setActiveSection,
     setSourceFilter,
-    setForceShowOnboarding,
-    forceOnboardingNeedsFreshAvailabilityRef,
   ]);
 }

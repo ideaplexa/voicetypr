@@ -151,6 +151,7 @@ function setupDefaultInvoke() {
   vi.mocked(invoke).mockImplementation((cmd: string, args?: unknown) => {
     const request = (args as { request?: { value: string; mode: string; kind: string } } | undefined)?.request;
     if (cmd === "get_autostart_status") return Promise.resolve(false);
+    if (cmd === "check_recording_shortcut") return Promise.resolve({ ok: true });
     if (cmd === "set_primary_recording_shortcut") return Promise.resolve({ hotkey: request?.kind === "combo" ? request.value : null, binding: null, mode: request?.mode });
     if (cmd === "get_effective_primary_shortcut") return Promise.resolve({ hotkey: mockSettings.hotkey || "CommandOrControl+Shift+Space", binding: null, mode: mockSettings.recording_mode === "push_to_talk" ? "hold" : "toggle" });
     return Promise.resolve(undefined);
@@ -445,6 +446,7 @@ describe("RecordingSettings hotkey editor", () => {
   function nativeBinding(triggerKind: "isolated_tap" | "modifier_hold", id = "onboarding-primary-hold") {
     const hold = triggerKind === "modifier_hold";
     vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === "check_recording_shortcut") return Promise.resolve({ ok: true });
       if (cmd === "get_effective_primary_shortcut" || cmd === "set_primary_recording_shortcut") return Promise.resolve({ hotkey: null, mode: hold ? "hold" : "toggle", binding: { id, action: hold ? "hold_to_record" : "toggle_recording", shortcut: "", trigger: hold ? "hold" : "pressed", enabled: true, allow_risky_combo: false, trigger_kind: triggerKind, modifier: { modifier: "control", side: "left" } } });
       return Promise.resolve(undefined);
     });
@@ -490,7 +492,7 @@ describe("RecordingSettings hotkey editor", () => {
     render(<RecordingSettings />);
     edit();
     fireEvent.click(screen.getByTestId("mock-trigger-combo"));
-    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("set_primary_recording_shortcut", { request: { kind: "combo", value: "Control+Space", mode: "toggle" } });
@@ -502,6 +504,7 @@ describe("RecordingSettings hotkey editor", () => {
     const { rerender } = render(<RecordingSettings />);
     edit();
     fireEvent.click(screen.getByTestId("mock-trigger-combo"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(screen.queryByTestId("hotkey-input")).not.toBeInTheDocument());
     expect(invoke).toHaveBeenCalledWith("set_primary_recording_shortcut", { request: { kind: "combo", value: "Control+Space", mode: "toggle" } });
@@ -522,6 +525,7 @@ describe("RecordingSettings hotkey editor", () => {
     render(<RecordingSettings />);
     edit();
     fireEvent.click(screen.getByTestId("mock-trigger-bare-modifier"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("set_primary_recording_shortcut", { request: { kind: "bare_modifier", value: "control:left", mode: "toggle" } }));
     expect(invoke).not.toHaveBeenCalledWith("update_shortcut_settings", expect.anything());
@@ -530,9 +534,12 @@ describe("RecordingSettings hotkey editor", () => {
 
   it.each([[false, "toggle"], [true, "hold"]] as const)("persists bare modifier with hold=%s", async (hold, mode) => {
     render(<RecordingSettings />);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("get_effective_primary_shortcut"));
+    await act(async () => undefined);
     edit();
     fireEvent.click(screen.getByTestId("mock-trigger-bare-modifier"));
     if (hold) fireEvent.click(screen.getByTestId("switch-hold-to-talk"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("set_primary_recording_shortcut", { request: { kind: "bare_modifier", value: "control:left", mode } }));
   });
@@ -544,6 +551,7 @@ describe("RecordingSettings hotkey editor", () => {
     await screen.findByLabelText("Current shortcut: Hold Left Control to talk");
     edit();
     fireEvent.click(screen.getByTestId("mock-trigger-bare-modifier"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("set_primary_recording_shortcut", { request: { kind: "bare_modifier", value: "control:left", mode: "hold" } }));
   });
