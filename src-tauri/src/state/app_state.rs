@@ -1,3 +1,4 @@
+use crate::recording::take::TakeId;
 use crate::writing::ContextHint;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -67,6 +68,7 @@ pub struct AppState {
     pub last_toggle_press: Arc<Mutex<Option<Instant>>>,
     pub last_escape_press: Arc<Mutex<Option<crate::recording::escape_handler::EscapePress>>>,
     pub recording_app_context: Arc<Mutex<Option<ContextHint>>>,
+    recording_app_context_take: Mutex<Option<TakeId>>,
     pub recording_live_preview: AtomicBool,
 }
 
@@ -107,6 +109,7 @@ impl AppState {
             last_toggle_press: Arc::new(Mutex::new(None)),
             last_escape_press: Arc::new(Mutex::new(None)),
             recording_app_context: Arc::new(Mutex::new(None)),
+            recording_app_context_take: Mutex::new(None),
             recording_live_preview: AtomicBool::new(false),
         }
     }
@@ -129,9 +132,30 @@ impl AppState {
         }
     }
     pub fn set_recording_app_context(&self, hint: ContextHint) {
+        self.set_recording_app_context_for(crate::commands::audio::current_take(), hint);
+    }
+    /// Lock order: context, then its owning take.
+    pub(crate) fn set_recording_app_context_for(&self, take: TakeId, hint: ContextHint) {
         if let Ok(mut guard) = self.recording_app_context.lock() {
             *guard = Some(hint);
+            *self
+                .recording_app_context_take
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(take);
         }
+    }
+    /// Consume the hint only when `take` owns it; another take's hint stays.
+    pub(crate) fn take_recording_app_context_for(&self, take: TakeId) -> Option<ContextHint> {
+        let mut guard = self.recording_app_context.lock().ok()?;
+        let mut owner = self
+            .recording_app_context_take
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *owner != Some(take) {
+            return None;
+        }
+        *owner = None;
+        guard.take()
     }
     pub fn capture_recording_app_context(&self, capture: impl FnOnce() -> Option<ContextHint>) {
         let _ = self.take_recording_app_context();
@@ -414,5 +438,27 @@ mod app_context_tests {
             None
         });
         assert!(state.take_recording_app_context().is_none());
+    }
+    #[test]
+    fn only_the_owning_take_consumes_its_pinned_app() {
+        let state = AppState::new();
+        let live = TakeId::new(7);
+        state.set_recording_app_context_for(
+            live,
+            ContextHint {
+                app_name: Some("Live".into()),
+                ..Default::default()
+            },
+        );
+        assert!(state
+            .take_recording_app_context_for(TakeId::new(6))
+            .is_none());
+        assert_eq!(
+            state
+                .take_recording_app_context_for(live)
+                .and_then(|hint| hint.app_name),
+            Some("Live".into())
+        );
+        assert!(state.take_recording_app_context_for(live).is_none());
     }
 }
