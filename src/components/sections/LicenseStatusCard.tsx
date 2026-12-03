@@ -32,14 +32,16 @@ export function LicenseStatusCard({
       title="License status"
       description="Your current trial or Pro license state."
     >
-      <SettingRow
-        title="Status"
-        control={
-          <Badge variant={getStatusBadgeVariant(status)} className="font-medium">
-            {formatLicenseStatus(status, isLoading)}
-          </Badge>
-        }
-      />
+      {blocked ? null : (
+        <SettingRow
+          title="Status"
+          control={
+            <Badge variant={getStatusBadgeVariant(status)} className="font-medium">
+              {formatLicenseStatus(status, isLoading)}
+            </Badge>
+          }
+        />
+      )}
 
       {!isLoading && !status && (
         <SettingRow

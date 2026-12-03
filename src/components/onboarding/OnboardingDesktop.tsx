@@ -143,16 +143,19 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             isSavingCompletion={isSavingCompletion}
             onTelemetryChange={onTelemetryChange}
             onAnalyticsChange={onAnalyticsChange}
-            onComplete={completeOnboarding}
+            onComplete={async () => {
+              await completeOnboarding();
+            }}
             finishError={stepError}
             onOpenAnyway={onOpenAnyway}
             onReportProblem={() => onReportOpenChange(true)}
             licenseBlocked={licenseBlocked}
             onBuy={() => void openPurchasePage()}
-            onHaveKey={() => {
-              focusLicenseKeyOnOpen();
-              props.onShowLicense?.();
-              void completeOnboarding();
+            onHaveKey={async () => {
+              if (await completeOnboarding()) {
+                focusLicenseKeyOnOpen();
+                props.onShowLicense?.();
+              }
             }}
           />
         )}

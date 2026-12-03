@@ -577,7 +577,7 @@ export function useOnboardingDesktop({
     await updateSettings({ transcription_acceleration: checked ? "auto" : "cpu" });
   };
 
-  const completeOnboarding = async () => {
+  const completeOnboarding = async (): Promise<boolean> => {
     setIsSavingCompletion(true);
     onCompletionStart?.();
     let privacySaved = false;
@@ -602,6 +602,7 @@ export function useOnboardingDesktop({
         log.error("Failed to record onboarding completion:", analyticsError);
       }
       onComplete();
+      return true;
     } catch (error) {
       onCompletionError?.();
       log.error(`Failed to complete onboarding (${describeSaveError(error).kind})`);
@@ -613,6 +614,7 @@ export function useOnboardingDesktop({
           ? "Voicetypr couldn't save that setup is finished."
           : "Voicetypr couldn't save your privacy choices.",
       );
+      return false;
     } finally {
       setIsSavingCompletion(false);
     }

@@ -112,6 +112,7 @@ describe("AccountSection when dictation is blocked", () => {
     render(<AccountSection />);
 
     expect(screen.getAllByText("Your free trial has ended")).toHaveLength(1);
+    expect(screen.queryByText("Trial Expired")).toBeNull();
     expect(
       screen.getByText("Buy Voicetypr to keep dictating, or enter the key you already have."),
     ).toBeInTheDocument();
@@ -127,6 +128,7 @@ describe("AccountSection when dictation is blocked", () => {
     render(<AccountSection />);
 
     expect(screen.getByText("No active trial or license on this device")).toBeInTheDocument();
+    expect(screen.queryByText("No License")).toBeNull();
     expect(screen.queryByText(/trial has ended/i)).toBeNull();
     expect(screen.getAllByRole("button", { name: /buy/i })).toHaveLength(1);
   });

@@ -136,7 +136,7 @@ export function SuccessStep({
           title={finishError}
           description={
             onOpenAnyway
-              ? `Click ${finishLabel} to try again, or open Voicetypr now. Until setup is saved, some things such as choosing a microphone may not work, and setup will show again next time. If this keeps happening, send us a report.`
+              ? `Click ${finishLabel} to try again, or Open Voicetypr anyway to leave without saving setup. Until setup is saved, some things such as choosing a microphone may not work, and setup will show again next time. If this keeps happening, send us a report.`
               : `Click ${finishLabel} to try again. If this keeps happening, send us a report.`
           }
           actions={

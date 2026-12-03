@@ -920,6 +920,26 @@ describe("OnboardingDesktop", () => {
     });
   });
 
+  it("stays in setup without opening License when I have a key cannot finish setup", async () => {
+    licenseState.status = { status: "expired", trial_days_left: 0 };
+    updateSettingsMock.mockImplementation(async (patch: Record<string, unknown>) => {
+      if (patch.onboarding_completed) throw new Error("save failed");
+    });
+    const user = userEvent.setup();
+    renderOnboarding();
+
+    await user.click(screen.getByRole("button", { name: /start setup/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await screen.findByRole("heading", { name: "Setup is done" });
+
+    await user.click(screen.getByRole("button", { name: "I have a key" }));
+    await screen.findByText(/couldn't save that setup is finished/i);
+    expect(onShowLicenseMock).not.toHaveBeenCalled();
+  });
+
   it("keeps the last step free of licence notices during an active trial", async () => {
     const user = userEvent.setup();
     renderOnboarding();

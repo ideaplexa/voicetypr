@@ -58,10 +58,10 @@ export function AccountSection() {
   }, [checkStatus]);
 
   useEffect(() => {
-    if (isUnlicensed && takeLicenseKeyFocusRequest()) {
+    if (takeLicenseKeyFocusRequest()) {
       document.getElementById("license-key")?.focus();
     }
-  }, [isUnlicensed]);
+  }, []);
 
   return (
     <SettingsPage>
