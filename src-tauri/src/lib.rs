@@ -339,8 +339,8 @@ pub use state::{
 /// Shared log filter predicate applied to every tauri_plugin_log target.
 /// Drops noisy third-party logs:
 /// - Audio crates (always): whisper_rs, cpal, rubato, hound, audio::level_meter
+/// - Symphonia crates (always): their probe and demuxers log bytes read from the file
 /// - HTTP/transport crates below Warn: h2, hyper, hyper_util, reqwest, tower
-/// - Symphonia crates below Warn: probe and demuxers log bytes and fields read from the file
 fn log_filter_predicate(metadata: &log::Metadata) -> bool {
     let target = metadata.target();
     // Always drop low-level audio processing noise
@@ -349,6 +349,7 @@ fn log_filter_predicate(metadata: &log::Metadata) -> bool {
         || target.contains("cpal")
         || target.contains("rubato")
         || target.contains("hound")
+        || target.starts_with("symphonia")
     {
         return false;
     }
@@ -359,8 +360,7 @@ fn log_filter_predicate(metadata: &log::Metadata) -> bool {
         || target.starts_with("hyper_util")
         || target.starts_with("reqwest")
         || target.starts_with("tower");
-    let is_symphonia = target.starts_with("symphonia");
-    !((is_http_transport || is_symphonia) && metadata.level() > log::Level::Warn)
+    !(is_http_transport && metadata.level() > log::Level::Warn)
 }
 
 // Setup logging with daily rotation
