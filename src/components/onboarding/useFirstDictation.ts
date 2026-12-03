@@ -133,7 +133,7 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
       }),
     ];
     // Held at once, so a press before the listeners are in place is lost, never recorded.
-    const release = holdShortcut();
+    const { release } = holdShortcut();
     // Leaving the window ends the try in the app as well.
     const blur = () => {
       if (session.current.phase === "idle") return;
@@ -185,7 +185,8 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
 }
 
 let shortcutHolders = 0;
-let shortcutArmed = false;
+/** Settles true once Voicetypr has the shortcut for setup, false if it could not take it. */
+let shortcutArmed: Promise<boolean> | null = null;
 
 /**
  * Hands the recording shortcut to setup instead of the recorder until released.
@@ -195,42 +196,56 @@ let shortcutArmed = false;
 function holdShortcut() {
   shortcutHolders++;
   if (!shortcutArmed) {
-    shortcutArmed = true;
-    void invoke("arm_onboarding_try", { armed: true }).catch(() => undefined);
+    const arming: Promise<boolean> = invoke("arm_onboarding_try", { armed: true }).then(
+      () => true,
+      () => {
+        if (shortcutArmed === arming) shortcutArmed = null;
+        return false;
+      },
+    );
+    shortcutArmed = arming;
   }
+  const armed = shortcutArmed;
   let held = true;
-  return () => {
+  const release = () => {
     if (!held) return;
     held = false;
     shortcutHolders--;
     queueMicrotask(() => {
       if (shortcutHolders > 0 || !shortcutArmed) return;
-      shortcutArmed = false;
+      shortcutArmed = null;
       void invoke("arm_onboarding_try", { armed: false }).catch(() => undefined);
     });
   };
+  return { armed, release };
 }
 
 /**
  * While the step is on screen the user's shortcut reaches it instead of the
  * recorder, so pressing it here proves it fires and never starts a recording.
- * The step holds the shortcut before it listens: a press in between is lost, never recorded.
+ * It is "ready" only once Voicetypr has the shortcut and the step listens, so a
+ * step asks for a press only when that press cannot reach the recorder.
  */
-export function useShortcutPress(onPress: () => void) {
+export function useShortcutPress(onPress: () => void): "arming" | "ready" | "failed" {
+  const [state, setState] = useState<"arming" | "ready" | "failed">("arming");
   const onPressRef = useRef(onPress);
   useEffect(() => {
     onPressRef.current = onPress;
   });
   useEffect(() => {
     let disposed = false;
-    const release = holdShortcut();
+    const { armed, release } = holdShortcut();
     const subscription = listen<boolean>("onboarding-try-key", ({ payload: pressed }) => {
       if (!disposed && pressed) onPressRef.current();
     });
+    void Promise.all([armed, subscription])
+      .then(([taken]) => { if (!disposed) setState(taken ? "ready" : "failed"); })
+      .catch(() => { if (!disposed) setState("failed"); });
     return () => {
       disposed = true;
       release();
       void subscription.then((unlisten) => unlisten()).catch(() => undefined);
     };
   }, []);
+  return state;
 }

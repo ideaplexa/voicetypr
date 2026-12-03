@@ -27,16 +27,20 @@ export function ResultStep({
   onNext: () => void;
 }) {
   // A press says only that a recording shortcut reached Voicetypr, so its line never names keys.
-  useShortcutPress(() => {
+  // It asks for a press only once that press reaches this step and never the recorder.
+  const listening = useShortcutPress(() => {
     if (!shortcutProof) onShortcutPressed();
   });
+  const why = result.via === "click" ? "You clicked to talk." : "Your shortcut changed since this try.";
   const shortcutLine = shortcutProof === "try" && result.via === "shortcut"
     ? "You started this with your shortcut, so it works."
     : shortcutProof
       ? "Voicetypr heard a recording shortcut, so shortcuts reach it."
-      : result.via === "click"
-      ? `You clicked to talk. Press ${shortcut} once now to check your shortcut.`
-      : `Your shortcut changed since this try. Press ${shortcut} once now to check it.`;
+      : listening === "ready"
+        ? `${why} Press ${shortcut} once now to check it.`
+        : listening === "failed"
+          ? `${why} Voicetypr couldn’t listen for your shortcut here, so try it after setup.`
+          : why;
   return (
     <section className="flex w-[720px] flex-col items-center gap-7">
       {result.polished ? (

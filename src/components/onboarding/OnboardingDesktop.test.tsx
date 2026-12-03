@@ -1829,7 +1829,7 @@ describe("OnboardingDesktop", () => {
     const fromStop = invokeMock.mock.calls.length;
     const since = () => invokeMock.mock.calls.slice(fromStop).map(([command, args]) => [command, args]);
     await user.click(screen.getByRole("button", { name: /click here to talk/i }));
-    expect(await screen.findByText(/^You clicked to talk\. Press .+ once now to check your shortcut\.$/)).toBeInTheDocument();
+    expect(await screen.findByText(/^You clicked to talk\. Press .+ once now to check it\.$/)).toBeInTheDocument();
 
     // The result screen takes the shortcut itself, so a press proves it instead of recording.
     await waitFor(() => expect(eventListeners.get("onboarding-try-key")?.size).toBe(1));

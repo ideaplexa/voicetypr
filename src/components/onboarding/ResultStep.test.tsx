@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ResultStep } from "./ResultStep";
 import type { FirstDictation } from "./useFirstDictation";
@@ -16,9 +16,9 @@ const show = (via: FirstDictation["via"], shortcutProof: "try" | "press" | null)
 describe("ResultStep's shortcut line", () => {
   beforeEach(() => invokeMock.mockClear());
 
-  it("never certifies a shortcut changed since the try it started", () => {
+  it("never certifies a shortcut changed since the try it started", async () => {
     show("shortcut", null);
-    expect(screen.getByText("Your shortcut changed since this try. Press Ctrl + Space once now to check it.")).toBeInTheDocument();
+    expect(await screen.findByText("Your shortcut changed since this try. Press Ctrl + Space once now to check it.")).toBeInTheDocument();
     expect(screen.queryByText(/so it works/)).not.toBeInTheDocument();
   });
 
@@ -26,6 +26,22 @@ describe("ResultStep's shortcut line", () => {
     show("shortcut", "press");
     expect(screen.getByText("Voicetypr heard a recording shortcut, so shortcuts reach it.")).toBeInTheDocument();
     expect(screen.queryByText(/You started this/)).not.toBeInTheDocument();
+  });
+
+  it("asks for a press only once Voicetypr has handed it the shortcut", async () => {
+    let handOver: (value: null) => void = () => undefined;
+    invokeMock.mockImplementationOnce(() => new Promise((resolve) => { handOver = resolve; }));
+    show("click", null);
+    expect(screen.getByRole("status")).toHaveTextContent(/^You clicked to talk\.$/);
+    await act(async () => handOver(null));
+    expect(screen.getByRole("status")).toHaveTextContent("You clicked to talk. Press Ctrl + Space once now to check it.");
+  });
+
+  it("says plainly when the shortcut can't be checked here, and never asks for the press", async () => {
+    invokeMock.mockImplementationOnce(() => Promise.reject(new Error("no window")));
+    show("click", null);
+    expect(await screen.findByText("You clicked to talk. Voicetypr couldn’t listen for your shortcut here, so try it after setup.")).toBeInTheDocument();
+    expect(screen.queryByText(/Press Ctrl/)).not.toBeInTheDocument();
   });
 
   it("takes the shortcut for as long as it is on screen", async () => {
