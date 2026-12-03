@@ -30,7 +30,7 @@ $manifestContent = @"
 </assembly>
 "@
 
-Set-Content -Path $manifestPath -Value $manifestContent -Encoding UTF8
+Set-Content -LiteralPath $manifestPath -Value $manifestContent -Encoding UTF8
 
 # Build tests first. Take the test executables from cargo's structured output of
 # THIS build (not a filename glob over the target dir), so an empty or stale
@@ -60,28 +60,56 @@ if ($testExes.Count -eq 0) {
     exit 1
 }
 
-$expectedSuites = @("voicetypr_lib", "keytrigger")
-$builtSuites = @($testArtifacts | ForEach-Object { $_.target.name })
-$missingSuites = @($expectedSuites | Where-Object { $builtSuites -notcontains $_ })
+$rootManifest = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "Cargo.toml"))
+$cratesDir = Join-Path $PSScriptRoot "crates"
+$expectedSuites = @(
+    @{ Manifest = $rootManifest; Target = "voicetypr_lib" },
+    @{ Manifest = [IO.Path]::GetFullPath((Join-Path $cratesDir "keytrigger/Cargo.toml")); Target = "keytrigger" },
+    @{ Manifest = [IO.Path]::GetFullPath((Join-Path $cratesDir "transcript-text/Cargo.toml")); Target = "transcript_text" },
+    @{ Manifest = [IO.Path]::GetFullPath((Join-Path $cratesDir "vulkan-device-select/Cargo.toml")); Target = "vulkan_device_select" }
+)
+$missingSuites = @($expectedSuites | Where-Object {
+    $suite = $_
+    -not ($testArtifacts | Where-Object {
+        [IO.Path]::GetFullPath($_.manifest_path) -eq $suite.Manifest -and $_.target.name -eq $suite.Target
+    })
+} | ForEach-Object { $_.Target })
 if ($missingSuites.Count -gt 0) {
     Write-Host "Expected test suites missing from cargo output: $($missingSuites -join ', ')" -ForegroundColor Red
     exit 1
 }
 
-Write-Host "Test executables: $($testExes.Count) ($($builtSuites -join ', '))" -ForegroundColor Cyan
+Write-Host "Test executables: $($testExes.Count) ($(@($testArtifacts | ForEach-Object { $_.target.name }) -join ', '))" -ForegroundColor Cyan
 
-# Use mt.exe to embed manifest (from Windows SDK)
-$mtExe = "C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\mt.exe"
-if (-not (Test-Path $mtExe)) {
-    # Try older SDK version
-    $mtExe = "C:\Program Files (x86)\Windows Kits\10\bin\10.0.22621.0\x64\mt.exe"
+# Only the voicetypr package's test executables link Tauri and need the
+# Common-Controls manifest; the standalone workspace crates run as built.
+$manifestExes = @(
+    $testArtifacts |
+        Where-Object { [IO.Path]::GetFullPath($_.manifest_path) -eq $rootManifest } |
+        ForEach-Object { Get-Item -LiteralPath $_.executable }
+)
+
+# Find mt.exe (Windows SDK): PATH first, then the newest x64 SDK under the registered Kits root.
+$mtExe = (Get-Command mt.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+if (-not $mtExe) {
+    $kitsRoot = (Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots" -Name KitsRoot10 -ErrorAction SilentlyContinue).KitsRoot10
+    if (-not $kitsRoot) { $kitsRoot = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10" }
+    $kitsBin = Join-Path $kitsRoot "bin"
+    if (Test-Path -LiteralPath $kitsBin) {
+        $mtExe = Get-ChildItem -LiteralPath $kitsBin -Directory |
+            Where-Object { $_.Name -as [version] } |
+            Sort-Object { [version]$_.Name } -Descending |
+            ForEach-Object { Join-Path $_.FullName "x64\mt.exe" } |
+            Where-Object { Test-Path -LiteralPath $_ } |
+            Select-Object -First 1
+    }
 }
-if (-not (Test-Path $mtExe)) {
-    Write-Host "mt.exe not found in Windows SDK; cannot embed the test manifest" -ForegroundColor Red
+if (-not $mtExe) {
+    Write-Host "mt.exe not found in PATH or the Windows SDK; cannot embed the test manifest" -ForegroundColor Red
     exit 1
 }
 
-foreach ($exe in $testExes) {
+foreach ($exe in $manifestExes) {
     Write-Host "Embedding manifest into $($exe.Name)..." -ForegroundColor Yellow
     & $mtExe -manifest $manifestPath -outputresource:"$($exe.FullName);1" 2>$null
     if ($LASTEXITCODE -ne 0) {

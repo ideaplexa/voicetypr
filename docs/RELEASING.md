@@ -2,10 +2,12 @@
 
 ## CI
 
-- `ci.yml`: change classifier → workflow lint → frontend (oxlint, tsc, vitest,
-  build) → `native-ci.yml` (macOS: workspace cargo test, workspace clippy, release build;
-  Windows: clippy, `run-tests.ps1` (workspace tests), NSIS installer build, no-Vulkan-import check,
-  installer install check). Native
+- `ci.yml`: change classifier and workflow lint run in parallel; frontend
+  (oxlint, tsc, vitest, build) runs after classification; then `native-ci.yml`
+  (macOS: `cargo test --workspace`, workspace clippy, release build; Windows:
+  clippy, `run-tests.ps1` (workspace unit and integration test executables, no
+  doctests), NSIS installer build, no-Vulkan-import check, installer install
+  check). Native
   jobs skip draft PRs; `windows-check.yml` is a faster Windows lane you can
   dispatch on any branch.
 
