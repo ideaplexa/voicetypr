@@ -125,11 +125,35 @@ impl PlaceBackend for Native<'_> {
     }
 }
 
+/// The outcome with the engine and model as saved after the call (the route's
+/// follow-up work may have chosen a ready local model), so the window takes
+/// them as they are instead of writing its own guess.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaceAnswer {
+    #[serde(flatten)]
+    pub outcome: PlaceOutcome,
+    pub model: String,
+    pub engine: String,
+}
+
 /// Applies a place chosen on setup's Where screen; see the module comment.
 #[tauri::command]
-pub async fn apply_dictation_place(app: AppHandle, place: Place) -> PlaceOutcome {
+pub async fn apply_dictation_place(app: AppHandle, place: Place) -> PlaceAnswer {
     let _settings = crate::commands::settings::SETTINGS_SAVE_LOCK.lock().await;
-    apply(place, &Native(&app)).await
+    let outcome = apply(place, &Native(&app)).await;
+    let saved = |key: &str, fallback: &str| {
+        app.store("settings")
+            .ok()
+            .and_then(|store| store.get(key))
+            .and_then(|value| value.as_str().map(str::to_string))
+            .unwrap_or_else(|| fallback.to_string())
+    };
+    PlaceAnswer {
+        outcome,
+        model: saved("current_model", ""),
+        engine: saved("current_model_engine", "whisper"),
+    }
 }
 
 #[cfg(test)]

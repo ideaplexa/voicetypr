@@ -27,6 +27,11 @@ interface SettingsContextType {
   ) => Promise<void>;
   /** Resolves once every save queued so far has landed; writes nothing. */
   savesSettled?: () => Promise<void>;
+  /**
+   * Takes values the backend already saved into this window's copy without saving
+   * again, so later saves carry them and no earlier save in flight reverts them.
+   */
+  adoptSaved?: (values: Partial<AppSettings>) => void;
 }
 
 const SettingsContext = createContext<SettingsContextType | null>(null);
@@ -62,6 +67,15 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       pending = saveQueue.current;
       await pending;
     } while (pending !== saveQueue.current);
+  }, []);
+
+  const adoptSaved = useCallback((values: Partial<AppSettings>) => {
+    const current = settingsRef.current;
+    if (!current) return;
+    const adoptRevision = ++revision.current;
+    for (const key of Object.keys(values) as (keyof AppSettings)[]) keyRevisions.current[key] = adoptRevision;
+    settingsRef.current = { ...current, ...values };
+    setSettings(settingsRef.current);
   }, []);
 
   const loadSettings = useCallback(async () => {
@@ -188,8 +202,9 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       refreshSettings: loadSettings,
       updateSettings,
       savesSettled,
+      adoptSaved,
     }),
-    [settings, isLoading, error, loadSettings, updateSettings, savesSettled],
+    [settings, isLoading, error, loadSettings, updateSettings, savesSettled, adoptSaved],
   );
 
   return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;

@@ -1,4 +1,5 @@
 import type { SourceType } from "@/components/onboarding/onboardingTypes";
+import type { SpeechModelEngine } from "@/types";
 
 /**
  * Where dictation runs, as setup's Where and Engine steps may change it.
@@ -30,6 +31,9 @@ export interface PlaceOutcome {
   failed: "stop-cloud" | "end-route" | null;
   peer: string | null;
   cloud: boolean;
+  /** The engine and model as saved after the call, for this window to take as they are. */
+  model: string;
+  engine: SpeechModelEngine;
 }
 
 /** The native place an exit from Where applies, or null when the exit writes nothing. */

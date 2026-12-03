@@ -64,7 +64,7 @@ export function useOnboardingDesktop({
   licenseStatus,
 }: OnboardingDesktopProps) {
   const needsTrial = licenseStatus?.status !== "licensed" && licenseStatus?.status !== "trial";
-  const { settings, updateSettings, savesSettled, refreshSettings } = useSettings();
+  const { settings, updateSettings, savesSettled, adoptSaved } = useSettings();
   const preparation = useOfflinePreparation(modelManagement);
   const {
     permissionStatus: microphonePermissionStatus,
@@ -902,12 +902,9 @@ export function useOnboardingDesktop({
             intendedRoute.current = outcome.peer;
             setAppliedPeer(outcome.peer);
             setActiveRemoteServerId(outcome.peer);
-            // Once the cloud has stopped, whatever the later steps did, this window's copy stops
-            // holding it too, so no later save from here (Finish later) can write it back.
-            if (!outcome.cloud && isCloudEngine(settings?.current_model_engine ?? "")) {
-              await updateSettings({ current_model: "", current_model_engine: "whisper" }).catch(() =>
-                log.error("Saving this computer's engine after the cloud stopped failed"));
-            }
+            // This window takes the engine as the backend saved it, on any outcome and without
+            // saving again, so no later save from here (Finish later) can write an older one back.
+            adoptSaved?.({ current_model: outcome.model, current_model_engine: outcome.engine });
           }
           if (!outcome || outcome.failed) {
             setStepError(outcome?.failed === "stop-cloud"
@@ -915,8 +912,6 @@ export function useOnboardingDesktop({
               : "Voicetypr couldn’t switch dictation away from the other computer.");
             return;
           }
-          // This window's settings take the native change before anything here can save them again.
-          await refreshSettings();
         }
         setStepError(null);
       }
