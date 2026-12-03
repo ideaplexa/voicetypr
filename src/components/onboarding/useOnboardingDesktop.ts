@@ -14,6 +14,7 @@ import { useMicrophonePermission } from "@/hooks/useMicrophonePermission";
 import { getCloudProviderByModel, isCloudEngine } from "@/lib/cloudProviders";
 import { createLogger } from "@/lib/logger";
 import { isMacOS } from "@/lib/platform";
+import { loadEffectivePrimaryShortcut } from "@/lib/primary-shortcut";
 import { findActivePrimaryBinding } from "@/lib/shortcut-display";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -33,6 +34,22 @@ import type { StartingPolishStyle } from "@/components/onboarding/UseStep";
 const defaultHotkey = () => (isMacOS ? "Alt+Space" : "Control+Space");
 
 const log = createLogger("onboarding");
+
+// Backend errors come back from invoke() as plain strings that may carry key
+// names or file details, so only a coarse kind is logged and shown.
+function describeSaveError(error: unknown): { kind: string; message: string } {
+  const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  if (/^Invalid (key combination|shortcut format|hotkey)|modifier-only|Escape is reserved/.test(raw)) {
+    return { kind: "invalid_key", message: "Voicetypr can’t use that key as a shortcut." };
+  }
+  if (/duplicates|are the same|Duplicate enabled/.test(raw)) {
+    return { kind: "conflict", message: "That shortcut is already used by another Voicetypr shortcut." };
+  }
+  if (/settings store|save settings/i.test(raw)) {
+    return { kind: "settings_save", message: "Voicetypr couldn’t save your settings." };
+  }
+  return { kind: "unknown", message: "Voicetypr couldn’t save your shortcut." };
+}
 const REACHED_BUY = "onboarding_reached_buy";
 const NO_DOWNLOAD_ERRORS: Readonly<Record<string, string>> = Object.freeze({});
 
@@ -40,6 +57,7 @@ export function useOnboardingDesktop({
   onCompletionStart,
   onCompletionError,
   onComplete,
+  onOpenAnyway,
   modelManagement,
   previewStep,
   licenseStatus,
@@ -80,6 +98,13 @@ export function useOnboardingDesktop({
   const [currentStep, setCurrentStep] = useState<Step>(() =>
     previewStep ?? (localStorage.getItem(REACHED_BUY) ? "buy" : "promise"),
   );
+  const [stepError, setStepError] = useState<string | null>(null);
+  const [isReportOpen, setIsReportOpen] = useState(false);
+  const [canOpenAnyway, setCanOpenAnyway] = useState(false);
+  const goTo = useCallback((step: Step) => {
+    setStepError(null);
+    setCurrentStep(step);
+  }, []);
   useEffect(() => {
     if (currentStep === "buy" || currentStep === "trial") localStorage.setItem(REACHED_BUY, "true");
   }, [currentStep]);
@@ -659,6 +684,88 @@ export function useOnboardingDesktop({
     }
   };
 
+  /** Saves the shortcut on screen; on failure the step shows why and how to go on. */
+  const saveShortcut = async () => {
+    try {
+      await saveHotkeySettings();
+    } catch (error) {
+      const { kind, message } = describeSaveError(error);
+      log.error(`Shortcut save failed (${kind})`);
+      setStepError(message);
+      return false;
+    }
+    setStepError(null);
+    return true;
+  };
+
+  // With no saved shortcut the trigger engine binds this default anyway
+  // (FALLBACK_PRIMARY), so it is saved explicitly and every screen shows the
+  // shortcut that actually works.
+  const chooseDefaultShortcut = async () => {
+    const fallback = defaultHotkey();
+    let saved = "";
+    try {
+      await invoke("set_global_shortcut", { shortcut: fallback });
+      const currentSettings = await invoke<ShortcutSettings>("get_shortcut_settings");
+      if ((currentSettings?.bindings ?? []).some((b) => b.id === ONBOARDING_HOLD_ID)) {
+        await invoke("update_shortcut_settings", {
+          settings: {
+            bindings: (currentSettings?.bindings ?? []).filter((b) => b.id !== ONBOARDING_HOLD_ID),
+          },
+        });
+      }
+      await updateSettings({ hotkey: fallback, recording_mode: "toggle", onboarding_completed: false });
+      saved = fallback;
+    } catch (error) {
+      // Still move on: a broken save never traps the user on this step.
+      log.error(`Saving the default shortcut failed (${describeSaveError(error).kind})`);
+      toast.error("Voicetypr couldn’t save a shortcut. Check it later in Settings → Shortcuts.");
+    }
+    setHotkeyHydrated(true);
+    if (saved) {
+      setHotkey(saved);
+      setCapturedBareModifier(null);
+      setHoldToTalk(false);
+    } else {
+      // Show what the engine binds now, key and mode, as it resolves them.
+      try {
+        const effective = await loadEffectivePrimaryShortcut();
+        if (!effective.hotkey && effective.binding?.modifier) {
+          setCapturedBareModifier(effective.binding.modifier);
+          setHotkey("");
+        } else {
+          setCapturedBareModifier(null);
+          setHotkey(effective.hotkey || fallback);
+        }
+        setHoldToTalk(effective.mode === "hold");
+      } catch {
+        setCapturedBareModifier(null);
+        setHotkey(fallback);
+        setHoldToTalk(false);
+      }
+    }
+    setStepError(null);
+    // A late answer never undoes the user going Back meanwhile.
+    setCurrentStep((step) => (step === "shortcut" ? after("shortcut") : step));
+  };
+
+  // Saves the privacy choice as it is now before leaving, so a box changed
+  // after the failed finish is never lost.
+  const openAnyway = async () => {
+    setIsSavingCompletion(true);
+    try {
+      if (consentRequired) await invoke("set_telemetry_consent", { enabled: telemetryOptIn });
+    } catch (error) {
+      log.error(`Saving the privacy choice failed (${describeSaveError(error).kind})`);
+      setCanOpenAnyway(false);
+      setStepError("Voicetypr couldn’t save your privacy choice.");
+      return;
+    } finally {
+      setIsSavingCompletion(false);
+    }
+    onOpenAnyway?.();
+  };
+
   const handleGpuToggle = async (checked: boolean) => {
     await updateSettings({ transcription_acceleration: checked ? "auto" : "cpu" });
   };
@@ -666,12 +773,14 @@ export function useOnboardingDesktop({
   const completeOnboarding = async (open?: ScreenId) => {
     setIsSavingCompletion(true);
     onCompletionStart?.(open);
+    let privacySaved = false;
     try {
       // Persist privacy choices before publishing onboarding completion. The
       // settings context updates optimistically, so setting onboarding_completed
       // first would mount the main app's consent dialog while these writes were
       // still pending. That dialog would then retain the old default-on state.
       if (consentRequired) await invoke("set_telemetry_consent", { enabled: telemetryOptIn });
+      privacySaved = true;
 
 
       await updateSettings({ onboarding_completed: true }, { publishAfterSave: true });
@@ -687,8 +796,13 @@ export function useOnboardingDesktop({
       }
     } catch (error) {
       onCompletionError?.();
-      log.error("Failed to complete onboarding:", error);
-      toast.error("Failed to finish onboarding. Please try again.");
+      log.error(`Failed to complete onboarding (${describeSaveError(error).kind})`);
+      // Leaving setup is offered only once the privacy choice is saved, so an
+      // opt-out is never lost on the way into the app.
+      setCanOpenAnyway(privacySaved);
+      setStepError(
+        privacySaved ? "Voicetypr couldn’t save that setup is finished." : "Voicetypr couldn’t save your privacy choice.",
+      );
     } finally {
       setIsSavingCompletion(false);
     }
@@ -747,12 +861,25 @@ export function useOnboardingDesktop({
 
       if (currentStep === "engine") {
         if (preparation.savingLanguage) return;
-        if (sourceType === "local" && !sourceReady) {
-          if (models[preparation.recommended ?? ""]?.downloaded) await prepareLocal();
-          else startPreparing();
+        try {
+          if (sourceType === "local" && !sourceReady) {
+            if (models[preparation.recommended ?? ""]?.downloaded) await prepareLocal();
+            else startPreparing();
+          }
+          await leaveSource();
+        } catch (error) {
+          log.error(`Leaving the engine step failed (${describeSaveError(error).kind})`);
+          setStepError("Voicetypr couldn’t set up where dictation runs.");
+          return;
         }
-        await leaveSource();
+        setStepError(null);
         setCurrentStep(after("engine"));
+        return;
+      }
+
+      if (currentStep === "shortcut") {
+        if (!(await saveShortcut())) return;
+        setCurrentStep(after("shortcut"));
         return;
       }
 
@@ -763,7 +890,6 @@ export function useOnboardingDesktop({
         setSourceType(sourceType);
       }
       if (currentStep === "language" && preparation.savingLanguage) return;
-      if (currentStep === "shortcut") await saveHotkeySettings();
       setCurrentStep(after(currentStep));
     } catch (error) {
       log.error("Failed to advance onboarding:", error);
@@ -795,6 +921,7 @@ export function useOnboardingDesktop({
       return;
     }
     if (currentStep === "use") setWantsUse(false);
+    setStepError(null);
     setCurrentStep(before(currentStep));
   };
 
@@ -818,7 +945,7 @@ export function useOnboardingDesktop({
     currentStep,
     chooseStartingStyle,
     isEditingHotkey,
-    goTo: setCurrentStep,
+    goTo,
     sourceType,
     preparation,
     sourceReady,
@@ -927,14 +1054,25 @@ export function useOnboardingDesktop({
       setHotkey(value);
       setCapturedBareModifier(null);
     },
-    onEditingChange: setIsEditingHotkey,
+    onEditingChange: (editing: boolean) => {
+      setIsEditingHotkey(editing);
+      if (editing) setStepError(null);
+    },
     onBareModifier: (spec: BareModifierSpec) => {
       setHotkeyHydrated(true);
       setCapturedBareModifier(spec);
       setHotkey("");
     },
     onHoldToTalkChange: setHoldToTalk,
-    saveHotkeySettings,
+    saveShortcut,
+    chooseDefaultShortcut,
+    defaultShortcut: defaultHotkey(),
+    // Hidden while the shortcut editor captures keys, so Report a problem never
+    // opens behind an editor that swallows typing.
+    stepError: isEditingHotkey ? null : stepError,
+    isReportOpen,
+    onReportOpenChange: setIsReportOpen,
+    onOpenAnyway: canOpenAnyway && onOpenAnyway ? () => void openAnyway() : undefined,
     telemetryOptIn,
     consentRequired,
     isSavingCompletion,

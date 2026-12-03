@@ -29,9 +29,12 @@ const log = createLogger("report-problem");
 export function ReportProblemSection({
   onNavigateSettingsPane,
   onOpenCapabilities,
+  formOnly = false,
 }: {
   onNavigateSettingsPane?: (pane: SettingsPane) => void;
   onOpenCapabilities?: () => void;
+  /** Only the report form, for a dialog that supplies its own title. */
+  formOnly?: boolean;
 }) {
   const [version, setVersion] = useState<string | null>(null);
   const [announcementOpen, setAnnouncementOpen] = useState(false);
@@ -174,6 +177,107 @@ export function ReportProblemSection({
     }
   };
 
+  const form = (
+    <form
+      className="flex flex-col gap-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void handleSubmitReport();
+      }}
+      noValidate
+    >
+      <label htmlFor="report-message" className="sr-only">
+        What were you doing, and what went wrong?
+      </label>
+      <Textarea
+        id="report-message"
+        name="message"
+        placeholder="What were you doing, and what went wrong?"
+        value={message}
+        onChange={(event) => {
+          setMessage(event.target.value);
+          if (messageError) setMessageError("");
+          if (submitError) resetSubmitFallback();
+        }}
+        maxLength={5000}
+        required
+        disabled={isSubmitting}
+        aria-invalid={Boolean(messageError)}
+        aria-describedby={messageError ? "report-message-error" : "report-diagnostics-note"}
+        className="h-24 min-h-24 resize-none rounded-[10px] border-0 bg-background p-3 text-[13px] leading-[normal] text-muted-foreground shadow-none ring-1 ring-inset ring-border placeholder:text-muted-foreground md:text-[13px]"
+      />
+      {messageError ? (
+        <FieldError id="report-message-error" className="text-muted-foreground">
+          {messageError}
+        </FieldError>
+      ) : null}
+      <p
+        id="report-diagnostics-note"
+        className="min-h-5 text-[12.5px] leading-[normal] text-muted-foreground"
+      >
+        Automatically includes app version, current model, system details, device ID and recent
+        redacted diagnostic logs; no audio or transcripts.
+      </p>
+      {submitError ? (
+        <Alert variant="destructive">
+          <AlertCircle />
+          <AlertTitle>Report not sent</AlertTitle>
+          <AlertDescription className="text-muted-foreground">
+            {submitError} Copy the prepared report and send it manually if this keeps happening.
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      <div className="flex items-center justify-between gap-3">
+        <div
+          role="status"
+          className="flex items-center gap-2 text-[12.5px] leading-[normal] text-muted-foreground"
+        >
+          {reportId ? (
+            <>
+              {sent ? <CircleCheck className="size-[15px] text-sage" /> : null}
+              {sent ? "Report sent · ID " : "Report ID "}
+              <span className="font-mono">{reportId}</span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Copy report ID"
+                onClick={() => void handleCopyId()}
+              >
+                <Copy className="size-3.5" />
+              </Button>
+            </>
+          ) : null}
+        </div>
+        <div className="flex items-center gap-2">
+          {fallbackReportData ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void handleCopyReport()}
+              disabled={isSubmitting}
+              className="text-muted-foreground"
+            >
+              {copied ? <Check /> : <Copy />}
+              {copied ? "Copied" : "Copy report"}
+            </Button>
+          ) : null}
+          <Button
+            type="submit"
+            disabled={isSubmitting}
+            aria-busy={isSubmitting}
+            className="h-auto rounded-[10px] bg-primary px-4 py-[9px] text-sm font-medium leading-[normal] text-background"
+          >
+            {isSubmitting ? "Submitting..." : "Send report"}
+          </Button>
+        </div>
+      </div>
+    </form>
+  );
+
+  if (formOnly) return form;
+
   return (
     <SettingsPage className="gap-[18px]">
       <PageHeader
@@ -182,20 +286,24 @@ export function ReportProblemSection({
         className="[&_h1]:leading-[normal] [&_h1]:tracking-[-0.4px] [&_p]:text-[13.5px] [&_p]:leading-[normal]"
       />
       <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2">
-        <ChoiceLink
-          label="What Voicetypr can do"
-          description="Every feature, what it needs and where it lives."
-          icon={Compass}
-          action="Open"
-          onClick={() => onOpenCapabilities?.()}
-        />
-        <ChoiceLink
-          label="Troubleshooting"
-          description="Permissions, quick fixes and reset."
-          icon={Wrench}
-          action="Open"
-          onClick={() => onNavigateSettingsPane?.("advanced")}
-        />
+        {onOpenCapabilities ? (
+          <ChoiceLink
+            label="What Voicetypr can do"
+            description="Every feature, what it needs and where it lives."
+            icon={Compass}
+            action="Open"
+            onClick={onOpenCapabilities}
+          />
+        ) : null}
+        {onNavigateSettingsPane ? (
+          <ChoiceLink
+            label="Troubleshooting"
+            description="Permissions, quick fixes and reset."
+            icon={Wrench}
+            action="Open"
+            onClick={() => onNavigateSettingsPane("advanced")}
+          />
+        ) : null}
         <ChoiceLink
           label="What's new"
           description={
@@ -208,115 +316,22 @@ export function ReportProblemSection({
           disabled={!version}
           onClick={() => setAnnouncementOpen(true)}
         />
-        <ChoiceLink
-          label="Shortcuts"
-          description="Every shortcut in one place."
-          icon={Keyboard}
-          action="Open"
-          onClick={() => onNavigateSettingsPane?.("shortcuts")}
-        />
+        {onNavigateSettingsPane ? (
+          <ChoiceLink
+            label="Shortcuts"
+            description="Every shortcut in one place."
+            icon={Keyboard}
+            action="Open"
+            onClick={() => onNavigateSettingsPane("shortcuts")}
+          />
+        ) : null}
       </div>
       <SettingsCard
         title="Report a problem"
         description="Tell us what happened. We never see your audio or transcripts."
         className="border-0 p-[18px] ring-1 ring-inset ring-border [&_h2]:text-sm [&_h2]:leading-[normal] [&>div:first-child_p]:mt-[3px] [&>div:first-child_p]:text-[12.5px] [&>div:first-child_p]:leading-[normal] [&>div+div]:mt-3"
       >
-        <form
-          className="flex flex-col gap-3"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void handleSubmitReport();
-          }}
-          noValidate
-        >
-          <label htmlFor="report-message" className="sr-only">
-            What were you doing, and what went wrong?
-          </label>
-          <Textarea
-            id="report-message"
-            name="message"
-            placeholder="What were you doing, and what went wrong?"
-            value={message}
-            onChange={(event) => {
-              setMessage(event.target.value);
-              if (messageError) setMessageError("");
-              if (submitError) resetSubmitFallback();
-            }}
-            maxLength={5000}
-            required
-            disabled={isSubmitting}
-            aria-invalid={Boolean(messageError)}
-            aria-describedby={messageError ? "report-message-error" : "report-diagnostics-note"}
-            className="h-24 min-h-24 resize-none rounded-[10px] border-0 bg-background p-3 text-[13px] leading-[normal] text-muted-foreground shadow-none ring-1 ring-inset ring-border placeholder:text-muted-foreground md:text-[13px]"
-          />
-          {messageError ? (
-            <FieldError id="report-message-error" className="text-muted-foreground">
-              {messageError}
-            </FieldError>
-          ) : null}
-          <p
-            id="report-diagnostics-note"
-            className="min-h-5 text-[12.5px] leading-[normal] text-muted-foreground"
-          >
-            Automatically includes app version, current model, system details, device ID and recent
-            redacted diagnostic logs; no audio or transcripts.
-          </p>
-          {submitError ? (
-            <Alert variant="destructive">
-              <AlertCircle />
-              <AlertTitle>Report not sent</AlertTitle>
-              <AlertDescription className="text-muted-foreground">
-                {submitError} Copy the prepared report and send it manually if this keeps happening.
-              </AlertDescription>
-            </Alert>
-          ) : null}
-          <div className="flex items-center justify-between gap-3">
-            <div
-              role="status"
-              className="flex items-center gap-2 text-[12.5px] leading-[normal] text-muted-foreground"
-            >
-              {reportId ? (
-                <>
-                  {sent ? <CircleCheck className="size-[15px] text-sage" /> : null}
-                  {sent ? "Report sent · ID " : "Report ID "}
-                  <span className="font-mono">{reportId}</span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label="Copy report ID"
-                    onClick={() => void handleCopyId()}
-                  >
-                    <Copy className="size-3.5" />
-                  </Button>
-                </>
-              ) : null}
-            </div>
-            <div className="flex items-center gap-2">
-              {fallbackReportData ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void handleCopyReport()}
-                  disabled={isSubmitting}
-                  className="text-muted-foreground"
-                >
-                  {copied ? <Check /> : <Copy />}
-                  {copied ? "Copied" : "Copy report"}
-                </Button>
-              ) : null}
-              <Button
-                type="submit"
-                disabled={isSubmitting}
-                aria-busy={isSubmitting}
-                className="h-auto rounded-[10px] bg-primary px-4 py-[9px] text-sm font-medium leading-[normal] text-background"
-              >
-                {isSubmitting ? "Submitting..." : "Send report"}
-              </Button>
-            </div>
-          </div>
-        </form>
+        {form}
       </SettingsCard>
       <WhatsNewDialog
         version={announcementOpen ? version : null}
