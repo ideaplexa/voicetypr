@@ -4,14 +4,14 @@ import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { createFixtures, demoDownloadProgress, type OnboardingPreviewCase, type PreviewOptions } from "./fixtures";
 import type { Step } from "@/components/onboarding/onboardingTypes";
+import { STEP_ORDER } from "@/components/onboarding/setupSteps";
 import { installPreviewPlatform } from "./platform";
 
 const query = new URLSearchParams(location.search);
-const STEPS: Step[] = ["promise", "source", "language", "engine", "permissions", "shortcut", "polish", "try", "result", "fork", "use", "tour", "buy", "trial", "done"];
 // The numbered phases of the previous onboarding still open its nearest step.
 const LEGACY: Record<string, Step> = { "1": "promise", "2": "permissions", "3": "buy", setup: "permissions" };
 const onboardingParam = query.get("onboarding") ?? "";
-const onboardingStep = LEGACY[onboardingParam] ?? STEPS.find((step) => step === onboardingParam);
+const onboardingStep = LEGACY[onboardingParam] ?? STEP_ORDER.find((step) => step === onboardingParam);
 if (onboardingStep) installOnboardingPreview(onboardingStep);
 const onboardingCase = (query.get("case") || undefined) as OnboardingPreviewCase | undefined;
 const options: PreviewOptions = {

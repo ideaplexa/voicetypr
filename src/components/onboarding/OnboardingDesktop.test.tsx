@@ -1953,6 +1953,10 @@ describe("OnboardingDesktop", () => {
       expect(screen.queryByRole("button", { name: /^back$/i })).not.toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: /recheck/i }));
       expect(recheck).toHaveBeenCalledTimes(1);
+      // Never held: the app opens, where dictation without a trial is refused with its reason.
+      await user.click(screen.getByRole("button", { name: "Finish later" }));
+      await waitFor(() => expect(onCompleteMock).toHaveBeenCalledWith("home"));
+      expect(localStorage.getItem("setup_resume_step")).toBe("buy");
     });
 
     it("reopens at Buy after the window closed there, and forgets it once onboarding completes", async () => {
@@ -2263,14 +2267,15 @@ describe("OnboardingDesktop", () => {
       expect(invokeMock).toHaveBeenCalledWith("set_active_remote_server", { serverId: null });
     });
 
-    it("a denied microphone says why and offers to skip; the next screen says it is still off", async () => {
+    it("a denied microphone says why beside its recovery, Skip moves on, and the next screen says it is still off", async () => {
       permissionState.microphone = "denied";
       const user = userEvent.setup();
       renderOnboarding();
       await reachSetup(user);
       expect(screen.getByRole("button", { name: /^continue$/i })).toBeDisabled();
       expect(await screen.findByRole("alert")).toHaveTextContent("The microphone is off for Voicetypr.");
-      await user.click(screen.getByRole("button", { name: "Skip this step" }));
+      expect(screen.getByRole("button", { name: "Open System Settings" })).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: /^skip for now/i }));
       expect(await screen.findByRole("heading", { name: "Your shortcut" })).toBeInTheDocument();
       expect(screen.getByText(/microphone is still off for Voicetypr/)).toBeInTheDocument();
     });

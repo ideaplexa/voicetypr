@@ -634,7 +634,6 @@ export function useOnboardingDesktop({
       await updateSettings({
         hotkey: "",
         recording_mode: holdToTalk ? "push_to_talk" : "toggle",
-        onboarding_completed: false,
       });
     } else {
       // ── Combo / safe single-key path ──────────────────────────────────
@@ -656,7 +655,6 @@ export function useOnboardingDesktop({
       await updateSettings({
         hotkey,
         recording_mode: holdToTalk ? "push_to_talk" : "toggle",
-        onboarding_completed: false,
       });
     }
   };
@@ -691,7 +689,7 @@ export function useOnboardingDesktop({
           },
         });
       }
-      await updateSettings({ hotkey: fallback, recording_mode: "toggle", onboarding_completed: false });
+      await updateSettings({ hotkey: fallback, recording_mode: "toggle" });
       saved = fallback;
     } catch (error) {
       // Still move on: a broken save never traps the user on this step; the next screen says so.

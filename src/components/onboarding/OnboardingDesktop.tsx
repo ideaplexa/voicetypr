@@ -116,14 +116,14 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   ) : null;
 
   const skipStep = () => void run(exits.skip);
-  // A failed step names why, with its one way on: the recovery when it is not
-  // already on screen, otherwise Skip this step. Report a problem stays in the frame.
+  // A failed step names why, with its one way on: the recovery, otherwise Skip
+  // this step; null when the recovery is already on the step. Report a problem stays in the frame.
   const stepNotice = (hint: string, action?: ReactNode, reason = flow.stepError) => reason ? (
     <div role="alert" className="flex flex-col items-center gap-3 text-center text-sm">
       <p>
         <span className="font-semibold text-foreground">{reason}</span> {hint}
       </p>
-      {action ?? (exits.canSkip ? <Button variant="outline" disabled={busy} onClick={skipStep}>Skip this step</Button> : null)}
+      {action !== undefined ? action : exits.canSkip ? <Button variant="outline" disabled={busy} onClick={skipStep}>Skip this step</Button> : null}
     </div>
   ) : null;
   const micOff = isMacOS && (permissions.microphone.status === "denied" || permissions.microphone.status === "restricted");
@@ -214,8 +214,8 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
         if (currentStep === "shortcut" && editingShortcut) frame.back = undefined;
         if (currentStep === "permissions" && micOff) {
           frame.notice = stepNotice(
-            "Switch it on with Open System Settings, or skip this step for now.",
-            undefined,
+            "Switch it on with Open System Settings above, then come straight back.",
+            null,
             "The microphone is off for Voicetypr.",
           );
         }
