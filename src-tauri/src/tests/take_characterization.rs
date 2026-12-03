@@ -243,3 +243,28 @@ fn characterizes_idle_with_error_forced_from_recording() {
         characterizes_idle_with_error_forced_from_recording_body,
     );
 }
+
+fn characterizes_an_older_takes_stop_guard_blocking_a_new_takes_stop_body() {
+    use crate::commands::audio::{begin_recording_generation, StopInFlightGuard};
+    let state = AppState::new();
+    begin_recording_generation();
+    // The older take's stop still holds the guard (for example while its
+    // kept::handoff runs) after Cancel ended it, and a new take begins.
+    let older_stop = StopInFlightGuard::try_acquire(state.stop_in_flight.clone()).unwrap();
+    begin_recording_generation();
+
+    assert!(
+        StopInFlightGuard::try_acquire(state.stop_in_flight.clone()).is_none(),
+        "BUG pinned: the new take's stop is treated as a duplicate"
+    );
+    drop(older_stop);
+    assert!(StopInFlightGuard::try_acquire(state.stop_in_flight.clone()).is_some());
+}
+
+#[test]
+fn characterizes_an_older_takes_stop_guard_blocking_a_new_takes_stop() {
+    isolated(
+        "characterizes_an_older_takes_stop_guard_blocking_a_new_takes_stop",
+        characterizes_an_older_takes_stop_guard_blocking_a_new_takes_stop_body,
+    );
+}
