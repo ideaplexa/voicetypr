@@ -1,0 +1,328 @@
+//! Today's wire for each outcome: pill events through the replay-safe outbox,
+//! the tray status line, and dashboard events only while the window is visible.
+use super::*;
+use crate::commands::pill_feedback;
+use serde_json::{json, Value};
+use tauri::{Emitter, Manager};
+
+pub use crate::commands::island_notice::NoticeKind;
+
+pub(super) fn show<R: tauri::Runtime>(app: &AppHandle<R>, scope: Scope, outcome: Outcome) {
+    let take = scope.generation();
+    let generation = take.unwrap_or_else(crate::commands::audio::current_recording_generation);
+    if let Outcome::Unreported(reason) = &outcome {
+        log::debug!("Outcome not shown to the user: {reason:?}");
+        return;
+    }
+    let blocked = blocked_kind(&outcome);
+    match &outcome {
+        Outcome::StartFailed(StartFailure::Microphone(_)) => crate::telemetry::capture_error(
+            "audio_device_failed",
+            crate::telemetry::current_context(),
+        ),
+        Outcome::Note(Note::MicDropped { .. }) => crate::telemetry::capture_error(
+            "audio_device_failed",
+            crate::telemetry::ErrorContext {
+                generation: Some(generation),
+                ..Default::default()
+            },
+        ),
+        _ => {}
+    }
+    // A stale take loses its pill and tray feedback, never its dashboard message.
+    let stale = (blocked.is_some() || matches!(outcome, Outcome::Note(_)))
+        && take.is_some_and(crate::commands::audio::recording_generation_is_stale);
+    if !stale {
+        show_fresh(app, scope, generation, blocked, &outcome);
+    }
+    if let Some((event, payload)) = dashboard_event(&outcome) {
+        let _ = emit_visible_main(app, event, payload);
+    }
+}
+
+fn show_fresh<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    scope: Scope,
+    generation: u64,
+    blocked: Option<(BlockedKind, IslandAction)>,
+    outcome: &Outcome,
+) {
+    let take = scope.generation();
+    if let Some((kind, action)) = blocked {
+        crate::observability::emit(
+            "dictation_blocked",
+            vec![("kind", serde_json::to_value(kind).unwrap())],
+            Some(generation),
+        );
+        if let Some(native) = native(app) {
+            crate::menu::runtime::blocked(native, kind, action);
+        }
+        pill_feedback::cancel_terminal_hide(generation);
+    }
+    if let Some(state) = island_state(outcome) {
+        crate::observability::emit("island_state", vec![("state", state)], Some(generation));
+    }
+    if let Outcome::Kept(recovery) = outcome {
+        crate::observability::update(
+            recovery.generation(),
+            "recovery_kind",
+            serde_json::to_value(recovery.kind()).unwrap(),
+        );
+        pill_feedback::cancel_terminal_hide(recovery.generation());
+    }
+    let paste = paste_outcome_for(take, outcome);
+    if let Some((_, payload)) = &paste {
+        let _ = app.emit_to("main", "paste-outcome", payload.clone());
+    }
+    for (event, payload) in pill_events(scope, outcome) {
+        pill_feedback::send(app, event, payload);
+    }
+    if let (Some((name, _)), Some(take)) = (paste, take) {
+        if let Some(native) = native(app) {
+            pill_feedback::schedule_terminal_hide(native, take, name);
+        }
+    }
+}
+
+/// Every pill event an outcome produces, in order. Pure, so tests pin the wire.
+pub(super) fn pill_events(scope: Scope, outcome: &Outcome) -> Vec<(&'static str, Value)> {
+    let generation = scope.generation().unwrap_or_default();
+    if let Some((kind, action)) = blocked_kind(outcome) {
+        return vec![(
+            "dictation-blocked",
+            json!({"generation": generation, "kind": kind, "action": action}),
+        )];
+    }
+    if let Some(kind) = notice_kind(outcome) {
+        return vec![("island-notice", json!({ "kind": kind }))];
+    }
+    if let Some((_, payload)) = paste_outcome_for(scope.generation(), outcome) {
+        return vec![("paste-outcome", payload)];
+    }
+    match outcome {
+        Outcome::NothingHeard(NothingHeard::TooShort { hold }) => vec![(
+            "recording-too-short",
+            json!({"generation": generation, "mode": if *hold { "hold" } else { "toggle" }}),
+        )],
+        Outcome::Kept(recovery) => vec![(
+            "dictation-recovery",
+            serde_json::to_value(&**recovery).unwrap(),
+        )],
+        Outcome::Note(note) => vec![(
+            "dictation-note",
+            serde_json::to_value(crate::recording::island::NoteEvent {
+                generation,
+                note: note.clone(),
+            })
+            .unwrap(),
+        )],
+        _ => vec![],
+    }
+}
+
+fn blocked_kind(outcome: &Outcome) -> Option<(BlockedKind, IslandAction)> {
+    Some(match outcome {
+        Outcome::Refused(refusal) => match refusal {
+            Refusal::LicenseCheckFailed => (
+                BlockedKind::LicenseCheckFailed,
+                IslandAction::RecheckLicense,
+            ),
+            Refusal::LicenseVerifyRequired => (
+                BlockedKind::LicenseVerifyRequired,
+                IslandAction::RecheckLicense,
+            ),
+            Refusal::TrialNotStarted => (BlockedKind::TrialNotStarted, IslandAction::OpenLicense),
+            Refusal::TrialEnded => (BlockedKind::TrialEnded, IslandAction::OpenLicense),
+            Refusal::LicenseLoading => (BlockedKind::StartingUp, IslandAction::RecheckLicense),
+            Refusal::NoSource {
+                cloud_key_missing: true,
+                ..
+            }
+            | Refusal::EngineMissing {
+                cloud_key_missing: true,
+                ..
+            } => (BlockedKind::CloudKeyMissing, IslandAction::OpenCloudKeys),
+            Refusal::NoSource { .. }
+            | Refusal::SelectedModel(_)
+            | Refusal::EngineMissing { .. } => (BlockedKind::NoEngine, IslandAction::OpenModels),
+            Refusal::CloudKeyRejected => {
+                (BlockedKind::CloudKeyRejected, IslandAction::OpenCloudKeys)
+            }
+            Refusal::SonioxStorageFull => {
+                (BlockedKind::SonioxStorageFull, IslandAction::OpenStorage)
+            }
+            Refusal::AccessibilityOff => (
+                BlockedKind::AccessibilityOff,
+                IslandAction::OpenAccessibility,
+            ),
+        },
+        Outcome::StartFailed(StartFailure::Microphone(mic)) => match mic {
+            MicFailure::PermissionDenied => (
+                BlockedKind::MicPermissionDenied,
+                IslandAction::OpenMicSettings,
+            ),
+            MicFailure::Busy => (BlockedKind::MicBusy, IslandAction::ChooseMic),
+            MicFailure::Missing => (BlockedKind::MicMissing, IslandAction::ChooseMic),
+        },
+        _ => return None,
+    })
+}
+
+fn notice_kind(outcome: &Outcome) -> Option<NoticeKind> {
+    Some(match outcome {
+        Outcome::Ignored(Ignored::Throttled) => NoticeKind::ShortcutThrottled,
+        Outcome::Ignored(Ignored::StillFinishing) => NoticeKind::Finishing,
+        Outcome::Ignored(Ignored::SecureInput) => NoticeKind::SecureInput,
+        Outcome::StartFailed(StartFailure::Other) => NoticeKind::RecordingFailed,
+        Outcome::TakeEnded(TakeEnded::SilenceStopped) => NoticeKind::SilenceStopped,
+        Outcome::TakeEnded(TakeEnded::SilenceDiscarded) => NoticeKind::SilenceDiscarded,
+        Outcome::TakeEnded(TakeEnded::MicrophoneChanged | TakeEnded::CancelFailed) => {
+            NoticeKind::RecordingFailed
+        }
+        Outcome::NothingHeard(NothingHeard::NoSpeech) => NoticeKind::NoSpeech,
+        Outcome::TranscribeFailed(TranscribeFailed {
+            retry_from_history: true,
+        }) => NoticeKind::HistoryRetry,
+        Outcome::TranscribeFailed(TranscribeFailed {
+            retry_from_history: false,
+        }) => NoticeKind::TranscriptionFailed,
+        Outcome::Delivered(Delivered::CopyFailed) => NoticeKind::CopyFailed,
+        Outcome::Changed(Changed::PolishOn) => NoticeKind::PolishOn,
+        Outcome::Changed(Changed::PolishOff) => NoticeKind::PolishOff,
+        Outcome::Changed(Changed::PolishNeedsSetup) => NoticeKind::PolishSetup,
+        Outcome::Changed(Changed::ShortcutsRetired) => NoticeKind::ShortcutsRetired,
+        Outcome::Live(Live::LongSilence) => NoticeKind::LongSilence,
+        _ => return None,
+    })
+}
+
+fn island_state(outcome: &Outcome) -> Option<Value> {
+    if let Some(kind) = notice_kind(outcome) {
+        return Some(serde_json::to_value(kind).unwrap());
+    }
+    match outcome {
+        Outcome::NothingHeard(NothingHeard::TooShort { .. }) => Some("recording_too_short".into()),
+        Outcome::Kept(_) => Some("recovery".into()),
+        Outcome::Note(note) => serde_json::to_value(note)
+            .ok()
+            .and_then(|v| v.get("kind").cloned()),
+        _ => None,
+    }
+}
+
+fn paste_outcome_for(take: Option<u64>, outcome: &Outcome) -> Option<(&'static str, Value)> {
+    let Outcome::Delivered(Delivered::Text {
+        paste,
+        words,
+        polished,
+    }) = *outcome
+    else {
+        return None;
+    };
+    let payload = crate::commands::text::paste_outcome_wire(&paste, words, polished, take);
+    Some((payload.0, payload.1))
+}
+
+fn dashboard_event(outcome: &Outcome) -> Option<(&'static str, Value)> {
+    let Outcome::Refused(refusal) = outcome else {
+        return None;
+    };
+    Some(match refusal {
+        Refusal::LicenseCheckFailed => (
+            "license-required",
+            json!({
+                "title": "License Check Failed",
+                "message": "License check failed. Open License and retry, or re-enter your existing license key to activate it again.",
+                "action": "restore"
+            }),
+        ),
+        Refusal::LicenseVerifyRequired => (
+            "license-required",
+            json!({
+                "title": "License Verification Required",
+                "message": "Connect to the internet and revalidate your license to continue recording.",
+                "action": "revalidate"
+            }),
+        ),
+        Refusal::TrialNotStarted => (
+            "license-required",
+            json!({
+                "title": "Start your free trial",
+                "message": "Start your free trial here to dictate. If you already purchased a license, enter your key instead.",
+                "action": "restore"
+            }),
+        ),
+        Refusal::TrialEnded => (
+            "license-required",
+            json!({
+                "title": "License Required",
+                "message": "No active license or trial was found. If you already purchased a license, re-enter your existing key here to activate it again.",
+                "action": "restore"
+            }),
+        ),
+        Refusal::NoSource {
+            remote_unavailable,
+            cloud_key_missing,
+        } => {
+            let (title, message) = if *remote_unavailable {
+                (
+                    "Selected Remote Unavailable",
+                    "Selected remote unavailable. Reconnect or choose another source.",
+                )
+            } else if *cloud_key_missing {
+                (
+                    "No Speech Recognition Sources",
+                    "Please configure your cloud transcription key in Models before recording.",
+                )
+            } else {
+                ("No Speech Recognition Sources", "Connect a cloud provider or download a local model in Models before recording.")
+            };
+            (
+                "no-models-error",
+                json!({"title": title, "message": message, "action": "open-settings"}),
+            )
+        }
+        Refusal::SelectedModel(message) => (
+            "no-models-error",
+            json!({
+                "title": "Selected Model Unavailable", "message": message, "action": "open-settings"
+            }),
+        ),
+        Refusal::EngineMissing { message, .. } => (
+            "no-models-error",
+            json!({
+                "title": "No Models Installed", "message": message, "action": "open-settings"
+            }),
+        ),
+        Refusal::LicenseLoading
+        | Refusal::CloudKeyRejected
+        | Refusal::SonioxStorageFull
+        | Refusal::AccessibilityOff => return None,
+    })
+}
+
+/// The production handle, when this is one; test runtimes have no tray or window.
+fn native<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<&AppHandle> {
+    (app as &dyn std::any::Any).downcast_ref::<AppHandle>()
+}
+
+/// Withdraw a notice that described a live state which has ended.
+pub(crate) fn clear_notice<R: tauri::Runtime>(app: &AppHandle<R>, kind: NoticeKind) {
+    pill_feedback::send(app, "island-notice-clear", json!({ "kind": kind }));
+}
+
+fn emit_visible_main<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    event: &str,
+    payload: Value,
+) -> Result<(), tauri::Error> {
+    if app
+        .get_webview_window("main")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false)
+    {
+        app.emit_to("main", event, payload)
+    } else {
+        Ok(())
+    }
+}

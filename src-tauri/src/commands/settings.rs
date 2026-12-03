@@ -1586,10 +1586,10 @@ pub async fn set_audio_device(app: AppHandle, device_name: Option<String>) -> Re
         let generation = crate::commands::audio::current_recording_generation();
         log::info!("Cancelling the current take because the microphone changed");
         crate::commands::audio::cancel_recording(app.clone()).await?;
-        crate::commands::island_notice::notice_at(
+        crate::outcome::present(
             &app,
-            crate::commands::island_notice::NoticeKind::RecordingFailed,
-            generation,
+            crate::outcome::Scope::take(generation),
+            crate::outcome::Outcome::TakeEnded(crate::outcome::TakeEnded::MicrophoneChanged),
         );
     }
 

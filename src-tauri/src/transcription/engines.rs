@@ -178,12 +178,12 @@ where
                     return Err("Transcription cancelled".to_string());
                 }
                 Err(error) => {
-                    crate::recording::island::note(
+                    crate::outcome::present(
                         app,
-                        generation,
-                        crate::recording::island::Note::GpuFallback {
+                        crate::outcome::Scope::take(generation),
+                        crate::outcome::Outcome::Note(crate::outcome::Note::GpuFallback {
                             engine_short: "Whisper".into(),
-                        },
+                        }),
                     );
                     preserve_gpu_status = true;
                     log::warn!(
