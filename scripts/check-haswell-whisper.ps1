@@ -16,7 +16,7 @@ function Get-Pinned {
 
 # Every phase is bounded so a hang names its phase instead of consuming the step timeout.
 function Invoke-Bounded {
-  param([string]$Label, [string]$File, [string[]]$Arguments, [int]$Seconds, [string]$Stdin = $null)
+  param([string]$Label, [string]$File, [string[]]$Arguments, [int]$Seconds, [string]$Stdin = $null, [hashtable]$Environment = @{})
   $psi = [Diagnostics.ProcessStartInfo]::new($File)
   foreach ($argument in $Arguments) { $psi.ArgumentList.Add($argument) }
   $psi.UseShellExecute = $false
@@ -24,6 +24,7 @@ function Invoke-Bounded {
   $psi.RedirectStandardOutput = $true
   $psi.RedirectStandardError = $true
   $psi.WorkingDirectory = $root
+  foreach ($name in $Environment.Keys) { $psi.Environment[$name] = $Environment[$name] }
   Write-Host "[$Label] start (limit ${Seconds}s)"
   $watch = [Diagnostics.Stopwatch]::StartNew()
   $process = [Diagnostics.Process]::Start($psi)
@@ -63,14 +64,23 @@ $haswell = @($sde, '-hsw', '-chip_check_die', '1', '--')
 $sanity = Invoke-Bounded -Label 'sde-sanity' -File $sde -Arguments @('-hsw', '--', $env:ComSpec, '/d', '/c', 'ver') -Seconds 180
 if ($sanity.ExitCode -ne 0) { throw "Intel SDE cannot run a system binary on this runner: $($sanity.ExitCode)" }
 
-# The Vulkan sidecar on a runner without a GPU runs ggml's CPU backend.
+# The sidecar imports vulkan-1.dll. The pinned SDK action extracts the loader
+# under runtime\x64 without putting it on PATH, so only this child gets it.
+# No ggml Vulkan device is visible, so the transcription runs ggml's CPU backend.
 $sidecar = $env:VOICETYPR_SIDECAR
 if (-not (Test-Path -LiteralPath $sidecar)) { throw 'Missing built Vulkan sidecar' }
+$loaderDirs = @(
+  if ($env:VULKAN_SDK) { Join-Path $env:VULKAN_SDK 'runtime\x64'; Join-Path $env:VULKAN_SDK 'Bin' }
+  Join-Path $env:SystemRoot 'System32'
+) | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'vulkan-1.dll') }
+if (-not $loaderDirs) { throw 'vulkan-1.dll not found in the Vulkan SDK runtime or System32' }
+Write-Host "[sidecar] Vulkan loader from $($loaderDirs[0])"
+$sidecarEnv = @{ PATH = "$($loaderDirs[0]);$env:PATH"; GGML_VK_VISIBLE_DEVICES = ' ' }
 $request = @(
   (@{ type = 'transcribe'; id = 1; model_path = $model; audio_path = $jfk; language = 'en'; translate = $false; initial_prompt = $null } | ConvertTo-Json -Compress),
   (@{ type = 'shutdown'; id = 2 } | ConvertTo-Json -Compress)
 ) -join "`n"
-$run = Invoke-Bounded -Label 'sidecar' -File $sde -Arguments (@($haswell | Select-Object -Skip 1) + $sidecar) -Seconds 900 -Stdin "$request`n"
+$run = Invoke-Bounded -Label 'sidecar' -File $sde -Arguments (@($haswell | Select-Object -Skip 1) + $sidecar) -Seconds 900 -Stdin "$request`n" -Environment $sidecarEnv
 if ($run.ExitCode -ne 0) { throw "Haswell sidecar failed: $($run.ExitCode) (including illegal-instruction 0xC000001D)" }
 $reply = $run.Output -split "`r?`n" | Where-Object { $_ -like '{*' } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.id -eq 1 }
 if (-not $reply -or -not $reply.ok -or $reply.type -ne 'transcription') {
