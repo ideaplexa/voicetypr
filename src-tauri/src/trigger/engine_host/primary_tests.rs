@@ -199,7 +199,10 @@ fn startup_migration_is_idempotent_on_every_launch() {
 
     let settled = app.store("settings").unwrap().get("shortcut_bindings");
     migrate_stale_onboarding_primary(app.handle());
-    assert_eq!(app.store("settings").unwrap().get("shortcut_bindings"), settled);
+    assert_eq!(
+        app.store("settings").unwrap().get("shortcut_bindings"),
+        settled
+    );
 }
 
 #[test]
@@ -220,6 +223,52 @@ fn startup_migration_keeps_a_lone_modifier_primary_until_a_combo_is_stored() {
     migrate_stale_onboarding_primary(app.handle());
 
     assert!(!stored(&app, ONBOARDING).enabled);
+}
+
+#[test]
+fn startup_migration_keeps_the_modifier_when_the_stored_combo_cannot_install() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    store_shortcuts(
+        &app,
+        "CommandOrControl+NotAKey",
+        vec![onboarding(ShortcutAction::HoldToRecord, true)],
+    );
+
+    migrate_stale_onboarding_primary(app.handle());
+    rebuild_engine_bindings(app.handle());
+
+    assert!(stored(&app, ONBOARDING).enabled);
+    assert_eq!(installed_ids(&app), vec![ONBOARDING.to_string()]);
+}
+
+/// Only an explicit empty string means "a modifier owns recording". An absent
+/// or non-string hotkey resolves to the default combo, as rebuild resolves it,
+/// and that combo wins over the stale modifier.
+#[test]
+fn startup_migration_treats_an_absent_or_non_string_hotkey_as_the_default_combo() {
+    for stored_hotkey in [None, Some(serde_json::json!(42))] {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path());
+        store_shortcuts(
+            &app,
+            "",
+            vec![onboarding(ShortcutAction::HoldToRecord, true)],
+        );
+        let store = app.store("settings").unwrap();
+        match &stored_hotkey {
+            Some(value) => store.set("hotkey", value.clone()),
+            None => {
+                store.delete("hotkey");
+            }
+        }
+
+        migrate_stale_onboarding_primary(app.handle());
+        rebuild_engine_bindings(app.handle());
+
+        assert!(!stored(&app, ONBOARDING).enabled, "{:?}", stored_hotkey);
+        assert_eq!(installed_ids(&app), vec!["primary".to_string()]);
+    }
 }
 
 #[test]

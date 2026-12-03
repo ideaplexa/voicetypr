@@ -3,15 +3,17 @@
 use tauri::{AppHandle, Runtime};
 use tauri_plugin_store::StoreExt;
 
-use crate::commands::shortcuts::{
-    load_shortcut_settings, FALLBACK_PRIMARY, SHORTCUT_BINDINGS_KEY,
-};
+use crate::commands::shortcuts::{load_shortcut_settings, FALLBACK_PRIMARY, SHORTCUT_BINDINGS_KEY};
 use crate::RecordingMode;
 
 /// Runs on every launch before the first rebuild; rebuilds never write the
 /// store. Loading the bindings persists their compatibility repairs. A combo
-/// hotkey is authoritative, so an enabled `onboarding-primary-hold` left beside
-/// it (by an older build or an interrupted combo write) is disabled on disk.
+/// hotkey the engine can install is authoritative, so an enabled
+/// `onboarding-primary-hold` left beside it (by an older build or an
+/// interrupted combo write) is disabled on disk. The hotkey resolves as rebuild
+/// resolves it: an explicit empty string means a modifier owns recording and
+/// nothing changes; an absent or non-string value means the default combo,
+/// which is authoritative; a combo that cannot install keeps the modifier.
 /// Idempotent: with nothing stale it writes nothing. A failed save is rolled
 /// back and retried at the next launch.
 pub fn migrate_stale_onboarding_primary<R: Runtime>(app: &AppHandle<R>) {

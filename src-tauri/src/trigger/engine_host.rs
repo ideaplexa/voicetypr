@@ -234,7 +234,7 @@ fn escape_cancel_eligible(state: RecordingState) -> bool {
 ///     persist-disable, or `None`; only the startup migration
 ///     ([`migrate_stale_onboarding_primary`]) acts on it.
 ///
-/// When the combo `hotkey` is non-empty it is authoritative: the combo
+/// When the combo `hotkey` is non-empty and installable it is authoritative: the combo
 /// `primary` always wins, and a stale enabled bare-modifier recording binding
 /// (left by an older migration) is repaired by removing that single primary
 /// candidate from this rebuild and flagging it for the startup migration. When `hotkey`
@@ -390,9 +390,10 @@ fn plan_engine_bindings(
 
 /// Identify only the onboarding-owned stale primary. Once it is disabled,
 /// subsequent rebuilds return `None` even if additional recording bindings
-/// remain enabled. Pure (no app state).
+/// remain enabled. A stored combo the engine cannot install is not
+/// authoritative, so the modifier is kept. Pure (no app state).
 fn stale_primary_candidate(bindings: &[ShortcutBinding], hotkey: &str) -> Option<String> {
-    if hotkey.trim().is_empty() {
+    if hotkey.trim().is_empty() || mapping::parse_combo(hotkey).is_err() {
         return None;
     }
     let is_primary_candidate = |b: &ShortcutBinding| {
