@@ -1,20 +1,26 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { SETUP_STEPS, STEP_ORDER, forgetResumeStep, rememberResumeStep, savedResumeStep, walkSteps } from "./setupSteps";
+import {
+  SETUP_STEPS,
+  STEP_ORDER,
+  forgetResumeStep,
+  leaveSetupForLater,
+  rememberResumeStep,
+  savedResumeStep,
+  setupLeftForLater,
+  walkSteps,
+} from "./setupSteps";
 
 beforeEach(() => localStorage.clear());
 
 describe("the setup step model", () => {
-  it("lets the user leave every step but Done, and skip every step whose own buttons don't already move on", () => {
+  it("lets the user skip every step whose own buttons don't already move on", () => {
     const own = ["promise", "result", "fork", "buy", "trial", "done"];
-    for (const step of STEP_ORDER) {
-      expect(SETUP_STEPS[step].resume !== undefined, step).toBe(step !== "done");
-      expect(SETUP_STEPS[step].skip !== undefined, step).toBe(!own.includes(step));
-    }
+    for (const step of STEP_ORDER) expect(SETUP_STEPS[step].skip !== undefined, step).toBe(!own.includes(step));
   });
 
-  it("never reopens on a step that needs this session's answers", () => {
+  it("never reopens on a step that needs answers only the left session held", () => {
     for (const step of STEP_ORDER) {
-      expect(["result", "use", "tour", "trial", "done"]).not.toContain(SETUP_STEPS[step].resume);
+      expect(["language", "engine", "result", "use", "tour", "trial"]).not.toContain(SETUP_STEPS[step].resume);
     }
   });
 
@@ -30,16 +36,28 @@ describe("where setup reopens", () => {
   it("remembers the step to reopen on and forgets it once setup is finished", () => {
     rememberResumeStep("trial");
     expect(savedResumeStep()).toBe("buy");
-    rememberResumeStep("done");
-    expect(savedResumeStep()).toBe("buy");
+    rememberResumeStep("engine");
+    expect(savedResumeStep()).toBe("source");
     forgetResumeStep();
     expect(savedResumeStep()).toBeNull();
   });
 
-  it("reopens at Buy for a user who closed setup there before this version", () => {
+  it("counts as left for later only after Finish later, not after a quit", () => {
+    rememberResumeStep("shortcut");
+    expect(setupLeftForLater()).toBeNull();
+    leaveSetupForLater("shortcut");
+    expect(setupLeftForLater()).toBe("shortcut");
+    forgetResumeStep();
+    expect(setupLeftForLater()).toBeNull();
+  });
+
+  it("reopens at Buy for a user who closed setup there before this version, unless a newer step is saved", () => {
     localStorage.setItem("onboarding_reached_buy", "true");
     expect(savedResumeStep()).toBe("buy");
     expect(localStorage.getItem("onboarding_reached_buy")).toBeNull();
+    localStorage.setItem("onboarding_reached_buy", "true");
+    rememberResumeStep("polish");
+    expect(savedResumeStep()).toBe("polish");
   });
 
   it("ignores anything it doesn't know as a step", () => {

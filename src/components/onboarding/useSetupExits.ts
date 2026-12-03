@@ -1,6 +1,6 @@
 import type { ScreenId } from "@/components/navigation";
 import type { OnboardingDesktopProps, Step } from "@/components/onboarding/onboardingTypes";
-import { SETUP_STEPS, rememberResumeStep } from "@/components/onboarding/setupSteps";
+import { SETUP_STEPS, leaveSetupForLater } from "@/components/onboarding/setupSteps";
 import type { useOnboardingDesktop } from "@/components/onboarding/useOnboardingDesktop";
 import { useSettings } from "@/contexts/SettingsContext";
 import { createLogger } from "@/lib/logger";
@@ -19,11 +19,13 @@ type SkipNote = "shortcut" | "shortcut-unsaved" | "no-engine" | "microphone-off"
  */
 export function useSetupExits(
   flow: ReturnType<typeof useOnboardingDesktop>,
-  { onCompletionStart, onCompletionError, onComplete, onOpenAnyway }: Pick<OnboardingDesktopProps, "onCompletionStart" | "onCompletionError" | "onComplete" | "onOpenAnyway">,
+  { previewStep, onCompletionStart, onCompletionError, onComplete, onOpenAnyway }: Pick<OnboardingDesktopProps, "previewStep" | "onCompletionStart" | "onCompletionError" | "onComplete" | "onOpenAnyway">,
 ) {
   const { updateSettings } = useSettings();
   const [note, setNote] = useState<{ kind: SkipNote; on: Step } | null>(null);
   const [leaving, setLeaving] = useState(false);
+  // The network route could not be cleared, so leaving needs the user's say-so.
+  const [routeStuck, setRouteStuck] = useState(false);
   const { currentStep, local, preparation } = flow;
   const spec = SETUP_STEPS[currentStep];
 
@@ -31,19 +33,26 @@ export function useSetupExits(
     const step = currentStep;
     const next = SETUP_STEPS[step].skipTo ?? flow.after(step);
     const say = (kind: SkipNote) => setNote({ kind, on: next });
+    // Nothing half-chosen stays behind a skip: no late key save or network
+    // selection applies, and no other computer stays routed behind this one.
+    const drop = async (thisComputer: boolean) => {
+      try {
+        await flow.dropEngineChoice({ thisComputer });
+        return true;
+      } catch {
+        log.error("Clearing the network route on skip failed");
+        flow.failStep("Voicetypr couldn’t switch dictation away from the other computer.");
+        return false;
+      }
+    };
     switch (SETUP_STEPS[step].skip) {
       case undefined:
         return;
       case "this-computer":
-        flow.confirmSource("local");
+        if (!(await drop(true))) return;
         break;
       case "no-engine": {
-        try {
-          // Nothing half-chosen routes audio to another computer behind this one.
-          await flow.leaveSource();
-        } catch {
-          log.error("Clearing the network route on skip failed");
-        }
+        if (!(flow.sourceType === "remote" && flow.sourceReady) && !(await drop(false))) return;
         const downloading = flow.sourceType === "local" && preparation.name !== null
           && local.downloadProgress[preparation.name] !== undefined && !local.downloadErrors[preparation.name];
         if (!flow.sourceReady && !downloading) say("no-engine");
@@ -65,9 +74,23 @@ export function useSetupExits(
   };
 
   /** Leaves setup for the app; Home's row reopens it on the step it remembers. */
-  const finishLater = async (open: ScreenId = "home") => {
+  const finishLater = async ({ keepRoute = false }: { keepRoute?: boolean } = {}) => {
+    const open: ScreenId = "home";
     setLeaving(true);
-    rememberResumeStep(currentStep);
+    // Only a network computer the user chose stays routed when they leave.
+    if (flow.sourceType !== "remote" && !keepRoute) {
+      try {
+        await flow.dropEngineChoice({ thisComputer: false });
+      } catch {
+        log.error("Clearing the network route before leaving setup failed");
+        flow.failStep("Voicetypr couldn’t switch dictation away from the other computer.");
+        setRouteStuck(true);
+        setLeaving(false);
+        return;
+      }
+    }
+    setRouteStuck(false);
+    if (!previewStep) leaveSetupForLater(currentStep);
     onCompletionStart?.(open);
     try {
       await updateSettings({ onboarding_completed: true }, { publishAfterSave: true });
@@ -90,7 +113,7 @@ export function useSetupExits(
       case "shortcut":
         return `Your shortcut is ${shortcut}. Change it any time in Settings → Shortcuts.`;
       case "shortcut-unsaved":
-        return `Voicetypr couldn’t save a shortcut, so ${shortcut} works for now. Check it in Settings → Shortcuts.`;
+        return "Voicetypr couldn’t save or check a shortcut. Set one in Settings → Shortcuts.";
       case "no-engine":
         return "No model yet. Home shows it until you choose one.";
       case "microphone-off":
@@ -101,8 +124,11 @@ export function useSetupExits(
   return {
     canSkip: spec.skip !== undefined,
     skip,
-    canFinishLater: spec.resume !== undefined,
+    // Done finishes setup; leaving it is offered only when finishing failed.
+    canFinishLater: currentStep !== "done" || flow.stepError !== null,
     finishLater,
+    /** Leaving needs the user's say-so because another computer stays routed. */
+    routeStuck,
     leaving,
     noteText,
   };

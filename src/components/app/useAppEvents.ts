@@ -22,7 +22,7 @@ import {
 import { useEventCoordinator } from "@/hooks/useEventCoordinator";
 import { updateService } from "@/services/updateService";
 import { createLogger } from "@/lib/logger";
-import { savedResumeStep } from "@/components/onboarding/setupSteps";
+import { setupLeftForLater } from "@/components/onboarding/setupSteps";
 import { usePolishErrorEvents } from "@/components/polish/usePolishErrorEvents";
 import { useEnhancementsStore } from "@/state/enhancements";
 
@@ -223,11 +223,18 @@ export function useAppEvents({
             if (data.kind === "trial_not_started") {
               toast(data.title || "Start your free trial", {
                 id: "trial-not-started",
-                description: data.message,
+                description: data.message || "Start your free trial here to dictate. If you already purchased a license, enter your key instead.",
                 duration: Infinity,
                 closeButton: true,
                 action: { label: "Buy now", onClick: () => void openPurchasePageRef.current?.() },
-                cancel: { label: "Start 7-day trial", onClick: () => setActiveSection("license") },
+                cancel: {
+                  label: "Start 7-day trial",
+                  onClick: () => {
+                    setActiveSection("license");
+                    // Straight to the trial form's first field.
+                    window.setTimeout(() => document.querySelector<HTMLInputElement>('input[autocomplete="name"]')?.focus(), 0);
+                  },
+                },
               });
               return;
             }
@@ -260,7 +267,7 @@ export function useAppEvents({
         await register<ErrorEventPayload>("no-models-error", async (data) => {
           log.error("No models available:", data);
           // Setup left for later is not forced back: Home's rows say what to do next.
-          if (savedResumeStep() !== null) {
+          if (setupLeftForLater() !== null) {
             setActiveSection("home");
             toast.error(data.title || "No Models Available", {
               description: "Choose a model to start dictating. Continue setup on Home, or pick one in Models.",

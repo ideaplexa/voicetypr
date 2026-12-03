@@ -25,7 +25,7 @@ import { MoreFromVoicetypr, NeedsYou } from "./overview/NeedsAndTips";
 import { FirstWeekCard } from "./overview/FirstWeekCard";
 import { firstWeekActive } from "@/lib/first-week";
 import { usePolishCanRun } from "@/lib/polish-ready";
-import { SETUP_STEPS, savedResumeStep } from "@/components/onboarding/setupSteps";
+import { SETUP_STEPS, setupLeftForLater } from "@/components/onboarding/setupSteps";
 
 export function OverviewTab({ onNavigate, onNavigateSettingsPane, onSourceFilterChange }: { onNavigate?: (section: ScreenId) => void; onNavigateSettingsPane?: (pane: SettingsPane) => void; onSourceFilterChange?: (source: SourceFilter) => void }) {
   const readiness = useReadiness();
@@ -64,7 +64,7 @@ export function OverviewTab({ onNavigate, onNavigateSettingsPane, onSourceFilter
   };
   if (polish.on && polishStyle) polish.label = polishStyle;
 
-  const setupStep = settings?.onboarding_completed === true ? savedResumeStep() : null;
+  const setupStep = settings?.onboarding_completed === true ? setupLeftForLater() : null;
   const needs = homeNeeds({ kept, updateVersion: update.install === "restart_pending" ? update.restartVersion : (update.available?.version ?? null), updateInstall: update.install, status, accessibilityMissing: isMacOS && readiness.hasAccessibilityPermission === false, setupLeftAt: setupStep ? SETUP_STEPS[setupStep].label : null });
   const dictionaryEmpty = writingLoaded ? writing.custom_words.length + writing.replacements.length + writing.snippets.length === 0 : null;
   const tips = homeTips({ polishOn: polish.on, dictionaryEmpty });

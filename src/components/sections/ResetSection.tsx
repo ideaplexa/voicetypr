@@ -20,8 +20,9 @@ export function ResetSection({ pane = false }: { pane?: boolean } = {}) {
 
   const handleResetOnboarding = async () => {
     try {
-      await updateSettings({ onboarding_completed: false });
+      // Forgotten first, so the setup this opens starts at the welcome.
       forgetResumeStep();
+      await updateSettings({ onboarding_completed: false });
       toast.success("Onboarding reset!");
     } catch (error) {
       log.error("Failed to reset onboarding:", error);

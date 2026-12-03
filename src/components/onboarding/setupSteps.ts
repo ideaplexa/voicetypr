@@ -21,10 +21,10 @@ export interface StepSpec {
   skipTo?: Step;
   /**
    * Where setup reopens after Finish later or a quit. A step that needs an
-   * answer from this session (the first try's words, the fork's choice)
-   * reopens on the step that asks for it. Absent where Finish later is not offered.
+   * answer only this session holds (the place chosen on Where before an engine
+   * is set, the first try's words, the fork's choice) reopens on the step that asks for it.
    */
-  resume?: Step;
+  resume: Step;
   /** What is left, for Home's row: "Pick up where you left off: …". */
   label: string;
 }
@@ -38,8 +38,8 @@ export interface StepSpec {
 export const SETUP_STEPS: Readonly<Record<Step, StepSpec>> = {
   promise: { resume: "promise", label: "getting started" },
   source: { progress: 1, skip: "this-computer", resume: "source", label: "where dictation runs" },
-  language: { progress: 2, skip: "keep", resume: "language", label: "your language" },
-  engine: { progress: 3, skip: "no-engine", resume: "engine", label: "choosing a model" },
+  language: { progress: 2, skip: "keep", resume: "source", label: "your language" },
+  engine: { progress: 3, skip: "no-engine", resume: "source", label: "choosing a model" },
   permissions: { progress: 4, skip: "ask-later", resume: "permissions", label: "permissions" },
   shortcut: { progress: 5, skip: "default-shortcut", resume: "shortcut", label: "your shortcut" },
   polish: { progress: 6, skip: "keep", resume: "polish", label: "Polish" },
@@ -50,7 +50,7 @@ export const SETUP_STEPS: Readonly<Record<Step, StepSpec>> = {
   tour: { progress: 9, skip: "pass", resume: "fork", label: "the tour" },
   buy: { progress: 10, resume: "buy", label: "starting your trial" },
   trial: { progress: 11, resume: "buy", label: "starting your trial" },
-  done: { progress: 12, label: "finishing setup" },
+  done: { progress: 12, resume: "done", label: "finishing setup" },
 };
 
 export const SETUP_TOTAL = 13;
@@ -83,6 +83,8 @@ export function walkSteps(from: Step, by: 1 | -1, passedOver: (step: Step) => bo
 }
 
 const RESUME_KEY = "setup_resume_step";
+/** Set only by Finish later: the user chose to leave, so the app opens and Home offers to continue. */
+const LEFT_KEY = "setup_left_for_later";
 /** Before this, setup remembered only that it reached Buy. */
 const LEGACY_REACHED_BUY = "onboarding_reached_buy";
 
@@ -91,12 +93,14 @@ const isStep = (value: string | null): value is Step => value !== null && (STEP_
 /** The step setup reopens on, or null when there is nothing to pick up. */
 export function savedResumeStep(): Step | null {
   try {
+    const saved = localStorage.getItem(RESUME_KEY);
+    if (isStep(saved)) return saved;
     if (localStorage.getItem(LEGACY_REACHED_BUY)) {
       localStorage.removeItem(LEGACY_REACHED_BUY);
       localStorage.setItem(RESUME_KEY, "buy");
+      return "buy";
     }
-    const saved = localStorage.getItem(RESUME_KEY);
-    return isStep(saved) ? saved : null;
+    return null;
   } catch {
     return null;
   }
@@ -104,12 +108,29 @@ export function savedResumeStep(): Step | null {
 
 /** Remembers where setup reopens if the user leaves from `step`. */
 export function rememberResumeStep(step: Step) {
-  const resume = SETUP_STEPS[step].resume;
-  if (!resume) return;
   try {
-    localStorage.setItem(RESUME_KEY, resume);
+    localStorage.setItem(RESUME_KEY, SETUP_STEPS[step].resume);
   } catch {
     // Storage blocked: setup starts from the welcome next time.
+  }
+}
+
+/** Finish later: remembers the step and that the user chose to leave. */
+export function leaveSetupForLater(step: Step) {
+  rememberResumeStep(step);
+  try {
+    localStorage.setItem(LEFT_KEY, "1");
+  } catch {
+    // Storage blocked: Home has no row to continue, setup still opens from Settings → Reset.
+  }
+}
+
+/** The step to continue on when the user left setup with Finish later; null otherwise. */
+export function setupLeftForLater(): Step | null {
+  try {
+    return localStorage.getItem(LEFT_KEY) ? savedResumeStep() : null;
+  } catch {
+    return null;
   }
 }
 
@@ -117,6 +138,7 @@ export function rememberResumeStep(step: Step) {
 export function forgetResumeStep() {
   try {
     localStorage.removeItem(RESUME_KEY);
+    localStorage.removeItem(LEFT_KEY);
     localStorage.removeItem(LEGACY_REACHED_BUY);
   } catch {
     // Nothing stored.

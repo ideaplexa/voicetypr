@@ -270,7 +270,8 @@ describe("useAppEvents registration lifecycle", () => {
     });
 
     it("sends a user who left setup for later to Home instead of forcing setup back", async () => {
-      localStorage.setItem("setup_resume_step", "engine");
+      localStorage.setItem("setup_resume_step", "source");
+      localStorage.setItem("setup_left_for_later", "1");
       const options = mount();
       await act(async () => pendingOverview.forEach((resolve) => resolve()));
       await waitFor(() => expect(listeners.get("no-models-error")?.size).toBe(1));
@@ -280,4 +281,3 @@ describe("useAppEvents registration lifecycle", () => {
     });
   });
 });
-

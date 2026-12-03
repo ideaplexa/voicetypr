@@ -2302,7 +2302,7 @@ describe("OnboardingDesktop", () => {
       await toShortcut(user);
       await skipForNow(user);
       expect(await screen.findByRole("heading", { name: "Let AI tidy your words" })).toBeInTheDocument();
-      expect(screen.getByText(/couldn’t save a shortcut, so .* works for now/)).toBeInTheDocument();
+      expect(screen.getByText("Voicetypr couldn’t save or check a shortcut. Set one in Settings → Shortcuts.")).toBeInTheDocument();
     });
 
     it("Skip on Polish keeps the switch as it is", async () => {
@@ -2339,6 +2339,33 @@ describe("OnboardingDesktop", () => {
       expect(localStorage.getItem("setup_resume_step")).toBe("shortcut");
     });
 
+    it("Finish later after choosing this Mac leaves no other computer routed", async () => {
+      invokeMock.mockImplementation(((base) => (command: string, args?: unknown) =>
+        command === "get_active_remote_server" ? Promise.resolve("peer-1") : base?.(command, args))(invokeMock.getMockImplementation()));
+      const user = userEvent.setup();
+      renderOnboarding();
+      await openSource(user);
+      await user.click(screen.getByRole("radio", { name: /on this mac/i }));
+      await user.click(screen.getByRole("button", { name: "Finish later" }));
+      await waitFor(() => expect(onCompleteMock).toHaveBeenCalledWith("home"));
+      expect(invokeMock).toHaveBeenCalledWith("set_active_remote_server", { serverId: null });
+      expect(localStorage.getItem("setup_left_for_later")).toBe("1");
+    });
+
+    it("asks before leaving when the other computer can't be unrouted, and leaves on the user's say-so", async () => {
+      const base = invokeMock.getMockImplementation();
+      invokeMock.mockImplementation((command: string, args?: { serverId?: string | null }) =>
+        command === "set_active_remote_server" && args?.serverId === null ? Promise.reject("offline") : base?.(command, args));
+      const user = userEvent.setup();
+      renderOnboarding();
+      await openSource(user);
+      await user.click(screen.getByRole("button", { name: "Finish later" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("Voicetypr couldn’t switch dictation away from the other computer.");
+      expect(onCompleteMock).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: "Open Voicetypr anyway" }));
+      await waitFor(() => expect(onCompleteMock).toHaveBeenCalledWith("home"));
+    });
+
     it("reopens on the step that asks for what this session knew", async () => {
       localStorage.setItem("setup_resume_step", "try");
       renderOnboarding();
@@ -2367,4 +2394,3 @@ describe("OnboardingDesktop", () => {
     });
   });
 });
-

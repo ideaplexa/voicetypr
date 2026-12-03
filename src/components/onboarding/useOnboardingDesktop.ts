@@ -1047,7 +1047,18 @@ export function useOnboardingDesktop({
     stepError: isEditingHotkey ? null : stepError,
     /** Names why the step on screen failed; its notice offers the way on. */
     failStep: setStepError,
-    leaveSource,
+    /**
+     * Drops whatever engine choice is half-made: a late key save or network
+     * selection no longer applies, and the backend routes to no other computer.
+     * `thisComputer` also makes this computer the chosen place. Rejects when the route can't be cleared.
+     */
+    dropEngineChoice: async ({ thisComputer }: { thisComputer: boolean }) => {
+      if (thisComputer) confirmSource("local");
+      else sourceChoice.current += 1;
+      picks.current += 1;
+      await setRoute(null);
+      setActiveRemoteServerId(null);
+    },
     isReportOpen,
     onReportOpenChange: setIsReportOpen,
     onOpenAnyway: canOpenAnyway && onOpenAnyway ? () => void openAnyway() : undefined,

@@ -126,6 +126,9 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
       {action !== undefined ? action : exits.canSkip ? <Button variant="outline" disabled={busy} onClick={skipStep}>Skip this step</Button> : null}
     </div>
   ) : null;
+  const leaveAnyway = (
+    <Button variant="outline" disabled={exits.leaving} onClick={() => void exits.finishLater({ keepRoute: true })}>Open Voicetypr anyway</Button>
+  );
   const micOff = isMacOS && (permissions.microphone.status === "denied" || permissions.microphone.status === "restricted");
 
   const done = outcome?.kind === "trial"
@@ -202,7 +205,10 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             local={local}
             cloud={flow.cloud}
             remote={flow.remote}
-            warning={languageWarning ?? stepNotice("Check your connection and click Continue to try again, or skip this step for now.")}
+            warning={languageWarning ?? stepNotice(
+              sourceType === "local" || sourceReady ? "Check your connection and click Continue to try again." : "Check the key or connection and try again.",
+              exits.routeStuck ? leaveAnyway : undefined,
+            )}
             ready={sourceType === "local" || sourceReady}
             busy={busy || flow.nextDisabled}
             onNext={next}
@@ -419,11 +425,12 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   }
 
   // A failure on a step that has no place of its own for it shows under the step.
-  frame.notice ??= ["engine", "shortcut", "done"].includes(currentStep) ? null : stepNotice("");
+  frame.notice ??= ["engine", "shortcut", "done"].includes(currentStep) ? null : stepNotice("", exits.routeStuck ? leaveAnyway : undefined);
 
   // The ways out are always in the same place, the foot of the window opposite Back:
   // Report a problem, Finish later, then Skip for now. All three wait while the shortcut editor captures keys.
-  const leaveDisabled = busy || exits.leaving || trialPending || flow.selectingRemote || flow.isSavingCompletion;
+  // A trial request on its way never holds the user; its late answer changes nothing once they've left.
+  const leaveDisabled = busy || exits.leaving || flow.selectingRemote || flow.isSavingCompletion;
   const right = flow.isEditingHotkey ? null : (
     <div className="flex items-center gap-6">
       <QuietButton className="py-1.5 font-normal" onClick={() => flow.onReportOpenChange(true)}>Report a problem</QuietButton>

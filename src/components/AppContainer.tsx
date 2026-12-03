@@ -4,7 +4,6 @@ import { AppErrorBoundary } from "@/components/ErrorBoundary";
 import { AppShell } from "@/components/AppShell";
 import { resolveScreen, type ScreenId, type SettingsPane } from "@/components/navigation";
 import { OnboardingDesktop } from "@/components/onboarding/OnboardingDesktop";
-import { savedResumeStep } from "@/components/onboarding/setupSteps";
 import { UpdateAnnouncementDialog } from "@/components/UpdateAnnouncementDialog";
 import { PrivacyConsentDialog } from "@/components/PrivacyConsentDialog";
 import { useReadiness } from "@/contexts/ReadinessContext";
@@ -88,12 +87,12 @@ export function AppContainer() {
   if (openedWithoutFinishing && settings?.onboarding_completed === true) {
     setOpenedWithoutFinishing(false);
   }
-  // Setup left with Finish later stays left: Home's row reopens it, a missing model never forces it.
-  const setupLeftForLater = settings?.onboarding_completed === true && savedResumeStep() !== null;
+  // Finished setup and a ready engine are separate: once setup is finished or
+  // left for later, a missing model never forces it back; Home says what's missing.
   const showOnboarding = Boolean(
     (settings?.onboarding_completed === false && !openedWithoutFinishing) ||
     forceShowOnboarding ||
-    (modelAvailability.hasModels === false && !finishedOnboarding && !setupLeftForLater),
+    (modelAvailability.hasModels === false && !finishedOnboarding && settings?.onboarding_completed !== true),
   );
   // Progress is only needed by onboarding; subscribing elsewhere would re-render
   // this container on every tick.
