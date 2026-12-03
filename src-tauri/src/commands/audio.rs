@@ -5447,14 +5447,15 @@ async fn stop_recording_with_mode_at(
         return Ok(String::new());
     }
     let state_before_queue = app_state.get_current_state();
+    let target_generation = current_recording_generation();
     if crate::recording::secure_input::system_stop_must_yield(
         expected_generation,
-        current_recording_generation(),
+        target_generation,
         state_before_queue,
     ) {
         return Ok(String::new());
     }
-    crate::context_capture::stop(current_recording_generation());
+    crate::context_capture::stop(target_generation);
     if queue_stop_during_start(
         state_before_queue,
         &app_state.pending_stop_after_start,
