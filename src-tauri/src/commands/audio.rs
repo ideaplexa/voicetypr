@@ -3878,6 +3878,9 @@ mod tests {
             current_model: "parakeet-rtc-1.6b".to_string(),
             current_engine: "parakeet".to_string(),
             speech_language: "en".to_string(),
+            language: crate::menu::languages::LanguageResolution::Honoured {
+                language: "en".to_string(),
+            },
             transcription_task: "transcribe".to_string(),
             final_text_language: "en".to_string(),
             show_recording_status: true,
@@ -4083,7 +4086,10 @@ pub struct RecordingConfig {
     pub ai_model: String,
     pub current_model: String,
     pub current_engine: String,
+    /// The language the source is asked for (see `language` for why).
     pub speech_language: String,
+    /// The user's language against the active source.
+    pub language: crate::menu::languages::LanguageResolution,
     pub transcription_task: String,
     pub final_text_language: String,
     pub show_recording_status: bool,
@@ -4171,6 +4177,9 @@ impl RecordingConfig {
                 .get("current_model_engine")
                 .and_then(|v| v.as_str().map(|s| s.to_string()))
                 .unwrap_or_else(|| "whisper".to_string()),
+            language: crate::menu::languages::LanguageResolution::Honoured {
+                language: speech_language.clone(),
+            },
             speech_language,
             transcription_task,
             final_text_language,
@@ -4181,13 +4190,16 @@ impl RecordingConfig {
             loaded_at: Instant::now(),
         };
         let mut config = config;
-        config.speech_language = super::speech_language::normalize_for_active_source(
+        config.language = super::speech_language::resolve_for_active_source(
             app,
             &config.current_engine,
             &config.current_model,
             &config.speech_language,
         )
         .await;
+        if let Some(used) = config.language.used() {
+            config.speech_language = used.to_string();
+        }
         Ok(config)
     }
 
@@ -6224,14 +6236,27 @@ async fn stop_recording_with_mode_at(
         config.ai_enabled
     );
 
+    // Resolved against the engine this take actually uses, from the user's
+    // own choice, and kept on the take for the outcome model to present.
+    let language_resolution = crate::menu::languages::resolve(
+        engine_selection.engine_name(),
+        engine_selection.model_name(),
+        None,
+        config.language.requested(),
+    );
+    crate::recording::take::set_language(
+        crate::recording::take::TakeId::new(task_generation),
+        language_resolution.clone(),
+    );
     let language = if config.speech_language.is_empty() {
         None
     } else {
-        Some(normalize_speech_language_for_model(
-            engine_selection.engine_name(),
-            engine_selection.model_name(),
-            &config.speech_language,
-        ))
+        Some(
+            language_resolution
+                .used()
+                .unwrap_or(config.language.requested())
+                .to_string(),
+        )
     };
     let transcription_task =
         resolve_transcription_task_for_audio(&app, false, Some(config.transcription_task.as_str()))

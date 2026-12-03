@@ -2,6 +2,8 @@ import type { ScreenId, SettingsPane } from "@/components/navigation";
 import type { SourceFilter } from "@/components/sections/models/types";
 import type { HomeStatus } from "@/lib/home-readiness";
 import type { RecoveryKind } from "@/types/island-events";
+import type { LanguageNotice } from "@/lib/language-status";
+import type { SpeechModelEngine } from "@/types";
 
 /** A failed dictation whose audio is still kept, as reported by `list_kept_dictations`. */
 export interface KeptRecording {
@@ -23,11 +25,12 @@ export type NeedAction =
   | { kind: "restart" }
   | { kind: "screen"; screen: ScreenId; source?: SourceFilter }
   | { kind: "pane"; pane: SettingsPane }
-  | { kind: "setup" };
+  | { kind: "setup" }
+  | { kind: "use_source"; engine: SpeechModelEngine; model: string };
 
 export interface NeedRow {
   id: string;
-  icon: "retry" | "update" | "license" | "microphone" | "accessibility" | "source" | "setup";
+  icon: "retry" | "update" | "license" | "microphone" | "accessibility" | "source" | "setup" | "language";
   title: string;
   description: string;
   button: string;
@@ -54,7 +57,10 @@ export function homeNeeds({
   status,
   accessibilityMissing,
   setupLeftAt = null,
+  language = null,
 }: {
+  /** The selected source can't honour the spoken language (language-status.ts). */
+  language?: LanguageNotice | null;
   kept: KeptRecording[];
   updateVersion: string | null;
   /** Shared install state: the row never offers a second install while one runs. */
@@ -116,6 +122,19 @@ export function homeNeeds({
           : { id: "source", icon: "source", title: status.label, description: "Pick a transcription source to start dictating.", button: "Set up", action },
     );
   }
+  if (language)
+    rows.push({
+      id: "language",
+      icon: "language",
+      title: language.title,
+      description: language.description,
+      ...(language.action
+        ? {
+            button: language.action.label,
+            action: { kind: "use_source" as const, engine: language.action.alternative.engine, model: language.action.alternative.model },
+          }
+        : { button: "Open Models", action: { kind: "screen" as const, screen: "transcription" as const } }),
+    });
   if (accessibilityMissing)
     rows.push({
       id: "accessibility",

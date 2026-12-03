@@ -7,8 +7,8 @@ const SONIOX: &str = "af sq ar az eu be bn bs bg ca zh hr cs da nl en et fi fr g
 const COHERE: &str = "en de fr it es pt el nl pl vi zh ar ja ko";
 const NOVA_2: &str = "bg ca zh cs da nl en et fi fr de el hi hu id it ja ko lv lt ms no pl pt ro ru sk es sv th tr uk vi";
 const NOVA_3: &str = "af ar hy as be bn bs bg ca zh hr cs da nl en et fi fr ka de el gu he hi hu id it ja kn kk ko lv lt mk ms mr mn ne no ps fa pl pt pa ro ru sr sk sl es sv tl ta te th tr uk ur vi";
-pub fn supported(model: &str, engine: &str, cloud_model: Option<&str>) -> Vec<(String, String)> {
-    let codes = if let Some(definition) = crate::parakeet::models::AVAILABLE_MODELS
+fn codes(model: &str, engine: &str, cloud_model: Option<&str>) -> Vec<&'static str> {
+    if let Some(definition) = crate::parakeet::models::AVAILABLE_MODELS
         .iter()
         .find(|m| m.id == model)
     {
@@ -28,7 +28,89 @@ pub fn supported(model: &str, engine: &str, cloud_model: Option<&str>) -> Vec<(S
             .keys()
             .copied()
             .collect()
-    };
+    }
+}
+
+/// Windows x64 runs Parakeet through ONNX, which takes no language: the model
+/// picks one itself (`parakeet/manager.rs`, `language: None`).
+const PARAKEET_IGNORES_LANGUAGE: bool = cfg!(all(target_os = "windows", target_arch = "x86_64"));
+
+/// What a dictation does with the language the user chose. Content-free.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum LanguageResolution {
+    Honoured {
+        language: String,
+    },
+    /// The source cannot transcribe `requested` and is given `used` instead.
+    Unsupported {
+        requested: String,
+        used: String,
+    },
+    /// The source picks the language itself and ignores `requested`.
+    AutoDetects {
+        requested: String,
+    },
+}
+
+impl LanguageResolution {
+    /// The language the source is asked for, if it takes one.
+    pub fn used(&self) -> Option<&str> {
+        match self {
+            Self::Honoured { language } => Some(language),
+            Self::Unsupported { used, .. } => Some(used),
+            Self::AutoDetects { .. } => None,
+        }
+    }
+
+    /// The user's choice.
+    pub fn requested(&self) -> &str {
+        match self {
+            Self::Honoured { language } => language,
+            Self::Unsupported { requested, .. } | Self::AutoDetects { requested } => requested,
+        }
+    }
+
+    pub fn honoured(&self) -> bool {
+        matches!(self, Self::Honoured { .. })
+    }
+}
+
+/// The one rule for the user's spoken language against a source. The saved
+/// choice is never changed; a source that cannot honour it says so here.
+/// `remote` is another Voicetypr, which applies the language itself.
+pub fn resolve(
+    engine: &str,
+    model: &str,
+    cloud_model: Option<&str>,
+    requested: &str,
+) -> LanguageResolution {
+    let requested = crate::whisper::languages::validate_language(Some(requested)).to_string();
+    if engine == "remote" {
+        return LanguageResolution::Honoured {
+            language: requested,
+        };
+    }
+    let codes = codes(model, engine, cloud_model);
+    if !codes.contains(&requested.as_str()) {
+        let used = if codes.contains(&"en") {
+            "en"
+        } else {
+            codes.first().copied().unwrap_or("en")
+        }
+        .to_string();
+        return LanguageResolution::Unsupported { requested, used };
+    }
+    if engine == "parakeet" && PARAKEET_IGNORES_LANGUAGE && codes.len() > 1 {
+        return LanguageResolution::AutoDetects { requested };
+    }
+    LanguageResolution::Honoured {
+        language: requested,
+    }
+}
+
+pub fn supported(model: &str, engine: &str, cloud_model: Option<&str>) -> Vec<(String, String)> {
+    let codes = codes(model, engine, cloud_model);
     let common = ["en", "es", "fr", "de", "zh", "ja", "pt", "hi"];
     let mut languages = codes
         .into_iter()
@@ -54,6 +136,67 @@ pub fn supported(model: &str, engine: &str, cloud_model: Option<&str>) -> Vec<(S
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_source_that_cannot_do_the_language_says_so_and_names_what_it_uses() {
+        assert_eq!(
+            resolve("whisper", "base.en", None, "de"),
+            LanguageResolution::Unsupported {
+                requested: "de".into(),
+                used: "en".into()
+            }
+        );
+        assert_eq!(
+            resolve("parakeet", "parakeet-tdt-0.6b-v2", None, "fr"),
+            LanguageResolution::Unsupported {
+                requested: "fr".into(),
+                used: "en".into()
+            }
+        );
+        assert_eq!(
+            resolve("cohere", "cohere", None, "hi"),
+            LanguageResolution::Unsupported {
+                requested: "hi".into(),
+                used: "en".into()
+            }
+        );
+        assert_eq!(
+            resolve("deepgram", "deepgram", Some("nova-2"), "ar"),
+            LanguageResolution::Unsupported {
+                requested: "ar".into(),
+                used: "en".into()
+            }
+        );
+        assert!(resolve("soniox", "soniox", None, "bn").honoured());
+        assert!(resolve("whisper", "large-v3", None, "pl").honoured());
+        assert!(resolve("remote", "small.en", None, "ja").honoured());
+    }
+    #[test]
+    fn parakeet_on_windows_x64_is_described_as_auto_detecting() {
+        let german = resolve("parakeet", "parakeet-tdt-0.6b-v3", None, "de");
+        if PARAKEET_IGNORES_LANGUAGE {
+            assert_eq!(
+                german,
+                LanguageResolution::AutoDetects {
+                    requested: "de".into()
+                }
+            );
+            assert_eq!(german.used(), None);
+        } else {
+            assert_eq!(
+                german,
+                LanguageResolution::Honoured {
+                    language: "de".into()
+                }
+            );
+        }
+        assert_eq!(
+            resolve("parakeet", "parakeet-tdt-0.6b-v2", None, "en"),
+            LanguageResolution::Honoured {
+                language: "en".into()
+            },
+            "an English-only model has nothing to detect"
+        );
+    }
     #[test]
     fn local_languages_match_model_catalog() {
         assert_eq!(

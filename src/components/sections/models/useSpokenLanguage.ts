@@ -1,15 +1,12 @@
 import { useSettings } from "@/contexts/SettingsContext";
 import { createLogger } from "@/lib/logger";
 import type { SpeechModelEngine } from "@/types";
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { toast } from "sonner";
 
 const log = createLogger("models");
 
-export function useSpokenLanguage(
-  supportedLanguages?: readonly string[],
-  enforceEnglishOnly = true,
-) {
+export function useSpokenLanguage(supportedLanguages?: readonly string[]) {
   const { settings, updateSettings } = useSettings();
   const currentEngine = (settings?.current_model_engine ?? "whisper") as SpeechModelEngine;
   const currentModelName = settings?.current_model ?? "";
@@ -40,17 +37,6 @@ export function useSpokenLanguage(
     },
     [updateSettings],
   );
-
-  useEffect(() => {
-    // A remote source uses the requested language, not the inactive local
-    // model's restriction. Wait for remote selection to load before enforcing.
-    if (!settings || !enforceEnglishOnly) return;
-    if (isEnglishOnlyModel && settings.speech_language !== "en") {
-      updateSettings({ speech_language: "en" }).catch((error) => {
-        log.error("Failed to enforce English fallback:", error);
-      });
-    }
-  }, [enforceEnglishOnly, isEnglishOnlyModel, settings, updateSettings]);
 
   return {
     settings,

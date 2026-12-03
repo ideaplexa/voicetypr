@@ -1,5 +1,4 @@
 import { useCallback } from "react";
-import { toast } from "sonner";
 import { ModelsSection } from "../sections/ModelsSection";
 import { useSettings } from "@/contexts/SettingsContext";
 import { useDownloadProgress, useModelManagementContext } from "@/contexts/ModelManagementContext";
@@ -79,54 +78,12 @@ export function ModelsTab(sourceFilterProps: SourceFilterProps) {
       onSelect={async (modelName) => {
         if (!settings) return;
         const selectedModel = sortedModels.find(([name]) => name === modelName)?.[1];
-        const engine = selectedModel?.engine ?? "whisper";
-        const previousSpeechLanguage = settings.speech_language;
-        const parakeetSupportedLanguages = new Set([
-          "bg",
-          "cs",
-          "da",
-          "de",
-          "el",
-          "en",
-          "es",
-          "et",
-          "fi",
-          "fr",
-          "hr",
-          "hu",
-          "it",
-          "lt",
-          "lv",
-          "mt",
-          "nl",
-          "pl",
-          "pt",
-          "ro",
-          "ru",
-          "sk",
-          "sl",
-          "sv",
-          "uk",
-        ]);
-        const supportedLanguages = selectedModel?.supported_languages;
-        const requiresSpeechLanguageReset =
-          (engine === "whisper" && /\.en$/i.test(modelName) && previousSpeechLanguage !== "en") ||
-          (engine === "parakeet" &&
-            (supportedLanguages
-              ? !supportedLanguages.includes(previousSpeechLanguage)
-              : (modelName.includes("-v2") && previousSpeechLanguage !== "en") ||
-                (!modelName.includes("-v2") &&
-                  !parakeetSupportedLanguages.has(previousSpeechLanguage))));
-
+        // The spoken language stays the user's choice; the Models section says
+        // when the new model cannot honour it (get_language_status).
         await saveSettings({
           current_model: modelName,
-          current_model_engine: engine,
-          ...(requiresSpeechLanguageReset ? { speech_language: "en" } : {}),
+          current_model_engine: selectedModel?.engine ?? "whisper",
         });
-
-        if (requiresSpeechLanguageReset) {
-          toast.info("Spoken language reset to English for the new model.");
-        }
       }}
       refreshModels={async () => {
         await loadModels();

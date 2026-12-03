@@ -1,5 +1,9 @@
 import { LanguageSelection } from "@/components/LanguageSelection";
+import { Button } from "@/components/settings/SettingsButton";
 import { Switch } from "@/components/settings/SettingsSwitch";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import type { LanguageAlternative, LanguageNotice } from "@/lib/language-status";
+import { Languages } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
 import { useSettings } from "@/contexts/SettingsContext";
 import { createLogger } from "@/lib/logger";
@@ -57,6 +61,9 @@ interface ModelOptionsProps {
   isEnglishOnlyModel: boolean;
   supportedLanguages?: readonly string[];
   onLanguageChange: (value: string) => void;
+  /** Why the selected source can't honour the language, and the one fix. */
+  languageNotice?: LanguageNotice | null;
+  onUseAlternative?: (alternative: LanguageAlternative) => void;
 }
 
 /** Options for the selected model, shown only where the model supports them. */
@@ -67,6 +74,8 @@ export function ModelOptions({
   isEnglishOnlyModel,
   supportedLanguages,
   onLanguageChange,
+  languageNotice,
+  onUseAlternative,
 }: ModelOptionsProps) {
   const { settings, updateSettings } = useSettings();
   const realtime = useRealtimeWords(engine, modelName);
@@ -112,6 +121,27 @@ export function ModelOptions({
           )
         }
       />
+      {languageNotice ? (
+        <Alert data-testid="language-notice" className="my-2.5">
+          <Languages />
+          <AlertTitle>{languageNotice.title}</AlertTitle>
+          <AlertDescription className="text-muted-foreground">
+            {languageNotice.description}
+            {languageNotice.action ? (
+              <Button
+                variant="outline"
+                size="sm"
+                className="mt-2"
+                onClick={() => {
+                  if (languageNotice.action) onUseAlternative?.(languageNotice.action.alternative);
+                }}
+              >
+                {languageNotice.action.label}
+              </Button>
+            ) : null}
+          </AlertDescription>
+        </Alert>
+      ) : null}
       {realtime.streams ? (
         <OptionRow
           title="Real-time words"
