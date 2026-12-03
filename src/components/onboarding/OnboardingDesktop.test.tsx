@@ -1563,8 +1563,10 @@ describe("OnboardingDesktop", () => {
           modelManagement={modelManagement as never}
         />,
       );
-      expect(screen.getByRole("alert")).toHaveTextContent("The download stopped.");
-      expect(screen.getByText("Parakeet · download stopped")).toBeInTheDocument();
+      expect(screen.getByRole("alert")).toHaveTextContent("The download stopped. The connection dropped. Check your internet and try again.");
+      expect(screen.getByText("Parakeet has to finish downloading before you can try it.")).toBeInTheDocument();
+      expect(screen.queryByText(/still downloading/)).not.toBeInTheDocument();
+      expect(screen.queryByText("Parakeet · download stopped")).not.toBeInTheDocument();
       expect(screen.queryByText(/connection reset/)).not.toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: /retry/i }));
       expect(modelManagement.downloadModel).toHaveBeenCalledTimes(2);

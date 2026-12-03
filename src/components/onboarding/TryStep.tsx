@@ -1,6 +1,7 @@
 import appIcon from "../../../src-tauri/icons/128x128@2x.png";
 import { PillPreview } from "@/components/discovery/PillPreview";
 import { FrameHeading, FrameKeys, PrimaryButton, QuietButton, SecondaryButton } from "@/components/onboarding/Frame";
+import { failureReason } from "@/components/onboarding/OfflinePreparationStatus";
 import type { PermissionStatus } from "@/components/onboarding/onboardingTypes";
 import { useFirstDictation, type FirstDictation } from "@/components/onboarding/useFirstDictation";
 import { isMacOS } from "@/lib/platform";
@@ -58,7 +59,9 @@ export function TryStep({
       <section className="flex w-[560px] flex-col items-center gap-[30px]">
         <FrameHeading
           title="Almost ready"
-          line={download
+          line={download?.error
+            ? `${download.model} has to finish downloading before you can try it.`
+            : download
             ? `${download.model} is still downloading. You can try it the moment it’s done.`
             : "Your engine isn’t connected yet. Go back to choose it again."}
         />
@@ -82,7 +85,7 @@ export function TryStep({
             </span>
             {download.error ? (
               <p role="alert" className="flex items-center justify-between gap-3 text-sm text-destructive">
-                The download stopped.
+                The download stopped. {failureReason(download.error)}
                 <SecondaryButton onClick={download.onRetry}>Retry</SecondaryButton>
               </p>
             ) : null}

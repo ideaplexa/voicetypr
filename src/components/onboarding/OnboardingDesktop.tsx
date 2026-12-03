@@ -120,7 +120,9 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   const downloading = preparation.name ? local.models[preparation.name] : undefined;
   const progress = preparation.name ? local.downloadProgress[preparation.name] : undefined;
   const downloadError = preparation.name ? local.downloadErrors[preparation.name] : undefined;
-  const chip = sourceType === "local" && downloading && CHIP_STEPS.includes(currentStep) ? (
+  // The chip follows a download that is running, stopped or done; the first try's own card replaces it there.
+  const chipShown = local.localReady ? true : (progress !== undefined || !!downloadError) && currentStep !== "try";
+  const chip = sourceType === "local" && downloading && CHIP_STEPS.includes(currentStep) && chipShown ? (
     local.localReady ? (
       <FrameChip icon={<CircleCheck aria-hidden="true" className="size-[13px] text-sage" />}>{downloading.display_name} is ready</FrameChip>
     ) : (
