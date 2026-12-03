@@ -336,15 +336,17 @@ export function useOnboardingDesktop({
   const [sourceRestored, setSourceRestored] = useState(false);
   useEffect(() => {
     let cancelled = false;
+    const changes = routeChanges.current;
     void invoke<string | null>("get_active_remote_server")
       .finally(() => {
         if (!cancelled) setSourceRestored(true);
       })
       .then((serverId) => {
-        // What the backend routes to is recorded whatever the radio shows meanwhile.
+        // What the backend routes to is recorded whatever the radio shows meanwhile: it is
+        // the route a failed selection falls back to, unless a route change came after the read.
         if (!cancelled) setAppliedPeer((known) => (known === undefined ? serverId ?? null : known));
+        if (!cancelled && changes === routeChanges.current) intendedRoute.current = serverId ?? null;
         if (!cancelled && serverId && sourceChoice.current === 0) {
-          intendedRoute.current = serverId;
           setActiveRemoteServerId(serverId);
           if (!sourceChosenByUser.current) {
             setSourceType("remote");
@@ -871,8 +873,10 @@ export function useOnboardingDesktop({
         // The only exit from Where that writes; placeWrites decides what, from the
         // backend's live state, so a route set elsewhere (the tray) is never missed.
         try {
-          // Settings as saved, else as this window last loaded them; the route is ended whatever it is.
-          const saved = (await invoke<AppSettings | null>("get_settings").catch(() => null)) ?? settings;
+          // Engine saves already queued land first, so the read below is what will be in force.
+          await updateSettings({});
+          // Settings as saved; the route is ended whatever it is.
+          const saved = (await invoke<AppSettings | null>("get_settings")) ?? settings;
           const inForce = saved ? appliedOf(appliedPeer ?? null, saved) : ({ known: false } as const);
           for (const write of placeWrites("continue", sourceType, inForce)) {
             if (write === "stop-cloud") await updateSettings({ current_model: "", current_model_engine: "whisper" });
