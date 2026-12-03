@@ -2,7 +2,7 @@ import { PageHeader, SettingsPage } from "@/components/settings/settings-ui";
 import { useLicense } from "@/contexts/LicenseContext";
 import { ask } from "@tauri-apps/plugin-dialog";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LicenseKeyDialog } from "@/components/LicenseKeyDialog";
 import { ActivateLicenseCard } from "@/components/sections/ActivateLicenseCard";
 import { LicenseStatusCard } from "@/components/sections/LicenseStatusCard";
@@ -44,12 +44,13 @@ export function AccountSection({ embedded = false }: { embedded?: boolean } = {}
     }
   };
 
-  const isUnlicensed =
-    !isLoading &&
-    (!status ||
-      status.status === "expired" ||
-      status.status === "none" ||
-      status.status === "trial");
+  const isUnlicensed = status ? status.status !== "licensed" : !isLoading;
+
+  // Opening the page rechecks the licence once, so it shows what recording sees now.
+  const recheckOnOpen = useRef(checkStatus);
+  useEffect(() => {
+    void recheckOnOpen.current();
+  }, []);
 
   return (
     <SettingsPage

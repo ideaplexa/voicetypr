@@ -134,6 +134,14 @@ describe("AccountSection license verification", () => {
     );
   });
 
+  it("rechecks the licence once when the page opens", () => {
+    const checkStatus = vi.fn();
+    mockUseLicense.mockReturnValue({ ...mockUseLicense(), status: { status: "expired" }, checkStatus });
+    const view = render(<AccountSection />);
+    view.rerender(<AccountSection />);
+    expect(checkStatus).toHaveBeenCalledTimes(1);
+  });
+
   it("shows a lifetime plan without expiry and retries status collection", () => {
     const checkStatus = vi.fn();
     const view = render(<AccountSection />);

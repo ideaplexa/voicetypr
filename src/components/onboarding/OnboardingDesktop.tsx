@@ -75,6 +75,12 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     if ((currentStep === "buy" || currentStep === "trial") && licensed) goTo("done");
   }, [currentStep, licensed, goTo]);
 
+  // Reaching Buy rechecks the licence, so a status that changed since launch is what the step shows.
+  const onPaidStep = currentStep === "buy" || currentStep === "trial";
+  useEffect(() => {
+    if (onPaidStep && !licenseCheckFailed) void onRecheckLicense?.();
+  }, [onPaidStep, licenseCheckFailed, onRecheckLicense]);
+
   // The user's saved choice; a fresh install starts with it on (set in Rust at startup).
   const builtinChosen = settings?.builtin_polish_enabled === true;
   const ownReady = polishStatus?.own_provider_ready === true;

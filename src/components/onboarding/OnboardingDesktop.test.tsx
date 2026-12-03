@@ -1943,6 +1943,14 @@ describe("OnboardingDesktop", () => {
       expect(await screen.findByRole("textbox", { name: "Licence key" })).toBeInTheDocument();
     });
 
+    it("rechecks the licence on reaching Buy, so a status that changed since launch is shown", async () => {
+      const recheck = vi.fn().mockResolvedValue(undefined);
+      const user = userEvent.setup();
+      renderOnboarding({ licenseStatus: { status: "none" }, onRecheckLicense: recheck, onStartTrial: vi.fn() });
+      await reachPaid(user);
+      await waitFor(() => expect(recheck).toHaveBeenCalledTimes(1));
+    });
+
     it("offers a recheck instead of Buy when the licence check failed, without saying the trial ended", async () => {
       const recheck = vi.fn().mockResolvedValue(undefined);
       const user = userEvent.setup();
