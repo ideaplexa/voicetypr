@@ -131,9 +131,14 @@ export function useOnboardingDesktop({
   const [hotkeyHydrated, setHotkeyHydrated] = useState(() => Boolean(settings?.hotkey));
   const [previousSettings, setPreviousSettings] = useState(settings);
   const sourceChosenByUser = useRef(false);
+  // A privacy box is written only when its stored value was read or the user set
+  // it, so an unread opt-out is never overwritten with the default-on state.
+  const consentLoaded = useRef(false);
+  const consentTouched = useRef({ telemetry: false, analytics: false });
 
   // Hydrate persisted consent so a relaunched onboarding cannot silently
-  // overwrite a previously stored opt-out with the default-on state.
+  // overwrite a previously stored opt-out with the default-on state. A box the
+  // user already changed keeps the user's choice.
   useEffect(() => {
     let cancelled = false;
     Promise.all([
@@ -142,11 +147,12 @@ export function useOnboardingDesktop({
     ])
       .then(([telemetry, analytics]) => {
         if (cancelled) return;
-        setTelemetryOptIn(telemetry.enabled);
-        setAnalyticsOptIn(analytics.enabled);
+        if (!consentTouched.current.telemetry) setTelemetryOptIn(telemetry.enabled);
+        if (!consentTouched.current.analytics) setAnalyticsOptIn(analytics.enabled);
+        consentLoaded.current = true;
       })
       .catch((error) => {
-        log.error("Failed to read stored privacy choices:", error);
+        log.error(`Failed to read stored privacy choices (${describeSaveError(error).kind})`);
       });
     return () => {
       cancelled = true;
@@ -322,13 +328,21 @@ export function useOnboardingDesktop({
   useEffect(() => {
     if (!settings || hotkeyHydrated) return;
     let cancelled = false;
+    const draft = hotkeyDraft.current;
     void invoke<ShortcutSettings>("get_shortcut_settings")
       .then((shortcutSettings) => {
         if (cancelled) return;
+        // A choice the user made while this read ran wins over the stored one.
+        if (draft !== hotkeyDraft.current) {
+          setHotkeyHydrated(true);
+          return;
+        }
         const primary = findActivePrimaryBinding(shortcutSettings.bindings);
         if (primary?.modifier && isWindows) {
-          // Setup does not offer a lone modifier on Windows; start from the default.
+          // Setup does not offer a lone modifier on Windows; start from the default
+          // in the same mode.
           setHotkey(DEFAULT_HOTKEY);
+          setHoldToTalk(primary.action === "hold_to_record");
         } else if (primary?.modifier) {
           setCapturedBareModifier(primary.modifier);
           setHotkey("");
@@ -340,8 +354,10 @@ export function useOnboardingDesktop({
       })
       .catch((error) => {
         if (cancelled) return;
-        log.error("[OnboardingDesktop] Failed to restore configured hotkey:", error);
-        setHotkey("Alt+Space");
+        log.error(
+          `[OnboardingDesktop] Failed to restore configured hotkey (${describeSaveError(error).kind})`,
+        );
+        if (draft === hotkeyDraft.current) setHotkey("Alt+Space");
         setHotkeyHydrated(true);
       });
     return () => {
@@ -588,6 +604,15 @@ export function useOnboardingDesktop({
     await updateSettings({ transcription_acceleration: checked ? "auto" : "cpu" });
   };
 
+  const saveConsent = async () => {
+    if (consentLoaded.current || consentTouched.current.telemetry) {
+      await invoke("set_telemetry_consent", { enabled: telemetryOptIn });
+    }
+    if (consentLoaded.current || consentTouched.current.analytics) {
+      await invoke("set_product_analytics_consent", { enabled: analyticsOptIn });
+    }
+  };
+
   const completeOnboarding = async (): Promise<boolean> => {
     setIsSavingCompletion(true);
     onCompletionStart?.();
@@ -597,10 +622,7 @@ export function useOnboardingDesktop({
       // settings context updates optimistically, so setting onboarding_completed
       // first would mount the main app's consent dialog while these writes were
       // still pending. That dialog would then retain the old default-on state.
-      await invoke("set_telemetry_consent", { enabled: telemetryOptIn });
-      await invoke("set_product_analytics_consent", {
-        enabled: analyticsOptIn,
-      });
+      await saveConsent();
       privacySaved = true;
 
       await updateSettings({ onboarding_completed: true }, { publishAfterSave: true });
@@ -662,7 +684,7 @@ export function useOnboardingDesktop({
       if (!disposed && payload === expectedBindingId) setHotkeyCheck("heard");
     });
     void heard
-      .then(arm)
+      .then(() => (disposed ? undefined : arm()))
       .then(() => {
         if (disposed) return;
         setHotkeyCheck((current) => (current === "arming" ? "waiting" : current));
@@ -679,6 +701,7 @@ export function useOnboardingDesktop({
   }, [checkingHotkey, expectedBindingId]);
 
   const handleNext = async () => {
+    if (isLeavingSetup) return;
     try {
       if (currentStep === "welcome") {
         setCurrentStep("source");
@@ -756,7 +779,7 @@ export function useOnboardingDesktop({
   // keepMode: the check was never satisfied, so only the key changes and the
   // chosen Hold to talk mode stays.
   const continueWithDefaultHotkey = async ({ keepMode = false }: { keepMode?: boolean } = {}) => {
-    if (hotkeySaveInFlight.current) return;
+    if (hotkeySaveInFlight.current || isLeavingSetup) return;
     const keepHold = keepMode && holdToTalk;
     hotkeySaveInFlight.current = true;
     setIsSavingHotkey(true);
@@ -802,8 +825,7 @@ export function useOnboardingDesktop({
   const openAnyway = async () => {
     setIsSavingCompletion(true);
     try {
-      await invoke("set_telemetry_consent", { enabled: telemetryOptIn });
-      await invoke("set_product_analytics_consent", { enabled: analyticsOptIn });
+      await saveConsent();
     } catch (error) {
       log.error(`Saving privacy choices failed (${describeSaveError(error).kind})`);
       setCanOpenAnyway(false);
@@ -817,19 +839,37 @@ export function useOnboardingDesktop({
 
   // Leaves setup for the app now. Setup is not marked finished, so it shows
   // again at the next launch, as an unfinished setup always has. The app always
-  // has a hotkey: with none saved, the default is saved first. Privacy choices
-  // are saved only from the last step, where they are on screen; before that the
-  // app asks for them itself.
+  // has a hotkey: with none saved, the default is saved first. It is offered
+  // before the last step only, so privacy choices are never saved here; the app
+  // asks for them itself.
   const finishLater = async () => {
     if (isLeavingSetup || isSavingCompletion || hotkeySaveInFlight.current) return;
-    if (currentStep === "success") {
-      await openAnyway();
-      return;
-    }
     setIsLeavingSetup(true);
+    hotkeySaveInFlight.current = true;
     try {
+      // A choice made on the hotkey step but not yet checked is kept, not dropped.
+      let keptChoice = false;
+      if (
+        currentStep === "hotkey" &&
+        hotkeyCheck === "off" &&
+        hotkeyDraft.current > 0 &&
+        (hotkey || capturedBareModifier)
+      ) {
+        try {
+          await saveHotkeySettings();
+          keptChoice = true;
+        } catch (error) {
+          log.error(
+            `[OnboardingDesktop] Saving the chosen hotkey before leaving setup failed (${describeSaveError(error).kind})`,
+          );
+        }
+      }
       const shortcuts = await invoke<ShortcutSettings>("get_shortcut_settings");
-      if (!settings?.hotkey && !findActivePrimaryBinding(shortcuts?.bindings ?? [])) {
+      if (
+        !keptChoice &&
+        !settings?.hotkey &&
+        !findActivePrimaryBinding(shortcuts?.bindings ?? [])
+      ) {
         await invoke("set_global_shortcut", { shortcut: DEFAULT_HOTKEY });
         await updateSettings({ hotkey: DEFAULT_HOTKEY });
       }
@@ -839,6 +879,7 @@ export function useOnboardingDesktop({
         `[OnboardingDesktop] Saving a hotkey before leaving setup failed (${describeSaveError(error).kind})`,
       );
     } finally {
+      hotkeySaveInFlight.current = false;
       setIsLeavingSetup(false);
     }
     onOpenAnyway();
@@ -972,7 +1013,7 @@ export function useOnboardingDesktop({
     stepError: isEditingHotkey ? null : stepError,
     isSavingHotkey,
     onContinueWithDefaultHotkey: () => {
-      void continueWithDefaultHotkey({});
+      void continueWithDefaultHotkey({ keepMode: true });
     },
     isReportOpen,
     onReportOpenChange: setIsReportOpen,
@@ -1012,8 +1053,14 @@ export function useOnboardingDesktop({
     telemetryOptIn,
     analyticsOptIn,
     isSavingCompletion,
-    onTelemetryChange: setTelemetryOptIn,
-    onAnalyticsChange: setAnalyticsOptIn,
+    onTelemetryChange: (checked: boolean) => {
+      consentTouched.current.telemetry = true;
+      setTelemetryOptIn(checked);
+    },
+    onAnalyticsChange: (checked: boolean) => {
+      consentTouched.current.analytics = true;
+      setAnalyticsOptIn(checked);
+    },
     completeOnboarding,
     onOpenAnyway: canOpenAnyway
       ? () => {

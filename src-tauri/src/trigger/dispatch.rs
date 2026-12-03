@@ -1,13 +1,14 @@
 //! Route `keytrigger::TriggerEvent`s to the shared shortcut dispatch path.
 
 use std::collections::HashSet;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use keytrigger::{KeyPhase, TriggerEvent};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::commands::shortcuts::ShortcutAction;
 use crate::state::app_state::AppState;
+use crate::trigger::EngineBinding;
 
 /// How long one arm of the setup hotkey check lasts. The hotkey step re-arms
 /// while it waits, so a disarm that never arrives cannot keep recording blocked.
@@ -42,6 +43,15 @@ fn hotkey_check_takes(
     }
 }
 
+/// A binding removed or changed while the check held its press will never send
+/// that release through the same binding, so its claim must not outlive it: a
+/// restored binding with the same id would otherwise lose its next release.
+pub(crate) fn forget_retired_claims(claimed: &mut HashSet<String>, retired: &[EngineBinding]) {
+    for binding in retired {
+        claimed.remove(&binding.id);
+    }
+}
+
 /// Armed means a fresh arm from the setup window while that window is on screen,
 /// so closing setup to the tray gives the shortcut back to the recorder.
 fn hotkey_check_armed(app: &AppHandle, app_state: &AppState) -> bool {
@@ -60,6 +70,17 @@ fn hotkey_check_armed(app: &AppHandle, app_state: &AppState) -> bool {
 /// Invoked on the engine dispatcher thread for every emitted trigger event.
 pub fn on_engine_event(app: &AppHandle, ev: TriggerEvent) {
     let app_state = app.state::<AppState>();
+
+    if ev.phase == KeyPhase::Released {
+        let held_by_check = app_state
+            .hotkey_check_claimed
+            .lock()
+            .map(|mut claimed| claimed.remove(&ev.id))
+            .unwrap_or(false);
+        if held_by_check {
+            return;
+        }
+    }
 
     let binding = match app_state.engine_bindings.lock() {
         Ok(guard) => guard.iter().find(|b| b.id == ev.id).cloned(),
@@ -119,6 +140,7 @@ pub fn on_engine_event(app: &AppHandle, ev: TriggerEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::shortcuts::ShortcutTrigger;
 
     const TOGGLE: ShortcutAction = ShortcutAction::ToggleRecording;
     const HOLD: ShortcutAction = ShortcutAction::HoldToRecord;
@@ -201,6 +223,39 @@ mod tests {
             TOGGLE,
             KeyPhase::Released,
             "primary",
+            false,
+            &mut claimed
+        ));
+    }
+
+    #[test]
+    fn retired_claim_leaves_the_restored_bindings_next_press_with_the_recorder() {
+        let id = "onboarding-primary-hold";
+        let mut claimed = HashSet::new();
+        assert!(hotkey_check_takes(
+            HOLD,
+            KeyPhase::Pressed,
+            id,
+            true,
+            &mut claimed
+        ));
+        let retired = EngineBinding {
+            id: id.to_string(),
+            action: HOLD,
+            trigger: ShortcutTrigger::Hold,
+        };
+        forget_retired_claims(&mut claimed, &[retired]);
+        assert!(!hotkey_check_takes(
+            HOLD,
+            KeyPhase::Pressed,
+            id,
+            false,
+            &mut claimed
+        ));
+        assert!(!hotkey_check_takes(
+            HOLD,
+            KeyPhase::Released,
+            id,
             false,
             &mut claimed
         ));

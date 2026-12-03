@@ -75,13 +75,36 @@ describe("lone modifier refusal", () => {
     expect(ctx.setPendingHotkey).toHaveBeenLastCalledWith(expect.stringMatching(/\+Shift\+Space$/));
     expect(ctx.setValidationError).toHaveBeenLastCalledWith("");
   });
-  it("keeps waiting when a key whose press it never saw is released", () => {
-    const ctx = context(true);
-    handleHotkeyKeyDown(
-      new KeyboardEvent("keydown", { key: "Control", code: "ControlLeft", ctrlKey: true }),
-      ctx,
-    );
-    handleHotkeyKeyUp(new KeyboardEvent("keyup", { key: " ", code: "Space" }), ctx);
-    expect(ctx.setValidationError).not.toHaveBeenCalledWith(expect.stringMatching(/on its own/));
-  });
+  for (const order of [
+    ["Shift", "Control"],
+    ["Control", "Shift"],
+  ]) {
+    it(`accepts a shortcut whose key press the system took, releasing ${order.join(" then ")}`, () => {
+      const ctx = context(true);
+      handleHotkeyKeyDown(
+        new KeyboardEvent("keydown", { key: "Control", code: "ControlLeft", ctrlKey: true }),
+        ctx,
+      );
+      handleHotkeyKeyDown(
+        new KeyboardEvent("keydown", {
+          key: "Shift",
+          code: "ShiftLeft",
+          ctrlKey: true,
+          shiftKey: true,
+        }),
+        ctx,
+      );
+      handleHotkeyKeyUp(
+        new KeyboardEvent("keyup", { key: " ", code: "Space", ctrlKey: true, shiftKey: true }),
+        ctx,
+      );
+      for (const key of order) {
+        handleHotkeyKeyUp(new KeyboardEvent("keyup", { key, code: `${key}Left` }), ctx);
+      }
+      expect(ctx.setValidationError).not.toHaveBeenCalledWith(expect.stringMatching(/on its own/));
+      expect(ctx.setPendingHotkey).toHaveBeenLastCalledWith(
+        expect.stringMatching(/\+Shift\+Space$/),
+      );
+    });
+  }
 });

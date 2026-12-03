@@ -62,6 +62,9 @@ pub fn apply_engine_bindings(app: &AppHandle, bindings: &[ShortcutBinding]) {
             Vec::new()
         }
     };
+    if let Ok(mut claimed) = app_state.hotkey_check_claimed.lock() {
+        super::dispatch::forget_retired_claims(&mut claimed, &needs_release);
+    }
     for binding in &needs_release {
         crate::recording::hotkeys::dispatch_action(
             app,

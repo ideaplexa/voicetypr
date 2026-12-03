@@ -36,11 +36,9 @@ export function AppContainer() {
   }, []);
   const [forceShowOnboarding, setForceShowOnboarding] = useState(false);
   const { settings, refreshSettings } = useSettings();
-  // Set when finishing setup could not be saved and the user opened the app anyway.
+  // Set when the user left setup for the app without finishing it; it lasts
+  // until setup is finished or the app restarts.
   const [openedWithoutFinishing, setOpenedWithoutFinishing] = useState(false);
-  if (openedWithoutFinishing && settings?.onboarding_completed === true) {
-    setOpenedWithoutFinishing(false);
-  }
   const { checkAccessibilityPermission, checkMicrophonePermission } = useReadiness();
   const modelAvailability = useModelAvailabilityContext();
 
@@ -99,6 +97,7 @@ export function AppContainer() {
           onCompletionStart={markOnboardingCompletionStarted}
           onCompletionError={clearOnboardingCompletionMarker}
           onComplete={() => {
+            setOpenedWithoutFinishing(false);
             setForceShowOnboarding(false);
             refreshSettings();
             void modelAvailability.checkModels();

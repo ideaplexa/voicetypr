@@ -129,8 +129,8 @@ export function useRecordingHotkey() {
         setPendingHotkey("");
         setPendingBareModifier(null);
         toast.success("Hotkey updated successfully!");
-      } catch (err) {
-        log.error("Failed to save bare modifier hotkey:", err);
+      } catch {
+        log.error("Failed to save bare modifier hotkey");
         toast.error("Failed to save hotkey. Please try again.");
       }
     } else if (pendingHotkey) {

@@ -125,11 +125,13 @@ export function StepErrorAlert({
 
 /** The fixed setup footer: leave setup for now on the left, tell us on the right. */
 export function SetupFooterLinks({
+  showFinishLater,
   onFinishLater,
   finishLaterDisabled,
   onReportProblem,
   showReportProblem,
 }: {
+  showFinishLater: boolean;
   onFinishLater: () => void;
   finishLaterDisabled: boolean;
   onReportProblem: () => void;
@@ -137,15 +139,19 @@ export function SetupFooterLinks({
 }) {
   return (
     <footer className="mx-auto flex w-full max-w-5xl items-center justify-between gap-4 px-8 pb-5">
-      <Button
-        variant="link"
-        size="sm"
-        className="h-auto px-0 text-muted-foreground"
-        disabled={finishLaterDisabled}
-        onClick={onFinishLater}
-      >
-        Finish later
-      </Button>
+      {showFinishLater ? (
+        <Button
+          variant="link"
+          size="sm"
+          className="h-auto px-0 text-muted-foreground"
+          disabled={finishLaterDisabled}
+          onClick={onFinishLater}
+        >
+          Finish later
+        </Button>
+      ) : (
+        <span />
+      )}
       {showReportProblem ? (
         <Button
           variant="link"

@@ -175,6 +175,9 @@ beforeEach(() => {
       case "set_active_remote_server":
       case "set_global_shortcut":
         return Promise.resolve(true);
+      case "get_telemetry_status":
+      case "get_product_analytics_status":
+        return Promise.resolve({ enabled: true });
       default:
         return Promise.resolve(null);
     }
@@ -842,7 +845,7 @@ describe("OnboardingDesktop", () => {
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith("arm_hotkey_check", { armed: true }),
     );
-    expect(invokeMock).not.toHaveBeenCalledWith("start_recording", expect.anything());
+    expect(invokeMock.mock.calls.map(([command]) => command)).not.toContain("start_recording");
 
     await user.click(screen.getByRole("button", { name: /continue with/i }));
 
@@ -1254,14 +1257,27 @@ describe("setup footer links", () => {
     }
   }
 
-  it.each(stepsInOrder)("shows Finish later and Report a problem on the %s step", async (step) => {
+  it.each(stepsInOrder.filter((step) => step !== "success"))(
+    "shows Finish later and Report a problem on the %s step",
+    async (step) => {
+      const user = userEvent.setup();
+      renderOnboarding();
+      await goTo(user, step);
+      expectBothLinksOnce();
+
+      await user.click(screen.getByRole("button", { name: /^report a problem$/i }));
+      expect(await screen.findByText("Report a problem form")).toBeInTheDocument();
+    },
+  );
+
+  it("leaves the last step one way out, with Report a problem still in the footer", async () => {
     const user = userEvent.setup();
     renderOnboarding();
-    await goTo(user, step);
-    expectBothLinksOnce();
+    await goTo(user, "success");
 
-    await user.click(screen.getByRole("button", { name: /^report a problem$/i }));
-    expect(await screen.findByText("Report a problem form")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^finish later$/i })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /^report a problem$/i })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: /start using voicetypr/i })).toBeInTheDocument();
   });
 
   it.each(stepsInOrder.filter((step) => step !== "success"))(
@@ -1274,24 +1290,66 @@ describe("setup footer links", () => {
       await user.click(screen.getByRole("button", { name: /^finish later$/i }));
 
       await waitFor(() => expect(onOpenAnywayMock).toHaveBeenCalledTimes(1));
-      expect(invokeMock).not.toHaveBeenCalledWith("set_telemetry_consent", expect.anything());
-      expect(updateSettingsMock).not.toHaveBeenCalledWith(
-        expect.objectContaining({ onboarding_completed: true }),
-        expect.anything(),
-      );
+      const commands = invokeMock.mock.calls.map(([command]) => command);
+      expect(commands).not.toContain("set_telemetry_consent");
+      expect(commands).not.toContain("set_product_analytics_consent");
+      expect(
+        updateSettingsMock.mock.calls.some(([patch]) => patch?.onboarding_completed === true),
+      ).toBe(false);
     },
   );
 
-  it("Finish later on the last step saves the privacy choices on screen first", async () => {
+  it("finishing setup keeps stored privacy choices it has not read yet", async () => {
     const user = userEvent.setup();
+    const base = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation((command: string, args?: unknown) =>
+      command === "get_telemetry_status" || command === "get_product_analytics_status"
+        ? new Promise(() => undefined)
+        : base?.(command, args),
+    );
+    renderOnboarding();
+    await goTo(user, "success");
+
+    await user.click(screen.getByRole("button", { name: /start using voicetypr/i }));
+
+    await waitFor(() =>
+      expect(updateSettingsMock).toHaveBeenCalledWith(
+        expect.objectContaining({ onboarding_completed: true }),
+        expect.anything(),
+      ),
+    );
+    const commands = invokeMock.mock.calls.map(([command]) => command);
+    expect(commands).not.toContain("set_telemetry_consent");
+    expect(commands).not.toContain("set_product_analytics_consent");
+  });
+
+  it("keeps a privacy choice made before the stored ones finish loading", async () => {
+    const user = userEvent.setup();
+    const base = invokeMock.getMockImplementation();
+    let loadStored: (() => void) | undefined;
+    const stored = new Promise<void>((resolve) => {
+      loadStored = resolve;
+    });
+    invokeMock.mockImplementation((command: string, args?: unknown) =>
+      command === "get_telemetry_status" || command === "get_product_analytics_status"
+        ? stored.then(() => ({ enabled: true }))
+        : base?.(command, args),
+    );
     renderOnboarding();
     await goTo(user, "success");
 
     await user.click(screen.getByRole("checkbox", { name: /usage analytics/i }));
-    await user.click(screen.getByRole("button", { name: /^finish later$/i }));
+    await act(async () => {
+      loadStored?.();
+      await stored;
+    });
+    expect(screen.getByRole("checkbox", { name: /usage analytics/i })).not.toBeChecked();
 
-    await waitFor(() => expect(onOpenAnywayMock).toHaveBeenCalledTimes(1));
-    expect(invokeMock).toHaveBeenCalledWith("set_product_analytics_consent", { enabled: false });
+    await user.click(screen.getByRole("button", { name: /start using voicetypr/i }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("set_product_analytics_consent", { enabled: false }),
+    );
+    expect(invokeMock).toHaveBeenCalledWith("set_telemetry_consent", { enabled: true });
   });
 
   it("Finish later saves the default hotkey first when none is saved", async () => {

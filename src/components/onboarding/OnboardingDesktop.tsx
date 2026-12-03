@@ -166,6 +166,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
       </main>
 
       <SetupFooterLinks
+        showFinishLater={!onSuccessStep}
         onFinishLater={onFinishLater}
         finishLaterDisabled={isLeavingSetup || isSavingCompletion || isSavingHotkey}
         onReportProblem={() => onReportOpenChange(true)}

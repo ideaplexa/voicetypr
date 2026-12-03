@@ -258,10 +258,14 @@ export function handleHotkeyKeyUp(e: KeyboardEvent, ctx: HotkeyCaptureHandlerCon
     }
     // ─────────────────────────────────────────────────────────────────
 
-    // Only a released modifier ends a lone-modifier attempt. A key whose press
-    // never reached this field (the native hook can take it) keeps waiting.
+    // Only a released modifier ends a lone-modifier attempt. The Windows hook
+    // takes the press of a key that completes a registered shortcut, so only its
+    // release arrives here; that release stands for the press it lost.
     if (ctx.refuseBareModifier && regularKeys.length === 0) {
-      if (!["Control", "Shift", "Alt", "Meta"].includes(e.key)) return;
+      if (!["Control", "Shift", "Alt", "Meta"].includes(e.key)) {
+        handleHotkeyKeyDown(e, ctx);
+        return;
+      }
       ctx.setValidationError(bareModifierRefusal(modifiers));
       ctx.setPendingHotkey("");
       ctx.setKeys(new Set());
