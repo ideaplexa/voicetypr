@@ -617,6 +617,8 @@ describe("OnboardingDesktop", () => {
           return Promise.resolve([]);
         case "get_shortcut_settings":
           return Promise.resolve({ bindings: [extraTap, existingHold] });
+        case "apply_dictation_place":
+          return Promise.resolve({ failed: null, peer: null, cloud: false, model: "base.en", engine: "whisper" });
         case "set_active_remote_server":
         case "set_global_shortcut":
         case "update_shortcut_settings":
