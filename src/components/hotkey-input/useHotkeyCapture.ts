@@ -17,6 +17,7 @@ export function useHotkeyCapture({
   validationRules = ValidationPresets.standard(),
   onEditingChange,
   allowBareModifier = false,
+  refuseBareModifier = false,
   onBareModifier,
   inline = false,
 }: HotkeyInputProps) {
@@ -62,6 +63,7 @@ export function useHotkeyCapture({
       onChangeRef,
       onBareModifierRef,
       allowBareModifier,
+      refuseBareModifier,
       inline,
       setKeys,
       setValidationError,
@@ -80,7 +82,7 @@ export function useHotkeyCapture({
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("keyup", handleKeyUp);
     };
-  }, [mode, allowBareModifier, inline]);
+  }, [mode, allowBareModifier, refuseBareModifier, inline]);
 
   const handleSave = useCallback(() => {
     // ── Bare modifier save ────────────────────────────────────────────────

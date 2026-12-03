@@ -17,6 +17,9 @@ export interface HotkeyInputProps {
   /** When true, a lone side-specific modifier (e.g. Right-Option) is accepted as a
    *  valid selection and reported via onBareModifier instead of onChange. */
   allowBareModifier?: boolean;
+  /** When true (and bare modifiers are not allowed), releasing a modifier on its
+   *  own shows a line saying what to press instead. */
+  refuseBareModifier?: boolean;
   /** Called when the user confirms a bare modifier selection. */
   onBareModifier?: (spec: BareModifierSpec) => void;
   /** When true, render as a bare always-capturing field — no internal display/edit

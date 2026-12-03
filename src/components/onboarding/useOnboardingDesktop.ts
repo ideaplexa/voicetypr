@@ -2,6 +2,7 @@ import type { BareModifierSpec } from "@/components/HotkeyInput";
 import {
   DEFAULT_HOTKEY,
   isRemoteServerOnline,
+  type HotkeyCheck,
   type DiscoveredRemoteServer,
   type OnboardingDesktopProps,
   type PermissionState,
@@ -17,6 +18,7 @@ import { createLogger } from "@/lib/logger";
 import { isMacOS } from "@/lib/platform";
 import { findActivePrimaryBinding } from "@/lib/shortcut-display";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type {
@@ -117,6 +119,8 @@ export function useOnboardingDesktop({
   const [isReportOpen, setIsReportOpen] = useState(false);
   const [canOpenAnyway, setCanOpenAnyway] = useState(false);
   const [isSavingHotkey, setIsSavingHotkey] = useState(false);
+  // After a save the step asks for one real press of the shortcut.
+  const [hotkeyCheck, setHotkeyCheck] = useState<HotkeyCheck>("off");
   const hotkeySaveInFlight = useRef(false);
   const [cloudModelSetup, setCloudModelSetup] = useState<string | null>(null);
   const [isSavingCloudKey, setIsSavingCloudKey] = useState(false);
@@ -620,6 +624,49 @@ export function useOnboardingDesktop({
     }
   };
 
+  const usesDefaultHotkey = !capturedBareModifier && hotkey === DEFAULT_HOTKEY;
+
+  // The check listens on the real trigger path: while armed, the backend reports
+  // the recording shortcut as heard instead of recording. It stays armed for the
+  // rest of the step so a second press never starts a recording here, and is
+  // re-armed before the backend's two-minute expiry.
+  const checkingHotkey = currentStep === "hotkey" && hotkeyCheck !== "off";
+  useEffect(() => {
+    if (!checkingHotkey) return;
+    let disposed = false;
+    let rearm: number | undefined;
+    const disarm = () => {
+      window.clearInterval(rearm);
+      void invoke("arm_hotkey_check", { armed: false }).catch(() => undefined);
+    };
+    const arm = () =>
+      invoke("arm_hotkey_check", { armed: true }).catch((error) => {
+        log.error(
+          `[OnboardingDesktop] Arming the hotkey check failed (${describeSaveError(error).kind})`,
+        );
+        disarm();
+      });
+    const heard = listen("hotkey-check-heard", () => {
+      if (!disposed) setHotkeyCheck("heard");
+    });
+    void heard
+      .then(() => {
+        if (disposed) return;
+        void arm();
+        rearm = window.setInterval(() => void arm(), 60_000);
+      })
+      .catch((error) => {
+        log.error(
+          `[OnboardingDesktop] Listening for the hotkey check failed (${describeSaveError(error).kind})`,
+        );
+      });
+    return () => {
+      disposed = true;
+      disarm();
+      void heard.then((unlisten) => unlisten()).catch(() => undefined);
+    };
+  }, [checkingHotkey]);
+
   const handleNext = async () => {
     try {
       if (currentStep === "welcome") {
@@ -656,6 +703,16 @@ export function useOnboardingDesktop({
       }
 
       if (currentStep === "hotkey") {
+        if (hotkeyCheck !== "off") {
+          // A shortcut nobody pressed is swapped for the default, unless it is the default.
+          if (hotkeyCheck === "heard" || usesDefaultHotkey) {
+            setHotkeyCheck("off");
+            setCurrentStep("success");
+          } else {
+            await continueWithDefaultHotkey();
+          }
+          return;
+        }
         if (hotkeySaveInFlight.current) return;
         hotkeySaveInFlight.current = true;
         setIsSavingHotkey(true);
@@ -671,7 +728,7 @@ export function useOnboardingDesktop({
           setIsSavingHotkey(false);
         }
         setStepError(null);
-        setCurrentStep("success");
+        setHotkeyCheck("waiting");
         return;
       }
     } catch (error) {
@@ -719,6 +776,7 @@ export function useOnboardingDesktop({
     setHotkey(saved);
     setCapturedBareModifier(null);
     setHoldToTalk(false);
+    setHotkeyCheck("off");
     setStepError(null);
     setCurrentStep("success");
   };
@@ -744,6 +802,7 @@ export function useOnboardingDesktop({
   const handleBack = () => {
     const previousIndex = currentIndex - 1;
     if (previousIndex >= 0) {
+      setHotkeyCheck("off");
       setStepError(null);
       setCurrentStep(steps[previousIndex]);
     }
@@ -861,6 +920,8 @@ export function useOnboardingDesktop({
     hotkey,
     holdToTalk,
     capturedBareModifier,
+    hotkeyCheck,
+    usesDefaultHotkey,
     // Hidden while the hotkey editor captures keys, so Report a problem never
     // opens behind an editor that swallows typing.
     stepError: isEditingHotkey ? null : stepError,
@@ -873,18 +934,26 @@ export function useOnboardingDesktop({
     onHotkeyChange: (value: string) => {
       setHotkey(value);
       setCapturedBareModifier(null);
+      setHotkeyCheck("off");
       setStepError(null);
     },
     onEditingChange: (editing: boolean) => {
       setIsEditingHotkey(editing);
-      if (editing) setStepError(null);
+      if (editing) {
+        setHotkeyCheck("off");
+        setStepError(null);
+      }
     },
     onBareModifier: (spec: BareModifierSpec) => {
       setCapturedBareModifier(spec);
       setHotkey("");
+      setHotkeyCheck("off");
       setStepError(null);
     },
-    onHoldToTalkChange: setHoldToTalk,
+    onHoldToTalkChange: (checked: boolean) => {
+      setHoldToTalk(checked);
+      setHotkeyCheck("off");
+    },
     telemetryOptIn,
     analyticsOptIn,
     isSavingCompletion,

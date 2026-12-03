@@ -351,7 +351,9 @@ use commands::{
     },
     reset::reset_app_data,
     settings::*,
-    shortcuts::{get_shortcut_settings, list_shortcut_actions, update_shortcut_settings},
+    shortcuts::{
+        arm_hotkey_check, get_shortcut_settings, list_shortcut_actions, update_shortcut_settings,
+    },
     stt::{
         cleanup_soniox_storage, clear_stt_key_cache, get_soniox_storage_counts, validate_stt_key,
     },
@@ -1668,6 +1670,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             set_global_shortcut,
             get_shortcut_settings,
             update_shortcut_settings,
+            arm_hotkey_check,
             list_shortcut_actions,
             get_supported_languages,
             set_model_from_tray,

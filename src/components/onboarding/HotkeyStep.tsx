@@ -8,18 +8,22 @@ import {
   DEFAULT_HOTKEY,
   formatBareModifierLabel,
   ONBOARDING_HOTKEY_VALIDATION,
+  type HotkeyCheck,
 } from "@/components/onboarding/onboardingTypes";
+import { isWindows } from "@/lib/platform";
 import { formatPrimaryHotkeyLabel } from "@/lib/shortcut-display";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
-import { Info, Keyboard } from "lucide-react";
+import { Check, Info, Keyboard } from "lucide-react";
 
 export function HotkeyStep({
   hotkey,
   holdToTalk,
   capturedBareModifier,
+  hotkeyCheck,
+  usesDefaultHotkey,
   onHotkeyChange,
   onEditingChange,
   onBareModifier,
@@ -35,6 +39,8 @@ export function HotkeyStep({
   hotkey: string;
   holdToTalk: boolean;
   capturedBareModifier: BareModifierSpec | null;
+  hotkeyCheck: HotkeyCheck;
+  usesDefaultHotkey: boolean;
   onHotkeyChange: (value: string) => void;
   onEditingChange: (editing: boolean) => void;
   onBareModifier: (spec: BareModifierSpec) => void;
@@ -48,6 +54,13 @@ export function HotkeyStep({
   onNext: () => void | Promise<void>;
   nextDisabled: boolean;
 }) {
+  const defaultLabel = formatPrimaryHotkeyLabel(null, DEFAULT_HOTKEY);
+  const nextLabel =
+    hotkeyCheck === "off"
+      ? "Save hotkey"
+      : hotkeyCheck === "heard" || usesDefaultHotkey
+        ? "Continue"
+        : `Continue with ${defaultLabel}`;
   return (
     <OnboardingPanel
       title="Pick your hotkey and recording mode"
@@ -58,7 +71,7 @@ export function HotkeyStep({
           backDisabled={saving}
           onNext={onNext}
           nextDisabled={nextDisabled || saving}
-          nextLabel="Save hotkey"
+          nextLabel={nextLabel}
         />
       }
     >
@@ -78,7 +91,8 @@ export function HotkeyStep({
             onChange={onHotkeyChange}
             onEditingChange={onEditingChange}
             onBareModifier={onBareModifier}
-            allowBareModifier
+            allowBareModifier={!isWindows}
+            refuseBareModifier={isWindows}
             validationRules={ONBOARDING_HOTKEY_VALIDATION}
             placeholder={
               capturedBareModifier
@@ -110,11 +124,35 @@ export function HotkeyStep({
             )
           ) : null}
           <div className="flex items-center gap-3">
-            <Switch id="hold-to-talk" checked={holdToTalk} disabled={saving} onCheckedChange={onHoldToTalkChange} />
+            <Switch
+              id="hold-to-talk"
+              checked={holdToTalk}
+              disabled={saving}
+              onCheckedChange={onHoldToTalkChange}
+            />
             <label htmlFor="hold-to-talk" className="text-sm cursor-pointer select-none">
               Hold to talk (push-to-talk)
             </label>
           </div>
+          {hotkeyCheck !== "off" ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-center gap-2.5 rounded-lg bg-muted/50 px-3 py-2.5 text-sm"
+            >
+              {hotkeyCheck === "heard" ? (
+                <>
+                  <Check className="size-4 text-sage" />
+                  <span className="font-medium text-foreground">Voicetypr heard it</span>
+                </>
+              ) : (
+                <>
+                  <Keyboard className="size-4 text-muted-foreground" />
+                  <span className="text-foreground">Press it now to check</span>
+                </>
+              )}
+            </div>
+          ) : null}
           {saveError ? (
             <StepErrorAlert
               title={saveError}
@@ -126,7 +164,7 @@ export function HotkeyStep({
                   disabled={saving}
                   onClick={onContinueWithDefaultHotkey}
                 >
-                  Continue with {formatPrimaryHotkeyLabel(null, DEFAULT_HOTKEY)}
+                  Continue with {defaultLabel}
                 </Button>
               }
               onReportProblem={onReportProblem}

@@ -17,6 +17,9 @@ export interface OnboardingDesktopProps {
 
 export type Step = "welcome" | "source" | "permissions" | "readiness" | "hotkey" | "success";
 
+/** The hotkey step's press check: off until a save, then waiting until heard. */
+export type HotkeyCheck = "off" | "waiting" | "heard";
+
 export type SourceType = "local" | "cloud" | "remote";
 export type PermissionStatus = "checking" | "granted" | "denied" | "error";
 

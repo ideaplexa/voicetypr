@@ -18,6 +18,7 @@ export interface HotkeyCaptureHandlerContext {
   onChangeRef: MutableRefObject<(value: string) => void>;
   onBareModifierRef: MutableRefObject<((spec: BareModifierSpec) => void) | undefined>;
   allowBareModifier: boolean;
+  refuseBareModifier: boolean;
   inline: boolean;
   setKeys: (keys: Set<string>) => void;
   setValidationError: (error: string) => void;
@@ -79,6 +80,13 @@ function addMappedKey(newKeys: Set<string>, mappedKey: string) {
     // Fallback to the mapped key
     newKeys.add(mappedKey);
   }
+}
+
+/** The line shown when a modifier is released on its own where that cannot work. */
+export function bareModifierRefusal(modifiers: string[]): string {
+  const names = modifiers.map((mod) => formatKeyForDisplay(mod, isMacOS)).join(" + ");
+  const verb = modifiers.length > 1 ? "don't" : "doesn't";
+  return `${names} on its own ${verb} work as a hotkey on Windows. Add a key, like Ctrl + Shift + Space.`;
 }
 
 function partitionKeys(keys: Iterable<string>) {
@@ -180,6 +188,14 @@ export function handleHotkeyKeyDown(e: KeyboardEvent, ctx: HotkeyCaptureHandlerC
     modifiers.includes(mod),
   );
   const shortcut = [...orderedModifiers, ...regularKeys].join("+");
+  // A modifier held on its own is still being built into a combination; the
+  // refusal waits for its release.
+  if (ctx.refuseBareModifier && regularKeys.length === 0) {
+    ctx.setCurrentKeysDisplay(
+      orderedModifiers.map((mod) => formatKeyForDisplay(mod, isMacOS)).join(" + "),
+    );
+    return;
+  }
   if (shortcut) {
     // Update current keys display
     const displayKeys = [];
@@ -241,6 +257,17 @@ export function handleHotkeyKeyUp(e: KeyboardEvent, ctx: HotkeyCaptureHandlerCon
       return;
     }
     // ─────────────────────────────────────────────────────────────────
+
+    if (ctx.refuseBareModifier && regularKeys.length === 0) {
+      ctx.setValidationError(bareModifierRefusal(modifiers));
+      ctx.setPendingHotkey("");
+      ctx.setKeys(new Set());
+      ctx.setCurrentKeysDisplay("");
+      if (ctx.inline) {
+        ctx.onChangeRef.current("");
+      }
+      return;
+    }
 
     // Standard order: CommandOrControl+Control+Alt+Shift+Key
     const orderedModifiers = ["CommandOrControl", "Control", "Alt", "Shift"].filter((mod) =>

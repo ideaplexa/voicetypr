@@ -206,6 +206,25 @@ pub fn list_shortcut_actions() -> Vec<ShortcutActionDefinition> {
     shortcut_action_definitions()
 }
 
+/// Arms or disarms the setup hotkey check. While armed, the recording
+/// shortcut tells the hotkey step it was heard instead of recording.
+#[tauri::command]
+pub fn arm_hotkey_check(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+    armed: bool,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Only the setup window can check the hotkey".to_string());
+    }
+    let mut armed_at = state
+        .hotkey_check_armed_at
+        .lock()
+        .map_err(|error| error.to_string())?;
+    *armed_at = armed.then(std::time::Instant::now);
+    Ok(())
+}
+
 #[tauri::command]
 pub fn update_shortcut_settings(
     app: AppHandle,

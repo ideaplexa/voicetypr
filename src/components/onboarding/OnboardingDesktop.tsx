@@ -37,6 +37,8 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     hotkey,
     holdToTalk,
     capturedBareModifier,
+    hotkeyCheck,
+    usesDefaultHotkey,
     onHotkeyChange,
     onEditingChange,
     onBareModifier,
@@ -119,6 +121,8 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             hotkey={hotkey}
             holdToTalk={holdToTalk}
             capturedBareModifier={capturedBareModifier}
+            hotkeyCheck={hotkeyCheck}
+            usesDefaultHotkey={usesDefaultHotkey}
             onHotkeyChange={onHotkeyChange}
             onEditingChange={onEditingChange}
             onBareModifier={onBareModifier}

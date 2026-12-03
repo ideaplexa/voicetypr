@@ -181,6 +181,19 @@ beforeEach(() => {
   });
 });
 
+/** Saves the hotkey step, then presses the shortcut through the check and continues. */
+async function saveHotkeyAndHearIt(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+  await screen.findByText("Press it now to check");
+  await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("arm_hotkey_check", { armed: true }));
+  act(() => {
+    for (const handler of eventListeners.get("hotkey-check-heard") ?? [])
+      handler({ payload: null });
+  });
+  await screen.findByText("Voicetypr heard it");
+  await user.click(screen.getByRole("button", { name: /^continue$/i }));
+}
+
 describe("OnboardingDesktop", () => {
   it("saves the hotkey and reaches success without a sample transcription", async () => {
     const user = userEvent.setup();
@@ -190,7 +203,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
 
     await screen.findByRole("heading", { name: /you're all set/i });
     expect(screen.queryByText(/do your first transcription/i)).not.toBeInTheDocument();
@@ -320,7 +333,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
     await screen.findByRole("heading", { name: /you're all set/i });
 
     invokeMock.mockImplementation((command: string) =>
@@ -347,7 +360,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
     await screen.findByRole("heading", { name: /you're all set/i });
 
     updateSettingsMock.mockRejectedValueOnce("Failed to save settings: disk full");
@@ -409,7 +422,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
 
     await screen.findByRole("heading", { name: /you're all set/i });
 
@@ -460,7 +473,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
 
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith("update_shortcut_settings", {
@@ -766,6 +779,37 @@ describe("OnboardingDesktop", () => {
     expect(screen.queryByText(/use gpu acceleration/i)).not.toBeInTheDocument();
   });
 
+  it("swaps a shortcut nobody pressed for the default and disarms the check", async () => {
+    const user = userEvent.setup();
+    renderOnboarding();
+
+    await user.click(screen.getByRole("button", { name: /start setup/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+
+    await user.click(screen.getByTitle("Change hotkey"));
+    fireEvent.keyDown(window, { key: "Alt", code: "AltRight", altKey: true });
+    fireEvent.keyUp(window, { key: "Alt", code: "AltRight" });
+    await waitFor(() => expect(screen.getByTitle("Save hotkey")).not.toBeDisabled());
+    await user.click(screen.getByTitle("Save hotkey"));
+    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+
+    await screen.findByText("Press it now to check");
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("arm_hotkey_check", { armed: true }),
+    );
+    expect(invokeMock).not.toHaveBeenCalledWith("start_recording", expect.anything());
+
+    await user.click(screen.getByRole("button", { name: /continue with/i }));
+
+    await screen.findByRole("heading", { name: /you're all set/i });
+    expect(invokeMock).toHaveBeenCalledWith("set_global_shortcut", {
+      shortcut: "CommandOrControl+Shift+Space",
+    });
+    expect(invokeMock).toHaveBeenCalledWith("arm_hotkey_check", { armed: false });
+  });
+
   it("saves isolated_tap binding when bare modifier captured with Hold to talk OFF", async () => {
     const user = userEvent.setup();
     renderOnboarding();
@@ -789,7 +833,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByTitle("Save hotkey"));
 
     // Hold to talk is OFF by default; save the step
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
 
     await screen.findByRole("heading", { name: /you're all set/i });
 
@@ -838,7 +882,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("switch", { name: /hold to talk/i }));
 
     // Save the step
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
 
     await screen.findByRole("heading", { name: /you're all set/i });
 
@@ -871,7 +915,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
 
     await screen.findByRole("heading", { name: /you're all set/i });
 
@@ -897,7 +941,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
 
     await screen.findByRole("heading", { name: "Setup is done" });
     expect(licenseState.checkStatus).toHaveBeenCalled();
@@ -932,7 +976,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
     await screen.findByRole("heading", { name: "Setup is done" });
 
     await user.click(screen.getByRole("button", { name: "I have a key" }));
@@ -948,7 +992,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
 
     await screen.findByRole("heading", { name: /you're all set/i });
     expect(screen.getByText(/ready to use/i)).toBeInTheDocument();
@@ -965,7 +1009,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
 
     await screen.findByRole("heading", { name: /you're all set/i });
 
@@ -1003,7 +1047,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
     await user.click(screen.getByRole("checkbox", { name: /crash & error reporting/i }));
     await user.click(screen.getByRole("checkbox", { name: /usage analytics/i }));
     await user.click(screen.getByRole("button", { name: /start using voicetypr/i }));
@@ -1052,7 +1096,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
     await user.click(screen.getByRole("checkbox", { name: /crash & error reporting/i }));
     await user.click(screen.getByRole("checkbox", { name: /usage analytics/i }));
     await user.click(screen.getByRole("button", { name: /start using voicetypr/i }));
@@ -1108,7 +1152,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
     await user.click(screen.getByRole("checkbox", { name: /crash & error reporting/i }));
     await user.click(screen.getByRole("checkbox", { name: /usage analytics/i }));
     await user.click(screen.getByRole("button", { name: /start using voicetypr/i }));

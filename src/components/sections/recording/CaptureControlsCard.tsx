@@ -13,14 +13,19 @@ import { Switch } from "@/components/ui/switch";
 import { useCanAutoInsert } from "@/contexts/ReadinessContext";
 import { useSettings } from "@/contexts/SettingsContext";
 import { createLogger } from "@/lib/logger";
-import { isMacOS } from "@/lib/platform";
-import { formatPrimaryHotkeyLabel } from "@/lib/shortcut-display";
+import { DEFAULT_HOTKEY } from "@/components/onboarding/onboardingTypes";
+import { isMacOS, isWindows } from "@/lib/platform";
+import { formatModifierLabel, formatPrimaryHotkeyLabel } from "@/lib/shortcut-display";
 import { invoke } from "@tauri-apps/api/core";
+import { useState } from "react";
 import { AlertCircle, Check, Edit2, X } from "lucide-react";
 import { toast } from "sonner";
 import { useRecordingHotkey } from "./useRecordingHotkey";
 
 const log = createLogger("recording-settings");
+
+/** Set once the user has answered the Windows lone-modifier notice. */
+const LONE_MODIFIER_NOTICE_KEY = "lone-modifier-hotkey-notice-answered";
 
 export function CaptureControlsCard() {
   const { settings } = useSettings();
@@ -38,9 +43,23 @@ export function CaptureControlsCard() {
     startEditing,
     handleCancelHotkey,
     handleSaveHotkey,
+    switchToDefaultHotkey,
   } = useRecordingHotkey();
+  const [noticeAnswered, setNoticeAnswered] = useState(
+    () => localStorage.getItem(LONE_MODIFIER_NOTICE_KEY) === "1",
+  );
 
   if (!settings) return null;
+
+  // A saved lone-modifier primary misses taps on Windows; say so once and offer
+  // the default, without changing the setting on the user's behalf.
+  const loneModifier =
+    isWindows && !settings.hotkey && nativeBinding?.enabled ? nativeBinding.modifier : null;
+  const showLoneModifierNotice = Boolean(loneModifier) && !noticeAnswered && !isEditingHotkey;
+  const answerNotice = () => {
+    localStorage.setItem(LONE_MODIFIER_NOTICE_KEY, "1");
+    setNoticeAnswered(true);
+  };
 
   return (
     <FieldSet className="gap-4 rounded-xl border border-border bg-card p-4">
@@ -65,7 +84,8 @@ export function CaptureControlsCard() {
                   setPendingHotkey(v);
                   setPendingBareModifier(null);
                 }}
-                allowBareModifier
+                allowBareModifier={!isWindows}
+                refuseBareModifier={isWindows}
                 onBareModifier={(spec) => {
                   setPendingBareModifier(spec);
                   setPendingHotkey("");
@@ -107,6 +127,39 @@ export function CaptureControlsCard() {
           )}
         </div>
       </Field>
+
+      {showLoneModifierNotice && loneModifier && (
+        <div role="status" className="rounded-lg border border-amber-500/25 bg-amber-500/10 p-3">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-500" />
+            <div className="space-y-2">
+              <div>
+                <p className="text-sm font-medium text-amber-900 dark:text-amber-400">
+                  {formatModifierLabel(loneModifier)} on its own isn't reliable on Windows
+                </p>
+                <p className="text-xs text-amber-800 dark:text-amber-500">
+                  Windows can miss a lone {formatModifierLabel(loneModifier)}, so recording may not
+                  start or stop. A shortcut with a key works every time.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={async () => {
+                    if (await switchToDefaultHotkey()) answerNotice();
+                  }}
+                >
+                  Use {formatPrimaryHotkeyLabel(null, DEFAULT_HOTKEY)}
+                </Button>
+                <Button type="button" size="sm" variant="outline" onClick={answerNotice}>
+                  Keep {formatModifierLabel(loneModifier)}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       <p className="text-xs text-muted-foreground">
         Primary recording shortcut. Additional app shortcuts live in{" "}
