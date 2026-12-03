@@ -106,6 +106,8 @@ export function AppContainer() {
           onOpenAnyway={() => {
             setOpenedWithoutFinishing(true);
             setForceShowOnboarding(false);
+            // With no model ready, land where the user picks one.
+            if (modelAvailability.hasModels === false) setActiveSection("models");
           }}
           onShowLicense={() => setActiveSection("license")}
           modelManagement={modelManagement}

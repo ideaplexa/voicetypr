@@ -31,7 +31,6 @@ export function HotkeyStep({
   saveError,
   saving,
   onContinueWithDefaultHotkey,
-  onReportProblem,
   onBack,
   onNext,
   nextDisabled,
@@ -49,7 +48,6 @@ export function HotkeyStep({
   /** A hotkey is being saved; the step waits for it. */
   saving: boolean;
   onContinueWithDefaultHotkey: () => void;
-  onReportProblem: () => void;
   onBack: () => void;
   onNext: () => void | Promise<void>;
   nextDisabled: boolean;
@@ -163,7 +161,7 @@ export function HotkeyStep({
           {saveError ? (
             <StepErrorAlert
               title={saveError}
-              description="Pick another hotkey above, or continue with the default and change it later in Settings → Recording. If this keeps happening, send us a report."
+              description="Pick another hotkey above, or continue with the default and change it later in Settings → Recording. If this keeps happening, use Report a problem below."
               actions={
                 <Button
                   size="sm"
@@ -174,7 +172,6 @@ export function HotkeyStep({
                   Continue with {defaultLabel}
                 </Button>
               }
-              onReportProblem={onReportProblem}
             />
           ) : null}
         </CardContent>

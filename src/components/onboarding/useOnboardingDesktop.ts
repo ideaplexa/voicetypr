@@ -119,6 +119,7 @@ export function useOnboardingDesktop({
   const [isReportOpen, setIsReportOpen] = useState(false);
   const [canOpenAnyway, setCanOpenAnyway] = useState(false);
   const [isSavingHotkey, setIsSavingHotkey] = useState(false);
+  const [isLeavingSetup, setIsLeavingSetup] = useState(false);
   // After a save the step asks for one real press of the shortcut.
   const [hotkeyCheck, setHotkeyCheck] = useState<HotkeyCheck>("off");
   // Bumped on every edit of the choice, so a save that finishes after a newer
@@ -814,6 +815,35 @@ export function useOnboardingDesktop({
     onOpenAnyway();
   };
 
+  // Leaves setup for the app now. Setup is not marked finished, so it shows
+  // again at the next launch, as an unfinished setup always has. The app always
+  // has a hotkey: with none saved, the default is saved first. Privacy choices
+  // are saved only from the last step, where they are on screen; before that the
+  // app asks for them itself.
+  const finishLater = async () => {
+    if (isLeavingSetup || isSavingCompletion || hotkeySaveInFlight.current) return;
+    if (currentStep === "success") {
+      await openAnyway();
+      return;
+    }
+    setIsLeavingSetup(true);
+    try {
+      const shortcuts = await invoke<ShortcutSettings>("get_shortcut_settings");
+      if (!settings?.hotkey && !findActivePrimaryBinding(shortcuts?.bindings ?? [])) {
+        await invoke("set_global_shortcut", { shortcut: DEFAULT_HOTKEY });
+        await updateSettings({ hotkey: DEFAULT_HOTKEY });
+      }
+    } catch (error) {
+      // With nothing saved the trigger engine binds the default, so leaving is still safe.
+      log.error(
+        `[OnboardingDesktop] Saving a hotkey before leaving setup failed (${describeSaveError(error).kind})`,
+      );
+    } finally {
+      setIsLeavingSetup(false);
+    }
+    onOpenAnyway();
+  };
+
   const handleBack = () => {
     const previousIndex = currentIndex - 1;
     if (previousIndex >= 0) {
@@ -946,6 +976,13 @@ export function useOnboardingDesktop({
     },
     isReportOpen,
     onReportOpenChange: setIsReportOpen,
+    // Report a problem hides while the hotkey editor captures keys, so the
+    // dialog never opens behind an editor that swallows typing.
+    isCapturingHotkey: isEditingHotkey,
+    isLeavingSetup,
+    onFinishLater: () => {
+      void finishLater();
+    },
     onHotkeyChange: (value: string) => {
       hotkeyDraft.current += 1;
       setHotkey(value);

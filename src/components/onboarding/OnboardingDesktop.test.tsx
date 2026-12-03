@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { OnboardingDesktop } from "./OnboardingDesktop";
@@ -1217,5 +1217,105 @@ describe("OnboardingDesktop", () => {
     expect(completionAttempts).toBe(2);
     expect(onCompletionStartMock).toHaveBeenCalledTimes(2);
     expect(onCompletionErrorMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("setup footer links", () => {
+  const stepsInOrder = [
+    "welcome",
+    "source",
+    "permissions",
+    "readiness",
+    "hotkey",
+    "success",
+  ] as const;
+
+  /** Walks from the welcome screen to the given step. */
+  async function goTo(
+    user: ReturnType<typeof userEvent.setup>,
+    step: (typeof stepsInOrder)[number],
+  ) {
+    const depth = stepsInOrder.indexOf(step);
+    if (depth >= 1) await user.click(screen.getByRole("button", { name: /start setup/i }));
+    for (let i = 2; i <= Math.min(depth, 4); i++) {
+      await user.click(screen.getByRole("button", { name: /continue/i }));
+    }
+    if (depth === 5) {
+      await saveHotkeyAndHearIt(user);
+      await screen.findByRole("heading", { name: /you're all set/i });
+    }
+  }
+
+  function expectBothLinksOnce() {
+    expect(screen.getAllByRole("button", { name: /^finish later$/i })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: /^report a problem$/i })).toHaveLength(1);
+    for (const alert of screen.queryAllByRole("alert")) {
+      expect(within(alert).queryByRole("button", { name: /report a problem/i })).toBeNull();
+    }
+  }
+
+  it.each(stepsInOrder)("shows Finish later and Report a problem on the %s step", async (step) => {
+    const user = userEvent.setup();
+    renderOnboarding();
+    await goTo(user, step);
+    expectBothLinksOnce();
+
+    await user.click(screen.getByRole("button", { name: /^report a problem$/i }));
+    expect(await screen.findByText("Report a problem form")).toBeInTheDocument();
+  });
+
+  it.each(stepsInOrder.filter((step) => step !== "success"))(
+    "Finish later on the %s step opens the app without saving privacy choices",
+    async (step) => {
+      const user = userEvent.setup();
+      renderOnboarding();
+      await goTo(user, step);
+
+      await user.click(screen.getByRole("button", { name: /^finish later$/i }));
+
+      await waitFor(() => expect(onOpenAnywayMock).toHaveBeenCalledTimes(1));
+      expect(invokeMock).not.toHaveBeenCalledWith("set_telemetry_consent", expect.anything());
+      expect(updateSettingsMock).not.toHaveBeenCalledWith(
+        expect.objectContaining({ onboarding_completed: true }),
+        expect.anything(),
+      );
+    },
+  );
+
+  it("Finish later on the last step saves the privacy choices on screen first", async () => {
+    const user = userEvent.setup();
+    renderOnboarding();
+    await goTo(user, "success");
+
+    await user.click(screen.getByRole("checkbox", { name: /usage analytics/i }));
+    await user.click(screen.getByRole("button", { name: /^finish later$/i }));
+
+    await waitFor(() => expect(onOpenAnywayMock).toHaveBeenCalledTimes(1));
+    expect(invokeMock).toHaveBeenCalledWith("set_product_analytics_consent", { enabled: false });
+  });
+
+  it("Finish later saves the default hotkey first when none is saved", async () => {
+    const user = userEvent.setup();
+    settingsState.hotkey = "";
+    renderOnboarding();
+    await goTo(user, "source");
+
+    await user.click(screen.getByRole("button", { name: /^finish later$/i }));
+
+    await waitFor(() => expect(onOpenAnywayMock).toHaveBeenCalledTimes(1));
+    expect(invokeMock).toHaveBeenCalledWith("set_global_shortcut", {
+      shortcut: "CommandOrControl+Shift+Space",
+    });
+  });
+
+  it("hides Report a problem while the hotkey field captures keys", async () => {
+    const user = userEvent.setup();
+    renderOnboarding();
+    await goTo(user, "hotkey");
+
+    await user.click(screen.getByTitle("Change hotkey"));
+
+    expect(screen.queryByRole("button", { name: /^report a problem$/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^finish later$/i })).toBeInTheDocument();
   });
 });
