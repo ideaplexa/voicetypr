@@ -141,6 +141,18 @@ pub(crate) fn combo_is_authoritative(hotkey: &str) -> bool {
     !hotkey.trim().is_empty() && parse_combo(hotkey).is_ok()
 }
 
+/// Ids the primary-shortcut writer mints for its lone-modifier row:
+/// `onboarding-primary-hold`, or `onboarding-primary-hold-N` when that id was taken.
+pub(crate) fn is_onboarding_primary_id(id: &str) -> bool {
+    id == ONBOARDING_PRIMARY_ID
+        || id
+            .strip_prefix(ONBOARDING_PRIMARY_ID)
+            .and_then(|rest| rest.strip_prefix('-'))
+            .is_some_and(|n| n.parse::<u32>().is_ok())
+}
+
+pub(crate) const ONBOARDING_PRIMARY_ID: &str = "onboarding-primary-hold";
+
 /// An enabled lone-modifier recording binding the engine can install. The
 /// engine planner and the Recording page's resolver both ask this.
 pub(crate) fn records_as_lone_modifier(binding: &ShortcutBinding) -> bool {

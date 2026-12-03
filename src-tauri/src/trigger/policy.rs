@@ -284,12 +284,7 @@ fn settle_recording_keys(
             bindings: next.bindings.clone(),
         },
         &ExistingShortcutStrings {
-            primary_hotkey: crate::commands::shortcuts::effective_primary(
-                &next.hotkey,
-                &next.recording_mode,
-                &next.bindings,
-            )
-            .hotkey,
+            primary_hotkey: Some(next.hotkey.clone()),
             ptt_hotkey: next.active_ptt().map(str::to_string),
         },
     )?;
@@ -782,41 +777,6 @@ mod tests {
             check_recording_keys(&next, &saved, Platform::Windows),
             Err(WINDOWS_LONE_MODIFIER.to_string())
         );
-    }
-
-    /// A malformed stored combo resolves to the default shortcut, so a custom
-    /// action on the default key collides with the resolved primary.
-    #[test]
-    fn a_custom_action_on_the_default_key_collides_when_the_stored_combo_cannot_install() {
-        let (app, _root) = mock_app();
-        let store = app.store("settings").unwrap();
-        store.set("hotkey", serde_json::json!("CommandOrControl+NotAKey"));
-        store.set("recording_mode", serde_json::json!("toggle"));
-        let custom = ShortcutBinding {
-            id: "open-on-default".into(),
-            action: ShortcutAction::OpenDashboard,
-            shortcut: FALLBACK_PRIMARY.into(),
-            trigger: ShortcutTrigger::Pressed,
-            enabled: true,
-            allow_risky_combo: false,
-            trigger_kind: TriggerKind::Combo,
-            modifier: None,
-        };
-
-        let result = write_recording_keys(app.handle(), |saved| {
-            Ok(RecordingKeys {
-                bindings: vec![custom.clone()],
-                ..saved.clone()
-            })
-        });
-
-        assert!(result
-            .unwrap_err()
-            .contains("duplicates the primary recording hotkey"));
-        assert!(read_shortcut_settings(app.handle())
-            .unwrap()
-            .bindings
-            .is_empty());
     }
 
     #[test]

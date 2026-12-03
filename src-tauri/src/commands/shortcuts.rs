@@ -247,7 +247,7 @@ fn active_native_primary(bindings: &[ShortcutBinding]) -> Option<(usize, &Shortc
         .iter()
         .enumerate()
         .filter(eligible)
-        .find(|(_, binding)| binding.id == "onboarding-primary-hold")
+        .find(|(_, binding)| crate::trigger::mapping::is_onboarding_primary_id(&binding.id))
         .or_else(|| bindings.iter().enumerate().find(eligible))
 }
 
@@ -374,7 +374,7 @@ fn replace_primary(
             // Reuse the intended record, including one disabled by a previous combo.
             let reuse = captured_index.or_else(|| {
                 next.bindings.iter().position(|b| {
-                    b.id == "onboarding-primary-hold"
+                    crate::trigger::mapping::is_onboarding_primary_id(&b.id)
                         && matches!(
                             b.action,
                             ShortcutAction::HoldToRecord | ShortcutAction::ToggleRecording
@@ -385,17 +385,29 @@ fn replace_primary(
                         )
                 })
             });
-            let id = reuse
-                .map(|index| next.bindings[index].id.clone())
-                .unwrap_or_else(|| {
-                    let mut id = "onboarding-primary-hold".to_string();
-                    let mut suffix = 2;
-                    while next.bindings.iter().any(|binding| binding.id == id) {
-                        id = format!("onboarding-primary-hold-{suffix}");
-                        suffix += 1;
-                    }
-                    id
-                });
+            // Dispatch resolves an id to its first installed row, so the written
+            // row keeps its id only while no other row shares it.
+            let unique_id = |index: usize| {
+                let id = &next.bindings[index].id;
+                (!next
+                    .bindings
+                    .iter()
+                    .enumerate()
+                    .any(|(other, binding)| other != index && &binding.id == id))
+                .then(|| id.clone())
+            };
+            let id = reuse.and_then(unique_id).unwrap_or_else(|| {
+                let mut id = crate::trigger::mapping::ONBOARDING_PRIMARY_ID.to_string();
+                let mut suffix = 2;
+                while next.bindings.iter().any(|binding| binding.id == id) {
+                    id = format!(
+                        "{}-{suffix}",
+                        crate::trigger::mapping::ONBOARDING_PRIMARY_ID
+                    );
+                    suffix += 1;
+                }
+                id
+            });
             let binding = ShortcutBinding {
                 id: id.clone(),
                 action: if matches!(request.mode, PrimaryShortcutMode::Hold) {
@@ -1280,5 +1292,39 @@ mod primary_replacement_tests {
         assert_eq!(lone.bindings[1].trigger_kind, TriggerKind::IsolatedTap);
         assert_eq!(lone.bindings[1].modifier.unwrap().side, SideKind::Right);
         assert!(lone.bindings[1].enabled);
+        assert_records_on_dispatch(&lone, 1);
+
+        let (_, _, reenabled) = replace_primary(
+            "CommandOrControl+Space",
+            "push_to_talk",
+            &combo,
+            &request(
+                PrimaryShortcutKind::BareModifier,
+                "alt:left",
+                PrimaryShortcutMode::Hold,
+            ),
+        )
+        .unwrap();
+        assert_eq!(reenabled.bindings.len(), 2);
+        assert_eq!(reenabled.bindings[0], custom);
+        assert!(reenabled.bindings[1].enabled);
+        assert_records_on_dispatch(&reenabled, 1);
+    }
+
+    /// Dispatch looks an id up by its first match; the saved modifier's id must
+    /// resolve to that row's recording action.
+    fn assert_records_on_dispatch(settings: &ShortcutSettings, row: usize) {
+        let id = &settings.bindings[row].id;
+        let dispatched = settings
+            .bindings
+            .iter()
+            .find(|binding| binding.enabled && &binding.id == id)
+            .unwrap();
+        assert!(crate::trigger::mapping::is_onboarding_primary_id(id));
+        assert!(matches!(
+            dispatched.action,
+            ShortcutAction::HoldToRecord | ShortcutAction::ToggleRecording
+        ));
+        assert_eq!(dispatched, &settings.bindings[row]);
     }
 }

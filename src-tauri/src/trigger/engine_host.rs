@@ -412,7 +412,7 @@ fn stale_primary_candidate(
     // rebuilds must never consume an additional user recording shortcut.
     installable
         .iter()
-        .find(|(_, b)| b.id == "onboarding-primary-hold" && is_primary_candidate(b))
+        .find(|(_, b)| mapping::is_onboarding_primary_id(&b.id) && is_primary_candidate(b))
         .map(|(index, _)| *index)
 }
 
