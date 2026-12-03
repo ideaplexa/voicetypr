@@ -8,6 +8,7 @@ pub mod dispatch;
 pub mod engine_host;
 pub mod health;
 pub mod mapping;
+pub mod policy;
 #[cfg(target_os = "macos")]
 pub(crate) mod secure_input;
 

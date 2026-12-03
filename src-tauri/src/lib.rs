@@ -1328,6 +1328,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             get_effective_primary_shortcut,
             set_primary_recording_shortcut,
             update_shortcut_settings,
+            trigger::policy::check_recording_shortcut,
             list_shortcut_actions,
             get_supported_languages,
             set_model_from_tray,
