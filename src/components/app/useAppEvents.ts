@@ -22,6 +22,7 @@ import { useEventCoordinator } from "@/hooks/useEventCoordinator";
 import { updateService } from "@/services/updateService";
 import { createLogger } from "@/lib/logger";
 import { setupLeftForLater } from "@/components/onboarding/setupSteps";
+import { showLicenseReason } from "@/lib/license-reason";
 import { usePolishErrorEvents } from "@/components/polish/usePolishErrorEvents";
 import { useEnhancementsStore } from "@/state/enhancements";
 
@@ -234,22 +235,9 @@ export function useAppEvents({
               });
               return;
             }
+            // Said once, on the License page it opens, whose own form and Buy now are the actions.
             if (data.kind === "trial_not_started") {
-              toast(data.title || "Start your free trial", {
-                id: "trial-not-started",
-                description: data.message || "Start your free trial here to dictate. If you already purchased a license, enter your key instead.",
-                duration: Infinity,
-                closeButton: true,
-                action: { label: "Buy now", onClick: () => void openPurchasePageRef.current?.() },
-                cancel: {
-                  label: "Start 7-day trial",
-                  onClick: () => {
-                    setActiveSection("license");
-                    // Straight to the trial form's first field.
-                    window.setTimeout(() => document.querySelector<HTMLInputElement>('input[autocomplete="name"]')?.focus(), 0);
-                  },
-                },
-              });
+              showLicenseReason("shortcut-before-trial");
               return;
             }
             // Show a toast to inform the user

@@ -235,14 +235,14 @@ const shortcutActions: ShortcutActionDefinition[] = [
   },
 ];
 
-export type OnboardingPreviewCase = "heard" | "polished" | "downloading" | "download-failed" | "mic-denied" | "ax-skipped" | "offline" | "key-error" | "expired" | "licensed" | "no-access" | "cloud" | "remote" | "mic-new" | "check-failed" | "email-used" | "rate-limited" | "no-words";
+export type OnboardingPreviewCase = "heard" | "polished" | "downloading" | "download-failed" | "mic-denied" | "ax-skipped" | "offline" | "key-error" | "expired" | "licensed" | "no-access" | "cloud" | "remote" | "mic-new" | "check-failed" | "email-used" | "rate-limited" | "no-words" | "no-model";
 
 export function createFixtures(options: PreviewOptions) {
   const hotkey = options.platform === "macos" ? "Alt+Space" : "Control+Space";
   const settings: AppSettings = {
     hotkey,
-    current_model: options.onboardingCase === "cloud" ? "soniox" : "parakeet-tdt-0.6b-v3",
-    current_model_engine: options.onboardingCase === "cloud" ? "soniox" : "parakeet",
+    current_model: options.onboardingCase === "cloud" ? "soniox" : options.onboardingCase === "no-model" ? "" : "parakeet-tdt-0.6b-v3",
+    current_model_engine: options.onboardingCase === "cloud" ? "soniox" : options.onboardingCase === "no-model" ? "whisper" : "parakeet",
     speech_language: "en",
     theme: options.theme,
     onboarding_completed: !options.onboarding,

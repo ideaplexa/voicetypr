@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
-import { useModelManagement } from "./useModelManagement";
+import { downloadFailuresShownInline, useModelManagement } from "./useModelManagement";
 
 const mockInvoke = vi.fn();
 const eventHandlers = new Map<string, (payload: unknown) => void | Promise<void>>();
@@ -363,5 +363,48 @@ describe("useModelManagement", () => {
 
     expect(toast.error).toHaveBeenCalledTimes(1);
     expect(result.current.downloadErrors["parakeet-tdt-0.6b-v3"]).toBeTruthy();
+  });
+
+  it("leaves a failed download to its row, with no toast, while setup is on screen", async () => {
+    mockInvoke.mockImplementation((command: string) => {
+      if (command === "get_model_status") {
+        return Promise.resolve({ models: [parakeetModel] });
+      }
+      if (command === "download_model") {
+        return Promise.reject(new Error("network_error"));
+      }
+      return Promise.resolve(null);
+    });
+    downloadFailuresShownInline.current = true;
+    try {
+      const { result } = renderHook(() => useModelManagement());
+      await waitFor(() => {
+        expect(result.current.models["parakeet-tdt-0.6b-v3"]).toBeDefined();
+        expect(eventHandlers.has("download-error")).toBe(true);
+      });
+
+      await act(async () => {
+        await result.current.downloadModel("parakeet-tdt-0.6b-v3");
+      });
+      await waitFor(() => {
+        expect(result.current.downloadErrors["parakeet-tdt-0.6b-v3"]).toBeTruthy();
+      });
+
+      await act(async () => {
+        await result.current.downloadModel("parakeet-tdt-0.6b-v3");
+      });
+      await act(async () => {
+        await emitModelEvent("download-error", {
+          model: "parakeet-tdt-0.6b-v3",
+          requestId: getDownloadRequestId(1),
+          error: "network_error",
+        });
+      });
+
+      expect(result.current.downloadErrors["parakeet-tdt-0.6b-v3"]).toBeTruthy();
+      expect(toast.error).not.toHaveBeenCalled();
+    } finally {
+      downloadFailuresShownInline.current = false;
+    }
   });
 });

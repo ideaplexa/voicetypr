@@ -2414,7 +2414,8 @@ describe("OnboardingDesktop", () => {
       renderOnboarding();
       await reachSetup(user);
       expect(screen.getByRole("button", { name: /^continue$/i })).toBeDisabled();
-      expect(await screen.findByRole("alert")).toHaveTextContent("The microphone is off for Voicetypr.");
+      expect(await screen.findByText(/The microphone is off for Voicetypr\. Switch it on in System Settings\./)).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).toBeNull();
       expect(screen.getByRole("button", { name: "Open System Settings" })).toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: /^skip for now/i }));
       expect(await screen.findByRole("heading", { name: "Your shortcut" })).toBeInTheDocument();

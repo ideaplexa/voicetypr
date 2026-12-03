@@ -3,6 +3,7 @@ import { SecondaryButton, Tag } from "@/components/onboarding/Frame";
 import type { PermissionState } from "@/components/onboarding/onboardingTypes";
 import { useMicrophoneTest } from "@/components/onboarding/useMicrophoneTest";
 import { useSettings } from "@/contexts/SettingsContext";
+import { isMacOS } from "@/lib/platform";
 import { Accessibility, Mic, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
@@ -72,7 +73,9 @@ export function PermissionsStep({
       <Row icon={Mic} title="Microphone" action={action("microphone")}>
         {permissions.microphone.status === "granted"
           ? <Listening />
-          : <p className="text-[14.5px] text-muted-foreground">So Voicetypr can hear you.</p>}
+          : permissions.microphone.status === "denied" || permissions.microphone.status === "restricted"
+            ? <p className="text-[14.5px] text-foreground">The microphone is off for Voicetypr. Switch it on in {isMacOS ? "System Settings" : "Settings"}.</p>
+            : <p className="text-[14.5px] text-muted-foreground">So Voicetypr can hear you.</p>}
       </Row>
       <Row icon={Accessibility} title="Accessibility" action={action("accessibility")}>
         <p className="text-[14.5px] text-muted-foreground">So your words can be typed into any app.</p>

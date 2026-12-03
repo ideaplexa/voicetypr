@@ -15,6 +15,7 @@ import { useDownloadProgress, useModelManagementContext } from "@/contexts/Model
 import { useModelAvailabilityContext } from "@/contexts/ModelAvailabilityContext";
 import { useAppBootstrap } from "@/components/app/useAppBootstrap";
 import { useAppEvents } from "@/components/app/useAppEvents";
+import { clearLicenseReason } from "@/lib/license-reason";
 import { useOnboardingRecovery } from "@/components/app/useOnboardingRecovery";
 
 import type { SourceFilter } from "@/components/sections/models/types";
@@ -51,6 +52,10 @@ export function AppContainer() {
   const openSettingsPane = useCallback((pane: SettingsPane) => {
     setNavigation((current) => ({ ...current, settingsPane: pane }));
   }, []);
+  // Why the app opened License is said there once; leaving the page ends it.
+  useEffect(() => {
+    if (settingsPane !== "license") clearLicenseReason();
+  }, [settingsPane]);
   const { settings, refreshSettings } = useSettings();
   const { checkAccessibilityPermission, checkMicrophonePermission } = useReadiness();
   const { status: licenseStatus, checkFailed, startTrial, activateLicense, checkStatus, openPurchasePage } = useLicense();

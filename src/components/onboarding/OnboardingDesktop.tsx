@@ -25,6 +25,7 @@ import { useOnboardingDesktop } from "@/components/onboarding/useOnboardingDeskt
 import { SETUP_STEPS, SETUP_TOTAL } from "@/components/onboarding/setupSteps";
 import { useSetupExits } from "@/components/onboarding/useSetupExits";
 import { usePolishStatus } from "@/components/polish/usePolishStatus";
+import { downloadFailuresShownInline } from "@/hooks/useModelManagement";
 import { ReportProblemSection } from "@/components/sections/ReportProblemSection";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/settings/SettingsButton";
@@ -65,6 +66,14 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
 
   const { settings, updateSettings } = useSettings();
   const { status: polishStatus } = usePolishStatus(`${licenseStatus?.status}:${currentStep}`);
+
+  // Setup shows a failed download on the model's own row with Retry; no toast covers it here.
+  useEffect(() => {
+    downloadFailuresShownInline.current = true;
+    return () => {
+      downloadFailuresShownInline.current = false;
+    };
+  }, []);
 
   // A key activated or a recheck that finds a license or trial goes straight to Done.
   const licensed = licenseStatus?.status === "licensed" || licenseStatus?.status === "trial";
@@ -142,7 +151,6 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
       {action !== undefined ? action : exits.canSkip ? <Button variant="outline" disabled={busy} onClick={skipStep}>Skip this step</Button> : null}
     </div>
   ) : null;
-  const micOff = isMacOS && (permissions.microphone.status === "denied" || permissions.microphone.status === "restricted");
 
   const done = outcome?.kind === "trial"
     ? { title: outcome.firstName ? `You’re set, ${outcome.firstName}` : "You’re set", line: trialLine(licenseStatus) }
@@ -231,13 +239,6 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
       case "permissions":
       case "shortcut":
         if (currentStep === "shortcut" && editingShortcut) frame.back = undefined;
-        if (currentStep === "permissions" && micOff) {
-          frame.notice = stepNotice(
-            "Switch it on with Open System Settings above, then come straight back.",
-            null,
-            "The microphone is off for Voicetypr.",
-          );
-        }
         frame.body = (
           <SetupStep
             part={currentStep}

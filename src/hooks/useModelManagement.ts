@@ -94,6 +94,9 @@ export function sortModels(
   });
 }
 
+/** Set while setup is on screen, which shows a failed download on the model's own row. */
+export const downloadFailuresShownInline = { current: false };
+
 export function useModelManagement(options: UseModelManagementOptions = {}) {
   const { windowId = "main", showToasts = true, trackProgress = true } = options;
   const { registerEvent } = useEventCoordinator(windowId);
@@ -238,7 +241,7 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
             ...prev,
             [modelName]: errorText,
           }));
-          if (showToasts) {
+          if (showToasts && !downloadFailuresShownInline.current) {
             toast.error(
               `Failed to download ${getModelDisplayName(modelName, models)}: ${errorText}`,
             );
@@ -253,7 +256,7 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
           "[useModelManagement.downloadModel] Failed to start download:",
           downloadErrorClass(errorText),
         );
-        if (showToasts) {
+        if (showToasts && !downloadFailuresShownInline.current) {
           toast.error(
             `Failed to start ${getModelDisplayName(modelName, models)} download: ${errorText}`,
           );
@@ -592,7 +595,8 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
         }));
         clearDownloadState(modelName);
 
-        if (!isDownloadCancellation(errorText) && showToasts) {
+        // Setup shows the failure on its own model row, with Retry; the toast would cover it.
+        if (!isDownloadCancellation(errorText) && showToasts && !downloadFailuresShownInline.current) {
           toast.error("Download Failed", {
             description: `Failed to download ${getModelDisplayName(modelName, modelsRef.current)}. Please try again.`,
             duration: 5000,

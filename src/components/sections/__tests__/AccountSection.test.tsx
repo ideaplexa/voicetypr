@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { open } from "@tauri-apps/plugin-shell";
 import { AccountSection } from "../AccountSection";
+import { clearLicenseReason, showLicenseReason } from "@/lib/license-reason";
 
 const mockUseLicense = vi.fn();
 const revalidateLicense = vi.fn();
@@ -107,6 +108,25 @@ describe("AccountSection license verification", () => {
     const keyWindow = await screen.findByRole("dialog", { name: "Activate your license" });
     await waitFor(() => expect(within(keyWindow).getByRole("textbox", { name: "License key" })).toHaveFocus());
     expect(within(keyWindow).getByRole("button", { name: "Recheck" })).toBeInTheDocument();
+  });
+
+  it("says once why a shortcut press opened License, and only while there is no trial or licence", () => {
+    showLicenseReason("shortcut-before-trial");
+    try {
+      const reasonLine = "You pressed your shortcut. Dictation starts with a 7-day trial or a license.";
+      const { rerender } = render(<AccountSection />);
+      expect(screen.queryByText(reasonLine)).not.toBeInTheDocument();
+
+      mockUseLicense.mockReturnValue({ ...mockUseLicense(), status: { status: "none" } });
+      rerender(<AccountSection />);
+      expect(screen.getAllByText(reasonLine)).toHaveLength(1);
+
+      clearLicenseReason();
+      rerender(<AccountSection />);
+      expect(screen.queryByText(reasonLine)).not.toBeInTheDocument();
+    } finally {
+      clearLicenseReason();
+    }
   });
 
   it("opens the existing license management portal from an unlicensed state", async () => {
