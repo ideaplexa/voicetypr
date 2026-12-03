@@ -29,6 +29,7 @@ use crate::parakeet::messages::{ParakeetResponse, ParakeetStreamConfig, Parakeet
 use crate::parakeet::sidecar::ParakeetStreamHandle;
 use crate::parakeet::ParakeetManager;
 use crate::provider_capabilities::ProviderEngine;
+use crate::recording::finalizer::TakeFinalizer;
 use crate::recording::take::TakeId;
 use crate::remote::client::{
     self, timeout_ms_for_wav_file, RemoteClientError, RemoteServerConnection,
@@ -5478,6 +5479,7 @@ async fn stop_recording_with_mode_at(
     // Update state to stopping
     log_state_transition("RECORDING", "recording", "stopping", true, None);
     start_cleanup::update_state(&app, task_generation, RecordingState::Stopping, None);
+    let mut finalizer = TakeFinalizer::arm(&app, task_generation);
     // DO NOT request cancellation here - we want transcription to complete!
     // Cancellation should only happen in cancel_recording command
 
@@ -5496,6 +5498,7 @@ async fn stop_recording_with_mode_at(
             .map_err(|e| format!("Failed to acquire recorder lock: {}", e))?;
 
         if recording_generation_is_stale(task_generation) {
+            finalizer.settled();
             return Ok(String::new());
         }
 
@@ -5525,6 +5528,7 @@ async fn stop_recording_with_mode_at(
                     entry_state
                 );
             }
+            finalizer.settled();
             return Ok(String::new());
         }
 
@@ -5594,6 +5598,7 @@ async fn stop_recording_with_mode_at(
         })
         .is_none()
     {
+        finalizer.settled();
         return Ok(String::new());
     }
 
@@ -5616,6 +5621,7 @@ async fn stop_recording_with_mode_at(
             }
         }
         start_cleanup::update_state(&app, task_generation, RecordingState::Idle, None);
+        finalizer.settled();
         return Ok(String::new());
     }
 
@@ -5634,6 +5640,7 @@ async fn stop_recording_with_mode_at(
         start_cleanup::update_state(&app, task_generation, RecordingState::Idle, None);
         hide_unneeded_early_pill(&app);
 
+        finalizer.settled();
         return Ok("".to_string());
     }
 
@@ -5656,6 +5663,7 @@ async fn stop_recording_with_mode_at(
             log::warn!("No audio file found - no recording was made");
             // Make sure to transition back to Idle state
             start_cleanup::update_state(&app, task_generation, RecordingState::Idle, None);
+            finalizer.settled();
             return Ok("".to_string());
         }
     };
@@ -5690,6 +5698,7 @@ async fn stop_recording_with_mode_at(
             .await;
             // Frontend will hide pill after showing feedback
             update_recording_state(&app, RecordingState::Idle, None);
+            finalizer.settled();
             return Ok("".to_string());
         }
     }
@@ -5736,6 +5745,7 @@ async fn stop_recording_with_mode_at(
             .await;
             update_recording_state(&app, RecordingState::Idle, None);
 
+            finalizer.settled();
             return Ok(String::new());
         }
 
@@ -5759,6 +5769,7 @@ async fn stop_recording_with_mode_at(
         )
         .await;
         update_recording_state(&app, RecordingState::Idle, None);
+        finalizer.settled();
         return Ok(String::new());
     }
 
@@ -5775,6 +5786,7 @@ async fn stop_recording_with_mode_at(
             )
             .await;
             update_recording_state(&app, RecordingState::Idle, None);
+            finalizer.settled();
             return Err("Recording configuration unavailable".into());
         }
     };
@@ -5829,6 +5841,7 @@ async fn stop_recording_with_mode_at(
             }
         } else {
             dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Failed;
+            finalizer.settled();
             return abort_due_to_missing_model(
                 &app,
                 &audio_path,
@@ -5844,6 +5857,7 @@ async fn stop_recording_with_mode_at(
                 if config.current_model.is_empty() {
                     dictation_telemetry.facts.outcome =
                         crate::product_analytics::DictationOutcome::Failed;
+                    finalizer.settled();
                     return abort_due_to_missing_model(
                         &app,
                         &audio_path,
@@ -5860,6 +5874,7 @@ async fn stop_recording_with_mode_at(
                     if !status.downloaded {
                         dictation_telemetry.facts.outcome =
                             crate::product_analytics::DictationOutcome::Failed;
+                        finalizer.settled();
                         return abort_due_to_missing_model(
                             &app,
                             &audio_path,
@@ -5872,6 +5887,7 @@ async fn stop_recording_with_mode_at(
                 } else {
                     dictation_telemetry.facts.outcome =
                         crate::product_analytics::DictationOutcome::Failed;
+                    finalizer.settled();
                     return abort_due_to_missing_model(
                         &app,
                         &audio_path,
@@ -5891,6 +5907,7 @@ async fn stop_recording_with_mode_at(
                 if config.current_model.is_empty() {
                     dictation_telemetry.facts.outcome =
                         crate::product_analytics::DictationOutcome::Failed;
+                    finalizer.settled();
                     return abort_due_to_missing_model(
                         &app,
                         &audio_path,
@@ -5904,6 +5921,7 @@ async fn stop_recording_with_mode_at(
                 if !crate::secure_store::secure_has(&app, provider.key_name()).unwrap_or(false) {
                     dictation_telemetry.facts.outcome =
                         crate::product_analytics::DictationOutcome::Failed;
+                    finalizer.settled();
                     return abort_due_to_missing_model(
                         &app,
                         &audio_path,
@@ -5929,6 +5947,7 @@ async fn stop_recording_with_mode_at(
                 if downloaded_models.is_empty() {
                     dictation_telemetry.facts.outcome =
                         crate::product_analytics::DictationOutcome::Failed;
+                    finalizer.settled();
                     return abort_due_to_missing_model(
                     &app,
                     &audio_path,
@@ -6028,6 +6047,7 @@ async fn stop_recording_with_mode_at(
                 let Some(model_path) = model_path else {
                     dictation_telemetry.facts.outcome =
                         crate::product_analytics::DictationOutcome::Failed;
+                    finalizer.settled();
                     return abort_due_to_missing_model(
                         &app,
                         &audio_path,
@@ -6129,6 +6149,7 @@ async fn stop_recording_with_mode_at(
                             .await;
                             let _ = std::fs::remove_file(&out_path);
                             update_recording_state(&app, RecordingState::Idle, None);
+                            finalizer.settled();
                             return Err("Audio normalization failed".to_string());
                         }
                         out_path
@@ -6198,12 +6219,14 @@ async fn stop_recording_with_mode_at(
                 .await;
                 // Frontend will hide pill after showing feedback
                 update_recording_state(&app, RecordingState::Idle, None);
+                finalizer.settled();
                 return Ok("".to_string());
             }
 
             normalized_path
         }
     };
+    finalizer.holds(audio_path.clone());
 
     log_with_context(
         log::Level::Debug,
@@ -7285,6 +7308,7 @@ async fn stop_recording_with_mode_at(
         ),
     );
 
+    finalizer.settled();
     // Track the transcription task
     let app_state = app.state::<AppState>();
     if let Ok(mut task_guard) = app_state.transcription_task.lock() {
