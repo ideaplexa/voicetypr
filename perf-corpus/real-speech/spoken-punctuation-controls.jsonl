@@ -1,0 +1,96 @@
+{"id":"en-word-01","lang":"en","kind":"word","input":"Comma placement matters in legal contracts.","expect":"Comma placement matters in legal contracts."}
+{"id":"en-word-02","lang":"en","kind":"word","input":"My comma key is broken.","expect":"My comma key is broken."}
+{"id":"en-word-03","lang":"en","kind":"word","input":"Put a comma after the greeting.","expect":"Put a comma after the greeting."}
+{"id":"en-word-04","lang":"en","kind":"word","input":"That was the longest period.","expect":"That was the longest period."}
+{"id":"en-word-05","lang":"en","kind":"word","input":"The trial period ends next week.","expect":"The trial period ends next week."}
+{"id":"en-word-06","lang":"en","kind":"word","input":"Start each list on its own new line.","expect":"Start each list on its own new line."}
+{"id":"en-word-07","lang":"en","kind":"word","input":"Every exclamation mark looks shouty.","expect":"Every exclamation mark looks shouty."}
+{"id":"en-word-08","lang":"en","kind":"word","input":"The question mark on the sign was crooked.","expect":"The question mark on the sign was crooked."}
+{"id":"en-command-01","lang":"en","kind":"command","input":"Thanks for the update comma see you tomorrow period","expect":"Thanks for the update, see you tomorrow."}
+{"id":"en-command-02","lang":"en","kind":"command","input":"Is it ready question mark","expect":"Is it ready?"}
+{"id":"en-command-03","lang":"en","kind":"command","input":"First item new line second item","expect":"First item\nsecond item"}
+{"id":"en-command-04","lang":"en","kind":"command","input":"Let's meet at noon full stop","expect":"Let's meet at noon."}
+{"id":"de-word-01","lang":"de","kind":"word","input":"Das Komma fehlt.","expect":"Das Komma fehlt."}
+{"id":"de-word-02","lang":"de","kind":"word","input":"Hier fehlt ein Komma.","expect":"Hier fehlt ein Komma."}
+{"id":"de-word-03","lang":"de","kind":"word","input":"Das ist der springende Punkt.","expect":"Das ist der springende Punkt."}
+{"id":"de-word-04","lang":"de","kind":"word","input":"Punkt drei der Tagesordnung ist verschoben.","expect":"Punkt drei der Tagesordnung ist verschoben."}
+{"id":"de-word-05","lang":"de","kind":"word","input":"Wir treffen uns um Punkt zwölf.","expect":"Wir treffen uns um Punkt zwölf."}
+{"id":"de-word-06","lang":"de","kind":"word","input":"Der Doppelpunkt gehört vor die Aufzählung.","expect":"Der Doppelpunkt gehört vor die Aufzählung."}
+{"id":"de-word-07","lang":"de","kind":"word","input":"Mit dem Fragezeichen am Ende klingt es unsicher.","expect":"Mit dem Fragezeichen am Ende klingt es unsicher."}
+{"id":"de-word-08","lang":"de","kind":"word","input":"Das Semikolon wird selten benutzt.","expect":"Das Semikolon wird selten benutzt."}
+{"id":"de-command-01","lang":"de","kind":"command","input":"Ich komme morgen Komma aber erst spät Punkt","expect":"Ich komme morgen, aber erst spät."}
+{"id":"de-command-02","lang":"de","kind":"command","input":"Kommst du auch Fragezeichen","expect":"Kommst du auch?"}
+{"id":"de-command-03","lang":"de","kind":"command","input":"Liebe Grüße neue Zeile Anna","expect":"Liebe Grüße\nAnna"}
+{"id":"de-command-04","lang":"de","kind":"command","input":"Wichtig Doppelpunkt alles speichern","expect":"Wichtig: alles speichern"}
+{"id":"fr-word-01","lang":"fr","kind":"word","input":"La virgule est mal placée.","expect":"La virgule est mal placée."}
+{"id":"fr-word-02","lang":"fr","kind":"word","input":"Il manque une virgule ici.","expect":"Il manque une virgule ici."}
+{"id":"fr-word-03","lang":"fr","kind":"word","input":"C'est un point important.","expect":"C'est un point important."}
+{"id":"fr-word-04","lang":"fr","kind":"word","input":"Il est mal en point.","expect":"Il est mal en point."}
+{"id":"fr-word-05","lang":"fr","kind":"word","input":"Elle a raison sur tous les points.","expect":"Elle a raison sur tous les points."}
+{"id":"fr-word-06","lang":"fr","kind":"word","input":"Mettez deux-points avant la liste.","expect":"Mettez deux-points avant la liste."}
+{"id":"fr-word-07","lang":"fr","kind":"word","input":"Ce point-virgule est inutile.","expect":"Ce point-virgule est inutile."}
+{"id":"fr-word-08","lang":"fr","kind":"word","input":"Je reviens à la ligne de départ.","expect":"Je reviens à la ligne de départ."}
+{"id":"fr-command-01","lang":"fr","kind":"command","input":"Je serai en retard virgule désolé point","expect":"Je serai en retard, désolé."}
+{"id":"fr-command-02","lang":"fr","kind":"command","input":"Bonjour nouvelle ligne merci","expect":"Bonjour\nmerci"}
+{"id":"fr-command-03","lang":"fr","kind":"command","input":"Rappel deux-points réunion demain","expect":"Rappel : réunion demain"}
+{"id":"fr-command-04","lang":"fr","kind":"command","input":"Merci beaucoup point","expect":"Merci beaucoup."}
+{"id":"es-word-01","lang":"es","kind":"word","input":"Falta una coma aquí.","expect":"Falta una coma aquí."}
+{"id":"es-word-02","lang":"es","kind":"word","input":"La coma está mal puesta.","expect":"La coma está mal puesta."}
+{"id":"es-word-03","lang":"es","kind":"word","input":"Ese es mi punto de vista.","expect":"Ese es mi punto de vista."}
+{"id":"es-word-04","lang":"es","kind":"word","input":"Llegamos a este punto.","expect":"Llegamos a este punto."}
+{"id":"es-word-05","lang":"es","kind":"word","input":"Hasta cierto punto.","expect":"Hasta cierto punto."}
+{"id":"es-word-06","lang":"es","kind":"word","input":"El tren sale a las tres en punto.","expect":"El tren sale a las tres en punto."}
+{"id":"es-word-07","lang":"es","kind":"word","input":"Este punto y coma sobra.","expect":"Este punto y coma sobra."}
+{"id":"es-word-08","lang":"es","kind":"word","input":"Pon dos puntos antes de la lista.","expect":"Pon dos puntos antes de la lista."}
+{"id":"es-command-01","lang":"es","kind":"command","input":"Llego tarde coma lo siento punto","expect":"Llego tarde, lo siento."}
+{"id":"es-command-02","lang":"es","kind":"command","input":"Hola nuevo párrafo gracias","expect":"Hola\n\ngracias"}
+{"id":"es-command-03","lang":"es","kind":"command","input":"Nos vemos mañana punto y seguido Saludos","expect":"Nos vemos mañana. Saludos"}
+{"id":"es-command-04","lang":"es","kind":"command","input":"Compra pan punto y coma leche","expect":"Compra pan; leche"}
+{"id":"it-word-01","lang":"it","kind":"word","input":"Manca una virgola.","expect":"Manca una virgola."}
+{"id":"it-word-02","lang":"it","kind":"word","input":"La virgola è fuori posto.","expect":"La virgola è fuori posto."}
+{"id":"it-word-03","lang":"it","kind":"word","input":"Questo è il punto.","expect":"Questo è il punto."}
+{"id":"it-word-04","lang":"it","kind":"word","input":"Siamo arrivati a questo punto.","expect":"Siamo arrivati a questo punto."}
+{"id":"it-word-05","lang":"it","kind":"word","input":"Ci vediamo alle tre in punto.","expect":"Ci vediamo alle tre in punto."}
+{"id":"it-word-06","lang":"it","kind":"word","input":"Questo punto e virgola è inutile.","expect":"Questo punto e virgola è inutile."}
+{"id":"it-word-07","lang":"it","kind":"word","input":"Dal mio punto di vista va bene.","expect":"Dal mio punto di vista va bene."}
+{"id":"it-word-08","lang":"it","kind":"word","input":"Metti due punti prima dell'elenco.","expect":"Metti due punti prima dell'elenco."}
+{"id":"it-command-01","lang":"it","kind":"command","input":"Arrivo tardi virgola scusa punto","expect":"Arrivo tardi, scusa."}
+{"id":"it-command-02","lang":"it","kind":"command","input":"Ciao nuova riga grazie","expect":"Ciao\ngrazie"}
+{"id":"it-command-03","lang":"it","kind":"command","input":"Vieni anche tu punto interrogativo","expect":"Vieni anche tu?"}
+{"id":"it-command-04","lang":"it","kind":"command","input":"Primo punto e virgola secondo","expect":"Primo; secondo"}
+{"id":"pt-word-01","lang":"pt","kind":"word","input":"Falta uma vírgula aqui.","expect":"Falta uma vírgula aqui."}
+{"id":"pt-word-02","lang":"pt","kind":"word","input":"A vírgula está errada.","expect":"A vírgula está errada."}
+{"id":"pt-word-03","lang":"pt","kind":"word","input":"Esse é o ponto.","expect":"Esse é o ponto."}
+{"id":"pt-word-04","lang":"pt","kind":"word","input":"Chegamos a esse ponto.","expect":"Chegamos a esse ponto."}
+{"id":"pt-word-05","lang":"pt","kind":"word","input":"Nos vemos às três em ponto.","expect":"Nos vemos às três em ponto."}
+{"id":"pt-word-06","lang":"pt","kind":"word","input":"Até certo ponto.","expect":"Até certo ponto."}
+{"id":"pt-word-07","lang":"pt","kind":"word","input":"Esse ponto e vírgula sobra.","expect":"Esse ponto e vírgula sobra."}
+{"id":"pt-word-08","lang":"pt","kind":"word","input":"Do meu ponto de vista está bom.","expect":"Do meu ponto de vista está bom."}
+{"id":"pt-command-01","lang":"pt","kind":"command","input":"Vou chegar tarde vírgula desculpa ponto","expect":"Vou chegar tarde, desculpa."}
+{"id":"pt-command-02","lang":"pt","kind":"command","input":"Olá nova linha obrigado","expect":"Olá\nobrigado"}
+{"id":"pt-command-03","lang":"pt","kind":"command","input":"Comprar pão ponto e vírgula leite","expect":"Comprar pão; leite"}
+{"id":"pt-command-04","lang":"pt","kind":"command","input":"Até amanhã ponto final","expect":"Até amanhã."}
+{"id":"nl-word-01","lang":"nl","kind":"word","input":"Er ontbreekt een komma.","expect":"Er ontbreekt een komma."}
+{"id":"nl-word-02","lang":"nl","kind":"word","input":"De komma staat verkeerd.","expect":"De komma staat verkeerd."}
+{"id":"nl-word-03","lang":"nl","kind":"word","input":"Dat is precies mijn punt.","expect":"Dat is precies mijn punt."}
+{"id":"nl-word-04","lang":"nl","kind":"word","input":"Op dat punt waren we het eens.","expect":"Op dat punt waren we het eens."}
+{"id":"nl-word-05","lang":"nl","kind":"word","input":"Dit puntkomma is overbodig.","expect":"Dit puntkomma is overbodig."}
+{"id":"nl-word-06","lang":"nl","kind":"word","input":"Zet het vraagteken aan het eind.","expect":"Zet het vraagteken aan het eind."}
+{"id":"nl-word-07","lang":"nl","kind":"word","input":"Begin met een nieuwe regel.","expect":"Begin met een nieuwe regel."}
+{"id":"nl-word-08","lang":"nl","kind":"word","input":"Mijn komma toets doet het niet.","expect":"Mijn komma toets doet het niet."}
+{"id":"nl-command-01","lang":"nl","kind":"command","input":"Ik ben later komma sorry punt","expect":"Ik ben later, sorry."}
+{"id":"nl-command-02","lang":"nl","kind":"command","input":"Kom je ook vraagteken","expect":"Kom je ook?"}
+{"id":"nl-command-03","lang":"nl","kind":"command","input":"Hoi nieuwe regel bedankt","expect":"Hoi\nbedankt"}
+{"id":"nl-command-04","lang":"nl","kind":"command","input":"Brood puntkomma melk","expect":"Brood; melk"}
+{"id":"pl-word-01","lang":"pl","kind":"word","input":"Brakuje tu przecinka.","expect":"Brakuje tu przecinka."}
+{"id":"pl-word-02","lang":"pl","kind":"word","input":"Ten przecinek jest zbędny.","expect":"Ten przecinek jest zbędny."}
+{"id":"pl-word-03","lang":"pl","kind":"word","input":"Postaw kropkę na końcu.","expect":"Postaw kropkę na końcu."}
+{"id":"pl-word-04","lang":"pl","kind":"word","input":"Ta kropka jest za mała.","expect":"Ta kropka jest za mała."}
+{"id":"pl-word-05","lang":"pl","kind":"word","input":"Na końcu zdania jest kropka.","expect":"Na końcu zdania jest kropka."}
+{"id":"pl-word-06","lang":"pl","kind":"word","input":"Dwukropek stawiamy przed wyliczeniem.","expect":"Dwukropek stawiamy przed wyliczeniem."}
+{"id":"pl-word-07","lang":"pl","kind":"word","input":"Ten znak zapytania wygląda dziwnie.","expect":"Ten znak zapytania wygląda dziwnie."}
+{"id":"pl-word-08","lang":"pl","kind":"word","input":"Zacznij od nowej linii.","expect":"Zacznij od nowej linii."}
+{"id":"pl-command-01","lang":"pl","kind":"command","input":"Spóźnię się przecinek przepraszam kropka","expect":"Spóźnię się, przepraszam."}
+{"id":"pl-command-02","lang":"pl","kind":"command","input":"Idziesz z nami znak zapytania","expect":"Idziesz z nami?"}
+{"id":"pl-command-03","lang":"pl","kind":"command","input":"Cześć nowa linia dzięki","expect":"Cześć\ndzięki"}
+{"id":"pl-command-04","lang":"pl","kind":"command","input":"Lista dwukropek chleb","expect":"Lista: chleb"}

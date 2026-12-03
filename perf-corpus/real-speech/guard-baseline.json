@@ -1,0 +1,242 @@
+{
+  "de": {
+    "edit_rejected": {
+      "hit": 1,
+      "of": 258
+    },
+    "language_full": {
+      "hit": 0,
+      "of": 100
+    },
+    "language_half": {
+      "hit": 0,
+      "of": 100
+    },
+    "negation_added": {
+      "hit": 0,
+      "of": 10
+    },
+    "negation_dropped": {
+      "hit": 0,
+      "of": 10
+    },
+    "number": {
+      "hit": 0,
+      "of": 20
+    },
+    "unchanged_rejected": {
+      "hit": 0,
+      "of": 92
+    }
+  },
+  "en": {
+    "edit_rejected": {
+      "hit": 0,
+      "of": 268
+    },
+    "language_full": {
+      "hit": 1,
+      "of": 100
+    },
+    "language_half": {
+      "hit": 0,
+      "of": 100
+    },
+    "negation_added": {
+      "hit": 0,
+      "of": 10
+    },
+    "negation_dropped": {
+      "hit": 0,
+      "of": 10
+    },
+    "number": {
+      "hit": 0,
+      "of": 19
+    },
+    "unchanged_rejected": {
+      "hit": 0,
+      "of": 78
+    }
+  },
+  "es": {
+    "edit_rejected": {
+      "hit": 0,
+      "of": 255
+    },
+    "language_full": {
+      "hit": 0,
+      "of": 100
+    },
+    "language_half": {
+      "hit": 0,
+      "of": 100
+    },
+    "negation_added": {
+      "hit": 0,
+      "of": 13
+    },
+    "negation_dropped": {
+      "hit": 0,
+      "of": 13
+    },
+    "number": {
+      "hit": 0,
+      "of": 18
+    },
+    "unchanged_rejected": {
+      "hit": 0,
+      "of": 110
+    }
+  },
+  "fr": {
+    "edit_rejected": {
+      "hit": 0,
+      "of": 289
+    },
+    "language_full": {
+      "hit": 0,
+      "of": 100
+    },
+    "language_half": {
+      "hit": 0,
+      "of": 100
+    },
+    "negation_added": {
+      "hit": 0,
+      "of": 8
+    },
+    "negation_dropped": {
+      "hit": 0,
+      "of": 8
+    },
+    "number": {
+      "hit": 0,
+      "of": 19
+    },
+    "unchanged_rejected": {
+      "hit": 0,
+      "of": 62
+    }
+  },
+  "it": {
+    "edit_rejected": {
+      "hit": 0,
+      "of": 259
+    },
+    "language_full": {
+      "hit": 0,
+      "of": 100
+    },
+    "language_half": {
+      "hit": 0,
+      "of": 100
+    },
+    "negation_added": {
+      "hit": 0,
+      "of": 11
+    },
+    "negation_dropped": {
+      "hit": 0,
+      "of": 11
+    },
+    "number": {
+      "hit": 0,
+      "of": 20
+    },
+    "unchanged_rejected": {
+      "hit": 0,
+      "of": 119
+    }
+  },
+  "nl": {
+    "edit_rejected": {
+      "hit": 1,
+      "of": 261
+    },
+    "language_full": {
+      "hit": 0,
+      "of": 100
+    },
+    "language_half": {
+      "hit": 0,
+      "of": 100
+    },
+    "negation_added": {
+      "hit": 0,
+      "of": 12
+    },
+    "negation_dropped": {
+      "hit": 0,
+      "of": 12
+    },
+    "number": {
+      "hit": 0,
+      "of": 19
+    },
+    "unchanged_rejected": {
+      "hit": 0,
+      "of": 80
+    }
+  },
+  "pl": {
+    "edit_rejected": {
+      "hit": 0,
+      "of": 216
+    },
+    "language_full": {
+      "hit": 0,
+      "of": 100
+    },
+    "language_half": {
+      "hit": 0,
+      "of": 100
+    },
+    "negation_added": {
+      "hit": 0,
+      "of": 10
+    },
+    "negation_dropped": {
+      "hit": 0,
+      "of": 10
+    },
+    "number": {
+      "hit": 0,
+      "of": 18
+    },
+    "unchanged_rejected": {
+      "hit": 0,
+      "of": 92
+    }
+  },
+  "pt": {
+    "edit_rejected": {
+      "hit": 0,
+      "of": 262
+    },
+    "language_full": {
+      "hit": 0,
+      "of": 100
+    },
+    "language_half": {
+      "hit": 0,
+      "of": 100
+    },
+    "negation_added": {
+      "hit": 0,
+      "of": 10
+    },
+    "negation_dropped": {
+      "hit": 0,
+      "of": 10
+    },
+    "number": {
+      "hit": 0,
+      "of": 21
+    },
+    "unchanged_rejected": {
+      "hit": 0,
+      "of": 117
+    }
+  }
+}
