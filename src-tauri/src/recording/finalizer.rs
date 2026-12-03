@@ -12,7 +12,8 @@ use crate::{AppState, RecordingState};
 /// Armed once a stop has published `Stopping`. An exit that settles the take
 /// itself calls [`TakeFinalizer::settled`]; any other exit (a `?`, a panic)
 /// keeps the audio it holds as a recovery card, or reports the failure when
-/// it holds none, and returns the session to Idle.
+/// it holds none, and returns the session to Idle. A take a newer one has
+/// replaced says nothing and leaves the session alone.
 #[must_use = "an unsettled take is recovered when the finalizer drops"]
 pub(crate) struct TakeFinalizer<R: RecordingRuntime> {
     app: AppHandle<R>,
@@ -70,6 +71,7 @@ impl<R: RecordingRuntime> Drop for TakeFinalizer<R> {
                     finish(&app);
                 });
             }
+            _ if crate::commands::audio::recording_generation_is_stale(generation) => {}
             _ => {
                 present(
                     &self.app,
@@ -87,15 +89,17 @@ impl<R: RecordingRuntime> Drop for TakeFinalizer<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
-    use tauri::Listener;
 
     type App = tauri::App<tauri::test::MockRuntime>;
 
-    fn stopping_take() -> (App, u64) {
+    fn stopping_take() -> (App, u64, tempfile::TempDir) {
+        let root = tempfile::tempdir().unwrap();
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.config_mut().identifier = root.path().to_str().unwrap().into();
         let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::default().build())
             .manage(AppState::new())
-            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .build(context)
             .unwrap();
         let generation = crate::commands::audio::begin_recording_generation();
         let state = app.state::<AppState>();
@@ -106,16 +110,17 @@ mod tests {
         ] {
             state.transition_recording_state(next).unwrap();
         }
-        (app, generation)
+        (app, generation, root)
     }
 
-    fn notices(app: &App) -> Arc<Mutex<Vec<String>>> {
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let sink = seen.clone();
-        app.listen_any("island-notice", move |event| {
-            sink.lock().unwrap().push(event.payload().to_owned())
-        });
-        seen
+    fn queued_notices() -> Vec<serde_json::Value> {
+        crate::commands::pill_feedback::with_queue_for_test(|queued| {
+            std::mem::take(queued)
+                .into_iter()
+                .filter(|(event, _)| *event == "island-notice")
+                .map(|(_, payload)| payload)
+                .collect()
+        })
     }
 
     #[test]
@@ -123,8 +128,8 @@ mod tests {
         let _lifecycle_guard = crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let (app, generation) = stopping_take();
-        let seen = notices(&app);
+        let (app, generation, _root) = stopping_take();
+        queued_notices();
 
         drop(TakeFinalizer::arm(app.handle(), generation));
 
@@ -133,8 +138,8 @@ mod tests {
             RecordingState::Idle
         );
         assert_eq!(
-            *seen.lock().unwrap(),
-            vec![r#"{"kind":"transcription_failed"}"#.to_owned()]
+            queued_notices(),
+            vec![serde_json::json!({ "kind": "transcription_failed" })]
         );
     }
 
@@ -143,8 +148,8 @@ mod tests {
         let _lifecycle_guard = crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let (app, generation) = stopping_take();
-        let seen = notices(&app);
+        let (app, generation, _root) = stopping_take();
+        queued_notices();
 
         TakeFinalizer::arm(app.handle(), generation).settled();
 
@@ -152,7 +157,7 @@ mod tests {
             app.state::<AppState>().get_current_state(),
             RecordingState::Stopping
         );
-        assert!(seen.lock().unwrap().is_empty());
+        assert!(queued_notices().is_empty());
     }
 
     #[test]
@@ -160,9 +165,9 @@ mod tests {
         let _lifecycle_guard = crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let (app, stale) = stopping_take();
+        let (app, stale, _root) = stopping_take();
         crate::commands::audio::begin_recording_generation();
-        let seen = notices(&app);
+        queued_notices();
 
         drop(TakeFinalizer::arm(app.handle(), stale));
 
@@ -170,6 +175,6 @@ mod tests {
             app.state::<AppState>().get_current_state(),
             RecordingState::Stopping
         );
-        assert!(seen.lock().unwrap().is_empty());
+        assert!(queued_notices().is_empty());
     }
 }
