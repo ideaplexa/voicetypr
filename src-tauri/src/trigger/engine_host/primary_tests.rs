@@ -151,13 +151,6 @@ fn startup_migration_survives_a_restart() {
 
     let reopened = app(dir.path());
     assert!(!stored(&reopened, ONBOARDING).enabled);
-    assert_eq!(
-        reopened
-            .store("settings")
-            .unwrap()
-            .get("stale_onboarding_primary_migrated"),
-        Some(serde_json::json!(true))
-    );
 }
 
 #[test]
@@ -185,7 +178,7 @@ fn rebuild_does_not_persist_legacy_binding_repairs() {
 }
 
 #[test]
-fn startup_migration_runs_once() {
+fn startup_migration_is_idempotent_on_every_launch() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path());
     store_shortcuts(
@@ -202,12 +195,15 @@ fn startup_migration_runs_once() {
         vec![onboarding(ShortcutAction::HoldToRecord, true)],
     );
     migrate_stale_onboarding_primary(app.handle());
+    assert!(!stored(&app, ONBOARDING).enabled);
 
-    assert!(stored(&app, ONBOARDING).enabled);
+    let settled = app.store("settings").unwrap().get("shortcut_bindings");
+    migrate_stale_onboarding_primary(app.handle());
+    assert_eq!(app.store("settings").unwrap().get("shortcut_bindings"), settled);
 }
 
 #[test]
-fn startup_migration_keeps_a_lone_modifier_primary_and_is_still_marked_done() {
+fn startup_migration_keeps_a_lone_modifier_primary_until_a_combo_is_stored() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path());
     store_shortcuts(
@@ -223,7 +219,7 @@ fn startup_migration_keeps_a_lone_modifier_primary_and_is_still_marked_done() {
         .set("hotkey", serde_json::json!(COMBO));
     migrate_stale_onboarding_primary(app.handle());
 
-    assert!(stored(&app, ONBOARDING).enabled);
+    assert!(!stored(&app, ONBOARDING).enabled);
 }
 
 #[test]

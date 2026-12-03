@@ -149,7 +149,7 @@ fn bindings_needing_release(old: &[EngineBinding], new: &[EngineBinding]) -> Vec
 ///
 /// Decision logic lives in [`plan_engine_bindings`] (pure, unit-tested). This
 /// wrapper loads persisted state, runs the plan and applies the result. It never
-/// writes the store; the stale-primary repair runs once at startup in
+/// writes the store; the stale-primary repair runs at every startup in
 /// [`migrate_stale_onboarding_primary`].
 pub fn rebuild_engine_bindings<R: RecordingRuntime>(app: &AppHandle<R>) {
     rebuild_bindings(app, None);
