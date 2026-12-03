@@ -456,7 +456,7 @@ export function createFixtures(options: PreviewOptions) {
       : [],
     discover_remote_servers: [],
     get_active_remote_server: options.onboardingCase === "remote" ? "studio" : null,
-    apply_dictation_place: { failed: null, peer: null, cloud: false, model: "parakeet-tdt-0.6b-v3", engine: "parakeet" },
+    apply_dictation_place: { failed: null, peer: null, cloud: false, model: settings.current_model, engine: settings.current_model_engine },
     check_remote_server_status: { id: "studio", name: "Studio Mac mini", host: "192.168.1.20", port: 47842, status: "Online", model: "parakeet-tdt-0.6b-v3", created_at: 0 },
     get_sharing_status: sharing,
     get_local_ips: ["192.168.1.20"],
