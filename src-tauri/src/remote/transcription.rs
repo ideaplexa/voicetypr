@@ -428,7 +428,7 @@ impl RealTranscriptionContext {
                 .app_handle
                 .as_ref()
                 .map(crate::commands::settings::read_whisper_speed_mode)
-                .unwrap_or(false);
+                .unwrap_or(crate::commands::settings::DEFAULT_WHISPER_SPEED_MODE);
 
             cache
                 .get_or_create(model_path, speed_mode)

@@ -35,7 +35,10 @@ mod tests {
         assert!(!settings.save_recordings);
         assert!(settings.save_failed_recordings);
         assert_eq!(settings.recording_retention_days, Some(30));
-        assert!(!settings.whisper_speed_mode);
+        assert_eq!(
+            settings.whisper_speed_mode,
+            cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        );
         assert_eq!(settings.transcription_mode, "regular");
         assert!(settings.transcript_paragraphs);
         assert!(!settings.transcript_remove_fillers);
@@ -49,6 +52,63 @@ mod tests {
         value.as_object_mut().unwrap().remove("island_live_words");
         let restored: Settings = serde_json::from_value(value).unwrap();
         assert!(restored.island_live_words);
+    }
+
+    #[test]
+    fn test_whisper_speed_mode_follows_platform_default_and_keeps_explicit_off() {
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value.as_object_mut().unwrap().remove("whisper_speed_mode");
+        let restored: Settings = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(
+            restored.whisper_speed_mode,
+            cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        );
+        value["whisper_speed_mode"] = json!(false);
+        let opted_out: Settings = serde_json::from_value(value).unwrap();
+        assert!(!opted_out.whisper_speed_mode);
+    }
+
+    #[test]
+    fn whisper_speed_mode_migration_turns_it_on_once_and_respects_later_choice() {
+        use crate::commands::settings::{
+            migrate_whisper_speed_mode_default_on, WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED,
+        };
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::default().build())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            tauri_plugin_store::StoreBuilder::new(app.handle(), dir.path().join("settings"))
+                .build()
+                .unwrap();
+
+        store.set("whisper_speed_mode", json!(false));
+        assert!(!migrate_whisper_speed_mode_default_on(&store, false));
+        assert_eq!(store.get("whisper_speed_mode"), Some(json!(false)));
+        assert!(store.get(WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED).is_none());
+
+        assert!(migrate_whisper_speed_mode_default_on(&store, true));
+        assert_eq!(store.get("whisper_speed_mode"), Some(json!(true)));
+
+        store.set("whisper_speed_mode", json!(false));
+        store.save().unwrap();
+        drop(store);
+
+        let relaunched = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::default().build())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let reopened =
+            tauri_plugin_store::StoreBuilder::new(relaunched.handle(), dir.path().join("settings"))
+                .build()
+                .unwrap();
+        assert_eq!(
+            reopened.get(WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED),
+            Some(json!(true))
+        );
+        assert!(!migrate_whisper_speed_mode_default_on(&reopened, true));
+        assert_eq!(reopened.get("whisper_speed_mode"), Some(json!(false)));
     }
 
     #[test]

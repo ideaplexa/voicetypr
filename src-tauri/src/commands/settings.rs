@@ -35,6 +35,8 @@ pub const TRANSCRIPTION_TASK_TRANSLATE_TO_ENGLISH: &str = "translate_to_english"
 pub const FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT: &str = "same_as_transcript";
 pub const TRANSCRIPTION_MODE_REGULAR: &str = "regular";
 pub const TRANSCRIPTION_MODE_LIVE_PREVIEW: &str = "live_preview";
+pub const DEFAULT_WHISPER_SPEED_MODE: bool =
+    cfg!(all(target_os = "macos", target_arch = "aarch64"));
 
 pub(crate) async fn persist_settings_and_invalidate<F, M>(
     app: &AppHandle,
@@ -158,7 +160,7 @@ pub struct Settings {
     #[serde(default = "default_transcription_acceleration")]
     pub transcription_acceleration: String,
     // Whisper context-load speed optimization. Only applied on Apple-Silicon Metal.
-    #[serde(default)]
+    #[serde(default = "default_whisper_speed_mode")]
     pub whisper_speed_mode: bool,
     // Product-facing streaming preview mode: "regular" | "live_preview"
     #[serde(default = "default_transcription_mode")]
@@ -219,7 +221,7 @@ impl Default for Settings {
             save_failed_recordings: true,
             recording_retention_days: Some(30), // Default cleanup period when saving is enabled
             transcription_acceleration: "auto".to_string(),
-            whisper_speed_mode: false,
+            whisper_speed_mode: DEFAULT_WHISPER_SPEED_MODE,
             transcription_mode: TRANSCRIPTION_MODE_REGULAR.to_string(),
             transcript_paragraphs: true,
             transcript_remove_fillers: false,
@@ -286,6 +288,27 @@ fn default_transcription_acceleration() -> String {
     "auto".to_string()
 }
 
+fn default_whisper_speed_mode() -> bool {
+    DEFAULT_WHISPER_SPEED_MODE
+}
+
+pub(crate) const WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED: &str =
+    "whisper_speed_mode_default_on_migrated";
+
+/// One-time switch of existing installs to the speed-mode default. Returns
+/// whether the store changed; later user choices are never overridden.
+pub(crate) fn migrate_whisper_speed_mode_default_on<R: tauri::Runtime>(
+    store: &tauri_plugin_store::Store<R>,
+    platform_default: bool,
+) -> bool {
+    if !platform_default || store.get(WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED).is_some() {
+        return false;
+    }
+    store.set("whisper_speed_mode", json!(true));
+    store.set(WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED, json!(true));
+    true
+}
+
 fn default_transcription_mode() -> String {
     TRANSCRIPTION_MODE_REGULAR.to_string()
 }
@@ -313,7 +336,7 @@ pub(crate) fn read_whisper_speed_mode(app: &AppHandle) -> bool {
         .ok()
         .and_then(|store| store.get("whisper_speed_mode"))
         .and_then(|value| value.as_bool())
-        .unwrap_or(false)
+        .unwrap_or(DEFAULT_WHISPER_SPEED_MODE)
 }
 
 pub fn normalize_transcription_mode(value: Option<&str>) -> String {
@@ -683,7 +706,7 @@ pub async fn get_settings(app: AppHandle) -> Result<Settings, String> {
         whisper_speed_mode: store
             .get("whisper_speed_mode")
             .and_then(|v| v.as_bool())
-            .unwrap_or_else(|| Settings::default().whisper_speed_mode),
+            .unwrap_or(DEFAULT_WHISPER_SPEED_MODE),
         transcription_mode: normalize_transcription_mode(
             store
                 .get("transcription_mode")

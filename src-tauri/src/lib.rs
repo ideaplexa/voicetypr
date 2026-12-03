@@ -955,6 +955,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
             migrate_ai_settings_before_key_cache(&app.handle().clone());
 
+            if let Ok(store) = app.store("settings") {
+                if crate::commands::settings::migrate_whisper_speed_mode_default_on(
+                    &store,
+                    crate::commands::settings::DEFAULT_WHISPER_SPEED_MODE,
+                ) {
+                    if let Err(error) = store.save() {
+                        log::warn!("Failed to save Whisper speed mode migration: {error}");
+                    }
+                }
+            }
+
             // Warm AI API key cache from secure store BEFORE startup checks run.
             // This ensures persisted credentials are visible to perform_startup_checks()
             // without depending on frontend React mount timing.
