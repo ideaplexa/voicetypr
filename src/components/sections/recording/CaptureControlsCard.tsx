@@ -254,7 +254,7 @@ export function CaptureControlsCard() {
                 <Button
                   size="sm"
                   onClick={handleSaveHotkey}
-                  disabled={(!pendingHotkey && !pendingBareModifier) || pendingRefusal !== null}
+                  disabled={(!pendingHotkey && !pendingBareModifier) || pendingVerdict?.ok !== true}
                 >
                   <Check className="size-3" />
                   Save

@@ -569,6 +569,57 @@ describe("OnboardingDesktop", () => {
     });
   });
 
+  it("lets an upgrading user continue with the lone modifier they already saved", async () => {
+    const user = userEvent.setup();
+    settingsState.hotkey = "";
+    const existingHold = {
+      id: "onboarding-primary-hold",
+      action: "hold_to_record",
+      shortcut: "",
+      trigger: "hold",
+      enabled: true,
+      allow_risky_combo: false,
+      trigger_kind: "modifier_hold",
+      modifier: { modifier: "alt", side: "right" },
+    };
+    checkShortcutMock.mockImplementation(() =>
+      Promise.resolve({
+        ok: false,
+        reason: "lone_modifier_unreliable",
+        message: "Windows can miss a single key tap. Use Ctrl + Space or another two-key shortcut.",
+        suggested: "Control+Space",
+      }),
+    );
+    invokeMock.mockImplementation((command: string) => {
+      switch (command) {
+        case "discover_remote_servers":
+        case "list_remote_servers":
+        case "get_audio_devices":
+          return Promise.resolve([]);
+        case "get_shortcut_settings":
+          return Promise.resolve({ bindings: [existingHold] });
+        case "set_active_remote_server":
+        case "set_global_shortcut":
+        case "update_shortcut_settings":
+          return Promise.resolve(true);
+        default:
+          return Promise.resolve(null);
+      }
+    });
+
+    renderOnboarding();
+    await reachSetup(user);
+    await toShortcut(user);
+    await user.click(screen.getByRole("button", { name: /^continue$/i }));
+
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("update_shortcut_settings", {
+        settings: { bindings: [existingHold] },
+      }),
+    );
+    expect(screen.queryByText(/Windows can miss a single key tap/)).not.toBeInTheDocument();
+  });
+
   it("keeps the selected local model when onboarding is rerun", async () => {
     const user = userEvent.setup();
 

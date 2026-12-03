@@ -111,7 +111,7 @@ export function ShortcutBindingRow({
             disabled={
               isSaving ||
               (!editingCapture.combo && !editingCapture.bareModifier) ||
-              refusal !== null
+              (showRecordingCheckbox && verdict?.ok !== true)
             }
             onClick={saveEdit}
           >

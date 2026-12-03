@@ -190,6 +190,25 @@ pub fn recording_shortcut_verdict(binding: &RecordingShortcut, platform: Platfor
     Verdict::Ok
 }
 
+/// Asks the rule about a recording combo that changes or becomes active. A key
+/// that was already saved and active exactly as it is stays grandfathered.
+pub fn check_changed_combo(
+    next: &str,
+    active_before: Option<&str>,
+    platform: Platform,
+) -> Result<(), String> {
+    if active_before == Some(next) {
+        return Ok(());
+    }
+    recording_shortcut_verdict(
+        &RecordingShortcut::Combo {
+            shortcut: next.to_string(),
+        },
+        platform,
+    )
+    .into_result()
+}
+
 /// Asks the rule about a shortcut the user has just captured.
 #[tauri::command]
 pub fn check_recording_shortcut(shortcut: RecordingShortcut) -> Verdict {
@@ -381,6 +400,16 @@ mod tests {
         );
         let switched_to_tap = lone_binding("onboarding-primary-hold", TriggerKind::IsolatedTap);
         assert!(check_recording_bindings(&[switched_to_tap], &[saved], Platform::Windows).is_err());
+    }
+
+    #[test]
+    fn a_recording_key_is_checked_when_it_changes_or_becomes_active() {
+        for platform in [Platform::MacOs, Platform::Windows] {
+            assert!(check_changed_combo("A", None, platform).is_err());
+            assert!(check_changed_combo("Escape", Some("Alt+Space"), platform).is_err());
+            assert_eq!(check_changed_combo("F5", None, platform), Ok(()));
+            assert_eq!(check_changed_combo("A", Some("A"), platform), Ok(()));
+        }
     }
 
     #[test]

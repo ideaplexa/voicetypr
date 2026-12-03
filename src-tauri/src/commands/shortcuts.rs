@@ -493,6 +493,12 @@ pub async fn set_primary_recording_shortcut(
     } else {
         None
     };
+    if old_mode != "push_to_talk" {
+        if let Some(ptt_hotkey) = &ptt_hotkey {
+            crate::trigger::policy::check_changed_combo(ptt_hotkey, None, Platform::current())
+                .map_err(|e| format!("Invalid push-to-talk hotkey: {}", e))?;
+        }
+    }
     let prepared = prepare_shortcut_settings(
         bindings,
         &ExistingShortcutStrings {
@@ -532,13 +538,14 @@ pub fn update_shortcut_settings(
     app: AppHandle,
     settings: ShortcutSettings,
 ) -> Result<ShortcutSettings, String> {
-    crate::trigger::policy::check_recording_bindings(
-        &settings.bindings,
-        &load_shortcut_settings(&app)?.bindings,
-        crate::trigger::policy::Platform::current(),
-    )?;
+    let saved = load_shortcut_settings(&app)?;
     let existing = current_existing_shortcuts(&app);
     let prepared = prepare_shortcut_settings(settings, &existing)?;
+    crate::trigger::policy::check_recording_bindings(
+        &prepared,
+        &saved.bindings,
+        crate::trigger::policy::Platform::current(),
+    )?;
     let sanitized = ShortcutSettings {
         bindings: prepared.clone(),
     };

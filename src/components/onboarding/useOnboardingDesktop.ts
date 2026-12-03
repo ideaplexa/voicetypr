@@ -613,8 +613,19 @@ export function useOnboardingDesktop({
   const ONBOARDING_HOLD_ID = "onboarding-primary-hold";
 
   const saveHotkeySettings = async () => {
+    const currentSettings = await invoke<ShortcutSettings>("get_shortcut_settings");
+    const savedPrimary = findActivePrimaryBinding(currentSettings?.bindings ?? []);
+    // The user's own saved shortcut is kept as it is, even one the rule now refuses.
+    const keptPrimary =
+      capturedBareModifier &&
+      savedPrimary?.modifier?.modifier === capturedBareModifier.modifier &&
+      savedPrimary.modifier.side === capturedBareModifier.side &&
+      (savedPrimary.action === "hold_to_record") === holdToTalk
+        ? savedPrimary
+        : null;
+    const keptCombo = !capturedBareModifier && hotkey === settings?.hotkey;
     // Ask the rule before any write, so a refused shortcut never clears the working one.
-    if (capturedBareModifier || hotkey) {
+    if ((capturedBareModifier || hotkey) && !keptPrimary && !keptCombo) {
       const verdict = await invoke<RecordingShortcutVerdict>("check_recording_shortcut", {
         shortcut: capturedBareModifier
           ? loneModifierShortcut(capturedBareModifier, holdToTalk)
@@ -631,8 +642,7 @@ export function useOnboardingDesktop({
       // 2. Upsert the native binding with the stable id, action determined by Hold to talk.
       //    holdToTalk ON  → modifier_hold / hold_to_record (PTT).
       //    holdToTalk OFF → isolated_tap / toggle_recording (single tap to toggle).
-      const currentSettings = await invoke<ShortcutSettings>("get_shortcut_settings");
-      const newBinding: ShortcutBinding = holdToTalk
+      const newBinding: ShortcutBinding = keptPrimary ?? (holdToTalk
         ? {
             id: ONBOARDING_HOLD_ID,
             action: "hold_to_record",
@@ -658,11 +668,13 @@ export function useOnboardingDesktop({
               modifier: capturedBareModifier.modifier as ModifierKind,
               side: capturedBareModifier.side as ModifierSide,
             },
-          };
+          });
       await invoke("update_shortcut_settings", {
         settings: {
           bindings: [
-            ...(currentSettings?.bindings ?? []).filter((b) => b.id !== ONBOARDING_HOLD_ID),
+            ...(currentSettings?.bindings ?? []).filter(
+              (b) => b.id !== ONBOARDING_HOLD_ID && b.id !== newBinding.id,
+            ),
             newBinding,
           ],
         },

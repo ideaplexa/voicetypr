@@ -1,8 +1,6 @@
 use crate::audio::device_watcher::try_start_device_watcher_if_ready;
 use crate::commands::first_week::{load_first_week, FirstWeekProgress};
-use crate::commands::key_normalizer::{
-    normalize_shortcut_keys, validate_key_combination_allowing_safe_single_key,
-};
+use crate::commands::key_normalizer::normalize_shortcut_keys;
 use crate::commands::remote::{resolve_shareable_model_config, save_remote_settings};
 use crate::commands::shortcuts;
 use crate::commands::updater::{UpdateChannel, UPDATE_CHANNEL_EXPLICIT_KEY};
@@ -819,12 +817,26 @@ pub async fn save_settings(
         normalize_transcription_mode(Some(&settings.transcription_mode));
     let normalized_update_channel = UpdateChannel::from_stored(Some(&settings.update_channel));
 
-    let normalized_hotkey = normalize_shortcut_keys(&settings.hotkey);
-    if !normalized_hotkey.is_empty() {
-        validate_key_combination_allowing_safe_single_key(&normalized_hotkey)
-            .map_err(|e| format!("Invalid hotkey: {}", e))?;
-        crate::trigger::mapping::parse_combo(&normalized_hotkey)
-            .map_err(|e| format!("Invalid hotkey '{}': {}", settings.hotkey, e))?;
+    let stored_string = |key: &str| {
+        store
+            .get(key)
+            .and_then(|value| value.as_str().map(str::to_owned))
+    };
+    let stored_ptt_active = (stored_string("recording_mode").as_deref() == Some("push_to_talk")
+        && store
+            .get("use_different_ptt_key")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false))
+    .then(|| stored_string("ptt_hotkey"))
+    .flatten();
+    let platform = crate::trigger::policy::Platform::current();
+    if !settings.hotkey.trim().is_empty() {
+        crate::trigger::policy::check_changed_combo(
+            &settings.hotkey,
+            stored_string("hotkey").as_deref(),
+            platform,
+        )
+        .map_err(|e| format!("Invalid hotkey: {}", e))?;
     }
 
     let app_state = app.state::<crate::AppState>();
@@ -844,11 +856,12 @@ pub async fn save_settings(
             None
         };
     if let Some(ptt_hotkey) = ptt_hotkey_for_validation {
-        let normalized_ptt = normalize_shortcut_keys(ptt_hotkey);
-        validate_key_combination_allowing_safe_single_key(&normalized_ptt)
-            .map_err(|e| format!("Invalid push-to-talk hotkey: {}", e))?;
-        crate::trigger::mapping::parse_combo(&normalized_ptt)
-            .map_err(|e| format!("Invalid push-to-talk hotkey '{}': {}", ptt_hotkey, e))?;
+        crate::trigger::policy::check_changed_combo(
+            ptt_hotkey,
+            stored_ptt_active.as_deref(),
+            platform,
+        )
+        .map_err(|e| format!("Invalid push-to-talk hotkey: {}", e))?;
     }
     shortcuts::validate_shortcut_settings(
         shortcuts::load_shortcut_settings(&app)?,
