@@ -25,6 +25,8 @@ interface SettingsContextType {
     updates: Partial<AppSettings>,
     options?: { publishAfterSave?: boolean },
   ) => Promise<void>;
+  /** Resolves once every save queued so far has landed; writes nothing. */
+  savesSettled?: () => Promise<void>;
 }
 
 const SettingsContext = createContext<SettingsContextType | null>(null);
@@ -54,13 +56,17 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const revision = useRef(0);
   const keyRevisions = useRef<Partial<Record<keyof AppSettings, number>>>({});
 
+  const savesSettled = useCallback(async () => {
+    let pending: Promise<void>;
+    do {
+      pending = saveQueue.current;
+      await pending;
+    } while (pending !== saveQueue.current);
+  }, []);
+
   const loadSettings = useCallback(async () => {
     try {
-      let pending: Promise<void>;
-      do {
-        pending = saveQueue.current;
-        await pending;
-      } while (pending !== saveQueue.current);
+      await savesSettled();
       const loadRevision = revision.current;
       const appSettings = await invoke<AppSettings>("get_settings");
       if (loadRevision !== revision.current) return;
@@ -181,8 +187,9 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       error,
       refreshSettings: loadSettings,
       updateSettings,
+      savesSettled,
     }),
-    [settings, isLoading, error, loadSettings, updateSettings],
+    [settings, isLoading, error, loadSettings, updateSettings, savesSettled],
   );
 
   return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;

@@ -64,7 +64,7 @@ export function useOnboardingDesktop({
   licenseStatus,
 }: OnboardingDesktopProps) {
   const needsTrial = licenseStatus?.status !== "licensed" && licenseStatus?.status !== "trial";
-  const { settings, updateSettings } = useSettings();
+  const { settings, updateSettings, savesSettled } = useSettings();
   const preparation = useOfflinePreparation(modelManagement);
   const {
     permissionStatus: microphonePermissionStatus,
@@ -150,11 +150,19 @@ export function useOnboardingDesktop({
   const [appliedPeer, setAppliedPeer] = useState<string | null | undefined>(undefined);
   const setRoute = (serverId: string | null) => {
     routeChanges.current += 1;
-    if (serverId === null) intendedRoute.current = null;
     const next = routeQueue.current.catch(() => undefined).then(() => invoke("set_active_remote_server", { serverId }))
       .then((result) => {
+        if (serverId === null) intendedRoute.current = null;
         setAppliedPeer(serverId);
         return result;
+      }, async (error: unknown) => {
+        // A failed change may still have moved the backend's route: read what it is now.
+        const live = await invoke<string | null>("get_active_remote_server").catch(() => undefined);
+        if (live !== undefined) {
+          intendedRoute.current = live ?? null;
+          setAppliedPeer(live ?? null);
+        }
+        throw error;
       })
       .finally(() => {
         routeChanges.current += 1;
@@ -873,12 +881,14 @@ export function useOnboardingDesktop({
         // The only exit from Where that writes; placeWrites decides what, from the
         // backend's live state, so a route set elsewhere (the tray) is never missed.
         try {
-          // Engine saves already queued land first, so the read below is what will be in force.
-          await updateSettings({});
-          // Settings as saved; the route is ended whatever it is.
-          const saved = (await invoke<AppSettings | null>("get_settings")) ?? settings;
-          const inForce = saved ? appliedOf(appliedPeer ?? null, saved) : ({ known: false } as const);
-          for (const write of placeWrites("continue", sourceType, inForce)) {
+          // Another computer writes nothing here. Otherwise engine saves already queued land
+          // first (a read-only wait), so the settings read below are what will be in force.
+          const writes = sourceType === "remote" ? [] : await (async () => {
+            await savesSettled?.();
+            const saved = (await invoke<AppSettings | null>("get_settings")) ?? settings;
+            return placeWrites("continue", sourceType, saved ? appliedOf(appliedPeer ?? null, saved) : { known: false });
+          })();
+          for (const write of writes) {
             if (write === "stop-cloud") await updateSettings({ current_model: "", current_model_engine: "whisper" });
             else {
               await setRoute(null);

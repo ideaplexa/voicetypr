@@ -744,6 +744,20 @@ describe("OnboardingDesktop", () => {
     expect(invokeMock).toHaveBeenCalledWith("set_active_remote_server", { serverId: null });
   });
 
+  it("Continue on another computer reads and writes nothing on the way to Engine", async () => {
+    const user = userEvent.setup();
+    renderOnboarding();
+    await openSource(user);
+    await user.click(screen.getByRole("radio", { name: /^another computer/i }));
+    const before = invokeMock.mock.calls.length;
+    await user.click(screen.getByRole("button", { name: /^continue$/i }));
+    await screen.findByRole("heading", { name: "Which language do you speak?" });
+    const sent = invokeMock.mock.calls.slice(before).map(([command]) => command);
+    expect(sent).not.toContain("get_settings");
+    expect(sent).not.toContain("set_active_remote_server");
+    expect(updateSettingsMock).not.toHaveBeenCalled();
+  });
+
   it("stops a cloud engine in force when Continue accepts this Mac", async () => {
     settingsState.current_model = "soniox";
     settingsState.current_model_engine = "soniox";
