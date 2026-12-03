@@ -899,11 +899,16 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /save hotkey/i }));
 
-    await screen.findByRole("heading", { name: /you're all set/i });
+    await screen.findByRole("heading", { name: "Setup is done" });
     expect(licenseState.checkStatus).toHaveBeenCalled();
+    expect(screen.queryByRole("heading", { name: /you're all set/i })).toBeNull();
     expect(screen.getByText("Your free trial has ended")).toBeInTheDocument();
-    expect(screen.queryByText(/ready to use/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/upgrade/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/ready to use/i)).toBeNull();
+    expect(screen.queryByText(/anywhere to start recording/i)).toBeNull();
+    expect(screen.queryByText(/tip: turn on polish/i)).toBeNull();
+    expect(screen.queryByText(/upgrade/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: /start using voicetypr/i })).toBeNull();
+    expect(screen.getByRole("button", { name: "Open Voicetypr" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Buy now" }));
     expect(licenseState.openPurchasePage).toHaveBeenCalledTimes(1);
@@ -927,6 +932,8 @@ describe("OnboardingDesktop", () => {
 
     await screen.findByRole("heading", { name: /you're all set/i });
     expect(screen.getByText(/ready to use/i)).toBeInTheDocument();
+    expect(screen.getByText(/tip: turn on polish/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /start using voicetypr/i })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Buy now" })).not.toBeInTheDocument();
   });
 

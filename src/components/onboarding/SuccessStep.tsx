@@ -46,35 +46,40 @@ export function SuccessStep({
   /** Finishes setup and opens the License page to enter a key. */
   onHaveKey: () => void;
 }) {
+  const finishLabel = licenseBlocked ? "Open Voicetypr" : "Start using Voicetypr";
   return (
     <section className="mx-auto flex w-full max-w-xl flex-col items-center gap-6 text-center">
       <div className="flex size-16 items-center justify-center rounded-3xl bg-sage text-sage-foreground shadow-sm">
         <ShieldCheck className="size-8" />
       </div>
       <div className="flex flex-col gap-3">
-        <h1 className="text-4xl font-semibold tracking-[-0.04em]">You're all set</h1>
-        <p className="text-muted-foreground">
-          {licenseBlocked ? null : <>Voicetypr is ready to use. </>}
-          {capturedBareModifier ? (
-            holdToTalk ? (
-              <>
-                Hold {formatBareModifierLabel(capturedBareModifier)} anywhere to start recording;
-                release to stop.
-              </>
+        <h1 className="text-4xl font-semibold tracking-[-0.04em]">
+          {licenseBlocked ? "Setup is done" : "You're all set"}
+        </h1>
+        {licenseBlocked ? null : (
+          <p className="text-muted-foreground">
+            Voicetypr is ready to use.{" "}
+            {capturedBareModifier ? (
+              holdToTalk ? (
+                <>
+                  Hold {formatBareModifierLabel(capturedBareModifier)} anywhere to start recording;
+                  release to stop.
+                </>
+              ) : (
+                <>
+                  Tap {formatBareModifierLabel(capturedBareModifier)} anywhere to start or stop
+                  recording.
+                </>
+              )
+            ) : !hotkey ? (
+              <>Voicetypr couldn't confirm your hotkey. Check it in Settings → Recording.</>
+            ) : holdToTalk ? (
+              <>Hold {formatHotkey(hotkey)} anywhere to start recording; release to stop.</>
             ) : (
-              <>
-                Tap {formatBareModifierLabel(capturedBareModifier)} anywhere to start or stop
-                recording.
-              </>
-            )
-          ) : !hotkey ? (
-            <>Voicetypr couldn't confirm your hotkey. Check it in Settings → Recording.</>
-          ) : holdToTalk ? (
-            <>Hold {formatHotkey(hotkey)} anywhere to start recording; release to stop.</>
-          ) : (
-            <>Press {formatHotkey(hotkey)} anywhere to start recording.</>
-          )}
-        </p>
+              <>Press {formatHotkey(hotkey)} anywhere to start recording.</>
+            )}
+          </p>
+        )}
       </div>
 
       {licenseBlocked ? (
@@ -86,9 +91,11 @@ export function SuccessStep({
         />
       ) : null}
 
-      <p className="w-full rounded-2xl border border-border bg-card p-4 text-left text-sm text-muted-foreground shadow-sm">
-        Tip: turn on Polish in Settings to clean up your dictation automatically.
-      </p>
+      {licenseBlocked ? null : (
+        <p className="w-full rounded-2xl border border-border bg-card p-4 text-left text-sm text-muted-foreground shadow-sm">
+          Tip: turn on Polish in Settings to clean up your dictation automatically.
+        </p>
+      )}
 
       <div className="flex w-full flex-col gap-3 text-left text-sm">
         <label className="flex items-start gap-3 rounded-2xl border border-border bg-card p-4 shadow-sm">
@@ -129,8 +136,8 @@ export function SuccessStep({
           title={finishError}
           description={
             onOpenAnyway
-              ? "Click Start using Voicetypr to try again, or open Voicetypr now. Until setup is saved, some things such as choosing a microphone may not work, and setup will show again next time. If this keeps happening, send us a report."
-              : "Click Start using Voicetypr to try again. If this keeps happening, send us a report."
+              ? `Click ${finishLabel} to try again, or open Voicetypr now. Until setup is saved, some things such as choosing a microphone may not work, and setup will show again next time. If this keeps happening, send us a report.`
+              : `Click ${finishLabel} to try again. If this keeps happening, send us a report.`
           }
           actions={
             onOpenAnyway ? (
@@ -148,9 +155,14 @@ export function SuccessStep({
         />
       ) : null}
 
-      <Button size="lg" disabled={isSavingCompletion} onClick={() => void onComplete()}>
+      <Button
+        size={licenseBlocked ? "default" : "lg"}
+        variant={licenseBlocked ? "outline" : "default"}
+        disabled={isSavingCompletion}
+        onClick={() => void onComplete()}
+      >
         {isSavingCompletion ? <Spinner /> : null}
-        Start using Voicetypr
+        {finishLabel}
       </Button>
     </section>
   );

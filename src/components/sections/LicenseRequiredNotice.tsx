@@ -5,17 +5,31 @@ import { KeyRound } from "lucide-react";
 
 type BlockedStatus = "expired" | "none";
 
-const COPY: Record<BlockedStatus, { title: string; description: string }> = {
+export const BLOCKED_COPY: Record<BlockedStatus, { title: string; description: string }> = {
   expired: {
     title: "Your free trial has ended",
-    description: "To keep dictating, buy Voicetypr or enter the license key you already have.",
+    description: "Buy Voicetypr to keep dictating, or enter the key you already have.",
   },
   none: {
     title: "No active trial or license on this device",
     description:
-      "Voicetypr couldn't confirm a trial or license. Check your internet connection. To keep dictating now, buy Voicetypr or enter the license key you already have.",
+      "Voicetypr couldn't confirm a trial or license. Check your internet connection, or buy Voicetypr or enter the key you already have.",
   },
 };
+
+let focusKeyOnOpen = false;
+
+/** Ask the License page to focus its key field the next time it opens. */
+export function focusLicenseKeyOnOpen() {
+  focusKeyOnOpen = true;
+}
+
+/** Whether the License page should focus its key field, clearing the request. */
+export function takeLicenseKeyFocusRequest() {
+  const requested = focusKeyOnOpen;
+  focusKeyOnOpen = false;
+  return requested;
+}
 
 /** The status when this device can't dictate for want of a trial or license. */
 export function blockedLicenseStatus(status: LicenseStatus | null): BlockedStatus | null {
@@ -33,7 +47,7 @@ export function LicenseRequiredNotice({
   onBuy: () => void;
   onHaveKey: () => void;
 }) {
-  const { title, description } = COPY[status];
+  const { title, description } = BLOCKED_COPY[status];
   return (
     <Alert className="text-left">
       <KeyRound className="size-4" />

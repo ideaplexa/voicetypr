@@ -13,7 +13,7 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { Crown, HelpCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ActivateLicenseCard } from "./ActivateLicenseCard";
-import { LicenseRequiredNotice, blockedLicenseStatus } from "./LicenseRequiredNotice";
+import { takeLicenseKeyFocusRequest } from "./LicenseRequiredNotice";
 import { LicenseStatusCard } from "./LicenseStatusCard";
 
 export function AccountSection() {
@@ -51,18 +51,17 @@ export function AccountSection() {
     }
   };
 
-  const isUnlicensed =
-    !isLoading &&
-    (!status ||
-      status.status === "expired" ||
-      status.status === "none" ||
-      status.status === "trial");
-
-  const blocked = blockedLicenseStatus(status);
+  const isUnlicensed = status ? status.status !== "licensed" : !isLoading;
 
   useEffect(() => {
     void checkStatus();
   }, [checkStatus]);
+
+  useEffect(() => {
+    if (isUnlicensed && takeLicenseKeyFocusRequest()) {
+      document.getElementById("license-key")?.focus();
+    }
+  }, [isUnlicensed]);
 
   return (
     <SettingsPage>
@@ -121,14 +120,6 @@ export function AccountSection() {
           ) : undefined
         }
       />
-
-      {blocked && (
-        <LicenseRequiredNotice
-          status={blocked}
-          onBuy={() => void openPurchasePage()}
-          onHaveKey={() => document.getElementById("license-key")?.focus()}
-        />
-      )}
 
       <LicenseStatusCard
         status={status}

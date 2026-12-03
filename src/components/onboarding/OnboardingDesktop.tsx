@@ -6,7 +6,10 @@ import { ReadinessStep } from "@/components/onboarding/ReadinessStep";
 import { SourceStep } from "@/components/onboarding/SourceStep";
 import { SuccessStep } from "@/components/onboarding/SuccessStep";
 import { WelcomeStep } from "@/components/onboarding/WelcomeStep";
-import { blockedLicenseStatus } from "@/components/sections/LicenseRequiredNotice";
+import {
+  blockedLicenseStatus,
+  focusLicenseKeyOnOpen,
+} from "@/components/sections/LicenseRequiredNotice";
 import { ReportProblemSection } from "@/components/sections/ReportProblemSection";
 import { useLicense } from "@/contexts/LicenseContext";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -147,6 +150,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             licenseBlocked={licenseBlocked}
             onBuy={() => void openPurchasePage()}
             onHaveKey={() => {
+              focusLicenseKeyOnOpen();
               props.onShowLicense?.();
               void completeOnboarding();
             }}
