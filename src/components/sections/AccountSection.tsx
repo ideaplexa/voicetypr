@@ -9,7 +9,8 @@ import { LicenseStatusCard } from "@/components/sections/LicenseStatusCard";
 
 export function AccountSection({ embedded = false }: { embedded?: boolean } = {}) {
   const {
-    status,
+    status: lastStatus,
+    checkFailed,
     isLoading,
     checkStatus,
     revalidateLicense,
@@ -18,6 +19,8 @@ export function AccountSection({ embedded = false }: { embedded?: boolean } = {}
     deactivateLicense,
     openPurchasePage,
   } = useLicense();
+  // A failed check never shows an older trial or expiry as current; only a paid licence keeps its last state.
+  const status = checkFailed && lastStatus?.status !== "licensed" ? null : lastStatus;
   const [licenseKey, setLicenseKey] = useState("");
   const [isActivating, setIsActivating] = useState(false);
   const [keyWindowOpen, setKeyWindowOpen] = useState(false);

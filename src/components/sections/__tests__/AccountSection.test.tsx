@@ -134,6 +134,13 @@ describe("AccountSection license verification", () => {
     );
   });
 
+  it("never shows an older expiry as current after a failed check", () => {
+    mockUseLicense.mockReturnValue({ ...mockUseLicense(), status: { status: "expired" }, checkFailed: true });
+    render(<AccountSection />);
+    expect(screen.queryByText(/trial ended/i)).toBeNull();
+    expect(screen.getByText("Couldn’t load license status")).toBeInTheDocument();
+  });
+
   it("rechecks the licence once when the page opens", () => {
     const checkStatus = vi.fn();
     mockUseLicense.mockReturnValue({ ...mockUseLicense(), status: { status: "expired" }, checkStatus });

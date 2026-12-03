@@ -1951,6 +1951,20 @@ describe("OnboardingDesktop", () => {
       await waitFor(() => expect(recheck).toHaveBeenCalledTimes(1));
     });
 
+    it("runs one check for one Recheck, without an automatic second check when it clears the failure", async () => {
+      const recheck = vi.fn().mockResolvedValue(undefined);
+      const user = userEvent.setup();
+      const props = { licenseStatus: { status: "none" as const }, onRecheckLicense: recheck, onStartTrial: vi.fn() };
+      const view = renderOnboarding({ ...props, licenseCheckFailed: true });
+      await reachPaid(user);
+      await user.click(await screen.findByRole("button", { name: /recheck/i }));
+      view.rerender(
+        <OnboardingDesktop onCompletionStart={onCompletionStartMock} onCompletionError={onCompletionErrorMock} onComplete={onCompleteMock} modelManagement={modelManagement as never} {...props} licenseCheckFailed={false} />,
+      );
+      await screen.findByRole("heading", { name: BUY_HEADING });
+      expect(recheck).toHaveBeenCalledTimes(1);
+    });
+
     it("offers a recheck instead of Buy when the licence check failed, without saying the trial ended", async () => {
       const recheck = vi.fn().mockResolvedValue(undefined);
       const user = userEvent.setup();
