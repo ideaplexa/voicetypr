@@ -252,6 +252,8 @@ beforeEach(() => {
         return Promise.resolve([]);
       case "get_active_remote_server":
         return Promise.resolve(null);
+      case "apply_dictation_place":
+        return Promise.resolve({ failed: null, peer: null, cloud: false });
       case "set_active_remote_server":
       case "set_global_shortcut":
         return Promise.resolve(true);
@@ -403,6 +405,8 @@ describe("OnboardingDesktop", () => {
           return Promise.resolve([]);
         case "get_active_remote_server":
           return Promise.resolve(null);
+        case "apply_dictation_place":
+          return Promise.resolve({ failed: null, peer: null, cloud: false });
         case "set_active_remote_server":
         case "set_global_shortcut":
           return Promise.resolve(true);
@@ -475,6 +479,8 @@ describe("OnboardingDesktop", () => {
           return Promise.resolve([server]);
         case "get_active_remote_server":
           return Promise.resolve(null);
+        case "apply_dictation_place":
+          return Promise.resolve({ failed: null, peer: null, cloud: false });
         case "check_remote_server_status":
           return Promise.resolve(server);
         case "set_active_remote_server":
@@ -538,6 +544,8 @@ describe("OnboardingDesktop", () => {
           return Promise.resolve([]);
         case "get_active_remote_server":
           return Promise.resolve(null);
+        case "apply_dictation_place":
+          return Promise.resolve({ failed: null, peer: null, cloud: false });
         case "get_shortcut_settings":
           return Promise.resolve({ bindings: [existingHold] });
         case "set_active_remote_server":
@@ -606,6 +614,7 @@ describe("OnboardingDesktop", () => {
       resolveActiveRemote = resolve;
     });
     invokeMock.mockImplementation((command: string) => {
+      if (command === "apply_dictation_place") return Promise.resolve({ failed: null, peer: null, cloud: false });
       if (command === "get_audio_devices") return Promise.resolve([]);
       if (command === "get_active_remote_server") return activeRemote;
       if (command === "discover_remote_servers" || command === "list_remote_servers") {
@@ -658,6 +667,7 @@ describe("OnboardingDesktop", () => {
       resolveActiveRemote = resolve;
     });
     invokeMock.mockImplementation((command: string) => {
+      if (command === "apply_dictation_place") return Promise.resolve({ failed: null, peer: null, cloud: false });
       if (command === "get_audio_devices") return Promise.resolve([]);
       if (command === "get_active_remote_server") return activeRemote;
       if (command === "discover_remote_servers" || command === "list_remote_servers") {
@@ -714,8 +724,9 @@ describe("OnboardingDesktop", () => {
   it("Skip on Where keeps the computer the backend routes to, even after a radio click during the read", async () => {
     const base = invokeMock.getMockImplementation();
     let answer: (id: string | null) => void = () => {};
+    const read = new Promise<string | null>((resolve) => { answer = resolve; });
     invokeMock.mockImplementation((command: string, ...rest: unknown[]) =>
-      command === "get_active_remote_server" ? new Promise((resolve) => { answer = resolve; }) : base?.(command, ...rest),
+      command === "get_active_remote_server" ? read : base?.(command, ...rest),
     );
     const user = userEvent.setup();
     renderOnboarding();
@@ -741,7 +752,8 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("radio", { name: /^on this Mac/i }));
     await user.click(screen.getByRole("button", { name: /^continue$/i }));
     await screen.findByRole("heading", { name: "Which language do you speak?" });
-    expect(invokeMock).toHaveBeenCalledWith("set_active_remote_server", { serverId: null });
+    expect(invokeMock).toHaveBeenCalledWith("apply_dictation_place", { place: "this-computer" });
+    expect(invokeMock).not.toHaveBeenCalledWith("set_active_remote_server", expect.anything());
   });
 
   it("Continue on another computer reads and writes nothing on the way to Engine", async () => {
@@ -758,16 +770,21 @@ describe("OnboardingDesktop", () => {
     expect(updateSettingsMock).not.toHaveBeenCalled();
   });
 
-  it("stops a cloud engine in force when Continue accepts this Mac", async () => {
-    settingsState.current_model = "soniox";
-    settingsState.current_model_engine = "soniox";
+  it("stays on Where with the reason when the native step can't end the route", async () => {
+    const base = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation((command: string, ...rest: unknown[]) =>
+      command === "apply_dictation_place"
+        ? Promise.resolve({ failed: "end-route", peer: "remote-1", cloud: false })
+        : base?.(command, ...rest),
+    );
     const user = userEvent.setup();
     renderOnboarding();
     await openSource(user);
     await user.click(screen.getByRole("radio", { name: /^on this Mac/i }));
     await user.click(screen.getByRole("button", { name: /^continue$/i }));
-    await screen.findByRole("heading", { name: "Which language do you speak?" });
-    expect(updateSettingsMock).toHaveBeenCalledWith({ current_model: "", current_model_engine: "whisper" });
+    expect(await screen.findByText("Voicetypr couldn’t switch dictation away from the other computer.")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Which language do you speak?" })).toBeNull();
+    expect(updateSettingsMock).not.toHaveBeenCalledWith(expect.objectContaining({ current_model: expect.anything() }));
   });
 
   it("lists the models on the source step and downloads the one picked there", async () => {
@@ -897,6 +914,8 @@ describe("OnboardingDesktop", () => {
           ]);
         case "get_active_remote_server":
           return Promise.resolve(null);
+        case "apply_dictation_place":
+          return Promise.resolve({ failed: null, peer: null, cloud: false });
         case "check_remote_server_status":
           return Promise.resolve({
             id: args?.serverId ?? "remote-1",
@@ -949,6 +968,7 @@ describe("OnboardingDesktop", () => {
     const slow: Record<string, ReturnType<typeof deferred>> = { a: deferred(), b: deferred() };
     const base = invokeMock.getMockImplementation();
     invokeMock.mockImplementation((command: string, args?: { serverId?: string | null }) => {
+      if (command === "apply_dictation_place") return Promise.resolve({ failed: null, peer: null, cloud: false });
       if (command === "list_remote_servers") return Promise.resolve([peer("a", "Studio Mac"), peer("b", "Office Mac")]);
       if (command === "check_remote_server_status") return Promise.resolve(peer(args?.serverId ?? "a", args?.serverId === "b" ? "Office Mac" : "Studio Mac"));
       if (command === "set_active_remote_server" && args?.serverId) return slow[args.serverId].promise;
@@ -974,6 +994,7 @@ describe("OnboardingDesktop", () => {
     const adding = deferred();
     const base = invokeMock.getMockImplementation();
     invokeMock.mockImplementation((command: string, args?: unknown) => {
+      if (command === "apply_dictation_place") return Promise.resolve({ failed: null, peer: null, cloud: false });
       if (command === "discover_remote_servers") {
         return Promise.resolve([{ name: "Studio Mac", host: "10.0.0.9", port: 47842, model: "parakeet-tdt-0.6b-v2", auth_required: false, machine_id: "m-1" }]);
       }
@@ -1001,6 +1022,7 @@ describe("OnboardingDesktop", () => {
     const slow: Record<string, ReturnType<typeof deferred>> = { a: deferred(), x: deferred() };
     const base = invokeMock.getMockImplementation();
     invokeMock.mockImplementation((command: string, args?: { serverId?: string | null }) => {
+      if (command === "apply_dictation_place") return Promise.resolve({ failed: null, peer: null, cloud: false });
       if (command === "list_remote_servers") return Promise.resolve([peer("x", "Home Mac"), peer("a", "Studio Mac"), peer("b", "Office Mac")]);
       if (command === "get_active_remote_server") return Promise.resolve("x");
       if (command === "check_remote_server_status") return Promise.resolve(peer(args?.serverId ?? "x", "Peer"));
@@ -1049,6 +1071,7 @@ describe("OnboardingDesktop", () => {
     const adding = deferred();
     const base = invokeMock.getMockImplementation();
     invokeMock.mockImplementation((command: string, args?: unknown) => {
+      if (command === "apply_dictation_place") return Promise.resolve({ failed: null, peer: null, cloud: false });
       if (command === "discover_remote_servers") {
         return Promise.resolve([{ name: "Studio Mac", host: "10.0.0.9", port: 47842, model: "parakeet-tdt-0.6b-v2", auth_required: false, machine_id: "m-1" }]);
       }
@@ -1303,6 +1326,7 @@ describe("OnboardingDesktop", () => {
       resolveAnalytics = resolve;
     });
     invokeMock.mockImplementation((command: string) => {
+      if (command === "apply_dictation_place") return Promise.resolve({ failed: null, peer: null, cloud: false });
       if (command === "set_telemetry_consent") return analyticsPersisted;
       if (command === "discover_remote_servers" || command === "list_remote_servers" || command === "get_audio_devices") {
         return Promise.resolve([]);
@@ -1338,6 +1362,7 @@ describe("OnboardingDesktop", () => {
   it("keeps onboarding recoverable when saving the sharing choice fails", async () => {
     const user = userEvent.setup();
     invokeMock.mockImplementation((command: string) => {
+      if (command === "apply_dictation_place") return Promise.resolve({ failed: null, peer: null, cloud: false });
       if (command === "set_telemetry_consent") {
         return Promise.reject(new Error("analytics consent store unavailable"));
       }

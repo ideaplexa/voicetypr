@@ -30,7 +30,7 @@ import { isCloudModel, isLocalModel, type AppSettings, type ModelInfo } from "@/
 import { useOfflinePreparation } from "@/components/onboarding/useOfflinePreparation";
 import type { StartingPolishStyle } from "@/components/onboarding/UseStep";
 import { forgetResumeStep, rememberResumeStep, savedResumeStep, walkSteps } from "@/components/onboarding/setupSteps";
-import { placeInForce, placeWrites, type Applied } from "@/components/onboarding/placeExits";
+import { placeInForce, placeToApply, type Applied, type NativePlace, type PlaceOutcome } from "@/components/onboarding/placeExits";
 
 // Matches the backend default (FALLBACK_PRIMARY in commands/shortcuts.rs).
 const defaultHotkey = () => (isMacOS ? "Alt+Space" : "Control+Space");
@@ -156,14 +156,23 @@ export function useOnboardingDesktop({
         setAppliedPeer(serverId);
         return result;
       }, async (error: unknown) => {
-        // A failed change may still have moved the backend's route: read what it is now.
+        // A failed change may still have moved the backend's route: show what it is now,
+        // but keep the route to fall back on, so a failed pick is never retried as its own rollback.
         const live = await invoke<string | null>("get_active_remote_server").catch(() => undefined);
-        if (live !== undefined) {
-          intendedRoute.current = live ?? null;
-          setAppliedPeer(live ?? null);
-        }
+        if (live !== undefined) setAppliedPeer(live ?? null);
         throw error;
       })
+      .finally(() => {
+        routeChanges.current += 1;
+      });
+    routeQueue.current = next;
+    return next;
+  };
+  // A place from Where, applied natively in the same queue as every other route change.
+  const applyPlace = (place: NativePlace) => {
+    routeChanges.current += 1;
+    const next = routeQueue.current.catch(() => undefined)
+      .then(() => invoke<PlaceOutcome>("apply_dictation_place", { place }))
       .finally(() => {
         routeChanges.current += 1;
       });
@@ -804,8 +813,7 @@ export function useOnboardingDesktop({
     if (!preparation.recommended) return false;
     const recommended = preparation.recommended;
     const pick = picks.current;
-    await setRoute(null);
-    setActiveRemoteServerId(null);
+    // The route was ended when This Mac was continued; starting a model never ends a route by itself.
     if (pick !== picks.current) return true;
     await preparation.prepare(recommended);
     return true;
@@ -878,27 +886,29 @@ export function useOnboardingDesktop({
         sourceChosenByUser.current = true;
         sourceChoice.current += 1;
         setSourceType(sourceType);
-        // The only exit from Where that writes; placeWrites decides what, from the
-        // backend's live state, so a route set elsewhere (the tray) is never missed.
-        try {
-          // Another computer writes nothing here. Otherwise engine saves already queued land
-          // first (a read-only wait), so the settings read below are what will be in force.
-          const writes = sourceType === "remote" ? [] : await (async () => {
+        // The only exit from Where that writes (placeExits.ts): one native call applies
+        // the place and answers with what is in force, failure included.
+        const place = placeToApply("continue", sourceType);
+        if (place) {
+          let outcome: PlaceOutcome | undefined;
+          try {
+            // Engine saves already queued land first (a read-only wait), so none lands after this.
             await savesSettled?.();
-            const saved = (await invoke<AppSettings | null>("get_settings")) ?? settings;
-            return placeWrites("continue", sourceType, saved ? appliedOf(appliedPeer ?? null, saved) : { known: false });
-          })();
-          for (const write of writes) {
-            if (write === "stop-cloud") await updateSettings({ current_model: "", current_model_engine: "whisper" });
-            else {
-              await setRoute(null);
-              setActiveRemoteServerId(null);
-            }
+            outcome = await applyPlace(place);
+          } catch (error) {
+            log.error(`Leaving the source step failed (${describeSaveError(error).kind})`);
           }
-        } catch (error) {
-          log.error(`Leaving the source step failed (${describeSaveError(error).kind})`);
-          setStepError("Voicetypr couldn’t switch dictation away from the other computer.");
-          return;
+          if (outcome) {
+            intendedRoute.current = outcome.peer;
+            setAppliedPeer(outcome.peer);
+            setActiveRemoteServerId(outcome.peer);
+          }
+          if (!outcome || outcome.failed) {
+            setStepError(outcome?.failed === "stop-cloud"
+              ? "Voicetypr couldn’t stop the cloud engine on this Mac."
+              : "Voicetypr couldn’t switch dictation away from the other computer.");
+            return;
+          }
         }
         setStepError(null);
       }
@@ -936,19 +946,25 @@ export function useOnboardingDesktop({
   };
   // A download started here takes over on arrival only when nothing else is in force to replace.
   const somethingInForce = applied.known && (applied.peer !== null || applied.engine !== "none");
-  // Skip: drops picks (and a download's takeover of what is in force) and shows the place in force.
-  const restorePlace = () => {
+  // Skip and Back: drop picks (and a download's takeover of what is in force) and show the
+  // place in force, read again so a computer chosen from the tray meanwhile is never missed.
+  const restorePlace = async () => {
     dropPicks();
-    if (somethingInForce) preparation.leaveLocal();
-    const inForce = placeInForce(applied);
+    const live = await invoke<string | null>("get_active_remote_server").catch(() => undefined);
+    const peer = live === undefined ? appliedPeer ?? null : live ?? null;
+    if (live !== undefined) setAppliedPeer(peer);
+    const now: Applied = settings ? appliedOf(peer, settings) : applied;
+    if (now.known && (now.peer !== null || now.engine !== "none")) preparation.leaveLocal();
+    const inForce = placeInForce(now);
     if (inForce) setSourceType(inForce);
+    return now;
   };
 
   const handleBack = async () => {
     if (pendingRemoteNow.current > 0) return;
     // Back only moves: a place picked on Where applies on Continue, never on the way back.
     if (currentStep === "source") {
-      restorePlace();
+      await restorePlace();
       setCurrentStep(before("source"));
       return;
     }

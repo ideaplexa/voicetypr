@@ -36,10 +36,10 @@ export function useSetupExits(
         return;
       case "in-force": {
         // Writes nothing (placeExits.ts): a pick in flight is dropped and the place in force stays.
-        flow.restorePlace();
+        const now = await flow.restorePlace();
         const downloading = preparation.name !== null
           && local.downloadProgress[preparation.name] !== undefined && !local.downloadErrors[preparation.name];
-        const nothingInForce = flow.applied.known && flow.applied.peer === null && flow.applied.engine === "none";
+        const nothingInForce = now.known && now.peer === null && now.engine === "none";
         if (nothingInForce && !downloading) say("no-engine");
         break;
       }

@@ -4,18 +4,17 @@ import type { SourceType } from "@/components/onboarding/onboardingTypes";
  * Where dictation runs, as setup's Where and Engine steps may change it.
  *
  * Two things are saved: the other computer the backend routes to (`peer`) and
- * the engine in settings (`engine`). The radio on Where is only a draft.
+ * the engine in settings. The radio on Where is only a draft.
  *
- * The rules, which `placeWrites` is the only implementation of:
- * - Continue on Where is the one exit that writes. "This Mac" stops a cloud
- *   engine (read as saved), then ends the route whatever it is; "the cloud" ends the route; "another computer"
- *   writes nothing (the computer is picked, and applied, on Engine).
+ * Which exit writes is decided here and nowhere else:
+ * - Continue on Where applies the place on screen through one native call,
+ *   `apply_dictation_place` (src-tauri/src/commands/place.rs). It runs the steps
+ *   under one lock in a fixed order and answers with what is in force afterwards.
+ *   "This computer" stops a cloud engine, then ends any route. "The cloud" ends
+ *   any route. "Another computer" writes nothing (the computer is picked on Engine).
  * - Back, Skip and Finish later, from Where or Engine, write nothing. A pick
  *   still in flight is dropped, and the screen goes back to the place in force.
  * - A pick on Engine (a computer, a key, a download) is its own commit.
- *
- * So no exit can leave a cloud engine or another computer in force that the
- * user did not choose, and nothing the user did not continue is ever saved.
  */
 export type Applied =
   | { known: false }
@@ -23,17 +22,20 @@ export type Applied =
 
 export type PlaceExit = "continue" | "back" | "skip" | "finish-later";
 
-export type PlaceWrite = "stop-cloud" | "end-route";
+/** The place the native call applies; the window never sequences these writes itself. */
+export type NativePlace = "this-computer" | "cloud";
 
-/** The writes an exit from Where makes, in order. Engine's exits other than Continue use the same rules. */
-export function placeWrites(exit: PlaceExit, draft: SourceType, applied: Applied): PlaceWrite[] {
-  if (exit !== "continue" || draft === "remote") return [];
-  const writes: PlaceWrite[] = [];
-  // The cloud stops first, so a route that then fails to end leaves the computer in use, never the cloud.
-  if (draft === "local" && (!applied.known || applied.engine === "cloud")) writes.push("stop-cloud");
-  // Always: a route set elsewhere (the tray) since the screen last read it ends too.
-  writes.push("end-route");
-  return writes;
+/** What `apply_dictation_place` answers: what is in force, and the step that failed, if any. */
+export interface PlaceOutcome {
+  failed: "stop-cloud" | "end-route" | null;
+  peer: string | null;
+  cloud: boolean;
+}
+
+/** The native place an exit from Where applies, or null when the exit writes nothing. */
+export function placeToApply(exit: PlaceExit, draft: SourceType): NativePlace | null {
+  if (exit !== "continue" || draft === "remote") return null;
+  return draft === "local" ? "this-computer" : "cloud";
 }
 
 /** The place in force, which the screen shows again after an exit that writes nothing. */
