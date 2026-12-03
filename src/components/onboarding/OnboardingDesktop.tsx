@@ -57,6 +57,8 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   const [busy, setBusy] = useState(false);
   const [editingShortcut, setEditingShortcut] = useState(false);
   const [firstTry, setFirstTry] = useState<FirstDictation | null>(null);
+  // The shortcut proven in setup, as written on its keys; changing the shortcut unproves it.
+  const [provenShortcut, setProvenShortcut] = useState<string | null>(null);
   const [tourIndex, setTourIndex] = useState(0);
   const [remembered, setRemembered] = useState<ScreenId | null>(null);
   const [enteringKey, setEnteringKey] = useState(false);
@@ -105,6 +107,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   const caps = capturedBareModifier
     ? [formatBareModifierLabel(capturedBareModifier)]
     : shortcutKeyCaps(hotkey, isMacOS ? "darwin" : "windows");
+  const shortcutLabel = caps.join(" + ");
   // One step action at a time: Continue and Back never overlap.
   const run = async (action: () => Promise<void>) => {
     if (busy) return;
@@ -327,6 +330,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             onAllowMicrophone={flow.ensureMicrophone}
             onResult={(result) => {
               setFirstTry(result);
+              if (result.via === "shortcut") setProvenShortcut(shortcutLabel);
               goTo("result");
             }}
             onSkip={skipStep}
@@ -338,7 +342,15 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
       case "result":
         frame.back = () => goTo("try");
         frame.body = firstTry ? (
-          <ResultStep result={firstTry} polishOn={polishChosen} onTryAgain={() => goTo("try")} onNext={() => goTo("fork")} />
+          <ResultStep
+            result={firstTry}
+            polishOn={polishChosen}
+            shortcut={shortcutLabel}
+            shortcutProven={provenShortcut === shortcutLabel}
+            onShortcutPressed={() => setProvenShortcut(shortcutLabel)}
+            onTryAgain={() => goTo("try")}
+            onNext={() => goTo("fork")}
+          />
         ) : null;
         break;
       case "fork":
@@ -467,7 +479,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
       <Frame
         progress={frame.progress && step ? { done: step, total: SETUP_TOTAL } : null}
         chip={(enteringKey && !licensed) || checkFailed || trialEnded ? null : chip}
-        note={enteringKey && !licensed ? null : exits.noteText(caps.join(" + "))}
+        note={enteringKey && !licensed ? null : exits.noteText(shortcutLabel)}
         onBack={frame.back}
         backDisabled={busy || trialPending || flow.selectingRemote}
         right={right}

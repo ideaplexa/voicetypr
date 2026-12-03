@@ -2,22 +2,37 @@ import appIcon from "../../../src-tauri/icons/128x128@2x.png";
 import { PillPreview } from "@/components/discovery/PillPreview";
 import { FrameHeading, PrimaryButton, QuietButton } from "@/components/onboarding/Frame";
 import { ProofPair } from "@/components/onboarding/Proof";
-import type { FirstDictation } from "@/components/onboarding/useFirstDictation";
+import { useShortcutPress, type FirstDictation } from "@/components/onboarding/useFirstDictation";
 import { RotateCcw } from "lucide-react";
 
 /** 09 That’s you, cleaned up; 09b word for word when Polish didn’t run. */
 export function ResultStep({
   result,
   polishOn,
+  shortcut,
+  shortcutProven,
+  onShortcutPressed,
   onTryAgain,
   onNext,
 }: {
   result: FirstDictation;
   /** Polish is switched on, though it may not have run on this try. */
   polishOn: boolean;
+  /** The recording shortcut as written on its keys, e.g. "⌥ + Space". */
+  shortcut: string;
+  /** The shortcut has reached Voicetypr in setup, by starting a try or by the check here. */
+  shortcutProven: boolean;
+  onShortcutPressed: () => void;
   onTryAgain: () => void;
   onNext: () => void;
 }) {
+  // A try made by clicking says nothing about the shortcut, so the step asks for one press of it.
+  useShortcutPress(result.via === "click" && !shortcutProven, onShortcutPressed);
+  const shortcutLine = result.via === "shortcut"
+    ? `You started this with ${shortcut}, so your shortcut works.`
+    : shortcutProven
+      ? `Voicetypr heard ${shortcut}, so your shortcut works.`
+      : `You clicked to talk. Press ${shortcut} once now to check your shortcut.`;
   return (
     <section className="flex w-[720px] flex-col items-center gap-7">
       {result.polished ? (
@@ -39,6 +54,7 @@ export function ResultStep({
           <p className="self-stretch text-base leading-[1.5] whitespace-pre-wrap text-foreground">{result.heard}</p>
         </div>
       )}
+      <p role="status" aria-live="polite" className="text-center text-[14.5px] text-muted-foreground">{shortcutLine}</p>
       <div className="flex items-center gap-3.5">
         <QuietButton onClick={onTryAgain}>
           <RotateCcw aria-hidden="true" className="size-[15px]" />

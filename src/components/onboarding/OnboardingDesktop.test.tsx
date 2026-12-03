@@ -1,6 +1,6 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LicenseStatus, ModelInfo } from "@/types";
 import { OnboardingDesktop } from "./OnboardingDesktop";
 import type { OnboardingDesktopProps } from "./onboardingTypes";
@@ -193,6 +193,55 @@ const reachPolish = async (user: User) => {
 };
 
 // From the first try, without dictating, to the fork's "Done for now".
+const unmockedCommands: string[] = [];
+/** What setup's native commands answer in these tests; any other command is recorded and fails the test. */
+const nativeAnswer = (command: string): Promise<unknown> => {
+  switch (command) {
+    case "discover_remote_servers":
+    case "list_remote_servers":
+    case "get_audio_devices":
+      return Promise.resolve([]);
+    case "get_active_remote_server":
+      return Promise.resolve(null);
+    case "apply_dictation_place":
+      return Promise.resolve({ failed: null, peer: null, cloud: false, model: "base.en", engine: "whisper" });
+    case "set_active_remote_server":
+    case "set_global_shortcut":
+      return Promise.resolve(true);
+    case "polish_status":
+      return Promise.resolve(polishStatus);
+    case "get_shortcut_settings":
+      return Promise.resolve({ bindings: [] });
+    case "get_onboarding_try":
+      return Promise.resolve({ kind: "tries", left: 10 });
+    case "get_telemetry_status":
+      return Promise.resolve(null);
+    case "get_local_machine_id":
+      return Promise.resolve("this-mac");
+    case "get_current_audio_device":
+      return Promise.resolve("MacBook Pro Microphone");
+    case "get_effective_primary_shortcut":
+      return Promise.resolve({ binding: null, hotkey: settingsState.hotkey || null, mode: "toggle" });
+    case "validate_stt_key":
+    case "keyring_set":
+    case "arm_onboarding_try":
+    case "cancel_onboarding_try":
+    case "start_microphone_test":
+    case "stop_microphone_test":
+    case "set_audio_device":
+    case "update_shortcut_settings":
+    case "update_enhancement_options":
+    case "set_telemetry_consent":
+    case "record_onboarding_completed":
+    case "open_microphone_settings":
+    case "open_accessibility_settings":
+      return Promise.resolve(null);
+    default:
+      unmockedCommands.push(command);
+      return Promise.reject(new Error(`No test answers the native command "${command}"`));
+  }
+};
+
 const pastTry = async (user: User) => {
   await user.click(await screen.findByRole("button", { name: /skip for now/i }));
   await screen.findByRole("heading", { name: "That’s the essentials" });
@@ -251,27 +300,13 @@ beforeEach(() => {
     Object.assign(settingsState, updates);
     return Promise.resolve();
   });
-  invokeMock.mockImplementation((command: string) => {
-    switch (command) {
-      case "discover_remote_servers":
-        return Promise.resolve([]);
-      case "list_remote_servers":
-        return Promise.resolve([]);
-      case "get_active_remote_server":
-        return Promise.resolve(null);
-      case "apply_dictation_place":
-        return Promise.resolve({ failed: null, peer: null, cloud: false, model: "base.en", engine: "whisper" });
-      case "set_active_remote_server":
-      case "set_global_shortcut":
-        return Promise.resolve(true);
-      case "get_audio_devices":
-        return Promise.resolve([]);
-      case "polish_status":
-        return Promise.resolve(polishStatus);
-      default:
-        return Promise.resolve(null);
-    }
-  });
+  invokeMock.mockImplementation(nativeAnswer);
+});
+
+afterEach(() => {
+  cleanup();
+  // A native command no test answers fails here, instead of quietly stalling a step on a made-up null.
+  expect(unmockedCommands.splice(0)).toEqual([]);
 });
 
 describe("OnboardingDesktop", () => {
@@ -422,7 +457,7 @@ describe("OnboardingDesktop", () => {
         case "get_audio_devices":
           return Promise.resolve([]);
         default:
-          return Promise.resolve(null);
+          return nativeAnswer(command);
       }
     });
     renderOnboarding();
@@ -496,7 +531,7 @@ describe("OnboardingDesktop", () => {
         case "get_audio_devices":
           return Promise.resolve([]);
         default:
-          return Promise.resolve(null);
+          return nativeAnswer(command);
       }
     });
     const view = renderOnboarding();
@@ -562,7 +597,7 @@ describe("OnboardingDesktop", () => {
         case "get_audio_devices":
           return Promise.resolve([]);
         default:
-          return Promise.resolve(null);
+          return nativeAnswer(command);
       }
     });
 
@@ -626,7 +661,7 @@ describe("OnboardingDesktop", () => {
         case "polish_status":
           return Promise.resolve(polishStatus);
         default:
-          return Promise.resolve(null);
+          return nativeAnswer(command);
       }
     });
 
@@ -693,7 +728,7 @@ describe("OnboardingDesktop", () => {
       if (command === "discover_remote_servers" || command === "list_remote_servers") {
         return Promise.resolve([]);
       }
-      return Promise.resolve(null);
+      return nativeAnswer(command);
     });
 
     renderOnboarding();
@@ -746,7 +781,7 @@ describe("OnboardingDesktop", () => {
       if (command === "discover_remote_servers" || command === "list_remote_servers") {
         return Promise.resolve([]);
       }
-      return Promise.resolve(null);
+      return nativeAnswer(command);
     });
 
     renderOnboarding();
@@ -1010,7 +1045,7 @@ describe("OnboardingDesktop", () => {
         case "get_audio_devices":
           return Promise.resolve([]);
         default:
-          return Promise.resolve(null);
+          return nativeAnswer(command);
       }
     });
 
@@ -1440,7 +1475,7 @@ describe("OnboardingDesktop", () => {
       if (command === "discover_remote_servers" || command === "list_remote_servers" || command === "get_audio_devices") {
         return Promise.resolve([]);
       }
-      return Promise.resolve(null);
+      return nativeAnswer(command);
     });
     renderOnboarding();
 
@@ -1478,7 +1513,7 @@ describe("OnboardingDesktop", () => {
       if (command === "discover_remote_servers" || command === "list_remote_servers" || command === "get_audio_devices") {
         return Promise.resolve([]);
       }
-      return Promise.resolve(null);
+      return nativeAnswer(command);
     });
     renderOnboarding();
 
@@ -1756,6 +1791,49 @@ describe("OnboardingDesktop", () => {
     expect(screen.queryByText("Example of Polish")).not.toBeInTheDocument();
   });
 
+  it("says the shortcut works when the shortcut itself started the try", async () => {
+    tryCommands();
+    const user = userEvent.setup();
+    renderOnboarding({ licenseStatus: { status: "none" } });
+    await reachTry(user);
+    await waitFor(() => expect(eventListeners.get("onboarding-try-key")?.size).toBe(1));
+    emit("onboarding-try-key", true);
+    await screen.findByText("Listening…");
+    emit("onboarding-try-key", true);
+    expect(await screen.findByText(/^You started this with .+, so your shortcut works\.$/)).toBeInTheDocument();
+    expect(screen.queryByText(/clicked to talk/)).not.toBeInTheDocument();
+    await waitFor(() => expect(eventListeners.get("onboarding-try-key")?.size ?? 0).toBe(0));
+  });
+
+  it("after a try made by clicking on Windows, asks for one press and proves the shortcut with it", async () => {
+    Object.assign(platformMock, { isMacOS: false, isWindows: true });
+    tryCommands();
+    const user = userEvent.setup();
+    renderOnboarding({ licenseStatus: { status: "none" } });
+    await reachTry(user);
+    const talk = await screen.findByRole("button", { name: /click here to talk/i });
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("arm_onboarding_try", { armed: true }));
+    await user.click(talk);
+    await screen.findByText("Listening…");
+    const fromStop = invokeMock.mock.calls.length;
+    const since = () => invokeMock.mock.calls.slice(fromStop).map(([command, args]) => [command, args]);
+    await user.click(screen.getByRole("button", { name: /click here to talk/i }));
+    expect(await screen.findByText(/^You clicked to talk\. Press .+ once now to check your shortcut\.$/)).toBeInTheDocument();
+
+    // The result screen takes the shortcut itself, so a press proves it instead of recording.
+    await waitFor(() => expect(since()).toContainEqual(["arm_onboarding_try", { armed: true }]));
+    await waitFor(() => expect(eventListeners.get("onboarding-try-key")?.size).toBe(1));
+    const fromPress = invokeMock.mock.calls.length;
+    emit("onboarding-try-key", true);
+    expect(await screen.findByText(/^Voicetypr heard .+, so your shortcut works\.$/)).toBeInTheDocument();
+    expect(screen.queryByText(/clicked to talk/)).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(invokeMock.mock.calls.slice(fromPress)).toContainEqual(["arm_onboarding_try", { armed: false }]),
+    );
+    expect(invokeMock.mock.calls.slice(fromPress).some(([command]) => command === "start_onboarding_try")).toBe(false);
+    neverRecords();
+  });
+
   it("shows the really cleaned text on the result and as Buy's proof when Polish cleaned the try", async () => {
     polishStatus = { ...BUILTIN_READY, builtin: "first_try" };
     const base = invokeMock.getMockImplementation();
@@ -1972,7 +2050,7 @@ describe("OnboardingDesktop", () => {
       resolveSave = resolve;
     });
     invokeMock.mockImplementation((command: string) =>
-      command === "set_global_shortcut" ? pendingSave : Promise.resolve(null),
+      command === "set_global_shortcut" ? pendingSave : nativeAnswer(command),
     );
     await user.click(screen.getByRole("button", { name: /^continue$/i }));
     expect(screen.getByRole("button", { name: /^continue$/i })).toBeDisabled();
