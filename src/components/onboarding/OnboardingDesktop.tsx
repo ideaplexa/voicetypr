@@ -120,14 +120,16 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   const downloading = preparation.name ? local.models[preparation.name] : undefined;
   const progress = preparation.name ? local.downloadProgress[preparation.name] : undefined;
   const downloadError = preparation.name ? local.downloadErrors[preparation.name] : undefined;
-  // The chip follows a download that is running, stopped or done; the first try's own card replaces it there.
-  const chipShown = local.localReady ? true : (progress !== undefined || !!downloadError) && currentStep !== "try";
+  const verifying = !downloadError && !!preparation.name && local.verifyingModels.has(preparation.name);
+  const downloadStarted = progress !== undefined || !!downloadError || verifying;
+  // The chip follows a download that is running, checked, stopped or done; the first try's own card replaces it there.
+  const chipShown = local.localReady ? true : downloadStarted && currentStep !== "try";
   const chip = sourceType === "local" && downloading && CHIP_STEPS.includes(currentStep) && chipShown ? (
     local.localReady ? (
       <FrameChip icon={<CircleCheck aria-hidden="true" className="size-[13px] text-sage" />}>{downloading.display_name} is ready</FrameChip>
     ) : (
       <FrameChip icon={<Download aria-hidden="true" className="size-[13px] text-sage" />}>
-        {downloading.display_name} · {downloadError ? "download stopped" : `${Math.round(progress ?? 0)}%`}
+        {downloading.display_name} · {downloadError ? "download stopped" : verifying ? "checking" : `${Math.round(progress ?? 0)}%`}
       </FrameChip>
     )
   ) : null;
@@ -312,11 +314,12 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             caps={caps}
             holdToTalk={holdToTalk}
             engineReady={sourceReady}
-            download={sourceType === "local" && downloading && !local.localReady && (progress !== undefined || !!downloadError) ? {
+            download={sourceType === "local" && downloading && !local.localReady && downloadStarted ? {
               model: downloading.display_name,
               progress,
               size: downloading.size,
               error: downloadError,
+              verifying,
               onRetry: () => { if (preparation.name) local.onDownload(preparation.name); },
             } : null}
             microphone={permissions.microphone.status}

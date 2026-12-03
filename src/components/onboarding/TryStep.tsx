@@ -15,6 +15,8 @@ export interface TryDownload {
   /** Bytes, when known. */
   size: number | undefined;
   error: string | undefined;
+  /** Downloaded and being checked once before it can run. */
+  verifying: boolean;
   onRetry: () => void;
 }
 
@@ -54,13 +56,15 @@ export function TryStep({
   const micOff = microphone === "denied" || microphone === "restricted";
 
   if (waited) {
-    const percent = download?.progress === undefined ? (engineReady ? 100 : 0) : Math.round(download.progress);
+    const percent = download?.progress === undefined ? (engineReady || download?.verifying ? 100 : 0) : Math.round(download.progress);
     return (
       <section className="flex w-[560px] flex-col items-center gap-[30px]">
         <FrameHeading
           title="Almost ready"
           line={download?.error
             ? `${download.model} has to finish downloading before you can try it.`
+            : download?.verifying
+            ? `Checking ${download.model}. This happens once, and you can try it the moment it’s done.`
             : download
             ? `${download.model} is still downloading. You can try it the moment it’s done.`
             : "Your engine isn’t connected yet. Go back to choose it again."}

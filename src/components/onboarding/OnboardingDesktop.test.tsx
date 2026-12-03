@@ -1555,6 +1555,13 @@ describe("OnboardingDesktop", () => {
       expect(screen.queryByRole("heading", { name: "Try it for real" })).not.toBeInTheDocument();
 
       modelManagement.downloadProgress = {};
+      modelManagement.verifyingModels = new Set(["base.en"]);
+      rerender();
+      expect(screen.getByText("Checking Parakeet. This happens once, and you can try it the moment it’s done.")).toBeInTheDocument();
+      expect(screen.queryByText(/isn’t connected yet/)).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Try it" })).toBeDisabled();
+      modelManagement.verifyingModels = new Set<string>();
+
       Object.assign(modelManagement, { downloadErrors: { "base.en": "error sending request: connection reset" } });
       view.rerender(
         <OnboardingDesktop
