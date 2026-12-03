@@ -12,7 +12,7 @@ use crate::commands::key_normalizer::{
 };
 use crate::AppState;
 
-const SHORTCUT_BINDINGS_KEY: &str = "shortcut_bindings";
+pub(crate) const SHORTCUT_BINDINGS_KEY: &str = "shortcut_bindings";
 const RETIRED_FORMATTING_SHORTCUTS_NOTICE_KEY: &str = "retired_formatting_shortcuts_notice_shown";
 
 pub const MAX_SINGLE_KEY_BINDINGS: usize = 5;
@@ -448,84 +448,42 @@ pub async fn set_primary_recording_shortcut(
     app: AppHandle,
     request: SetPrimaryRecordingShortcutRequest,
 ) -> Result<EffectivePrimaryShortcut, String> {
-    use crate::trigger::policy::{
-        recording_shortcut_verdict, Gesture, Platform, RecordingShortcut,
-    };
-    let shortcut = match request.kind {
-        PrimaryShortcutKind::Combo => RecordingShortcut::Combo {
-            shortcut: request.value.clone(),
-        },
-        PrimaryShortcutKind::BareModifier => {
-            let spec = parse_modifier(&request.value)?;
-            RecordingShortcut::LoneModifier {
-                modifier: spec.modifier,
-                side: spec.side,
-                gesture: match request.mode {
-                    PrimaryShortcutMode::Hold => Gesture::Hold,
-                    PrimaryShortcutMode::Toggle => Gesture::Tap,
-                },
-            }
-        }
-    };
-    recording_shortcut_verdict(&shortcut, Platform::current()).into_result()?;
     let store = app.store("settings").map_err(|e| e.to_string())?;
-    let old_hotkey = store
-        .get("hotkey")
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_else(|| FALLBACK_PRIMARY.to_string());
-    let old_mode = store
-        .get("recording_mode")
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_else(|| "toggle".to_string());
-    let old_bindings = load_shortcut_settings(&app)?;
-    let (hotkey, mode, bindings) =
-        replace_primary(&old_hotkey, &old_mode, &old_bindings, &request)?;
-    let ptt_hotkey = if mode == "push_to_talk"
-        && store
-            .get("use_different_ptt_key")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false)
-    {
-        store
-            .get("ptt_hotkey")
-            .and_then(|value| value.as_str().map(str::to_string))
-            .filter(|value| !value.trim().is_empty())
-    } else {
-        None
-    };
-    if old_mode != "push_to_talk" {
-        if let Some(ptt_hotkey) = &ptt_hotkey {
-            crate::trigger::policy::check_changed_combo(ptt_hotkey, None, Platform::current())
-                .map_err(|e| format!("Invalid push-to-talk hotkey: {}", e))?;
-        }
-    }
-    let prepared = prepare_shortcut_settings(
-        bindings,
-        &ExistingShortcutStrings {
-            primary_hotkey: Some(hotkey.clone()),
-            ptt_hotkey,
+    let saved = crate::trigger::policy::RecordingKeys::load(&app)?;
+    let (hotkey, mode, bindings) = replace_primary(
+        &saved.hotkey,
+        &saved.recording_mode,
+        &ShortcutSettings {
+            bindings: saved.bindings.clone(),
+        },
+        &request,
+    )?;
+    let written = crate::trigger::policy::write_recording_keys(
+        &app,
+        crate::trigger::policy::RecordingKeys {
+            hotkey,
+            recording_mode: mode,
+            bindings: bindings.bindings,
+            ..saved
         },
     )?;
-    let bindings = ShortcutSettings { bindings: prepared };
-    store.set("hotkey", serde_json::json!(hotkey));
-    store.set("recording_mode", serde_json::json!(mode));
-    store.set(
-        SHORTCUT_BINDINGS_KEY,
-        serde_json::to_value(&bindings).map_err(|e| e.to_string())?,
-    );
     if let Err(error) = store.save() {
         let _ = store.reload();
         return Err(format!("Failed to save settings: {error}"));
     }
     let app_state = app.state::<AppState>();
-    sync_runtime_recording_mode(&app_state, &mode);
+    sync_runtime_recording_mode(&app_state, &written.recording_mode);
     crate::trigger::engine_host::rebuild_engine_bindings(&app);
     clear_active_custom_shortcut_state(&app_state);
     if let Err(error) = crate::commands::settings::update_tray_menu(app.clone()).await {
         log::warn!("Failed to update tray menu after primary shortcut change: {error}");
     }
     let _ = app.emit("shortcut-settings-changed", ());
-    Ok(effective_primary(&hotkey, &mode, &bindings.bindings))
+    Ok(effective_primary(
+        &written.hotkey,
+        &written.recording_mode,
+        &written.bindings,
+    ))
 }
 
 #[tauri::command]
@@ -538,19 +496,21 @@ pub fn update_shortcut_settings(
     app: AppHandle,
     settings: ShortcutSettings,
 ) -> Result<ShortcutSettings, String> {
-    let saved = load_shortcut_settings(&app)?;
-    let existing = current_existing_shortcuts(&app);
-    let prepared = prepare_shortcut_settings(settings, &existing)?;
-    crate::trigger::policy::check_recording_bindings(
-        &prepared,
-        &saved.bindings,
-        crate::trigger::policy::Platform::current(),
+    let saved = crate::trigger::policy::RecordingKeys::load(&app)?;
+    let written = crate::trigger::policy::write_recording_keys(
+        &app,
+        crate::trigger::policy::RecordingKeys {
+            bindings: settings.bindings,
+            ..saved
+        },
     )?;
+    app.store("settings")
+        .map_err(|e| e.to_string())?
+        .save()
+        .map_err(|e| e.to_string())?;
     let sanitized = ShortcutSettings {
-        bindings: prepared.clone(),
+        bindings: written.bindings,
     };
-
-    save_shortcut_settings(&app, &sanitized)?;
 
     // Apply after the settings commit so runtime state reflects the durable source of truth.
     crate::trigger::engine_host::rebuild_engine_bindings(&app);
@@ -987,44 +947,6 @@ pub(crate) fn save_shortcut_settings<R: tauri::Runtime>(
             .map_err(|e| format!("Failed to serialize shortcut settings: {}", e))?,
     );
     store.save().map_err(|e| e.to_string())
-}
-
-fn current_existing_shortcuts(app: &AppHandle) -> ExistingShortcutStrings {
-    let store = match app.store("settings") {
-        Ok(store) => store,
-        Err(_) => {
-            return ExistingShortcutStrings {
-                primary_hotkey: Some(FALLBACK_PRIMARY.to_string()),
-                ptt_hotkey: None,
-            }
-        }
-    };
-
-    let primary_hotkey = store
-        .get("hotkey")
-        .and_then(|value| value.as_str().map(str::to_string))
-        .or_else(|| Some(FALLBACK_PRIMARY.to_string()));
-
-    let recording_mode = store
-        .get("recording_mode")
-        .and_then(|value| value.as_str().map(str::to_string))
-        .unwrap_or_else(|| "toggle".to_string());
-    let use_different_ptt_key = store
-        .get("use_different_ptt_key")
-        .and_then(|value| value.as_bool())
-        .unwrap_or(false);
-    let ptt_hotkey = if recording_mode == "push_to_talk" && use_different_ptt_key {
-        store
-            .get("ptt_hotkey")
-            .and_then(|value| value.as_str().map(str::to_string))
-    } else {
-        None
-    };
-
-    ExistingShortcutStrings {
-        primary_hotkey,
-        ptt_hotkey,
-    }
 }
 
 fn validate_enabled_binding(binding: &ShortcutBinding) -> Result<(), String> {

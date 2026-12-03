@@ -5,13 +5,17 @@
 
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
+use tauri::{AppHandle, Runtime};
+use tauri_plugin_store::StoreExt;
 
 use crate::commands::key_normalizer::{
     is_single_key_shortcut, is_typing_safe_single_key, normalize_shortcut_keys,
     validate_key_combination_allowing_safe_single_key,
 };
 use crate::commands::shortcuts::{
-    ModifierKind, ShortcutAction, ShortcutBinding, SideKind, TriggerKind,
+    load_shortcut_settings, validate_shortcut_settings, ExistingShortcutStrings, ModifierKind,
+    ShortcutAction, ShortcutBinding, ShortcutSettings, SideKind, TriggerKind, FALLBACK_PRIMARY,
+    SHORTCUT_BINDINGS_KEY,
 };
 
 const WINDOWS_LONE_MODIFIER: &str =
@@ -188,6 +192,127 @@ pub fn recording_shortcut_verdict(binding: &RecordingShortcut, platform: Platfor
         );
     }
     Verdict::Ok
+}
+
+/// Everything in the settings store that decides which keys start a recording.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordingKeys {
+    /// The primary combo; empty means the primary is a lone-modifier binding.
+    pub hotkey: String,
+    pub recording_mode: String,
+    pub use_different_ptt_key: bool,
+    pub ptt_hotkey: Option<String>,
+    pub bindings: Vec<ShortcutBinding>,
+}
+
+impl RecordingKeys {
+    /// The recording keys as saved, with the defaults the app runs on when one is missing.
+    pub fn load<R: Runtime>(app: &AppHandle<R>) -> Result<Self, String> {
+        let store = app.store("settings").map_err(|e| e.to_string())?;
+        let string = |key: &str| {
+            store
+                .get(key)
+                .and_then(|value| value.as_str().map(str::to_owned))
+        };
+        Ok(Self {
+            hotkey: string("hotkey").unwrap_or_else(|| FALLBACK_PRIMARY.to_string()),
+            recording_mode: string("recording_mode").unwrap_or_else(|| "toggle".to_string()),
+            use_different_ptt_key: store
+                .get("use_different_ptt_key")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false),
+            ptt_hotkey: string("ptt_hotkey"),
+            bindings: load_shortcut_settings(app)?.bindings,
+        })
+    }
+
+    /// The separate push-to-talk key, when it records. A key equal to the primary is just the primary.
+    fn active_ptt(&self) -> Option<&str> {
+        self.ptt_hotkey.as_deref().filter(|key| {
+            self.recording_mode == "push_to_talk"
+                && self.use_different_ptt_key
+                && !key.is_empty()
+                && !crate::trigger::mapping::same_shortcut(key, &self.hotkey)
+        })
+    }
+}
+
+/// Asks the rule about every recording key in `next` that changes or will record.
+/// A key saved and active exactly as before stays grandfathered.
+pub fn check_recording_keys(
+    next: &RecordingKeys,
+    saved: &RecordingKeys,
+    platform: Platform,
+) -> Result<(), String> {
+    if !next.hotkey.is_empty() {
+        check_changed_combo(&next.hotkey, Some(&saved.hotkey), platform)?;
+    }
+    if let Some(ptt) = next.ptt_hotkey.as_deref().filter(|key| !key.is_empty()) {
+        let kept = if next.active_ptt().is_some() {
+            saved.active_ptt()
+        } else {
+            saved.ptt_hotkey.as_deref()
+        };
+        check_changed_combo(ptt, kept, platform)
+            .map_err(|e| format!("Invalid push-to-talk hotkey: {e}"))?;
+    }
+    check_recording_bindings(&next.bindings, &saved.bindings, platform)
+}
+
+/// The only way a recording key (hotkey, recording mode, push-to-talk switch and
+/// key, recording bindings) reaches the settings store. It validates collisions,
+/// asks the rule about every key that changes or will record, then stages the
+/// fields that differ from the store. The caller saves the store.
+pub fn write_recording_keys<R: Runtime>(
+    app: &AppHandle<R>,
+    next: RecordingKeys,
+) -> Result<RecordingKeys, String> {
+    let saved = RecordingKeys::load(app)?;
+    let prepared = validate_shortcut_settings(
+        ShortcutSettings {
+            bindings: next.bindings.clone(),
+        },
+        &ExistingShortcutStrings {
+            primary_hotkey: Some(next.hotkey.clone()),
+            ptt_hotkey: next.active_ptt().map(str::to_string),
+        },
+    )?;
+    let next = RecordingKeys {
+        bindings: prepared.bindings,
+        ..next
+    };
+    check_recording_keys(&next, &saved, Platform::current())?;
+
+    let store = app.store("settings").map_err(|e| e.to_string())?;
+    if next.hotkey != saved.hotkey {
+        store.set("hotkey", serde_json::json!(next.hotkey));
+    }
+    if next.recording_mode != saved.recording_mode {
+        store.set("recording_mode", serde_json::json!(next.recording_mode));
+    }
+    if next.use_different_ptt_key != saved.use_different_ptt_key {
+        store.set(
+            "use_different_ptt_key",
+            serde_json::json!(next.use_different_ptt_key),
+        );
+    }
+    if let Some(ptt) = next
+        .ptt_hotkey
+        .as_ref()
+        .filter(|_| next.ptt_hotkey != saved.ptt_hotkey)
+    {
+        store.set("ptt_hotkey", serde_json::json!(ptt));
+    }
+    if next.bindings != saved.bindings {
+        store.set(
+            SHORTCUT_BINDINGS_KEY,
+            serde_json::to_value(ShortcutSettings {
+                bindings: next.bindings.clone(),
+            })
+            .map_err(|e| format!("Failed to serialize shortcut settings: {e}"))?,
+        );
+    }
+    Ok(next)
 }
 
 /// Asks the rule about a recording combo that changes or becomes active. A key
@@ -410,6 +535,61 @@ mod tests {
             assert_eq!(check_changed_combo("F5", None, platform), Ok(()));
             assert_eq!(check_changed_combo("A", Some("A"), platform), Ok(()));
         }
+    }
+
+    fn keys(hotkey: &str, mode: &str, separate_ptt: bool, ptt: Option<&str>) -> RecordingKeys {
+        RecordingKeys {
+            hotkey: hotkey.to_string(),
+            recording_mode: mode.to_string(),
+            use_different_ptt_key: separate_ptt,
+            ptt_hotkey: ptt.map(str::to_string),
+            bindings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_kept_push_to_talk_key_is_checked_when_it_becomes_active() {
+        let saved = keys("Alt+Space", "toggle", false, Some("A"));
+        let next = keys("Alt+Space", "push_to_talk", true, Some("A"));
+        assert!(check_recording_keys(&next, &saved, Platform::MacOs).is_err());
+        assert_eq!(check_recording_keys(&next, &next, Platform::MacOs), Ok(()));
+        assert_eq!(
+            check_recording_keys(&saved, &saved, Platform::MacOs),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_changed_push_to_talk_key_is_checked_even_while_dormant() {
+        let saved = keys("Alt+Space", "toggle", false, Some("F5"));
+        let next = keys("Alt+Space", "toggle", false, Some("A"));
+        assert!(check_recording_keys(&next, &saved, Platform::Windows).is_err());
+    }
+
+    #[test]
+    fn only_the_exact_empty_hotkey_skips_the_rule() {
+        let saved = keys("Alt+Space", "toggle", false, None);
+        assert_eq!(
+            check_recording_keys(&keys("", "toggle", false, None), &saved, Platform::MacOs),
+            Ok(())
+        );
+        assert!(
+            check_recording_keys(&keys("  ", "toggle", false, None), &saved, Platform::MacOs)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn recording_bindings_in_the_next_state_go_through_the_rule() {
+        let saved = keys("Alt+Space", "toggle", false, None);
+        let next = RecordingKeys {
+            bindings: vec![lone_binding("new", TriggerKind::ModifierHold)],
+            ..saved.clone()
+        };
+        assert_eq!(
+            check_recording_keys(&next, &saved, Platform::Windows),
+            Err(WINDOWS_LONE_MODIFIER.to_string())
+        );
     }
 
     #[test]

@@ -642,7 +642,8 @@ export function useOnboardingDesktop({
       // 2. Upsert the native binding with the stable id, action determined by Hold to talk.
       //    holdToTalk ON  → modifier_hold / hold_to_record (PTT).
       //    holdToTalk OFF → isolated_tap / toggle_recording (single tap to toggle).
-      const newBinding: ShortcutBinding = keptPrimary ?? (holdToTalk
+      //    A kept saved shortcut leaves the binding list exactly as it is.
+      const newBinding: ShortcutBinding = holdToTalk
         ? {
             id: ONBOARDING_HOLD_ID,
             action: "hold_to_record",
@@ -668,17 +669,17 @@ export function useOnboardingDesktop({
               modifier: capturedBareModifier.modifier as ModifierKind,
               side: capturedBareModifier.side as ModifierSide,
             },
-          });
-      await invoke("update_shortcut_settings", {
-        settings: {
-          bindings: [
-            ...(currentSettings?.bindings ?? []).filter(
-              (b) => b.id !== ONBOARDING_HOLD_ID && b.id !== newBinding.id,
-            ),
-            newBinding,
-          ],
-        },
-      });
+          };
+      if (!keptPrimary) {
+        await invoke("update_shortcut_settings", {
+          settings: {
+            bindings: [
+              ...(currentSettings?.bindings ?? []).filter((b) => b.id !== ONBOARDING_HOLD_ID),
+              newBinding,
+            ],
+          },
+        });
+      }
 
       // 3. Persist the remaining settings.
       await updateSettings({

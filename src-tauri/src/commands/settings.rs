@@ -1,6 +1,5 @@
 use crate::audio::device_watcher::try_start_device_watcher_if_ready;
 use crate::commands::first_week::{load_first_week, FirstWeekProgress};
-use crate::commands::key_normalizer::normalize_shortcut_keys;
 use crate::commands::remote::{resolve_shareable_model_config, save_remote_settings};
 use crate::commands::shortcuts;
 use crate::commands::updater::{UpdateChannel, UPDATE_CHANNEL_EXPLICIT_KEY};
@@ -817,60 +816,21 @@ pub async fn save_settings(
         normalize_transcription_mode(Some(&settings.transcription_mode));
     let normalized_update_channel = UpdateChannel::from_stored(Some(&settings.update_channel));
 
-    let stored_string = |key: &str| {
-        store
-            .get(key)
-            .and_then(|value| value.as_str().map(str::to_owned))
-    };
-    let stored_ptt_active = (stored_string("recording_mode").as_deref() == Some("push_to_talk")
-        && store
-            .get("use_different_ptt_key")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false))
-    .then(|| stored_string("ptt_hotkey"))
-    .flatten();
-    let platform = crate::trigger::policy::Platform::current();
-    if !settings.hotkey.trim().is_empty() {
-        crate::trigger::policy::check_changed_combo(
-            &settings.hotkey,
-            stored_string("hotkey").as_deref(),
-            platform,
-        )
-        .map_err(|e| format!("Invalid hotkey: {}", e))?;
-    }
-
     let app_state = app.state::<crate::AppState>();
-    let recording_mode = match settings.recording_mode.as_str() {
-        "push_to_talk" => crate::RecordingMode::PushToTalk,
-        _ => crate::RecordingMode::Toggle,
-    };
-
-    let ptt_hotkey_for_validation =
-        if recording_mode == crate::RecordingMode::PushToTalk && settings.use_different_ptt_key {
-            // A hold key equal to the primary is just the primary.
-            settings.ptt_hotkey.as_deref().filter(|value| {
-                !value.trim().is_empty()
-                    && !crate::trigger::mapping::same_shortcut(value, &settings.hotkey)
-            })
-        } else {
-            None
-        };
-    if let Some(ptt_hotkey) = ptt_hotkey_for_validation {
-        crate::trigger::policy::check_changed_combo(
-            ptt_hotkey,
-            stored_ptt_active.as_deref(),
-            platform,
-        )
-        .map_err(|e| format!("Invalid push-to-talk hotkey: {}", e))?;
-    }
-    shortcuts::validate_shortcut_settings(
-        shortcuts::load_shortcut_settings(&app)?,
-        &shortcuts::ExistingShortcutStrings {
-            primary_hotkey: Some(settings.hotkey.clone()),
-            ptt_hotkey: ptt_hotkey_for_validation.map(str::to_string),
+    let saved_keys = crate::trigger::policy::RecordingKeys::load(&app)?;
+    crate::trigger::policy::write_recording_keys(
+        &app,
+        crate::trigger::policy::RecordingKeys {
+            hotkey: settings.hotkey.clone(),
+            recording_mode: settings.recording_mode.clone(),
+            use_different_ptt_key: settings.use_different_ptt_key,
+            ptt_hotkey: settings
+                .ptt_hotkey
+                .clone()
+                .or_else(|| saved_keys.ptt_hotkey.clone()),
+            ..saved_keys
         },
     )?;
-    store.set("hotkey", json!(settings.hotkey));
     store.set("current_model", json!(settings.current_model));
     store.set("current_model_engine", json!(settings.current_model_engine));
 
@@ -922,15 +882,6 @@ pub async fn save_settings(
         }
     }
 
-    // Save push-to-talk settings
-    store.set("recording_mode", json!(settings.recording_mode.clone()));
-    store.set(
-        "use_different_ptt_key",
-        json!(settings.use_different_ptt_key),
-    );
-    if let Some(ref ptt_hotkey) = settings.ptt_hotkey {
-        store.set("ptt_hotkey", json!(ptt_hotkey));
-    }
     store.set(
         "keep_transcription_in_clipboard",
         json!(settings.keep_transcription_in_clipboard),
@@ -1251,50 +1202,18 @@ pub async fn set_global_shortcut(app: AppHandle, shortcut: String) -> Result<(),
         return Err("Invalid shortcut format".to_string());
     }
 
-    let normalized_shortcut = normalize_shortcut_keys(&shortcut);
-    if !normalized_shortcut.is_empty() {
-        use crate::trigger::policy::{recording_shortcut_verdict, Platform, RecordingShortcut};
-        recording_shortcut_verdict(
-            &RecordingShortcut::Combo {
-                shortcut: normalized_shortcut,
-            },
-            Platform::current(),
-        )
-        .into_result()?;
-    }
-
     let store = app.store("settings").map_err(|e| {
         log::error!("Failed to get settings store: {}", e);
         "Failed to access settings store".to_string()
     })?;
-
-    let recording_mode = store
-        .get("recording_mode")
-        .and_then(|value| value.as_str().map(str::to_string))
-        .unwrap_or_else(|| "toggle".to_string());
-    let ptt_hotkey = if recording_mode == "push_to_talk"
-        && store
-            .get("use_different_ptt_key")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false)
-    {
-        store
-            .get("ptt_hotkey")
-            .and_then(|value| value.as_str().map(str::to_string))
-            .filter(|value| !value.trim().is_empty())
-    } else {
-        None
-    };
-
-    shortcuts::validate_shortcut_settings(
-        shortcuts::load_shortcut_settings(&app)?,
-        &shortcuts::ExistingShortcutStrings {
-            primary_hotkey: Some(shortcut.clone()),
-            ptt_hotkey,
+    let saved = crate::trigger::policy::RecordingKeys::load(&app)?;
+    crate::trigger::policy::write_recording_keys(
+        &app,
+        crate::trigger::policy::RecordingKeys {
+            hotkey: shortcut,
+            ..saved
         },
     )?;
-
-    store.set("hotkey", json!(shortcut));
     if let Err(error) = store.save() {
         // Discard the uncommitted hotkey so rebuild_engine_bindings cannot
         // apply a change the user's save failed to persist.

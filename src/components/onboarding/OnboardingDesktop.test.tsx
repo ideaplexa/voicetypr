@@ -560,10 +560,11 @@ describe("OnboardingDesktop", () => {
     await finishSetup(user);
 
     await waitFor(() => {
-      expect(invokeMock).toHaveBeenCalledWith("update_shortcut_settings", {
-        settings: { bindings: [existingHold] },
-      });
+      expect(updateSettingsMock).toHaveBeenCalledWith(
+        expect.objectContaining({ hotkey: "", recording_mode: "push_to_talk" }),
+      );
     });
+    expect(invokeMock).not.toHaveBeenCalledWith("update_shortcut_settings", expect.anything());
     expect(invokeMock).not.toHaveBeenCalledWith("set_global_shortcut", {
       shortcut: "Alt+Space",
     });
@@ -582,6 +583,14 @@ describe("OnboardingDesktop", () => {
       trigger_kind: "modifier_hold",
       modifier: { modifier: "alt", side: "right" },
     };
+    const extraTap = {
+      ...existingHold,
+      id: "shortcuts-tap",
+      action: "toggle_recording",
+      trigger: "pressed",
+      trigger_kind: "isolated_tap",
+      modifier: { modifier: "control", side: "left" },
+    };
     checkShortcutMock.mockImplementation(() =>
       Promise.resolve({
         ok: false,
@@ -597,11 +606,13 @@ describe("OnboardingDesktop", () => {
         case "get_audio_devices":
           return Promise.resolve([]);
         case "get_shortcut_settings":
-          return Promise.resolve({ bindings: [existingHold] });
+          return Promise.resolve({ bindings: [extraTap, existingHold] });
         case "set_active_remote_server":
         case "set_global_shortcut":
         case "update_shortcut_settings":
           return Promise.resolve(true);
+        case "polish_status":
+          return Promise.resolve(polishStatus);
         default:
           return Promise.resolve(null);
       }
@@ -610,14 +621,16 @@ describe("OnboardingDesktop", () => {
     renderOnboarding();
     await reachSetup(user);
     await toShortcut(user);
+    expect(screen.getByLabelText("Right ⌥")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /^continue$/i }));
 
-    await waitFor(() =>
-      expect(invokeMock).toHaveBeenCalledWith("update_shortcut_settings", {
-        settings: { bindings: [existingHold] },
-      }),
-    );
+    await screen.findByRole("heading", { name: "Let AI tidy your words" });
     expect(screen.queryByText(/Windows can miss a single key tap/)).not.toBeInTheDocument();
+    expect(checkShortcutMock).not.toHaveBeenCalled();
+    expect(invokeMock).not.toHaveBeenCalledWith("update_shortcut_settings", expect.anything());
+    expect(updateSettingsMock).toHaveBeenCalledWith(
+      expect.objectContaining({ hotkey: "", recording_mode: "push_to_talk" }),
+    );
   });
 
   it("keeps the selected local model when onboarding is rerun", async () => {
