@@ -25,7 +25,7 @@ import { MoreFromVoicetypr, NeedsYou } from "./overview/NeedsAndTips";
 import { FirstWeekCard } from "./overview/FirstWeekCard";
 import { firstWeekActive } from "@/lib/first-week";
 import { usePolishCanRun } from "@/lib/polish-ready";
-import { SETUP_STEPS, setupLeftForLater } from "@/components/onboarding/setupSteps";
+import { SETUP_STEPS, continueSetup, setupLeftForLater } from "@/components/onboarding/setupSteps";
 
 export function OverviewTab({ onNavigate, onNavigateSettingsPane, onSourceFilterChange }: { onNavigate?: (section: ScreenId) => void; onNavigateSettingsPane?: (pane: SettingsPane) => void; onSourceFilterChange?: (source: SourceFilter) => void }) {
   const readiness = useReadiness();
@@ -77,7 +77,10 @@ export function OverviewTab({ onNavigate, onNavigateSettingsPane, onSourceFilter
     else if (action.kind === "restart") void update.restartNow();
     else if (action.kind === "pane") onNavigateSettingsPane?.(action.pane);
     // Setup shows again, on the step it remembered.
-    else if (action.kind === "setup") void Promise.resolve(updateSettings({ onboarding_completed: false })).catch(() => { toast.error("Couldn't reopen setup. Try again."); });
+    else if (action.kind === "setup") {
+      continueSetup();
+      void Promise.resolve(updateSettings({ onboarding_completed: false })).catch(() => { toast.error("Couldn't reopen setup. Try again."); });
+    }
     else if (action.kind === "screen") { if (action.source) onSourceFilterChange?.(action.source); onNavigate?.(action.screen); }
     else if (action.kind === "discard") void invoke("discard_kept_dictation", { id: action.id }).catch(() => { toast.error("Couldn't discard that recording."); }).finally(() => void refreshKept());
     else void invoke(action.anyway ? "transcribe_anyway" : "retry_kept_dictation", action.anyway ? { id: action.id } : { id: action.id, engine: action.engine }).catch(() => { toast.error("Couldn't retry that recording. It may have expired, or the engine may no longer be ready."); }).finally(() => void refreshKept());

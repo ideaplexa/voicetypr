@@ -1,5 +1,6 @@
 import { getOnboardingPreview } from "@/components/onboarding/onboardingPreview";
-import { useCallback, useRef, useState, type SetStateAction } from "react";
+import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
+import { onContinueSetup } from "@/components/onboarding/setupSteps";
 import { AppErrorBoundary } from "@/components/ErrorBoundary";
 import { AppShell } from "@/components/AppShell";
 import { resolveScreen, type ScreenId, type SettingsPane } from "@/components/navigation";
@@ -75,6 +76,7 @@ export function AppContainer() {
   if (openedWithoutFinishing && settings?.onboarding_completed === true) {
     setOpenedWithoutFinishing(false);
   }
+  useEffect(() => onContinueSetup(() => setOpenedWithoutFinishing(false)), []);
   // Finished setup and a ready engine are separate: once setup is finished or
   // left for later, a missing model never forces it back; Home says what's missing.
   const showOnboarding = Boolean(
@@ -87,6 +89,7 @@ export function AppContainer() {
     setSourceFilter,
     openPurchasePage,
     setupOpen: showOnboarding,
+    access: licenseStatus?.status,
   });
 
   // Progress is only needed by onboarding; subscribing elsewhere would re-render

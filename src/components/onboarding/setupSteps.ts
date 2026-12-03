@@ -3,13 +3,14 @@ import type { Step } from "@/components/onboarding/onboardingTypes";
 /**
  * What "Skip for now" leaves in place on a step. Every default is safe: the
  * app opens, and dictation works or Home says what is still missing.
- * - `keep`: the step's choice stays as it is on screen (where dictation runs, language, Polish).
+ * - `in-force`: dictation keeps running where it runs now; a place picked on screen but never continued is dropped.
+ * - `keep`: the step's choice stays as it is on screen (language, Polish).
  * - `no-engine`: no engine is chosen and no other computer stays routed; a model already downloading keeps going.
  * - `ask-later`: nothing is asked now; Home shows what is still off.
  * - `default-shortcut`: the default shortcut is saved.
  * - `pass`: the step is passed over (no first try, no starting style, no tour).
  */
-export type SkipDefault = "keep" | "no-engine" | "ask-later" | "default-shortcut" | "pass";
+export type SkipDefault = "in-force" | "keep" | "no-engine" | "ask-later" | "default-shortcut" | "pass";
 
 export interface StepSpec {
   /** "N of 13" on the progress bar; absent on screens outside the count. */
@@ -37,7 +38,7 @@ export interface StepSpec {
  */
 export const SETUP_STEPS: Readonly<Record<Step, StepSpec>> = {
   promise: { resume: "promise", label: "getting started" },
-  source: { progress: 1, skip: "keep", resume: "source", label: "where dictation runs" },
+  source: { progress: 1, skip: "in-force", resume: "source", label: "where dictation runs" },
   language: { progress: 2, skip: "keep", resume: "source", label: "your language" },
   engine: { progress: 3, skip: "no-engine", resume: "source", label: "choosing a model" },
   permissions: { progress: 4, skip: "ask-later", resume: "permissions", label: "permissions" },
@@ -133,6 +134,19 @@ export function setupLeftForLater(): Step | null {
   } catch {
     return null;
   }
+}
+
+const reopening = new EventTarget();
+
+/** Home's Continue setup: the app shows setup again, even when this session opened without finishing it. */
+export function continueSetup() {
+  reopening.dispatchEvent(new Event("continue"));
+}
+
+/** Calls `show` whenever Continue setup is asked for; returns the unsubscribe. */
+export function onContinueSetup(show: () => void) {
+  reopening.addEventListener("continue", show);
+  return () => reopening.removeEventListener("continue", show);
 }
 
 /** Setup is finished or reset: it starts from the welcome next time. */

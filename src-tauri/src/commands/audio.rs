@@ -4664,7 +4664,8 @@ pub(super) async fn validate_recording_requirements(app: &AppHandle) -> Result<(
         return Err(error_text);
     }
 
-    Ok(())
+    // Again after the readiness awaits, so a trial that ended meanwhile still stops this start.
+    validate_recording_license(app).await
 }
 
 pub(crate) fn clear_pending_stop_after_start(app_state: &AppState) {

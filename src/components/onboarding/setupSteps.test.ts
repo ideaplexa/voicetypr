@@ -1,7 +1,9 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   SETUP_STEPS,
   STEP_ORDER,
+  continueSetup,
+  onContinueSetup,
   forgetResumeStep,
   leaveSetupForLater,
   rememberResumeStep,
@@ -11,6 +13,17 @@ import {
 } from "./setupSteps";
 
 beforeEach(() => localStorage.clear());
+
+describe("Continue setup", () => {
+  it("reaches the app shell until it unsubscribes", () => {
+    const show = vi.fn();
+    const stop = onContinueSetup(show);
+    continueSetup();
+    stop();
+    continueSetup();
+    expect(show).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("the setup step model", () => {
   it("lets the user skip every step whose own buttons don't already move on", () => {

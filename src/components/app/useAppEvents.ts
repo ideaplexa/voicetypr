@@ -48,6 +48,8 @@ interface UseAppEventsOptions {
   openPurchasePage?: () => Promise<void>;
   /** Setup is on screen, so the trial form is setup's last step, not the License page. */
   setupOpen?: boolean;
+  /** The licence state; the pre-trial ask goes once it changes. */
+  access?: string;
 }
 
 export function useAppEvents({
@@ -56,6 +58,7 @@ export function useAppEvents({
   setSourceFilter,
   openPurchasePage,
   setupOpen = false,
+  access,
 }: UseAppEventsOptions) {
   const { registerEvent } = useEventCoordinator("main");
   const openPurchasePageRef = useRef(openPurchasePage);
@@ -64,6 +67,10 @@ export function useAppEvents({
     openPurchasePageRef.current = openPurchasePage;
     setupOpenRef.current = setupOpen;
   }, [openPurchasePage, setupOpen]);
+  // The pre-trial ask names the surface on screen and the access the user has; either changing ends it.
+  useEffect(() => () => {
+    toast.dismiss("trial-not-started");
+  }, [setupOpen, access]);
   usePolishErrorEvents();
 
   useEffect(() => {

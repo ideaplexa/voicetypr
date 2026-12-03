@@ -61,6 +61,9 @@ export function useSetupExits(
         // Saving the default moves on by itself, whatever the outcome.
         say((await flow.chooseDefaultShortcut()) ? "shortcut" : "shortcut-unsaved");
         return;
+      case "in-force":
+        flow.restoreAppliedSource();
+        break;
       case "keep":
       case "pass":
         break;
@@ -76,6 +79,7 @@ export function useSetupExits(
   const finishLater = async () => {
     const open: ScreenId = "home";
     setLeaving(true);
+    flow.abandonUnapplied();
     if (!previewStep) leaveSetupForLater(currentStep);
     onCompletionStart?.(open);
     try {

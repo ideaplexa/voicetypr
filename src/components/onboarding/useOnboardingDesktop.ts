@@ -889,6 +889,10 @@ export function useOnboardingDesktop({
     if (sourceType === "remote") return;
     await setRoute(null);
     setActiveRemoteServerId(null);
+    // This Mac means no audio leaves it: a cloud engine in force stops until a model here is chosen.
+    if (sourceType === "local" && isCloudEngine(settings?.current_model_engine ?? "")) {
+      await updateSettings({ current_model: "", current_model_engine: "whisper" });
+    }
   };
 
   const handleBack = async () => {
@@ -1066,6 +1070,16 @@ export function useOnboardingDesktop({
       picks.current += 1;
       await setRoute(null);
       setActiveRemoteServerId(null);
+    },
+    /** A key save or model pick still on its way no longer applies once setup is left. */
+    abandonUnapplied: () => {
+      sourceChoice.current += 1;
+      picks.current += 1;
+    },
+    /** The place dictation runs now, replacing a radio choice Continue never applied. */
+    restoreAppliedSource: () => {
+      sourceChoice.current += 1;
+      setSourceType(activeRemoteServerId ? "remote" : isCloudEngine(settings?.current_model_engine ?? "") ? "cloud" : "local");
     },
     isReportOpen,
     onReportOpenChange: setIsReportOpen,

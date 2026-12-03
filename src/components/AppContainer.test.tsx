@@ -47,6 +47,7 @@ vi.mock("sonner", () => ({
   toast: {
     error: toastErrorMock,
     warning: toastWarningMock,
+    dismiss: vi.fn(),
   },
 }));
 

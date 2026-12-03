@@ -723,6 +723,18 @@ describe("OnboardingDesktop", () => {
     expect(invokeMock).toHaveBeenCalledWith("set_active_remote_server", { serverId: null });
   });
 
+  it("stops a cloud engine in force when Continue accepts this Mac", async () => {
+    settingsState.current_model = "soniox";
+    settingsState.current_model_engine = "soniox";
+    const user = userEvent.setup();
+    renderOnboarding();
+    await openSource(user);
+    await user.click(screen.getByRole("radio", { name: /^on this Mac/i }));
+    await user.click(screen.getByRole("button", { name: /^continue$/i }));
+    await screen.findByRole("heading", { name: "Which language do you speak?" });
+    expect(updateSettingsMock).toHaveBeenCalledWith({ current_model: "", current_model_engine: "whisper" });
+  });
+
   it("lists the models on the source step and downloads the one picked there", async () => {
     modelManagement.models["small.en"] = {
       ...modelManagement.models["base.en"],
@@ -2248,11 +2260,11 @@ describe("OnboardingDesktop", () => {
     const skipForNow = async (user: User) => user.click(screen.getByRole("button", { name: /^skip for now/i }));
     const PERMISSIONS = "Let Voicetypr hear you and type for you";
 
-    it("Skip on Where keeps the place on screen, this Mac for a new user", async () => {
+    it("Skip on Where keeps dictation where it runs and drops a pick never continued", async () => {
       const user = userEvent.setup();
       renderOnboarding();
       await openSource(user);
-      expect(screen.getByRole("radio", { name: /on this mac/i })).toHaveAttribute("aria-checked", "true");
+      await user.click(screen.getByRole("radio", { name: /cloud, with your key/i }));
       await skipForNow(user);
       await screen.findByRole("heading", { name: "Which language do you speak?" });
       await user.click(screen.getByRole("button", { name: /^continue$/i }));

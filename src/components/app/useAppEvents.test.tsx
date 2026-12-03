@@ -12,7 +12,7 @@ const pendingOverview: Array<() => void> = [];
 
 vi.mock("@/components/polish/usePolishErrorEvents", () => ({ usePolishErrorEvents: () => {} }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
-vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), warning: vi.fn() }) }));
+vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), warning: vi.fn(), dismiss: vi.fn() }) }));
 
 function deferredOverviewListen(eventName: string, handler: (event: Event<unknown>) => void) {
   const active = listeners.get(eventName) ?? new Set<(event: Event<unknown>) => void>();
@@ -264,6 +264,17 @@ describe("useAppEvents registration lifecycle", () => {
       expect(shown.cancel).toBeUndefined();
       shown.action.onClick();
       expect(options.openPurchasePage).toHaveBeenCalledTimes(1);
+    });
+
+    it("ends the pre-trial ask once the licence changes or setup closes", async () => {
+      const options = { setActiveSection: vi.fn(), setSourceFilter: vi.fn(), setupOpen: true, access: "none" };
+      const mounted = renderHook((props: typeof options) => useAppEvents(props), { initialProps: options });
+      expect(toast.dismiss).not.toHaveBeenCalled();
+      mounted.rerender({ ...options, access: "trial" });
+      expect(toast.dismiss).toHaveBeenCalledWith("trial-not-started");
+      vi.mocked(toast.dismiss).mockClear();
+      mounted.rerender({ ...options, access: "trial", setupOpen: false });
+      expect(toast.dismiss).toHaveBeenCalledWith("trial-not-started");
     });
 
     it("opens Home for a missing engine instead of forcing setup back", async () => {
