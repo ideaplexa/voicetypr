@@ -771,7 +771,9 @@ describe("OnboardingDesktop", () => {
     expect(updateSettingsMock).not.toHaveBeenCalled();
   });
 
-  it("stays on Where with the reason when the native step can't end the route", async () => {
+  it("stays on Where with the reason when the native step can't end the route, never keeping a stopped cloud", async () => {
+    settingsState.current_model = "soniox";
+    settingsState.current_model_engine = "soniox";
     const base = invokeMock.getMockImplementation();
     invokeMock.mockImplementation((command: string, ...rest: unknown[]) =>
       command === "apply_dictation_place"
@@ -785,7 +787,8 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /^continue$/i }));
     expect(await screen.findByText("Voicetypr couldn’t switch dictation away from the other computer.")).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Which language do you speak?" })).toBeNull();
-    expect(updateSettingsMock).not.toHaveBeenCalledWith(expect.objectContaining({ current_model: expect.anything() }));
+    // The native step stopped the cloud before failing; this window's copy follows, so Finish later can't restore it.
+    expect(updateSettingsMock).toHaveBeenCalledWith({ current_model: "", current_model_engine: "whisper" });
   });
 
   it("lists the models on the source step and downloads the one picked there", async () => {

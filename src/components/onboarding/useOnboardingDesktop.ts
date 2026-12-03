@@ -902,6 +902,12 @@ export function useOnboardingDesktop({
             intendedRoute.current = outcome.peer;
             setAppliedPeer(outcome.peer);
             setActiveRemoteServerId(outcome.peer);
+            // Once the cloud has stopped, whatever the later steps did, this window's copy stops
+            // holding it too, so no later save from here (Finish later) can write it back.
+            if (!outcome.cloud && isCloudEngine(settings?.current_model_engine ?? "")) {
+              await updateSettings({ current_model: "", current_model_engine: "whisper" }).catch(() =>
+                log.error("Saving this computer's engine after the cloud stopped failed"));
+            }
           }
           if (!outcome || outcome.failed) {
             setStepError(outcome?.failed === "stop-cloud"

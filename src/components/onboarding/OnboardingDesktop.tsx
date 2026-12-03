@@ -81,7 +81,9 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   const caps = capturedBareModifier
     ? [formatBareModifierLabel(capturedBareModifier)]
     : shortcutKeyCaps(hotkey, isMacOS ? "darwin" : "windows");
+  // One step action at a time: Continue and Back never overlap.
   const run = async (action: () => Promise<void>) => {
+    if (busy) return;
     setBusy(true);
     try { await action(); } finally { setBusy(false); }
   };
@@ -174,7 +176,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   } else if (trialEnded) {
     frame = { progress: false, body: <TrialEndedStep onBuy={buy} onHaveKey={() => setEnteringKey(true)} /> };
   } else {
-    frame = { progress: currentStep !== "promise", back: () => void flow.handleBack(), body: null };
+    frame = { progress: currentStep !== "promise", back: () => void run(flow.handleBack), body: null };
     switch (currentStep) {
       case "promise":
         frame.back = undefined;
@@ -344,7 +346,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
         );
         break;
       case "tour":
-        frame.back = () => (tourIndex > 0 ? setTourIndex(tourIndex - 1) : void flow.handleBack());
+        frame.back = () => (tourIndex > 0 ? setTourIndex(tourIndex - 1) : void run(flow.handleBack));
         frame.body = (
           <TourStep
             index={tourIndex}
