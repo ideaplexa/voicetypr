@@ -1167,6 +1167,7 @@ impl StopInFlightGuard {
         Arc::new(AtomicU64::new(Self::FREE))
     }
 
+    #[cfg(test)]
     pub(crate) fn is_held(flag: &AtomicU64) -> bool {
         flag.load(AtomicOrdering::SeqCst) != Self::FREE
     }
