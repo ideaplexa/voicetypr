@@ -75,7 +75,7 @@ pub(crate) async fn persist_generic_settings<R: tauri::Runtime>(
     crate::cloud_stt::migrate_soniox_model(store);
     if let Err(error) = store.save() {
         // Reload remains inside the same consent transaction.
-        crate::trigger::policy::reload_settings_store(&store);
+        crate::trigger::policy::reload_settings_store(store);
         return Err(error.to_string());
     }
     crate::commands::ai_lifecycle::invalidate();
@@ -831,7 +831,7 @@ pub async fn save_settings(
             ..saved.clone()
         })
     };
-    crate::trigger::policy::check_recording_keys_now(&app, &next_recording_keys)?;
+    crate::trigger::policy::check_recording_keys_now(&app, next_recording_keys)?;
     store.set("current_model", json!(settings.current_model));
     store.set("current_model_engine", json!(settings.current_model_engine));
 
@@ -1008,7 +1008,7 @@ pub async fn save_settings(
     }
 
     persist_generic_settings(&store).await?;
-    crate::trigger::policy::write_recording_keys(&app, &next_recording_keys)?;
+    crate::trigger::policy::write_recording_keys(&app, next_recording_keys)?;
 
     crate::commands::shortcuts::sync_runtime_recording_mode(&app_state, &settings.recording_mode);
 

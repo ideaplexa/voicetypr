@@ -952,7 +952,7 @@ mod tests {
             })
         };
 
-        check_recording_keys_now(app.handle(), &generic).unwrap();
+        check_recording_keys_now(app.handle(), generic).unwrap();
         write_recording_keys(app.handle(), |saved| {
             Ok(RecordingKeys {
                 recording_mode: "push_to_talk".to_string(),
@@ -964,7 +964,7 @@ mod tests {
         assert_eq!(store.get("ptt_hotkey"), None);
 
         fail_saves(root.path(), true);
-        let result = write_recording_keys(app.handle(), &generic);
+        let result = write_recording_keys(app.handle(), generic);
         fail_saves(root.path(), false);
 
         assert!(result.is_err());
