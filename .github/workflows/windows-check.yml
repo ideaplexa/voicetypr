@@ -105,6 +105,10 @@ jobs:
           cargo build --manifest-path src-tauri/Cargo.toml --release --bin voicetypr
           if ($LASTEXITCODE -ne 0) { throw "Main executable build failed: $LASTEXITCODE" }
 
+      - name: Check CPU baseline (no AVX-512 code)
+        shell: bash
+        run: bash scripts/check-cpu-baseline.sh D:/cargo-target/release/voicetypr.exe
+
       - name: Assert ONNX Runtime is lazy-loaded, not imported or statically linked
         shell: pwsh
         run: |
