@@ -246,7 +246,6 @@ export interface LicenseStatus {
   status: "licensed" | "trial" | "expired" | "none";
   trial_days_left?: number;
   license_type?: string;
-  license_key?: string;
   expires_at?: string;
   verification_state?: "verified" | "offline_grace" | "needs_revalidation";
   verification_expires_at?: string;

@@ -135,7 +135,6 @@ mod tests {
             status: LicenseState::Trial,
             trial_days_left: Some(1),
             license_type: None,
-            license_key: None,
             expires_at: expires_at.map(str::to_owned),
             verification_state: None,
             verification_expires_at: None,

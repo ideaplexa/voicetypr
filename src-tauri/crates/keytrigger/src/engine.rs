@@ -486,8 +486,7 @@ mod tests {
             },
         )]);
 
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&events);
+        let (sink, events) = mpsc::channel();
 
         let script = vec![
             (
@@ -502,14 +501,23 @@ mod tests {
         let source: Arc<dyn KeyEventSource> = Arc::new(MockSource::new(script));
 
         engine
-            .start_with_source(source, move |te| sink.lock().push(te))
+            .start_with_source(source, move |te| {
+                let _ = sink.send(te);
+            })
             .expect("start");
 
-        // Allow the scripted events to flow through the dispatcher.
-        std::thread::sleep(Duration::from_millis(150));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut got = Vec::new();
+        while got.len() < 2 {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match events.recv_timeout(remaining) {
+                Ok(te) => got.push(te),
+                Err(_) => break,
+            }
+        }
         engine.stop();
+        got.extend(events.try_iter());
 
-        let got = events.lock().clone();
         assert_eq!(
             got,
             vec![

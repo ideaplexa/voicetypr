@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CircleCheck, Download } from "lucide-react";
 import type { ScreenId } from "@/components/navigation";
 import { BuyStep } from "@/components/onboarding/BuyStep";
@@ -72,6 +72,20 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     if ((currentStep === "buy" || currentStep === "trial") && licensed) goTo("done");
   }, [currentStep, licensed, goTo]);
 
+  // Reaching Buy rechecks the licence once per visit, so a status that changed since launch is what the step shows.
+  const onPaidStep = currentStep === "buy" || currentStep === "trial";
+  const recheckedThisVisit = useRef(false);
+  useEffect(() => {
+    if (!onPaidStep) {
+      recheckedThisVisit.current = false;
+      return;
+    }
+    if (recheckedThisVisit.current) return;
+    recheckedThisVisit.current = true;
+    // A failed check already on screen has its own Recheck.
+    if (!licenseCheckFailed) void onRecheckLicense?.();
+  }, [onPaidStep, licenseCheckFailed, onRecheckLicense]);
+
   // The user's saved choice; a fresh install starts with it on (set in Rust at startup).
   const builtinChosen = settings?.builtin_polish_enabled === true;
   const ownReady = polishStatus?.own_provider_ready === true;
@@ -140,8 +154,8 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   const checkFailed = paid && Boolean(licenseCheckFailed) && !licensed;
   const trialEnded = paid && !checkFailed && licenseStatus?.status === "expired";
 
-  let frame: { back?: () => void; footer?: ReactNode; progress: boolean; body: ReactNode; notice?: ReactNode };
-  if (enteringKey) {
+  let frame: { back?: () => void; right?: ReactNode; footer?: ReactNode; progress: boolean; body: ReactNode; notice?: ReactNode };
+  if (enteringKey && !licensed) {
     frame = {
       progress: false,
       back: () => setEnteringKey(false),
@@ -302,7 +316,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
               onRetry: () => { if (preparation.name) local.onDownload(preparation.name); },
             } : null}
             microphone={permissions.microphone.status}
-            clickToTalk={isMacOS && permissions.accessibility.status !== "granted"}
+            clickToTalk={!isMacOS || permissions.accessibility.status !== "granted"}
             onAllowMicrophone={flow.ensureMicrophone}
             onResult={(result) => {
               setFirstTry(result);
@@ -445,8 +459,8 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     <>
       <Frame
         progress={frame.progress && step ? { done: step, total: SETUP_TOTAL } : null}
-        chip={enteringKey || checkFailed || trialEnded ? null : chip}
-        note={enteringKey ? null : exits.noteText(caps.join(" + "))}
+        chip={(enteringKey && !licensed) || checkFailed || trialEnded ? null : chip}
+        note={enteringKey && !licensed ? null : exits.noteText(caps.join(" + "))}
         onBack={frame.back}
         backDisabled={busy || trialPending || flow.selectingRemote}
         right={right}

@@ -2,14 +2,15 @@ import { PageHeader, SettingsPage } from "@/components/settings/settings-ui";
 import { useLicense } from "@/contexts/LicenseContext";
 import { ask } from "@tauri-apps/plugin-dialog";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LicenseKeyDialog } from "@/components/LicenseKeyDialog";
 import { ActivateLicenseCard } from "@/components/sections/ActivateLicenseCard";
 import { LicenseStatusCard } from "@/components/sections/LicenseStatusCard";
 
 export function AccountSection({ embedded = false }: { embedded?: boolean } = {}) {
   const {
-    status,
+    status: lastStatus,
+    checkFailed,
     isLoading,
     checkStatus,
     revalidateLicense,
@@ -18,6 +19,8 @@ export function AccountSection({ embedded = false }: { embedded?: boolean } = {}
     deactivateLicense,
     openPurchasePage,
   } = useLicense();
+  // A failed check never shows an older trial or expiry as current; only a paid licence keeps its last state.
+  const status = checkFailed && lastStatus?.status !== "licensed" ? null : lastStatus;
   const [licenseKey, setLicenseKey] = useState("");
   const [isActivating, setIsActivating] = useState(false);
   const [keyWindowOpen, setKeyWindowOpen] = useState(false);
@@ -44,12 +47,13 @@ export function AccountSection({ embedded = false }: { embedded?: boolean } = {}
     }
   };
 
-  const isUnlicensed =
-    !isLoading &&
-    (!status ||
-      status.status === "expired" ||
-      status.status === "none" ||
-      status.status === "trial");
+  const isUnlicensed = status ? status.status !== "licensed" : !isLoading;
+
+  // Opening the page rechecks the licence once, so it shows what recording sees now.
+  const recheckOnOpen = useRef(checkStatus);
+  useEffect(() => {
+    void recheckOnOpen.current();
+  }, []);
 
   return (
     <SettingsPage

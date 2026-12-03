@@ -1,7 +1,7 @@
 use crate::secure_store;
 use tauri::AppHandle;
 
-const LICENSE_KEY_NAME: &str = "license";
+pub(crate) const LICENSE_KEY_NAME: &str = "license";
 
 /// Save a license key to the secure store
 pub fn save_license(app: &AppHandle, key: &str) -> Result<(), String> {
