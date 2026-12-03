@@ -68,11 +68,11 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   const { settings, updateSettings } = useSettings();
   const { status: polishStatus } = usePolishStatus(`${licenseStatus?.status}:${currentStep}`);
 
-  // The models whose failed download this screen shows itself (the local model list, or the chip and first try's
-  // download); a failure of any other model still gets its toast.
+  // The models whose failed download this screen shows with its reason and Retry (Engine's model list, the first
+  // try's download card); everywhere else, the chip included, the toast says it.
   const failuresOnScreen = sourceType !== "local" ? ""
     : currentStep === "engine" ? shownLocalModels(local.localModelNames, local.recommendedModel, local.models).join("\n")
-    : CHIP_STEPS.includes(currentStep) && !local.localReady && preparation.name ? preparation.name
+    : currentStep === "try" && !local.localReady && preparation.name ? preparation.name
     : "";
   useEffect(() => (failuresOnScreen ? showDownloadFailuresOnScreen(failuresOnScreen.split("\n")) : undefined), [failuresOnScreen]);
 
