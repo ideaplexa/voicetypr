@@ -92,8 +92,23 @@ mod tests {
         assert_eq!(store.get("whisper_speed_mode"), Some(json!(true)));
 
         store.set("whisper_speed_mode", json!(false));
-        assert!(!migrate_whisper_speed_mode_default_on(&store, true));
-        assert_eq!(store.get("whisper_speed_mode"), Some(json!(false)));
+        store.save().unwrap();
+        drop(store);
+
+        let relaunched = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::default().build())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let reopened =
+            tauri_plugin_store::StoreBuilder::new(relaunched.handle(), dir.path().join("settings"))
+                .build()
+                .unwrap();
+        assert_eq!(
+            reopened.get(WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED),
+            Some(json!(true))
+        );
+        assert!(!migrate_whisper_speed_mode_default_on(&reopened, true));
+        assert_eq!(reopened.get("whisper_speed_mode"), Some(json!(false)));
     }
 
     #[test]

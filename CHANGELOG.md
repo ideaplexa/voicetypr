@@ -2,7 +2,7 @@
 
 ### Improvements
 
-* **Faster dictation on Apple Silicon Macs:** Whisper models now use Speed mode by default, so transcription takes about 10–15% less time with the same accuracy on the recommended models. This also applies if you used Voicetypr before. To turn it off, go to Models → Whisper performance → Speed mode.
+* **Faster dictation on Apple Silicon Macs:** Whisper models now transcribe faster because Speed mode is on by default. This update turns it on even if it was off before. To turn it off, select a Whisper model, then go to Transcription → Whisper performance → Speed mode.
 
 ## 2.1.0-beta.12 (beta)
 
