@@ -1780,7 +1780,8 @@ describe("OnboardingDesktop", () => {
     expect(screen.getByText("um so Friday at three")).toBeInTheDocument();
     expect(screen.getByText("· 5 words")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /try again/i })).toBeInTheDocument();
-    expect(invokeMock).toHaveBeenCalledWith("arm_onboarding_try", { armed: false });
+    // Try hands the shortcut to Result without ever giving it back to the recorder.
+    expect(invokeMock).not.toHaveBeenCalledWith("arm_onboarding_try", { armed: false });
     neverRecords();
     await user.click(screen.getByRole("button", { name: /^continue$/i }));
     expect(await screen.findByRole("heading", { name: "That’s the essentials" })).toBeInTheDocument();
@@ -1800,9 +1801,15 @@ describe("OnboardingDesktop", () => {
     emit("onboarding-try-key", true);
     await screen.findByText("Listening…");
     emit("onboarding-try-key", true);
-    expect(await screen.findByText(/^You started this with .+, so your shortcut works\.$/)).toBeInTheDocument();
+    expect(await screen.findByText("You started this with your shortcut, so it works.")).toBeInTheDocument();
     expect(screen.queryByText(/clicked to talk/)).not.toBeInTheDocument();
-    await waitFor(() => expect(eventListeners.get("onboarding-try-key")?.size ?? 0).toBe(0));
+    // The result screen keeps the shortcut, so pressing it here never records or starts a try.
+    await waitFor(() => expect(eventListeners.get("onboarding-try-key")?.size).toBe(1));
+    const fromResult = invokeMock.mock.calls.length;
+    emit("onboarding-try-key", true);
+    expect(invokeMock.mock.calls.slice(fromResult).some(([command]) => command === "start_onboarding_try")).toBe(false);
+    expect(invokeMock.mock.calls.slice(fromResult)).not.toContainEqual(["arm_onboarding_try", { armed: false }]);
+    neverRecords();
   });
 
   it("after a try made by clicking on Windows, asks for one press and proves the shortcut with it", async () => {
@@ -1821,17 +1828,19 @@ describe("OnboardingDesktop", () => {
     expect(await screen.findByText(/^You clicked to talk\. Press .+ once now to check your shortcut\.$/)).toBeInTheDocument();
 
     // The result screen takes the shortcut itself, so a press proves it instead of recording.
-    await waitFor(() => expect(since()).toContainEqual(["arm_onboarding_try", { armed: true }]));
     await waitFor(() => expect(eventListeners.get("onboarding-try-key")?.size).toBe(1));
+    expect(since()).not.toContainEqual(["arm_onboarding_try", { armed: false }]);
     const fromPress = invokeMock.mock.calls.length;
     emit("onboarding-try-key", true);
-    expect(await screen.findByText(/^Voicetypr heard .+, so your shortcut works\.$/)).toBeInTheDocument();
+    expect(await screen.findByText("Voicetypr heard your shortcut, so it works.")).toBeInTheDocument();
     expect(screen.queryByText(/clicked to talk/)).not.toBeInTheDocument();
-    await waitFor(() =>
-      expect(invokeMock.mock.calls.slice(fromPress)).toContainEqual(["arm_onboarding_try", { armed: false }]),
-    );
+    // The step stays armed after the proof, so a second press is still not a recording.
+    emit("onboarding-try-key", true);
+    expect(invokeMock.mock.calls.slice(fromPress)).not.toContainEqual(["arm_onboarding_try", { armed: false }]);
     expect(invokeMock.mock.calls.slice(fromPress).some(([command]) => command === "start_onboarding_try")).toBe(false);
     neverRecords();
+    await user.click(screen.getByRole("button", { name: /^continue$/i }));
+    await waitFor(() => expect(invokeMock.mock.calls.slice(fromPress)).toContainEqual(["arm_onboarding_try", { armed: false }]));
   });
 
   it("shows the really cleaned text on the result and as Buy's proof when Polish cleaned the try", async () => {

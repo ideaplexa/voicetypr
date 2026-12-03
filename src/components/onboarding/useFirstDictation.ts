@@ -133,8 +133,9 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
       }),
     ];
     // The shortcut is handed over only once both listeners are in place.
+    let release: (() => void) | null = null;
     void Promise.all(subscriptions)
-      .then(() => (disposed ? undefined : invoke("arm_onboarding_try", { armed: true })))
+      .then(() => { if (!disposed) release = holdShortcut(); })
       .catch(() => undefined);
     // Leaving the window ends the try in the app as well.
     const blur = () => {
@@ -171,8 +172,11 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
       setProblem(null);
       window.removeEventListener("blur", blur);
       window.removeEventListener("keydown", escape, true);
+      if (session.current.phase !== "idle") {
+        void invoke("cancel_onboarding_try", { id: session.current.id }).catch(() => undefined);
+      }
       end();
-      void invoke("arm_onboarding_try", { armed: false }).catch(() => undefined);
+      release?.();
       for (const subscription of subscriptions) void subscription.then((unlisten) => unlisten()).catch(() => undefined);
     };
   }, [active, holdToTalk, start, stop, end]);
@@ -183,28 +187,53 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
   return { listening, working, allowance, problem, dismissProblem: () => setProblem(null), start, stop };
 }
 
+let shortcutHolders = 0;
+let shortcutArmed = false;
+
 /**
- * After a try made by clicking, the step listens for one press of the user's
- * shortcut, which reaches the window instead of the recorder, to prove it fires.
+ * Hands the recording shortcut to setup instead of the recorder until released.
+ * A step released and the next one held in the same render keep it with setup
+ * throughout, so no press in between can start an ordinary recording.
  */
-export function useShortcutPress(active: boolean, onPress: () => void) {
+function holdShortcut() {
+  shortcutHolders++;
+  if (!shortcutArmed) {
+    shortcutArmed = true;
+    void invoke("arm_onboarding_try", { armed: true }).catch(() => undefined);
+  }
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    shortcutHolders--;
+    queueMicrotask(() => {
+      if (shortcutHolders > 0 || !shortcutArmed) return;
+      shortcutArmed = false;
+      void invoke("arm_onboarding_try", { armed: false }).catch(() => undefined);
+    });
+  };
+}
+
+/**
+ * While the step is on screen the user's shortcut reaches it instead of the
+ * recorder, so pressing it here proves it fires and never starts a recording.
+ * The step holds the shortcut before it listens: a press in between is lost, never recorded.
+ */
+export function useShortcutPress(onPress: () => void) {
   const onPressRef = useRef(onPress);
   useEffect(() => {
     onPressRef.current = onPress;
   });
   useEffect(() => {
-    if (!active) return;
     let disposed = false;
+    const release = holdShortcut();
     const subscription = listen<boolean>("onboarding-try-key", ({ payload: pressed }) => {
       if (!disposed && pressed) onPressRef.current();
     });
-    void subscription
-      .then(() => (disposed ? undefined : invoke("arm_onboarding_try", { armed: true })))
-      .catch(() => undefined);
     return () => {
       disposed = true;
-      void invoke("arm_onboarding_try", { armed: false }).catch(() => undefined);
+      release();
       void subscription.then((unlisten) => unlisten()).catch(() => undefined);
     };
-  }, [active]);
+  }, []);
 }
