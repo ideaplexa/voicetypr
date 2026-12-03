@@ -449,24 +449,22 @@ pub async fn set_primary_recording_shortcut(
     request: SetPrimaryRecordingShortcutRequest,
 ) -> Result<EffectivePrimaryShortcut, String> {
     let store = app.store("settings").map_err(|e| e.to_string())?;
-    let saved = crate::trigger::policy::RecordingKeys::load(&app)?;
-    let (hotkey, mode, bindings) = replace_primary(
-        &saved.hotkey,
-        &saved.recording_mode,
-        &ShortcutSettings {
-            bindings: saved.bindings.clone(),
-        },
-        &request,
-    )?;
-    let written = crate::trigger::policy::write_recording_keys(
-        &app,
-        crate::trigger::policy::RecordingKeys {
+    let written = crate::trigger::policy::write_recording_keys(&app, |saved| {
+        let (hotkey, mode, bindings) = replace_primary(
+            &saved.hotkey,
+            &saved.recording_mode,
+            &ShortcutSettings {
+                bindings: saved.bindings.clone(),
+            },
+            &request,
+        )?;
+        Ok(crate::trigger::policy::RecordingKeys {
             hotkey,
             recording_mode: mode,
             bindings: bindings.bindings,
-            ..saved
-        },
-    )?;
+            ..saved.clone()
+        })
+    })?;
     if let Err(error) = store.save() {
         let _ = store.reload();
         return Err(format!("Failed to save settings: {error}"));
@@ -496,14 +494,12 @@ pub fn update_shortcut_settings(
     app: AppHandle,
     settings: ShortcutSettings,
 ) -> Result<ShortcutSettings, String> {
-    let saved = crate::trigger::policy::RecordingKeys::load(&app)?;
-    let written = crate::trigger::policy::write_recording_keys(
-        &app,
-        crate::trigger::policy::RecordingKeys {
+    let written = crate::trigger::policy::write_recording_keys(&app, |saved| {
+        Ok(crate::trigger::policy::RecordingKeys {
             bindings: settings.bindings,
-            ..saved
-        },
-    )?;
+            ..saved.clone()
+        })
+    })?;
     app.store("settings")
         .map_err(|e| e.to_string())?
         .save()

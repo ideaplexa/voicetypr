@@ -817,20 +817,18 @@ pub async fn save_settings(
     let normalized_update_channel = UpdateChannel::from_stored(Some(&settings.update_channel));
 
     let app_state = app.state::<crate::AppState>();
-    let saved_keys = crate::trigger::policy::RecordingKeys::load(&app)?;
-    crate::trigger::policy::write_recording_keys(
-        &app,
-        crate::trigger::policy::RecordingKeys {
+    crate::trigger::policy::write_recording_keys(&app, |saved| {
+        Ok(crate::trigger::policy::RecordingKeys {
             hotkey: settings.hotkey.clone(),
             recording_mode: settings.recording_mode.clone(),
             use_different_ptt_key: settings.use_different_ptt_key,
             ptt_hotkey: settings
                 .ptt_hotkey
                 .clone()
-                .or_else(|| saved_keys.ptt_hotkey.clone()),
-            ..saved_keys
-        },
-    )?;
+                .or_else(|| saved.ptt_hotkey.clone()),
+            ..saved.clone()
+        })
+    })?;
     store.set("current_model", json!(settings.current_model));
     store.set("current_model_engine", json!(settings.current_model_engine));
 
@@ -1206,14 +1204,12 @@ pub async fn set_global_shortcut(app: AppHandle, shortcut: String) -> Result<(),
         log::error!("Failed to get settings store: {}", e);
         "Failed to access settings store".to_string()
     })?;
-    let saved = crate::trigger::policy::RecordingKeys::load(&app)?;
-    crate::trigger::policy::write_recording_keys(
-        &app,
-        crate::trigger::policy::RecordingKeys {
+    crate::trigger::policy::write_recording_keys(&app, |saved| {
+        Ok(crate::trigger::policy::RecordingKeys {
             hotkey: shortcut,
-            ..saved
-        },
-    )?;
+            ..saved.clone()
+        })
+    })?;
     if let Err(error) = store.save() {
         // Discard the uncommitted hotkey so rebuild_engine_bindings cannot
         // apply a change the user's save failed to persist.

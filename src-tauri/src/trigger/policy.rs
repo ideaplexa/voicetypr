@@ -259,15 +259,45 @@ pub fn check_recording_keys(
     check_recording_bindings(&next.bindings, &saved.bindings, platform)
 }
 
+/// Serialises every write of recording keys, so load, validation and staging
+/// happen on one snapshot and two saves can't each pass alone and combine into a
+/// state nobody checked. A std mutex: nothing runs or awaits inside but store reads
+/// and writes.
+static RECORDING_KEYS_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The only way a recording key (hotkey, recording mode, push-to-talk switch and
-/// key, recording bindings) reaches the settings store. It validates collisions,
-/// asks the rule about every key that changes or will record, then stages the
-/// fields that differ from the store. The caller saves the store.
+/// key, recording bindings) reaches the settings store. Under one process-wide
+/// lock it loads the saved keys, derives the next state from them with `next`,
+/// validates collisions, asks the rule about every key that changes or will
+/// record, then stages the fields that differ. The caller saves the store.
+///
+/// A binding whose id is stored exactly as it arrives is kept in its stored form
+/// and is not asked about again, so a saved key keeps working.
+///
+/// The only other writers of these keys are compatibility migrations of keys the
+/// user already had, which keep the same key and never ask the rule:
+/// - `commands::shortcuts::load_shortcut_settings` rewrites legacy `double_tap`
+///   bindings as `isolated_tap` and drops retired actions;
+/// - `trigger::engine_host::rebuild_engine_bindings` persist-disables a stale
+///   onboarding binding once a combo hotkey is authoritative.
 pub fn write_recording_keys<R: Runtime>(
     app: &AppHandle<R>,
-    next: RecordingKeys,
+    next: impl FnOnce(&RecordingKeys) -> Result<RecordingKeys, String>,
 ) -> Result<RecordingKeys, String> {
+    let _write = RECORDING_KEYS_WRITE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let saved = RecordingKeys::load(app)?;
+    let next = next(&saved)?;
+    let stored = |binding: &ShortcutBinding| {
+        saved
+            .bindings
+            .iter()
+            .find(|stored| stored.id == binding.id)
+            .filter(|stored| *stored == binding)
+            .cloned()
+    };
+    let unchanged: Vec<ShortcutBinding> = next.bindings.iter().filter_map(stored).collect();
     let prepared = validate_shortcut_settings(
         ShortcutSettings {
             bindings: next.bindings.clone(),
@@ -278,7 +308,17 @@ pub fn write_recording_keys<R: Runtime>(
         },
     )?;
     let next = RecordingKeys {
-        bindings: prepared.bindings,
+        bindings: prepared
+            .bindings
+            .into_iter()
+            .map(|binding| {
+                unchanged
+                    .iter()
+                    .find(|kept| kept.id == binding.id)
+                    .cloned()
+                    .unwrap_or(binding)
+            })
+            .collect(),
         ..next
     };
     check_recording_keys(&next, &saved, Platform::current())?;
@@ -348,7 +388,12 @@ pub fn check_recording_bindings(
     platform: Platform,
 ) -> Result<(), String> {
     next.iter()
-        .filter(|binding| binding.enabled && !saved.contains(binding))
+        .filter(|binding| {
+            binding.enabled
+                && !saved
+                    .iter()
+                    .any(|stored| stored.id == binding.id && stored == *binding)
+        })
         .filter_map(RecordingShortcut::from_binding)
         .try_for_each(|shortcut| recording_shortcut_verdict(&shortcut, platform).into_result())
 }
@@ -589,6 +634,90 @@ mod tests {
         assert_eq!(
             check_recording_keys(&next, &saved, Platform::Windows),
             Err(WINDOWS_LONE_MODIFIER.to_string())
+        );
+    }
+
+    #[test]
+    fn overlapping_writes_cannot_combine_into_an_unchecked_push_to_talk_key() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.config_mut().identifier = root.path().to_str().unwrap().into();
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::default().build())
+            .build(context)
+            .unwrap();
+        let store = app.store("settings").unwrap();
+        store.set("hotkey", serde_json::json!("Alt+Space"));
+        store.set("recording_mode", serde_json::json!("toggle"));
+        store.set("use_different_ptt_key", serde_json::json!(false));
+        store.set("ptt_hotkey", serde_json::json!("A"));
+
+        let (inside, entered) = mpsc::channel();
+        let first_handle = app.handle().clone();
+        let first = std::thread::spawn(move || {
+            write_recording_keys(&first_handle, |saved| {
+                inside.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(200));
+                Ok(RecordingKeys {
+                    use_different_ptt_key: true,
+                    ..saved.clone()
+                })
+            })
+        });
+        entered.recv().unwrap();
+        let mut seen_switch = None;
+        let second = write_recording_keys(app.handle(), |saved| {
+            seen_switch = Some(saved.use_different_ptt_key);
+            Ok(RecordingKeys {
+                recording_mode: "push_to_talk".to_string(),
+                ..saved.clone()
+            })
+        });
+
+        assert!(first.join().unwrap().is_ok());
+        assert_eq!(seen_switch, Some(true));
+        assert!(second.is_err());
+        assert_eq!(
+            store.get("recording_mode"),
+            Some(serde_json::json!("toggle"))
+        );
+    }
+
+    #[test]
+    fn migrating_a_legacy_binding_keeps_the_same_key_and_it_keeps_working() {
+        let legacy = serde_json::json!({ "bindings": [{
+            "id": "onboarding-primary-hold",
+            "action": "toggle_recording",
+            "shortcut": "",
+            "trigger": "pressed",
+            "enabled": true,
+            "allow_risky_combo": false,
+            "trigger_kind": concat!("double", "_tap"),
+            concat!("double", "_tap_ms"): 300,
+            "modifier": { "modifier": "alt", "side": "right" },
+        }]});
+        let migrated = crate::commands::shortcuts::decode_shortcut_settings_value(legacy)
+            .unwrap()
+            .settings
+            .bindings;
+        assert_eq!(migrated.len(), 1);
+        let binding = &migrated[0];
+        assert_eq!(binding.id, "onboarding-primary-hold");
+        assert_eq!(binding.action, ShortcutAction::ToggleRecording);
+        assert_eq!(binding.trigger_kind, TriggerKind::IsolatedTap);
+        assert_eq!(
+            binding.modifier,
+            Some(ModifierSpec {
+                modifier: ModifierKind::Alt,
+                side: SideKind::Right,
+            })
+        );
+        assert_eq!(
+            check_recording_bindings(&migrated, &migrated, Platform::Windows),
+            Ok(())
         );
     }
 
