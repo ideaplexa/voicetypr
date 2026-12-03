@@ -8,6 +8,8 @@ set -euo pipefail
 
 MAX_ZMM=1000
 
+if [ "$#" -eq 0 ]; then echo "::error::No binaries given"; exit 1; fi
+
 objdump=$(command -v llvm-objdump || true)
 if [ -z "$objdump" ] && command -v xcrun >/dev/null; then objdump=$(xcrun -f llvm-objdump 2>/dev/null || true); fi
 if [ -z "$objdump" ] && [ -x "/c/Program Files/LLVM/bin/llvm-objdump.exe" ]; then objdump="/c/Program Files/LLVM/bin/llvm-objdump.exe"; fi
@@ -22,7 +24,10 @@ fi
 status=0
 for bin in "$@"; do
   if [ ! -f "$bin" ]; then echo "::error::Binary not found: $bin"; exit 1; fi
-  read -r total zmm < <("$objdump" -d --no-show-raw-insn "$bin" | awk '/^ *[0-9a-f]+:/ { n++ } /%zmm/ { z++ } END { print n + 0, z + 0 }')
+  if ! counts=$("$objdump" -d --no-show-raw-insn "$bin" | awk '/^ *[0-9a-f]+:/ { n++ } /%zmm/ { z++ } END { print n + 0, z + 0 }'); then
+    echo "::error::llvm-objdump failed on $bin"; exit 1
+  fi
+  read -r total zmm <<< "$counts"
   if [ "$total" -eq 0 ]; then echo "::error::No instructions disassembled from $bin"; exit 1; fi
   echo "$bin: $zmm of $total instructions use zmm registers (allowance $MAX_ZMM)"
   if [ "$zmm" -gt "$MAX_ZMM" ]; then
