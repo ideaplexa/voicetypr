@@ -6135,8 +6135,9 @@ async fn stop_recording_with_mode_at(
                             dictation_telemetry.facts.outcome =
                                 crate::product_analytics::DictationOutcome::Failed;
                             log::error!("Audio normalization (decode) failed: {}", e);
-                            update_recording_state(
+                            update_recording_state_for(
                                 &app,
+                                Some(TakeId::new(task_generation)),
                                 RecordingState::Error,
                                 Some("Audio normalization failed".to_string()),
                             );
@@ -6148,7 +6149,12 @@ async fn stop_recording_with_mode_at(
                             )
                             .await;
                             let _ = std::fs::remove_file(&out_path);
-                            update_recording_state(&app, RecordingState::Idle, None);
+                            update_recording_state_for(
+                                &app,
+                                Some(TakeId::new(task_generation)),
+                                RecordingState::Idle,
+                                None,
+                            );
                             finalizer.settled();
                             return Err("Audio normalization failed".to_string());
                         }
