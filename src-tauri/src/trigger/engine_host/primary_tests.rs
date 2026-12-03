@@ -178,7 +178,7 @@ fn rebuild_does_not_persist_legacy_binding_repairs() {
 }
 
 #[test]
-fn startup_migration_is_idempotent_on_every_launch() {
+fn startup_migration_redisables_a_recreated_row_and_leaves_settled_bindings_equal() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path());
     store_shortcuts(
@@ -223,6 +223,40 @@ fn startup_migration_keeps_a_lone_modifier_primary_until_a_combo_is_stored() {
     migrate_stale_onboarding_primary(app.handle());
 
     assert!(!stored(&app, ONBOARDING).enabled);
+}
+
+/// With a duplicate id only the exact row the planner chose is disabled; a
+/// custom combo that shares the id stays enabled on disk.
+#[test]
+fn startup_migration_disables_only_the_matched_row_of_a_duplicate_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    let custom_combo = ShortcutBinding {
+        id: ONBOARDING.to_string(),
+        action: ShortcutAction::OpenDashboard,
+        shortcut: "CommandOrControl+Shift+O".to_string(),
+        trigger: ShortcutTrigger::Pressed,
+        enabled: true,
+        allow_risky_combo: false,
+        trigger_kind: TriggerKind::Combo,
+        modifier: None,
+    };
+    store_shortcuts(
+        &app,
+        COMBO,
+        vec![
+            onboarding(ShortcutAction::HoldToRecord, true),
+            custom_combo.clone(),
+        ],
+    );
+
+    migrate_stale_onboarding_primary(app.handle());
+
+    let rows = load_shortcut_settings(app.handle()).unwrap().bindings;
+    assert_eq!(rows.len(), 2);
+    assert!(!rows[0].enabled);
+    assert_eq!(rows[0].trigger_kind, TriggerKind::ModifierHold);
+    assert_eq!(rows[1], custom_combo);
 }
 
 #[test]

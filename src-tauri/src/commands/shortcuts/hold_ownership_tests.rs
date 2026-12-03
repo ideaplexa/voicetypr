@@ -46,11 +46,11 @@ fn hold(app: &tauri::App<tauri::test::MockRuntime>, phase: KeyPhase) -> CustomHo
     hold_shortcut_transition(&mut active, HOLD_ID, phase)
 }
 
-/// Today both shortcut writers rebuild and then clear every hold owner, so the
-/// key-up of a hold that is still held and unchanged is a no-op and the
-/// recording it started keeps running.
+/// Replays the tail both shortcut writers run after a save (rebuild, then
+/// clear every hold owner) without calling the commands themselves: the
+/// key-up of a hold that is still held and unchanged becomes a no-op.
 #[test]
-fn saving_an_unrelated_shortcut_while_holding_loses_the_key_up() {
+fn rebuild_then_clearing_hold_owners_turns_an_unchanged_holds_key_up_into_noop() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path());
     let custom_hold = combo_binding(

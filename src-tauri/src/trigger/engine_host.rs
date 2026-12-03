@@ -230,8 +230,8 @@ fn escape_cancel_eligible(state: RecordingState) -> bool {
 /// Pure decision core for [`rebuild_engine_bindings`]. Given the persisted
 /// bindings and runtime state, returns:
 ///   * the final engine binding list to install, and
-///   * the id of the onboarding-owned stale bare-modifier primary to
-///     persist-disable, or `None`; only the startup migration
+///   * the index in `persisted` of the onboarding-owned stale bare-modifier
+///     primary row to persist-disable, or `None`; only the startup migration
 ///     ([`migrate_stale_onboarding_primary`]) acts on it.
 ///
 /// When the combo `hotkey` is non-empty and installable it is authoritative: the combo
@@ -250,7 +250,7 @@ fn plan_engine_bindings(
     use_different_ptt_key: bool,
     ptt_hotkey: Option<&str>,
     escape_cancel_active: bool,
-) -> (Vec<ShortcutBinding>, Option<String>) {
+) -> (Vec<ShortcutBinding>, Option<usize>) {
     // Persisted bindings may predate current validation rules; the update/save
     // path rejects them, but at startup we read straight from the store. Skip
     // (and warn) any enabled binding that fails per-binding validation so it is
@@ -258,9 +258,10 @@ fn plan_engine_bindings(
     // that resolves to bare `SingleKey(Escape)` — Escape is reserved for the
     // synthesized `escape-cancel`. The synthesized escape-cancel/primary/ptt
     // ids are appended below and bypass this gate.
-    let mut bindings: Vec<ShortcutBinding> = persisted
+    let installable: Vec<(usize, &ShortcutBinding)> = persisted
         .iter()
-        .filter(|binding| {
+        .enumerate()
+        .filter(|(_, binding)| {
             if !binding.enabled {
                 return false;
             }
@@ -283,16 +284,20 @@ fn plan_engine_bindings(
             }
             true
         })
-        .cloned()
         .collect();
 
     // Issue A: a non-empty combo hotkey makes the combo `primary` authoritative.
     // A stale enabled bare-modifier recording binding left by an older migration
     // would otherwise suppress combo synthesis below; repair it by removing the
-    // onboarding-owned primary from this rebuild and flagging it for a durable
-    // disable. Additional bare-modifier shortcuts are preserved.
-    let stale_id = stale_primary_candidate(&bindings, hotkey);
-    if let Some(id) = &stale_id {
+    // onboarding-owned primary from this rebuild and flagging that exact row
+    // for a durable disable. Additional bare-modifier shortcuts are preserved.
+    let stale_index = stale_primary_candidate(&installable, hotkey);
+    let mut bindings: Vec<ShortcutBinding> = installable
+        .into_iter()
+        .map(|(_, binding)| binding.clone())
+        .collect();
+    if let Some(index) = stale_index {
+        let id = &persisted[index].id;
         bindings.retain(|b| b.id != *id);
     }
 
@@ -385,14 +390,17 @@ fn plan_engine_bindings(
         });
     }
 
-    (bindings, stale_id)
+    (bindings, stale_index)
 }
 
 /// Identify only the onboarding-owned stale primary. Once it is disabled,
 /// subsequent rebuilds return `None` even if additional recording bindings
 /// remain enabled. A stored combo the engine cannot install is not
 /// authoritative, so the modifier is kept. Pure (no app state).
-fn stale_primary_candidate(bindings: &[ShortcutBinding], hotkey: &str) -> Option<String> {
+fn stale_primary_candidate(
+    installable: &[(usize, &ShortcutBinding)],
+    hotkey: &str,
+) -> Option<usize> {
     if hotkey.trim().is_empty() || mapping::parse_combo(hotkey).is_err() {
         return None;
     }
@@ -409,10 +417,10 @@ fn stale_primary_candidate(bindings: &[ShortcutBinding], hotkey: &str) -> Option
     };
     // Only the onboarding-owned primary is migrated. Once disabled, later
     // rebuilds must never consume an additional user recording shortcut.
-    bindings
+    installable
         .iter()
-        .find(|b| b.id == "onboarding-primary-hold" && is_primary_candidate(b))
-        .map(|b| b.id.clone())
+        .find(|(_, b)| b.id == "onboarding-primary-hold" && is_primary_candidate(b))
+        .map(|(index, _)| *index)
 }
 
 /// Attempt to start the native trigger engine. On macOS without Accessibility
@@ -667,7 +675,7 @@ mod tests {
             false,
         );
 
-        assert_eq!(stale_id.as_deref(), Some("onboarding-primary-hold"));
+        assert_eq!(stale_id, Some(0), "the onboarding-primary-hold row");
         assert!(
             !bindings.iter().any(|b| b.id == "onboarding-primary-hold"),
             "stale bare primary must not be installed"
@@ -713,7 +721,7 @@ mod tests {
             false,
         );
 
-        assert_eq!(stale_id.as_deref(), Some("onboarding-primary-hold"));
+        assert_eq!(stale_id, Some(0), "the onboarding-primary-hold row");
         assert!(
             !bindings.iter().any(|b| b.id == "onboarding-primary-hold"),
             "stale isolated-tap primary must not be installed"
@@ -771,7 +779,7 @@ mod tests {
             false,
         );
 
-        assert_eq!(stale_id.as_deref(), Some("onboarding-primary-hold"));
+        assert_eq!(stale_id, Some(0), "the onboarding-primary-hold row");
         let extra_installed = bindings
             .iter()
             .find(|b| b.id == "my-extra-mod")
@@ -836,12 +844,10 @@ mod tests {
     /// bare-modifier recording binding exists.
     #[test]
     fn stale_primary_candidate_returns_none_for_empty_hotkey() {
+        let onboarding = modifier_hold_binding("onboarding-primary-hold");
+        assert_eq!(stale_primary_candidate(&[(0, &onboarding)], ""), None);
         assert_eq!(
-            stale_primary_candidate(&[modifier_hold_binding("onboarding-primary-hold")], ""),
-            None
-        );
-        assert_eq!(
-            stale_primary_candidate(&[modifier_hold_binding("onboarding-primary-hold")], "   "),
+            stale_primary_candidate(&[(0, &onboarding)], "   "),
             None,
             "whitespace-only hotkey is treated as empty"
         );

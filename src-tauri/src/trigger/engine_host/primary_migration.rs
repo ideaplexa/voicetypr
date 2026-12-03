@@ -29,7 +29,7 @@ pub fn migrate_stale_onboarding_primary<R: Runtime>(app: &AppHandle<R>) {
         .get("hotkey")
         .and_then(|value| value.as_str().map(str::to_string))
         .unwrap_or_else(|| FALLBACK_PRIMARY.to_string());
-    let (_, stale_id) = super::plan_engine_bindings(
+    let (_, stale_index) = super::plan_engine_bindings(
         &settings.bindings,
         &hotkey,
         RecordingMode::Toggle,
@@ -37,13 +37,11 @@ pub fn migrate_stale_onboarding_primary<R: Runtime>(app: &AppHandle<R>) {
         None,
         false,
     );
-    let Some(id) = stale_id else {
+    let Some(stale) = stale_index.and_then(|index| settings.bindings.get_mut(index)) else {
         return;
     };
-
-    for binding in settings.bindings.iter_mut().filter(|b| b.id == id) {
-        binding.enabled = false;
-    }
+    stale.enabled = false;
+    let id = stale.id.clone();
     let Ok(value) = serde_json::to_value(&settings) else {
         log::warn!("keytrigger: stale primary migration skipped: bindings not serializable");
         return;
