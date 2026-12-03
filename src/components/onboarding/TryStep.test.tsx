@@ -8,11 +8,13 @@ vi.mock("@/components/discovery/PillPreview", () => ({ PillPreview: () => null }
 
 import { TryStep } from "./TryStep";
 
-const starts = () => mockInvoke.mock.calls.filter(([command]) => command === "start_onboarding_try").length;
+const starts = () =>
+  mockInvoke.mock.calls.filter(([command]) => command === "start_onboarding_try").length;
 
-function renderTry(holdToTalk = false) {
-  return render(
+function tryStep(holdToTalk = false, paused = false) {
+  return (
     <TryStep
+      paused={paused}
       caps={["Ctrl", "Space"]}
       holdToTalk={holdToTalk}
       engineReady
@@ -22,9 +24,11 @@ function renderTry(holdToTalk = false) {
       onAllowMicrophone={async () => true}
       onResult={vi.fn()}
       onSkip={vi.fn()}
-    />,
+    />
   );
 }
+
+const renderTry = (holdToTalk = false) => render(tryStep(holdToTalk));
 
 describe("TryStep when a try gives no text", () => {
   beforeEach(() => {
@@ -49,12 +53,34 @@ describe("TryStep when a try gives no text", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("drops the reason while Report a problem pauses the try, and starts nothing then", async () => {
+    const view = renderTry();
+    fireEvent.click(await screen.findByRole("button", { name: "Or click here to talk" }));
+    await screen.findByText("Listening…");
+    fireEvent.click(screen.getByRole("button", { name: "Or click here to talk" }));
+    await screen.findByRole("alert");
+
+    view.rerender(tryStep(false, true));
+    expect(screen.queryByRole("alert")).toBeNull();
+    const talk = screen.queryByRole("button", { name: "Or click here to talk" });
+    if (talk) fireEvent.click(talk);
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith("arm_onboarding_try", { armed: false }),
+    );
+    expect(starts()).toBe(1);
+
+    view.rerender(tryStep(false, false));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("lets the keyboard hold the press-and-hold control", async () => {
     renderTry(true);
     const hold = await screen.findByRole("button", { name: "Or press and hold here" });
     fireEvent.keyDown(hold, { key: " " });
     await screen.findByText("Listening…");
     fireEvent.keyUp(hold, { key: " " });
-    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("stop_onboarding_try", { id: "00000000000000aa" }));
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith("stop_onboarding_try", { id: "00000000000000aa" }),
+    );
   });
 });

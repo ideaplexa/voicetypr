@@ -38,7 +38,7 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
     setAllowance(allowed);
   }, []);
   // `epoch` changes on blur and unmount, so a late reply from an ended try is ignored.
-  const session = useRef({ id: null as string | null, stopQueued: false, cancelQueued: false, phase: "idle" as DictationPhase, epoch: 0, attempt: 0 });
+  const session = useRef({ id: null as string | null, stopQueued: false, cancelQueued: false, phase: "idle" as DictationPhase, epoch: 0, attempt: 0, armed: false });
   const onResultRef = useRef(onResult);
   useEffect(() => {
     onResultRef.current = onResult;
@@ -78,7 +78,7 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
   }, [move]);
 
   const start = useCallback(async () => {
-    if (session.current.phase !== "idle" || usedUp.current) return;
+    if (!session.current.armed || session.current.phase !== "idle" || usedUp.current) return;
     const { epoch } = session.current;
     session.current.stopQueued = false;
     session.current.cancelQueued = false;
@@ -110,6 +110,7 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
   useEffect(() => {
     if (!active) return;
     let disposed = false;
+    session.current.armed = true;
     void invoke<TryAllowance>("get_onboarding_try")
       .then((allowed) => { if (!disposed) keepAllowance(allowed); })
       .catch(() => undefined);
@@ -161,6 +162,8 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
     window.addEventListener("keydown", escape, true);
     return () => {
       disposed = true;
+      session.current.armed = false;
+      setProblem(null);
       window.removeEventListener("blur", blur);
       window.removeEventListener("keydown", escape, true);
       end();
