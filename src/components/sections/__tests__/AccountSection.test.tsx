@@ -37,7 +37,6 @@ describe("AccountSection license verification", () => {
       status: {
         status: "licensed",
         license_type: "pro",
-        license_key: "VT-TEST-LICENSE-1234",
         expires_at: "89 days offline remaining",
         verification_state: "needs_revalidation",
       },
@@ -69,7 +68,6 @@ describe("AccountSection license verification", () => {
       status: {
         status: "licensed",
         license_type: "pro",
-        license_key: "VT-TEST-LICENSE-1234",
         verification_state: "verified",
         verification_expires_at: "2026-07-24T00:00:00Z",
       },

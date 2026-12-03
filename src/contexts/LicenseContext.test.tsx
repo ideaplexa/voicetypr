@@ -21,7 +21,6 @@ const licensedStatus: LicenseStatus = {
   status: "licensed",
   trial_days_left: undefined,
   license_type: "lifetime",
-  license_key: SECRET_KEY,
   expires_at: "2027-01-01T00:00:00Z",
 };
 
@@ -113,7 +112,8 @@ describe("LicenseContext", () => {
   });
 
   it("never logs the license key when checking status", async () => {
-    vi.mocked(invoke).mockResolvedValue(licensedStatus);
+    // A payload from an older backend that still carried the key.
+    vi.mocked(invoke).mockResolvedValue({ ...licensedStatus, license_key: SECRET_KEY });
 
     const debugSpy = vi.spyOn(console, "debug").mockImplementation(() => {});
 
