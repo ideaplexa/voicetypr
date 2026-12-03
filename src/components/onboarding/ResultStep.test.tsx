@@ -8,22 +8,28 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: (command: string, args?: unknow
 vi.mock("@tauri-apps/api/event", () => ({ listen: () => Promise.resolve(() => undefined) }));
 
 const result = (via: FirstDictation["via"]): FirstDictation => ({ heard: "so Friday at three", typed: "so Friday at three", polished: false, words: 4, via });
-const show = (via: FirstDictation["via"], shortcutProven: boolean) =>
+const show = (via: FirstDictation["via"], shortcutProof: "try" | "press" | null) =>
   render(
-    <ResultStep result={result(via)} polishOn={false} shortcut="Ctrl + Space" shortcutProven={shortcutProven} onShortcutPressed={vi.fn()} onTryAgain={vi.fn()} onNext={vi.fn()} />,
+    <ResultStep result={result(via)} polishOn={false} shortcut="Ctrl + Space" shortcutProof={shortcutProof} onShortcutPressed={vi.fn()} onTryAgain={vi.fn()} onNext={vi.fn()} />,
   );
 
 describe("ResultStep's shortcut line", () => {
   beforeEach(() => invokeMock.mockClear());
 
   it("never certifies a shortcut changed since the try it started", () => {
-    show("shortcut", false);
+    show("shortcut", null);
     expect(screen.getByText("Your shortcut changed since this try. Press Ctrl + Space once now to check it.")).toBeInTheDocument();
     expect(screen.queryByText(/so it works/)).not.toBeInTheDocument();
   });
 
+  it("never says a shortcut proven after the try started it", () => {
+    show("shortcut", "press");
+    expect(screen.getByText("Voicetypr heard a recording shortcut, so shortcuts reach it.")).toBeInTheDocument();
+    expect(screen.queryByText(/You started this/)).not.toBeInTheDocument();
+  });
+
   it("takes the shortcut for as long as it is on screen", async () => {
-    const { unmount } = show("click", true);
+    const { unmount } = show("click", "press");
     expect(invokeMock).toHaveBeenCalledWith("arm_onboarding_try", { armed: true });
     expect(invokeMock).not.toHaveBeenCalledWith("arm_onboarding_try", { armed: false });
     unmount();

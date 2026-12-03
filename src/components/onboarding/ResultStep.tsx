@@ -10,7 +10,7 @@ export function ResultStep({
   result,
   polishOn,
   shortcut,
-  shortcutProven,
+  shortcutProof,
   onShortcutPressed,
   onTryAgain,
   onNext,
@@ -20,19 +20,21 @@ export function ResultStep({
   polishOn: boolean;
   /** The recording shortcut as written on its keys, e.g. "⌥ + Space". */
   shortcut: string;
-  /** This shortcut, as it is now, has reached Voicetypr in setup: by starting a try or by a press here. */
-  shortcutProven: boolean;
+  /** How this shortcut, as it is now, reached Voicetypr in setup: it started a try, or a press here. */
+  shortcutProof: "try" | "press" | null;
   onShortcutPressed: () => void;
   onTryAgain: () => void;
   onNext: () => void;
 }) {
-  // The press only says a recording shortcut reached Voicetypr, so the proof never names keys.
+  // A press says only that a recording shortcut reached Voicetypr, so its line never names keys.
   useShortcutPress(() => {
-    if (!shortcutProven) onShortcutPressed();
+    if (!shortcutProof) onShortcutPressed();
   });
-  const shortcutLine = shortcutProven
-    ? result.via === "shortcut" ? "You started this with your shortcut, so it works." : "Voicetypr heard your shortcut, so it works."
-    : result.via === "click"
+  const shortcutLine = shortcutProof === "try" && result.via === "shortcut"
+    ? "You started this with your shortcut, so it works."
+    : shortcutProof
+      ? "Voicetypr heard a recording shortcut, so shortcuts reach it."
+      : result.via === "click"
       ? `You clicked to talk. Press ${shortcut} once now to check your shortcut.`
       : `Your shortcut changed since this try. Press ${shortcut} once now to check it.`;
   return (

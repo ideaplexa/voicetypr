@@ -58,7 +58,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   const [editingShortcut, setEditingShortcut] = useState(false);
   const [firstTry, setFirstTry] = useState<FirstDictation | null>(null);
   // The shortcut proven in setup, as written on its keys; changing the shortcut unproves it.
-  const [provenShortcut, setProvenShortcut] = useState<string | null>(null);
+  const [shortcutProof, setShortcutProof] = useState<{ shortcut: string; by: "try" | "press" } | null>(null);
   const [tourIndex, setTourIndex] = useState(0);
   const [remembered, setRemembered] = useState<ScreenId | null>(null);
   const [enteringKey, setEnteringKey] = useState(false);
@@ -108,6 +108,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     ? [formatBareModifierLabel(capturedBareModifier)]
     : shortcutKeyCaps(hotkey, isMacOS ? "darwin" : "windows");
   const shortcutLabel = caps.join(" + ");
+  const shortcutInForce = `${shortcutLabel}${holdToTalk ? " (hold)" : ""}`;
   // One step action at a time: Continue and Back never overlap.
   const run = async (action: () => Promise<void>) => {
     if (busy) return;
@@ -330,7 +331,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             onAllowMicrophone={flow.ensureMicrophone}
             onResult={(result) => {
               setFirstTry(result);
-              if (result.via === "shortcut") setProvenShortcut(shortcutLabel);
+              if (result.via === "shortcut") setShortcutProof({ shortcut: shortcutInForce, by: "try" });
               goTo("result");
             }}
             onSkip={skipStep}
@@ -346,8 +347,8 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             result={firstTry}
             polishOn={polishChosen}
             shortcut={shortcutLabel}
-            shortcutProven={provenShortcut === shortcutLabel}
-            onShortcutPressed={() => setProvenShortcut(shortcutLabel)}
+            shortcutProof={shortcutProof?.shortcut === shortcutInForce ? shortcutProof.by : null}
+            onShortcutPressed={() => setShortcutProof({ shortcut: shortcutInForce, by: "press" })}
             onTryAgain={() => goTo("try")}
             onNext={() => goTo("fork")}
           />

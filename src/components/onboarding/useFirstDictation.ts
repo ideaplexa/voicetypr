@@ -132,11 +132,8 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
         if (!disposed && payload === session.current.id) void stop();
       }),
     ];
-    // The shortcut is handed over only once both listeners are in place.
-    let release: (() => void) | null = null;
-    void Promise.all(subscriptions)
-      .then(() => { if (!disposed) release = holdShortcut(); })
-      .catch(() => undefined);
+    // Held at once, so a press before the listeners are in place is lost, never recorded.
+    const release = holdShortcut();
     // Leaving the window ends the try in the app as well.
     const blur = () => {
       if (session.current.phase === "idle") return;
@@ -176,7 +173,7 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
         void invoke("cancel_onboarding_try", { id: session.current.id }).catch(() => undefined);
       }
       end();
-      release?.();
+      release();
       for (const subscription of subscriptions) void subscription.then((unlisten) => unlisten()).catch(() => undefined);
     };
   }, [active, holdToTalk, start, stop, end]);
