@@ -94,9 +94,20 @@ export function sortModels(
   });
 }
 
-/** Counts the setup screens on view that show a failed download themselves; while any does, no toast repeats it. */
-export const downloadFailuresShownInline = { owners: 0 };
-const failureToastAllowed = () => downloadFailuresShownInline.owners === 0;
+const failuresShownOnScreen = new Map<string, number>();
+const failureToastAllowed = (modelName: string) => !failuresShownOnScreen.get(modelName);
+
+/** A setup screen that shows these models' failed downloads itself claims them, so no toast repeats it; the returned release ends the claim. */
+export function showDownloadFailuresOnScreen(modelNames: readonly string[]): () => void {
+  for (const name of modelNames) failuresShownOnScreen.set(name, (failuresShownOnScreen.get(name) ?? 0) + 1);
+  return () => {
+    for (const name of modelNames) {
+      const left = (failuresShownOnScreen.get(name) ?? 1) - 1;
+      if (left > 0) failuresShownOnScreen.set(name, left);
+      else failuresShownOnScreen.delete(name);
+    }
+  };
+}
 
 export function useModelManagement(options: UseModelManagementOptions = {}) {
   const { windowId = "main", showToasts = true, trackProgress = true } = options;
@@ -242,7 +253,7 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
             ...prev,
             [modelName]: errorText,
           }));
-          if (showToasts && failureToastAllowed()) {
+          if (showToasts && failureToastAllowed(modelName)) {
             toast.error(
               `Failed to download ${getModelDisplayName(modelName, models)}: ${errorText}`,
             );
@@ -257,7 +268,7 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
           "[useModelManagement.downloadModel] Failed to start download:",
           downloadErrorClass(errorText),
         );
-        if (showToasts && failureToastAllowed()) {
+        if (showToasts && failureToastAllowed(modelName)) {
           toast.error(
             `Failed to start ${getModelDisplayName(modelName, models)} download: ${errorText}`,
           );
@@ -597,7 +608,7 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
         clearDownloadState(modelName);
 
         // Setup shows the failure on its own model row, with Retry; the toast would cover it.
-        if (!isDownloadCancellation(errorText) && showToasts && failureToastAllowed()) {
+        if (!isDownloadCancellation(errorText) && showToasts && failureToastAllowed(modelName)) {
           toast.error("Download Failed", {
             description: `Failed to download ${getModelDisplayName(modelName, modelsRef.current)}. Please try again.`,
             duration: 5000,

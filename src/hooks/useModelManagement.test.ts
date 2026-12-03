@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
-import { downloadFailuresShownInline, useModelManagement } from "./useModelManagement";
+import { showDownloadFailuresOnScreen, useModelManagement } from "./useModelManagement";
 
 const mockInvoke = vi.fn();
 const eventHandlers = new Map<string, (payload: unknown) => void | Promise<void>>();
@@ -365,7 +365,7 @@ describe("useModelManagement", () => {
     expect(result.current.downloadErrors["parakeet-tdt-0.6b-v3"]).toBeTruthy();
   });
 
-  it("leaves a failed download to the setup screen that shows it, and toasts again once that screen is gone", async () => {
+  it("leaves a failed download to the setup screen showing that model, and toasts for any other model or once the screen is gone", async () => {
     const { result } = renderHook(() => useModelManagement());
     await waitFor(() => {
       expect(result.current.models["parakeet-tdt-0.6b-v3"]).toBeDefined();
@@ -384,17 +384,22 @@ describe("useModelManagement", () => {
       });
     };
 
-    downloadFailuresShownInline.owners += 1;
+    const releaseOther = showDownloadFailuresOnScreen(["base.en"]);
+    await failDownload(0);
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    releaseOther();
+
+    const release = showDownloadFailuresOnScreen(["parakeet-tdt-0.6b-v3"]);
     try {
-      await failDownload(0);
+      await failDownload(1);
       expect(result.current.downloadErrors["parakeet-tdt-0.6b-v3"]).toBe("network_error");
-      expect(toast.error).not.toHaveBeenCalled();
+      expect(toast.error).toHaveBeenCalledTimes(1);
     } finally {
-      downloadFailuresShownInline.owners -= 1;
+      release();
     }
 
-    await failDownload(1);
-    expect(toast.error).toHaveBeenCalledTimes(1);
+    await failDownload(2);
+    expect(toast.error).toHaveBeenCalledTimes(2);
   });
 
   it("keeps a rejected download start off the toasts while setup shows it", async () => {
@@ -407,7 +412,7 @@ describe("useModelManagement", () => {
       }
       return Promise.resolve(null);
     });
-    downloadFailuresShownInline.owners += 1;
+    const release = showDownloadFailuresOnScreen(["parakeet-tdt-0.6b-v3"]);
     try {
       const { result } = renderHook(() => useModelManagement());
       await waitFor(() => expect(result.current.models["parakeet-tdt-0.6b-v3"]).toBeDefined());
@@ -417,7 +422,7 @@ describe("useModelManagement", () => {
       await waitFor(() => expect(result.current.downloadErrors["parakeet-tdt-0.6b-v3"]).toBeTruthy());
       expect(toast.error).not.toHaveBeenCalled();
     } finally {
-      downloadFailuresShownInline.owners -= 1;
+      release();
     }
   });
 });

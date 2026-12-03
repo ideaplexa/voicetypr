@@ -25,7 +25,8 @@ import { useOnboardingDesktop } from "@/components/onboarding/useOnboardingDeskt
 import { SETUP_STEPS, SETUP_TOTAL } from "@/components/onboarding/setupSteps";
 import { useSetupExits } from "@/components/onboarding/useSetupExits";
 import { usePolishStatus } from "@/components/polish/usePolishStatus";
-import { downloadFailuresShownInline } from "@/hooks/useModelManagement";
+import { showDownloadFailuresOnScreen } from "@/hooks/useModelManagement";
+import { shownLocalModels } from "@/components/onboarding/ReadinessLocalPanel";
 import { ReportProblemSection } from "@/components/sections/ReportProblemSection";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/settings/SettingsButton";
@@ -67,15 +68,13 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   const { settings, updateSettings } = useSettings();
   const { status: polishStatus } = usePolishStatus(`${licenseStatus?.status}:${currentStep}`);
 
-  // Engine, the first try and the steps with the download chip show a failed download themselves; elsewhere the toast says it.
-  const showsDownloadFailure = currentStep === "engine" || CHIP_STEPS.includes(currentStep);
-  useEffect(() => {
-    if (!showsDownloadFailure) return;
-    downloadFailuresShownInline.owners += 1;
-    return () => {
-      downloadFailuresShownInline.owners -= 1;
-    };
-  }, [showsDownloadFailure]);
+  // The models whose failed download this screen shows itself (the local model list, or the chip and first try's
+  // download); a failure of any other model still gets its toast.
+  const failuresOnScreen = sourceType !== "local" ? ""
+    : currentStep === "engine" ? shownLocalModels(local.localModelNames, local.recommendedModel, local.models).join("\n")
+    : CHIP_STEPS.includes(currentStep) && !local.localReady && preparation.name ? preparation.name
+    : "";
+  useEffect(() => (failuresOnScreen ? showDownloadFailuresOnScreen(failuresOnScreen.split("\n")) : undefined), [failuresOnScreen]);
 
   // A key activated or a recheck that finds a license or trial goes straight to Done.
   const licensed = licenseStatus?.status === "licensed" || licenseStatus?.status === "trial";
