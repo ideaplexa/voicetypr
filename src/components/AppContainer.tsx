@@ -9,6 +9,7 @@ import { PrivacyConsentDialog } from "./PrivacyConsentDialog";
 import { useReadiness } from "@/contexts/ReadinessContext";
 import { useSettings } from "@/contexts/SettingsContext";
 import { useInAppRecordingHotkey } from "@/hooks/useInAppRecordingHotkey";
+import { isWindows } from "@/lib/platform";
 import { useModelManagementContext } from "@/contexts/ModelManagementContext";
 import { useModelAvailabilityContext } from "@/contexts/ModelAvailabilityContext";
 import { useAppBootstrap } from "./app/useAppBootstrap";
@@ -73,8 +74,9 @@ export function AppContainer() {
 
   // In-app fallback: toggle recording when the global hotkey is swallowed by a
   // focused WebView2 text field (e.g. Ctrl+Space in the bug-report box). Off in
-  // setup, where nothing records.
-  useInAppRecordingHotkey(!showOnboarding);
+  // setup, where nothing records. Off on Windows, where the trigger engine's hook
+  // now hears keys in our own windows and the fallback would toggle a second time.
+  useInAppRecordingHotkey(!showOnboarding && !isWindows);
 
   useOnboardingRecovery({
     forceShowOnboarding,

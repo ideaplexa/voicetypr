@@ -639,6 +639,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init());
 
+    // Windows: by default tao registers a focused window for Raw Input keyboard
+    // events, and while a Voicetypr window has focus the trigger engine's
+    // WH_KEYBOARD_LL hook is then never called (wry#1761), so no shortcut worked
+    // there. Voicetypr reads no device events, so turn them off.
+    #[cfg(target_os = "windows")]
+    {
+        builder = builder.device_event_filter(tauri::DeviceEventFilter::Always);
+    }
+
     // Add NSPanel plugin on macOS
     #[cfg(target_os = "macos")]
     {
