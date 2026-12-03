@@ -433,7 +433,8 @@ pub async fn validate_recording_license(app: &AppHandle) -> Result<(), String> {
                 serde_json::json!({
                     "title": title,
                     "message": message,
-                    "action": "restore"
+                    "action": "restore",
+                    "kind": if trial_not_started { "trial_not_started" } else { "trial_ended" }
                 }),
             );
             return Err("License required to record".to_string());

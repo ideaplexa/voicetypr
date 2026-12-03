@@ -11,6 +11,7 @@ import type { ButtonHTMLAttributes, ReactNode } from "react";
 export function Frame({
   progress,
   chip,
+  note,
   onBack,
   backDisabled,
   right,
@@ -20,6 +21,8 @@ export function Frame({
   /** Steps done and the total; omitted on screens outside the count. */
   progress?: { done: number; total: number } | null;
   chip?: ReactNode;
+  /** One quiet line under the progress bar, such as what a skipped step left in place. */
+  note?: ReactNode;
   onBack?: () => void;
   backDisabled?: boolean;
   right?: ReactNode;
@@ -48,6 +51,11 @@ export function Frame({
         </div>
       ) : null}
       {chip ? <div className="absolute top-[14px] right-6 flex max-w-[286px] justify-end">{chip}</div> : null}
+      {note ? (
+        <p role="status" className="absolute top-[44px] left-1/2 w-[560px] -translate-x-1/2 text-center text-sm text-muted-foreground">
+          {note}
+        </p>
+      ) : null}
       {children}
       {onBack ? (
         <button

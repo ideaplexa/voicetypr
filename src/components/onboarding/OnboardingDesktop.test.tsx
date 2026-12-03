@@ -1,7 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { toast } from "sonner";
 import type { LicenseStatus, ModelInfo } from "@/types";
 import { OnboardingDesktop } from "./OnboardingDesktop";
 import type { OnboardingDesktopProps } from "./onboardingTypes";
@@ -1367,7 +1366,7 @@ describe("OnboardingDesktop", () => {
       }
       await toShortcut(user);
       expect(screen.getByRole("radio", { name: /^press to start, press to stop/i })).toHaveAttribute("aria-checked", "true");
-      expect(screen.queryByRole("button", { name: /skip for now/i })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /skip for now/i })).toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: /^continue$/i }));
       expect(await screen.findByRole("heading", { name: "Let AI tidy your words" })).toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: /^continue$/i }));
@@ -1379,7 +1378,7 @@ describe("OnboardingDesktop", () => {
       expect(screen.getByRole("progressbar", { name: "Setup progress" })).toHaveAttribute("aria-valuenow", "9");
       await user.click(screen.getByRole("button", { name: /^continue$/i }));
       for (let step = 0; step < 7; step++) {
-        expect(await screen.findByRole("button", { name: "Skip the tour" })).toBeInTheDocument();
+        expect(await screen.findByRole("button", { name: /skip for now/i })).toBeInTheDocument();
         await user.click(screen.getByRole("button", { name: /^next$/i }));
       }
       await screen.findByRole("heading", { name: /welcome back/i });
@@ -1602,7 +1601,7 @@ describe("OnboardingDesktop", () => {
     await user.click(await screen.findByRole("button", { name: /^set your style and see what else it does/i }));
     await screen.findByRole("heading", { name: "What will you mostly dictate?" });
     await user.click(screen.getByRole("button", { name: /^continue$/i }));
-    await user.click(await screen.findByRole("button", { name: "Skip the tour" }));
+    await user.click(await screen.findByRole("button", { name: /skip for now/i }));
     expect(await screen.findByRole("heading", { name: "Keep talking like that, everywhere" })).toBeInTheDocument();
     expect(screen.getByText("You said it. Voicetypr typed it.")).toBeInTheDocument();
     expect(screen.getByText("um so Friday at three")).toBeInTheDocument();
@@ -1960,7 +1959,7 @@ describe("OnboardingDesktop", () => {
       const user = userEvent.setup();
       const first = renderOnboarding({ licenseStatus: { status: "none" }, onStartTrial: vi.fn().mockResolvedValue(null) });
       await reachBuy(user);
-      expect(localStorage.getItem("onboarding_reached_buy")).not.toBeNull();
+      expect(localStorage.getItem("setup_resume_step")).toBe("buy");
       first.unmount();
 
       renderOnboarding({ licenseStatus: { status: "none" }, onStartTrial: vi.fn().mockResolvedValue(null) });
@@ -1970,7 +1969,7 @@ describe("OnboardingDesktop", () => {
       await user.click(screen.getByRole("button", { name: "Start trial" }));
       await user.click(await screen.findByRole("button", { name: "Start using Voicetypr" }));
       await waitFor(() => expect(onCompleteMock).toHaveBeenCalledTimes(1));
-      expect(localStorage.getItem("onboarding_reached_buy")).toBeNull();
+      expect(localStorage.getItem("setup_resume_step")).toBeNull();
     });
   });
 
@@ -1990,7 +1989,7 @@ describe("OnboardingDesktop", () => {
       const user = userEvent.setup();
       renderOnboarding();
       await reachTour(user);
-      await user.click(screen.getByRole("button", { name: "Skip the tour" }));
+      await user.click(screen.getByRole("button", { name: /skip for now/i }));
       await screen.findByRole("heading", { name: "Welcome back" });
       await user.click(screen.getByRole("button", { name: "See what Voicetypr can do" }));
       await waitFor(() => expect(onCompleteMock).toHaveBeenCalledWith("capabilities"));
@@ -2006,7 +2005,7 @@ describe("OnboardingDesktop", () => {
       expect(await screen.findByRole("heading", { name: "Say “new line”" })).toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: /^back$/i }));
       expect(await screen.findByRole("button", { name: "Opens after setup" })).toBeInTheDocument();
-      await user.click(screen.getByRole("button", { name: "Skip the tour" }));
+      await user.click(screen.getByRole("button", { name: /skip for now/i }));
       await screen.findByRole("heading", { name: "Welcome back" });
       await user.click(screen.getByRole("button", { name: "Start using Voicetypr" }));
       await waitFor(() => expect(onCompleteMock).toHaveBeenCalledWith("dictionary"));
@@ -2016,7 +2015,7 @@ describe("OnboardingDesktop", () => {
       const user = userEvent.setup();
       renderOnboarding({ licenseStatus: { status: "none" } });
       await reachTour(user);
-      await user.click(screen.getByRole("button", { name: "Skip the tour" }));
+      await user.click(screen.getByRole("button", { name: /skip for now/i }));
       expect(await screen.findByRole("heading", { name: "Keep talking like that, everywhere" })).toBeInTheDocument();
     });
   });
@@ -2118,14 +2117,15 @@ describe("OnboardingDesktop", () => {
       await waitFor(() => expect(onCompleteMock).toHaveBeenCalledWith("polish"));
     });
 
-    it("says so when the switch couldn't be saved", async () => {
-      const toastError = vi.spyOn(toast, "error");
+    it("says so on the step when the switch couldn't be saved, and offers to skip it", async () => {
       const user = userEvent.setup();
       renderOnboarding();
       await reachPolish(user);
       updateSettingsMock.mockImplementationOnce(() => Promise.reject(new Error("disk")));
       await user.click(screen.getByRole("switch", { name: "Clean up what I say" }));
-      await waitFor(() => expect(toastError).toHaveBeenCalledWith("Couldn’t save the Polish switch. Try again."));
+      expect(await screen.findByRole("alert")).toHaveTextContent("Voicetypr couldn’t save the Polish switch.");
+      await user.click(screen.getByRole("button", { name: "Skip this step" }));
+      expect(await screen.findByRole("heading", { name: "Try it for real" })).toBeInTheDocument();
     });
   });
 
@@ -2224,4 +2224,142 @@ describe("OnboardingDesktop", () => {
       await screen.findByRole("heading", { name: "That’s the essentials" });
     });
   });
+
+  describe("every step can be skipped or left for later", () => {
+    const skipForNow = async (user: User) => user.click(screen.getByRole("button", { name: /^skip for now/i }));
+    const PERMISSIONS = "Let Voicetypr hear you and type for you";
+
+    it("Skip on Where runs dictation on this Mac, whatever was picked", async () => {
+      const user = userEvent.setup();
+      renderOnboarding();
+      await openSource(user);
+      await user.click(screen.getByRole("radio", { name: /cloud, with your key/i }));
+      await skipForNow(user);
+      await screen.findByRole("heading", { name: "Which language do you speak?" });
+      await user.click(screen.getByRole("button", { name: /^continue$/i }));
+      expect(await screen.findByRole("heading", { name: "Choose a model for this Mac" })).toBeInTheDocument();
+    });
+
+    it("Skip on the language keeps the language on screen", async () => {
+      const user = userEvent.setup();
+      renderOnboarding();
+      await openSource(user);
+      await user.click(screen.getByRole("button", { name: /^continue$/i }));
+      await screen.findByRole("heading", { name: "Which language do you speak?" });
+      await skipForNow(user);
+      expect(await screen.findByRole("heading", { name: ENGINE_HEADING })).toBeInTheDocument();
+      expect(updateSettingsMock).not.toHaveBeenCalledWith(expect.objectContaining({ speech_language: expect.anything() }));
+    });
+
+    it("Skip on a cloud provider with no key leaves no engine, clears the network route and says so next", async () => {
+      const user = userEvent.setup();
+      renderOnboarding();
+      await openSource(user);
+      await pickSource(user, /cloud, with your key/i);
+      expect(screen.getByRole("button", { name: /^continue$/i })).toBeDisabled();
+      await skipForNow(user);
+      expect(await screen.findByRole("heading", { name: PERMISSIONS })).toBeInTheDocument();
+      expect(screen.getByText("No model yet. Home shows it until you choose one.")).toBeInTheDocument();
+      expect(invokeMock).toHaveBeenCalledWith("set_active_remote_server", { serverId: null });
+    });
+
+    it("a denied microphone says why and offers to skip; the next screen says it is still off", async () => {
+      permissionState.microphone = "denied";
+      const user = userEvent.setup();
+      renderOnboarding();
+      await reachSetup(user);
+      expect(screen.getByRole("button", { name: /^continue$/i })).toBeDisabled();
+      expect(await screen.findByRole("alert")).toHaveTextContent("The microphone is off for Voicetypr.");
+      await user.click(screen.getByRole("button", { name: "Skip this step" }));
+      expect(await screen.findByRole("heading", { name: "Your shortcut" })).toBeInTheDocument();
+      expect(screen.getByText(/microphone is still off for Voicetypr/)).toBeInTheDocument();
+    });
+
+    it("Skip on the shortcut saves the default and names it on the next screen", async () => {
+      const user = userEvent.setup();
+      renderOnboarding();
+      await reachSetup(user);
+      await toShortcut(user);
+      await skipForNow(user);
+      expect(await screen.findByRole("heading", { name: "Let AI tidy your words" })).toBeInTheDocument();
+      expect(invokeMock).toHaveBeenCalledWith("set_global_shortcut", { shortcut: "Alt+Space" });
+      expect(updateSettingsMock).toHaveBeenCalledWith(expect.objectContaining({ hotkey: "Alt+Space", recording_mode: "toggle" }));
+      expect(screen.getByText(/^Your shortcut is .*Space\. Change it any time in Settings → Shortcuts\.$/)).toBeInTheDocument();
+    });
+
+    it("Skip on the shortcut still moves on when no shortcut can be saved, and says so", async () => {
+      const base = invokeMock.getMockImplementation();
+      invokeMock.mockImplementation((command: string, args?: unknown) =>
+        command === "set_global_shortcut" ? Promise.reject("Failed to register") : base?.(command, args));
+      const user = userEvent.setup();
+      renderOnboarding();
+      await reachSetup(user);
+      await toShortcut(user);
+      await skipForNow(user);
+      expect(await screen.findByRole("heading", { name: "Let AI tidy your words" })).toBeInTheDocument();
+      expect(screen.getByText(/couldn’t save a shortcut, so .* works for now/)).toBeInTheDocument();
+    });
+
+    it("Skip on Polish keeps the switch as it is", async () => {
+      const user = userEvent.setup();
+      renderOnboarding();
+      await reachPolish(user);
+      await skipForNow(user);
+      expect(await screen.findByRole("heading", { name: "Try it for real" })).toBeInTheDocument();
+      expect(updateSettingsMock).not.toHaveBeenCalledWith(expect.objectContaining({ builtin_polish_enabled: expect.anything() }), expect.anything());
+    });
+
+    it("Skip on the style keeps today's style and goes on to the tour", async () => {
+      const user = userEvent.setup();
+      renderOnboarding();
+      await reachPolish(user);
+      await user.click(screen.getByRole("button", { name: /^continue$/i }));
+      await skipForNow(user);
+      await user.click(await screen.findByRole("button", { name: /^set your style and see what else it does/i }));
+      await screen.findByRole("heading", { name: "What will you mostly dictate?" });
+      await skipForNow(user);
+      expect(await screen.findByRole("button", { name: /^next$/i })).toBeInTheDocument();
+      expect(invokeMock).not.toHaveBeenCalledWith("update_enhancement_options", expect.anything());
+      expect(updateSettingsMock).not.toHaveBeenCalledWith(expect.objectContaining({ starting_polish_style: expect.anything() }));
+    });
+
+    it("Finish later opens the app on Home and remembers the step", async () => {
+      const user = userEvent.setup();
+      renderOnboarding();
+      await reachSetup(user);
+      await toShortcut(user);
+      await user.click(screen.getByRole("button", { name: "Finish later" }));
+      await waitFor(() => expect(onCompleteMock).toHaveBeenCalledWith("home"));
+      expect(updateSettingsMock).toHaveBeenCalledWith({ onboarding_completed: true }, { publishAfterSave: true });
+      expect(localStorage.getItem("setup_resume_step")).toBe("shortcut");
+    });
+
+    it("reopens on the step that asks for what this session knew", async () => {
+      localStorage.setItem("setup_resume_step", "try");
+      renderOnboarding();
+      expect(await screen.findByRole("heading", { name: "Try it for real" })).toBeInTheDocument();
+    });
+
+    it("opens the app for this session when leaving for later can't be saved", async () => {
+      const onOpenAnyway = vi.fn();
+      const user = userEvent.setup();
+      renderOnboarding({ onOpenAnyway });
+      await openSource(user);
+      updateSettingsMock.mockImplementationOnce(() => Promise.reject(new Error("disk")));
+      await user.click(screen.getByRole("button", { name: "Finish later" }));
+      await waitFor(() => expect(onOpenAnyway).toHaveBeenCalledTimes(1));
+      expect(onCompleteMock).not.toHaveBeenCalled();
+      expect(onCompletionErrorMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("offers Finish later but no skip on Buy, where the choice is the user's own", async () => {
+      const user = userEvent.setup();
+      renderOnboarding({ licenseStatus: { status: "none" } });
+      await finishSetup(user);
+      expect(await screen.findByRole("heading", { name: "Keep talking like that, everywhere" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Finish later" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /^skip for now/i })).not.toBeInTheDocument();
+    });
+  });
 });
+

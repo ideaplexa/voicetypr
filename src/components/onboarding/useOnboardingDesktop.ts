@@ -29,6 +29,7 @@ import type {
 import { isCloudModel, isLocalModel, type ModelInfo } from "@/types";
 import { useOfflinePreparation } from "@/components/onboarding/useOfflinePreparation";
 import type { StartingPolishStyle } from "@/components/onboarding/UseStep";
+import { forgetResumeStep, rememberResumeStep, savedResumeStep, walkSteps } from "@/components/onboarding/setupSteps";
 
 // Matches the backend default (FALLBACK_PRIMARY in commands/shortcuts.rs).
 const defaultHotkey = () => (isMacOS ? "Alt+Space" : "Control+Space");
@@ -50,7 +51,6 @@ function describeSaveError(error: unknown): { kind: string; message: string } {
   }
   return { kind: "unknown", message: "Voicetypr couldn’t save your shortcut." };
 }
-const REACHED_BUY = "onboarding_reached_buy";
 const NO_DOWNLOAD_ERRORS: Readonly<Record<string, string>> = Object.freeze({});
 
 export function useOnboardingDesktop({
@@ -94,10 +94,8 @@ export function useOnboardingDesktop({
     isLoading,
   } = modelManagement;
 
-  // Closed at Buy or the trial page: the next launch reopens at Buy.
-  const [currentStep, setCurrentStep] = useState<Step>(() =>
-    previewStep ?? (localStorage.getItem(REACHED_BUY) ? "buy" : "promise"),
-  );
+  // Setup reopens where the user left it, by Finish later or by quitting.
+  const [currentStep, setCurrentStep] = useState<Step>(() => previewStep ?? savedResumeStep() ?? "promise");
   const [stepError, setStepError] = useState<string | null>(null);
   const [isReportOpen, setIsReportOpen] = useState(false);
   const [canOpenAnyway, setCanOpenAnyway] = useState(false);
@@ -106,40 +104,18 @@ export function useOnboardingDesktop({
     setCurrentStep(step);
   }, []);
   useEffect(() => {
-    if (currentStep === "buy" || currentStep === "trial") localStorage.setItem(REACHED_BUY, "true");
-  }, [currentStep]);
-  // The steps in order: the essentials, Polish, the first try and its result,
-  // a fork (go deeper or done for now), then Buy, and the trial's name and
-  // email only after "Start 7-day trial". A step that no longer applies is skipped.
+    if (!previewStep) rememberResumeStep(currentStep);
+  }, [currentStep, previewStep]);
+  // A step that no longer applies is passed over: Buy and the trial page with
+  // access, the trial page before "Start 7-day trial", and the deeper path
+  // unless the fork chose it.
   const [wantsTrial, setWantsTrial] = useState(false);
   const [wantsTour, setWantsTour] = useState(false);
   const [wantsUse, setWantsUse] = useState(false);
-  const steps: Step[] = [
-    "promise",
-    "source",
-    "language",
-    "engine",
-    "permissions",
-    "shortcut",
-    "polish",
-    "try",
-    "result",
-    "fork",
-    "use",
-    "tour",
-    "buy",
-    "trial",
-    "done",
-  ];
   const paid = (step: Step) => step === "buy" || step === "trial";
-  const skipped = (step: Step) =>
+  const passedOver = (step: Step) =>
     (paid(step) && !needsTrial) || (step === "trial" && !wantsTrial) || (step === "tour" && !wantsTour) || (step === "use" && !wantsUse);
-  const walk = (from: Step, by: 1 | -1): Step => {
-    for (let i = steps.indexOf(from) + by; i >= 0 && i < steps.length; i += by) {
-      if (!skipped(steps[i])) return steps[i];
-    }
-    return from;
-  };
+  const walk = (from: Step, by: 1 | -1) => walkSteps(from, by, passedOver);
   const after = (step: Step) => walk(step, 1);
   const before = (step: Step) => walk(step, -1);
   // Sharing is opt-in: the box starts unticked unless the user already chose.
@@ -471,10 +447,11 @@ export function useOnboardingDesktop({
       // A source chosen while the key was saving stays chosen.
       if (choice === sourceChoice.current) await selectCloudModel(activeCloudProvider.modelName);
       setCloudModelSetup(null);
+      setStepError(null);
       toast.success(`${activeCloudProvider.providerName} connected`);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      toast.error(`Failed to connect ${activeCloudProvider.providerName}: ${message}`);
+      log.error(`Connecting a cloud provider failed (${describeSaveError(error).kind})`);
+      setStepError(`Voicetypr couldn’t connect ${activeCloudProvider.providerName}.`);
     } finally {
       setIsSavingCloudKey(false);
     }
@@ -700,7 +677,7 @@ export function useOnboardingDesktop({
 
   // With no saved shortcut the trigger engine binds this default anyway
   // (FALLBACK_PRIMARY), so it is saved explicitly and every screen shows the
-  // shortcut that actually works.
+  // shortcut that actually works. Resolves to whether it was saved.
   const chooseDefaultShortcut = async () => {
     const fallback = defaultHotkey();
     let saved = "";
@@ -717,9 +694,8 @@ export function useOnboardingDesktop({
       await updateSettings({ hotkey: fallback, recording_mode: "toggle", onboarding_completed: false });
       saved = fallback;
     } catch (error) {
-      // Still move on: a broken save never traps the user on this step.
+      // Still move on: a broken save never traps the user on this step; the next screen says so.
       log.error(`Saving the default shortcut failed (${describeSaveError(error).kind})`);
-      toast.error("Voicetypr couldn’t save a shortcut. Check it later in Settings → Shortcuts.");
     }
     setHotkeyHydrated(true);
     if (saved) {
@@ -747,6 +723,7 @@ export function useOnboardingDesktop({
     setStepError(null);
     // A late answer never undoes the user going Back meanwhile.
     setCurrentStep((step) => (step === "shortcut" ? after("shortcut") : step));
+    return Boolean(saved);
   };
 
   // Saves the privacy choice as it is now before leaving, so a box changed
@@ -784,7 +761,7 @@ export function useOnboardingDesktop({
 
 
       await updateSettings({ onboarding_completed: true }, { publishAfterSave: true });
-      localStorage.removeItem(REACHED_BUY);
+      forgetResumeStep();
       onComplete(open);
 
       try {
@@ -1070,6 +1047,9 @@ export function useOnboardingDesktop({
     // Hidden while the shortcut editor captures keys, so Report a problem never
     // opens behind an editor that swallows typing.
     stepError: isEditingHotkey ? null : stepError,
+    /** Names why the step on screen failed; its notice offers the way on. */
+    failStep: setStepError,
+    leaveSource,
     isReportOpen,
     onReportOpenChange: setIsReportOpen,
     onOpenAnyway: canOpenAnyway && onOpenAnyway ? () => void openAnyway() : undefined,

@@ -1,6 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { CircleCheck, Download } from "lucide-react";
-import { toast } from "sonner";
 import type { ScreenId } from "@/components/navigation";
 import { BuyStep } from "@/components/onboarding/BuyStep";
 import { DoneConsent, DoneStep } from "@/components/onboarding/DoneStep";
@@ -23,6 +22,8 @@ import type { FirstDictation } from "@/components/onboarding/useFirstDictation";
 import { VoiceSourceStep } from "@/components/onboarding/VoiceSourceStep";
 import { formatBareModifierLabel, type OnboardingDesktopProps, type Step } from "@/components/onboarding/onboardingTypes";
 import { useOnboardingDesktop } from "@/components/onboarding/useOnboardingDesktop";
+import { SETUP_STEPS, SETUP_TOTAL } from "@/components/onboarding/setupSteps";
+import { useSetupExits } from "@/components/onboarding/useSetupExits";
 import { usePolishStatus } from "@/components/polish/usePolishStatus";
 import { ReportProblemSection } from "@/components/sections/ReportProblemSection";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -33,11 +34,6 @@ import { shortcutKeyCaps } from "@/lib/shortcut-key-caps";
 import type { LicenseStatus } from "@/types";
 
 const noop = async () => {};
-const TOTAL = 13;
-/** "N of 13" on each screen's progress bar, as the frames count them. */
-const PROGRESS: Partial<Record<Step, number>> = {
-  source: 1, language: 2, engine: 3, permissions: 4, shortcut: 5, polish: 6, try: 7, result: 8, fork: 9, use: 9, tour: 9, buy: 10, trial: 11, done: 12,
-};
 const CHIP_STEPS: Step[] = ["permissions", "shortcut", "polish", "try", "result", "fork", "use"];
 
 function trialLine(status: LicenseStatus | null | undefined) {
@@ -53,6 +49,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   const { licenseStatus, licenseCheckFailed, onStartTrial, onActivateLicense, onRecheckLicense, onOpenPricing } = props;
   const [outcome, setOutcome] = useState<{ kind: "trial"; firstName: string } | { kind: "key" } | null>(null);
   const flow = useOnboardingDesktop(props);
+  const exits = useSetupExits(flow, props);
   const { currentStep, goTo, sourceType, preparation, sourceReady, local, permissions, hotkey, holdToTalk, capturedBareModifier } = flow;
 
   const [busy, setBusy] = useState(false);
@@ -118,15 +115,18 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     </div>
   ) : null;
 
-  // A failed save names the problem on its step, with its one way on; Report a problem stays in the frame.
-  const stepNotice = (hint: string, action?: ReactNode) => flow.stepError ? (
+  const skipStep = () => void run(exits.skip);
+  // A failed step names why, with its one way on: the recovery when it is not
+  // already on screen, otherwise Skip this step. Report a problem stays in the frame.
+  const stepNotice = (hint: string, action?: ReactNode, reason = flow.stepError) => reason ? (
     <div role="alert" className="flex flex-col items-center gap-3 text-center text-sm">
       <p>
-        <span className="font-semibold text-foreground">{flow.stepError}</span> {hint}
+        <span className="font-semibold text-foreground">{reason}</span> {hint}
       </p>
-      {action}
+      {action ?? (exits.canSkip ? <Button variant="outline" disabled={busy} onClick={skipStep}>Skip this step</Button> : null)}
     </div>
   ) : null;
+  const micOff = isMacOS && (permissions.microphone.status === "denied" || permissions.microphone.status === "restricted");
 
   const done = outcome?.kind === "trial"
     ? { title: outcome.firstName ? `You’re set, ${outcome.firstName}` : "You’re set", line: trialLine(licenseStatus) }
@@ -138,7 +138,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   const checkFailed = paid && Boolean(licenseCheckFailed) && !licensed;
   const trialEnded = paid && !checkFailed && licenseStatus?.status === "expired";
 
-  let frame: { back?: () => void; right?: ReactNode; footer?: ReactNode; progress: boolean; body: ReactNode };
+  let frame: { back?: () => void; footer?: ReactNode; progress: boolean; body: ReactNode; notice?: ReactNode };
   if (enteringKey) {
     frame = {
       progress: false,
@@ -202,7 +202,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             local={local}
             cloud={flow.cloud}
             remote={flow.remote}
-            warning={languageWarning ?? stepNotice("Click Continue to try again.")}
+            warning={languageWarning ?? stepNotice("Check your connection and click Continue to try again, or skip this step for now.")}
             ready={sourceType === "local" || sourceReady}
             busy={busy || flow.nextDisabled}
             onNext={next}
@@ -212,6 +212,13 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
       case "permissions":
       case "shortcut":
         if (currentStep === "shortcut" && editingShortcut) frame.back = undefined;
+        if (currentStep === "permissions" && micOff) {
+          frame.notice = stepNotice(
+            "Switch it on with Open System Settings, or skip this step for now.",
+            undefined,
+            "The microphone is off for Voicetypr.",
+          );
+        }
         frame.body = (
           <SetupStep
             part={currentStep}
@@ -246,8 +253,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
                 variant="outline"
                 disabled={busy}
                 onClick={() => void run(async () => {
-                  flow.onEditingChange(false);
-                  await flow.chooseDefaultShortcut();
+                  await exits.skip();
                   setEditingShortcut(false);
                 })}
               >
@@ -268,7 +274,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             status={polishStatus}
             builtinChosen={builtinChosen}
             onBuiltinChange={(on) => void run(() => Promise.resolve(updateSettings({ builtin_polish_enabled: on }, { publishAfterSave: true }))
-              .catch(() => { toast.error("Couldn’t save the Polish switch. Try again."); }))}
+              .then(() => flow.failStep(null), () => flow.failStep("Voicetypr couldn’t save the Polish switch.")))}
             saving={busy}
             ownProviderLater={remembered === "polish"}
             onOwnProvider={() => setRemembered("polish")}
@@ -278,8 +284,6 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
         break;
       case "try": {
         // A try the user already made stays theirs: Buy shows their own words.
-        const skip = () => goTo("fork");
-        frame.right = <QuietNext onClick={skip}>Skip for now</QuietNext>;
         frame.body = (
           <TryStep
             caps={caps}
@@ -299,7 +303,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
               setFirstTry(result);
               goTo("result");
             }}
-            onSkip={skip}
+            onSkip={skipStep}
             paused={flow.isReportOpen}
           />
         );
@@ -332,13 +336,12 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
               // Set it now unless a provider of the user's own is set up but off; that waits for it to turn on.
               applyNow: ownPolishOn || !ownReady,
               keepForOwnProvider: !ownPolishOn,
-            }))}
+            }).catch(() => flow.failStep("Voicetypr couldn’t save your style.")))}
           />
         );
         break;
       case "tour":
         frame.back = () => (tourIndex > 0 ? setTourIndex(tourIndex - 1) : void flow.handleBack());
-        frame.right = <QuietNext onClick={() => void run(flow.handleNext)}>Skip the tour</QuietNext>;
         frame.body = (
           <TourStep
             index={tourIndex}
@@ -415,28 +418,40 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     }
   }
 
-  // Help is always in the same place: the foot of the window, opposite Back, left of any skip link.
-  if (!flow.isEditingHotkey) {
-    frame.right = (
-      <div className="flex items-center gap-6">
-        <QuietButton className="py-1.5 font-normal" onClick={() => flow.onReportOpenChange(true)}>Report a problem</QuietButton>
-        {frame.right}
-      </div>
-    );
-  }
+  // A failure on a step that has no place of its own for it shows under the step.
+  frame.notice ??= ["engine", "shortcut", "done"].includes(currentStep) ? null : stepNotice("");
 
-  const step = PROGRESS[currentStep];
+  // The ways out are always in the same place, the foot of the window opposite Back:
+  // Report a problem, Finish later, then Skip for now. All three wait while the shortcut editor captures keys.
+  const leaveDisabled = busy || exits.leaving || trialPending || flow.selectingRemote || flow.isSavingCompletion;
+  const right = flow.isEditingHotkey ? null : (
+    <div className="flex items-center gap-6">
+      <QuietButton className="py-1.5 font-normal" onClick={() => flow.onReportOpenChange(true)}>Report a problem</QuietButton>
+      {exits.canFinishLater ? (
+        <QuietButton className="py-1.5" disabled={leaveDisabled} onClick={() => void exits.finishLater()}>Finish later</QuietButton>
+      ) : null}
+      {exits.canSkip && !enteringKey ? <QuietNext disabled={leaveDisabled} onClick={skipStep}>Skip for now</QuietNext> : null}
+    </div>
+  );
+
+  const step = SETUP_STEPS[currentStep].progress;
   return (
     <>
       <Frame
-        progress={frame.progress && step ? { done: step, total: TOTAL } : null}
+        progress={frame.progress && step ? { done: step, total: SETUP_TOTAL } : null}
         chip={enteringKey || checkFailed || trialEnded ? null : chip}
+        note={enteringKey ? null : exits.noteText(caps.join(" + "))}
         onBack={frame.back}
         backDisabled={busy || trialPending || flow.selectingRemote}
-        right={frame.right}
+        right={right}
         footer={frame.footer}
       >
-        {frame.body}
+        {frame.notice ? (
+          <div className="flex flex-col items-center gap-6">
+            {frame.body}
+            {frame.notice}
+          </div>
+        ) : frame.body}
       </Frame>
       <Dialog open={flow.isReportOpen} onOpenChange={flow.onReportOpenChange}>
         <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-xl">

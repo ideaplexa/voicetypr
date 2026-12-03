@@ -4,6 +4,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import type { Event } from "@tauri-apps/api/event";
 import { listen } from "@tauri-apps/api/event";
 import { eventCoordinator } from "@/lib/EventCoordinator";
+import { toast } from "sonner";
 import { useAppEvents } from "./useAppEvents";
 
 const listeners = new Map<string, Set<(event: Event<unknown>) => void>>();
@@ -11,7 +12,7 @@ const pendingOverview: Array<() => void> = [];
 
 vi.mock("@/components/polish/usePolishErrorEvents", () => ({ usePolishErrorEvents: () => {} }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
-vi.mock("sonner", () => ({ toast: { error: vi.fn(), warning: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), warning: vi.fn() }) }));
 
 function deferredOverviewListen(eventName: string, handler: (event: Event<unknown>) => void) {
   const active = listeners.get(eventName) ?? new Set<(event: Event<unknown>) => void>();
@@ -232,4 +233,51 @@ describe("useAppEvents registration lifecycle", () => {
     expect(secondHandler).toHaveBeenCalledOnce();
     second();
   });
+
+  describe("a shortcut press that can't dictate yet", () => {
+    const fire = (eventName: string, payload: unknown) =>
+      act(() => {
+        for (const handler of listeners.get(eventName) ?? []) handler({ payload } as Event<unknown>);
+      });
+    const mount = () => {
+      const options = {
+        checkModels: vi.fn(async () => ({ hasModels: false })),
+        setActiveSection: vi.fn(),
+        setSourceFilter: vi.fn(),
+        setForceShowOnboarding: vi.fn(),
+        forceOnboardingNeedsFreshAvailabilityRef: { current: false },
+        openPurchasePage: vi.fn(async () => {}),
+      };
+      renderHook(() => useAppEvents(options));
+      return options;
+    };
+    afterEach(() => localStorage.clear());
+
+    it("answers before any trial with a lasting Buy now and Start 7-day trial", async () => {
+      const options = mount();
+      await act(async () => pendingOverview.forEach((resolve) => resolve()));
+      await waitFor(() => expect(listeners.get("license-required")?.size).toBe(1));
+      fire("license-required", { title: "Start your free trial", message: "Start your free trial here to dictate.", kind: "trial_not_started" });
+      await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
+      const [, shown] = vi.mocked(toast).mock.calls[0] as unknown as [string, { duration: number; action: { label: string; onClick: () => void }; cancel: { label: string } }];
+      expect(shown.duration).toBe(Infinity);
+      expect(shown.action.label).toBe("Buy now");
+      expect(shown.cancel.label).toBe("Start 7-day trial");
+      shown.action.onClick();
+      expect(options.openPurchasePage).toHaveBeenCalledTimes(1);
+      expect(options.setActiveSection).toHaveBeenCalledWith("license");
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it("sends a user who left setup for later to Home instead of forcing setup back", async () => {
+      localStorage.setItem("setup_resume_step", "engine");
+      const options = mount();
+      await act(async () => pendingOverview.forEach((resolve) => resolve()));
+      await waitFor(() => expect(listeners.get("no-models-error")?.size).toBe(1));
+      fire("no-models-error", { message: "No models" });
+      await waitFor(() => expect(options.setActiveSection).toHaveBeenCalledWith("home"));
+      expect(options.setForceShowOnboarding).not.toHaveBeenCalled();
+    });
+  });
 });
+

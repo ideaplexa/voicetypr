@@ -22,6 +22,7 @@ import {
 import { useEventCoordinator } from "@/hooks/useEventCoordinator";
 import { updateService } from "@/services/updateService";
 import { createLogger } from "@/lib/logger";
+import { savedResumeStep } from "@/components/onboarding/setupSteps";
 import { usePolishErrorEvents } from "@/components/polish/usePolishErrorEvents";
 import { useEnhancementsStore } from "@/state/enhancements";
 
@@ -47,6 +48,8 @@ interface UseAppEventsOptions {
   setSourceFilter: (filter: SourceFilter) => void;
   setForceShowOnboarding: Dispatch<SetStateAction<boolean>>;
   forceOnboardingNeedsFreshAvailabilityRef: MutableRefObject<boolean>;
+  /** Opens the pricing page, for "Buy now". */
+  openPurchasePage?: () => Promise<void>;
 }
 
 export function useAppEvents({
@@ -56,12 +59,15 @@ export function useAppEvents({
   setSourceFilter,
   setForceShowOnboarding,
   forceOnboardingNeedsFreshAvailabilityRef,
+  openPurchasePage,
 }: UseAppEventsOptions) {
   const { registerEvent } = useEventCoordinator("main");
   const checkModelsRef = useRef(checkModels);
+  const openPurchasePageRef = useRef(openPurchasePage);
   useEffect(() => {
     checkModelsRef.current = checkModels;
-  }, [checkModels]);
+    openPurchasePageRef.current = openPurchasePage;
+  }, [checkModels, openPurchasePage]);
   usePolishErrorEvents();
 
   useEffect(() => {
@@ -207,12 +213,24 @@ export function useAppEvents({
           }
         });
 
-        await register<{ title: string; message: string; action?: string }>(
+        await register<{ title: string; message: string; action?: string; kind?: string }>(
           "license-required",
           async (data) => {
             log.debug("License required event received in AppContainer:", data);
             // Navigate to License section to show license management
             setActiveSection("license");
+            // Before any trial or licence the shortcut is answered with the ask itself, and it stays until acted on.
+            if (data.kind === "trial_not_started") {
+              toast(data.title || "Start your free trial", {
+                id: "trial-not-started",
+                description: data.message,
+                duration: Infinity,
+                closeButton: true,
+                action: { label: "Buy now", onClick: () => void openPurchasePageRef.current?.() },
+                cancel: { label: "Start 7-day trial", onClick: () => setActiveSection("license") },
+              });
+              return;
+            }
             // Show a toast to inform the user
             toast.error(data.title || "License Required", {
               description: data.message || "Please purchase or restore a license to continue",
@@ -241,6 +259,15 @@ export function useAppEvents({
 
         await register<ErrorEventPayload>("no-models-error", async (data) => {
           log.error("No models available:", data);
+          // Setup left for later is not forced back: Home's rows say what to do next.
+          if (savedResumeStep() !== null) {
+            setActiveSection("home");
+            toast.error(data.title || "No Models Available", {
+              description: "Choose a model to start dictating. Continue setup on Home, or pick one in Models.",
+              duration: 8000,
+            });
+            return;
+          }
           setForceShowOnboarding(true);
           forceOnboardingNeedsFreshAvailabilityRef.current = true;
           const refreshedAvailability = await checkModelsRef.current();
