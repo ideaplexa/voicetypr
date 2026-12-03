@@ -48,7 +48,7 @@ export function ReadinessCloudPanel({
   return (
     <div className="flex flex-col gap-4">
       <Card className="rounded-2xl border border-border bg-card py-0 shadow-sm">
-        <ScrollArea className="h-[320px]">
+        <ScrollArea className="h-[clamp(160px,calc(100vh-440px),320px)]">
           <div className="flex flex-col gap-3 p-4">
             {cloudModelNames.map((name) => {
               const model = models[name];
