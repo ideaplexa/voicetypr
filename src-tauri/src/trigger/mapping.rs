@@ -141,6 +141,21 @@ pub(crate) fn combo_is_authoritative(hotkey: &str) -> bool {
     !hotkey.trim().is_empty() && parse_combo(hotkey).is_ok()
 }
 
+/// An enabled lone-modifier recording binding the engine can install. The
+/// engine planner and the Recording page's resolver both ask this.
+pub(crate) fn records_as_lone_modifier(binding: &ShortcutBinding) -> bool {
+    binding.enabled
+        && matches!(
+            binding.action,
+            ShortcutAction::HoldToRecord | ShortcutAction::ToggleRecording
+        )
+        && matches!(
+            binding.trigger_kind,
+            TriggerKind::ModifierHold | TriggerKind::IsolatedTap
+        )
+        && validate(binding).is_ok()
+}
+
 pub(crate) fn parse_combo(shortcut: &str) -> Result<Trigger, String> {
     let normalized = normalize_shortcut_keys(shortcut);
     let mut mods = ModSet::empty();

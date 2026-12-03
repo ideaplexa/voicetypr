@@ -303,6 +303,37 @@ fn rebuild_treats_an_absent_or_non_string_hotkey_as_the_default_combo() {
     }
 }
 
+/// With no installable primary the engine falls back to the default shortcut,
+/// but never onto a key a custom action already uses.
+#[test]
+fn the_default_shortcut_is_not_installed_over_a_custom_action_on_the_same_key() {
+    let custom = ShortcutBinding {
+        id: "open-on-default".to_string(),
+        action: ShortcutAction::OpenDashboard,
+        shortcut: FALLBACK_PRIMARY.to_string(),
+        trigger: ShortcutTrigger::Pressed,
+        enabled: true,
+        allow_risky_combo: false,
+        trigger_kind: TriggerKind::Combo,
+        modifier: None,
+    };
+    for hotkey in ["", "CommandOrControl+NotAKey"] {
+        let (installed, _) = plan_engine_bindings(
+            std::slice::from_ref(&custom),
+            hotkey,
+            RecordingMode::Toggle,
+            false,
+            None,
+            false,
+        );
+        assert!(!installed.iter().any(|b| b.id == "primary"), "{hotkey:?}");
+        assert!(
+            installed.iter().any(|b| b.id == "open-on-default"),
+            "{hotkey:?}"
+        );
+    }
+}
+
 #[test]
 fn rebuild_leaves_the_onboarding_primary_enabled_when_the_hotkey_is_empty() {
     let dir = tempfile::tempdir().unwrap();
@@ -452,6 +483,17 @@ fn shown_primary_matches_installed_bindings_for_every_stored_combination() {
             recording_mode: "push_to_talk",
             bindings: vec![],
             shown: Shown::Combo(FALLBACK_PRIMARY, "hold"),
+            also_records: vec![],
+        },
+        Case {
+            name: "empty hotkey, onboarding row missing its modifier",
+            hotkey: Some(""),
+            recording_mode: "toggle",
+            bindings: vec![ShortcutBinding {
+                modifier: None,
+                ..onboarding(hold, true)
+            }],
+            shown: Shown::Combo(FALLBACK_PRIMARY, "toggle"),
             also_records: vec![],
         },
     ];

@@ -237,23 +237,26 @@ pub struct EffectivePrimaryShortcut {
     pub mode: &'static str,
 }
 
-fn active_native_primary(bindings: &[ShortcutBinding]) -> Option<&ShortcutBinding> {
-    let eligible = |binding: &&ShortcutBinding| {
-        binding.enabled
-            && matches!(
-                binding.action,
-                ShortcutAction::HoldToRecord | ShortcutAction::ToggleRecording
-            )
-            && matches!(
-                binding.trigger_kind,
-                TriggerKind::ModifierHold | TriggerKind::IsolatedTap
-            )
+/// The lone-modifier row that records when no combo is authoritative, with its
+/// index: the onboarding row first, then any other installable one.
+fn active_native_primary(bindings: &[ShortcutBinding]) -> Option<(usize, &ShortcutBinding)> {
+    let eligible = |(_, binding): &(usize, &ShortcutBinding)| {
+        crate::trigger::mapping::records_as_lone_modifier(binding)
     };
     bindings
         .iter()
+        .enumerate()
         .filter(eligible)
-        .find(|binding| binding.id == "onboarding-primary-hold")
-        .or_else(|| bindings.iter().find(eligible))
+        .find(|(_, binding)| binding.id == "onboarding-primary-hold")
+        .or_else(|| bindings.iter().enumerate().find(eligible))
+}
+
+/// Index of the row `effective_primary` shows as the primary, if a row is shown.
+fn effective_primary_index(hotkey: &str, bindings: &[ShortcutBinding]) -> Option<usize> {
+    if crate::trigger::mapping::combo_is_authoritative(hotkey) {
+        return None;
+    }
+    active_native_primary(bindings).map(|(index, _)| index)
 }
 
 pub(crate) fn effective_primary(
@@ -272,7 +275,7 @@ pub(crate) fn effective_primary(
             },
         };
     }
-    if let Some(binding) = active_native_primary(bindings) {
+    if let Some((_, binding)) = active_native_primary(bindings) {
         return EffectivePrimaryShortcut {
             hotkey: None,
             binding: Some(binding.clone()),
@@ -334,11 +337,10 @@ fn replace_primary(
     request: &SetPrimaryRecordingShortcutRequest,
 ) -> Result<(String, String, ShortcutSettings), String> {
     let captured = effective_primary(hotkey, recording_mode, &settings.bindings);
+    let captured_index = effective_primary_index(hotkey, &settings.bindings);
     let mut next = settings.clone();
-    if let Some(id) = captured.binding.as_ref().map(|binding| &binding.id) {
-        if let Some(binding) = next.bindings.iter_mut().find(|binding| &binding.id == id) {
-            binding.enabled = false;
-        }
+    if let Some(binding) = captured_index.and_then(|index| next.bindings.get_mut(index)) {
+        binding.enabled = false;
     }
     let requested_mode = match request.mode {
         PrimaryShortcutMode::Hold => "push_to_talk",
@@ -370,35 +372,30 @@ fn replace_primary(
         PrimaryShortcutKind::BareModifier => {
             let modifier = parse_modifier(&request.value)?;
             // Reuse the intended record, including one disabled by a previous combo.
-            let reuse = captured
-                .binding
-                .as_ref()
-                .map(|binding| binding.id.clone())
-                .or_else(|| {
-                    next.bindings
-                        .iter()
-                        .find(|b| {
-                            b.id == "onboarding-primary-hold"
-                                && matches!(
-                                    b.action,
-                                    ShortcutAction::HoldToRecord | ShortcutAction::ToggleRecording
-                                )
-                                && matches!(
-                                    b.trigger_kind,
-                                    TriggerKind::ModifierHold | TriggerKind::IsolatedTap
-                                )
-                        })
-                        .map(|b| b.id.clone())
-                });
-            let id = reuse.unwrap_or_else(|| {
-                let mut id = "onboarding-primary-hold".to_string();
-                let mut suffix = 2;
-                while next.bindings.iter().any(|binding| binding.id == id) {
-                    id = format!("onboarding-primary-hold-{suffix}");
-                    suffix += 1;
-                }
-                id
+            let reuse = captured_index.or_else(|| {
+                next.bindings.iter().position(|b| {
+                    b.id == "onboarding-primary-hold"
+                        && matches!(
+                            b.action,
+                            ShortcutAction::HoldToRecord | ShortcutAction::ToggleRecording
+                        )
+                        && matches!(
+                            b.trigger_kind,
+                            TriggerKind::ModifierHold | TriggerKind::IsolatedTap
+                        )
+                })
             });
+            let id = reuse
+                .map(|index| next.bindings[index].id.clone())
+                .unwrap_or_else(|| {
+                    let mut id = "onboarding-primary-hold".to_string();
+                    let mut suffix = 2;
+                    while next.bindings.iter().any(|binding| binding.id == id) {
+                        id = format!("onboarding-primary-hold-{suffix}");
+                        suffix += 1;
+                    }
+                    id
+                });
             let binding = ShortcutBinding {
                 id: id.clone(),
                 action: if matches!(request.mode, PrimaryShortcutMode::Hold) {
@@ -421,10 +418,9 @@ fn replace_primary(
                 },
                 modifier: Some(modifier),
             };
-            if let Some(stored) = next.bindings.iter_mut().find(|stored| stored.id == id) {
-                *stored = binding;
-            } else {
-                next.bindings.push(binding);
+            match reuse {
+                Some(index) => next.bindings[index] = binding,
+                None => next.bindings.push(binding),
             }
             Ok((String::new(), mode.to_string(), next))
         }
@@ -1226,5 +1222,63 @@ mod primary_replacement_tests {
             assert_eq!(effective.hotkey.as_deref(), Some(FALLBACK_PRIMARY));
             assert!(effective.binding.is_none());
         }
+    }
+
+    /// A custom combo listed first shares the onboarding id. Saving a combo or
+    /// a lone modifier as the primary changes only the shown modifier row.
+    #[test]
+    fn primary_saves_change_only_the_shown_row_when_an_unrelated_row_shares_its_id() {
+        let custom = ShortcutBinding {
+            id: "onboarding-primary-hold".into(),
+            action: ShortcutAction::OpenDashboard,
+            shortcut: "CommandOrControl+Shift+O".into(),
+            trigger: ShortcutTrigger::Pressed,
+            enabled: true,
+            allow_risky_combo: false,
+            trigger_kind: TriggerKind::Combo,
+            modifier: None,
+        };
+        let settings = ShortcutSettings {
+            bindings: vec![
+                custom.clone(),
+                bare(
+                    "onboarding-primary-hold",
+                    ShortcutAction::HoldToRecord,
+                    true,
+                ),
+            ],
+        };
+
+        let (_, _, combo) = replace_primary(
+            "",
+            "toggle",
+            &settings,
+            &request(
+                PrimaryShortcutKind::Combo,
+                "CommandOrControl+Space",
+                PrimaryShortcutMode::Hold,
+            ),
+        )
+        .unwrap();
+        assert_eq!(combo.bindings.len(), 2);
+        assert_eq!(combo.bindings[0], custom);
+        assert!(!combo.bindings[1].enabled);
+
+        let (_, _, lone) = replace_primary(
+            "",
+            "toggle",
+            &settings,
+            &request(
+                PrimaryShortcutKind::BareModifier,
+                "alt:right",
+                PrimaryShortcutMode::Toggle,
+            ),
+        )
+        .unwrap();
+        assert_eq!(lone.bindings.len(), 2);
+        assert_eq!(lone.bindings[0], custom);
+        assert_eq!(lone.bindings[1].trigger_kind, TriggerKind::IsolatedTap);
+        assert_eq!(lone.bindings[1].modifier.unwrap().side, SideKind::Right);
+        assert!(lone.bindings[1].enabled);
     }
 }
