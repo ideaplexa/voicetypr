@@ -1,0 +1,325 @@
+//! Characterization of how the stored recording shortcut is resolved and
+//! installed. Pins today's behaviour before the shortcut storage is reshaped.
+
+use super::{plan_engine_bindings, rebuild_engine_bindings};
+use crate::commands::shortcuts::{
+    effective_primary, load_shortcut_settings, ModifierKind, ModifierSpec, ShortcutAction,
+    ShortcutBinding, ShortcutSettings, ShortcutTrigger, SideKind, TriggerKind, FALLBACK_PRIMARY,
+};
+use crate::{AppState, RecordingMode};
+use tauri::Manager;
+use tauri_plugin_store::StoreExt;
+
+const ONBOARDING: &str = "onboarding-primary-hold";
+const EXTRA: &str = "my-extra-mod";
+const COMBO: &str = "CommandOrControl+Shift+Space";
+
+fn lone_modifier(id: &str, action: ShortcutAction, modifier: ModifierKind) -> ShortcutBinding {
+    let hold = action == ShortcutAction::HoldToRecord;
+    ShortcutBinding {
+        id: id.to_string(),
+        action,
+        shortcut: String::new(),
+        trigger: if hold {
+            ShortcutTrigger::Hold
+        } else {
+            ShortcutTrigger::Pressed
+        },
+        enabled: true,
+        allow_risky_combo: false,
+        trigger_kind: if hold {
+            TriggerKind::ModifierHold
+        } else {
+            TriggerKind::IsolatedTap
+        },
+        modifier: Some(ModifierSpec {
+            modifier,
+            side: SideKind::Right,
+        }),
+    }
+}
+
+fn onboarding(action: ShortcutAction, enabled: bool) -> ShortcutBinding {
+    ShortcutBinding {
+        enabled,
+        ..lone_modifier(ONBOARDING, action, ModifierKind::Alt)
+    }
+}
+
+fn extra() -> ShortcutBinding {
+    lone_modifier(EXTRA, ShortcutAction::HoldToRecord, ModifierKind::Control)
+}
+
+fn app(dir: &std::path::Path) -> tauri::App<tauri::test::MockRuntime> {
+    let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+    context.config_mut().identifier = dir.to_str().unwrap().to_string();
+    let app = tauri::test::mock_builder()
+        .plugin(tauri_plugin_store::Builder::default().build())
+        .build(context)
+        .unwrap();
+    app.manage(AppState::new());
+    app
+}
+
+fn store_shortcuts(
+    app: &tauri::App<tauri::test::MockRuntime>,
+    hotkey: &str,
+    bindings: Vec<ShortcutBinding>,
+) {
+    let store = app.store("settings").unwrap();
+    store.set("hotkey", serde_json::json!(hotkey));
+    store.set("recording_mode", serde_json::json!("toggle"));
+    store.set(
+        "shortcut_bindings",
+        serde_json::to_value(ShortcutSettings { bindings }).unwrap(),
+    );
+}
+
+fn installed_ids(app: &tauri::App<tauri::test::MockRuntime>) -> Vec<String> {
+    app.state::<AppState>()
+        .engine_bindings
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|binding| binding.id.clone())
+        .collect()
+}
+
+fn stored(app: &tauri::App<tauri::test::MockRuntime>, id: &str) -> ShortcutBinding {
+    load_shortcut_settings(app.handle())
+        .unwrap()
+        .bindings
+        .into_iter()
+        .find(|binding| binding.id == id)
+        .unwrap()
+}
+
+#[test]
+fn rebuild_persist_disables_the_onboarding_primary_when_a_combo_is_stored() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    store_shortcuts(
+        &app,
+        COMBO,
+        vec![onboarding(ShortcutAction::HoldToRecord, true), extra()],
+    );
+
+    rebuild_engine_bindings(app.handle());
+
+    assert!(!stored(&app, ONBOARDING).enabled);
+    assert!(stored(&app, EXTRA).enabled);
+    let installed = installed_ids(&app);
+    assert!(installed.contains(&"primary".to_string()));
+    assert!(installed.contains(&EXTRA.to_string()));
+    assert!(!installed.contains(&ONBOARDING.to_string()));
+}
+
+#[test]
+fn rebuild_leaves_the_onboarding_primary_enabled_when_the_hotkey_is_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    store_shortcuts(
+        &app,
+        "",
+        vec![onboarding(ShortcutAction::HoldToRecord, true)],
+    );
+
+    rebuild_engine_bindings(app.handle());
+
+    assert!(stored(&app, ONBOARDING).enabled);
+    assert_eq!(installed_ids(&app), vec![ONBOARDING.to_string()]);
+}
+
+struct Case {
+    name: &'static str,
+    hotkey: Option<&'static str>,
+    recording_mode: &'static str,
+    bindings: Vec<ShortcutBinding>,
+    shown: Shown,
+    also_records: Vec<&'static str>,
+}
+
+enum Shown {
+    Combo(&'static str, &'static str),
+    Binding(&'static str, &'static str),
+}
+
+/// What the Recording page shows (`effective_primary`) must be what the engine
+/// installs (`plan_engine_bindings`). The only extra recording triggers the
+/// engine installs are additional lone modifiers the user added on the
+/// Shortcuts page, which are kept by design and not shown as the primary.
+#[test]
+fn shown_primary_matches_installed_bindings_for_every_stored_combination() {
+    let hold = ShortcutAction::HoldToRecord;
+    let toggle = ShortcutAction::ToggleRecording;
+    let cases = vec![
+        Case {
+            name: "nothing stored",
+            hotkey: None,
+            recording_mode: "toggle",
+            bindings: vec![],
+            shown: Shown::Combo(FALLBACK_PRIMARY, "toggle"),
+            also_records: vec![],
+        },
+        Case {
+            name: "combo, hold",
+            hotkey: Some(COMBO),
+            recording_mode: "push_to_talk",
+            bindings: vec![],
+            shown: Shown::Combo(COMBO, "hold"),
+            also_records: vec![],
+        },
+        Case {
+            name: "combo, toggle",
+            hotkey: Some(COMBO),
+            recording_mode: "toggle",
+            bindings: vec![],
+            shown: Shown::Combo(COMBO, "toggle"),
+            also_records: vec![],
+        },
+        Case {
+            name: "empty hotkey, no binding",
+            hotkey: Some(""),
+            recording_mode: "push_to_talk",
+            bindings: vec![],
+            shown: Shown::Combo(FALLBACK_PRIMARY, "hold"),
+            also_records: vec![],
+        },
+        Case {
+            name: "empty hotkey, onboarding hold, stale toggle mode",
+            hotkey: Some(""),
+            recording_mode: "toggle",
+            bindings: vec![onboarding(hold, true)],
+            shown: Shown::Binding(ONBOARDING, "hold"),
+            also_records: vec![],
+        },
+        Case {
+            name: "empty hotkey, onboarding tap, stale hold mode",
+            hotkey: Some(""),
+            recording_mode: "push_to_talk",
+            bindings: vec![onboarding(toggle, true)],
+            shown: Shown::Binding(ONBOARDING, "toggle"),
+            also_records: vec![],
+        },
+        Case {
+            name: "empty hotkey, onboarding disabled",
+            hotkey: Some(""),
+            recording_mode: "toggle",
+            bindings: vec![onboarding(hold, false)],
+            shown: Shown::Combo(FALLBACK_PRIMARY, "toggle"),
+            also_records: vec![],
+        },
+        Case {
+            name: "empty hotkey, onboarding disabled, extra lone modifier",
+            hotkey: Some(""),
+            recording_mode: "toggle",
+            bindings: vec![onboarding(hold, false), extra()],
+            shown: Shown::Binding(EXTRA, "hold"),
+            also_records: vec![],
+        },
+        Case {
+            name: "empty hotkey, extra listed before onboarding",
+            hotkey: Some(""),
+            recording_mode: "toggle",
+            bindings: vec![extra(), onboarding(toggle, true)],
+            shown: Shown::Binding(ONBOARDING, "toggle"),
+            also_records: vec![EXTRA],
+        },
+        Case {
+            name: "combo, stale onboarding enabled",
+            hotkey: Some(COMBO),
+            recording_mode: "toggle",
+            bindings: vec![onboarding(hold, true)],
+            shown: Shown::Combo(COMBO, "toggle"),
+            also_records: vec![],
+        },
+        Case {
+            name: "combo, onboarding disabled, extra lone modifier",
+            hotkey: Some(COMBO),
+            recording_mode: "toggle",
+            bindings: vec![onboarding(hold, false), extra()],
+            shown: Shown::Combo(COMBO, "toggle"),
+            also_records: vec![EXTRA],
+        },
+        Case {
+            name: "combo, stale onboarding enabled, extra lone modifier",
+            hotkey: Some(COMBO),
+            recording_mode: "push_to_talk",
+            bindings: vec![onboarding(toggle, true), extra()],
+            shown: Shown::Combo(COMBO, "hold"),
+            also_records: vec![EXTRA],
+        },
+    ];
+
+    for case in cases {
+        let hotkey = case.hotkey.unwrap_or(FALLBACK_PRIMARY);
+        let mode = if case.recording_mode == "push_to_talk" {
+            RecordingMode::PushToTalk
+        } else {
+            RecordingMode::Toggle
+        };
+        let effective = effective_primary(hotkey, case.recording_mode, &case.bindings);
+        let (installed, _) = plan_engine_bindings(&case.bindings, hotkey, mode, false, None, false);
+        let records = |binding: &&ShortcutBinding| {
+            matches!(
+                binding.action,
+                ShortcutAction::HoldToRecord | ShortcutAction::ToggleRecording
+            )
+        };
+        let action_for = |mode: &str| {
+            if mode == "hold" {
+                ShortcutAction::HoldToRecord
+            } else {
+                ShortcutAction::ToggleRecording
+            }
+        };
+
+        let shown_id = match case.shown {
+            Shown::Combo(shortcut, shown_mode) => {
+                assert_eq!(effective.hotkey.as_deref(), Some(shortcut), "{}", case.name);
+                assert!(effective.binding.is_none(), "{}", case.name);
+                assert_eq!(effective.mode, shown_mode, "{}", case.name);
+                let primary = installed
+                    .iter()
+                    .find(|binding| binding.id == "primary")
+                    .unwrap_or_else(|| panic!("{}: combo primary not installed", case.name));
+                assert_eq!(primary.shortcut, shortcut, "{}", case.name);
+                assert_eq!(primary.action, action_for(shown_mode), "{}", case.name);
+                "primary"
+            }
+            Shown::Binding(id, shown_mode) => {
+                let binding = effective
+                    .binding
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{}: no binding shown", case.name));
+                assert_eq!(binding.id, id, "{}", case.name);
+                assert!(effective.hotkey.is_none(), "{}", case.name);
+                assert_eq!(effective.mode, shown_mode, "{}", case.name);
+                let installed_binding = installed
+                    .iter()
+                    .find(|binding| binding.id == id)
+                    .unwrap_or_else(|| panic!("{}: shown binding not installed", case.name));
+                assert_eq!(
+                    installed_binding.action,
+                    action_for(shown_mode),
+                    "{}",
+                    case.name
+                );
+                assert!(
+                    !installed.iter().any(|binding| binding.id == "primary"),
+                    "{}",
+                    case.name
+                );
+                id
+            }
+        };
+
+        let also: Vec<&str> = installed
+            .iter()
+            .filter(records)
+            .map(|binding| binding.id.as_str())
+            .filter(|id| *id != shown_id)
+            .collect();
+        assert_eq!(also, case.also_records, "{}", case.name);
+    }
+}

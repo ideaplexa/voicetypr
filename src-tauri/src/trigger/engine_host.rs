@@ -464,6 +464,9 @@ pub fn start_engine(app: &AppHandle) {
 }
 
 #[cfg(test)]
+mod primary_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{
         bindings_needing_release, escape_cancel_eligible, plan_engine_bindings,

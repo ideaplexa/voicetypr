@@ -256,7 +256,7 @@ fn active_native_primary(bindings: &[ShortcutBinding]) -> Option<&ShortcutBindin
         .or_else(|| bindings.iter().find(eligible))
 }
 
-fn effective_primary(
+pub(crate) fn effective_primary(
     hotkey: &str,
     recording_mode: &str,
     bindings: &[ShortcutBinding],
@@ -1101,6 +1101,9 @@ fn shortcut_action_definitions() -> Vec<ShortcutActionDefinition> {
         },
     ]
 }
+
+#[cfg(test)]
+mod hold_ownership_tests;
 
 #[cfg(test)]
 mod primary_replacement_tests {

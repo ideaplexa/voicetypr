@@ -1,0 +1,80 @@
+//! A custom hold binding held while shortcuts are saved.
+
+use super::*;
+use crate::trigger::engine_host::rebuild_engine_bindings;
+
+const HOLD_ID: &str = "custom-hold";
+
+fn combo_binding(id: &str, action: ShortcutAction, shortcut: &str) -> ShortcutBinding {
+    ShortcutBinding {
+        id: id.to_string(),
+        action,
+        shortcut: shortcut.to_string(),
+        trigger: if action == ShortcutAction::HoldToRecord {
+            ShortcutTrigger::Hold
+        } else {
+            ShortcutTrigger::Pressed
+        },
+        enabled: true,
+        allow_risky_combo: false,
+        trigger_kind: TriggerKind::Combo,
+        modifier: None,
+    }
+}
+
+fn app(dir: &std::path::Path) -> tauri::App<tauri::test::MockRuntime> {
+    let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+    context.config_mut().identifier = dir.to_str().unwrap().to_string();
+    let app = tauri::test::mock_builder()
+        .plugin(tauri_plugin_store::Builder::default().build())
+        .build(context)
+        .unwrap();
+    app.manage(AppState::new());
+    let store = app.store("settings").unwrap();
+    store.set("hotkey", serde_json::json!("CommandOrControl+Shift+Space"));
+    store.set("recording_mode", serde_json::json!("toggle"));
+    app
+}
+
+fn store_bindings(app: &tauri::App<tauri::test::MockRuntime>, bindings: Vec<ShortcutBinding>) {
+    save_shortcut_settings(app.handle(), &ShortcutSettings { bindings }).unwrap();
+}
+
+fn hold(app: &tauri::App<tauri::test::MockRuntime>, phase: KeyPhase) -> CustomHoldTransition {
+    let state = app.state::<AppState>();
+    let mut active = state.active_custom_hold_bindings.lock().unwrap();
+    hold_shortcut_transition(&mut active, HOLD_ID, phase)
+}
+
+/// Today both shortcut writers rebuild and then clear every hold owner, so the
+/// key-up of a hold that is still held and unchanged is a no-op and the
+/// recording it started keeps running.
+#[test]
+fn saving_an_unrelated_shortcut_while_holding_loses_the_key_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    let custom_hold = combo_binding(
+        HOLD_ID,
+        ShortcutAction::HoldToRecord,
+        "CommandOrControl+Shift+H",
+    );
+    store_bindings(&app, vec![custom_hold.clone()]);
+    rebuild_engine_bindings(app.handle());
+    assert_eq!(hold(&app, KeyPhase::Pressed), CustomHoldTransition::Start);
+
+    store_bindings(
+        &app,
+        vec![
+            custom_hold,
+            combo_binding(
+                "open",
+                ShortcutAction::OpenDashboard,
+                "CommandOrControl+Shift+O",
+            ),
+        ],
+    );
+    rebuild_engine_bindings(app.handle());
+    clear_active_custom_shortcut_state(&app.state::<AppState>());
+
+    assert_eq!(hold(&app, KeyPhase::Released), CustomHoldTransition::Noop);
+}
