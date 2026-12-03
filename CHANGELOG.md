@@ -1,3 +1,13 @@
+## 2.0.15 (2026-12-03)
+
+### Bug Fixes
+
+* **windows:** when the main window opens or comes to the front, it fits above the taskbar on small or scaled displays, so setup's Back and Continue buttons are no longer hidden; on a larger display it returns to its usual size
+* **onboarding:** setup's lists of local models, cloud providers and network computers get shorter in short windows, to help keep Back and Continue in view
+* **license:** if setup finds the trial has ended or no trial or licence is active, the last step says "Setup is done" and explains why dictation won't work; Buy now opens the pricing page, I have a key opens License with the key field ready, and Open Voicetypr opens the app
+* **license:** the License page says "Your free trial has ended" or "No active trial or license on this device", with one Buy now button and the key field
+* **license:** a trial checked offline no longer shows as ended during its final hour
+
 ## 2.0.14 (2026-12-02)
 
 ### Bug Fixes
