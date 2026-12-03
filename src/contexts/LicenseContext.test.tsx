@@ -90,7 +90,7 @@ describe("LicenseContext", () => {
       </LicenseProvider>,
     );
 
-    expect(await screen.findByText("Couldn’t load license status")).toBeInTheDocument();
+    expect(await screen.findByText("Couldn’t check your license")).toBeInTheDocument();
     expect(screen.queryByText("Trial ended")).not.toBeInTheDocument();
     expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText("Enter license key"), {
@@ -100,7 +100,7 @@ describe("LicenseContext", () => {
 
     expect(await screen.findByText("Voicetypr Pro · lifetime")).toBeInTheDocument();
     expect(invoke).toHaveBeenCalledWith("activate_license", { licenseKey: SECRET_KEY });
-    expect(screen.queryByText("Couldn’t load license status")).not.toBeInTheDocument();
+    expect(screen.queryByText("Couldn’t check your license")).not.toBeInTheDocument();
     expect(screen.queryByPlaceholderText("Enter license key")).not.toBeInTheDocument();
     expect(
       vi

@@ -24,6 +24,7 @@ export function LicenseStatusCard({
 }: LicenseStatusCardProps) {
   const licensed = status?.status === "licensed";
   const trialNotStarted = status?.status === "none";
+  const checkFailed = !isLoading && !status;
   return (
     <section>
       <SettingsPaneRow
@@ -33,13 +34,15 @@ export function LicenseStatusCard({
               <Check className="size-4 text-sage" />
               Voicetypr Pro · lifetime
             </span>
+          ) : checkFailed ? (
+            "Couldn’t check your license"
           ) : (
             formatLicenseStatus(status, isLoading)
           )
         }
         description={
-          !isLoading && !status
-            ? "Couldn’t load license status"
+          checkFailed
+            ? "Voicetypr couldn’t reach the license server. Check your connection and try again."
             : licensed && status.verification_state && status.verification_state !== "verified"
               ? "Couldn’t verify your license. Connect to the internet, then recheck."
               : status?.status === "trial"
