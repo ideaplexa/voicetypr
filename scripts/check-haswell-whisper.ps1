@@ -69,10 +69,10 @@ if ($sanity.ExitCode -ne 0) { throw "Intel SDE cannot run a system binary on thi
 # No ggml Vulkan device is visible, so the transcription runs ggml's CPU backend.
 $sidecar = $env:VOICETYPR_SIDECAR
 if (-not (Test-Path -LiteralPath $sidecar)) { throw 'Missing built Vulkan sidecar' }
-$loaderDirs = @(
+$loaderDirs = @(@(
   if ($env:VULKAN_SDK) { Join-Path $env:VULKAN_SDK 'runtime\x64'; Join-Path $env:VULKAN_SDK 'Bin' }
   Join-Path $env:SystemRoot 'System32'
-) | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'vulkan-1.dll') }
+) | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'vulkan-1.dll') })
 if (-not $loaderDirs) { throw 'vulkan-1.dll not found in the Vulkan SDK runtime or System32' }
 Write-Host "[sidecar] Vulkan loader from $($loaderDirs[0])"
 $sidecarEnv = @{ PATH = "$($loaderDirs[0]);$env:PATH"; GGML_VK_VISIBLE_DEVICES = ' ' }
@@ -81,6 +81,7 @@ $request = @(
   (@{ type = 'shutdown'; id = 2 } | ConvertTo-Json -Compress)
 ) -join "`n"
 $run = Invoke-Bounded -Label 'sidecar' -File $sde -Arguments (@($haswell | Select-Object -Skip 1) + $sidecar) -Seconds 900 -Stdin "$request`n" -Environment $sidecarEnv
+if ($run.ExitCode -eq -1073741515) { throw 'Haswell sidecar could not load a DLL (0xC0000135)' }
 if ($run.ExitCode -ne 0) { throw "Haswell sidecar failed: $($run.ExitCode) (including illegal-instruction 0xC000001D)" }
 $reply = $run.Output -split "`r?`n" | Where-Object { $_ -like '{*' } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.id -eq 1 }
 if (-not $reply -or -not $reply.ok -or $reply.type -ne 'transcription') {
