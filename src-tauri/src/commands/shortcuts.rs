@@ -222,6 +222,10 @@ pub fn arm_hotkey_check(
         .lock()
         .map_err(|error| error.to_string())?;
     *armed_at = armed.then(std::time::Instant::now);
+    log::info!(
+        "keytrigger: hotkey check {}",
+        if armed { "armed" } else { "disarmed" }
+    );
     Ok(())
 }
 

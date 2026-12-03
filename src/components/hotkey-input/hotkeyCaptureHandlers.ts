@@ -258,7 +258,10 @@ export function handleHotkeyKeyUp(e: KeyboardEvent, ctx: HotkeyCaptureHandlerCon
     }
     // ─────────────────────────────────────────────────────────────────
 
+    // Only a released modifier ends a lone-modifier attempt. A key whose press
+    // never reached this field (the native hook can take it) keeps waiting.
     if (ctx.refuseBareModifier && regularKeys.length === 0) {
+      if (!["Control", "Shift", "Alt", "Meta"].includes(e.key)) return;
       ctx.setValidationError(bareModifierRefusal(modifiers));
       ctx.setPendingHotkey("");
       ctx.setKeys(new Set());

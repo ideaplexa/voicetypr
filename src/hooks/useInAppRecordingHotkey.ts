@@ -89,7 +89,7 @@ function tapToggleModifier(binding: ShortcutBinding | null): ModifierSpec | null
  * hook starts on key-DOWN, so emulating it where the native hook works would
  * start-then-stop. Mount once in the main window (it has the text inputs).
  */
-export function useInAppRecordingHotkey(): void {
+export function useInAppRecordingHotkey(enabled = true): void {
   const hotkey = useSetting("hotkey");
   const recording = useRecording();
   const lastToggleRef = useRef(0);
@@ -140,9 +140,9 @@ export function useInAppRecordingHotkey(): void {
   // Keep the latest hotkey + recording controls in a ref so the listeners are
   // bound once and never re-attach on state changes. Updated in an effect (not
   // during render) so reads always see the committed values.
-  const latest = useRef({ hotkey, recording });
+  const latest = useRef({ hotkey, recording, enabled });
   useEffect(() => {
-    latest.current = { hotkey, recording };
+    latest.current = { hotkey, recording, enabled };
   });
 
   // Backend signals that shortcut settings were persisted (e.g. an in-session
@@ -194,6 +194,7 @@ export function useInAppRecordingHotkey(): void {
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
+      if (!latest.current.enabled) return;
       if (event.isComposing) return;
       if (!isEditableTarget(event.target)) return;
 
@@ -232,6 +233,7 @@ export function useInAppRecordingHotkey(): void {
     };
 
     const onKeyUp = (event: KeyboardEvent) => {
+      if (!latest.current.enabled) return;
       const pending = pendingTap;
       if (!pending || event.code !== pending.code) return;
       pendingTap = null;

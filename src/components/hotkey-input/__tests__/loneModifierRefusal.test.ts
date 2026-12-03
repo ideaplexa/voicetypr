@@ -75,4 +75,13 @@ describe("lone modifier refusal", () => {
     expect(ctx.setPendingHotkey).toHaveBeenLastCalledWith(expect.stringMatching(/\+Shift\+Space$/));
     expect(ctx.setValidationError).toHaveBeenLastCalledWith("");
   });
+  it("keeps waiting when a key whose press it never saw is released", () => {
+    const ctx = context(true);
+    handleHotkeyKeyDown(
+      new KeyboardEvent("keydown", { key: "Control", code: "ControlLeft", ctrlKey: true }),
+      ctx,
+    );
+    handleHotkeyKeyUp(new KeyboardEvent("keyup", { key: " ", code: "Space" }), ctx);
+    expect(ctx.setValidationError).not.toHaveBeenCalledWith(expect.stringMatching(/on its own/));
+  });
 });

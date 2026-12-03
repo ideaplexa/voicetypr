@@ -47,10 +47,6 @@ export function AppContainer() {
   // Use the model management context for onboarding
   const modelManagement = useModelManagementContext();
 
-  // In-app fallback: toggle recording when the global hotkey is swallowed by a
-  // focused WebView2 text field (e.g. Ctrl+Space in the bug-report box).
-  useInAppRecordingHotkey();
-
   // Track explicit onboarding completion so recovery-driven onboarding doesn't trigger post-onboarding effects.
   const hasCompletedOnboardingRef = useRef(false);
   const forceOnboardingNeedsFreshAvailabilityRef = useRef(false);
@@ -70,6 +66,11 @@ export function AppContainer() {
     forceShowOnboarding ||
     (modelAvailability.hasModels === false && !openedWithoutFinishing),
   );
+
+  // In-app fallback: toggle recording when the global hotkey is swallowed by a
+  // focused WebView2 text field (e.g. Ctrl+Space in the bug-report box). Off in
+  // setup, where nothing records.
+  useInAppRecordingHotkey(!showOnboarding);
 
   useOnboardingRecovery({
     forceShowOnboarding,

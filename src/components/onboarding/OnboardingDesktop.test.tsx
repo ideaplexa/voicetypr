@@ -182,13 +182,16 @@ beforeEach(() => {
 });
 
 /** Saves the hotkey step, then presses the shortcut through the check and continues. */
-async function saveHotkeyAndHearIt(user: ReturnType<typeof userEvent.setup>) {
+async function saveHotkeyAndHearIt(
+  user: ReturnType<typeof userEvent.setup>,
+  bindingId = "primary",
+) {
   await user.click(screen.getByRole("button", { name: /save hotkey/i }));
   await screen.findByText("Press it now to check");
   await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("arm_hotkey_check", { armed: true }));
   act(() => {
     for (const handler of eventListeners.get("hotkey-check-heard") ?? [])
-      handler({ payload: null });
+      handler({ payload: bindingId });
   });
   await screen.findByText("Voicetypr heard it");
   await user.click(screen.getByRole("button", { name: /^continue$/i }));
@@ -473,7 +476,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await saveHotkeyAndHearIt(user);
+    await saveHotkeyAndHearIt(user, "onboarding-primary-hold");
 
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith("update_shortcut_settings", {
@@ -779,6 +782,46 @@ describe("OnboardingDesktop", () => {
     expect(screen.queryByText(/use gpu acceleration/i)).not.toBeInTheDocument();
   });
 
+  it("ignores a different recording shortcut and keeps waiting for the saved one", async () => {
+    const user = userEvent.setup();
+    renderOnboarding();
+    await user.click(screen.getByRole("button", { name: /start setup/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+
+    await screen.findByText("Press it now to check");
+    act(() => {
+      for (const handler of eventListeners.get("hotkey-check-heard") ?? [])
+        handler({ payload: "my-extra-shortcut" });
+    });
+    expect(screen.getByText("Press it now to check")).toBeInTheDocument();
+    expect(screen.queryByText("Voicetypr heard it")).not.toBeInTheDocument();
+  });
+
+  it("says when the check cannot run and keeps the saved shortcut", async () => {
+    const user = userEvent.setup();
+    const base = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation((command: string, args?: { armed?: boolean }) =>
+      command === "arm_hotkey_check" && args?.armed
+        ? Promise.reject("not available")
+        : base?.(command, args),
+    );
+    renderOnboarding();
+    await user.click(screen.getByRole("button", { name: /start setup/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+
+    await screen.findByText("Voicetypr couldn't check the shortcut. Continue keeps it.");
+    expect(screen.queryByText("Press it now to check")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^continue$/i }));
+    await screen.findByRole("heading", { name: /you're all set/i });
+    expect(invokeMock).toHaveBeenCalledWith("arm_hotkey_check", { armed: false });
+  });
+
   it("swaps a shortcut nobody pressed for the default and disarms the check", async () => {
     const user = userEvent.setup();
     renderOnboarding();
@@ -833,7 +876,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByTitle("Save hotkey"));
 
     // Hold to talk is OFF by default; save the step
-    await saveHotkeyAndHearIt(user);
+    await saveHotkeyAndHearIt(user, "onboarding-primary-hold");
 
     await screen.findByRole("heading", { name: /you're all set/i });
 
@@ -882,7 +925,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("switch", { name: /hold to talk/i }));
 
     // Save the step
-    await saveHotkeyAndHearIt(user);
+    await saveHotkeyAndHearIt(user, "onboarding-primary-hold");
 
     await screen.findByRole("heading", { name: /you're all set/i });
 

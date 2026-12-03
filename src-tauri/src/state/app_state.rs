@@ -61,6 +61,8 @@ pub struct AppState {
     pub last_toggle_press: Arc<Mutex<Option<Instant>>>,
     /// When the setup hotkey check was last armed (see `trigger::dispatch`).
     pub hotkey_check_armed_at: Arc<Mutex<Option<Instant>>>,
+    /// Bindings whose press the hotkey check took; their release goes to it too.
+    pub hotkey_check_claimed: Arc<Mutex<HashSet<String>>>,
     pub recording_app_context: Arc<Mutex<Option<ContextHint>>>,
 }
 
@@ -95,6 +97,7 @@ impl AppState {
             pill_event_queue: Arc::new(Mutex::new(Vec::new())),
             last_toggle_press: Arc::new(Mutex::new(None)),
             hotkey_check_armed_at: Arc::new(Mutex::new(None)),
+            hotkey_check_claimed: Arc::new(Mutex::new(HashSet::new())),
             recording_app_context: Arc::new(Mutex::new(None)),
         }
     }

@@ -27,6 +27,14 @@ const log = createLogger("recording-settings");
 /** Set once the user has answered the Windows lone-modifier notice. */
 const LONE_MODIFIER_NOTICE_KEY = "lone-modifier-hotkey-notice-answered";
 
+function noticeAlreadyAnswered(): boolean {
+  try {
+    return localStorage.getItem(LONE_MODIFIER_NOTICE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 export function CaptureControlsCard() {
   const { settings } = useSettings();
   const showAccessibilityWarning = isMacOS;
@@ -45,9 +53,8 @@ export function CaptureControlsCard() {
     handleSaveHotkey,
     switchToDefaultHotkey,
   } = useRecordingHotkey();
-  const [noticeAnswered, setNoticeAnswered] = useState(
-    () => localStorage.getItem(LONE_MODIFIER_NOTICE_KEY) === "1",
-  );
+  const [noticeAnswered, setNoticeAnswered] = useState(noticeAlreadyAnswered);
+  const [switchingToDefault, setSwitchingToDefault] = useState(false);
 
   if (!settings) return null;
 
@@ -57,7 +64,11 @@ export function CaptureControlsCard() {
     isWindows && !settings.hotkey && nativeBinding?.enabled ? nativeBinding.modifier : null;
   const showLoneModifierNotice = Boolean(loneModifier) && !noticeAnswered && !isEditingHotkey;
   const answerNotice = () => {
-    localStorage.setItem(LONE_MODIFIER_NOTICE_KEY, "1");
+    try {
+      localStorage.setItem(LONE_MODIFIER_NOTICE_KEY, "1");
+    } catch {
+      // Without storage the notice may show again next time; nothing else depends on it.
+    }
     setNoticeAnswered(true);
   };
 
@@ -139,20 +150,30 @@ export function CaptureControlsCard() {
                 </p>
                 <p className="text-xs text-amber-800 dark:text-amber-500">
                   Windows can miss a lone {formatModifierLabel(loneModifier)}, so recording may not
-                  start or stop. A shortcut with a key works every time.
+                  start or stop. A shortcut with a key is more reliable.
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
                 <Button
                   type="button"
                   size="sm"
+                  disabled={switchingToDefault}
                   onClick={async () => {
-                    if (await switchToDefaultHotkey()) answerNotice();
+                    setSwitchingToDefault(true);
+                    const switched = await switchToDefaultHotkey();
+                    setSwitchingToDefault(false);
+                    if (switched) answerNotice();
                   }}
                 >
                   Use {formatPrimaryHotkeyLabel(null, DEFAULT_HOTKEY)}
                 </Button>
-                <Button type="button" size="sm" variant="outline" onClick={answerNotice}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={switchingToDefault}
+                  onClick={answerNotice}
+                >
                   Keep {formatModifierLabel(loneModifier)}
                 </Button>
               </div>

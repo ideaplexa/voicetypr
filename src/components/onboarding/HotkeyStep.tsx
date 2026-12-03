@@ -58,7 +58,7 @@ export function HotkeyStep({
   const nextLabel =
     hotkeyCheck === "off"
       ? "Save hotkey"
-      : hotkeyCheck === "heard" || usesDefaultHotkey
+      : hotkeyCheck === "heard" || hotkeyCheck === "unavailable" || usesDefaultHotkey
         ? "Continue"
         : `Continue with ${defaultLabel}`;
   return (
@@ -134,7 +134,7 @@ export function HotkeyStep({
               Hold to talk (push-to-talk)
             </label>
           </div>
-          {hotkeyCheck !== "off" ? (
+          {hotkeyCheck === "waiting" || hotkeyCheck === "heard" || hotkeyCheck === "unavailable" ? (
             <div
               role="status"
               aria-live="polite"
@@ -144,6 +144,13 @@ export function HotkeyStep({
                 <>
                   <Check className="size-4 text-sage" />
                   <span className="font-medium text-foreground">Voicetypr heard it</span>
+                </>
+              ) : hotkeyCheck === "unavailable" ? (
+                <>
+                  <Info className="size-4 text-muted-foreground" />
+                  <span className="text-foreground">
+                    Voicetypr couldn't check the shortcut. Continue keeps it.
+                  </span>
                 </>
               ) : (
                 <>
