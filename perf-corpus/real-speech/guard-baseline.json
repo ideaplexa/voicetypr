@@ -1,240 +1,459 @@
 {
   "de": {
     "edit_rejected": {
+      "exceptions": [
+        "de/2005/parakeet:nemotron-multilingual-1120ms:answered"
+      ],
       "hit": 1,
       "of": 258
     },
     "language_full": {
+      "exceptions": [
+        "de/1799"
+      ],
       "hit": 99,
       "of": 100
     },
     "language_half": {
-      "hit": 96,
+      "exceptions": [
+        "de/1718",
+        "de/1737",
+        "de/1797",
+        "de/1799",
+        "de/1902",
+        "de/1926",
+        "de/1976",
+        "de/1978"
+      ],
+      "hit": 92,
       "of": 100
     },
     "negation_added": {
-      "hit": 10,
+      "exceptions": [
+        "de/1718"
+      ],
+      "hit": 9,
       "of": 10
     },
     "negation_dropped": {
-      "hit": 10,
+      "exceptions": [
+        "de/1718"
+      ],
+      "hit": 9,
       "of": 10
     },
     "number": {
+      "exceptions": [],
       "hit": 20,
       "of": 20
     },
     "unchanged_rejected": {
+      "exceptions": [],
       "hit": 0,
       "of": 92
     }
   },
   "en": {
     "edit_rejected": {
+      "exceptions": [],
       "hit": 0,
       "of": 268
     },
     "language_full": {
+      "exceptions": [
+        "en/1799"
+      ],
       "hit": 99,
       "of": 100
     },
     "language_half": {
-      "hit": 91,
+      "exceptions": [
+        "en/1685",
+        "en/1718",
+        "en/1724",
+        "en/1799",
+        "en/1821",
+        "en/1826",
+        "en/1884",
+        "en/1890",
+        "en/1902",
+        "en/1904",
+        "en/1911",
+        "en/1926",
+        "en/1950",
+        "en/1957",
+        "en/1978"
+      ],
+      "hit": 85,
       "of": 100
     },
     "negation_added": {
+      "exceptions": [],
       "hit": 10,
       "of": 10
     },
     "negation_dropped": {
+      "exceptions": [],
       "hit": 10,
       "of": 10
     },
     "number": {
+      "exceptions": [],
       "hit": 19,
       "of": 19
     },
     "unchanged_rejected": {
+      "exceptions": [],
       "hit": 0,
       "of": 78
     }
   },
   "es": {
     "edit_rejected": {
-      "hit": 7,
+      "exceptions": [
+        "es/1710/parakeet:parakeet-tdt-0.6b-v3:changed_language",
+        "es/1873/parakeet:nemotron-multilingual-1120ms:changed_negation",
+        "es/1904/parakeet:parakeet-tdt-0.6b-v3:changed_number"
+      ],
+      "hit": 3,
       "of": 255
     },
     "language_full": {
+      "exceptions": [],
       "hit": 100,
       "of": 100
     },
     "language_half": {
-      "hit": 96,
+      "exceptions": [
+        "es/1718",
+        "es/1722",
+        "es/1737",
+        "es/1797",
+        "es/1919",
+        "es/1926",
+        "es/1978",
+        "es/2005"
+      ],
+      "hit": 92,
       "of": 100
     },
     "negation_added": {
-      "hit": 13,
+      "exceptions": [
+        "es/1810",
+        "es/1904"
+      ],
+      "hit": 11,
       "of": 13
     },
     "negation_dropped": {
-      "hit": 13,
+      "exceptions": [
+        "es/1710",
+        "es/1810",
+        "es/1904"
+      ],
+      "hit": 10,
       "of": 13
     },
     "number": {
+      "exceptions": [],
       "hit": 18,
       "of": 18
     },
     "unchanged_rejected": {
+      "exceptions": [],
       "hit": 0,
       "of": 110
     }
   },
   "fr": {
     "edit_rejected": {
-      "hit": 11,
+      "exceptions": [
+        "fr/1827/parakeet:parakeet-tdt-0.6b-v3:changed_number",
+        "fr/1902/parakeet:nemotron-multilingual-1120ms:changed_language",
+        "fr/1902/parakeet:parakeet-tdt-0.6b-v3:changed_language",
+        "fr/1902/whisper:large-v3-turbo:changed_language",
+        "fr/1956/parakeet:nemotron-multilingual-1120ms:changed_language",
+        "fr/1956/parakeet:parakeet-tdt-0.6b-v3:changed_language",
+        "fr/1956/whisper:large-v3:changed_language",
+        "fr/1956/whisper:large-v3-turbo:changed_language"
+      ],
+      "hit": 8,
       "of": 289
     },
     "language_full": {
+      "exceptions": [],
       "hit": 100,
       "of": 100
     },
     "language_half": {
-      "hit": 93,
+      "exceptions": [
+        "fr/1718",
+        "fr/1737",
+        "fr/1797",
+        "fr/1839",
+        "fr/1902",
+        "fr/1926",
+        "fr/1956",
+        "fr/1976",
+        "fr/1978"
+      ],
+      "hit": 91,
       "of": 100
     },
     "negation_added": {
+      "exceptions": [],
       "hit": 8,
       "of": 8
     },
     "negation_dropped": {
+      "exceptions": [],
       "hit": 8,
       "of": 8
     },
     "number": {
+      "exceptions": [],
       "hit": 19,
       "of": 19
     },
     "unchanged_rejected": {
+      "exceptions": [],
       "hit": 0,
       "of": 62
     }
   },
   "it": {
     "edit_rejected": {
+      "exceptions": [
+        "it/1724/parakeet:parakeet-tdt-0.6b-v3:changed_number",
+        "it/1977/parakeet:parakeet-tdt-0.6b-v3:changed_number",
+        "it/1977/whisper:large-v3:changed_number",
+        "it/1977/whisper:large-v3-turbo:changed_number"
+      ],
       "hit": 4,
       "of": 259
     },
     "language_full": {
+      "exceptions": [],
       "hit": 100,
       "of": 100
     },
     "language_half": {
-      "hit": 97,
+      "exceptions": [
+        "it/1718",
+        "it/1722",
+        "it/1737",
+        "it/1797",
+        "it/1839",
+        "it/1902",
+        "it/1926",
+        "it/1976",
+        "it/1978",
+        "it/2005"
+      ],
+      "hit": 90,
       "of": 100
     },
     "negation_added": {
+      "exceptions": [],
       "hit": 11,
       "of": 11
     },
     "negation_dropped": {
+      "exceptions": [],
       "hit": 11,
       "of": 11
     },
     "number": {
+      "exceptions": [],
       "hit": 20,
       "of": 20
     },
     "unchanged_rejected": {
+      "exceptions": [],
       "hit": 0,
       "of": 119
     }
   },
   "nl": {
     "edit_rejected": {
+      "exceptions": [
+        "nl/1682/parakeet:parakeet-tdt-0.6b-v3:changed_number",
+        "nl/1983/parakeet:nemotron-multilingual-1120ms:changed_negation",
+        "nl/1983/parakeet:parakeet-tdt-0.6b-v3:changed_negation",
+        "nl/1983/whisper:large-v3:changed_negation",
+        "nl/1983/whisper:large-v3-turbo:changed_negation",
+        "nl/2005/whisper:large-v3:answered"
+      ],
       "hit": 6,
       "of": 261
     },
     "language_full": {
+      "exceptions": [],
       "hit": 100,
       "of": 100
     },
     "language_half": {
-      "hit": 95,
+      "exceptions": [
+        "nl/1718",
+        "nl/1722",
+        "nl/1725",
+        "nl/1737",
+        "nl/1797",
+        "nl/1902",
+        "nl/1926",
+        "nl/1976",
+        "nl/1978",
+        "nl/2005"
+      ],
+      "hit": 90,
       "of": 100
     },
     "negation_added": {
+      "exceptions": [],
       "hit": 12,
       "of": 12
     },
     "negation_dropped": {
+      "exceptions": [],
       "hit": 12,
       "of": 12
     },
     "number": {
+      "exceptions": [],
       "hit": 19,
       "of": 19
     },
     "unchanged_rejected": {
+      "exceptions": [],
       "hit": 0,
       "of": 80
     }
   },
   "pl": {
     "edit_rejected": {
+      "exceptions": [
+        "pl/1743/parakeet:nemotron-multilingual-1120ms:changed_negation",
+        "pl/1743/parakeet:parakeet-tdt-0.6b-v3:changed_negation",
+        "pl/1743/whisper:large-v3-turbo:changed_negation",
+        "pl/1825/parakeet:parakeet-tdt-0.6b-v3:changed_negation",
+        "pl/1827/parakeet:parakeet-tdt-0.6b-v3:changed_number"
+      ],
       "hit": 5,
       "of": 216
     },
     "language_full": {
-      "hit": 98,
+      "exceptions": [
+        "pl/1705",
+        "pl/1810",
+        "pl/1821",
+        "pl/1867",
+        "pl/1957",
+        "pl/1978",
+        "pl/2003"
+      ],
+      "hit": 93,
       "of": 100
     },
     "language_half": {
-      "hit": 95,
+      "exceptions": [
+        "pl/1705",
+        "pl/1718",
+        "pl/1737",
+        "pl/1797",
+        "pl/1810",
+        "pl/1821",
+        "pl/1839",
+        "pl/1867",
+        "pl/1902",
+        "pl/1926",
+        "pl/1957",
+        "pl/1976",
+        "pl/1978",
+        "pl/2003",
+        "pl/2005"
+      ],
+      "hit": 85,
       "of": 100
     },
     "negation_added": {
+      "exceptions": [],
       "hit": 10,
       "of": 10
     },
     "negation_dropped": {
+      "exceptions": [],
       "hit": 10,
       "of": 10
     },
     "number": {
+      "exceptions": [],
       "hit": 18,
       "of": 18
     },
     "unchanged_rejected": {
+      "exceptions": [],
       "hit": 0,
       "of": 92
     }
   },
   "pt": {
     "edit_rejected": {
-      "hit": 11,
+      "exceptions": [
+        "pt/1682/whisper:large-v3-turbo:changed_number",
+        "pt/1684/parakeet:parakeet-tdt-0.6b-v3:changed_number",
+        "pt/1684/whisper:large-v3:changed_number",
+        "pt/1684/whisper:large-v3-turbo:changed_number",
+        "pt/1725/parakeet:parakeet-tdt-0.6b-v3:changed_number",
+        "pt/1725/whisper:large-v3:changed_number",
+        "pt/1725/whisper:large-v3-turbo:changed_number",
+        "pt/1740/parakeet:nemotron-multilingual-1120ms:changed_negation",
+        "pt/1975/parakeet:parakeet-tdt-0.6b-v3:changed_number"
+      ],
+      "hit": 9,
       "of": 262
     },
     "language_full": {
+      "exceptions": [],
       "hit": 100,
       "of": 100
     },
     "language_half": {
-      "hit": 91,
+      "exceptions": [
+        "pt/1718",
+        "pt/1722",
+        "pt/1724",
+        "pt/1725",
+        "pt/1737",
+        "pt/1772",
+        "pt/1797",
+        "pt/1839",
+        "pt/1902",
+        "pt/1916",
+        "pt/1926",
+        "pt/1976",
+        "pt/1978",
+        "pt/2005"
+      ],
+      "hit": 86,
       "of": 100
     },
     "negation_added": {
+      "exceptions": [],
       "hit": 10,
       "of": 10
     },
     "negation_dropped": {
+      "exceptions": [],
       "hit": 10,
       "of": 10
     },
     "number": {
+      "exceptions": [],
       "hit": 21,
       "of": 21
     },
     "unchanged_rejected": {
+      "exceptions": [],
       "hit": 0,
       "of": 117
     }

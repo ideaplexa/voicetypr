@@ -621,7 +621,17 @@ pub const COMPLETION_SCHEMA: Schema = &[
         ],
     ),
     ("polish_skip_used", &[]),
-    ("polish_guard_reason", &["meta_reply", "answered", "none"]),
+    (
+        "polish_guard_reason",
+        &[
+            "meta_reply",
+            "answered",
+            "changed_number",
+            "changed_negation",
+            "changed_language",
+            "none",
+        ],
+    ),
     ("polish_keep_words", &[]),
     (
         "polish_style",

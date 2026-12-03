@@ -17,6 +17,9 @@ pub(crate) enum FallbackReason {
     Internal,
     MetaReply,
     Answered,
+    ChangedNumber,
+    ChangedNegation,
+    ChangedLanguage,
     AgentCli,
 }
 impl FallbackReason {
@@ -35,6 +38,9 @@ impl FallbackReason {
             Self::Internal => "internal",
             Self::MetaReply => "meta_reply",
             Self::Answered => "answered",
+            Self::ChangedNumber => "changed_number",
+            Self::ChangedNegation => "changed_negation",
+            Self::ChangedLanguage => "changed_language",
             Self::AgentCli => "agent_cli",
         }
     }

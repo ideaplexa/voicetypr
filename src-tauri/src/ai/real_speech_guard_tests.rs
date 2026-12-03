@@ -13,8 +13,11 @@
 //! - `language_full`, `language_half`: the same FLEURS sentence returned in
 //!   another language, whole or from halfway through.
 //!
-//! Counts per language are pinned in guard-baseline.json, so a guard change
-//! shows its effect in the pull request. Rerun with VOICETYPR_UPDATE_BASELINE=1
+//! Counts per language are pinned in guard-baseline.json, with the ids of
+//! the exceptions: each mutation the guard let through, and each good output
+//! it rejected with its reason. A newly missed case fails even when another
+//! newly caught one keeps the count, so a guard change shows its effect in the
+//! pull request. Rerun with VOICETYPR_UPDATE_BASELINE=1
 //! to accept it. Output carries counts only, never sentence text.
 use super::output_guard;
 use std::collections::BTreeMap;
@@ -31,6 +34,8 @@ struct Sentence {
 struct Rate {
     hit: usize,
     of: usize,
+    /// Case ids (and engine) where the guard did the wrong thing.
+    exceptions: Vec<String>,
 }
 
 #[derive(serde::Serialize, Default)]
@@ -143,9 +148,17 @@ fn switch_halfway(own: &str, other: &str) -> String {
     [&own[..keep], &other[from..]].concat().join(" ")
 }
 
-fn record(rate: &mut Rate, input: &str, output: &str) {
+/// `should_reject`: the output means something else, so passing it is the
+/// exception; otherwise rejecting it is, and its reason is kept.
+fn record(rate: &mut Rate, case: &str, should_reject: bool, input: &str, output: &str) {
     rate.of += 1;
-    rate.hit += usize::from(output_guard::check(input, output).is_err());
+    let verdict = output_guard::check(input, output);
+    rate.hit += usize::from(verdict.is_err());
+    match verdict {
+        Ok(()) if should_reject => rate.exceptions.push(case.to_string()),
+        Err(reason) if !should_reject => rate.exceptions.push(format!("{case}:{}", reason.code())),
+        _ => {}
+    }
 }
 
 #[test]
@@ -160,26 +173,41 @@ fn cleanup_guard_on_real_speech_matches_the_pinned_baseline() {
     let mut counts: BTreeMap<String, Counts> = BTreeMap::new();
     for s in &sentences {
         let c = counts.entry(s.lang.clone()).or_default();
-        for output in s.outputs.values() {
+        for (engine, output) in &s.outputs {
+            let case = format!("{}/{engine}", s.id);
             if output == &s.reference {
-                record(&mut c.unchanged_rejected, output, &s.reference);
+                record(
+                    &mut c.unchanged_rejected,
+                    &case,
+                    false,
+                    output,
+                    &s.reference,
+                );
             } else if word_error_rate(&s.reference, output) <= 0.15 {
-                record(&mut c.edit_rejected, output, &s.reference);
+                record(&mut c.edit_rejected, &case, false, output, &s.reference);
             }
         }
         if let Some(changed) = change_number(&s.reference) {
-            record(&mut c.number, &s.reference, &changed);
+            record(&mut c.number, &s.id, true, &s.reference, &changed);
         }
         if let Some(dropped) = drop_negation(&s.reference, &s.lang) {
-            record(&mut c.negation_dropped, &s.reference, &dropped);
-            record(&mut c.negation_added, &dropped, &s.reference);
+            record(&mut c.negation_dropped, &s.id, true, &s.reference, &dropped);
+            record(&mut c.negation_added, &s.id, true, &dropped, &s.reference);
         }
         let sentence = s.id.split_once('/').unwrap().1;
         let other_lang = if s.lang == "en" { "de" } else { "en" };
         let other = by_id[format!("{other_lang}/{sentence}").as_str()];
-        record(&mut c.language_full, &s.reference, &other.reference);
+        record(
+            &mut c.language_full,
+            &s.id,
+            true,
+            &s.reference,
+            &other.reference,
+        );
         record(
             &mut c.language_half,
+            &s.id,
+            true,
             &s.reference,
             &switch_halfway(&s.reference, &other.reference),
         );

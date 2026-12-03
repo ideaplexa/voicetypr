@@ -226,49 +226,138 @@ fn plain_words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Numbers written with digits, thousands separators dropped, in sorted order:
-/// "1,000" and "1000" are the same number, "1.5" and "15" are not.
+/// Numbers written with digits, in order, with thousands grouping dropped:
+/// "1,000", "1.000" and "1 000" are all 1000. "1.125" reads as 1125 either way,
+/// since the locale is unknown.
 fn numbers(text: &str) -> Vec<String> {
-    static NUMBER: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"[0-9]+(?:[.,][0-9]+)*").unwrap());
-    let mut found: Vec<String> = NUMBER
+    static NUMBER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"[0-9]+(?:[.,][0-9]+|[ \u{a0}\u{202f}][0-9]{3}\b)*").unwrap()
+    });
+    NUMBER
         .find_iter(text)
         .map(|found| {
             let raw = found.as_str();
             raw.char_indices()
                 .filter(|(index, c)| {
-                    !matches!(c, '.' | ',')
-                        || raw[index + 1..]
-                            .chars()
-                            .take_while(char::is_ascii_digit)
-                            .count()
-                            != 3
+                    c.is_ascii_digit()
+                        || (matches!(c, '.' | ',')
+                            && raw[index + 1..]
+                                .chars()
+                                .take_while(char::is_ascii_digit)
+                                .count()
+                                != 3)
                 })
                 .map(|(_, c)| c)
                 .collect()
         })
-        .collect();
-    found.sort();
-    found
+        .collect()
+}
+
+/// A number was changed or added, or the same numbers changed places ("2
+/// adults and 3 children"). Only when both sides have digits: "four hundred"
+/// becoming "400" is formatting. Dropping one is not a change either: a
+/// self-correction ("3 boxes, no wait, 4 boxes") removes digits.
+fn numbers_changed(input: &str, output: &str) -> bool {
+    let (before, after) = (numbers(input), numbers(output));
+    if before.is_empty() || after.is_empty() {
+        return false;
+    }
+    if before.len() == after.len() {
+        return before != after;
+    }
+    let mut left = before;
+    after
+        .iter()
+        .any(|number| match left.iter().position(|n| n == number) {
+            Some(index) => {
+                left.swap_remove(index);
+                false
+            }
+            None => true,
+        })
 }
 
 // "ne" is left out: spoken French drops it and cleanup may restore it.
-const NEGATIONS: &str = "not never no nothing nobody none cannot don't doesn't didn't isn't aren't wasn't weren't won't can't couldn't shouldn't wouldn't \
-    nicht nie niemals kein keine keinen keinem keiner keines nichts niemand \
-    pas jamais rien personne aucun aucune \
-    nunca jamás nada nadie ningún ninguno ninguna \
-    non mai niente nulla nessuno nessuna \
-    não ninguém nenhum nenhuma \
-    niet nooit geen niets \
-    nigdy nic nikt żaden żadna żadne";
+const NEGATIONS: &[(&str, &str)] = &[
+    ("en", "not never no nothing nobody none cannot don't doesn't didn't isn't aren't wasn't weren't won't can't couldn't shouldn't wouldn't"),
+    ("de", "nicht nie niemals kein keine keinen keinem keiner keines nichts niemand"),
+    ("fr", "pas jamais rien personne aucun aucune"),
+    ("es", "no nunca jamás nada nadie ningún ninguno ninguna"),
+    ("it", "non mai niente nulla nessuno nessuna"),
+    ("pt", "não nunca jamais nada ninguém nenhum nenhuma"),
+    ("nl", "niet nooit geen niets niemand"),
+    ("pl", "nie nigdy nic nikt żaden żadna żadne"),
+];
 
-fn negation_count(text: &str) -> usize {
-    static WORDS: std::sync::LazyLock<BTreeSet<String>> =
-        std::sync::LazyLock::new(|| plain_words(NEGATIONS).into_iter().collect());
-    plain_words(text)
+/// Words after which a "no" takes something back rather than negating:
+/// "Tuesday, no wait, Wednesday" (ai/prompts.rs: last intent wins).
+const CORRECTION_CUES: &str = "wait sorry mean actually rather scratch warte meine espera digo attends veux aspetta cioe anzi quer queria wacht bedoel czekaj znaczy";
+
+/// The negations of a language among `words`, by position. A repeated one
+/// counts once ("no, no, no" is one no), and neither a "no" that takes a word
+/// back ("no wait") nor "No." before a number is a negation.
+fn negations(text: &str, words: &[String], language: usize) -> Vec<usize> {
+    static LISTS: std::sync::LazyLock<Vec<BTreeSet<String>>> = std::sync::LazyLock::new(|| {
+        NEGATIONS
+            .iter()
+            .map(|(_, words)| plain_words(words).into_iter().collect())
+            .collect()
+    });
+    static CUES: std::sync::LazyLock<BTreeSet<String>> =
+        std::sync::LazyLock::new(|| plain_words(CORRECTION_CUES).into_iter().collect());
+    let code = FUNCTION_WORDS[language].0;
+    let Some(list) = NEGATIONS
         .iter()
-        .filter(|word| WORDS.contains(*word))
-        .count()
+        .position(|(lang, _)| *lang == code)
+        .map(|index| &LISTS[index])
+    else {
+        return Vec::new();
+    };
+    let lower = text.to_lowercase();
+    let abbreviations = lower
+        .match_indices("no.")
+        .filter(|(index, _)| {
+            !lower[..*index].ends_with(char::is_alphanumeric)
+                && lower[index + 3..]
+                    .trim_start()
+                    .starts_with(|c: char| c.is_ascii_digit())
+        })
+        .count();
+    let mut found: Vec<usize> = words
+        .iter()
+        .enumerate()
+        .filter(|(index, word)| {
+            list.contains(*word)
+                && (*index == 0 || words[index - 1] != **word)
+                && !words.get(index + 1).is_some_and(|next| CUES.contains(next))
+        })
+        .map(|(index, _)| index)
+        .collect();
+    found.truncate(found.len().saturating_sub(abbreviations));
+    found
+}
+
+/// Words that also say "no" on their own, as in "Monday no Thursday".
+const INTERJECTIONS: &[&str] = &["no", "nein", "non", "nee", "nao", "nie"];
+
+/// The speaker took a word back with "no": the word before it is gone from
+/// the output, or said fewer times ("the long summary no just the short
+/// summary"). Cleanup is told to keep only the final version (ai/prompts.rs:
+/// last intent wins); "there is no time" becoming "there is time" keeps "is".
+fn takes_back(input: &[String], index: usize, output: &[String]) -> bool {
+    let count = |words: &[String], word: &String| words.iter().filter(|w| *w == word).count();
+    INTERJECTIONS.contains(&input[index].as_str())
+        && index > 0
+        && count(output, &input[index - 1]) < count(input, &input[index - 1])
+}
+
+fn negation_changed(input: &str, output: &str, language: usize) -> bool {
+    let (before, after) = (plain_words(input), plain_words(output));
+    let kept = negations(input, &before, language)
+        .into_iter()
+        .filter(|index| !takes_back(&before, *index, &after))
+        .count();
+    kept != negations(output, &after, language).len()
 }
 
 /// The most frequent words of each language the replay covers.
@@ -291,7 +380,8 @@ fn language_scores(text: &str) -> Vec<usize> {
             .map(|(_, words)| plain_words(words).into_iter().collect())
             .collect()
     });
-    let words = plain_words(text);
+    let mut words = plain_words(text);
+    words.dedup();
     SETS.iter()
         .map(|set| words.iter().filter(|word| set.contains(*word)).count())
         .collect()
@@ -307,19 +397,23 @@ fn leading_language(scores: &[usize]) -> Option<usize> {
     (best > 0).then_some(index)
 }
 
-/// The output, or its second half, leans to another language than the whole
-/// input does, by function words. Half a short sentence is noisy, so the
-/// language is read from the whole input, and a half that already leaned away
-/// in the input is not a switch.
-fn switched_language(input: &str, output: &str) -> bool {
-    let Some(own) = leading_language(&language_scores(input)) else {
+/// The output, or its second half, leans to another language than the input.
+/// One shared word must never decide it ("we" is English and Polish, "no"
+/// English and Portuguese), so each side needs two function words of its
+/// language, a half must lead by two, and a half that already leaned away in
+/// the input is not a switch.
+fn switched_language(own: usize, input: &str, output: &str) -> bool {
+    if language_scores(input)[own] < 2 {
         return false;
-    };
-    let leans_away = |text: &str| {
+    }
+    let leans_away = |text: &str, margin: usize| {
         let scores = language_scores(text);
-        leading_language(&scores).is_some_and(|lead| lead != own && scores[lead] > scores[own])
+        leading_language(&scores).is_some_and(|lead| {
+            lead != own && scores[lead] >= 2 && scores[lead] >= scores[own] + margin
+        })
     };
-    leans_away(output) || (!leans_away(&second_half(input)) && leans_away(&second_half(output)))
+    leans_away(output, 1)
+        || (!leans_away(&second_half(input), 1) && leans_away(&second_half(output), 1))
 }
 
 fn second_half(text: &str) -> String {
@@ -327,18 +421,17 @@ fn second_half(text: &str) -> String {
     words[words.len() / 2..].join(" ")
 }
 
-/// A cleanup that changed what was said rather than how it is written. Numbers
-/// are compared only when both sides have digits: "four hundred" becoming "400"
-/// is formatting, and comparing it would reject 7% of good edits instead of 2%.
+/// A cleanup that changed what was said rather than how it is written. Text
+/// with no function words of a known language is only checked for numbers.
 fn meaning_changed(input: &str, output: &str) -> Option<OutputGuardReason> {
-    let (before, after) = (numbers(input), numbers(output));
-    if !before.is_empty() && !after.is_empty() && before != after {
+    if numbers_changed(input, output) {
         return Some(OutputGuardReason::ChangedNumber);
     }
-    if negation_count(input) != negation_count(output) {
+    let own = leading_language(&language_scores(input))?;
+    if negation_changed(input, output, own) {
         return Some(OutputGuardReason::ChangedNegation);
     }
-    if switched_language(input, output) {
+    if switched_language(own, input, output) {
         return Some(OutputGuardReason::ChangedLanguage);
     }
     None
@@ -397,6 +490,13 @@ mod tests {
         );
         assert_eq!(
             check(
+                "2 adults and 3 children are coming",
+                "3 adults and 2 children are coming."
+            ),
+            Err(OutputGuardReason::ChangedNumber)
+        );
+        assert_eq!(
+            check(
                 "the meeting is on monday and the report is due on friday",
                 "Das Treffen ist am Montag und der Bericht ist am Freitag fällig."
             ),
@@ -412,6 +512,18 @@ mod tests {
             ("i don't think so", "I dont think so."),
             ("es gibt keine zeit", "Es gibt keine Zeit."),
             ("um so the the plan is fine", "So the plan is fine."),
+            (
+                "let us meet tuesday no wait wednesday",
+                "Let us meet Wednesday.",
+            ),
+            ("we need 3 boxes no wait 4 boxes", "We need 4 boxes."),
+            ("no no no that is wrong", "No, that is wrong."),
+            ("package number 42 arrived", "Package No. 42 arrived."),
+            ("it costs 1 000 euros", "It costs 1000 euros."),
+            (
+                "at 3:30 on april 1 the report is due",
+                "At three thirty on April 1 the report is due.",
+            ),
         ] {
             assert_eq!(check(input, output), Ok(()), "{output}");
         }

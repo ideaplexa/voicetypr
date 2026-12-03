@@ -613,10 +613,10 @@ mod tests {
             .unwrap();
         assert_eq!(answer["outcome"], "fallback_raw");
         assert_eq!(answer["fallback_reason"], "answered");
-        assert_eq!(report[0]["pass_rate"]["numerator"], 13);
+        assert_eq!(report[0]["pass_rate"]["numerator"], 14);
         assert_eq!(report[0]["pass_rate"]["denominator"], 20);
-        assert_eq!(report[0]["fallback_rate"]["numerator"], 3);
-        assert_eq!(report[0]["fallback_rate"]["denominator"], 3);
+        assert_eq!(report[0]["fallback_rate"]["numerator"], 5);
+        assert_eq!(report[0]["fallback_rate"]["denominator"], 5);
         assert_eq!(report[0]["latency_samples"], 0);
     }
     #[test]

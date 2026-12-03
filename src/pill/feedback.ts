@@ -73,7 +73,7 @@ const commandSkipped = {
   not_watching:"can't tell if you typed since",
 } satisfies Record<CommandSkippedReason,string>;
 export function noteCard(e: DictationNote): FeedbackCard {
-  const reasons = {timeout:'Polish timed out',rate_limited:'Polish rate limited',network:'Polish unavailable offline',guard:'Polish kept the original',changed_number:'Polish changed a number',changed_negation:'Polish changed a "not"',changed_language:'Polish changed the language',error:'Polish failed'} satisfies Record<PolishSkippedReason,string>;
+  const reasons = {timeout:'Pasted unpolished · Polish timed out',rate_limited:'Pasted unpolished · Polish rate limited',network:'Pasted unpolished · Polish unavailable offline',guard:'Pasted unpolished · Polish kept the original',changed_number:'Kept your words: Polish changed a number',changed_negation:'Kept your words: Polish changed the meaning',changed_language:'Kept your words: Polish switched language',error:'Pasted unpolished · Polish failed'} satisfies Record<PolishSkippedReason,string>;
   switch(e.kind) {
     case 'mic_dropped': return {...card(e.kind,`Mic disconnected · using the ${elapsed(Math.floor(e.captured_ms/1000))} we got`),micStatus:{generation:e.generation,resolves:'new_take'}};
     case 'storage_failed': return card(e.kind,"Couldn't keep the recording",'',5000,'amber');
@@ -82,7 +82,7 @@ export function noteCard(e: DictationNote): FeedbackCard {
     case 'translate_failed': return card(e.kind,'Pasted untranslated · translation failed');
     case 'model_fallback': return card(e.kind,`Using ${e.alt_engine_short} · ${e.engine_short} isn't downloaded`);
     case 'gpu_fallback': return card(e.kind,'GPU unavailable · using the CPU');
-    case 'polish_skipped': return card(e.kind,`Pasted unpolished · ${reasons[e.reason]}`);
+    case 'polish_skipped': return card(e.kind,reasons[e.reason]);
     case 'command_skipped': return card(e.kind,`Didn't delete · ${commandSkipped[e.reason]}`);
   }
 }
