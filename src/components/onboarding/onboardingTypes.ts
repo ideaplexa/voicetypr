@@ -31,6 +31,8 @@ export interface OnboardingDesktopProps {
   onCompletionError?: () => void;
   /** Opens the app, on the section the tour remembered when there is one. */
   onComplete: (open?: ScreenId) => void;
+  /** Leaves setup for this session when finishing could not be saved. */
+  onOpenAnyway?: () => void;
   /** The licence as last checked; null when the check has not answered. */
   licenseStatus?: LicenseStatus | null;
   /** The latest licence check failed, so the status may be stale. */
@@ -85,6 +87,7 @@ export const ONBOARDING_HOTKEY_VALIDATION = ValidationPresets.custom({
   minKeys: 1,
   requireModifier: false,
   requireModifierForMultiKey: true,
+  safeSingleKeyOnly: true,
 });
 
 /** Format a bare modifier spec as a short human-readable label, e.g. "Right ⌥". */

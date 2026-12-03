@@ -62,8 +62,8 @@ export function Frame({
           Back
         </button>
       ) : null}
-      {right ? <div className="fixed right-[22px] bottom-[21px]">{right}</div> : null}
       {footer ? <div className="pointer-events-none absolute inset-x-0 bottom-[33px] flex justify-center *:pointer-events-auto">{footer}</div> : null}
+      {right ? <div className="fixed right-[22px] bottom-[21px]">{right}</div> : null}
     </div>
   );
 }

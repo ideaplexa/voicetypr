@@ -6,7 +6,7 @@ import { BuyStep } from "@/components/onboarding/BuyStep";
 import { DoneConsent, DoneStep } from "@/components/onboarding/DoneStep";
 import { EngineStep } from "@/components/onboarding/EngineStep";
 import { ForkStep } from "@/components/onboarding/ForkStep";
-import { Frame, FrameChip, QuietNext } from "@/components/onboarding/Frame";
+import { Frame, FrameChip, QuietButton, QuietNext } from "@/components/onboarding/Frame";
 import { HotkeyStep } from "@/components/onboarding/HotkeyStep";
 import { KeyStep } from "@/components/onboarding/KeyStep";
 import { LanguageStep } from "@/components/onboarding/LanguageStep";
@@ -24,6 +24,8 @@ import { VoiceSourceStep } from "@/components/onboarding/VoiceSourceStep";
 import { formatBareModifierLabel, type OnboardingDesktopProps, type Step } from "@/components/onboarding/onboardingTypes";
 import { useOnboardingDesktop } from "@/components/onboarding/useOnboardingDesktop";
 import { usePolishStatus } from "@/components/polish/usePolishStatus";
+import { ReportProblemSection } from "@/components/sections/ReportProblemSection";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/settings/SettingsButton";
 import { useSettings } from "@/contexts/SettingsContext";
 import { isMacOS } from "@/lib/platform";
@@ -116,6 +118,16 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     </div>
   ) : null;
 
+  // A failed save names the problem on its step, with its one way on; Report a problem stays in the frame.
+  const stepNotice = (hint: string, action?: ReactNode) => flow.stepError ? (
+    <div role="alert" className="flex flex-col items-center gap-3 text-center text-sm">
+      <p>
+        <span className="font-semibold text-foreground">{flow.stepError}</span> {hint}
+      </p>
+      {action}
+    </div>
+  ) : null;
+
   const done = outcome?.kind === "trial"
     ? { title: outcome.firstName ? `You’re set, ${outcome.firstName}` : "You’re set", line: trialLine(licenseStatus) }
     : outcome?.kind === "key" ? { title: "Voicetypr is yours", line: "Your licence is active." }
@@ -190,7 +202,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             local={local}
             cloud={flow.cloud}
             remote={flow.remote}
-            warning={languageWarning}
+            warning={languageWarning ?? stepNotice("Click Continue to try again.")}
             ready={sourceType === "local" || sourceReady}
             busy={busy || flow.nextDisabled}
             onNext={next}
@@ -223,11 +235,24 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
                   setEditingShortcut(false);
                 }}
                 onNext={() => void run(async () => {
-                  await flow.saveHotkeySettings();
-                  setEditingShortcut(false);
+                  if (await flow.saveShortcut()) setEditingShortcut(false);
                 })}
                 nextDisabled={flow.isEditingHotkey || busy}
               />
+            ) : null}
+            notice={currentStep === "shortcut" ? stepNotice(
+              "Pick another shortcut, or use the default and change it later in Settings → Shortcuts.",
+              <Button
+                variant="outline"
+                disabled={busy}
+                onClick={() => void run(async () => {
+                  flow.onEditingChange(false);
+                  await flow.chooseDefaultShortcut();
+                  setEditingShortcut(false);
+                })}
+              >
+                Use {shortcutKeyCaps(flow.defaultShortcut, isMacOS ? "darwin" : "windows").join(" + ")}
+              </Button>,
             ) : null}
             onChangeShortcut={() => setEditingShortcut(true)}
             onSkipAccessibility={next}
@@ -275,6 +300,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
               goTo("result");
             }}
             onSkip={skip}
+            paused={flow.isReportOpen}
           />
         );
         break;
@@ -373,24 +399,55 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             saving={flow.isSavingCompletion}
             onFinish={() => void flow.completeOnboarding(remembered ?? undefined)}
             onSeeCapabilities={() => void flow.completeOnboarding("capabilities")}
+            notice={stepNotice(
+              flow.onOpenAnyway
+                ? "Click Start using Voicetypr to try again, or open Voicetypr now. Until setup is saved, some things such as choosing a microphone may not work, and setup will show again next time."
+                : "Click Start using Voicetypr to try again.",
+              flow.onOpenAnyway ? (
+                <Button variant="outline" disabled={flow.isSavingCompletion} onClick={flow.onOpenAnyway}>
+                  Open Voicetypr anyway
+                </Button>
+              ) : null,
+            )}
           />
         );
         break;
     }
   }
 
+  // Help is always in the same place: the foot of the window, opposite Back, left of any skip link.
+  if (!flow.isEditingHotkey) {
+    frame.right = (
+      <div className="flex items-center gap-6">
+        <QuietButton className="py-1.5 font-normal" onClick={() => flow.onReportOpenChange(true)}>Report a problem</QuietButton>
+        {frame.right}
+      </div>
+    );
+  }
+
   const step = PROGRESS[currentStep];
   return (
-    <Frame
-      progress={frame.progress && step ? { done: step, total: TOTAL } : null}
-      chip={enteringKey || checkFailed || trialEnded ? null : chip}
-      onBack={frame.back}
-      backDisabled={busy || trialPending || flow.selectingRemote}
-      right={frame.right}
-      footer={frame.footer}
-    >
-      {frame.body}
-    </Frame>
+    <>
+      <Frame
+        progress={frame.progress && step ? { done: step, total: TOTAL } : null}
+        chip={enteringKey || checkFailed || trialEnded ? null : chip}
+        onBack={frame.back}
+        backDisabled={busy || trialPending || flow.selectingRemote}
+        right={frame.right}
+        footer={frame.footer}
+      >
+        {frame.body}
+      </Frame>
+      <Dialog open={flow.isReportOpen} onOpenChange={flow.onReportOpenChange}>
+        <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle>Report a problem</DialogTitle>
+            <DialogDescription>Tell us what happened. We never see your audio or transcripts.</DialogDescription>
+          </DialogHeader>
+          <ReportProblemSection formOnly />
+        </DialogContent>
+      </Dialog>
+    </>
   );
 };
 

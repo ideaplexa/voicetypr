@@ -82,6 +82,8 @@ export interface KeyValidationRules {
   maxKeys: number;
   requireModifier: boolean;
   requireModifierForMultiKey: boolean;
+  /** Only allow single keys that are never typed (mirrors the backend's set_global_shortcut rule). */
+  safeSingleKeyOnly?: boolean;
 }
 
 /**
@@ -161,6 +163,14 @@ export function validateKeyCombinationWithRules(
     };
   }
 
+  if (rules.safeSingleKeyOnly && parts.length === 1 && !isTypingSafeSingleKey(parts[0])) {
+    return {
+      valid: false,
+      error:
+        "That key can't be a hotkey on its own. Add Ctrl, Alt or Shift, or use a function key such as F9.",
+    };
+  }
+
   // Validate each key
   for (const key of parts) {
     if (!isValidKey(key)) {
@@ -169,6 +179,22 @@ export function validateKeyCombinationWithRules(
   }
 
   return { valid: true };
+}
+
+/**
+ * Single keys the backend accepts as a global shortcut: keys that never appear
+ * in normal typing (is_typing_safe_single_key in key_normalizer.rs).
+ */
+export function isTypingSafeSingleKey(key: string): boolean {
+  const functionKey = /^F(\d{1,2})$/.exec(key);
+  if (functionKey) {
+    const num = Number(functionKey[1]);
+    return num >= 1 && num <= 24;
+  }
+  if (key.startsWith("Numpad")) return true;
+  return ["Home", "End", "PageUp", "PageDown", "Insert", "Up", "Down", "Left", "Right"].includes(
+    key,
+  );
 }
 
 /**
