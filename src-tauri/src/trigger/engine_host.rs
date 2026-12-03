@@ -50,10 +50,9 @@ pub fn apply_engine_bindings<R: RecordingRuntime>(
                 // to no trigger is a silent failure waiting to happen — its id
                 // would vanish from the engine with no signal. Surface it.
                 log::warn!(
-                    "keytrigger: dropping binding '{}' ({:?}, shortcut={:?}) — no resolvable trigger; not installed",
+                    "keytrigger: dropping binding '{}' ({:?}) — no resolvable trigger; not installed",
                     binding.id,
                     binding.trigger_kind,
-                    binding.shortcut,
                 );
             }
         }
@@ -173,8 +172,8 @@ fn rebuild_bindings<R: RecordingRuntime>(app: &AppHandle<R>, generation: Option<
     }
     let settings = match crate::commands::shortcuts::read_shortcut_settings(app) {
         Ok(settings) => settings,
-        Err(error) => {
-            log::error!("keytrigger: failed to load shortcut settings: {}", error);
+        Err(_) => {
+            log::error!("keytrigger: failed to load shortcut settings: unreadable bindings");
             return;
         }
     };
@@ -265,11 +264,10 @@ fn plan_engine_bindings(
             if !binding.enabled {
                 return false;
             }
-            if let Err(error) = mapping::validate(binding) {
+            if mapping::validate(binding).is_err() {
                 log::warn!(
-                    "keytrigger: skipping invalid persisted binding '{}' at rebuild: {}",
-                    binding.id,
-                    error
+                    "keytrigger: skipping invalid persisted binding '{}' at rebuild: invalid trigger",
+                    binding.id
                 );
                 return false;
             }
