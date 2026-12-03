@@ -8,6 +8,7 @@ import type { OnboardingDesktopProps } from "./onboardingTypes";
 
 const {
   invokeMock,
+  checkShortcutMock,
   updateSettingsMock,
   onCompleteMock,
   onCompletionStartMock,
@@ -18,6 +19,7 @@ const {
   settingsView,
 } = vi.hoisted(() => ({
   invokeMock: vi.fn(),
+  checkShortcutMock: vi.fn(),
   updateSettingsMock: vi.fn(),
   onCompleteMock: vi.fn(),
   onCompletionStartMock: vi.fn(),
@@ -91,7 +93,8 @@ vi.mock("@/hooks/useAccessibilityPermission", () => ({
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke: (...args: unknown[]) => invokeMock(...args),
+  invoke: (...args: unknown[]) =>
+    args[0] === "check_recording_shortcut" ? checkShortcutMock(args[1]) : invokeMock(...args),
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -203,6 +206,7 @@ const finishSetup = async (user: User) => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  checkShortcutMock.mockImplementation(() => Promise.resolve({ ok: true }));
   localStorage.clear();
   Object.assign(permissionState, { microphone: "granted", accessibility: true });
   permissionState.requestMicrophone.mockResolvedValue(true);
@@ -1188,6 +1192,37 @@ describe("OnboardingDesktop", () => {
     );
     expect(screen.getByRole("radio", { name: /^hold to talk/i })).toHaveAttribute("aria-checked", "true");
     expect(screen.getByLabelText("Right ⌥")).toBeInTheDocument();
+  });
+
+  it("keeps the working shortcut when Continue saves a refused one", async () => {
+    const message = "Windows can miss a single key tap. Use Ctrl + Space or another two-key shortcut.";
+    checkShortcutMock.mockImplementation((args: { shortcut: { kind: string } }) =>
+      Promise.resolve(
+        args.shortcut.kind === "lone_modifier"
+          ? { ok: false, reason: "lone_modifier_unreliable", message, suggested: "Control+Space" }
+          : { ok: true },
+      ),
+    );
+    const user = userEvent.setup();
+    renderOnboarding();
+    await reachSetup(user);
+    await toShortcut(user);
+    await user.click(screen.getByRole("button", { name: /^Change$/ }));
+    await user.click(screen.getByTitle("Change hotkey"));
+    fireEvent.keyDown(window, { key: "Alt", code: "AltRight", altKey: true });
+    fireEvent.keyUp(window, { key: "Alt", code: "AltRight" });
+    await waitFor(() => expect(screen.getByTitle("Save hotkey")).not.toBeDisabled());
+    await user.click(screen.getByTitle("Save hotkey"));
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /save hotkey/i })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: /^back$/i }));
+    await user.click(screen.getByRole("button", { name: /^continue$/i }));
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Your shortcut" })).toBeInTheDocument();
+    expect(invokeMock).not.toHaveBeenCalledWith("set_global_shortcut", { shortcut: "" });
+    expect(invokeMock).not.toHaveBeenCalledWith("update_shortcut_settings", expect.anything());
   });
 
   it("starts the sharing choice unticked and saves it on completion", async () => {

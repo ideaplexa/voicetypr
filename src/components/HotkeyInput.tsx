@@ -9,7 +9,10 @@ import type { BareModifierSpec, HotkeyInputProps } from "./hotkey-input/types";
 
 export type { BareModifierSpec };
 
-export const HotkeyInput = React.memo(function HotkeyInput(props: HotkeyInputProps) {
+/** A lone modifier can be captured whenever the caller takes one (onBareModifier). */
+export const HotkeyInput = React.memo(function HotkeyInput(
+  props: Omit<HotkeyInputProps, "allowBareModifier">,
+) {
   const { value, placeholder, inline = false } = props;
   const {
     mode,
@@ -23,7 +26,7 @@ export const HotkeyInput = React.memo(function HotkeyInput(props: HotkeyInputPro
     handleEdit,
     editLabel,
     canSave,
-  } = useHotkeyCapture(props);
+  } = useHotkeyCapture({ ...props, allowBareModifier: props.onBareModifier !== undefined });
 
   if (inline) {
     return (

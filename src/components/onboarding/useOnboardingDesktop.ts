@@ -15,6 +15,7 @@ import { getCloudProviderByModel, isCloudEngine } from "@/lib/cloudProviders";
 import { createLogger } from "@/lib/logger";
 import { isMacOS } from "@/lib/platform";
 import { loadEffectivePrimaryShortcut } from "@/lib/primary-shortcut";
+import { loneModifierShortcut } from "@/hooks/useRecordingShortcutVerdict";
 import { findActivePrimaryBinding } from "@/lib/shortcut-display";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -23,6 +24,7 @@ import type { ScreenId } from "@/components/navigation";
 import type {
   ModifierKind,
   ModifierSide,
+  RecordingShortcutVerdict,
   ShortcutBinding,
   ShortcutSettings,
 } from "@/types/shortcuts";
@@ -37,7 +39,11 @@ const log = createLogger("onboarding");
 
 // Backend errors come back from invoke() as plain strings that may carry key
 // names or file details, so only a coarse kind is logged and shown.
+/** The backend rule refused the shortcut; its message is the user's reason. */
+class ShortcutRefused extends Error {}
+
 function describeSaveError(error: unknown): { kind: string; message: string } {
+  if (error instanceof ShortcutRefused) return { kind: "refused", message: error.message };
   const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
   if (/^Invalid (key combination|shortcut format|hotkey)|modifier-only|Escape is reserved/.test(raw)) {
     return { kind: "invalid_key", message: "Voicetypr can’t use that key as a shortcut." };
@@ -607,6 +613,15 @@ export function useOnboardingDesktop({
   const ONBOARDING_HOLD_ID = "onboarding-primary-hold";
 
   const saveHotkeySettings = async () => {
+    // Ask the rule before any write, so a refused shortcut never clears the working one.
+    if (capturedBareModifier || hotkey) {
+      const verdict = await invoke<RecordingShortcutVerdict>("check_recording_shortcut", {
+        shortcut: capturedBareModifier
+          ? loneModifierShortcut(capturedBareModifier, holdToTalk)
+          : { kind: "combo", shortcut: hotkey },
+      });
+      if (!verdict.ok) throw new ShortcutRefused(verdict.message);
+    }
     if (capturedBareModifier) {
       // ── Bare modifier path ────────────────────────────────────────────
       // 1. Unregister (and clear) any existing primary global shortcut.

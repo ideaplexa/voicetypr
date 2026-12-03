@@ -1240,10 +1240,14 @@ pub async fn set_global_shortcut(app: AppHandle, shortcut: String) -> Result<(),
 
     let normalized_shortcut = normalize_shortcut_keys(&shortcut);
     if !normalized_shortcut.is_empty() {
-        validate_key_combination_allowing_safe_single_key(&normalized_shortcut)
-            .map_err(|e| format!("Invalid key combination: {}", e))?;
-        crate::trigger::mapping::parse_combo(&normalized_shortcut)
-            .map_err(|_| "Invalid shortcut format".to_string())?;
+        use crate::trigger::policy::{recording_shortcut_verdict, Platform, RecordingShortcut};
+        recording_shortcut_verdict(
+            &RecordingShortcut::Combo {
+                shortcut: normalized_shortcut,
+            },
+            Platform::current(),
+        )
+        .into_result()?;
     }
 
     let store = app.store("settings").map_err(|e| {

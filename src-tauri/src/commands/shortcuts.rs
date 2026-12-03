@@ -448,6 +448,26 @@ pub async fn set_primary_recording_shortcut(
     app: AppHandle,
     request: SetPrimaryRecordingShortcutRequest,
 ) -> Result<EffectivePrimaryShortcut, String> {
+    use crate::trigger::policy::{
+        recording_shortcut_verdict, Gesture, Platform, RecordingShortcut,
+    };
+    let shortcut = match request.kind {
+        PrimaryShortcutKind::Combo => RecordingShortcut::Combo {
+            shortcut: request.value.clone(),
+        },
+        PrimaryShortcutKind::BareModifier => {
+            let spec = parse_modifier(&request.value)?;
+            RecordingShortcut::LoneModifier {
+                modifier: spec.modifier,
+                side: spec.side,
+                gesture: match request.mode {
+                    PrimaryShortcutMode::Hold => Gesture::Hold,
+                    PrimaryShortcutMode::Toggle => Gesture::Tap,
+                },
+            }
+        }
+    };
+    recording_shortcut_verdict(&shortcut, Platform::current()).into_result()?;
     let store = app.store("settings").map_err(|e| e.to_string())?;
     let old_hotkey = store
         .get("hotkey")
@@ -512,6 +532,11 @@ pub fn update_shortcut_settings(
     app: AppHandle,
     settings: ShortcutSettings,
 ) -> Result<ShortcutSettings, String> {
+    crate::trigger::policy::check_recording_bindings(
+        &settings.bindings,
+        &load_shortcut_settings(&app)?.bindings,
+        crate::trigger::policy::Platform::current(),
+    )?;
     let existing = current_existing_shortcuts(&app);
     let prepared = prepare_shortcut_settings(settings, &existing)?;
     let sanitized = ShortcutSettings {

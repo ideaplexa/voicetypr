@@ -1,7 +1,6 @@
 import type { BareModifierSpec } from "@/components/HotkeyInput";
 import type { SavedConnection } from "@/components/RemoteServerCard";
 import type { useModelManagement } from "@/hooks/useModelManagement";
-import { ValidationPresets } from "@/lib/keyboard-normalizer";
 import { isMacOS } from "@/lib/platform";
 import type { ScreenId } from "@/components/navigation";
 import type { LicenseStatus, TrialStartError } from "@/types";
@@ -82,13 +81,6 @@ export const isRemoteServerOnline = (server?: SavedConnection | null) =>
 
 export const sourceLabel = (sourceType: SourceType) =>
   sourceType === "local" ? "Local setup" : sourceType === "cloud" ? "Cloud setup" : "Remote setup";
-
-export const ONBOARDING_HOTKEY_VALIDATION = ValidationPresets.custom({
-  minKeys: 1,
-  requireModifier: false,
-  requireModifierForMultiKey: true,
-  safeSingleKeyOnly: true,
-});
 
 /** Format a bare modifier spec as a short human-readable label, e.g. "Right ⌥". */
 export function formatBareModifierLabel({ modifier, side }: BareModifierSpec): string {
