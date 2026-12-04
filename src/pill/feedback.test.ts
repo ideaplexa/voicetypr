@@ -175,6 +175,23 @@ describe('live recording warnings', () => {
     h.emit('dictation-note-withdraw', { generation: 1, kind: 'mic_silent_live' }); await h.settle();
     expect(h.get('.feedback-card')).toBeNull(); h.destroy();
   });
+  it('shows Preparing Parakeet only while its take transcribes, and drops it with the take', async () => {
+    const h = pillHarness(); await h.settle(); h.context(); h.emit('recording-started'); await h.settle(1000);
+    h.emit('dictation-note', { generation: 1, kind: 'parakeet_preparing' }); await h.settle();
+    expect(h.get('[data-key="parakeet_preparing:1"]')).toBeNull();
+    h.emit('transcription-started'); await h.settle();
+    h.emit('dictation-note', { generation: 1, kind: 'parakeet_preparing' }); await h.settle(120_000);
+    expect(h.get('[data-key="parakeet_preparing:1"]')).not.toBeNull();
+    h.emit('paste-outcome', { outcome: 'pasted', words: 12, polished: false }); await h.settle();
+    expect(h.get('[data-key="parakeet_preparing:1"]')).toBeNull();
+    h.emit('dictation-note', { generation: 1, kind: 'parakeet_preparing' }); await h.settle();
+    expect(h.get('[data-key="parakeet_preparing:1"]')).toBeNull(); h.destroy();
+  });
+  it('accepts Preparing Parakeet in a pill that opened mid-transcription', async () => {
+    const h = pillHarness({}, { state: 'transcribing', error: null, generation: 4 } as never); await h.settle();
+    h.emit('dictation-note', { generation: 4, kind: 'parakeet_preparing' }); await h.settle();
+    expect(h.get('[data-key="parakeet_preparing:4"]')).not.toBeNull(); h.destroy();
+  });
   for (const end of ['stop', 'cancel', 'paste'] as const) it(`drops live warnings on ${end}, retaining post-take digital-zero feedback`, async () => {
     const h = pillHarness(); await h.settle(); h.context(); h.emit('recording-started'); await h.settle(1000);
     h.emit('dictation-note', { generation: 1, kind: 'mic_silent_live' }); await h.settle();

@@ -397,7 +397,7 @@ async fn run_with_policy(
         .unwrap_or(input_path);
 
     let budget = watchdog_budget_for(attempt_path, &request.timeout)
-        .map(|budget| budget + preparation_allowance(active));
+        .map(|budget| budget + preparation_allowance(active, &request.timeout));
 
     match active {
         // Cloud is network IO: an async timeout that drops the in-flight future is
@@ -571,8 +571,10 @@ async fn tell_if_slow<T>(
     tokio::pin!(work);
     let mut check =
         tokio::time::interval_at(tokio::time::Instant::now() + after, Duration::from_secs(1));
+    check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
+            biased;
             output = &mut work => return output,
             _ = check.tick() => if is_slow() { break; },
         }
@@ -583,8 +585,11 @@ async fn tell_if_slow<T>(
 
 /// A cold Parakeet load (the Neural Engine compile) may run inside a dictation's
 /// budget, so the watchdog leaves room for one full load on top of the decode.
-fn preparation_allowance(active: &ActiveEngineSelection) -> Duration {
-    if cfg!(target_os = "macos") && matches!(active, ActiveEngineSelection::Parakeet { .. }) {
+fn preparation_allowance(active: &ActiveEngineSelection, policy: &TimeoutPolicy) -> Duration {
+    if cfg!(target_os = "macos")
+        && matches!(policy, TimeoutPolicy::Interactive)
+        && matches!(active, ActiveEngineSelection::Parakeet { .. })
+    {
         Duration::from_secs(crate::parakeet::messages::LOAD_MODEL_TIMEOUT_SECS)
     } else {
         Duration::ZERO
@@ -1258,7 +1263,11 @@ mod tests {
             model_name: "parakeet-tdt-0.6b-v3".to_string(),
         };
         let budget = super::transcription_watchdog_budget(Some(5_000))
-            + super::preparation_allowance(&parakeet);
+            + super::preparation_allowance(&parakeet, &TimeoutPolicy::Interactive);
         assert!(budget > measured_compile * 2 + std::time::Duration::from_secs(60));
+        assert_eq!(
+            super::preparation_allowance(&parakeet, &TimeoutPolicy::Upload),
+            std::time::Duration::ZERO
+        );
     }
 }

@@ -571,6 +571,8 @@ impl ParakeetSidecar {
 /// including when the whole task is aborted (Escape), retires the child so no
 /// later request can read this request's late output.
 struct HeldSlot {
+    /// Declared before `guard` so the load marker clears before the slot is released.
+    loading: Option<LoadingModel>,
     guard: OwnedRwLockWriteGuard<Option<ParakeetSidecar>>,
     armed: bool,
 }
@@ -724,9 +726,9 @@ impl ParakeetClient {
                 })
             }
         };
-        let _loading = matches!(command, ParakeetCommand::LoadModel { .. })
-            .then(|| LoadingModel::start(&self.loading_model));
         let held = Arc::new(tokio::sync::Mutex::new(Some(HeldSlot {
+            loading: matches!(command, ParakeetCommand::LoadModel { .. })
+                .then(|| LoadingModel::start(&self.loading_model)),
             guard,
             armed: false,
         })));
@@ -1188,11 +1190,35 @@ mod tests {
             let (_events, rx) = tokio::sync::mpsc::channel(1);
             *client.inner.write().await = Some(ParakeetSidecar { rx, child: None });
             drop(HeldSlot {
+                loading: None,
                 guard: client.inner.clone().write_owned().await,
                 armed,
             });
             assert_eq!(client.inner.read().await.is_some(), kept);
         }
+    }
+
+    #[tokio::test]
+    async fn the_next_holder_never_sees_a_finished_load_as_running() {
+        use super::{HeldSlot, LoadingModel, ParakeetClient};
+        let client = std::sync::Arc::new(ParakeetClient::new("unused"));
+        let load = HeldSlot {
+            loading: Some(LoadingModel::start(&client.loading_model)),
+            guard: client.inner.clone().write_owned().await,
+            armed: false,
+        };
+        assert!(client.is_loading_model());
+        let next = {
+            let client = client.clone();
+            tokio::spawn(async move {
+                let _slot = client.inner.clone().write_owned().await;
+                client.is_loading_model()
+            })
+        };
+
+        drop(load);
+
+        assert!(!next.await.unwrap());
     }
 
     #[tokio::test(start_paused = true)]
