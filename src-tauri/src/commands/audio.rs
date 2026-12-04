@@ -1065,6 +1065,36 @@ static IN_FLIGHT_TRANSCRIPTION_AUDIO: Lazy<Mutex<Option<(u64, PathBuf)>>> =
 /// Record the audio path the in-flight transcription task owns for this
 /// generation, so a `cancel_recording` that aborts that task can still delete
 /// the file.
+/// A stop claims the transcription slots only while its take is current and
+/// uncancelled. A current take that cannot claim is published Idle here, so it
+/// is never stranded in Stopping whatever set the cancel flag.
+pub(crate) fn claim_transcription<R: crate::commands::recording_runtime::RecordingRuntime>(
+    app: &AppHandle<R>,
+    generation: u64,
+    audio_path: &Path,
+) -> bool {
+    let app_state = app.state::<AppState>();
+    let claimed = app_state
+        .pending_start
+        .with_current(generation, || {
+            let owned = !app_state.is_cancellation_requested();
+            if owned {
+                set_in_flight_transcription_audio(generation, audio_path.to_path_buf());
+            }
+            owned
+        })
+        .unwrap_or(false);
+    if !claimed {
+        update_recording_state_for(
+            app,
+            Some(TakeId::new(generation)),
+            RecordingState::Idle,
+            None,
+        );
+    }
+    claimed
+}
+
 pub(crate) fn set_in_flight_transcription_audio(generation: u64, path: PathBuf) {
     if let Ok(mut guard) = IN_FLIGHT_TRANSCRIPTION_AUDIO.lock() {
         *guard = Some((generation, path));
@@ -2410,7 +2440,7 @@ mod tests {
     use crate::{AppState, RecordingState};
     use reqwest::StatusCode;
     use std::fs;
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use tauri::{Listener, Manager};
 
@@ -2500,90 +2530,83 @@ mod tests {
 
     #[test]
     fn pending_stop_during_readiness_wait_is_consumed_once_without_cue() {
-        let pending = std::sync::atomic::AtomicBool::new(false);
         let requested = std::sync::Mutex::new(None);
         let first_requested = std::time::Instant::now();
         assert!(!queue_stop_during_start(
             crate::RecordingState::Idle,
-            &pending,
             &requested,
+            7,
             first_requested,
             || crate::RecordingState::Idle,
         ));
         assert!(queue_stop_during_start(
             crate::RecordingState::Starting,
-            &pending,
             &requested,
+            7,
             first_requested,
             || crate::RecordingState::Starting,
         ));
-        let first_stop = consume_pending_stop_after_start(&pending, &requested);
+        let first_stop = consume_pending_stop_after_start(&requested, 7);
         assert_eq!(first_stop, Some(first_requested));
         assert!(!recording_started_cue_eligible(
             first_stop.is_some(),
             RecordingState::Recording,
             false
         ));
-        assert!(consume_pending_stop_after_start(&pending, &requested).is_none());
+        assert!(consume_pending_stop_after_start(&requested, 7).is_none());
         assert!(requested.lock().unwrap().is_none());
     }
 
     #[test]
     fn queued_stop_keeps_first_request_timestamp() {
-        let pending = AtomicBool::new(false);
         let requested = std::sync::Mutex::new(None);
         let first = std::time::Instant::now();
         let second = first + std::time::Duration::from_millis(20);
         assert!(queue_stop_during_start(
             RecordingState::Starting,
-            &pending,
             &requested,
+            7,
             first,
             || RecordingState::Starting
         ));
         assert!(queue_stop_during_start(
             RecordingState::Starting,
-            &pending,
             &requested,
+            7,
             second,
             || RecordingState::Starting
         ));
-        assert_eq!(
-            consume_pending_stop_after_start(&pending, &requested),
-            Some(first)
-        );
+        assert_eq!(consume_pending_stop_after_start(&requested, 7), Some(first));
     }
 
     #[test]
     fn stop_reclaims_flag_when_start_consumed_before_stop_queued() {
-        let pending = AtomicBool::new(false);
         let requested = std::sync::Mutex::new(None);
         // Start transitions and consumes an empty flag after stop's first read.
         let initial_state = RecordingState::Starting;
-        assert!(consume_pending_stop_after_start(&pending, &requested).is_none());
+        assert!(consume_pending_stop_after_start(&requested, 7).is_none());
         assert!(!queue_stop_during_start(
             initial_state,
-            &pending,
             &requested,
+            7,
             std::time::Instant::now(),
             || { RecordingState::Recording }
         ));
-        assert!(!pending.load(Ordering::SeqCst));
+        assert!(requested.lock().unwrap().is_none());
     }
 
     #[test]
     fn stop_returns_when_start_consumes_queued_flag() {
-        let pending = AtomicBool::new(false);
         let requested = std::sync::Mutex::new(None);
         let mut consumed = false;
         assert!(queue_stop_during_start(
             RecordingState::Starting,
-            &pending,
             &requested,
+            7,
             std::time::Instant::now(),
             || {
                 // Start transitions, then consumes the flag before stop's reread.
-                consumed = consume_pending_stop_after_start(&pending, &requested).is_some();
+                consumed = consume_pending_stop_after_start(&requested, 7).is_some();
                 RecordingState::Recording
             },
         ));
@@ -2593,7 +2616,43 @@ mod tests {
             RecordingState::Recording,
             false
         ));
-        assert!(!pending.load(Ordering::SeqCst));
+        assert!(requested.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_stale_queued_stop_is_never_consumed_by_the_next_take() {
+        let requested = std::sync::Mutex::new(None);
+        // B published and cleared; A's late stop still saw Starting and queues.
+        assert!(queue_stop_during_start(
+            RecordingState::Starting,
+            &requested,
+            7,
+            std::time::Instant::now(),
+            || RecordingState::Starting,
+        ));
+        assert!(consume_pending_stop_after_start(&requested, 8).is_none());
+        assert!(requested.lock().unwrap().is_none());
+
+        // A's stop cannot replace B's own queued stop either.
+        let b_stop = std::time::Instant::now();
+        assert!(queue_stop_during_start(
+            RecordingState::Starting,
+            &requested,
+            8,
+            b_stop,
+            || RecordingState::Starting,
+        ));
+        assert!(queue_stop_during_start(
+            RecordingState::Starting,
+            &requested,
+            7,
+            std::time::Instant::now(),
+            || RecordingState::Recording,
+        ));
+        assert_eq!(
+            consume_pending_stop_after_start(&requested, 8),
+            Some(b_stop)
+        );
     }
 
     #[test]
@@ -4738,14 +4797,10 @@ pub(super) async fn validate_recording_requirements(app: &AppHandle) -> Result<(
 }
 
 pub(crate) fn clear_pending_stop_after_start(app_state: &AppState) {
-    let mut requested = app_state
+    *app_state
         .pending_stop_requested
         .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    app_state
-        .pending_stop_after_start
-        .store(false, AtomicOrdering::SeqCst);
-    *requested = None;
+        .unwrap_or_else(|error| error.into_inner()) = None;
 }
 
 fn recording_started_cue_eligible(
@@ -4756,20 +4811,23 @@ fn recording_started_cue_eligible(
     !pending_stop_consumed && state == RecordingState::Recording && !generation_is_stale
 }
 
+/// A queued stop is consumed only by the take it was queued for; another
+/// take's queued stop is dropped, never applied.
 fn consume_pending_stop_after_start(
-    pending: &AtomicBool,
-    requested: &Mutex<Option<Instant>>,
+    requested: &Mutex<Option<(u64, Instant)>>,
+    generation: u64,
 ) -> Option<Instant> {
-    let mut requested = requested.lock().unwrap_or_else(|error| error.into_inner());
-    pending
-        .swap(false, AtomicOrdering::SeqCst)
-        .then(|| requested.take().unwrap_or_else(Instant::now))
+    let (owner, stop_requested) = requested
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take()?;
+    (owner == generation).then_some(stop_requested)
 }
 
 pub(crate) fn queue_stop_during_start(
     state: RecordingState,
-    pending: &AtomicBool,
-    requested: &Mutex<Option<Instant>>,
+    requested: &Mutex<Option<(u64, Instant)>>,
+    generation: u64,
     stop_requested: Instant,
     read_state: impl FnOnce() -> RecordingState,
 ) -> bool {
@@ -4777,19 +4835,20 @@ pub(crate) fn queue_stop_during_start(
         return false;
     }
     {
-        let mut first_requested = requested.lock().unwrap_or_else(|error| error.into_inner());
-        first_requested.get_or_insert(stop_requested);
-        pending.store(true, AtomicOrdering::SeqCst);
+        let mut queued = requested.lock().unwrap_or_else(|error| error.into_inner());
+        if queued.is_none_or(|(owner, _)| owner < generation) {
+            *queued = Some((generation, stop_requested));
+        }
     }
-    // Start publishes Recording before consuming this flag. If it already
-    // crossed both steps, reclaim our flag and stop normally; otherwise start
+    // Start publishes Recording before consuming the queued stop. If it already
+    // crossed both steps, reclaim our stop and stop normally; otherwise start
     // owns the queued stop and must dispatch it without our stop guard held.
     if read_state() == RecordingState::Starting {
         return true;
     }
-    let mut first_requested = requested.lock().unwrap_or_else(|error| error.into_inner());
-    if pending.swap(false, AtomicOrdering::SeqCst) {
-        *first_requested = None;
+    let mut queued = requested.lock().unwrap_or_else(|error| error.into_inner());
+    if queued.is_some_and(|(owner, _)| owner == generation) {
+        *queued = None;
         false
     } else {
         true
@@ -5380,8 +5439,8 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
             Some(start_permit.pending_stop(
                 &app,
                 consume_pending_stop_after_start(
-                    &app_state.pending_stop_after_start,
                     &app_state.pending_stop_requested,
+                    recording_generation,
                 ),
             ))
         })
@@ -5547,8 +5606,7 @@ async fn stop_recording_with_mode_at(
     if expected_generation.is_none() && app_state.pending_start.cancel() {
         return Ok(String::new());
     }
-    let state_before_queue = app_state.get_current_state();
-    let task_generation = app_state.pending_start.current_generation();
+    let (task_generation, state_before_queue) = app_state.pending_start.current_take(&app_state);
     stop_take(
         app,
         state,
@@ -5585,8 +5643,8 @@ pub(crate) async fn stop_take(
     crate::context_capture::stop(task_generation);
     if queue_stop_during_start(
         state_before_queue,
-        &app_state.pending_stop_after_start,
         &app_state.pending_stop_requested,
+        task_generation,
         stop_requested,
         || app_state.get_current_state(),
     ) {
@@ -6462,17 +6520,7 @@ pub(crate) async fn stop_take(
     // here would let a stale stop adopt a newer recording's generation.
     // A cancelled or replaced take never claims the transcription slots: after
     // Cancel a newer take's stop may run beside this one.
-    let claimed = app_state
-        .pending_start
-        .with_current(task_generation, || {
-            let owned = !app_state.is_cancellation_requested();
-            if owned {
-                set_in_flight_transcription_audio(task_generation, audio_path_clone.clone());
-            }
-            owned
-        })
-        .unwrap_or(false);
-    if !claimed {
+    if !claim_transcription(&app, task_generation, &audio_path_clone) {
         log::info!("Stop no longer owns its take; skipping transcription");
         let _ = std::fs::remove_file(&audio_path_clone);
         finalizer.settled();

@@ -311,7 +311,7 @@ fn a_stop_snapshots_its_take_in_the_publication_lock_body() {
     };
     publishing.recv().unwrap();
 
-    let snapshot = state.pending_start.current_generation();
+    let (snapshot, _) = state.pending_start.current_take(&state);
     let newer = start.join().unwrap();
 
     assert_ne!(older, newer);
@@ -326,5 +326,36 @@ fn a_stop_snapshots_its_take_in_the_publication_lock() {
     isolated(
         "a_stop_snapshots_its_take_in_the_publication_lock",
         a_stop_snapshots_its_take_in_the_publication_lock_body,
+    );
+}
+
+fn a_current_take_that_cannot_claim_is_never_stranded_in_stopping_body() {
+    use crate::commands::audio::claim_transcription;
+    let app = mock_app();
+    let state = app.state::<AppState>();
+    let owner = publish(app.handle()).unwrap().unwrap();
+    drive_to(&state, RecordingState::Stopping);
+    // A stray writer (e.g. an older take's watchdog) set the shared flag.
+    state.request_cancellation();
+    let audio = std::path::Path::new("take.wav");
+
+    assert!(!claim_transcription(app.handle(), owner, audio));
+    assert_eq!(state.get_current_state(), RecordingState::Idle);
+
+    // A stale take's failed claim leaves the current take alone.
+    state.clear_cancellation();
+    let current = publish(app.handle()).unwrap().unwrap();
+    drive_to(&state, RecordingState::Stopping);
+    state.request_cancellation();
+    assert!(!claim_transcription(app.handle(), owner, audio));
+    assert_eq!(current_recording_generation(), current);
+    assert_eq!(state.get_current_state(), RecordingState::Stopping);
+}
+
+#[test]
+fn a_current_take_that_cannot_claim_is_never_stranded_in_stopping() {
+    isolated(
+        "a_current_take_that_cannot_claim_is_never_stranded_in_stopping",
+        a_current_take_that_cannot_claim_is_never_stranded_in_stopping_body,
     );
 }

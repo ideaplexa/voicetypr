@@ -54,8 +54,8 @@ pub struct AppState {
     pub engine_bindings: Arc<Mutex<Vec<crate::trigger::EngineBinding>>>,
     pub should_cancel_recording: Arc<AtomicBool>,
     pub stop_in_flight: Arc<std::sync::atomic::AtomicU64>,
-    pub pending_stop_after_start: Arc<AtomicBool>,
-    pub pending_stop_requested: Arc<Mutex<Option<Instant>>>,
+    /// A stop queued during Starting: the take it targets and when it was pressed.
+    pub pending_stop_requested: Arc<Mutex<Option<(u64, Instant)>>>,
     pub(crate) capture_interrupts: crate::recording::secure_input::CaptureInterrupts,
     pub esc_pressed_once: Arc<AtomicBool>,
     pub esc_timeout_handle: Arc<Mutex<Option<tauri::async_runtime::JoinHandle<()>>>>,
@@ -96,7 +96,6 @@ impl AppState {
             engine_bindings: Arc::new(Mutex::new(Vec::new())),
             should_cancel_recording: Arc::new(AtomicBool::new(false)),
             stop_in_flight: crate::commands::audio::StopInFlightGuard::flag(),
-            pending_stop_after_start: Arc::new(AtomicBool::new(false)),
             pending_stop_requested: Arc::new(Mutex::new(None)),
             capture_interrupts: Default::default(),
             esc_pressed_once: Arc::new(AtomicBool::new(false)),
