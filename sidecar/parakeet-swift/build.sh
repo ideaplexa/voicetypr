@@ -31,6 +31,25 @@ done
 
 echo "📦 Build configuration: $BUILD_CONFIG"
 
+# PARAKEET_SWIFT_SCRATCH (optional) moves SwiftPM's build products and TMPDIR
+# out of the checkout; unset keeps .build and .tmp beside this script.
+# A relative value is taken relative to this script's directory.
+SCRATCH_ARGS=()
+if [ -n "${PARAKEET_SWIFT_SCRATCH:-}" ]; then
+    case "$PARAKEET_SWIFT_SCRATCH" in
+        /*) SCRATCH_DIR="$PARAKEET_SWIFT_SCRATCH" ;;
+        *) SCRATCH_DIR="$SCRIPT_DIR/$PARAKEET_SWIFT_SCRATCH" ;;
+    esac
+    SCRATCH_ARGS=(--scratch-path "$SCRATCH_DIR")
+    TMP_DIR="$SCRATCH_DIR/.tmp"
+    if [ "$CLEAN_BUILD" = true ]; then
+        echo "❌ --clean does not delete PARAKEET_SWIFT_SCRATCH ($SCRATCH_DIR); remove that folder yourself"
+        exit 1
+    fi
+else
+    TMP_DIR="$SCRIPT_DIR/.tmp"
+fi
+
 # Keep SwiftPM build products by default so local builds are incremental.
 if [ "$CLEAN_BUILD" = true ]; then
     echo "🧹 Cleaning SwiftPM build products..."
@@ -38,13 +57,13 @@ if [ "$CLEAN_BUILD" = true ]; then
 fi
 
 # Keep Swift scratch space on this volume instead of the system disk.
-export TMPDIR="$SCRIPT_DIR/.tmp"
+export TMPDIR="$TMP_DIR"
 mkdir -p "$TMPDIR"
 
 # Build Swift package
 echo "🏗️  Compiling Swift package..."
 cd "$SCRIPT_DIR"
-swift build -c "$BUILD_CONFIG"
+swift build -c "$BUILD_CONFIG" ${SCRATCH_ARGS[@]+"${SCRATCH_ARGS[@]}"}
 
 # Create dist directory
 mkdir -p "$DIST_DIR"
@@ -77,7 +96,7 @@ echo "🖥️  Target triple: $TARGET_TRIPLE"
 # Copy binary with correct name for Tauri
 # Ask the active SwiftPM build system where it wrote this configuration.
 # Swift Build can leave older .build/debug or .build/release products in place.
-BIN_DIR=$(swift build -c "$BUILD_CONFIG" --show-bin-path)
+BIN_DIR=$(swift build -c "$BUILD_CONFIG" ${SCRATCH_ARGS[@]+"${SCRATCH_ARGS[@]}"} --show-bin-path)
 BUILD_PATH="$BIN_DIR/ParakeetSidecar"
 
 if [ ! -f "$BUILD_PATH" ]; then
