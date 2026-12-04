@@ -287,7 +287,8 @@ pub(crate) fn effective_primary(
         };
     }
     EffectivePrimaryShortcut {
-        hotkey: Some(FALLBACK_PRIMARY.to_string()),
+        hotkey: crate::trigger::mapping::fallback_primary_allowed(hotkey, bindings)
+            .then(|| FALLBACK_PRIMARY.to_string()),
         binding: None,
         mode: if recording_mode == "push_to_talk" {
             "hold"

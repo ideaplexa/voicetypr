@@ -301,7 +301,13 @@ fn plan_engine_bindings(
     // combo so the user always has a way to start recording.
     let combo_owns_primary = mapping::combo_is_authoritative(hotkey);
     let has_bare_modifier_primary = bindings.iter().any(mapping::records_as_lone_modifier);
-    if combo_owns_primary || !has_bare_modifier_primary {
+    let fallback_allowed = mapping::fallback_primary_allowed(hotkey, persisted);
+    if !combo_owns_primary && !has_bare_modifier_primary && !fallback_allowed {
+        log::warn!(
+            "keytrigger: no recording shortcut installed: reason=fallback_taken_by_custom_binding"
+        );
+    }
+    if combo_owns_primary || (!has_bare_modifier_primary && fallback_allowed) {
         // Default-combo fallback: if the stored hotkey is empty/blank and there
         // is no bare-modifier primary either, the user would otherwise be left
         // with NO way to start recording by hotkey. The retired

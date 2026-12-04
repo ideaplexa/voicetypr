@@ -7,6 +7,7 @@ use keytrigger::{KeySpec, ModSet, Modifier, NamedKey, Side, TapKey, Trigger};
 use crate::commands::key_normalizer::normalize_shortcut_keys;
 use crate::commands::shortcuts::{
     ModifierKind, ShortcutAction, ShortcutBinding, ShortcutTrigger, SideKind, TriggerKind,
+    FALLBACK_PRIMARY,
 };
 
 /// Max single-press duration that still counts as an isolated tap.
@@ -153,6 +154,21 @@ pub(crate) fn is_onboarding_primary_id(id: &str) -> bool {
 }
 
 pub(crate) const ONBOARDING_PRIMARY_ID: &str = "onboarding-primary-hold";
+
+/// Whether the default combo may stand in for a primary that cannot record.
+/// An empty hotkey always falls back. A malformed one falls back only when no
+/// enabled custom binding already uses the default chord, so the fallback
+/// never makes another action start recording too. The engine planner and the
+/// Recording page's resolver both ask this.
+pub(crate) fn fallback_primary_allowed(hotkey: &str, bindings: &[ShortcutBinding]) -> bool {
+    hotkey.trim().is_empty()
+        || !bindings.iter().any(|binding| {
+            binding.enabled
+                && binding.trigger_kind == TriggerKind::Combo
+                && validate(binding).is_ok()
+                && same_shortcut(&binding.shortcut, FALLBACK_PRIMARY)
+        })
+}
 
 /// An enabled lone-modifier recording binding the engine can install. The
 /// engine planner and the Recording page's resolver both ask this.

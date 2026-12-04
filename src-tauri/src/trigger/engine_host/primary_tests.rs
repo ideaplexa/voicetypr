@@ -331,6 +331,22 @@ struct Case {
 enum Shown {
     Combo(&'static str, &'static str),
     Binding(&'static str, &'static str),
+    Nothing,
+}
+
+const PASTE: &str = "paste-last";
+
+fn paste_on_default_chord() -> ShortcutBinding {
+    ShortcutBinding {
+        id: PASTE.to_string(),
+        action: ShortcutAction::PasteLastTranscription,
+        shortcut: FALLBACK_PRIMARY.to_string(),
+        trigger: ShortcutTrigger::Pressed,
+        enabled: true,
+        allow_risky_combo: false,
+        trigger_kind: TriggerKind::Combo,
+        modifier: None,
+    }
 }
 
 /// What the Recording page shows (`effective_primary`) must be what the engine
@@ -455,6 +471,22 @@ fn shown_primary_matches_installed_bindings_for_every_stored_combination() {
             also_records: vec![],
         },
         Case {
+            name: "combo that cannot install, custom action on the default chord",
+            hotkey: Some("CommandOrControl+NotAKey"),
+            recording_mode: "toggle",
+            bindings: vec![paste_on_default_chord()],
+            shown: Shown::Nothing,
+            also_records: vec![],
+        },
+        Case {
+            name: "empty hotkey, custom action on the default chord",
+            hotkey: Some(""),
+            recording_mode: "toggle",
+            bindings: vec![paste_on_default_chord()],
+            shown: Shown::Combo(FALLBACK_PRIMARY, "toggle"),
+            also_records: vec![],
+        },
+        Case {
             name: "empty hotkey, onboarding row missing its modifier",
             hotkey: Some(""),
             recording_mode: "toggle",
@@ -528,6 +560,11 @@ fn shown_primary_matches_installed_bindings_for_every_stored_combination() {
                 );
                 id
             }
+            Shown::Nothing => {
+                assert!(effective.hotkey.is_none(), "{}", case.name);
+                assert!(effective.binding.is_none(), "{}", case.name);
+                ""
+            }
         };
 
         let also: Vec<&str> = installed
@@ -537,5 +574,34 @@ fn shown_primary_matches_installed_bindings_for_every_stored_combination() {
             .filter(|id| *id != shown_id)
             .collect();
         assert_eq!(also, case.also_records, "{}", case.name);
+    }
+}
+
+/// A malformed stored combo must not hand the default chord to recording when
+/// a custom action already owns it; an empty hotkey keeps the release's
+/// fallback and installs both.
+#[test]
+fn default_fallback_yields_to_a_custom_action_only_for_a_malformed_hotkey() {
+    let bindings = vec![paste_on_default_chord()];
+    for (hotkey, primary_installed) in [("CommandOrControl+NotAKey", false), ("", true)] {
+        let (installed, _) =
+            plan_engine_bindings(&bindings, hotkey, RecordingMode::Toggle, false, None, false);
+        let ids: Vec<&str> = installed
+            .iter()
+            .map(|binding| binding.id.as_str())
+            .collect();
+        assert!(ids.contains(&PASTE), "{hotkey:?}: {ids:?}");
+        assert_eq!(
+            ids.contains(&"primary"),
+            primary_installed,
+            "{hotkey:?}: {ids:?}"
+        );
+        let shown = effective_primary(hotkey, "toggle", &bindings);
+        assert_eq!(
+            shown.hotkey.as_deref(),
+            primary_installed.then_some(FALLBACK_PRIMARY),
+            "{hotkey:?}"
+        );
+        assert!(shown.binding.is_none(), "{hotkey:?}");
     }
 }
