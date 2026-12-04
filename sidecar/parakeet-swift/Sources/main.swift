@@ -1634,6 +1634,18 @@ struct ParakeetSidecar {
                     await deleteSelectedModel(model, encoder: encoder)
 
                 case "transcribe":
+                    if json["model_id"] != nil || json["model_version"] != nil {
+                        guard let model = parseSupportedModel(
+                            modelId: json["model_id"],
+                            modelVersion: json["model_version"]
+                        ) else {
+                            sendError("invalid_model", message: "Unsupported Parakeet model", encoder: encoder)
+                            continue
+                        }
+                        guard await ensureSelectedModelLoaded(model, forceDownload: false, encoder: encoder) else {
+                            continue
+                        }
+                    }
                     if let audioPath = json["audio_path"] as? String {
                         let language = json["language"] as? String
                         let translateToEnglish = json["translate_to_english"] as? Bool ?? false
@@ -1725,12 +1737,25 @@ struct ParakeetSidecar {
         forceDownload: Bool,
         encoder: JSONEncoder
     ) async {
-        if loadedModel == model, !forceDownload {
-            sendResponse(
-                StatusResponse(loadedModel: model.modelIdentifier, modelVersion: model.wireVersion),
-                encoder: encoder
-            )
+        guard await ensureSelectedModelLoaded(model, forceDownload: forceDownload, encoder: encoder) else {
             return
+        }
+        sendResponse(
+            StatusResponse(loadedModel: model.modelIdentifier, modelVersion: model.wireVersion),
+            encoder: encoder
+        )
+    }
+
+    /// Loads `model` unless it is already the loaded one. On failure an error
+    /// response has been sent and false is returned; on success nothing is sent,
+    /// so callers can finish their own request with a single response.
+    static func ensureSelectedModelLoaded(
+        _ model: SupportedModel,
+        forceDownload: Bool,
+        encoder: JSONEncoder
+    ) async -> Bool {
+        if loadedModel == model, isModelLoaded, !forceDownload {
+            return true
         }
 
         await unloadModel()
@@ -1742,7 +1767,7 @@ struct ParakeetSidecar {
                 emitStatus: false,
                 encoder: encoder
             )
-            guard isModelLoaded else { return }
+            guard isModelLoaded else { return false }
         case .unified640:
             do {
                 let manager = StreamingUnifiedAsrManager(
@@ -1770,7 +1795,7 @@ struct ParakeetSidecar {
                     message: "Failed to load Parakeet Unified: \(error.localizedDescription)",
                     encoder: encoder
                 )
-                return
+                return false
             }
         case .nemotronMultilingual1120:
             do {
@@ -1797,15 +1822,12 @@ struct ParakeetSidecar {
                     message: "Failed to load Nemotron 3.5: \(error.localizedDescription)",
                     encoder: encoder
                 )
-                return
+                return false
             }
         }
 
         loadedModel = model
-        sendResponse(
-            StatusResponse(loadedModel: model.modelIdentifier, modelVersion: model.wireVersion),
-            encoder: encoder
-        )
+        return true
     }
 
     static func deleteSelectedModel(_ model: SupportedModel, encoder: JSONEncoder) async {
