@@ -264,15 +264,39 @@ enum AutoSaveMessage {
 /// Writes `bytes` to a sibling temp file, syncs it, then renames it over `path`,
 /// so a crash or failed write never leaves `path` truncated or half-written.
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut temp_name = path.file_name().unwrap_or_default().to_os_string();
-    temp_name.push(".tmp");
+    static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    // A symlinked store keeps its link: the target is replaced, as fs::write did.
+    let path = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => fs::canonicalize(path)?,
+        _ => path.to_path_buf(),
+    };
+    let existing = fs::metadata(&path).ok().map(|meta| meta.permissions());
+
+    // One temp file per save, so two writers of the same store never share one.
+    let mut temp_name = std::ffi::OsString::from(".");
+    temp_name.push(path.file_name().unwrap_or_default());
+    temp_name.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let temp_path = path.with_file_name(temp_name);
 
-    let written = fs::File::create(&temp_path).and_then(|mut file| {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+
+    let written = options.open(&temp_path).and_then(|mut file| {
         file.write_all(bytes)?;
-        file.sync_all()
+        file.sync_all()?;
+        match existing {
+            Some(permissions) => file.set_permissions(permissions),
+            None => Ok(()),
+        }
     });
-    if let Err(error) = written.and_then(|()| fs::rename(&temp_path, path)) {
+    if let Err(error) = written.and_then(|()| replace(&temp_path, &path)) {
         let _ = fs::remove_file(&temp_path);
         return Err(error);
     }
@@ -283,6 +307,22 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let _ = fs::File::open(parent).and_then(|dir| dir.sync_all());
     }
     Ok(())
+}
+
+/// Renames `from` over `to`. On Windows a scanner or indexer can hold the
+/// store open for a moment without delete sharing, so that is retried briefly.
+fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    for attempt in 1..=5u64 {
+        match fs::rename(from, to) {
+            // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION
+            Err(error) if matches!(error.raw_os_error(), Some(5 | 32)) => {
+                std::thread::sleep(Duration::from_millis(20 * attempt));
+            }
+            result => return result,
+        }
+    }
+    fs::rename(from, to)
 }
 
 #[derive(Clone)]

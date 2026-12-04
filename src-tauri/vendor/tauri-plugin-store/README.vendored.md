@@ -6,8 +6,11 @@ This folder is tauri-plugin-store **2.4.4** as published on crates.io
 through `[patch.crates-io]`.
 
 The only change from upstream is in `src/store.rs`: `StoreInner::save` writes
-through `write_atomic`. It writes a sibling `<name>.tmp` file, syncs it, and renames it
-over the store file, then syncs the folder on Unix. Upstream uses `fs::write`, which
+through `write_atomic`. It writes a new sibling temp file (unique per save, created
+owner-only on Unix), syncs it, gives it the store file's permissions, and renames it
+over the store file, then syncs the folder on Unix. A symlinked store file keeps its
+link (the target is replaced), and on Windows a rename blocked for a moment by
+another handle is retried a few times. Upstream uses `fs::write`, which
 truncates the file first, so a crash or failed write can leave settings empty or
 half-written. Every save path goes through `save`: our explicit saves, the
 plugin's debounced autosave, its save-all on exit, and the frontend `save` command.
