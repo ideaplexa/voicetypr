@@ -108,17 +108,20 @@ New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
 @{ onboarding_completed = $true; hotkey = 'CommandOrControl+Shift+Space'; recording_mode = 'toggle' } |
     ConvertTo-Json | Set-Content -LiteralPath (Join-Path $dataDir 'settings') -Encoding utf8NoBOM
 
-function Test-LogLine([string]$Pattern) {
-    if (-not (Test-Path -LiteralPath $logDir)) { return $false }
+function Get-LogCount([string]$Pattern) {
+    if (-not (Test-Path -LiteralPath $logDir)) { return 0 }
+    $count = 0
     foreach ($file in Get-ChildItem -LiteralPath $logDir -Filter 'voicetypr-*.log') {
         # The app holds the log open for writing; share it rather than lock it.
         $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
         $stream = [System.IO.File]::Open($file.FullName, 'Open', 'Read', $share)
         try { $text = (New-Object System.IO.StreamReader($stream)).ReadToEnd() } finally { $stream.Dispose() }
-        if ($text -match $Pattern) { return $true }
+        $count += [regex]::Matches($text, $Pattern).Count
     }
-    return $false
+    return $count
 }
+
+function Test-LogLine([string]$Pattern) { return (Get-LogCount $Pattern) -gt 0 }
 
 function Wait-Until([scriptblock]$Condition, [int]$Seconds) {
     $deadline = (Get-Date).AddSeconds($Seconds)
@@ -172,6 +175,30 @@ try {
         [void][HotkeySmoke]::SendShortcut()
         [void](Wait-Until { (Test-LogLine $hookLine) -or (Test-LogLine 'Toggle: in-app hotkey') } 10)
     }
+    # Control press: the same shortcut with another app in front tells a hook
+    # that is blind only to our window from one that hears no injected input.
+    $hookWithOtherApp = $false
+    $other = Start-Process -FilePath 'notepad.exe' -PassThru
+    try {
+        if (Wait-Until { $other.Refresh(); $other.MainWindowHandle -ne [IntPtr]::Zero } 20) {
+            for ($i = 0; $i -lt 10 -and -not [HotkeySmoke]::ForegroundIs([uint32]$other.Id); $i++) {
+                [HotkeySmoke]::Focus($other.MainWindowHandle)
+                Start-Sleep -Milliseconds 300
+            }
+            if ([HotkeySmoke]::ForegroundIs([uint32]$other.Id)) {
+                $hookCount = Get-LogCount $hookLine
+                Start-Sleep -Milliseconds 800
+                [void][HotkeySmoke]::SendShortcut()
+                $hookWithOtherApp = Wait-Until { (Get-LogCount $hookLine) -gt $hookCount } 10
+            } else {
+                Write-Host 'control: other app focus not acquired'
+            }
+        }
+    } finally {
+        Stop-Process -Id $other.Id -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host ("hook with another app focused: {0}" -f $hookWithOtherApp)
+
     $markers = [ordered]@{
         'mode loaded' = 'Recording mode set to'
         'engine health' = 'keytrigger: health'
