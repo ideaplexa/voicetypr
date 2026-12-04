@@ -85,8 +85,18 @@ describe("recording system ownership contracts", () => {
     expect(cancel).not.toContain("discard_generation(&app, cancel_generation)");
     expect(cancel).not.toContain("stop_recording_with_post_roll");
     expect(read("commands/audio.rs")).toContain(
-      "StopInFlightGuard::try_acquire(app_state.stop_in_flight.clone())",
+      "StopInFlightGuard::try_acquire(app_state.stop_in_flight.clone(), task_generation)",
     );
+  });
+
+  it("stops the one take it snapshotted in the publication lock", () => {
+    const audio = read("commands/audio.rs");
+    const entry = section(audio, "async fn stop_recording_with_mode_at", "pub(crate) async fn stop_take");
+    expect(entry).toContain("app_state.pending_start.current_take(&app_state)");
+    expect(entry).not.toContain("current_recording_generation()");
+    const stop = section(audio, "pub(crate) async fn stop_take", "let context_finish");
+    expect(stop).not.toContain("current_recording_generation()");
+    expect(stop).toContain("crate::context_capture::stop(task_generation)");
   });
 
   it("invalidates normalized config on command select/deselect/removal and tray source changes", () => {

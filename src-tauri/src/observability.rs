@@ -198,6 +198,7 @@ pub fn schema(name: &str) -> Option<Schema> {
                 "translate_failed",
                 "model_fallback",
                 "gpu_fallback",
+                "parakeet_preparing",
                 "polish_skipped",
                 "recording_too_short",
                 "escape_hint",

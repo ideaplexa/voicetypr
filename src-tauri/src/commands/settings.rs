@@ -4,7 +4,6 @@ use crate::commands::remote::{resolve_shareable_model_config, save_remote_settin
 use crate::commands::shortcuts;
 use crate::commands::updater::{UpdateChannel, UPDATE_CHANNEL_EXPLICIT_KEY};
 use crate::menu::should_include_remote_connection_in_tray;
-use crate::parakeet::models::AVAILABLE_MODELS;
 use crate::parakeet::ParakeetManager;
 use crate::remote::lifecycle::RemoteServerManager;
 use crate::remote::settings::{ConnectionStatus, RemoteSettings};
@@ -434,66 +433,18 @@ pub(crate) use recording_settings::{
     recording_retention_days_from_store, recording_retention_days_to_value,
 };
 
-pub fn model_requires_english_speech(engine: &str, model_name: &str) -> bool {
-    match engine {
-        "whisper" => model_name.ends_with(".en"),
-        "parakeet" => model_name.contains("-v2"),
-        _ => false,
-    }
-}
-
+/// The language a source is asked for. Delegates to the one support table
+/// (`menu::languages::resolve`); a source that picks the language itself is
+/// still handed the choice, which it ignores.
 pub fn normalize_speech_language_for_model(
     engine: &str,
     model_name: &str,
     speech_language: &str,
 ) -> String {
-    let validated = validate_language(Some(speech_language));
-    match engine {
-        "whisper" if model_requires_english_speech(engine, model_name) => "en".to_string(),
-        "parakeet" => {
-            if let Some(definition) = AVAILABLE_MODELS.iter().find(|m| m.id == model_name) {
-                if definition.languages.contains(&validated) {
-                    validated.to_string()
-                } else {
-                    definition
-                        .languages
-                        .first()
-                        .copied()
-                        .unwrap_or("en")
-                        .to_string()
-                }
-            } else if model_requires_english_speech(engine, model_name) {
-                "en".to_string()
-            } else {
-                validated.to_string()
-            }
-        }
-        "soniox" => {
-            const SONIOX_SUPPORTED_LANGUAGES: &[&str] = &[
-                "en", "es", "fr", "de", "it", "pt", "nl", "ru", "zh", "ja", "ko", "ar", "hi", "tr",
-                "pl", "sv", "no", "da", "fi", "el", "cs", "ro", "hu", "sk", "uk", "he", "id", "vi",
-                "th", "ms", "tl", "fa", "ur", "bn", "ta", "te", "gu", "pa", "bg", "hr", "sr", "sl",
-                "lv", "lt", "et", "is", "ca", "gl",
-            ];
-            if SONIOX_SUPPORTED_LANGUAGES.contains(&validated) {
-                validated.to_string()
-            } else {
-                "en".to_string()
-            }
-        }
-        "cohere" => {
-            const COHERE_SUPPORTED_LANGUAGES: &[&str] = &[
-                "en", "de", "fr", "it", "es", "pt", "el", "nl", "pl", "vi", "zh", "ar", "ja", "ko",
-            ];
-            if COHERE_SUPPORTED_LANGUAGES.contains(&validated) {
-                validated.to_string()
-            } else {
-                "en".to_string()
-            }
-        }
-        "openai" | "groq" | "deepgram" => validated.to_string(),
-        _ => validated.to_string(),
-    }
+    crate::menu::languages::resolve(engine, model_name, None, speech_language)
+        .used()
+        .map(str::to_string)
+        .unwrap_or_else(|| validate_language(Some(speech_language)).to_string())
 }
 
 #[tauri::command]
@@ -726,15 +677,10 @@ pub async fn get_settings(app: AppHandle) -> Result<Settings, String> {
         .to_string(),
         first_week: load_first_week(&store),
     };
-    let normalized_speech_language = super::speech_language::normalize_for_active_source(
-        &app,
-        &settings.current_model_engine,
-        &settings.current_model,
-        &settings.speech_language,
-    )
-    .await;
+    // The user's choice as saved, even when the current source cannot honour
+    // it: menu::languages::resolve says so instead of rewriting it.
     let mut settings = settings;
-    settings.speech_language = normalized_speech_language;
+    settings.speech_language = validate_language(Some(&settings.speech_language)).to_string();
 
     Ok(settings)
 }
@@ -858,13 +804,7 @@ pub async fn save_settings(
     store.set("current_model", json!(settings.current_model));
     store.set("current_model_engine", json!(settings.current_model_engine));
 
-    let validated_speech_language = super::speech_language::normalize_for_active_source(
-        &app,
-        &settings.current_model_engine,
-        &settings.current_model,
-        &settings.speech_language,
-    )
-    .await;
+    let validated_speech_language = validate_language(Some(&settings.speech_language));
     let normalized_transcription_task =
         normalize_transcription_task(Some(&settings.transcription_task), false);
     let normalized_final_text_language = normalize_final_text_language(
@@ -1458,9 +1398,6 @@ pub async fn set_model_from_tray(app: AppHandle, model_name: String) -> Result<(
     // Update the model
     settings.current_model = model_name.clone();
     settings.current_model_engine = engine.clone();
-    if model_requires_english_speech(&engine, &model_name) {
-        settings.speech_language = "en".to_string();
-    }
     // Save settings (this will also preload the model)
     save_settings(app.clone(), settings, None).await?;
 

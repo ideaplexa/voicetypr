@@ -2,22 +2,45 @@ import appIcon from "../../../src-tauri/icons/128x128@2x.png";
 import { PillPreview } from "@/components/discovery/PillPreview";
 import { FrameHeading, PrimaryButton, QuietButton } from "@/components/onboarding/Frame";
 import { ProofPair } from "@/components/onboarding/Proof";
-import type { FirstDictation } from "@/components/onboarding/useFirstDictation";
+import { useShortcutPress, type FirstDictation } from "@/components/onboarding/useFirstDictation";
 import { RotateCcw } from "lucide-react";
 
 /** 09 That’s you, cleaned up; 09b word for word when Polish didn’t run. */
 export function ResultStep({
   result,
   polishOn,
+  shortcut,
+  shortcutProof,
+  onShortcutPressed,
   onTryAgain,
   onNext,
 }: {
   result: FirstDictation;
   /** Polish is switched on, though it may not have run on this try. */
   polishOn: boolean;
+  /** The recording shortcut as written on its keys, e.g. "⌥ + Space". */
+  shortcut: string;
+  /** How this shortcut, as it is now, reached Voicetypr in setup: it started a try, or a press here. */
+  shortcutProof: "try" | "press" | null;
+  onShortcutPressed: () => void;
   onTryAgain: () => void;
   onNext: () => void;
 }) {
+  // A press says only that a recording shortcut reached Voicetypr, so its line never names keys.
+  // It asks for a press only once that press reaches this step and never the recorder.
+  const listening = useShortcutPress(() => {
+    if (!shortcutProof) onShortcutPressed();
+  });
+  const why = result.via === "click" ? "You clicked to talk." : "Your shortcut changed since this try.";
+  const shortcutLine = shortcutProof === "try" && result.via === "shortcut"
+    ? "You started this with your shortcut, so it works."
+    : shortcutProof
+      ? "Voicetypr heard that press. Your shortcut works."
+      : listening === "ready"
+        ? `${why} Press ${shortcut} once now to check it.`
+        : listening === "failed"
+          ? `${why} Voicetypr couldn’t listen for your shortcut here, so try it after setup.`
+          : why;
   return (
     <section className="flex w-[720px] flex-col items-center gap-7">
       {result.polished ? (
@@ -39,6 +62,7 @@ export function ResultStep({
           <p className="self-stretch text-base leading-[1.5] whitespace-pre-wrap text-foreground">{result.heard}</p>
         </div>
       )}
+      <p role="status" aria-live="polite" className="text-center text-[14.5px] text-muted-foreground">{shortcutLine}</p>
       <div className="flex items-center gap-3.5">
         <QuietButton onClick={onTryAgain}>
           <RotateCcw aria-hidden="true" className="size-[15px]" />

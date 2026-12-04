@@ -22,6 +22,7 @@ import type { ModelsSectionProps, SourceFilter } from "./models/types";
 import { useCloudProviders } from "./models/useCloudProviders";
 import { useRemoteServers } from "./models/useRemoteServers";
 import { useSpokenLanguage } from "./models/useSpokenLanguage";
+import { languageNotice, useLanguageStatus } from "@/lib/language-status";
 
 export function ModelsSection({
   sourceFilter: controlledSourceFilter,
@@ -43,10 +44,8 @@ export function ModelsSection({
   const { refreshSettings } = useSettings();
   const selectedModel = models.find(([name]) => name === currentModel)?.[1];
   const remotes = useRemoteServers();
-  const language = useSpokenLanguage(
-    selectedModel?.supported_languages ?? undefined,
-    remotes.activeRemoteServerLoaded && !remotes.activeRemoteServer,
-  );
+  const language = useSpokenLanguage(selectedModel?.supported_languages ?? undefined);
+  const languageStatus = useLanguageStatus();
   const cloud = useCloudProviders({
     onSelect,
     refreshModels,
@@ -122,13 +121,15 @@ export function ModelsSection({
       modelName={language.currentModelName}
       languageValue={language.languageValue}
       isEnglishOnlyModel={language.isEnglishOnlyModel}
-      supportedLanguages={language.supportedLanguages}
+      supportedLanguages={languageStatus?.supported ?? language.supportedLanguages}
       onLanguageChange={language.handleLanguageChange}
+      languageNotice={languageNotice(languageStatus)}
+      onUseAlternative={(alternative) => selectModel(alternative.model)}
     />
   );
-  const selectModel = (name: string) => {
+  function selectModel(name: string) {
     void remotes.clearActiveRemote().then(() => onSelect(name));
-  };
+  }
   return (
     <>
       <SettingsPage>

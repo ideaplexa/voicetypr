@@ -26,7 +26,7 @@ export type PolishSkippedReason = "timeout" | "rate_limited" | "network" | "guar
 export type CommandSkippedReason = "nothing_to_delete" | "typed_since" | "focus_changed" | "too_late" | "not_watching";
 export type DictationNote = { generation: number } & (
   | { kind: "mic_dropped"; captured_ms: number }
-  | { kind: "mic_silent" | "mic_silent_live" | "translate_failed" | "storage_failed" }
+  | { kind: "mic_silent" | "mic_silent_live" | "translate_failed" | "storage_failed" | "parakeet_preparing" }
   | { kind: "model_fallback"; engine_short: string; alt_engine_short: string }
   | { kind: "gpu_fallback"; engine_short: string }
   | { kind: "polish_skipped"; reason: PolishSkippedReason }

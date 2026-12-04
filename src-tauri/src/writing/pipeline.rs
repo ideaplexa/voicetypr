@@ -11,6 +11,7 @@ use crate::commands::settings::{
     normalize_final_text_language, normalize_transcription_task,
     FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT,
 };
+use crate::recording::take::TakeId;
 use crate::transcription::TranscriptionResult;
 use crate::whisper::languages::is_language_supported;
 
@@ -580,30 +581,49 @@ pub async fn process_transcription_at(
     transcription: TranscriptionResult,
     generation: u64,
 ) -> Result<WritingResult, WritingError> {
-    process_transcription_with_options(app, transcription, generation, false).await
+    let take = (generation != 0).then(|| TakeId::new(generation));
+    process_transcription_with_options(app, transcription, generation, take, false).await
+}
+
+/// A file job. Only a kept retry is a take; any other upload never reads a
+/// take's pinned app.
+pub(crate) async fn process_upload_transcription_at(
+    app: AppHandle,
+    transcription: TranscriptionResult,
+    generation: u64,
+    take: Option<TakeId>,
+) -> Result<WritingResult, WritingError> {
+    process_transcription_with_options(app, transcription, generation, take, false).await
 }
 
 pub(crate) async fn process_diarized_transcription_at(
     app: AppHandle,
     transcription: TranscriptionResult,
     generation: u64,
+    take: Option<TakeId>,
 ) -> Result<WritingResult, WritingError> {
-    process_transcription_with_options(app, transcription, generation, true).await
+    process_transcription_with_options(app, transcription, generation, take, true).await
 }
 
 async fn process_transcription_with_options(
     app: AppHandle,
     transcription: TranscriptionResult,
     generation: u64,
+    take: Option<TakeId>,
     preserve_speakers: bool,
 ) -> Result<WritingResult, WritingError> {
     let settings = load_writing_settings(&app).map_err(WritingError::Config)?;
     let inputs = read_pipeline_config_inputs(&app).map_err(WritingError::Config)?;
     let ai_enabled = inputs.ai_state.stored_ai_enabled || inputs.ai_state.builtin_polish;
-    let mut active_app = app
-        .try_state::<crate::state::AppState>()
-        .and_then(|state| state.take_recording_app_context())
-        .or_else(|| (generation == 0).then(capture_active_app_context).flatten());
+    // Only the owning take consumes its pinned app; generation 0 (CLI, remote)
+    // reads the foreground app itself, and a plain upload reads none.
+    let mut active_app = match take {
+        Some(take) => app
+            .try_state::<crate::state::AppState>()
+            .and_then(|state| state.take_recording_app_context_for(take)),
+        None if generation == 0 => capture_active_app_context(),
+        None => None,
+    };
     let pipeline_config = resolve_pipeline_config(
         &settings,
         inputs.global_preset,

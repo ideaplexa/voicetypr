@@ -373,10 +373,17 @@ impl RealTranscriptionContext {
                 translate_to_english,
             )?,
             _ => {
+                let whisper_language = spoken_language.map(|language| {
+                    crate::commands::settings::normalize_speech_language_for_model(
+                        "whisper",
+                        &model_name,
+                        language,
+                    )
+                });
                 let output = self.transcribe_with_whisper(
                     &temp_path,
                     &model_path,
-                    spoken_language,
+                    whisper_language.as_deref(),
                     translate_to_english,
                     context,
                 )?;

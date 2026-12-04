@@ -2,7 +2,6 @@ use crate::state::app_state::AppState;
 use crate::state::unified_state::UnifiedRecordingState;
 use crate::state_machine::RecordingStateMachine;
 use crate::RecordingState;
-use std::sync::atomic::Ordering;
 
 fn all_recording_states() -> [RecordingState; 6] {
     [
@@ -167,11 +166,21 @@ fn clear_cancellation_clears_flag_for_new_operation() {
 fn pending_stop_after_start_swap_consumes_and_resets_flag() {
     let state = AppState::new();
 
-    state.pending_stop_after_start.store(true, Ordering::SeqCst);
+    *state.pending_stop_requested.lock().unwrap() = Some((1, std::time::Instant::now()));
 
-    assert!(state.pending_stop_after_start.swap(false, Ordering::SeqCst));
-    assert!(!state.pending_stop_after_start.load(Ordering::SeqCst));
-    assert!(!state.pending_stop_after_start.swap(false, Ordering::SeqCst));
+    assert!(state
+        .pending_stop_requested
+        .lock()
+        .unwrap()
+        .take()
+        .is_some());
+    assert!(state.pending_stop_requested.lock().unwrap().is_none());
+    assert!(state
+        .pending_stop_requested
+        .lock()
+        .unwrap()
+        .take()
+        .is_none());
 }
 
 #[test]
@@ -194,9 +203,7 @@ fn pending_stop_set_after_starting_publish_survives_to_recording_commit() {
     // publishing Starting — this is the fix).
     let started_generation = begin_recording_generation();
     app_state.clear_cancellation();
-    app_state
-        .pending_stop_after_start
-        .store(false, Ordering::SeqCst);
+    crate::commands::audio::clear_pending_stop_after_start(&app_state);
     assert_eq!(current_recording_generation(), started_generation);
 
     // publish Starting, then a stop arrives during the window.
@@ -204,9 +211,8 @@ fn pending_stop_set_after_starting_publish_survives_to_recording_commit() {
         .recording_state
         .force_set(RecordingState::Starting)
         .unwrap();
-    app_state
-        .pending_stop_after_start
-        .store(true, Ordering::SeqCst);
+    *app_state.pending_stop_requested.lock().unwrap() =
+        Some((started_generation, std::time::Instant::now()));
 
     // commit to Recording and run the pending-stop check.
     app_state
@@ -214,8 +220,11 @@ fn pending_stop_set_after_starting_publish_survives_to_recording_commit() {
         .force_set(RecordingState::Recording)
         .unwrap();
     let honored = app_state
-        .pending_stop_after_start
-        .swap(false, Ordering::SeqCst);
+        .pending_stop_requested
+        .lock()
+        .unwrap()
+        .take()
+        .is_some_and(|(owner, _)| owner == started_generation);
 
     assert!(
         honored,

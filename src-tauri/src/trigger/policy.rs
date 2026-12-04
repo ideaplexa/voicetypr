@@ -312,29 +312,32 @@ pub fn read_recording_keys<R: Runtime>(app: &AppHandle<R>) -> Result<RecordingKe
 
 /// Compatibility migration: disables the stale onboarding binding the engine
 /// planned to disable once a combo hotkey is authoritative. Under the writer lock
-/// it re-reads the list and disables only a row still identical to `planned`; it
-/// does nothing if the hotkey was cleared or the row changed in any way meanwhile.
-/// Returns whether it disabled the row.
+/// it re-reads the list and disables only the row at `index`, and only while it
+/// is still identical to `planned`; it does nothing if the combo stopped being
+/// authoritative or the row changed in any way meanwhile. A failed save restores
+/// the bindings exactly as they were. Returns whether it disabled the row.
 pub fn disable_stale_onboarding_binding<R: Runtime>(
     app: &AppHandle<R>,
+    index: usize,
     planned: &ShortcutBinding,
 ) -> Result<bool, String> {
     let _write = RECORDING_KEYS_WRITE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut keys = RecordingKeys::load(app)?;
-    if keys.hotkey.is_empty() {
+    if !crate::trigger::mapping::combo_is_authoritative(&keys.hotkey) {
         return Ok(false);
     }
     let Some(binding) = keys
         .bindings
-        .iter_mut()
-        .find(|binding| *binding == planned && binding.enabled)
+        .get_mut(index)
+        .filter(|binding| *binding == planned && binding.enabled)
     else {
         return Ok(false);
     };
     binding.enabled = false;
     let store = app.store("settings").map_err(|e| e.to_string())?;
+    let original = store.get(SHORTCUT_BINDINGS_KEY);
     store.set(
         SHORTCUT_BINDINGS_KEY,
         serde_json::to_value(ShortcutSettings {
@@ -342,7 +345,15 @@ pub fn disable_stale_onboarding_binding<R: Runtime>(
         })
         .map_err(|e| format!("Failed to serialize shortcut settings: {e}"))?,
     );
-    store.save().map_err(|e| e.to_string())?;
+    if let Err(error) = store.save() {
+        match original {
+            Some(value) => store.set(SHORTCUT_BINDINGS_KEY, value),
+            None => {
+                store.delete(SHORTCUT_BINDINGS_KEY);
+            }
+        }
+        return Err(error.to_string());
+    }
     Ok(true)
 }
 
@@ -999,7 +1010,7 @@ mod tests {
         );
 
         assert_eq!(
-            disable_stale_onboarding_binding(app.handle(), &planned),
+            disable_stale_onboarding_binding(app.handle(), 0, &planned),
             Ok(false)
         );
         assert_eq!(
@@ -1012,10 +1023,58 @@ mod tests {
             serde_json::json!({ "bindings": [planned.clone()] }),
         );
         assert_eq!(
-            disable_stale_onboarding_binding(app.handle(), &planned),
+            disable_stale_onboarding_binding(app.handle(), 0, &planned),
             Ok(true)
         );
         assert!(!read_shortcut_settings(app.handle()).unwrap().bindings[0].enabled);
+    }
+
+    /// A modifier row and a custom combo share the onboarding id. Only the
+    /// selected row is disabled; a failed save restores both rows exactly, in
+    /// memory and on disk.
+    #[cfg(unix)]
+    #[test]
+    fn the_stale_row_repair_touches_only_the_selected_duplicate_and_rolls_back_a_failed_save() {
+        let (app, root) = mock_app();
+        let store = app.store("settings").unwrap();
+        let planned = lone_binding("onboarding-primary-hold", TriggerKind::ModifierHold);
+        let combo = ShortcutBinding {
+            id: "onboarding-primary-hold".into(),
+            action: ShortcutAction::OpenDashboard,
+            shortcut: "CommandOrControl+Shift+O".into(),
+            trigger: ShortcutTrigger::Pressed,
+            enabled: true,
+            allow_risky_combo: false,
+            trigger_kind: TriggerKind::Combo,
+            modifier: None,
+        };
+        let rows = serde_json::json!({ "bindings": [planned.clone(), combo.clone()] });
+        store.set("hotkey", serde_json::json!("Alt+Space"));
+        store.set(SHORTCUT_BINDINGS_KEY, rows.clone());
+        store.save().unwrap();
+
+        fail_saves(root.path(), true);
+        let failed = disable_stale_onboarding_binding(app.handle(), 0, &planned);
+        fail_saves(root.path(), false);
+        assert!(failed.is_err());
+        assert_eq!(store.get(SHORTCUT_BINDINGS_KEY), Some(rows.clone()));
+        assert_eq!(on_disk(root.path(), SHORTCUT_BINDINGS_KEY), Some(rows));
+
+        assert_eq!(
+            disable_stale_onboarding_binding(app.handle(), 0, &planned),
+            Ok(true)
+        );
+        let saved = read_shortcut_settings(app.handle()).unwrap().bindings;
+        assert!(!saved[0].enabled);
+        assert_eq!(saved[1], combo);
+        assert_eq!(
+            disable_stale_onboarding_binding(app.handle(), 0, &planned),
+            Ok(false)
+        );
+        assert_eq!(
+            read_shortcut_settings(app.handle()).unwrap().bindings[1],
+            combo
+        );
     }
 
     #[test]

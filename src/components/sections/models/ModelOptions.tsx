@@ -1,5 +1,9 @@
 import { LanguageSelection } from "@/components/LanguageSelection";
+import { Button } from "@/components/settings/SettingsButton";
 import { Switch } from "@/components/settings/SettingsSwitch";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import type { LanguageAlternative, LanguageNotice } from "@/lib/language-status";
+import { Languages } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
 import { useSettings } from "@/contexts/SettingsContext";
 import { createLogger } from "@/lib/logger";
@@ -57,6 +61,9 @@ interface ModelOptionsProps {
   isEnglishOnlyModel: boolean;
   supportedLanguages?: readonly string[];
   onLanguageChange: (value: string) => void;
+  /** Why the selected source can't honour the language, and the one fix. */
+  languageNotice?: LanguageNotice | null;
+  onUseAlternative?: (alternative: LanguageAlternative) => void;
 }
 
 /** Options for the selected model, shown only where the model supports them. */
@@ -67,6 +74,8 @@ export function ModelOptions({
   isEnglishOnlyModel,
   supportedLanguages,
   onLanguageChange,
+  languageNotice,
+  onUseAlternative,
 }: ModelOptionsProps) {
   const { settings, updateSettings } = useSettings();
   const realtime = useRealtimeWords(engine, modelName);
@@ -96,7 +105,7 @@ export function ModelOptions({
           isEnglishOnlyModel ? "This model speaks English only." : "What you'll speak with this model"
         }
         control={
-          isEnglishOnlyModel ? (
+          isEnglishOnlyModel && !languageNotice ? (
             <span className="rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground">
               English only
             </span>
@@ -104,14 +113,33 @@ export function ModelOptions({
             <LanguageSelection
               className="h-auto w-auto min-w-[100px] rounded-[10px] px-2.5 py-2 text-[13px] leading-[normal]"
               value={languageValue}
-              engine={engine}
-              englishOnly={false}
               supportedLanguages={supportedLanguages}
               onValueChange={(value) => void onLanguageChange(value)}
             />
           )
         }
       />
+      {languageNotice ? (
+        <Alert data-testid="language-notice" className="my-2.5">
+          <Languages />
+          <AlertTitle>{languageNotice.title}</AlertTitle>
+          <AlertDescription className="text-muted-foreground">
+            <p>{languageNotice.description}</p>
+            {languageNotice.action ? (
+              <Button
+                variant="outline"
+                size="sm"
+                className="mt-2 w-fit"
+                onClick={() => {
+                  if (languageNotice.action) onUseAlternative?.(languageNotice.action.alternative);
+                }}
+              >
+                {languageNotice.action.label}
+              </Button>
+            ) : null}
+          </AlertDescription>
+        </Alert>
+      ) : null}
       {realtime.streams ? (
         <OptionRow
           title="Real-time words"

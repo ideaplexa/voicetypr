@@ -230,7 +230,7 @@ async fn run(case: Case) {
         .lock()
         .unwrap()
         .is_recording());
-    assert!(!state.pending_stop_after_start.load(AtomicOrdering::SeqCst));
+    assert!(state.pending_stop_requested.lock().unwrap().is_none());
     assert!(state.pending_stop_requested.lock().unwrap().is_none());
     match case {
         Case::Interrupted => {

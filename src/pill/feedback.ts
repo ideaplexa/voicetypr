@@ -84,6 +84,7 @@ export function noteCard(e: DictationNote): FeedbackCard {
     case 'gpu_fallback': return card(e.kind,'GPU unavailable · using the CPU');
     case 'polish_skipped': return card(e.kind,`Pasted unpolished · ${reasons[e.reason]}`);
     case 'command_skipped': return card(e.kind,`Didn't delete · ${commandSkipped[e.reason]}`);
+    case 'parakeet_preparing': return {...card(`${e.kind}:${e.generation}`,'Preparing Parakeet','One-time setup after a macOS update. About a minute. Your recording is safe.',null),liveGeneration:e.generation};
   }
 }
 export function shortCard(e: RecordingTooShort) { return card('too_short',`Too short — ${e.mode === 'hold' ? 'hold' : 'talk'} a bit longer`,'',2200); }
