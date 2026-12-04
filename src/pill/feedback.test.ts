@@ -41,6 +41,13 @@ describe('complete event copy mapping',()=>{
     expect(c.actions).toEqual([]);expect(c.sub).toBe('Audio is still finishing…');expect(c.closeLabel).toBe('Close, recording kept');
   });
   it.each(notes)('maps note $0.kind',(note,copy)=>{expect(noteCard(note).title).toBe(copy);expect(noteCard(note).duration).not.toBeNull();});
+  it('keeps Preparing Parakeet up while its take waits, then drops it with the take',()=>{
+    const c=noteCard({generation:7,kind:'parakeet_preparing'});
+    expect([c.title,c.sub]).toEqual(['Preparing Parakeet','One-time setup after a macOS update. About a minute. Your recording is safe.']);
+    const s=new FeedbackStack();s.push(c,0);s.advance(600_000);
+    expect(s.displayed.map(i=>i.title)).toEqual(['Preparing Parakeet']);
+    s.dropLive(7);expect(s.items).toHaveLength(0);
+  });
   it.each(['hold','toggle'] as const)('uses %s too-short copy',mode=>{expect(shortCard({generation:1,mode}).title).toBe(`Too short — ${mode==='hold'?'hold':'talk'} a bit longer`);});
   it.each(Object.keys(noticeCopy) as Array<keyof typeof noticeCopy>)('maps enumerated notice %s',kind=>{expect(noticeCard({kind}).title).toBe(noticeCopy[kind]);});
   it.each(['mic_permission_denied','accessibility_off'] as const)('uses Windows privacy copy for %s',kind=>{expect(blockedCard({generation:1,kind,action:'open_mic_settings'},false).actions[0].label).toBe('Open Privacy settings');});

@@ -615,6 +615,23 @@ async fn acquire_slot(
 pub struct ParakeetClient {
     binary_name: String,
     inner: Arc<RwLock<Option<ParakeetSidecar>>>,
+    loading_model: Arc<AtomicBool>,
+}
+
+/// Marks the sidecar as loading a model while an admitted load holds the slot.
+struct LoadingModel(Arc<AtomicBool>);
+
+impl LoadingModel {
+    fn start(flag: &Arc<AtomicBool>) -> Self {
+        flag.store(true, Ordering::SeqCst);
+        Self(flag.clone())
+    }
+}
+
+impl Drop for LoadingModel {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 impl ParakeetClient {
@@ -622,7 +639,13 @@ impl ParakeetClient {
         Self {
             binary_name: binary_name.into(),
             inner: Arc::new(RwLock::new(None)),
+            loading_model: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// True while an admitted model load holds the sidecar, not while it waits.
+    pub fn is_loading_model(&self) -> bool {
+        self.loading_model.load(Ordering::SeqCst)
     }
 
     fn clear_sidecar(slot: &mut Option<ParakeetSidecar>) {
@@ -701,6 +724,8 @@ impl ParakeetClient {
                 })
             }
         };
+        let _loading = matches!(command, ParakeetCommand::LoadModel { .. })
+            .then(|| LoadingModel::start(&self.loading_model));
         let held = Arc::new(tokio::sync::Mutex::new(Some(HeldSlot {
             guard,
             armed: false,
@@ -1232,6 +1257,48 @@ mod tests {
             "the waiter returns at its own deadline"
         );
         assert!(stream_owner.is_some(), "the stream keeps its sidecar");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dictation_load_queued_behind_a_cold_compile_gets_the_sidecar_when_it_ends() {
+        use super::{ParakeetClient, ParakeetError, ParakeetSidecar};
+        let client = ParakeetClient::new("unused");
+        let (_events, rx) = tokio::sync::mpsc::channel(1);
+        *client.inner.write().await = Some(ParakeetSidecar { rx, child: None });
+        let launch_load = client.inner.clone().write_owned().await;
+        let compile = Duration::from_secs(106);
+        tokio::spawn(async move {
+            tokio::time::sleep(compile).await;
+            drop(launch_load);
+        });
+        let started = tokio::time::Instant::now();
+
+        let result = client
+            .send_holding_slot(
+                &ParakeetCommand::LoadModel {
+                    model_id: "parakeet-tdt-0.6b-v3".to_string(),
+                    model_version: Some("v3".to_string()),
+                    force_download: Some(false),
+                    local_path: None,
+                    cache_dir: None,
+                    precision: "bf16".to_string(),
+                    attention: "local".to_string(),
+                    local_attention_context: 256,
+                    chunk_duration: None,
+                    overlap_duration: None,
+                    eager_unload: None,
+                },
+                None,
+                |_, _| {},
+                || async { Err(ParakeetError::SpawnError("reached the sidecar".to_string())) },
+            )
+            .await;
+
+        assert!(
+            matches!(&result, Err(ParakeetError::SpawnError(m)) if m == "reached the sidecar"),
+            "the queued load reaches the sidecar instead of timing out: {result:?}"
+        );
+        assert!(started.elapsed() >= compile);
     }
 
     #[test]
