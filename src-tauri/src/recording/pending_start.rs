@@ -134,6 +134,16 @@ impl StartRequests {
     }
 
     /// Cleanup may run after interruption, but never against a replacement.
+    /// The current take and its phase, read together in the publication lock
+    /// so a stop never pairs one take's phase with another take's generation.
+    pub(crate) fn current_take(&self, state: &AppState) -> (u64, RecordingState) {
+        let _requests = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            audio::current_recording_generation(),
+            state.get_current_state(),
+        )
+    }
+
     pub(crate) fn with_current<T>(&self, generation: u64, work: impl FnOnce() -> T) -> Option<T> {
         let _requests = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if audio::recording_generation_is_stale(generation) {

@@ -8,7 +8,7 @@ use crate::{
     recording::{secure_input::StartPermit, start_source::StartSource},
     AppState, RecordingState,
 };
-use std::sync::{atomic::Ordering, mpsc, Barrier};
+use std::sync::{mpsc, Barrier};
 use tauri::test::MockRuntime;
 
 fn child(name: &str) -> bool {
@@ -200,14 +200,14 @@ fn rejected_retry_preserves_pending_start_and_durable_clip() {
         .unwrap();
     let before = audio::current_recording_generation();
     state.request_cancellation();
-    state.stop_in_flight.store(true, Ordering::SeqCst);
+    let stop = audio::StopInFlightGuard::try_acquire(state.stop_in_flight.clone(), before).unwrap();
     assert_eq!(
         admit(fixture.app.handle(), &fixture.id, false, None)
             .err()
             .as_deref(),
         Some("Dictation is busy")
     );
-    state.stop_in_flight.store(false, Ordering::SeqCst);
+    drop(stop);
     for (id, anyway, expected) in [
         ("missing", false, "Recording expired or discarded"),
         (

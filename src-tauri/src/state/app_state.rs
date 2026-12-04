@@ -53,9 +53,9 @@ pub struct AppState {
     pub trigger_engine: Arc<keytrigger::TriggerEngine>,
     pub engine_bindings: Arc<Mutex<Vec<crate::trigger::EngineBinding>>>,
     pub should_cancel_recording: Arc<AtomicBool>,
-    pub stop_in_flight: Arc<AtomicBool>,
-    pub pending_stop_after_start: Arc<AtomicBool>,
-    pub pending_stop_requested: Arc<Mutex<Option<Instant>>>,
+    pub stop_in_flight: Arc<std::sync::atomic::AtomicU64>,
+    /// A stop queued during Starting: the take it targets and when it was pressed.
+    pub pending_stop_requested: Arc<Mutex<Option<(u64, Instant)>>>,
     pub(crate) capture_interrupts: crate::recording::secure_input::CaptureInterrupts,
     pub esc_pressed_once: Arc<AtomicBool>,
     pub esc_timeout_handle: Arc<Mutex<Option<tauri::async_runtime::JoinHandle<()>>>>,
@@ -95,8 +95,7 @@ impl AppState {
             trigger_engine: Arc::new(keytrigger::TriggerEngine::new()),
             engine_bindings: Arc::new(Mutex::new(Vec::new())),
             should_cancel_recording: Arc::new(AtomicBool::new(false)),
-            stop_in_flight: Arc::new(AtomicBool::new(false)),
-            pending_stop_after_start: Arc::new(AtomicBool::new(false)),
+            stop_in_flight: crate::commands::audio::StopInFlightGuard::flag(),
             pending_stop_requested: Arc::new(Mutex::new(None)),
             capture_interrupts: Default::default(),
             esc_pressed_once: Arc::new(AtomicBool::new(false)),
@@ -260,13 +259,38 @@ pub fn update_recording_state<R: crate::commands::recording_runtime::RecordingRu
     update_recording_state_for(app, None, new_state, error);
 }
 
-/// Update recording state and emit the event stamped with the caller's take;
-/// `None` stamps the current take, read after the state lookup as before.
+/// Update recording state and emit the event stamped with the caller's take.
+/// A take that is no longer current is refused, with no event, under the start
+/// publication lock, so never pass Some from inside that lock. None stamps the
+/// current take, read after the state lookup as before.
 pub(crate) fn update_recording_state_for<
     R: crate::commands::recording_runtime::RecordingRuntime,
 >(
     app: &tauri::AppHandle<R>,
-    take: Option<crate::recording::take::TakeId>,
+    take: Option<TakeId>,
+    new_state: RecordingState,
+    error: Option<String>,
+) {
+    let Some(take) = take else {
+        return apply_recording_state(app, None, new_state, error);
+    };
+    let applied = app
+        .state::<AppState>()
+        .pending_start
+        .with_current(take.generation(), || {
+            apply_recording_state(app, Some(take), new_state, error)
+        });
+    if applied.is_none() {
+        log::debug!(
+            "Refused {:?} from a take that is no longer current",
+            new_state
+        );
+    }
+}
+
+fn apply_recording_state<R: crate::commands::recording_runtime::RecordingRuntime>(
+    app: &tauri::AppHandle<R>,
+    take: Option<TakeId>,
     new_state: RecordingState,
     error: Option<String>,
 ) {

@@ -36,6 +36,7 @@ use crate::remote::client::{
     TranscriptionRequest as RemoteTranscriptionRequest, TranscriptionSource as RemoteTimeoutSource,
 };
 use crate::remote::settings::RemoteSettings;
+use crate::state::app_state::update_recording_state_for;
 use crate::transcription::error::{TranscriptionError, TranscriptionErrorCode};
 use crate::transcription::executor::{
     ensure_cloud_task_supported, transcribe_with_app, watchdog_budget_for,
@@ -1064,6 +1065,36 @@ static IN_FLIGHT_TRANSCRIPTION_AUDIO: Lazy<Mutex<Option<(u64, PathBuf)>>> =
 /// Record the audio path the in-flight transcription task owns for this
 /// generation, so a `cancel_recording` that aborts that task can still delete
 /// the file.
+/// A stop claims the transcription slots only while its take is current and
+/// uncancelled. A current take that cannot claim is published Idle here, so it
+/// is never stranded in Stopping whatever set the cancel flag.
+pub(crate) fn claim_transcription<R: crate::commands::recording_runtime::RecordingRuntime>(
+    app: &AppHandle<R>,
+    generation: u64,
+    audio_path: &Path,
+) -> bool {
+    let app_state = app.state::<AppState>();
+    let claimed = app_state
+        .pending_start
+        .with_current(generation, || {
+            let owned = !app_state.is_cancellation_requested();
+            if owned {
+                set_in_flight_transcription_audio(generation, audio_path.to_path_buf());
+            }
+            owned
+        })
+        .unwrap_or(false);
+    if !claimed {
+        update_recording_state_for(
+            app,
+            Some(TakeId::new(generation)),
+            RecordingState::Idle,
+            None,
+        );
+    }
+    claimed
+}
+
 pub(crate) fn set_in_flight_transcription_audio(generation: u64, path: PathBuf) {
     if let Ok(mut guard) = IN_FLIGHT_TRANSCRIPTION_AUDIO.lock() {
         *guard = Some((generation, path));
@@ -1153,19 +1184,79 @@ async fn revoke_saved_recording(app: &AppHandle, filename: &str) {
     };
     delete_persisted_recording(&dir.join("recordings"), filename);
 }
-pub(crate) struct StopInFlightGuard(Arc<AtomicBool>);
+/// One stop in flight, owned by the take it stops. The flag holds that take's
+/// generation, or [`StopInFlightGuard::FREE`].
+pub(crate) struct StopInFlightGuard {
+    flag: Arc<AtomicU64>,
+    generation: u64,
+}
 
 impl StopInFlightGuard {
-    pub(crate) fn try_acquire(flag: Arc<AtomicBool>) -> Option<Self> {
-        flag.compare_exchange(false, true, AtomicOrdering::SeqCst, AtomicOrdering::SeqCst)
-            .ok()
-            .map(|_| Self(flag))
+    pub(crate) const FREE: u64 = u64::MAX;
+    /// Held by a kept retry's setup, which no stop may take over.
+    const RETRY_SETUP: u64 = u64::MAX - 1;
+
+    pub(crate) fn flag() -> Arc<AtomicU64> {
+        Arc::new(AtomicU64::new(Self::FREE))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_held(flag: &AtomicU64) -> bool {
+        flag.load(AtomicOrdering::SeqCst) != Self::FREE
+    }
+
+    /// A stop is a duplicate while the guard is held by the same take, or by the
+    /// current take when this one is older. A guard still held by an older take
+    /// (its kept handoff outliving a Cancel) is taken over by the current take.
+    pub(crate) fn try_acquire(flag: Arc<AtomicU64>, generation: u64) -> Option<Self> {
+        let mut held = flag.load(AtomicOrdering::SeqCst);
+        loop {
+            if held != Self::FREE
+                && (held == generation
+                    || held == Self::RETRY_SETUP
+                    || !recording_generation_is_stale(held))
+            {
+                return None;
+            }
+            match flag.compare_exchange(
+                held,
+                generation,
+                AtomicOrdering::SeqCst,
+                AtomicOrdering::SeqCst,
+            ) {
+                Ok(_) => return Some(Self { flag, generation }),
+                Err(now) => held = now,
+            }
+        }
+    }
+}
+
+impl StopInFlightGuard {
+    /// Retry setup runs only while no stop at all is in flight.
+    pub(crate) fn try_acquire_for_retry(flag: Arc<AtomicU64>) -> Option<Self> {
+        flag.compare_exchange(
+            Self::FREE,
+            Self::RETRY_SETUP,
+            AtomicOrdering::SeqCst,
+            AtomicOrdering::SeqCst,
+        )
+        .ok()
+        .map(|_| Self {
+            flag,
+            generation: Self::RETRY_SETUP,
+        })
     }
 }
 
 impl Drop for StopInFlightGuard {
     fn drop(&mut self) {
-        self.0.store(false, AtomicOrdering::SeqCst);
+        // A newer take that took the guard over keeps it.
+        let _ = self.flag.compare_exchange(
+            self.generation,
+            Self::FREE,
+            AtomicOrdering::SeqCst,
+            AtomicOrdering::SeqCst,
+        );
     }
 }
 /// Decode journey (PostHog) + terminal outcome. The PostHog log-funnel
@@ -2349,7 +2440,7 @@ mod tests {
     use crate::{AppState, RecordingState};
     use reqwest::StatusCode;
     use std::fs;
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use tauri::{Listener, Manager};
 
@@ -2439,90 +2530,83 @@ mod tests {
 
     #[test]
     fn pending_stop_during_readiness_wait_is_consumed_once_without_cue() {
-        let pending = std::sync::atomic::AtomicBool::new(false);
         let requested = std::sync::Mutex::new(None);
         let first_requested = std::time::Instant::now();
         assert!(!queue_stop_during_start(
             crate::RecordingState::Idle,
-            &pending,
             &requested,
+            7,
             first_requested,
             || crate::RecordingState::Idle,
         ));
         assert!(queue_stop_during_start(
             crate::RecordingState::Starting,
-            &pending,
             &requested,
+            7,
             first_requested,
             || crate::RecordingState::Starting,
         ));
-        let first_stop = consume_pending_stop_after_start(&pending, &requested);
+        let first_stop = consume_pending_stop_after_start(&requested, 7);
         assert_eq!(first_stop, Some(first_requested));
         assert!(!recording_started_cue_eligible(
             first_stop.is_some(),
             RecordingState::Recording,
             false
         ));
-        assert!(consume_pending_stop_after_start(&pending, &requested).is_none());
+        assert!(consume_pending_stop_after_start(&requested, 7).is_none());
         assert!(requested.lock().unwrap().is_none());
     }
 
     #[test]
     fn queued_stop_keeps_first_request_timestamp() {
-        let pending = AtomicBool::new(false);
         let requested = std::sync::Mutex::new(None);
         let first = std::time::Instant::now();
         let second = first + std::time::Duration::from_millis(20);
         assert!(queue_stop_during_start(
             RecordingState::Starting,
-            &pending,
             &requested,
+            7,
             first,
             || RecordingState::Starting
         ));
         assert!(queue_stop_during_start(
             RecordingState::Starting,
-            &pending,
             &requested,
+            7,
             second,
             || RecordingState::Starting
         ));
-        assert_eq!(
-            consume_pending_stop_after_start(&pending, &requested),
-            Some(first)
-        );
+        assert_eq!(consume_pending_stop_after_start(&requested, 7), Some(first));
     }
 
     #[test]
     fn stop_reclaims_flag_when_start_consumed_before_stop_queued() {
-        let pending = AtomicBool::new(false);
         let requested = std::sync::Mutex::new(None);
         // Start transitions and consumes an empty flag after stop's first read.
         let initial_state = RecordingState::Starting;
-        assert!(consume_pending_stop_after_start(&pending, &requested).is_none());
+        assert!(consume_pending_stop_after_start(&requested, 7).is_none());
         assert!(!queue_stop_during_start(
             initial_state,
-            &pending,
             &requested,
+            7,
             std::time::Instant::now(),
             || { RecordingState::Recording }
         ));
-        assert!(!pending.load(Ordering::SeqCst));
+        assert!(requested.lock().unwrap().is_none());
     }
 
     #[test]
     fn stop_returns_when_start_consumes_queued_flag() {
-        let pending = AtomicBool::new(false);
         let requested = std::sync::Mutex::new(None);
         let mut consumed = false;
         assert!(queue_stop_during_start(
             RecordingState::Starting,
-            &pending,
             &requested,
+            7,
             std::time::Instant::now(),
             || {
                 // Start transitions, then consumes the flag before stop's reread.
-                consumed = consume_pending_stop_after_start(&pending, &requested).is_some();
+                consumed = consume_pending_stop_after_start(&requested, 7).is_some();
                 RecordingState::Recording
             },
         ));
@@ -2532,7 +2616,43 @@ mod tests {
             RecordingState::Recording,
             false
         ));
-        assert!(!pending.load(Ordering::SeqCst));
+        assert!(requested.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_stale_queued_stop_is_never_consumed_by_the_next_take() {
+        let requested = std::sync::Mutex::new(None);
+        // B published and cleared; A's late stop still saw Starting and queues.
+        assert!(queue_stop_during_start(
+            RecordingState::Starting,
+            &requested,
+            7,
+            std::time::Instant::now(),
+            || RecordingState::Starting,
+        ));
+        assert!(consume_pending_stop_after_start(&requested, 8).is_none());
+        assert!(requested.lock().unwrap().is_none());
+
+        // A's stop cannot replace B's own queued stop either.
+        let b_stop = std::time::Instant::now();
+        assert!(queue_stop_during_start(
+            RecordingState::Starting,
+            &requested,
+            8,
+            b_stop,
+            || RecordingState::Starting,
+        ));
+        assert!(queue_stop_during_start(
+            RecordingState::Starting,
+            &requested,
+            7,
+            std::time::Instant::now(),
+            || RecordingState::Recording,
+        ));
+        assert_eq!(
+            consume_pending_stop_after_start(&requested, 8),
+            Some(b_stop)
+        );
     }
 
     #[test]
@@ -3021,21 +3141,38 @@ mod tests {
 
     #[test]
     fn stop_in_flight_guard_blocks_duplicates_and_resets_on_drop() {
-        let flag = Arc::new(AtomicBool::new(false));
+        let flag = StopInFlightGuard::flag();
+        let take = super::current_recording_generation();
 
         {
-            let _guard = StopInFlightGuard::try_acquire(flag.clone())
+            let _guard = StopInFlightGuard::try_acquire(flag.clone(), take)
                 .expect("first stop owner should acquire guard");
             assert!(
-                StopInFlightGuard::try_acquire(flag.clone()).is_none(),
+                StopInFlightGuard::try_acquire(flag.clone(), take).is_none(),
                 "duplicate stop owner must be rejected"
             );
         }
 
         assert!(
-            StopInFlightGuard::try_acquire(flag).is_some(),
+            StopInFlightGuard::try_acquire(flag, take).is_some(),
             "dropping the guard should release the stop owner flag"
         );
+    }
+
+    #[test]
+    fn a_stop_never_takes_over_a_kept_retry_setup() {
+        let flag = StopInFlightGuard::flag();
+        let take = super::current_recording_generation();
+
+        let setup = StopInFlightGuard::try_acquire_for_retry(flag.clone()).unwrap();
+        assert!(StopInFlightGuard::try_acquire(flag.clone(), take).is_none());
+        assert!(StopInFlightGuard::try_acquire(flag.clone(), take.wrapping_add(1)).is_none());
+        drop(setup);
+
+        let stop = StopInFlightGuard::try_acquire(flag.clone(), take).unwrap();
+        assert!(StopInFlightGuard::try_acquire_for_retry(flag.clone()).is_none());
+        drop(stop);
+        assert!(!StopInFlightGuard::is_held(&flag));
     }
 
     #[test]
@@ -4457,7 +4594,12 @@ async fn abort_due_to_missing_model(
         return Err("Dictation discarded".into());
     }
     log::error!("{}", log_message);
-    update_recording_state(app, RecordingState::Error, Some(user_message.to_string()));
+    update_recording_state_for(
+        app,
+        Some(TakeId::new(generation)),
+        RecordingState::Error,
+        Some(user_message.to_string()),
+    );
 
     let kind = if log_message == "Selected remote unavailable" {
         RecoveryKind::RemoteOffline
@@ -4480,7 +4622,12 @@ async fn abort_due_to_missing_model(
         }
     }
 
-    update_recording_state(app, RecordingState::Idle, None);
+    update_recording_state_for(
+        app,
+        Some(TakeId::new(generation)),
+        RecordingState::Idle,
+        None,
+    );
 
     Err(log_message.to_string())
 }
@@ -4650,14 +4797,10 @@ pub(super) async fn validate_recording_requirements(app: &AppHandle) -> Result<(
 }
 
 pub(crate) fn clear_pending_stop_after_start(app_state: &AppState) {
-    let mut requested = app_state
+    *app_state
         .pending_stop_requested
         .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    app_state
-        .pending_stop_after_start
-        .store(false, AtomicOrdering::SeqCst);
-    *requested = None;
+        .unwrap_or_else(|error| error.into_inner()) = None;
 }
 
 fn recording_started_cue_eligible(
@@ -4668,20 +4811,23 @@ fn recording_started_cue_eligible(
     !pending_stop_consumed && state == RecordingState::Recording && !generation_is_stale
 }
 
+/// A queued stop is consumed only by the take it was queued for; another
+/// take's queued stop is dropped, never applied.
 fn consume_pending_stop_after_start(
-    pending: &AtomicBool,
-    requested: &Mutex<Option<Instant>>,
+    requested: &Mutex<Option<(u64, Instant)>>,
+    generation: u64,
 ) -> Option<Instant> {
-    let mut requested = requested.lock().unwrap_or_else(|error| error.into_inner());
-    pending
-        .swap(false, AtomicOrdering::SeqCst)
-        .then(|| requested.take().unwrap_or_else(Instant::now))
+    let (owner, stop_requested) = requested
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take()?;
+    (owner == generation).then_some(stop_requested)
 }
 
 pub(crate) fn queue_stop_during_start(
     state: RecordingState,
-    pending: &AtomicBool,
-    requested: &Mutex<Option<Instant>>,
+    requested: &Mutex<Option<(u64, Instant)>>,
+    generation: u64,
     stop_requested: Instant,
     read_state: impl FnOnce() -> RecordingState,
 ) -> bool {
@@ -4689,19 +4835,20 @@ pub(crate) fn queue_stop_during_start(
         return false;
     }
     {
-        let mut first_requested = requested.lock().unwrap_or_else(|error| error.into_inner());
-        first_requested.get_or_insert(stop_requested);
-        pending.store(true, AtomicOrdering::SeqCst);
+        let mut queued = requested.lock().unwrap_or_else(|error| error.into_inner());
+        if queued.is_none_or(|(owner, _)| owner < generation) {
+            *queued = Some((generation, stop_requested));
+        }
     }
-    // Start publishes Recording before consuming this flag. If it already
-    // crossed both steps, reclaim our flag and stop normally; otherwise start
+    // Start publishes Recording before consuming the queued stop. If it already
+    // crossed both steps, reclaim our stop and stop normally; otherwise start
     // owns the queued stop and must dispatch it without our stop guard held.
     if read_state() == RecordingState::Starting {
         return true;
     }
-    let mut first_requested = requested.lock().unwrap_or_else(|error| error.into_inner());
-    if pending.swap(false, AtomicOrdering::SeqCst) {
-        *first_requested = None;
+    let mut queued = requested.lock().unwrap_or_else(|error| error.into_inner());
+    if queued.is_some_and(|(owner, _)| owner == generation) {
+        *queued = None;
         false
     } else {
         true
@@ -5292,8 +5439,8 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
             Some(start_permit.pending_stop(
                 &app,
                 consume_pending_stop_after_start(
-                    &app_state.pending_stop_after_start,
                     &app_state.pending_stop_requested,
+                    recording_generation,
                 ),
             ))
         })
@@ -5445,9 +5592,6 @@ async fn stop_recording_with_mode_at(
     stop_requested: Instant,
     expected_generation: Option<u64>,
 ) -> Result<String, String> {
-    #[cfg(debug_assertions)]
-    let stop_start = Instant::now();
-
     log_start("RECORDING_STOP");
     log_with_context(
         log::Level::Debug,
@@ -5462,31 +5606,58 @@ async fn stop_recording_with_mode_at(
     if expected_generation.is_none() && app_state.pending_start.cancel() {
         return Ok(String::new());
     }
-    let state_before_queue = app_state.get_current_state();
+    let (task_generation, state_before_queue) = app_state.pending_start.current_take(&app_state);
+    stop_take(
+        app,
+        state,
+        post_roll,
+        stop_requested,
+        expected_generation,
+        state_before_queue,
+        task_generation,
+    )
+    .await
+}
+
+/// One stop owns one take: context capture, guard admission and the recorder
+/// stop all use the generation snapshotted at entry, never a later re-read.
+pub(crate) async fn stop_take(
+    app: AppHandle,
+    state: State<'_, RecorderState>,
+    post_roll: Duration,
+    stop_requested: Instant,
+    expected_generation: Option<u64>,
+    state_before_queue: RecordingState,
+    task_generation: u64,
+) -> Result<String, String> {
+    #[cfg(debug_assertions)]
+    let stop_start = Instant::now();
+    let app_state = app.state::<AppState>();
     if crate::recording::secure_input::system_stop_must_yield(
         expected_generation,
-        current_recording_generation(),
+        task_generation,
         state_before_queue,
     ) {
         return Ok(String::new());
     }
-    crate::context_capture::stop(current_recording_generation());
+    crate::context_capture::stop(task_generation);
     if queue_stop_during_start(
         state_before_queue,
-        &app_state.pending_stop_after_start,
         &app_state.pending_stop_requested,
+        task_generation,
         stop_requested,
         || app_state.get_current_state(),
     ) {
         log::info!("stop_recording during Starting: queueing pending stop after start");
         return Ok(String::new());
     }
-    let Some(stop_guard) = StopInFlightGuard::try_acquire(app_state.stop_in_flight.clone()) else {
+    let Some(stop_guard) =
+        StopInFlightGuard::try_acquire(app_state.stop_in_flight.clone(), task_generation)
+    else {
         log::debug!("stop_recording: a stop is already in flight; ignoring duplicate call");
         return Ok(String::new());
     };
     let entry_state = app_state.get_current_state();
-    let task_generation = current_recording_generation();
     if expected_generation.is_some_and(|expected| expected != task_generation) {
         return Ok(String::new());
     }
@@ -5713,7 +5884,12 @@ async fn stop_recording_with_mode_at(
             )
             .await;
             // Frontend will hide pill after showing feedback
-            update_recording_state(&app, RecordingState::Idle, None);
+            update_recording_state_for(
+                &app,
+                Some(TakeId::new(task_generation)),
+                RecordingState::Idle,
+                None,
+            );
             finalizer.settled();
             return Ok("".to_string());
         }
@@ -5759,7 +5935,12 @@ async fn stop_recording_with_mode_at(
                 RecoveryKind::NoSpeech,
             )
             .await;
-            update_recording_state(&app, RecordingState::Idle, None);
+            update_recording_state_for(
+                &app,
+                Some(TakeId::new(task_generation)),
+                RecordingState::Idle,
+                None,
+            );
 
             finalizer.settled();
             return Ok(String::new());
@@ -5784,7 +5965,12 @@ async fn stop_recording_with_mode_at(
             },
         )
         .await;
-        update_recording_state(&app, RecordingState::Idle, None);
+        update_recording_state_for(
+            &app,
+            Some(TakeId::new(task_generation)),
+            RecordingState::Idle,
+            None,
+        );
         finalizer.settled();
         return Ok(String::new());
     }
@@ -5801,7 +5987,12 @@ async fn stop_recording_with_mode_at(
                 RecoveryKind::Integrity,
             )
             .await;
-            update_recording_state(&app, RecordingState::Idle, None);
+            update_recording_state_for(
+                &app,
+                Some(TakeId::new(task_generation)),
+                RecordingState::Idle,
+                None,
+            );
             finalizer.settled();
             return Err("Recording configuration unavailable".into());
         }
@@ -6153,8 +6344,9 @@ async fn stop_recording_with_mode_at(
                             dictation_telemetry.facts.outcome =
                                 crate::product_analytics::DictationOutcome::Failed;
                             log::error!("Audio normalization (decode) failed");
-                            update_recording_state(
+                            update_recording_state_for(
                                 &app,
+                                Some(TakeId::new(task_generation)),
                                 RecordingState::Error,
                                 Some("Audio normalization failed".to_string()),
                             );
@@ -6166,7 +6358,12 @@ async fn stop_recording_with_mode_at(
                             )
                             .await;
                             let _ = std::fs::remove_file(&out_path);
-                            update_recording_state(&app, RecordingState::Idle, None);
+                            update_recording_state_for(
+                                &app,
+                                Some(TakeId::new(task_generation)),
+                                RecordingState::Idle,
+                                None,
+                            );
                             finalizer.settled();
                             return Err("Audio normalization failed".to_string());
                         }
@@ -6236,7 +6433,12 @@ async fn stop_recording_with_mode_at(
                 )
                 .await;
                 // Frontend will hide pill after showing feedback
-                update_recording_state(&app, RecordingState::Idle, None);
+                update_recording_state_for(
+                    &app,
+                    Some(TakeId::new(task_generation)),
+                    RecordingState::Idle,
+                    None,
+                );
                 finalizer.settled();
                 return Ok("".to_string());
             }
@@ -6316,7 +6518,14 @@ async fn stop_recording_with_mode_at(
     // Use the generation captured when stop_recording took ownership of this
     // audio path, before any model-selection/normalization awaits. Capturing
     // here would let a stale stop adopt a newer recording's generation.
-    set_in_flight_transcription_audio(task_generation, audio_path_clone.clone());
+    // A cancelled or replaced take never claims the transcription slots: after
+    // Cancel a newer take's stop may run beside this one.
+    if !claim_transcription(&app, task_generation, &audio_path_clone) {
+        log::info!("Stop no longer owns its take; skipping transcription");
+        let _ = std::fs::remove_file(&audio_path_clone);
+        finalizer.settled();
+        return Ok(String::new());
+    }
     let engine_selection_for_task = engine_selection;
     let language_for_task = language.clone();
     let selected_model_name_for_task = selected_model_name.clone();
@@ -6335,9 +6544,11 @@ async fn stop_recording_with_mode_at(
         log::debug!("Transcription task started");
 
         // Update state to transcribing
-        update_recording_state(&app_for_task, RecordingState::Transcribing, None);
+        update_recording_state_for(&app_for_task, Some(TakeId::new(task_generation)), RecordingState::Transcribing, None);
         // Also emit legacy event to pill window
-        let _ = emit_to_window(&app_for_task, "pill", "transcription-started", ());
+        if !recording_generation_is_stale(task_generation) {
+            let _ = emit_to_window(&app_for_task, "pill", "transcription-started", ());
+        }
         // Give UI a moment to render the loader before heavy CPU work
         tokio::task::yield_now().await;
 
@@ -6363,7 +6574,7 @@ async fn stop_recording_with_mode_at(
                 }
             }
 
-            update_recording_state(&app_for_task, RecordingState::Idle, None);
+            update_recording_state_for(&app_for_task, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
             return;
         }
 
@@ -6601,7 +6812,7 @@ async fn stop_recording_with_mode_at(
         }
 
         if delivery_aborted(app_state.is_cancellation_requested(), task_generation) {
-            if !recording_generation_is_stale(task_generation) { update_recording_state(&app_for_task, RecordingState::Idle, None); }
+            if !recording_generation_is_stale(task_generation) { update_recording_state_for(&app_for_task, Some(TakeId::new(task_generation)), RecordingState::Idle, None); }
             return;
         }
 
@@ -6640,7 +6851,7 @@ async fn stop_recording_with_mode_at(
                         }
                     }
 
-                    update_recording_state(&app_for_task, RecordingState::Idle, None);
+                    update_recording_state_for(&app_for_task, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                     return;
                 }
 
@@ -6651,7 +6862,7 @@ async fn stop_recording_with_mode_at(
 
                 // Check if transcription is empty or just noise
                 if is_non_speech_transcript(&transcription.raw_text) {
-                    update_recording_state(&app_for_task, RecordingState::Idle, None);
+                    update_recording_state_for(&app_for_task, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                     dictation_telemetry.facts.outcome = if transcription.raw_text.trim().is_empty() {
                         crate::product_analytics::DictationOutcome::Empty
                     } else {
@@ -6680,7 +6891,7 @@ async fn stop_recording_with_mode_at(
                         }
 
                         // Transition back to Idle
-                        update_recording_state(&app_for_hide, RecordingState::Idle, None);
+                        update_recording_state_for(&app_for_hide, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                     });
 
                     return;
@@ -6711,7 +6922,7 @@ async fn stop_recording_with_mode_at(
                                 log::error!("Failed to hide pill window after voice command: {}", e);
                             }
                         }
-                        update_recording_state(&app_for_task, RecordingState::Idle, None);
+                        update_recording_state_for(&app_for_task, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                         return;
                     }
                 };
@@ -6893,7 +7104,7 @@ async fn stop_recording_with_mode_at(
                                 );
                             }
                         }
-                        update_recording_state(&app_for_process, RecordingState::Idle, None);
+                        update_recording_state_for(&app_for_process, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                         return;
                     }
 
@@ -6916,7 +7127,7 @@ async fn stop_recording_with_mode_at(
 
                     if !should_deliver {
                         dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Failed;
-                        update_recording_state(&app_for_process, RecordingState::Idle, None);
+                        update_recording_state_for(&app_for_process, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                         return;
                     }
 
@@ -6944,7 +7155,7 @@ async fn stop_recording_with_mode_at(
                         if let Some(ref saved) = recording_file_for_task {
                             revoke_saved_recording(&app_for_process, saved).await;
                         }
-                        update_recording_state(&app_for_process, RecordingState::Idle, None);
+                        update_recording_state_for(&app_for_process, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                         return;
                     }
 
@@ -6964,7 +7175,7 @@ async fn stop_recording_with_mode_at(
                             if let Some(saved) = &recording_file_for_task {
                                 revoke_saved_recording(&app_for_process, saved).await;
                             }
-                            update_recording_state(&app_for_process, RecordingState::Idle, None);
+                            update_recording_state_for(&app_for_process, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                             return;
                         }
                     }
@@ -6988,7 +7199,7 @@ async fn stop_recording_with_mode_at(
                             if let Some(ref saved) = recording_file_for_task {
                                 revoke_saved_recording(&app_for_process, saved).await;
                             }
-                            update_recording_state(&app_for_process, RecordingState::Idle, None);
+                            update_recording_state_for(&app_for_process, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                             return;
                         };
                         let insertion_start = Instant::now();
@@ -7045,7 +7256,7 @@ async fn stop_recording_with_mode_at(
                             if let Some(ref saved) = recording_file_for_task {
                                 revoke_saved_recording(&app_for_process, saved).await;
                             }
-                            update_recording_state(&app_for_process, RecordingState::Idle, None);
+                            update_recording_state_for(&app_for_process, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                             return;
                         };
                         let insertion_start = Instant::now();
@@ -7098,47 +7309,45 @@ async fn stop_recording_with_mode_at(
                         if let Some(ref saved) = recording_file_for_task {
                             revoke_saved_recording(&app_for_process, saved).await;
                         }
-                        update_recording_state(&app_for_process, RecordingState::Idle, None);
+                        update_recording_state_for(&app_for_process, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                         return;
                     }
 
                     super::ai_lifecycle::delivered_if_successful(&app_for_process, task_generation, delivery_journey.succeeded);
-                    // 5. Save transcription to history (async, non-blocking)
-                    let app_for_history = app_for_process.clone();
-                    let history_text = final_text.clone();
-                    let history_model = model_for_process.clone();
-                    let recording_file_for_history = recording_file_for_task.clone();
-                    let writing_metadata_for_history = writing_metadata.clone();
-                    let generation_for_history = task_generation;
-                    tokio::spawn(async move {
-                        match save_transcription_with_recording_if_current(
-                            app_for_history.clone(),
-                            generation_for_history,
-                            history_text,
-                            history_model,
-                            recording_file_for_history,
-                            writing_metadata_for_history,
-                        )
-                        .await
-                        {
-                            Some(Ok(())) => {
-                                // Emit history-updated event to refresh UI
-                                let _ =
-                                    emit_to_window(&app_for_history, "main", "history-updated", ());
-                                log::debug!("Transcription saved to history successfully");
-                            }
-                            Some(Err(e)) => {
-                                log::error!("Failed to save transcription to history: {}", e)
-                            }
-                            None => log::info!(
-                                "Skipped spawned history save for stale/cancelled generation {}",
-                                generation_for_history
-                            ),
+                    // 5. Save to history inside the take, before Idle, so the next
+                    // take cannot make a delivered dictation's save stale.
+                    match save_transcription_with_recording_if_current(
+                        app_for_process.clone(),
+                        task_generation,
+                        final_text.clone(),
+                        model_for_process.clone(),
+                        recording_file_for_task.clone(),
+                        writing_metadata.clone(),
+                    )
+                    .await
+                    {
+                        Some(Ok(())) => {
+                            let _ = emit_to_window(&app_for_process, "main", "history-updated", ());
+                            log::debug!("Transcription saved to history successfully");
                         }
-                    });
+                        Some(Err(e)) => {
+                            log::error!("Failed to save transcription to history: {}", e);
+                            crate::telemetry::capture_error(
+                                "history_save_failed",
+                                crate::telemetry::ErrorContext {
+                                    generation: Some(task_generation),
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                        None => log::info!(
+                            "Skipped history save for stale/cancelled generation {}",
+                            task_generation
+                        ),
+                    }
 
                     // 6. Transition to idle state
-                    update_recording_state(&app_for_process, RecordingState::Idle, None);
+                    update_recording_state_for(&app_for_process, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                 })
                 .await;
             }
@@ -7165,7 +7374,7 @@ async fn stop_recording_with_mode_at(
                                 );
                             }
                         }
-                        update_recording_state(&app_for_task, RecordingState::Idle, None);
+                        update_recording_state_for(&app_for_task, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                     }
                     TranscriptionFailure::Local { message: e, .. } if e.contains("too short") => {
                         // Handle "too short" errors with specific user feedback
@@ -7193,7 +7402,7 @@ async fn stop_recording_with_mode_at(
                                 }
                             }
 
-                            update_recording_state(&app_for_reset, RecordingState::Idle, None);
+                            update_recording_state_for(&app_for_reset, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                         });
                     }
                     TranscriptionFailure::Remote(remote_error) => {
@@ -7237,8 +7446,9 @@ async fn stop_recording_with_mode_at(
                         // Update pill message to guide user to History only when retry is durable
                         crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: can_retry_from_history }));
 
-                        update_recording_state(
+                        update_recording_state_for(
                             &app_for_task,
+                            Some(TakeId::new(task_generation)),
                             RecordingState::Error,
                             Some(failure.message()),
                         );
@@ -7256,7 +7466,7 @@ async fn stop_recording_with_mode_at(
                                     log::error!("Failed to hide pill window: {}", e);
                                 }
                             }
-                            update_recording_state(&app_for_reset, RecordingState::Idle, None);
+                            update_recording_state_for(&app_for_reset, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                         });
                     }
                     TranscriptionFailure::Local { message: e, .. } => {
@@ -7288,8 +7498,9 @@ async fn stop_recording_with_mode_at(
                                 false
                             };
 
-                        update_recording_state(
+                        update_recording_state_for(
                             &app_for_task,
+                            Some(TakeId::new(task_generation)),
                             RecordingState::Error,
                             Some(e.clone()),
                         );
@@ -7329,7 +7540,7 @@ async fn stop_recording_with_mode_at(
                                     log::error!("Failed to hide pill window: {}", e);
                                 }
                             }
-                            update_recording_state(&app_for_reset, RecordingState::Idle, None);
+                            update_recording_state_for(&app_for_reset, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                         });
                     }
                 }
@@ -7339,15 +7550,20 @@ async fn stop_recording_with_mode_at(
         ),
     );
 
-    // Track the transcription task
+    // Track the transcription task, only while this take is still current, so a
+    // retired stop can never abort or replace a newer take's task.
     let app_state = app.state::<AppState>();
-    if let Ok(mut task_guard) = app_state.transcription_task.lock() {
-        // Cancel any existing task
-        if let Some(existing_task) = task_guard.take() {
-            existing_task.abort();
+    let mut task_handle = Some(task_handle);
+    app_state.pending_start.with_current(task_generation, || {
+        if let Ok(mut task_guard) = app_state.transcription_task.lock() {
+            if let Some(existing_task) = task_guard.take() {
+                existing_task.abort();
+            }
+            *task_guard = task_handle.take();
         }
-        // Store the new task handle
-        *task_guard = Some(task_handle);
+    });
+    if let Some(retired) = task_handle {
+        retired.abort();
     }
     finalizer.settled();
 
@@ -7555,13 +7771,17 @@ async fn save_transcription_with_recording_internal(
             // Emit the new transcription data to frontend for append-only update
             let _ = emit_to_window(&app, "main", "transcription-added", transcription_data);
 
-            // Refresh tray menu (best-effort) so Recent Transcriptions stays updated
-            if let Err(e) = crate::commands::settings::update_tray_menu(app.clone()).await {
-                log::warn!(
-                    "Failed to update tray menu after saving transcription: {}",
-                    e
-                );
-            }
+            // Refresh tray menu (best-effort, off the take's critical path) so
+            // Recent Transcriptions stays updated
+            let tray_app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = crate::commands::settings::update_tray_menu(tray_app).await {
+                    log::warn!(
+                        "Failed to update tray menu after saving transcription: {}",
+                        e
+                    );
+                }
+            });
 
             log::info!("Saved transcription with {} characters", text.len());
             Some(Ok(()))
@@ -7821,6 +8041,7 @@ async fn process_diarized_upload(
     app: &AppHandle,
     transcription: &TranscriptionResult,
     generation: u64,
+    take: Option<TakeId>,
 ) -> Result<crate::writing::WritingResult, crate::writing::WritingError> {
     let words = transcription
         .words
@@ -7851,7 +8072,8 @@ async fn process_diarized_upload(
         run.raw_text = join_tokens(&tokens);
         run.words = Some(run_words.to_vec());
         let mut writing =
-            crate::writing::process_diarized_transcription_at(app.clone(), run, generation).await?;
+            crate::writing::process_diarized_transcription_at(app.clone(), run, generation, take)
+                .await?;
         let prefix = speaker
             .map(|speaker| format!("{speaker}: "))
             .unwrap_or_default();
@@ -8150,13 +8372,16 @@ pub(crate) async fn transcribe_audio_file_impl(
             return Err("Retry discarded".into());
         }
     }
+    // Only a kept retry is a take; a plain upload never reads a take's pinned app.
+    let upload_take = retry_generation.map(TakeId::new);
     let writing = if diarized_upload {
-        process_diarized_upload(&app, &transcription_result, upload_generation).await
+        process_diarized_upload(&app, &transcription_result, upload_generation, upload_take).await
     } else {
-        crate::writing::process_transcription_at(
+        crate::writing::process_upload_transcription_at(
             app.clone(),
             transcription_result.clone(),
             upload_generation,
+            upload_take,
         )
         .await
     };

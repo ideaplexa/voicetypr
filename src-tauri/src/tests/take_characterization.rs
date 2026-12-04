@@ -1,12 +1,13 @@
 //! Characterization of today's take ownership (VOIC-28 section 1).
 //!
-//! Cases (a) and (c) now pin the owned-take behaviour from PR 1.4; (b) and (d)
-//! still pin today's unkeyed state writes, which part 2 flips.
+//! Each case pins the owned-take behaviour from PR 1.4.
 //! The recording generation is process-global, so every case runs in a
 //! private child process.
 use crate::commands::audio::{current_recording_generation, RecorderState};
+use crate::recording::take::TakeId;
 use crate::recording::{secure_input::StartPermit, start_source::StartSource};
-use crate::{update_recording_state, AppState, RecordingState};
+use crate::state::app_state::update_recording_state_for;
+use crate::{AppState, RecordingState};
 use std::sync::{Arc, Mutex};
 use tauri::{test::MockRuntime, AppHandle, Listener, Manager};
 
@@ -119,14 +120,12 @@ fn start_publish_from_a_busy_take_is_a_quiet_no_start() {
     );
 }
 
-/// Every phase can already reach Error through the state machine, so the
-/// `(_, Error)` force arm is not what makes this pass; the stamp is the point.
-fn characterizes_forced_error_emitting_the_global_generation_body() {
+fn a_stale_takes_late_error_is_refused_body() {
     let app = mock_app();
     let payloads = record_payloads(app.handle());
-    let owner = publish(app.handle()).unwrap().unwrap();
+    let owner = TakeId::new(publish(app.handle()).unwrap().unwrap());
     let state = app.state::<AppState>();
-    let replacement = crate::commands::audio::begin_recording_generation();
+    let replacement = TakeId::new(crate::commands::audio::begin_recording_generation());
     assert_ne!(owner, replacement);
     payloads.lock().unwrap().clear();
 
@@ -140,29 +139,34 @@ fn characterizes_forced_error_emitting_the_global_generation_body() {
     ] {
         state.recording_state.force_set(from).unwrap();
 
-        // The old take's late error: nothing ties the write to its owner.
-        update_recording_state(app.handle(), RecordingState::Error, Some("late".into()));
-
-        assert_eq!(
-            state.get_current_state(),
+        update_recording_state_for(
+            app.handle(),
+            Some(owner),
             RecordingState::Error,
-            "from {from:?}"
+            Some("late".into()),
         );
-        let payload = payloads.lock().unwrap().pop().unwrap();
-        assert_eq!(payload["state"], "error");
-        assert_eq!(payload["error"], "late");
-        assert_eq!(
-            payload["generation"], replacement,
-            "BUG pinned: the payload carries the global generation, not the caller's"
-        );
+
+        assert_eq!(state.get_current_state(), from, "from {from:?}");
+        assert!(payloads.lock().unwrap().is_empty(), "from {from:?}");
     }
+
+    update_recording_state_for(
+        app.handle(),
+        Some(replacement),
+        RecordingState::Error,
+        Some("own".into()),
+    );
+    assert_eq!(state.get_current_state(), RecordingState::Error);
+    let payload = payloads.lock().unwrap().pop().unwrap();
+    assert_eq!(payload["error"], "own");
+    assert_eq!(payload["generation"], replacement.generation());
 }
 
 #[test]
-fn characterizes_forced_error_emitting_the_global_generation() {
+fn a_stale_takes_late_error_is_refused() {
     isolated(
-        "characterizes_forced_error_emitting_the_global_generation",
-        characterizes_forced_error_emitting_the_global_generation_body,
+        "a_stale_takes_late_error_is_refused",
+        a_stale_takes_late_error_is_refused_body,
     );
 }
 
@@ -196,50 +200,162 @@ fn licence_reset_leaves_a_live_take_recording() {
     );
 }
 
-fn characterizes_idle_with_error_forced_from_recording_body() {
+fn only_the_owning_take_forces_idle_with_an_error_body() {
     let app = mock_app();
     let payloads = record_payloads(app.handle());
-    let generation = publish(app.handle()).unwrap().unwrap();
+    let stale = TakeId::new(publish(app.handle()).unwrap().unwrap());
     let state = app.state::<AppState>();
     state
         .transition_recording_state(RecordingState::Recording)
         .unwrap();
+    let owner = TakeId::new(crate::commands::audio::begin_recording_generation());
     payloads.lock().unwrap().clear();
 
-    update_recording_state(app.handle(), RecordingState::Idle, Some("failed".into()));
-
-    assert_eq!(
-        state.get_current_state(),
+    update_recording_state_for(
+        app.handle(),
+        Some(stale),
         RecordingState::Idle,
-        "BUG pinned: Recording -> Idle is invalid but forced by an error"
+        Some("failed".into()),
     );
-    let payload = payloads.lock().unwrap().pop().unwrap();
-    assert_eq!(payload["state"], "idle");
-    assert_eq!(payload["error"], "failed");
-    assert_eq!(payload["generation"], generation);
+    assert_eq!(state.get_current_state(), RecordingState::Recording);
+    assert!(payloads.lock().unwrap().is_empty());
 
-    state
-        .transition_recording_state(RecordingState::Starting)
-        .unwrap();
-    state
-        .transition_recording_state(RecordingState::Recording)
-        .unwrap();
-    update_recording_state(app.handle(), RecordingState::Idle, None);
+    update_recording_state_for(app.handle(), Some(owner), RecordingState::Idle, None);
     assert_eq!(
         state.get_current_state(),
         RecordingState::Recording,
-        "without an error the same transition is refused"
+        "without an error the owner's Recording -> Idle is refused"
     );
     assert_eq!(
         payloads.lock().unwrap().pop().unwrap()["state"],
         "recording"
     );
+
+    update_recording_state_for(
+        app.handle(),
+        Some(owner),
+        RecordingState::Idle,
+        Some("failed".into()),
+    );
+    assert_eq!(state.get_current_state(), RecordingState::Idle);
+    let payload = payloads.lock().unwrap().pop().unwrap();
+    assert_eq!(payload["error"], "failed");
+    assert_eq!(payload["generation"], owner.generation());
 }
 
 #[test]
-fn characterizes_idle_with_error_forced_from_recording() {
+fn only_the_owning_take_forces_idle_with_an_error() {
     isolated(
-        "characterizes_idle_with_error_forced_from_recording",
-        characterizes_idle_with_error_forced_from_recording_body,
+        "only_the_owning_take_forces_idle_with_an_error",
+        only_the_owning_take_forces_idle_with_an_error_body,
+    );
+}
+
+fn a_new_takes_stop_is_not_blocked_by_an_older_takes_handoff_body() {
+    use crate::commands::audio::{begin_recording_generation, StopInFlightGuard};
+    let state = AppState::new();
+    let older = begin_recording_generation();
+    // The older take's stop still holds the guard (its kept::handoff runs on)
+    // after Cancel ended it, and a new take begins.
+    let older_stop = StopInFlightGuard::try_acquire(state.stop_in_flight.clone(), older).unwrap();
+    let newer = begin_recording_generation();
+
+    let newer_stop = StopInFlightGuard::try_acquire(state.stop_in_flight.clone(), newer)
+        .expect("the new take's stop runs");
+    assert!(
+        StopInFlightGuard::try_acquire(state.stop_in_flight.clone(), newer).is_none(),
+        "a second stop of the new take is still a duplicate"
+    );
+    assert!(
+        StopInFlightGuard::try_acquire(state.stop_in_flight.clone(), older).is_none(),
+        "the older take cannot take the guard back"
+    );
+
+    drop(older_stop);
+    assert!(
+        StopInFlightGuard::is_held(&state.stop_in_flight),
+        "the older handoff finishing does not release the new take's stop"
+    );
+    drop(newer_stop);
+    assert!(!StopInFlightGuard::is_held(&state.stop_in_flight));
+}
+
+#[test]
+fn a_new_takes_stop_is_not_blocked_by_an_older_takes_handoff() {
+    isolated(
+        "a_new_takes_stop_is_not_blocked_by_an_older_takes_handoff",
+        a_new_takes_stop_is_not_blocked_by_an_older_takes_handoff_body,
+    );
+}
+
+fn a_stop_snapshots_its_take_in_the_publication_lock_body() {
+    use crate::commands::audio::begin_recording_generation;
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let state = Arc::new(AppState::new());
+    let older = begin_recording_generation();
+    let (entered, publishing) = mpsc::channel();
+    // Cancel and a new start publish together under the publication lock.
+    let start = {
+        let state = state.clone();
+        std::thread::spawn(move || {
+            state
+                .pending_start
+                .admit_retry(&state, || {
+                    entered.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(100));
+                    Ok(begin_recording_generation())
+                })
+                .unwrap()
+        })
+    };
+    publishing.recv().unwrap();
+
+    let (snapshot, _) = state.pending_start.current_take(&state);
+    let newer = start.join().unwrap();
+
+    assert_ne!(older, newer);
+    assert_eq!(
+        snapshot, newer,
+        "a stop never snapshots a take a publication is replacing"
+    );
+}
+
+#[test]
+fn a_stop_snapshots_its_take_in_the_publication_lock() {
+    isolated(
+        "a_stop_snapshots_its_take_in_the_publication_lock",
+        a_stop_snapshots_its_take_in_the_publication_lock_body,
+    );
+}
+
+fn a_current_take_that_cannot_claim_is_never_stranded_in_stopping_body() {
+    use crate::commands::audio::claim_transcription;
+    let app = mock_app();
+    let state = app.state::<AppState>();
+    let owner = publish(app.handle()).unwrap().unwrap();
+    drive_to(&state, RecordingState::Stopping);
+    // A stray writer (e.g. an older take's watchdog) set the shared flag.
+    state.request_cancellation();
+    let audio = std::path::Path::new("take.wav");
+
+    assert!(!claim_transcription(app.handle(), owner, audio));
+    assert_eq!(state.get_current_state(), RecordingState::Idle);
+
+    // A stale take's failed claim leaves the current take alone.
+    state.clear_cancellation();
+    let current = publish(app.handle()).unwrap().unwrap();
+    drive_to(&state, RecordingState::Stopping);
+    state.request_cancellation();
+    assert!(!claim_transcription(app.handle(), owner, audio));
+    assert_eq!(current_recording_generation(), current);
+    assert_eq!(state.get_current_state(), RecordingState::Stopping);
+}
+
+#[test]
+fn a_current_take_that_cannot_claim_is_never_stranded_in_stopping() {
+    isolated(
+        "a_current_take_that_cannot_claim_is_never_stranded_in_stopping",
+        a_current_take_that_cannot_claim_is_never_stranded_in_stopping_body,
     );
 }

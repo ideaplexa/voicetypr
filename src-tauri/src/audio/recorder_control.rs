@@ -286,7 +286,7 @@ mod tests {
             !state.is_cancellation_requested(),
             "keep the captured prefix for its existing transcription"
         );
-        assert!(!state.pending_stop_after_start.load(Ordering::SeqCst));
+        assert!(state.pending_stop_requested.lock().unwrap().is_none());
         let next = state.capture_interrupts.begin(generation + 1);
         let (next_tx, next_rx) = mpsc::channel();
         next.attach(next_tx);

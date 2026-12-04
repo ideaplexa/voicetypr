@@ -312,10 +312,8 @@ mod tests {
             .swap(false, std::sync::atomic::Ordering::SeqCst);
         assert!(was_held); // Key was held before release
 
-        // PTT handler should set pending_stop_after_start
-        app_state
-            .pending_stop_after_start
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        // PTT handler should queue the stop for this take
+        *app_state.pending_stop_requested.lock().unwrap() = Some((1, std::time::Instant::now()));
 
         // Simulate: start_recording reaches Recording state and checks the flag
         app_state
@@ -323,8 +321,11 @@ mod tests {
             .force_set(RecordingState::Recording)
             .unwrap();
         let pending = app_state
-            .pending_stop_after_start
-            .swap(false, std::sync::atomic::Ordering::SeqCst);
+            .pending_stop_requested
+            .lock()
+            .unwrap()
+            .take()
+            .is_some();
         assert!(
             pending,
             "pending_stop_after_start should be true when key-up happened during Starting"
@@ -434,24 +435,18 @@ mod tests {
     #[test]
     fn test_pending_stop_after_start_default_false() {
         let app_state = AppState::new();
-        assert!(!app_state
-            .pending_stop_after_start
-            .load(std::sync::atomic::Ordering::SeqCst));
+        assert!(app_state.pending_stop_requested.lock().unwrap().is_none());
     }
 
     #[test]
     fn test_ptt_abort_clears_pending_stop_after_start() {
         let app_state = AppState::new();
-        app_state
-            .pending_stop_after_start
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        *app_state.pending_stop_requested.lock().unwrap() = Some((1, std::time::Instant::now()));
 
         crate::commands::audio::clear_pending_stop_after_start(&app_state);
 
         assert!(
-            !app_state
-                .pending_stop_after_start
-                .load(std::sync::atomic::Ordering::SeqCst),
+            app_state.pending_stop_requested.lock().unwrap().is_none(),
             "PTT abort cleanup must not leave a stale pending stop for the next recording"
         );
     }
