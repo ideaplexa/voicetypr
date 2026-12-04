@@ -1178,6 +1178,46 @@ pub(crate) fn delete_persisted_recording(recordings_dir: &Path, filename: &str) 
 /// recording there. Thin AppHandle-backed wrapper over
 /// `delete_persisted_recording` for the spawn-internal recheck sites, where
 /// only the saved filename (not the dir) is in scope.
+/// A take's copy under `recordings/` until History records it. Dropping it
+/// unrecorded (task abort, discard, failed or skipped save) deletes the file,
+/// so a copy can never outlive its take without a History row.
+pub(crate) struct UnrecordedCopy {
+    recordings_dir: PathBuf,
+    filename: Option<String>,
+}
+
+impl UnrecordedCopy {
+    fn new(app: &AppHandle, filename: Option<String>) -> Self {
+        let recordings_dir = app
+            .path()
+            .app_data_dir()
+            .map(|dir| dir.join("recordings"))
+            .unwrap_or_default();
+        Self::in_dir(recordings_dir, filename)
+    }
+
+    pub(crate) fn in_dir(recordings_dir: PathBuf, filename: Option<String>) -> Self {
+        Self {
+            recordings_dir,
+            filename,
+        }
+    }
+
+    /// History committed a row that names this copy; it is no longer ours.
+    /// Call with no await between the commit and this.
+    pub(crate) fn recorded(&mut self) {
+        self.filename = None;
+    }
+}
+
+impl Drop for UnrecordedCopy {
+    fn drop(&mut self) {
+        if let Some(filename) = self.filename.take() {
+            delete_persisted_recording(&self.recordings_dir, &filename);
+        }
+    }
+}
+
 async fn revoke_saved_recording(app: &AppHandle, filename: &str) {
     let Ok(dir) = app.path().app_data_dir() else {
         return;
@@ -2453,6 +2493,82 @@ mod tests {
             verification_state: None,
             verification_expires_at: None,
         })
+    }
+
+    /// A take that owns a saved copy, awaits the kept-audio handoff, then
+    /// records History and disarms the copy, as the transcription task does.
+    async fn take_with_saved_copy(
+        dir: std::path::PathBuf,
+        handoff: tokio::sync::oneshot::Receiver<()>,
+        history: Arc<Mutex<Vec<String>>>,
+    ) {
+        let filename = "take.wav".to_string();
+        let mut saved_copy = super::UnrecordedCopy::in_dir(dir, Some(filename.clone()));
+        let _ = handoff.await;
+        history.lock().unwrap().push(filename);
+        saved_copy.recorded();
+    }
+
+    #[tokio::test]
+    async fn an_abort_inside_the_handoff_leaves_no_saved_copy_and_no_history() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("take.wav"), b"audio").unwrap();
+        let history = Arc::new(Mutex::new(Vec::new()));
+        let (_handoff_done, handoff) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(take_with_saved_copy(
+            dir.path().to_path_buf(),
+            handoff,
+            history.clone(),
+        ));
+        tokio::task::yield_now().await;
+
+        // Cancel aborts the transcription task while it waits in the handoff.
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+
+        assert!(!dir.path().join("take.wav").exists());
+        assert!(history.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_completed_handoff_keeps_the_saved_copy_and_its_history_row() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("take.wav"), b"audio").unwrap();
+        let history = Arc::new(Mutex::new(Vec::new()));
+        let (handoff_done, handoff) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(take_with_saved_copy(
+            dir.path().to_path_buf(),
+            handoff,
+            history.clone(),
+        ));
+        handoff_done.send(()).unwrap();
+        task.await.unwrap();
+
+        assert!(dir.path().join("take.wav").exists());
+        assert_eq!(*history.lock().unwrap(), vec!["take.wav".to_string()]);
+    }
+
+    #[test]
+    fn an_unrecorded_copy_is_deleted_and_a_recorded_one_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["skipped.wav", "recorded.wav"] {
+            fs::write(dir.path().join(name), b"audio").unwrap();
+        }
+        drop(super::UnrecordedCopy::in_dir(
+            dir.path().to_path_buf(),
+            Some("skipped.wav".into()),
+        ));
+        let mut recorded =
+            super::UnrecordedCopy::in_dir(dir.path().to_path_buf(), Some("recorded.wav".into()));
+        recorded.recorded();
+        drop(recorded);
+        drop(super::UnrecordedCopy::in_dir(
+            dir.path().to_path_buf(),
+            None,
+        ));
+
+        assert!(!dir.path().join("skipped.wav").exists());
+        assert!(dir.path().join("recorded.wav").exists());
     }
 
     #[test]
@@ -6809,6 +6925,9 @@ pub(crate) async fn stop_take(
             } else {
                 None
             };
+        // Owned by this task from the copy on: an abort anywhere below, the
+        // kept-audio handoff included, deletes it unless History recorded it.
+        let mut saved_copy = UnrecordedCopy::new(&app_for_task, recording_file.clone());
 
         // POST-COPY RECHECK (Race 2): a cancel/newer-generation arriving
         // DURING the copy slipped past the `pre_discard` snapshot. The delivery
@@ -6979,6 +7098,7 @@ pub(crate) async fn stop_take(
                 let recording_file_for_task = recording_file.clone();
 
                 (async move {
+                    let mut saved_copy = saved_copy;
                     let formatting_started = Instant::now();
 
                     // 1. Process the transcription and enhancement
@@ -7361,6 +7481,7 @@ pub(crate) async fn stop_take(
                     .await
                     {
                         Some(Ok(())) => {
+                            saved_copy.recorded();
                             let _ = emit_to_window(&app_for_process, "main", "history-updated", ());
                             log::debug!("Transcription saved to history successfully");
                         }
@@ -7457,7 +7578,10 @@ pub(crate) async fn stop_take(
                                 )
                                 .await
                                 {
-                                    Some(Ok(())) => true,
+                                    Some(Ok(())) => {
+                                        saved_copy.recorded();
+                                        true
+                                    }
                                     Some(Err(save_err)) => {
                                         log::error!(
                                             "Failed to save failed transcription: {}",
@@ -7518,7 +7642,10 @@ pub(crate) async fn stop_take(
                                 )
                                 .await
                                 {
-                                    Some(Ok(())) => true,
+                                    Some(Ok(())) => {
+                                        saved_copy.recorded();
+                                        true
+                                    }
                                     Some(Err(save_err)) => {
                                         log::error!(
                                             "Failed to save failed transcription: {}",
