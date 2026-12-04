@@ -666,8 +666,8 @@ impl ParakeetClient {
     /// that ends without a clean reply, whether by timeout, cancel, crash,
     /// a pipe or protocol error, or its task being aborted, retires exactly the
     /// child it used before any other request can reach it. A request that is
-    /// cancelled or times out while still waiting for the slot, for example
-    /// behind a live stream, returns at once and touches nothing.
+    /// cancelled or runs out of time while still waiting for the slot, for
+    /// example behind a live stream, returns and touches nothing.
     async fn send_holding_slot<F, S, SFut>(
         &self,
         command: &ParakeetCommand,
@@ -683,7 +683,28 @@ impl ParakeetClient {
         // The progress callback is shared across the (at most two) sequential
         // attempts; the two attempts never overlap, so the lock is uncontended.
         let progress = Arc::new(tokio::sync::Mutex::new(progress_callback));
-        let held: Arc<tokio::sync::Mutex<Option<HeldSlot>>> = Arc::default();
+        // Admission: wait for the slot (bounded by the command's own budget,
+        // and given up on cancel) before any attempt's deadline starts, so an
+        // admitted command always gets its full execution budget.
+        let timeout_secs = command.request_timeout_secs();
+        let guard = match tokio::time::timeout(
+            Duration::from_secs(timeout_secs),
+            acquire_slot(self.inner.clone(), cancel_flag.as_ref()),
+        )
+        .await
+        {
+            Ok(guard) => guard?,
+            Err(_) => {
+                return Err(ParakeetError::Timeout {
+                    operation: command.operation_name().to_string(),
+                    timeout_secs,
+                })
+            }
+        };
+        let held = Arc::new(tokio::sync::Mutex::new(Some(HeldSlot {
+            guard,
+            armed: false,
+        })));
         let attempt_slot = held.clone();
         let spawn = &spawn;
         let make_request = move |is_retry: bool, cancel: Option<Arc<AtomicBool>>| {
@@ -691,13 +712,6 @@ impl ParakeetClient {
             let held = attempt_slot.clone();
             async move {
                 let mut slot = held.lock().await;
-                if slot.is_none() {
-                    let guard = acquire_slot(self.inner.clone(), cancel.as_ref()).await?;
-                    *slot = Some(HeldSlot {
-                        guard,
-                        armed: false,
-                    });
-                }
                 let Some(held_slot) = slot.as_mut() else {
                     return Err(ParakeetError::Terminated);
                 };
@@ -1163,10 +1177,11 @@ mod tests {
         let (_events, rx) = tokio::sync::mpsc::channel(1);
         *client.inner.write().await = Some(ParakeetSidecar { rx, child: None });
         let stream_owner = client.inner.clone().write_owned().await;
-        let cancel = Arc::new(AtomicBool::new(true));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let escape = cancel.clone();
 
-        let result = client
-            .send_holding_slot(
+        let (result, ()) = tokio::join!(
+            client.send_holding_slot(
                 &ParakeetCommand::Status {},
                 Some(cancel),
                 |_, _| {},
@@ -1175,8 +1190,12 @@ mod tests {
                         "no spawn in this test".to_string(),
                     ))
                 },
-            )
-            .await;
+            ),
+            async move {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                escape.store(true, Ordering::Relaxed);
+            }
+        );
 
         assert!(matches!(
             result,
