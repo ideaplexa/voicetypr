@@ -148,15 +148,18 @@ fn switch_halfway(own: &str, other: &str) -> String {
     [&own[..keep], &other[from..]].concat().join(" ")
 }
 
-/// `should_reject`: the output means something else, so passing it is the
-/// exception; otherwise rejecting it is, and its reason is kept.
-fn record(rate: &mut Rate, case: &str, should_reject: bool, input: &str, output: &str) {
+/// `expected`: the reason a mutation must be rejected with; passing it, or
+/// rejecting it for another reason, is the exception. Without one the output
+/// is good, and rejecting it is the exception. Reasons are kept with the id.
+fn record(rate: &mut Rate, case: &str, expected: Option<&str>, input: &str, output: &str) {
     rate.of += 1;
     let verdict = output_guard::check(input, output);
     rate.hit += usize::from(verdict.is_err());
-    match verdict {
-        Ok(()) if should_reject => rate.exceptions.push(case.to_string()),
-        Err(reason) if !should_reject => rate.exceptions.push(format!("{case}:{}", reason.code())),
+    match (verdict, expected) {
+        (Ok(()), Some(_)) => rate.exceptions.push(case.to_string()),
+        (Err(reason), expected) if expected != Some(reason.code()) => {
+            rate.exceptions.push(format!("{case}:{}", reason.code()))
+        }
         _ => {}
     }
 }
@@ -176,23 +179,35 @@ fn cleanup_guard_on_real_speech_matches_the_pinned_baseline() {
         for (engine, output) in &s.outputs {
             let case = format!("{}/{engine}", s.id);
             if output == &s.reference {
-                record(
-                    &mut c.unchanged_rejected,
-                    &case,
-                    false,
-                    output,
-                    &s.reference,
-                );
+                record(&mut c.unchanged_rejected, &case, None, output, &s.reference);
             } else if word_error_rate(&s.reference, output) <= 0.15 {
-                record(&mut c.edit_rejected, &case, false, output, &s.reference);
+                record(&mut c.edit_rejected, &case, None, output, &s.reference);
             }
         }
         if let Some(changed) = change_number(&s.reference) {
-            record(&mut c.number, &s.id, true, &s.reference, &changed);
+            record(
+                &mut c.number,
+                &s.id,
+                Some("changed_number"),
+                &s.reference,
+                &changed,
+            );
         }
         if let Some(dropped) = drop_negation(&s.reference, &s.lang) {
-            record(&mut c.negation_dropped, &s.id, true, &s.reference, &dropped);
-            record(&mut c.negation_added, &s.id, true, &dropped, &s.reference);
+            record(
+                &mut c.negation_dropped,
+                &s.id,
+                Some("changed_negation"),
+                &s.reference,
+                &dropped,
+            );
+            record(
+                &mut c.negation_added,
+                &s.id,
+                Some("changed_negation"),
+                &dropped,
+                &s.reference,
+            );
         }
         let sentence = s.id.split_once('/').unwrap().1;
         let other_lang = if s.lang == "en" { "de" } else { "en" };
@@ -200,14 +215,14 @@ fn cleanup_guard_on_real_speech_matches_the_pinned_baseline() {
         record(
             &mut c.language_full,
             &s.id,
-            true,
+            Some("changed_language"),
             &s.reference,
             &other.reference,
         );
         record(
             &mut c.language_half,
             &s.id,
-            true,
+            Some("changed_language"),
             &s.reference,
             &switch_halfway(&s.reference, &other.reference),
         );

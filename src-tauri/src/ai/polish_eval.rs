@@ -613,6 +613,12 @@ mod tests {
             .unwrap();
         assert_eq!(answer["outcome"], "fallback_raw");
         assert_eq!(answer["fallback_reason"], "answered");
+        let ticket = cases
+            .iter()
+            .find(|row| row["id"] == "numbers_dates_times-02")
+            .unwrap();
+        assert_eq!(ticket["outcome"], "fallback_raw");
+        assert_eq!(ticket["fallback_reason"], "changed_number");
         assert_eq!(report[0]["pass_rate"]["numerator"], 14);
         assert_eq!(report[0]["pass_rate"]["denominator"], 20);
         assert_eq!(report[0]["fallback_rate"]["numerator"], 5);

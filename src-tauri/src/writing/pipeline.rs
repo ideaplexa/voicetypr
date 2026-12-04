@@ -563,11 +563,11 @@ fn reported_polish_error(
     builtin_polish: bool,
     warnings: &mut Vec<WritingWarning>,
 ) -> Option<AiProviderError> {
-    if !builtin_polish || matches!(error, Some(AiProviderError::OutputGuard(_))) {
+    if !builtin_polish {
         return error;
     }
     warnings.retain(|warning| warning.code != "ai_formatting_failed");
-    None
+    error.filter(|error| matches!(error, AiProviderError::OutputGuard(_)))
 }
 
 pub async fn process_transcription(

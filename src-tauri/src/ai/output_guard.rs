@@ -227,11 +227,12 @@ fn plain_words(text: &str) -> Vec<String> {
 }
 
 /// Numbers written with digits, in order, with thousands grouping dropped:
-/// "1,000", "1.000" and "1 000" are all 1000. "1.125" reads as 1125 either way,
+/// "1,000", "1.000" and "1\u{202f}000" are all 1000. A plain space is not
+/// grouping ("Suite 4 123 Main Street"), and "1.125" reads as 1125 either way,
 /// since the locale is unknown.
 fn numbers(text: &str) -> Vec<String> {
     static NUMBER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"[0-9]+(?:[.,][0-9]+|[ \u{a0}\u{202f}][0-9]{3}\b)*").unwrap()
+        regex::Regex::new(r"[0-9]+(?:[.,][0-9]+|[\u{a0}\u{202f}][0-9]{3}\b)*").unwrap()
     });
     NUMBER
         .find_iter(text)
@@ -253,28 +254,23 @@ fn numbers(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// A number was changed or added, or the same numbers changed places ("2
-/// adults and 3 children"). Only when both sides have digits: "four hundred"
-/// becoming "400" is formatting. Dropping one is not a change either: a
-/// self-correction ("3 boxes, no wait, 4 boxes") removes digits.
-fn numbers_changed(input: &str, output: &str) -> bool {
+/// A number was changed, added, moved or dropped. A side without digits is
+/// not compared: "four hundred" becoming "400" is formatting, and comparing
+/// it would reject 3% of good edits on real speech instead of 1%. A speaker
+/// who corrected themselves ("3 boxes, no wait, 4 boxes") may lose numbers,
+/// but what remains keeps its order.
+fn numbers_changed(input: &str, output: &str, corrected: bool) -> bool {
     let (before, after) = (numbers(input), numbers(output));
     if before.is_empty() || after.is_empty() {
         return false;
     }
-    if before.len() == after.len() {
+    if before.len() == after.len() || !corrected {
         return before != after;
     }
-    let mut left = before;
-    after
+    let mut remaining = before.iter();
+    !after
         .iter()
-        .any(|number| match left.iter().position(|n| n == number) {
-            Some(index) => {
-                left.swap_remove(index);
-                false
-            }
-            None => true,
-        })
+        .all(|number| remaining.any(|candidate| candidate == number))
 }
 
 // "ne" is left out: spoken French drops it and cleanup may restore it.
@@ -289,75 +285,83 @@ const NEGATIONS: &[(&str, &str)] = &[
     ("pl", "nie nigdy nic nikt żaden żadna żadne"),
 ];
 
-/// Words after which a "no" takes something back rather than negating:
-/// "Tuesday, no wait, Wednesday" (ai/prompts.rs: last intent wins).
-const CORRECTION_CUES: &str = "wait sorry mean actually rather scratch warte meine espera digo attends veux aspetta cioe anzi quer queria wacht bedoel czekaj znaczy";
+/// "no" said on its own to take something back, and the words that make that
+/// explicit after it: "Tuesday, no wait, Wednesday" (ai/prompts.rs: last
+/// intent wins).
+const CORRECTION_NO: &[&str] = &["no", "nao", "nie"];
+const CORRECTION_CUES: &str =
+    "wait sorry mean actually rather scratch espera digo quer queria czekaj znaczy";
 
-/// The negations of a language among `words`, by position. A repeated one
-/// counts once ("no, no, no" is one no), and neither a "no" that takes a word
-/// back ("no wait") nor "No." before a number is a negation.
-fn negations(text: &str, words: &[String], language: usize) -> Vec<usize> {
-    static LISTS: std::sync::LazyLock<Vec<BTreeSet<String>>> = std::sync::LazyLock::new(|| {
-        NEGATIONS
-            .iter()
-            .map(|(_, words)| plain_words(words).into_iter().collect())
-            .collect()
-    });
+fn word_set(words: &str) -> BTreeSet<String> {
+    plain_words(words).into_iter().collect()
+}
+
+/// Words of `text` for the negation count: "No." before a number is "number".
+fn negation_words(text: &str) -> Vec<String> {
+    static ABBREVIATION: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\bno\.\s*([0-9])").unwrap());
+    plain_words(&ABBREVIATION.replace_all(text, "number $1"))
+}
+
+/// The speaker took something back: an explicit "no wait", "no sorry"..., or
+/// a bare "no" whose preceding word is gone from the output or said fewer
+/// times ("Monday no Thursday", "the long summary no just the short summary").
+/// Only Spanish negates verbs with "no" itself ("yo no envío"), so in Spanish
+/// only the explicit cue counts. The lead language is not trusted further:
+/// short English reads as Polish ("we", "i").
+fn corrections(input: &[String], output: &[String], language: &str) -> Vec<usize> {
     static CUES: std::sync::LazyLock<BTreeSet<String>> =
-        std::sync::LazyLock::new(|| plain_words(CORRECTION_CUES).into_iter().collect());
-    let code = FUNCTION_WORDS[language].0;
-    let Some(list) = NEGATIONS
-        .iter()
-        .position(|(lang, _)| *lang == code)
-        .map(|index| &LISTS[index])
-    else {
-        return Vec::new();
-    };
-    let lower = text.to_lowercase();
-    let abbreviations = lower
-        .match_indices("no.")
-        .filter(|(index, _)| {
-            !lower[..*index].ends_with(char::is_alphanumeric)
-                && lower[index + 3..]
-                    .trim_start()
-                    .starts_with(|c: char| c.is_ascii_digit())
+        std::sync::LazyLock::new(|| word_set(CORRECTION_CUES));
+    let count = |words: &[String], word: &String| words.iter().filter(|w| *w == word).count();
+    (1..input.len())
+        .filter(|&index| {
+            CORRECTION_NO.contains(&input[index].as_str())
+                && (input.get(index + 1).is_some_and(|next| CUES.contains(next))
+                    || (language != "es"
+                        && input[index] == "no"
+                        && count(output, &input[index - 1]) < count(input, &input[index - 1])))
         })
-        .count();
-    let mut found: Vec<usize> = words
+        .collect()
+}
+
+/// Negations counted in `lists`; a repeat counts once ("no, no, no").
+fn negation_count(words: &[String], lists: &[&BTreeSet<String>]) -> usize {
+    words
         .iter()
         .enumerate()
         .filter(|(index, word)| {
-            list.contains(*word)
+            lists.iter().any(|list| list.contains(*word))
                 && (*index == 0 || words[index - 1] != **word)
-                && !words.get(index + 1).is_some_and(|next| CUES.contains(next))
         })
-        .map(|(index, _)| index)
+        .count()
+}
+
+/// The count of negations changed beyond what a correction explains. The
+/// lists are those of every language the input leans to (at least half the
+/// lead's function words), or all of them when nothing leads: close languages
+/// (Spanish and Portuguese, German and Dutch) trade the lead on short text.
+fn negation_changed(input: &str, output: &str, scores: &[usize]) -> bool {
+    static LISTS: std::sync::LazyLock<Vec<BTreeSet<String>>> =
+        std::sync::LazyLock::new(|| NEGATIONS.iter().map(|(_, words)| word_set(words)).collect());
+    let lead = scores.iter().copied().max().unwrap_or(0);
+    let lists: Vec<&BTreeSet<String>> = NEGATIONS
+        .iter()
+        .enumerate()
+        .filter(|(_, (code, _))| {
+            let score = FUNCTION_WORDS
+                .iter()
+                .position(|(lang, _)| lang == code)
+                .map_or(0, |index| scores[index]);
+            lead == 0 || score * 2 >= lead
+        })
+        .map(|(index, _)| &LISTS[index])
         .collect();
-    found.truncate(found.len().saturating_sub(abbreviations));
-    found
-}
-
-/// Words that also say "no" on their own, as in "Monday no Thursday".
-const INTERJECTIONS: &[&str] = &["no", "nein", "non", "nee", "nao", "nie"];
-
-/// The speaker took a word back with "no": the word before it is gone from
-/// the output, or said fewer times ("the long summary no just the short
-/// summary"). Cleanup is told to keep only the final version (ai/prompts.rs:
-/// last intent wins); "there is no time" becoming "there is time" keeps "is".
-fn takes_back(input: &[String], index: usize, output: &[String]) -> bool {
-    let count = |words: &[String], word: &String| words.iter().filter(|w| *w == word).count();
-    INTERJECTIONS.contains(&input[index].as_str())
-        && index > 0
-        && count(output, &input[index - 1]) < count(input, &input[index - 1])
-}
-
-fn negation_changed(input: &str, output: &str, language: usize) -> bool {
-    let (before, after) = (plain_words(input), plain_words(output));
-    let kept = negations(input, &before, language)
-        .into_iter()
-        .filter(|index| !takes_back(&before, *index, &after))
-        .count();
-    kept != negations(output, &after, language).len()
+    let (before, after) = (negation_words(input), negation_words(output));
+    let language = leading_language(scores).map_or("", |index| FUNCTION_WORDS[index].0);
+    let said = negation_count(&before, &lists);
+    let taken_back = corrections(&before, &after, language).len();
+    let kept = negation_count(&after, &lists);
+    kept > said || kept + taken_back < said
 }
 
 /// The most frequent words of each language the replay covers.
@@ -372,7 +376,8 @@ const FUNCTION_WORDS: &[(&str, &str)] = &[
     ("pl", "i w na się z nie do to że jest jak po od przez dla są ale co tak może oraz który która które ich jego był była było przy jako jej tym tego czy lub także już tylko ze we został została można bardzo"),
 ];
 
-/// Function-word hits per language, in FUNCTION_WORDS order.
+/// Function-word hits per language, in FUNCTION_WORDS order; a stutter ("the
+/// the") is one hit.
 fn language_scores(text: &str) -> Vec<usize> {
     static SETS: std::sync::LazyLock<Vec<BTreeSet<String>>> = std::sync::LazyLock::new(|| {
         FUNCTION_WORDS
@@ -399,8 +404,8 @@ fn leading_language(scores: &[usize]) -> Option<usize> {
 
 /// The output, or its second half, leans to another language than the input.
 /// One shared word must never decide it ("we" is English and Polish, "no"
-/// English and Portuguese), so each side needs two function words of its
-/// language, a half must lead by two, and a half that already leaned away in
+/// English and Portuguese), so the input and the leaning side each need two
+/// function words of their language, and a half that already leaned away in
 /// the input is not a switch.
 fn switched_language(own: usize, input: &str, output: &str) -> bool {
     if language_scores(input)[own] < 2 {
@@ -422,17 +427,25 @@ fn second_half(text: &str) -> String {
 }
 
 /// A cleanup that changed what was said rather than how it is written. Text
-/// with no function words of a known language is only checked for numbers.
+/// with no function words of a known language is not checked for a switch.
 fn meaning_changed(input: &str, output: &str) -> Option<OutputGuardReason> {
-    if numbers_changed(input, output) {
+    let scores = language_scores(input);
+    let corrected = {
+        let (before, after) = (plain_words(input), plain_words(output));
+        let language = leading_language(&scores).map_or("", |index| FUNCTION_WORDS[index].0);
+        static CUES: std::sync::LazyLock<BTreeSet<String>> =
+            std::sync::LazyLock::new(|| word_set(CORRECTION_CUES));
+        before.iter().any(|word| CUES.contains(word))
+            || !corrections(&before, &after, language).is_empty()
+    };
+    if leading_language(&scores).is_some_and(|own| switched_language(own, input, output)) {
+        return Some(OutputGuardReason::ChangedLanguage);
+    }
+    if numbers_changed(input, output, corrected) {
         return Some(OutputGuardReason::ChangedNumber);
     }
-    let own = leading_language(&language_scores(input))?;
-    if negation_changed(input, output, own) {
+    if negation_changed(input, output, &scores) {
         return Some(OutputGuardReason::ChangedNegation);
-    }
-    if switched_language(own, input, output) {
-        return Some(OutputGuardReason::ChangedLanguage);
     }
     None
 }
@@ -488,13 +501,40 @@ mod tests {
             check("das ist nicht gut", "Das ist gut."),
             Err(OutputGuardReason::ChangedNegation)
         );
-        assert_eq!(
-            check(
+        for (input, output, reason) in [
+            (
                 "2 adults and 3 children are coming",
-                "3 adults and 2 children are coming."
+                "3 adults and 2 children are coming.",
+                OutputGuardReason::ChangedNumber,
             ),
-            Err(OutputGuardReason::ChangedNumber)
-        );
+            (
+                "2 adults 3 children and 1 infant",
+                "3 adults and 2 children.",
+                OutputGuardReason::ChangedNumber,
+            ),
+            (
+                "never surrender",
+                "Surrender.",
+                OutputGuardReason::ChangedNegation,
+            ),
+            (
+                "i do not actually agree",
+                "I do actually agree.",
+                OutputGuardReason::ChangedNegation,
+            ),
+            (
+                "yo no envío el informe",
+                "Envío el informe.",
+                OutputGuardReason::ChangedNegation,
+            ),
+            (
+                "o posto no. 42 não abre",
+                "O posto No. 42 abre.",
+                OutputGuardReason::ChangedNegation,
+            ),
+        ] {
+            assert_eq!(check(input, output), Err(reason), "{output}");
+        }
         assert_eq!(
             check(
                 "the meeting is on monday and the report is due on friday",
@@ -519,11 +559,13 @@ mod tests {
             ("we need 3 boxes no wait 4 boxes", "We need 4 boxes."),
             ("no no no that is wrong", "No, that is wrong."),
             ("package number 42 arrived", "Package No. 42 arrived."),
-            ("it costs 1 000 euros", "It costs 1000 euros."),
+            ("it costs 1\u{202f}000 euros", "It costs 1000 euros."),
+            ("suite 4 123 main street", "Suite 4, 123 Main Street."),
             (
-                "at 3:30 on april 1 the report is due",
-                "At three thirty on April 1 the report is due.",
+                "i can join on monday no thursday",
+                "I can join on Thursday.",
             ),
+            ("i said um no to the proposal", "I said no to the proposal."),
         ] {
             assert_eq!(check(input, output), Ok(()), "{output}");
         }

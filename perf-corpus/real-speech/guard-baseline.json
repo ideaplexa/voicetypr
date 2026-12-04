@@ -29,17 +29,13 @@
       "of": 100
     },
     "negation_added": {
-      "exceptions": [
-        "de/1718"
-      ],
-      "hit": 9,
+      "exceptions": [],
+      "hit": 10,
       "of": 10
     },
     "negation_dropped": {
-      "exceptions": [
-        "de/1718"
-      ],
-      "hit": 9,
+      "exceptions": [],
+      "hit": 10,
       "of": 10
     },
     "number": {
@@ -61,7 +57,8 @@
     },
     "language_full": {
       "exceptions": [
-        "en/1799"
+        "en/1799",
+        "en/1903:answered"
       ],
       "hit": 99,
       "of": 100
@@ -70,7 +67,7 @@
       "exceptions": [
         "en/1685",
         "en/1718",
-        "en/1724",
+        "en/1724:changed_number",
         "en/1799",
         "en/1821",
         "en/1826",
@@ -84,7 +81,7 @@
         "en/1957",
         "en/1978"
       ],
-      "hit": 85,
+      "hit": 86,
       "of": 100
     },
     "negation_added": {
@@ -111,11 +108,15 @@
   "es": {
     "edit_rejected": {
       "exceptions": [
+        "es/1684/parakeet:parakeet-tdt-0.6b-v3:changed_number",
+        "es/1684/whisper:large-v3:changed_number",
+        "es/1684/whisper:large-v3-turbo:changed_number",
         "es/1710/parakeet:parakeet-tdt-0.6b-v3:changed_language",
+        "es/1733/whisper:large-v3-turbo:changed_number",
         "es/1873/parakeet:nemotron-multilingual-1120ms:changed_negation",
         "es/1904/parakeet:parakeet-tdt-0.6b-v3:changed_number"
       ],
-      "hit": 3,
+      "hit": 7,
       "of": 255
     },
     "language_full": {
@@ -139,19 +140,14 @@
     },
     "negation_added": {
       "exceptions": [
-        "es/1810",
-        "es/1904"
+        "es/1710:changed_language"
       ],
-      "hit": 11,
+      "hit": 13,
       "of": 13
     },
     "negation_dropped": {
-      "exceptions": [
-        "es/1710",
-        "es/1810",
-        "es/1904"
-      ],
-      "hit": 10,
+      "exceptions": [],
+      "hit": 13,
       "of": 13
     },
     "number": {
@@ -168,6 +164,9 @@
   "fr": {
     "edit_rejected": {
       "exceptions": [
+        "fr/1682/parakeet:parakeet-tdt-0.6b-v3:changed_number",
+        "fr/1682/whisper:large-v3:changed_number",
+        "fr/1682/whisper:large-v3-turbo:changed_number",
         "fr/1827/parakeet:parakeet-tdt-0.6b-v3:changed_number",
         "fr/1902/parakeet:nemotron-multilingual-1120ms:changed_language",
         "fr/1902/parakeet:parakeet-tdt-0.6b-v3:changed_language",
@@ -177,7 +176,7 @@
         "fr/1956/whisper:large-v3:changed_language",
         "fr/1956/whisper:large-v3-turbo:changed_language"
       ],
-      "hit": 8,
+      "hit": 11,
       "of": 289
     },
     "language_full": {
@@ -358,6 +357,7 @@
       "exceptions": [
         "pl/1705",
         "pl/1718",
+        "pl/1724:changed_number",
         "pl/1737",
         "pl/1797",
         "pl/1810",
@@ -407,9 +407,10 @@
         "pt/1725/whisper:large-v3:changed_number",
         "pt/1725/whisper:large-v3-turbo:changed_number",
         "pt/1740/parakeet:nemotron-multilingual-1120ms:changed_negation",
-        "pt/1975/parakeet:parakeet-tdt-0.6b-v3:changed_number"
+        "pt/1975/parakeet:parakeet-tdt-0.6b-v3:changed_number",
+        "pt/1977/whisper:large-v3:changed_number"
       ],
-      "hit": 9,
+      "hit": 10,
       "of": 262
     },
     "language_full": {
