@@ -6751,7 +6751,12 @@ pub(crate) async fn stop_take(
         update_recording_state_for(&app_for_task, Some(TakeId::new(task_generation)), RecordingState::Transcribing, None);
         // Also emit legacy event to pill window
         if !recording_generation_is_stale(task_generation) {
-            let _ = emit_to_window(&app_for_task, "pill", "transcription-started", ());
+            let _ = emit_to_window(
+                &app_for_task,
+                "pill",
+                "transcription-started",
+                serde_json::json!({ "generation": task_generation }),
+            );
         }
         // Give UI a moment to render the loader before heavy CPU work
         tokio::task::yield_now().await;
