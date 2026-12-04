@@ -101,9 +101,10 @@ describe("recording system ownership contracts", () => {
 
   it("ties the saved recording copy to its take until History records it", () => {
     const audio = read("commands/audio.rs");
-    const save = section(audio, "let mut recording_file =", "POST-COPY RECHECK");
+    const save = section(audio, "let mut recording_file =", "Clean up the task-owned temp recording");
     expect(save).toContain("let mut saved_copy = UnrecordedCopy::new(&app_for_task, recording_file.clone());");
-    expect(audio.match(/Some\(Ok\(\(\)\)\) => \{\s*saved_copy\.recorded\(\);/g)).toHaveLength(3);
+    expect(audio.match(/&mut saved_copy,/g)).toHaveLength(3);
+    expect(audio).not.toMatch(/saved_copy\.recorded\(\)/);
   });
 
   it("invalidates normalized config on command select/deselect/removal and tray source changes", () => {
