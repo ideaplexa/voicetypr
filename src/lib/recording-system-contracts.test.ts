@@ -85,7 +85,7 @@ describe("recording system ownership contracts", () => {
     expect(cancel).not.toContain("discard_generation(&app, cancel_generation)");
     expect(cancel).not.toContain("stop_recording_with_post_roll");
     expect(read("commands/audio.rs")).toContain(
-      "StopInFlightGuard::try_acquire(app_state.stop_in_flight.clone())",
+      "StopInFlightGuard::try_acquire(app_state.stop_in_flight.clone(), task_generation)",
     );
   });
 
