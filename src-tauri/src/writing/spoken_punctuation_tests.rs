@@ -456,3 +456,24 @@ fn pronouns_and_verbs_before_a_command_do_not_hide_it() {
     );
     assert_eq!(convert("Comma yes", "en"), convert("Comma, yes", "en"));
 }
+
+#[test]
+fn a_period_word_with_only_a_recognizer_comma_after_it_ends_a_german_sentence() {
+    assert_eq!(
+        de("Wir gehen von Punkt zu Punkt, bis alle Fragen geklärt sind."),
+        "Wir gehen von Punkt zu Punkt, bis alle Fragen geklärt sind."
+    );
+    assert_eq!(
+        de("Ich weiß das, Strich Punkt, danach geht es weiter."),
+        "Ich weiß das; danach geht es weiter."
+    );
+    // Parakeet on corti/med-dictate writes only the comma after the command.
+    assert_eq!(
+        de("Fettgewebe Punkt, kein Hinweis auf Abszess"),
+        "Fettgewebe. Kein Hinweis auf Abszess"
+    );
+    assert_eq!(
+        convert("The trial period, which ends today, is free.", "en"),
+        "The trial period, which ends today, is free."
+    );
+}

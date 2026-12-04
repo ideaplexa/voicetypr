@@ -1174,11 +1174,7 @@ fn preceding_word(before: &str, matched: &Command, phrase: &str, language: &Lang
     {
         return Preceding::Article;
     }
-    if matched.placement == Placement::Opening
-        && matched
-            .symbol
-            .starts_with(['(', '[', '{', '„', '“', '«', '‘', '‚'])
-    {
+    if opens_quote_or_bracket(matched) {
         return Preceding::Other;
     }
     let earlier = adjacent[..start].trim_end_matches(SPACES);
@@ -1194,6 +1190,13 @@ fn preceding_word(before: &str, matched: &Command, phrase: &str, language: &Lang
     } else {
         Preceding::Other
     }
+}
+
+fn opens_quote_or_bracket(command: &Command) -> bool {
+    command.placement == Placement::Opening
+        && command
+            .symbol
+            .starts_with(['(', '[', '{', '„', '“', '«', '‘', '‚'])
 }
 
 /// A mark that attaches to a previous word, opening a dictation of three or
@@ -1231,9 +1234,27 @@ fn at_phrase_end(matcher: &Matcher, text: &str, end: usize) -> bool {
 /// Whisper writes the pauses around a dictated period word as commas
 /// ("zweimal täglich, Punkt, Lisinopril"). The comma before must still be in
 /// the uncopied transcript (`before`), not one a previous command consumed.
-fn set_off_by_commas(before: &str, text: &str, end: usize) -> bool {
-    before.trim_end_matches(SPACES).ends_with(',')
-        && text[skip_spaces(text, end)..].starts_with(',')
+/// Parakeet writes only the comma after ("Fettgewebe Punkt, kein"); in German,
+/// where that is measured on med-dictate, a word right before it is enough,
+/// unless that word is a preposition ("von Punkt zu Punkt, bis"). "The trial
+/// period, which ends today" shows why not elsewhere.
+fn set_off_by_commas(before: &str, text: &str, end: usize, language: &Language) -> bool {
+    const GERMAN_PREPOSITIONS: &[&str] = &[
+        "zu", "von", "um", "auf", "in", "an", "bis", "nach", "ab", "mit", "bei", "über", "unter",
+        "vor", "hinter", "durch", "für", "gegen", "ohne", "zum", "zur", "am", "im", "vom", "beim",
+    ];
+    let before = before.trim_end_matches(SPACES);
+    let comma_after = text[skip_spaces(text, end)..].starts_with(',');
+    let previous = before
+        .rsplit(|ch: char| !is_word_char(ch))
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    (before.ends_with(',') && comma_after)
+        || (language.code == "de"
+            && comma_after
+            && !previous.is_empty()
+            && !GERMAN_PREPOSITIONS.contains(&previous.as_str()))
 }
 
 /// Capitalise the word that starts at `at`, after spaces and opening symbols,
@@ -1344,7 +1365,7 @@ pub(crate) fn apply_spoken_punctuation(
             Preceding::Other => {
                 starts_sentence = command.trigger == Trigger::PhraseEnd
                     && !at_phrase_end(matcher, text, found.end())
-                    && set_off_by_commas(before, text, found.end());
+                    && set_off_by_commas(before, text, found.end(), matcher.language);
                 if !starts_sentence && !triggers(command, matcher, text, found.start(), found.end())
                 {
                     continue;
