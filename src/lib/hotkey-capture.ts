@@ -1,14 +1,20 @@
 import { invoke } from "@tauri-apps/api/core";
 
 /**
- * While a hotkey field captures keys, its presses belong to the field: the
- * recording shortcut and Escape fire nothing, in the native hook and the
- * in-window fallback alike. The backend flag is cleared whenever the window
- * loses focus, and re-sent here when it comes back with a field still open.
+ * While a hotkey field captures keys in the focused Voicetypr window, every
+ * shortcut is held in the native engine: a press reaches the field and fires
+ * nothing, and the in-window fallback stands aside too. The backend refuses a
+ * hold without focus, releases it when the window loses focus, and lets it
+ * lapse unless renewed, so it is renewed here and re-sent when focus returns.
  */
+const RENEW_MS = 60_000;
+
 let holders = 0;
+let renewal: ReturnType<typeof setInterval> | undefined;
 
 function publish(active: boolean): void {
+  clearInterval(renewal);
+  renewal = active ? setInterval(() => publish(document.hasFocus()), RENEW_MS) : undefined;
   void invoke("set_hotkey_capture", { active }).catch(() => undefined);
 }
 

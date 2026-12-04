@@ -1,49 +1,13 @@
 //! Route `keytrigger::TriggerEvent`s to the shared shortcut dispatch path.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
-use keytrigger::{KeyPhase, TriggerEvent};
+use keytrigger::TriggerEvent;
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::commands::shortcuts::ShortcutAction;
 use crate::state::app_state::AppState;
-
-/// Set while a hotkey field in the main window is capturing keys: its presses
-/// belong to the field, so recording shortcuts and Escape fire nothing.
-static HOTKEY_CAPTURE: AtomicBool = AtomicBool::new(false);
-
-pub(crate) fn set_hotkey_capture(active: bool) {
-    HOTKEY_CAPTURE.store(active, Ordering::SeqCst);
-}
-
-/// A press a capturing field owns. Releases always pass, so a hold or a held
-/// toggle key from before the capture still ends.
-fn capture_owns(
-    capturing: bool,
-    id: &str,
-    action: Option<ShortcutAction>,
-    phase: KeyPhase,
-) -> bool {
-    capturing
-        && phase == KeyPhase::Pressed
-        && (matches!(id, "escape-cancel" | "island-escape-observer")
-            || matches!(
-                action,
-                Some(
-                    ShortcutAction::ToggleRecording
-                        | ShortcutAction::HoldToRecord
-                        | ShortcutAction::CancelRecording
-                )
-            ))
-}
 
 /// Invoked on the engine dispatcher thread for every emitted trigger event.
 pub fn on_engine_event(app: &AppHandle, ev: TriggerEvent) {
-    let capturing = HOTKEY_CAPTURE.load(Ordering::SeqCst);
     if ev.id == "island-escape-observer" {
-        if capture_owns(capturing, &ev.id, None, ev.phase) {
-            return;
-        }
         if ev.phase == keytrigger::KeyPhase::Pressed {
             let _ = app.emit_to("pill", "island-escape", ());
         }
@@ -67,10 +31,6 @@ pub fn on_engine_event(app: &AppHandle, ev: TriggerEvent) {
         log::debug!("keytrigger: no engine binding for id {}", ev.id);
         return;
     };
-    if capture_owns(capturing, &ev.id, Some(binding.action), ev.phase) {
-        log::debug!("keytrigger: press left to the capturing hotkey field");
-        return;
-    }
 
     if ev.id == "escape-cancel" {
         let app_handle = app.clone();
@@ -95,60 +55,4 @@ pub fn on_engine_event(app: &AppHandle, ev: TriggerEvent) {
         binding.trigger,
         ev.phase,
     );
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_capturing_field_owns_recording_presses_and_escape() {
-        for action in [
-            ShortcutAction::ToggleRecording,
-            ShortcutAction::HoldToRecord,
-            ShortcutAction::CancelRecording,
-        ] {
-            assert!(capture_owns(
-                true,
-                "primary",
-                Some(action),
-                KeyPhase::Pressed
-            ));
-        }
-        assert!(capture_owns(true, "escape-cancel", None, KeyPhase::Pressed));
-        assert!(capture_owns(
-            true,
-            "island-escape-observer",
-            None,
-            KeyPhase::Pressed
-        ));
-    }
-
-    #[test]
-    fn releases_other_actions_and_idle_fields_pass() {
-        assert!(!capture_owns(
-            true,
-            "primary",
-            Some(ShortcutAction::HoldToRecord),
-            KeyPhase::Released
-        ));
-        assert!(!capture_owns(
-            true,
-            "copy",
-            Some(ShortcutAction::CopyLastTranscription),
-            KeyPhase::Pressed
-        ));
-        assert!(!capture_owns(
-            false,
-            "primary",
-            Some(ShortcutAction::ToggleRecording),
-            KeyPhase::Pressed
-        ));
-        assert!(!capture_owns(
-            false,
-            "escape-cancel",
-            None,
-            KeyPhase::Pressed
-        ));
-    }
 }

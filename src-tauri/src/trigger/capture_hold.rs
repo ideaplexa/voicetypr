@@ -1,0 +1,339 @@
+//! While a hotkey field in the main window captures keys, every shortcut is
+//! held in the trigger engine: no key is swallowed, so each press reaches the
+//! field, and no press fires its action. The field renews the hold; a hold
+//! that is not renewed lapses, and the main window losing focus releases it.
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use keytrigger::TriggerEngine;
+use tauri::{AppHandle, Manager};
+
+use crate::state::app_state::AppState;
+
+/// How long a hold lasts without a renewal. The field renews it every minute.
+pub(crate) const CAPTURE_HOLD_LEASE: Duration = Duration::from_secs(120);
+
+/// When a hotkey field last asked to hold every shortcut. The lease and the
+/// engine change together under its lock, so a lapse can never undo a newer
+/// renewal.
+#[derive(Default)]
+pub struct CaptureHold {
+    lease: Mutex<Option<Instant>>,
+}
+
+impl CaptureHold {
+    fn lease(&self) -> MutexGuard<'_, Option<Instant>> {
+        self.lease.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Hold (or renew) when a field captures in the focused main window, and
+    /// release otherwise: a hold sent before the window lost focus must not
+    /// outlive that blur. Returns whether shortcuts are now held.
+    pub fn request(
+        &self,
+        engine: &TriggerEngine,
+        active: bool,
+        focused: bool,
+        now: Instant,
+    ) -> bool {
+        let held = active && focused;
+        let mut lease = self.lease();
+        *lease = held.then_some(now);
+        engine.set_held(held);
+        held
+    }
+
+    /// Give every shortcut back. Returns whether a hold was in place.
+    pub fn release(&self, engine: &TriggerEngine) -> bool {
+        let mut lease = self.lease();
+        if lease.take().is_none() {
+            return false;
+        }
+        engine.set_held(false);
+        true
+    }
+
+    /// Release a hold that was not renewed within the lease. Returns whether it lapsed.
+    pub fn lapse(&self, engine: &TriggerEngine, now: Instant) -> bool {
+        let mut lease = self.lease();
+        if !lease.is_some_and(|at| now.saturating_duration_since(at) >= CAPTURE_HOLD_LEASE) {
+            return false;
+        }
+        *lease = None;
+        engine.set_held(false);
+        true
+    }
+}
+
+/// The main window lost focus or closed to the tray: whatever the field
+/// believes, the shortcuts are given back; the field asks again on focus.
+pub fn release_capture_hold(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if state.capture_hold.release(&state.trigger_engine) {
+        log::info!("keytrigger: shortcuts released because the main window lost focus");
+    }
+}
+
+/// A hotkey field in the main window started or stopped capturing keys.
+#[tauri::command]
+pub fn set_hotkey_capture(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+    active: bool,
+) -> Result<bool, String> {
+    if window.label() != "main" {
+        return Err("Only the main window can hold shortcuts".to_string());
+    }
+    let focused = window.is_focused().unwrap_or(false);
+    let held = state
+        .capture_hold
+        .request(&state.trigger_engine, active, focused, Instant::now());
+    log::debug!(
+        "keytrigger: shortcuts {}",
+        if held {
+            "held for a hotkey field"
+        } else {
+            "released"
+        }
+    );
+    if held {
+        let app = window.app_handle().clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(CAPTURE_HOLD_LEASE).await;
+            let state = app.state::<AppState>();
+            if state
+                .capture_hold
+                .lapse(&state.trigger_engine, Instant::now())
+            {
+                log::warn!("keytrigger: shortcut hold lapsed without a renewal");
+            }
+        });
+    }
+    Ok(held)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use keytrigger::engine::MockSource;
+    use keytrigger::{KeySpec, ModSet, Modifier, Msg, NamedKey, RawKeyEvent, Side};
+
+    use super::*;
+    use crate::commands::shortcuts::{
+        ShortcutAction, ShortcutBinding, ShortcutTrigger, TriggerKind,
+    };
+    use crate::trigger::mapping::installed_trigger;
+
+    fn combo(id: &str, action: ShortcutAction, shortcut: &str) -> ShortcutBinding {
+        ShortcutBinding {
+            id: id.to_string(),
+            action,
+            shortcut: shortcut.to_string(),
+            trigger: ShortcutTrigger::Pressed,
+            enabled: true,
+            allow_risky_combo: false,
+            trigger_kind: TriggerKind::Combo,
+            modifier: None,
+        }
+    }
+
+    fn primary() -> ShortcutBinding {
+        combo(
+            "primary",
+            ShortcutAction::ToggleRecording,
+            "CommandOrControl+Shift+Space",
+        )
+    }
+
+    fn copy_last() -> ShortcutBinding {
+        combo(
+            "copy-last",
+            ShortcutAction::CopyLastTranscription,
+            "Control+Alt+C",
+        )
+    }
+
+    fn open_dashboard() -> ShortcutBinding {
+        combo("dashboard", ShortcutAction::OpenDashboard, "Control+Alt+D")
+    }
+
+    fn command_or_control() -> NamedKey {
+        if cfg!(target_os = "macos") {
+            NamedKey::MetaLeft
+        } else {
+            NamedKey::ControlLeft
+        }
+    }
+
+    fn primary_mods() -> ModSet {
+        let platform = if cfg!(target_os = "macos") {
+            Modifier::Meta
+        } else {
+            Modifier::Control
+        };
+        ModSet::empty().with(platform).with(Modifier::Shift)
+    }
+
+    fn key(key: NamedKey, side: Option<Side>, down: bool) -> Msg {
+        Msg::Raw(RawKeyEvent {
+            key: KeySpec::Named(key),
+            side,
+            down,
+            is_repeat: false,
+        })
+    }
+
+    /// One full press of `mods` + `main`, starting after `delay`.
+    fn chord(mods: &[NamedKey], main: NamedKey, delay: Duration) -> Vec<(Msg, Duration)> {
+        let step = Duration::from_millis(5);
+        let mut script = vec![(key(mods[0], Some(Side::Left), true), delay)];
+        for &modifier in &mods[1..] {
+            script.push((key(modifier, Some(Side::Left), true), step));
+        }
+        script.push((key(main, None, true), step));
+        script.push((key(main, None, false), step));
+        for &modifier in mods.iter().rev() {
+            script.push((key(modifier, Some(Side::Left), false), step));
+        }
+        script
+    }
+
+    fn engine_with(bindings: &[ShortcutBinding]) -> TriggerEngine {
+        let engine = TriggerEngine::new();
+        engine.set_bindings(
+            bindings
+                .iter()
+                .map(|b| (b.id.clone(), installed_trigger(b).expect("installable")))
+                .collect(),
+        );
+        engine
+    }
+
+    /// Start `engine` on `script` (which waits before its first key), hold
+    /// for a capturing field when `capturing`, and return the presses that
+    /// fired once the script has played.
+    fn fired(
+        engine: &TriggerEngine,
+        hold: &CaptureHold,
+        capturing: bool,
+        script: Vec<(Msg, Duration)>,
+    ) -> Vec<String> {
+        let presses = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&presses);
+        engine
+            .start_with_source(Arc::new(MockSource::new(script)), move |te| {
+                if te.phase == keytrigger::KeyPhase::Pressed {
+                    sink.lock().unwrap().push(te.id);
+                }
+            })
+            .expect("start");
+        if capturing {
+            assert!(hold.request(engine, true, true, Instant::now()));
+        }
+        std::thread::sleep(Duration::from_millis(600));
+        let fired = presses.lock().unwrap().clone();
+        fired
+    }
+
+    #[test]
+    fn a_capturing_field_gets_the_recording_shortcut_and_nothing_fires() {
+        let script = || {
+            chord(
+                &[command_or_control(), NamedKey::ShiftLeft],
+                NamedKey::Space,
+                Duration::from_millis(200),
+            )
+        };
+        let idle = engine_with(&[primary()]);
+        assert_eq!(
+            fired(&idle, &CaptureHold::default(), false, script()),
+            ["primary"]
+        );
+        assert!(idle.consumes(KeySpec::Named(NamedKey::Space), primary_mods()));
+        idle.stop();
+
+        let engine = engine_with(&[primary()]);
+        let hold = CaptureHold::default();
+        assert!(fired(&engine, &hold, true, script()).is_empty());
+        assert!(!engine.consumes(KeySpec::Named(NamedKey::Space), primary_mods()));
+        engine.stop();
+    }
+
+    #[test]
+    fn copy_last_and_open_dashboard_fire_nothing_while_a_field_captures() {
+        let script = || {
+            let mods = [NamedKey::ControlLeft, NamedKey::AltLeft];
+            let mut script = chord(&mods, NamedKey::C, Duration::from_millis(200));
+            script.extend(chord(&mods, NamedKey::D, Duration::from_millis(20)));
+            script
+        };
+        let control_alt = ModSet::empty().with(Modifier::Control).with(Modifier::Alt);
+        let bindings = [copy_last(), open_dashboard()];
+
+        let idle = engine_with(&bindings);
+        assert_eq!(
+            fired(&idle, &CaptureHold::default(), false, script()),
+            ["copy-last", "dashboard"]
+        );
+        idle.stop();
+
+        let engine = engine_with(&bindings);
+        let hold = CaptureHold::default();
+        assert!(fired(&engine, &hold, true, script()).is_empty());
+        assert!(!engine.consumes(KeySpec::Named(NamedKey::C), control_alt));
+        assert!(!engine.consumes(KeySpec::Named(NamedKey::D), control_alt));
+
+        assert!(hold.release(&engine));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(engine.consumes(KeySpec::Named(NamedKey::C), control_alt));
+        assert!(engine.consumes(KeySpec::Named(NamedKey::D), control_alt));
+        engine.stop();
+    }
+
+    #[test]
+    fn a_hold_that_is_not_renewed_lapses() {
+        let engine = engine_with(&[primary()]);
+        let hold = CaptureHold::default();
+        let start = Instant::now();
+        assert!(hold.request(&engine, true, true, start));
+        assert!(!hold.lapse(
+            &engine,
+            start + CAPTURE_HOLD_LEASE - Duration::from_millis(1)
+        ));
+        assert!(engine.is_held());
+
+        let renewed = start + Duration::from_secs(60);
+        assert!(hold.request(&engine, true, true, renewed));
+        assert!(!hold.lapse(&engine, start + CAPTURE_HOLD_LEASE));
+        assert!(engine.is_held());
+
+        assert!(hold.lapse(&engine, renewed + CAPTURE_HOLD_LEASE));
+        assert!(!engine.is_held());
+        assert!(!hold.release(&engine));
+    }
+
+    #[test]
+    fn capture_cannot_be_set_without_focus() {
+        let engine = engine_with(&[primary()]);
+        let hold = CaptureHold::default();
+        assert!(!hold.request(&engine, true, false, Instant::now()));
+        assert!(!engine.is_held());
+
+        assert!(hold.request(&engine, true, true, Instant::now()));
+        assert!(!hold.request(&engine, true, false, Instant::now()));
+        assert!(!engine.is_held());
+        assert!(!hold.release(&engine));
+    }
+
+    #[test]
+    fn losing_focus_gives_every_shortcut_back() {
+        let engine = engine_with(&[primary()]);
+        let hold = CaptureHold::default();
+        assert!(hold.request(&engine, true, true, Instant::now()));
+        assert!(hold.release(&engine));
+        assert!(!engine.is_held());
+        assert!(!hold.lapse(&engine, Instant::now() + CAPTURE_HOLD_LEASE));
+    }
+}

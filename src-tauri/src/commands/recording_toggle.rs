@@ -50,12 +50,3 @@ pub async fn in_app_escape(app: AppHandle) {
     )
     .await;
 }
-
-/// A hotkey field in the main window started or stopped capturing keys. While
-/// it captures, the shortcut and Escape belong to the field.
-#[tauri::command]
-pub fn set_hotkey_capture(window: tauri::WebviewWindow, active: bool) {
-    if window.label() == "main" {
-        crate::trigger::dispatch::set_hotkey_capture(active);
-    }
-}

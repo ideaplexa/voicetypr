@@ -52,6 +52,8 @@ pub struct AppState {
     pub active_custom_hold_bindings: Arc<Mutex<HashSet<String>>>,
     pub active_custom_pressed_bindings: Arc<Mutex<HashSet<String>>>,
     pub trigger_engine: Arc<keytrigger::TriggerEngine>,
+    /// The lease of a hotkey field holding every shortcut while it captures keys.
+    pub capture_hold: crate::trigger::capture_hold::CaptureHold,
     pub engine_bindings: Arc<Mutex<Vec<crate::trigger::EngineBinding>>>,
     take_cancellation: Mutex<(u64, CancellationToken)>,
     pub stop_in_flight: Arc<std::sync::atomic::AtomicU64>,
@@ -94,6 +96,7 @@ impl AppState {
             active_custom_hold_bindings: Arc::new(Mutex::new(HashSet::new())),
             active_custom_pressed_bindings: Arc::new(Mutex::new(HashSet::new())),
             trigger_engine: Arc::new(keytrigger::TriggerEngine::new()),
+            capture_hold: Default::default(),
             engine_bindings: Arc::new(Mutex::new(Vec::new())),
             take_cancellation: Mutex::new((0, CancellationToken::new())),
             stop_in_flight: crate::commands::audio::StopInFlightGuard::flag(),

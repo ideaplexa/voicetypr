@@ -1299,7 +1299,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             stop_recording,
             commands::recording_toggle::toggle_recording,
             commands::recording_toggle::in_app_escape,
-            commands::recording_toggle::set_hotkey_capture,
+            trigger::capture_hold::set_hotkey_capture,
             commands::recording_toggle::in_app_hotkey_released,
             cancel_recording,
             get_current_recording_state,
@@ -1516,9 +1516,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             if let ("main", tauri::WindowEvent::Focused(focused)) = (window.label(), event) {
                 recording::onboarding_try::focus_changed(*focused);
-                // A field left capturing must not keep the shortcut from the recorder.
+                // A field left capturing must not keep the shortcuts held.
                 if !*focused {
-                    trigger::dispatch::set_hotkey_capture(false);
+                    trigger::capture_hold::release_capture_hold(window.app_handle());
                 }
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -1526,7 +1526,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if window.label() == "main" {
                     audio::mic_test::stop_all();
                     recording::onboarding_try::focus_changed(false);
-                    trigger::dispatch::set_hotkey_capture(false);
+                    trigger::capture_hold::release_capture_hold(window.app_handle());
                     // Close-to-tray ONLY when a tray icon exists. If tray creation
                     // failed at startup, prevent_close + hide would strand the app as a
                     // background process with no way back -> let the close proceed (quit).

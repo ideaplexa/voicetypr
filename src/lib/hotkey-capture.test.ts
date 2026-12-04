@@ -43,6 +43,34 @@ describe("hotkey capture flag", () => {
     expect(published()).toEqual([true, false, true, false]);
   });
 
+  it("is renewed while the field captures and stops renewing once released", () => {
+    vi.useFakeTimers();
+    try {
+      const release = holdHotkeyCapture();
+      vi.advanceTimersByTime(60_000);
+      vi.advanceTimersByTime(60_000);
+      expect(published()).toEqual([true, true, true]);
+      release();
+      vi.advanceTimersByTime(180_000);
+      expect(published()).toEqual([true, true, true, false]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops renewing while the window is in the background", () => {
+    vi.useFakeTimers();
+    try {
+      const release = holdHotkeyCapture();
+      window.dispatchEvent(new Event("blur"));
+      vi.advanceTimersByTime(180_000);
+      expect(published()).toEqual([true, false]);
+      release();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("is cleared when a capturing field unmounts", () => {
     const { unmount } = renderHook(() => useHotkeyCapture({ value: "", onChange: () => {}, inline: true }));
     expect(hotkeyCaptureActive()).toBe(true);
