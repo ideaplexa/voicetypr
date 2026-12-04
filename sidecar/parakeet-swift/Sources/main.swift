@@ -1635,11 +1635,18 @@ struct ParakeetSidecar {
 
                 case "transcribe":
                     if json["model_id"] != nil || json["model_version"] != nil {
-                        guard let model = parseSupportedModel(
-                            modelId: json["model_id"],
-                            modelVersion: json["model_version"]
-                        ) else {
+                        // A model-scoped transcribe names both fields, and they must agree.
+                        guard let modelId = (json["model_id"] as? String)?.lowercased(),
+                              let modelVersion = (json["model_version"] as? String)?.lowercased(),
+                              let model = parseSupportedModel(modelId: modelId, modelVersion: modelVersion),
+                              modelId == model.modelIdentifier.lowercased(),
+                              modelVersion == model.wireVersion.lowercased() else {
                             sendError("invalid_model", message: "Unsupported Parakeet model", encoder: encoder)
+                            continue
+                        }
+                        guard let audioPath = json["audio_path"] as? String,
+                              FileManager.default.fileExists(atPath: audioPath) else {
+                            sendError("file_not_found", message: "Audio file not found", encoder: encoder)
                             continue
                         }
                         guard await ensureSelectedModelLoaded(model, forceDownload: false, encoder: encoder) else {
