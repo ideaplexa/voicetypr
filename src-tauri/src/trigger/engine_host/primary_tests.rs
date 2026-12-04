@@ -577,6 +577,28 @@ fn shown_primary_matches_installed_bindings_for_every_stored_combination() {
     }
 }
 
+/// A stored `escape-cancel` row is always installed on Escape, so its stored
+/// chord never blocks the default fallback.
+#[test]
+fn an_escape_cancel_row_on_the_default_chord_does_not_block_the_fallback() {
+    let hotkey = "CommandOrControl+NotAKey";
+    let bindings = vec![ShortcutBinding {
+        id: "escape-cancel".to_string(),
+        action: ShortcutAction::CancelRecording,
+        ..paste_on_default_chord()
+    }];
+    let (installed, _) =
+        plan_engine_bindings(&bindings, hotkey, RecordingMode::Toggle, false, None, false);
+    let primary = installed
+        .iter()
+        .find(|binding| binding.id == "primary")
+        .expect("default combo installed");
+    assert_eq!(primary.shortcut, FALLBACK_PRIMARY);
+    let shown = effective_primary(hotkey, "toggle", &bindings);
+    assert_eq!(shown.hotkey.as_deref(), Some(FALLBACK_PRIMARY));
+    assert!(shown.binding.is_none());
+}
+
 /// A malformed stored combo must not hand the default chord to recording when
 /// a custom action already owns it; an empty hotkey keeps the release's
 /// fallback and installs both.

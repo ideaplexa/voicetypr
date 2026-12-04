@@ -23,6 +23,23 @@ pub fn is_engine_kind(binding: &ShortcutBinding) -> bool {
 
 /// Convert a binding to its `keytrigger::Trigger`, or `None` if required fields
 /// are missing or a combo string fails to parse.
+/// The trigger the engine installs for a row: the synthesized `escape-cancel`
+/// always sits on Escape, every other row on its own mapping.
+pub(crate) fn installed_trigger(binding: &ShortcutBinding) -> Option<Trigger> {
+    if binding.id == "escape-cancel" {
+        Some(island_escape_trigger())
+    } else {
+        to_trigger(binding)
+    }
+}
+
+pub(crate) fn island_escape_trigger() -> Trigger {
+    Trigger::Chord {
+        mods: ModSet::empty(),
+        key: KeySpec::Named(NamedKey::Escape),
+    }
+}
+
 pub fn to_trigger(binding: &ShortcutBinding) -> Option<Trigger> {
     match binding.trigger_kind {
         TriggerKind::Combo => parse_combo(&binding.shortcut).ok(),
@@ -161,13 +178,13 @@ pub(crate) const ONBOARDING_PRIMARY_ID: &str = "onboarding-primary-hold";
 /// never makes another action start recording too. The engine planner and the
 /// Recording page's resolver both ask this.
 pub(crate) fn fallback_primary_allowed(hotkey: &str, bindings: &[ShortcutBinding]) -> bool {
-    hotkey.trim().is_empty()
-        || !bindings.iter().any(|binding| {
-            binding.enabled
-                && binding.trigger_kind == TriggerKind::Combo
-                && validate(binding).is_ok()
-                && same_shortcut(&binding.shortcut, FALLBACK_PRIMARY)
-        })
+    if hotkey.trim().is_empty() {
+        return true;
+    }
+    let fallback = parse_combo(FALLBACK_PRIMARY).ok();
+    !bindings.iter().any(|binding| {
+        binding.enabled && validate(binding).is_ok() && installed_trigger(binding) == fallback
+    })
 }
 
 /// An enabled lone-modifier recording binding the engine can install. The

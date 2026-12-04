@@ -9,6 +9,7 @@ use crate::state::app_state::AppState;
 use crate::{RecordingMode, RecordingState};
 
 use super::health::{TriggerFailure, TriggerHealth};
+use super::mapping::{installed_trigger, island_escape_trigger};
 use super::{mapping, EngineBinding};
 
 static REBUILD_BINDINGS: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -108,21 +109,6 @@ pub fn apply_engine_bindings<R: RecordingRuntime>(
         }
     }
     app_state.trigger_engine.set_bindings(triggers);
-}
-
-fn installed_trigger(binding: &ShortcutBinding) -> Option<keytrigger::Trigger> {
-    if binding.id == "escape-cancel" {
-        Some(island_escape_trigger())
-    } else {
-        mapping::to_trigger(binding)
-    }
-}
-
-fn island_escape_trigger() -> keytrigger::Trigger {
-    keytrigger::Trigger::Chord {
-        mods: keytrigger::ModSet::empty(),
-        key: keytrigger::KeySpec::Named(keytrigger::NamedKey::Escape),
-    }
 }
 
 /// Old bindings that need a synthetic `Released` dispatched before the app-map
