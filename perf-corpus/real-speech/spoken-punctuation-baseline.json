@@ -1,86 +1,58 @@
 {
   "failing": [
-    "de-word-01",
-    "de-word-03",
-    "de-word-06",
-    "de-word-07",
-    "de-word-08",
-    "en-word-01",
-    "en-word-02",
     "en-word-04",
     "en-word-06",
-    "en-word-07",
-    "es-word-04",
-    "es-word-05",
-    "es-word-06",
-    "es-word-07",
-    "fr-word-04",
     "fr-word-06",
-    "fr-word-07",
-    "it-word-04",
-    "it-word-05",
-    "it-word-06",
-    "nl-word-03",
-    "nl-word-05",
-    "nl-word-06",
-    "nl-word-08",
-    "pl-word-02",
-    "pl-word-05",
-    "pl-word-06",
-    "pl-word-07",
-    "pt-word-04",
-    "pt-word-05",
-    "pt-word-06",
-    "pt-word-07"
+    "pl-word-05"
   ],
   "per_language": {
     "de": {
       "commands": 4,
       "commands_converted": 4,
       "words": 8,
-      "words_kept": 3
+      "words_kept": 8
     },
     "en": {
       "commands": 4,
       "commands_converted": 4,
       "words": 8,
-      "words_kept": 3
+      "words_kept": 6
     },
     "es": {
       "commands": 4,
       "commands_converted": 4,
       "words": 8,
-      "words_kept": 4
+      "words_kept": 8
     },
     "fr": {
       "commands": 4,
       "commands_converted": 4,
       "words": 8,
-      "words_kept": 5
+      "words_kept": 7
     },
     "it": {
       "commands": 4,
       "commands_converted": 4,
       "words": 8,
-      "words_kept": 5
+      "words_kept": 8
     },
     "nl": {
       "commands": 4,
       "commands_converted": 4,
       "words": 8,
-      "words_kept": 4
+      "words_kept": 8
     },
     "pl": {
       "commands": 4,
       "commands_converted": 4,
       "words": 8,
-      "words_kept": 4
+      "words_kept": 7
     },
     "pt": {
       "commands": 4,
       "commands_converted": 4,
       "words": 8,
-      "words_kept": 4
+      "words_kept": 8
     }
   }
 }

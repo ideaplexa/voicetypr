@@ -409,3 +409,50 @@ fn line_and_paragraph_breaks_with_whisper_marks() {
         "Hier beginnt ein neuer Absatz."
     );
 }
+
+#[test]
+fn a_mark_named_after_a_determiner_stays_a_word_and_a_dictated_one_converts() {
+    assert_eq!(de("Das Komma fehlt."), "Das Komma fehlt.");
+    assert_eq!(
+        de("Das ist der springende Punkt."),
+        "Das ist der springende Punkt."
+    );
+    // German capitalises nouns, so a noun between determiner and command is
+    // dictation.
+    assert_eq!(
+        de("Der Befund passt zu der Patientin Punkt"),
+        "Der Befund passt zu der Patientin."
+    );
+    assert_eq!(
+        convert("Thanks for the update comma see you", "en"),
+        "Thanks for the update, see you"
+    );
+    assert_eq!(
+        convert("Llegamos a este punto.", "es"),
+        "Llegamos a este punto."
+    );
+    assert_eq!(
+        convert("El tren sale a las tres en punto.", "es"),
+        "El tren sale a las tres en punto."
+    );
+    assert_eq!(
+        convert("Comma placement matters in contracts.", "en"),
+        "Comma placement matters in contracts."
+    );
+}
+
+#[test]
+fn pronouns_and_verbs_before_a_command_do_not_hide_it() {
+    assert_eq!(de("Das muss nicht sein Punkt"), "Das muss nicht sein.");
+    assert_eq!(de("Ich kann das nicht Punkt"), "Ich kann das nicht.");
+    assert_eq!(
+        convert("I knew that comma but stayed", "en"),
+        "I knew that, but stayed"
+    );
+    assert_eq!(convert("Zrób to przecinek proszę", "pl"), "Zrób to, proszę");
+    assert_eq!(
+        convert("We need a number sign here.", "en"),
+        "We need a number sign here."
+    );
+    assert_eq!(convert("Comma yes", "en"), convert("Comma, yes", "en"));
+}

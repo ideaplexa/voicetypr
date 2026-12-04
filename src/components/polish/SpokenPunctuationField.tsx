@@ -66,7 +66,8 @@ function CommandReference({ languages }: { languages: SpokenPunctuationLanguage[
       </Select>
       <p className="text-xs text-muted-foreground">
         Say “{language.prefix}” before a command to force it, or “{language.escape}” to keep it as
-        words. A command right after an article (“a”, “ein”, “une”…) stays a word.
+        words. A mark named after “the”, “this”, “my” and the like (“das Komma”, “la virgule”) stays
+        a word, and so does one that opens a dictation; brackets and quotes still convert.
       </p>
       <table className="w-full text-left text-xs">
         <thead className="text-muted-foreground">
