@@ -67,12 +67,35 @@ public static class HotkeySmoke {
         SetForegroundWindow(hwnd);
     }
 
-    // Left Ctrl + left Shift + Space, pressed and released.
+    // Left Ctrl + left Shift + Space, pressed and released at typing pace.
     public static bool SendShortcut() {
-        return Send(new[] {
+        var keys = new[] {
             Key(0xA2, 0x1D, false), Key(0xA0, 0x2A, false), Key(0x20, 0x39, false),
             Key(0x20, 0x39, true), Key(0xA0, 0x2A, true), Key(0xA2, 0x1D, true),
-        });
+        };
+        foreach (var key in keys) {
+            if (!Send(new[] { key })) return false;
+            System.Threading.Thread.Sleep(40);
+        }
+        return true;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    const uint INPUT_MOUSE = 0;
+
+    // Click inside the window's content so the web view itself has focus.
+    public static bool ClickContent(IntPtr hwnd) {
+        RECT r;
+        if (!GetWindowRect(hwnd, out r)) return false;
+        SetCursorPos(r.Left + (r.Right - r.Left) * 3 / 4, r.Bottom - 40);
+        var down = new INPUT { type = INPUT_MOUSE };
+        down.u.mi = new MOUSEINPUT { dwFlags = 0x0002 };
+        var up = new INPUT { type = INPUT_MOUSE };
+        up.u.mi = new MOUSEINPUT { dwFlags = 0x0004 };
+        return Send(new[] { down, up });
     }
 }
 '@
@@ -134,13 +157,37 @@ try {
     if (-not [HotkeySmoke]::ForegroundIs([uint32]$appPid)) { throw 'FAIL: focus not acquired' }
     if (-not [HotkeySmoke]::SendShortcut()) { throw 'FAIL: SendInput rejected the shortcut' }
 
-    if (-not (Wait-Until { Test-LogLine $hookLine } 20)) {
-        if (Test-LogLine 'Toggle: in-app hotkey') {
-            throw 'FAIL: only the in-window fallback heard the shortcut; the hook did not'
-        }
-        throw 'FAIL: the shortcut was not heard'
+    if (Wait-Until { Test-LogLine $hookLine } 15) {
+        Write-Host 'PASS: the keyboard hook heard the shortcut with the Voicetypr window focused'
+        return
     }
-    Write-Host 'PASS: the keyboard hook heard the shortcut with the Voicetypr window focused'
+    $heardInWindow = Test-LogLine 'Toggle: in-app hotkey'
+
+    # Diagnosis only: give the web content focus and press again, so the result
+    # says whether the window hears the shortcut at all.
+    [void][HotkeySmoke]::ClickContent($hwnd)
+    Start-Sleep -Milliseconds 500
+    if ([HotkeySmoke]::ForegroundIs([uint32]$appPid)) {
+        Start-Sleep -Milliseconds 400
+        [void][HotkeySmoke]::SendShortcut()
+        [void](Wait-Until { (Test-LogLine $hookLine) -or (Test-LogLine 'Toggle: in-app hotkey') } 10)
+    }
+    $markers = [ordered]@{
+        'mode loaded' = 'Recording mode set to'
+        'engine health' = 'keytrigger: health'
+        'engine fault' = 'keytrigger: (SetWindowsHookExW failed|hook message pump failed|event source exited|failed to load)'
+        'window hidden at start' = 'Main window hidden'
+        'hook after click' = $hookLine
+        'in-window route after click' = 'Toggle: in-app hotkey'
+        'other toggle line' = 'Toggle: (Ignoring|Cancelled)'
+    }
+    foreach ($label in $markers.Keys) {
+        Write-Host ("{0}: {1}" -f $label, (Test-LogLine $markers[$label]))
+    }
+    if ($heardInWindow) {
+        throw 'FAIL: only the in-window fallback heard the shortcut; the hook did not'
+    }
+    throw 'FAIL: the shortcut was not heard'
 }
 finally {
     Stop-Process -Id $appPid -Force -ErrorAction SilentlyContinue
