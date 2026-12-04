@@ -41,6 +41,13 @@ pub enum ParakeetCommand {
     UnloadModel {},
     Transcribe {
         audio_path: String,
+        /// The model this audio must be decoded with. The sidecar loads it first
+        /// when another model, or none, is loaded (a respawned child, or a load
+        /// for another job between this job's load and its transcribe).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        model_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        model_version: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         language: Option<String>,
         #[serde(default)]
@@ -372,6 +379,8 @@ mod tests {
     fn transcribe_command_serializes_custom_vocabulary_when_present() {
         let command = ParakeetCommand::Transcribe {
             audio_path: "/tmp/audio.wav".to_string(),
+            model_id: None,
+            model_version: None,
             language: Some("en".to_string()),
             translate_to_english: false,
             prompt: None,
@@ -403,6 +412,8 @@ mod tests {
     fn transcribe_command_omits_empty_custom_vocabulary() {
         let command = ParakeetCommand::Transcribe {
             audio_path: "/tmp/audio.wav".to_string(),
+            model_id: None,
+            model_version: None,
             language: None,
             translate_to_english: false,
             prompt: None,
@@ -536,6 +547,8 @@ mod tests {
         assert_eq!(
             ParakeetCommand::Transcribe {
                 audio_path: "/tmp/missing.wav".to_string(),
+                model_id: None,
+                model_version: None,
                 language: None,
                 translate_to_english: false,
                 prompt: None,

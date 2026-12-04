@@ -237,6 +237,10 @@ jobs:
       - name: Build Tauri (release)
         run: cd src-tauri && cargo build --release
 
+      - name: Check CPU baseline (no AVX-512 code)
+        shell: bash
+        run: bash scripts/check-cpu-baseline.sh src-tauri/target/release/voicetypr
+
       - name: Upload preview artifact
         uses: actions/upload-artifact@v6
         with:

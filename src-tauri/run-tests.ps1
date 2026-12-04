@@ -5,7 +5,9 @@
 param(
     [string]$TestFilter = "",
     [switch]$NoCapture,
-    [switch]$IgnoredOnly
+    [switch]$IgnoredOnly,
+    # Optional launcher for each test exe, e.g. Intel SDE: @('sde.exe', '-hsw', '--')
+    [string[]]$Wrapper = @()
 )
 
 $ErrorActionPreference = "Stop"
@@ -131,7 +133,12 @@ foreach ($exe in $testExes) {
     if ($TestFilter) { $runArgs += $TestFilter }
     if ($IgnoredOnly) { $runArgs += "--ignored" }
     if ($NoCapture) { $runArgs += "--nocapture" }
-    & $exe.FullName @runArgs
+    if ($Wrapper.Count -gt 0) {
+        $launcherArgs = @($Wrapper | Select-Object -Skip 1)
+        & $Wrapper[0] @launcherArgs $exe.FullName @runArgs
+    } else {
+        & $exe.FullName @runArgs
+    }
     if ($LASTEXITCODE -ne 0) { $failed = 1 }
 }
 exit $failed

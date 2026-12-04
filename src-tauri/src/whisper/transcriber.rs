@@ -1156,6 +1156,25 @@ fn convert_multichannel_to_mono(audio: &[f32], channels: usize) -> Result<Vec<f3
 mod tests {
     use super::*;
 
+    /// CI runs this under Intel SDE as a Haswell (AVX2, no AVX-512) with the
+    /// smallest English model and JFK's inaugural clip: the production engine
+    /// path must load and transcribe on a CPU without AVX-512.
+    #[test]
+    #[ignore = "requires VOICETYPR_TEST_WHISPER_MODEL and VOICETYPR_TEST_SPEECH_WAV"]
+    fn engine_transcribes_real_speech() {
+        let model = std::env::var("VOICETYPR_TEST_WHISPER_MODEL").expect("set model path");
+        let speech = std::env::var("VOICETYPR_TEST_SPEECH_WAV").expect("set speech path");
+        let transcriber = Transcriber::new(Path::new(&model), false).unwrap();
+        let text = transcriber
+            .transcribe_with_translation(Path::new(&speech), Some("en"), false)
+            .unwrap();
+        assert!(
+            text.to_lowercase()
+                .contains("ask not what your country can do for you"),
+            "{text}"
+        );
+    }
+
     #[test]
     fn audio_context_setter_is_only_called_for_explicit_override() {
         let mut calls = Vec::new();

@@ -235,7 +235,7 @@ const shortcutActions: ShortcutActionDefinition[] = [
   },
 ];
 
-export type OnboardingPreviewCase = "heard" | "polished" | "downloading" | "download-failed" | "mic-denied" | "ax-skipped" | "offline" | "key-error" | "expired" | "licensed" | "no-access" | "cloud" | "remote" | "mic-new" | "check-failed" | "email-used" | "rate-limited" | "no-words" | "no-model";
+export type OnboardingPreviewCase = "heard" | "polished" | "downloading" | "download-failed" | "mic-denied" | "ax-skipped" | "offline" | "key-error" | "expired" | "licensed" | "no-access" | "cloud" | "remote" | "mic-new" | "check-failed" | "email-used" | "rate-limited" | "no-words" | "no-model" | "language" | "language-none";
 
 export function createFixtures(options: PreviewOptions) {
   const hotkey = options.platform === "macos" ? "Alt+Space" : "Control+Space";
@@ -243,7 +243,7 @@ export function createFixtures(options: PreviewOptions) {
     hotkey,
     current_model: options.onboardingCase === "cloud" ? "soniox" : options.onboardingCase === "no-model" ? "" : "parakeet-tdt-0.6b-v3",
     current_model_engine: options.onboardingCase === "cloud" ? "soniox" : options.onboardingCase === "no-model" ? "whisper" : "parakeet",
-    speech_language: "en",
+    speech_language: options.onboardingCase?.startsWith("language") ? "ja" : "en",
     theme: options.theme,
     onboarding_completed: !options.onboarding,
     builtin_polish_enabled: options.polish !== "off",
@@ -376,6 +376,15 @@ export function createFixtures(options: PreviewOptions) {
     "plugin:app|version": "2.1.0-beta.3",
     "plugin:log|log": null,
     get_settings: settings,
+    get_language_status: options.onboardingCase?.startsWith("language")
+      ? {
+          resolution: { status: "unsupported", requested: "ja", used: "en" },
+          // On this Mac with a Soniox key: a downloaded Large v3 is offered before the cloud.
+          alternative: options.onboardingCase === "language" ? { engine: "whisper", model: "large-v3", label: "Large v3" } : null,
+          source_label: "Parakeet V3",
+          supported: ["bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it", "lt", "lv", "mt", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk"],
+        }
+      : { resolution: { status: "honoured", language: settings.speech_language }, alternative: null, supported: null, source_label: "Parakeet V3" },
     list_kept_dictations: [],
     get_microphone_permission_status: options.onboardingCase === "mic-denied" ? "denied"
       : options.onboardingCase === "mic-new" ? "not_determined"

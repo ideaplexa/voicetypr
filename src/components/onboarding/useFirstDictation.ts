@@ -6,6 +6,9 @@ const ESCAPE_AGAIN_MS = 2000;
 
 export type DictationPhase = "idle" | "starting" | "listening" | "transcribing";
 
+/** How a try was started: by the user's own shortcut, which proves it fires, or by clicking on screen. */
+export type TryVia = "shortcut" | "click";
+
 export interface FirstDictation {
   /** What the engine returned: no library rules or Polish ran on it. */
   heard: string;
@@ -13,14 +16,15 @@ export interface FirstDictation {
   typed: string;
   polished: boolean;
   words: number;
+  via: TryVia;
 }
 
 /** Whether this device may try dictation before a trial or license. */
 export type TryAllowance = { kind: "access" } | { kind: "tries"; left: number } | { kind: "usedUp" };
 
-export function readFirstDictation(heard: string, cleaned?: string | null): FirstDictation {
+export function readFirstDictation(heard: string, cleaned: string | null | undefined, via: TryVia): FirstDictation {
   const typed = cleaned?.trim() || heard;
-  return { heard, typed, polished: Boolean(cleaned?.trim()), words: typed.split(/\s+/).filter(Boolean).length };
+  return { heard, typed, polished: Boolean(cleaned?.trim()), words: typed.split(/\s+/).filter(Boolean).length, via };
 }
 
 /**
@@ -38,7 +42,7 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
     setAllowance(allowed);
   }, []);
   // `epoch` changes on blur and unmount, so a late reply from an ended try is ignored.
-  const session = useRef({ id: null as string | null, stopQueued: false, cancelQueued: false, phase: "idle" as DictationPhase, epoch: 0, attempt: 0, armed: false });
+  const session = useRef({ id: null as string | null, stopQueued: false, cancelQueued: false, phase: "idle" as DictationPhase, epoch: 0, attempt: 0, armed: false, via: "click" as TryVia });
   const onResultRef = useRef(onResult);
   useEffect(() => {
     onResultRef.current = onResult;
@@ -60,7 +64,7 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
       session.current.stopQueued = true;
       return;
     }
-    const { id, epoch } = session.current;
+    const { id, epoch, via } = session.current;
     if (id === null || session.current.phase !== "listening") return;
     session.current.id = null;
     move("transcribing");
@@ -68,7 +72,7 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
       const { heard, cleaned } = await invoke<{ heard: string; cleaned?: string | null }>("stop_onboarding_try", { id });
       if (epoch !== session.current.epoch) return;
       move("idle");
-      if (heard) onResultRef.current(readFirstDictation(heard, cleaned));
+      if (heard) onResultRef.current(readFirstDictation(heard, cleaned, via));
       else setProblem("Voicetypr didn’t hear any words. Check the microphone is the one you’re speaking into, then try again.");
     } catch (error) {
       if (epoch !== session.current.epoch) return;
@@ -77,9 +81,10 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
     }
   }, [move]);
 
-  const start = useCallback(async () => {
+  const start = useCallback(async (via: TryVia) => {
     if (!session.current.armed || session.current.phase !== "idle" || usedUp.current) return;
     const { epoch } = session.current;
+    session.current.via = via;
     session.current.stopQueued = false;
     session.current.cancelQueued = false;
     const attempt = ++session.current.attempt;
@@ -118,7 +123,7 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
       listen<boolean>("onboarding-try-key", ({ payload: pressed }) => {
         if (disposed) return;
         const current = session.current.phase;
-        if (pressed && current === "idle") void start();
+        if (pressed && current === "idle") void start("shortcut");
         // A second press also ends a hold.
         else if (pressed) void stop();
         else if (!pressed && holdToTalk) void stop();
@@ -127,10 +132,8 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
         if (!disposed && payload === session.current.id) void stop();
       }),
     ];
-    // The shortcut is handed over only once both listeners are in place.
-    void Promise.all(subscriptions)
-      .then(() => (disposed ? undefined : invoke("arm_onboarding_try", { armed: true })))
-      .catch(() => undefined);
+    // Held at once, so a press before the listeners are in place is lost, never recorded.
+    const { release } = holdShortcut();
     // Leaving the window ends the try in the app as well.
     const blur = () => {
       if (session.current.phase === "idle") return;
@@ -166,8 +169,11 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
       setProblem(null);
       window.removeEventListener("blur", blur);
       window.removeEventListener("keydown", escape, true);
+      if (session.current.phase !== "idle") {
+        void invoke("cancel_onboarding_try", { id: session.current.id }).catch(() => undefined);
+      }
       end();
-      void invoke("arm_onboarding_try", { armed: false }).catch(() => undefined);
+      release();
       for (const subscription of subscriptions) void subscription.then((unlisten) => unlisten()).catch(() => undefined);
     };
   }, [active, holdToTalk, start, stop, end]);
@@ -176,4 +182,70 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
   const working = phase === "transcribing";
 
   return { listening, working, allowance, problem, dismissProblem: () => setProblem(null), start, stop };
+}
+
+let shortcutHolders = 0;
+/** Settles true once Voicetypr has the shortcut for setup, false if it could not take it. */
+let shortcutArmed: Promise<boolean> | null = null;
+
+/**
+ * Hands the recording shortcut to setup instead of the recorder until released.
+ * A step released and the next one held in the same render keep it with setup
+ * throughout, so no press in between can start an ordinary recording.
+ */
+function holdShortcut() {
+  shortcutHolders++;
+  if (!shortcutArmed) {
+    const arming: Promise<boolean> = invoke("arm_onboarding_try", { armed: true }).then(
+      () => true,
+      () => {
+        if (shortcutArmed === arming) shortcutArmed = null;
+        return false;
+      },
+    );
+    shortcutArmed = arming;
+  }
+  const armed = shortcutArmed;
+  let held = true;
+  const release = () => {
+    if (!held) return;
+    held = false;
+    shortcutHolders--;
+    queueMicrotask(() => {
+      if (shortcutHolders > 0 || !shortcutArmed) return;
+      shortcutArmed = null;
+      void invoke("arm_onboarding_try", { armed: false }).catch(() => undefined);
+    });
+  };
+  return { armed, release };
+}
+
+/**
+ * While the step is on screen the user's shortcut reaches it instead of the
+ * recorder, so pressing it here proves it fires and never starts a recording.
+ * It is "ready" only once Voicetypr has the shortcut and the step listens, so a
+ * step asks for a press only when that press cannot reach the recorder.
+ */
+export function useShortcutPress(onPress: () => void): "arming" | "ready" | "failed" {
+  const [state, setState] = useState<"arming" | "ready" | "failed">("arming");
+  const onPressRef = useRef(onPress);
+  useEffect(() => {
+    onPressRef.current = onPress;
+  });
+  useEffect(() => {
+    let disposed = false;
+    const { armed, release } = holdShortcut();
+    const subscription = listen<boolean>("onboarding-try-key", ({ payload: pressed }) => {
+      if (!disposed && pressed) onPressRef.current();
+    });
+    void Promise.all([armed, subscription])
+      .then(([taken]) => { if (!disposed) setState(taken ? "ready" : "failed"); })
+      .catch(() => { if (!disposed) setState("failed"); });
+    return () => {
+      disposed = true;
+      release();
+      void subscription.then((unlisten) => unlisten()).catch(() => undefined);
+    };
+  }, []);
+  return state;
 }
