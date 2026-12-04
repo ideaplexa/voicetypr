@@ -1178,6 +1178,51 @@ pub(crate) fn delete_persisted_recording(recordings_dir: &Path, filename: &str) 
 /// recording there. Thin AppHandle-backed wrapper over
 /// `delete_persisted_recording` for the spawn-internal recheck sites, where
 /// only the saved filename (not the dir) is in scope.
+/// A take's copy under `recordings/` until History records it. Dropping it
+/// unrecorded (task abort, discard, failed or skipped save) deletes the file,
+/// so a copy can never outlive its take without a History row.
+pub(crate) struct UnrecordedCopy {
+    recordings_dir: PathBuf,
+    filename: Option<String>,
+}
+
+impl UnrecordedCopy {
+    fn new(app: &AppHandle, filename: Option<String>) -> Self {
+        let recordings_dir = app
+            .path()
+            .app_data_dir()
+            .map(|dir| dir.join("recordings"))
+            .unwrap_or_default();
+        Self::in_dir(recordings_dir, filename)
+    }
+
+    /// No copy: a History write that records no recording.
+    pub(crate) fn none() -> Self {
+        Self::in_dir(PathBuf::new(), None)
+    }
+
+    pub(crate) fn in_dir(recordings_dir: PathBuf, filename: Option<String>) -> Self {
+        Self {
+            recordings_dir,
+            filename,
+        }
+    }
+
+    /// History committed a row that names this copy; it is no longer ours.
+    /// Call with no await between the commit and this.
+    pub(crate) fn recorded(&mut self) {
+        self.filename = None;
+    }
+}
+
+impl Drop for UnrecordedCopy {
+    fn drop(&mut self) {
+        if let Some(filename) = self.filename.take() {
+            delete_persisted_recording(&self.recordings_dir, &filename);
+        }
+    }
+}
+
 async fn revoke_saved_recording(app: &AppHandle, filename: &str) {
     let Ok(dir) = app.path().app_data_dir() else {
         return;
@@ -2453,6 +2498,137 @@ mod tests {
             verification_state: None,
             verification_expires_at: None,
         })
+    }
+
+    /// A take that owns a saved copy, awaits the kept-audio handoff, then
+    /// records History and disarms the copy, as the transcription task does.
+    async fn take_with_saved_copy(
+        dir: std::path::PathBuf,
+        handoff: tokio::sync::oneshot::Receiver<()>,
+        history: Arc<Mutex<Vec<String>>>,
+    ) {
+        let filename = "take.wav".to_string();
+        let mut saved_copy = super::UnrecordedCopy::in_dir(dir, Some(filename.clone()));
+        let _ = handoff.await;
+        history.lock().unwrap().push(filename);
+        saved_copy.recorded();
+    }
+
+    #[tokio::test]
+    async fn an_abort_inside_the_handoff_leaves_no_saved_copy_and_no_history() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("take.wav"), b"audio").unwrap();
+        let history = Arc::new(Mutex::new(Vec::new()));
+        let (_handoff_done, handoff) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(take_with_saved_copy(
+            dir.path().to_path_buf(),
+            handoff,
+            history.clone(),
+        ));
+        tokio::task::yield_now().await;
+
+        // Cancel aborts the transcription task while it waits in the handoff.
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+
+        assert!(!dir.path().join("take.wav").exists());
+        assert!(history.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_completed_handoff_keeps_the_saved_copy_and_its_history_row() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("take.wav"), b"audio").unwrap();
+        let history = Arc::new(Mutex::new(Vec::new()));
+        let (handoff_done, handoff) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(take_with_saved_copy(
+            dir.path().to_path_buf(),
+            handoff,
+            history.clone(),
+        ));
+        handoff_done.send(()).unwrap();
+        task.await.unwrap();
+
+        assert!(dir.path().join("take.wav").exists());
+        assert_eq!(*history.lock().unwrap(), vec!["take.wav".to_string()]);
+    }
+
+    fn history_store(
+        data_dir: &std::path::Path,
+    ) -> (
+        tauri::App<tauri::test::MockRuntime>,
+        std::sync::Arc<tauri_plugin_store::Store<tauri::test::MockRuntime>>,
+    ) {
+        use tauri_plugin_store::StoreExt;
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.config_mut().identifier = data_dir.to_str().unwrap().into();
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::default().build())
+            .build(context)
+            .unwrap();
+        let store = app.store("transcriptions.json").unwrap();
+        (app, store)
+    }
+
+    #[test]
+    fn a_committed_history_row_takes_its_copy_in_the_same_step() {
+        let root = tempfile::tempdir().unwrap();
+        let (_app, store) = history_store(root.path());
+        let mut taken = false;
+
+        super::commit_history_row(
+            &store,
+            "t1",
+            serde_json::json!({"recording_file": "take.wav"}),
+            || taken = true,
+        )
+        .unwrap();
+
+        assert!(taken);
+        assert_eq!(store.get("t1").unwrap()["recording_file"], "take.wav");
+    }
+
+    #[test]
+    fn a_history_row_that_fails_to_save_is_taken_back_and_keeps_no_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let blocker = root.path().join("not-a-dir");
+        fs::write(&blocker, b"").unwrap();
+        let (_app, store) = history_store(&blocker.join("data"));
+        let mut taken = false;
+
+        let saved = super::commit_history_row(
+            &store,
+            "t1",
+            serde_json::json!({"recording_file": "take.wav"}),
+            || taken = true,
+        );
+
+        assert!(saved.is_err());
+        assert!(!taken, "the copy stays owned by the take, which deletes it");
+        assert!(store.get("t1").is_none(), "no row names the deleted copy");
+    }
+
+    #[test]
+    fn an_unrecorded_copy_is_deleted_and_a_recorded_one_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["skipped.wav", "recorded.wav"] {
+            fs::write(dir.path().join(name), b"audio").unwrap();
+        }
+        drop(super::UnrecordedCopy::in_dir(
+            dir.path().to_path_buf(),
+            Some("skipped.wav".into()),
+        ));
+        let mut recorded =
+            super::UnrecordedCopy::in_dir(dir.path().to_path_buf(), Some("recorded.wav".into()));
+        recorded.recorded();
+        drop(recorded);
+        drop(super::UnrecordedCopy::in_dir(
+            dir.path().to_path_buf(),
+            None,
+        ));
+
+        assert!(!dir.path().join("skipped.wav").exists());
+        assert!(dir.path().join("recorded.wav").exists());
     }
 
     #[test]
@@ -6809,7 +6985,6 @@ pub(crate) async fn stop_take(
             } else {
                 None
             };
-
         // POST-COPY RECHECK (Race 2): a cancel/newer-generation arriving
         // DURING the copy slipped past the `pre_discard` snapshot. The delivery
         // gate below catches it and discards the text, but the audio was
@@ -6823,6 +6998,10 @@ pub(crate) async fn stop_take(
             }
             recording_file = None;
         }
+        // Owned by this task from the copy on (nothing above yields between the
+        // copy and here): an abort anywhere below, the kept-audio handoff
+        // included, deletes it unless History recorded it.
+        let mut saved_copy = UnrecordedCopy::new(&app_for_task, recording_file.clone());
 
         // Clean up the task-owned temp recording and release the in-flight
         // tracker slot regardless of outcome (so a concurrent cancel cannot
@@ -6979,6 +7158,7 @@ pub(crate) async fn stop_take(
                 let recording_file_for_task = recording_file.clone();
 
                 (async move {
+                    let mut saved_copy = saved_copy;
                     let formatting_started = Instant::now();
 
                     // 1. Process the transcription and enhancement
@@ -7355,7 +7535,7 @@ pub(crate) async fn stop_take(
                         task_generation,
                         final_text.clone(),
                         model_for_process.clone(),
-                        recording_file_for_task.clone(),
+                        &mut saved_copy,
                         writing_metadata.clone(),
                     )
                     .await
@@ -7444,16 +7624,15 @@ pub(crate) async fn stop_take(
                         log::warn!("Remote server error: {}", remote_error);
 
                         let can_retry_from_history =
-                            if let Some(ref saved_recording) = recording_file {
+                            if recording_file.is_some() {
                                 let app_for_history = app_for_task.clone();
                                 let model_name = selected_model_name_for_task.clone();
-                                let recording_filename = saved_recording.clone();
                                 match save_failed_transcription_if_current(
                                     &app_for_history,
                                     task_generation,
                                     &failure,
                                     model_name,
-                                    recording_filename,
+                                    &mut saved_copy,
                                 )
                                 .await
                                 {
@@ -7508,13 +7687,13 @@ pub(crate) async fn stop_take(
                         // (save_recordings on), write a retryable failed row so the user
                         // can re-transcribe from History instead of losing the dictation.
                         let can_retry_from_history =
-                            if let Some(ref saved_recording) = recording_file {
+                            if recording_file.is_some() {
                                 match save_failed_transcription_if_current(
                                     &app_for_task,
                                     task_generation,
                                     &failure,
                                     selected_model_name_for_task.clone(),
-                                    saved_recording.clone(),
+                                    &mut saved_copy,
                                 )
                                 .await
                                 {
@@ -7705,19 +7884,23 @@ pub async fn save_transcription_with_recording(
         recording_file,
         writing_metadata,
         None,
+        || (),
     )
     .await
     .unwrap_or(Ok(()))
 }
 
+/// Records `copy` in History. The copy is disarmed inside the commit itself,
+/// so no abort can land between a committed row and its ownership transfer.
 pub(crate) async fn save_transcription_with_recording_if_current(
     app: AppHandle,
     generation: u64,
     text: String,
     model: String,
-    recording_file: Option<String>,
+    copy: &mut UnrecordedCopy,
     writing_metadata: Option<serde_json::Value>,
 ) -> Option<Result<(), String>> {
+    let recording_file = copy.filename.clone();
     save_transcription_with_recording_internal(
         app,
         text,
@@ -7725,6 +7908,7 @@ pub(crate) async fn save_transcription_with_recording_if_current(
         recording_file,
         writing_metadata,
         Some(generation),
+        || copy.recorded(),
     )
     .await
 }
@@ -7736,6 +7920,7 @@ async fn save_transcription_with_recording_internal(
     recording_file: Option<String>,
     writing_metadata: Option<serde_json::Value>,
     generation: Option<u64>,
+    recorded: impl FnOnce(),
 ) -> Option<Result<(), String>> {
     // De-dup guard: skip saving if the most recent entry matches the same text & model within a short window
     if let Ok(store) = app.store("transcriptions") {
@@ -7777,18 +7962,14 @@ async fn save_transcription_with_recording_internal(
         Some(generation) => {
             let app_state = app.state::<AppState>();
             persist_if_current(&app_state, generation, || {
-                store.set(&timestamp, transcription_data.clone());
-                store
-                    .save()
+                commit_history_row(&store, &timestamp, transcription_data.clone(), recorded)
                     .map_err(|e| format!("Failed to save transcription: {}", e))
             })
         }
-        None => Some({
-            store.set(&timestamp, transcription_data.clone());
-            store
-                .save()
-                .map_err(|e| format!("Failed to save transcription: {}", e))
-        }),
+        None => Some(
+            commit_history_row(&store, &timestamp, transcription_data.clone(), recorded)
+                .map_err(|e| format!("Failed to save transcription: {}", e)),
+        ),
     };
 
     match commit_result {
@@ -7828,9 +8009,40 @@ async fn save_failed_transcription_if_current(
     generation: u64,
     failure: &TranscriptionFailure,
     model: String,
-    recording_file: String,
+    copy: &mut UnrecordedCopy,
 ) -> Option<Result<(), String>> {
-    save_failed_transcription_internal(app, Some(generation), failure, model, recording_file).await
+    let recording_file = copy.filename.clone()?;
+    save_failed_transcription_internal(
+        app,
+        Some(generation),
+        failure,
+        model,
+        recording_file,
+        || copy.recorded(),
+    )
+    .await
+}
+
+/// Write one History row. `recorded` runs only once the row is on disk, in the
+/// same synchronous step; a failed save takes the row back out so nothing in
+/// memory names a copy that is about to be deleted.
+fn commit_history_row<R: tauri::Runtime>(
+    store: &tauri_plugin_store::Store<R>,
+    key: &str,
+    row: serde_json::Value,
+    recorded: impl FnOnce(),
+) -> Result<(), tauri_plugin_store::Error> {
+    store.set(key, row);
+    match store.save() {
+        Ok(()) => {
+            recorded();
+            Ok(())
+        }
+        Err(e) => {
+            store.delete(key);
+            Err(e)
+        }
+    }
 }
 
 async fn save_failed_transcription_internal(
@@ -7839,6 +8051,7 @@ async fn save_failed_transcription_internal(
     failure: &TranscriptionFailure,
     model: String,
     recording_file: String,
+    recorded: impl FnOnce(),
 ) -> Option<Result<(), String>> {
     let store = match app.store("transcriptions") {
         Ok(store) => store,
@@ -7859,18 +8072,14 @@ async fn save_failed_transcription_internal(
         Some(generation) => {
             let app_state = app.state::<AppState>();
             persist_if_current(&app_state, generation, || {
-                store.set(&timestamp, transcription_data.clone());
-                store
-                    .save()
+                commit_history_row(&store, &timestamp, transcription_data.clone(), recorded)
                     .map_err(|e| format!("Failed to save failed transcription: {}", e))
             })
         }
-        None => Some({
-            store.set(&timestamp, transcription_data.clone());
-            store
-                .save()
-                .map_err(|e| format!("Failed to save failed transcription: {}", e))
-        }),
+        None => Some(
+            commit_history_row(&store, &timestamp, transcription_data.clone(), recorded)
+                .map_err(|e| format!("Failed to save failed transcription: {}", e)),
+        ),
     };
 
     match commit_result {

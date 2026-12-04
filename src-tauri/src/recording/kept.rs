@@ -1312,7 +1312,7 @@ async fn retry_inner(
         generation,
         output.text.clone(),
         history_model,
-        None,
+        &mut audio::UnrecordedCopy::none(),
         output.metadata,
     )
     .await
