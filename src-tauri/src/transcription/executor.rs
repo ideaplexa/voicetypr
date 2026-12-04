@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::recording::file_jobs::TempAudio;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Runtime};
 
 pub(crate) const LOCAL_ENGINE_TIMEOUT_GRACE: Duration = Duration::from_secs(2);
 
@@ -438,9 +438,7 @@ async fn run_with_policy(
             // Abort the cooperative watchdog BEFORE consulting `timed_out`. Once
             // aborted it can no longer set the flag, closing the completion-window
             // race for a decode that beat the cooperative deadline.
-            if let Some(handle) = watchdog {
-                handle.abort();
-            }
+            drop(watchdog);
 
             // The helper's hard-timeout branch already returned a Timeout; don't
             // rebuild it. Remap only non-timeout results when the watchdog fired
@@ -557,19 +555,19 @@ pub(crate) fn watchdog_budget_for(attempt_path: &Path, policy: &TimeoutPolicy) -
 
 /// The plan 015 interactive watchdog: on deadline, set `timed_out` and the shared
 /// cancellation flag (the blocking engines observe it and abort), and on Windows
-/// abort the GPU sidecar. The caller aborts the returned handle if the engine
-/// finishes first.
-fn spawn_cancel_watchdog(
-    app: &AppHandle,
+/// abort the GPU sidecar. Dropping the returned guard aborts it, so an aborted
+/// decode's watchdog can never cancel the next take through the shared flag.
+fn spawn_cancel_watchdog<R: Runtime>(
+    app: &AppHandle<R>,
     cancellation: CancellationToken,
     budget: Duration,
     timed_out: Arc<AtomicBool>,
-) -> tokio::task::JoinHandle<()> {
+) -> CancelWatchdog {
     #[cfg(target_os = "windows")]
     let app = app.clone();
     #[cfg(not(target_os = "windows"))]
     let _ = app;
-    tokio::spawn(async move {
+    CancelWatchdog(tokio::spawn(async move {
         tokio::time::sleep(budget).await;
         timed_out.store(true, Ordering::SeqCst);
         cancellation.cancel();
@@ -583,7 +581,15 @@ fn spawn_cancel_watchdog(
                 .abort_active_process()
                 .await;
         }
-    })
+    }))
+}
+
+struct CancelWatchdog(tokio::task::JoinHandle<()>);
+
+impl Drop for CancelWatchdog {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 async fn run_local_engine_with_hard_timeout<Fut>(
@@ -711,7 +717,8 @@ mod tests {
     use super::{
         deferred_executor_route_error, effective_parakeet_audio_duration_ms,
         ensure_cloud_task_supported, is_normalized_wav, remap_timed_out,
-        run_local_engine_with_hard_timeout, watchdog_budget_for, wav_duration_ms,
+        run_local_engine_with_hard_timeout, spawn_cancel_watchdog, watchdog_budget_for,
+        wav_duration_ms,
     };
     use crate::provider_capabilities::ProviderEngine;
     use crate::transcription::error::{TranscriptionError, TranscriptionErrorCode};
@@ -837,6 +844,33 @@ mod tests {
             }
         }
         writer.finalize().unwrap();
+    }
+
+    #[tokio::test]
+    async fn aborted_decode_watchdog_never_cancels_the_next_take() {
+        let app = tauri::test::mock_app();
+        let shared_flag = CancellationToken::new();
+        let timed_out = Arc::new(AtomicBool::new(false));
+        let take_a = {
+            let app = app.handle().clone();
+            let cancellation = shared_flag.clone();
+            let timed_out = timed_out.clone();
+            tokio::spawn(async move {
+                let _watchdog =
+                    spawn_cancel_watchdog(&app, cancellation, Duration::from_millis(40), timed_out);
+                std::future::pending::<()>().await;
+            })
+        };
+        tokio::task::yield_now().await;
+        take_a.abort();
+        assert!(take_a.await.unwrap_err().is_cancelled());
+
+        // Take B starts and owns a clean flag; A's deadline then passes.
+        assert!(!shared_flag.is_cancelled());
+        tokio::time::sleep(Duration::from_millis(120)).await;
+
+        assert!(!shared_flag.is_cancelled());
+        assert!(!timed_out.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
