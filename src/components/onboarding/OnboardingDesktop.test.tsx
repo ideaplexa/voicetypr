@@ -228,6 +228,7 @@ const nativeAnswer = (command: string, args?: unknown): Promise<unknown> => {
     case "validate_stt_key":
     case "keyring_set":
     case "arm_onboarding_try":
+    case "set_hotkey_capture":
     case "cancel_onboarding_try":
     case "start_microphone_test":
     case "stop_microphone_test":
