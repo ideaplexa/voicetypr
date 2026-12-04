@@ -3,6 +3,7 @@
 //! invokes the caller's `on_event`. No lock is ever taken on the OS-callback
 //! path — backends only send on the channel.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use parking_lot::Mutex;
 use crate::backend::platform_source;
 use crate::matcher::Matcher;
 use crate::types::{
-    EngineError, KeySpec, ModSet, NamedKey, RawKeyEvent, Trigger, TriggerEvent, TriggerId,
+    EngineError, KeyPhase, KeySpec, ModSet, NamedKey, RawKeyEvent, Trigger, TriggerEvent, TriggerId,
 };
 
 /// Messages flowing to the dispatcher thread. Raw events and control messages
@@ -39,6 +40,9 @@ pub enum Control {
     SourceExited,
     /// Swap the binding set.
     SetBindings(Vec<(TriggerId, Trigger)>),
+    /// Hold every trigger (true) or give them back (false). While held, no key
+    /// is swallowed and every press is dropped; see [`TriggerEngine::set_held`].
+    Hold(bool),
     /// The OS hook matched (and swallowed) a configured chord. Diagnostic only:
     /// logged here, off the hook callback's time budget.
     ChordMatched,
@@ -343,6 +347,10 @@ pub struct TriggerEngine {
     /// alive: it may still swallow keys or call the host.
     zombies: Mutex<Vec<JoinHandle<()>>>,
     consume: Arc<ArcSwap<ConsumeSet>>,
+    /// The latest requested hold. It outlives a stop and a restart, and every
+    /// consume writer publishes under its lock, so no writer can publish
+    /// bindings over a newer hold.
+    held: Arc<Mutex<bool>>,
     secure_input: Arc<AtomicU64>,
 }
 
@@ -365,6 +373,7 @@ impl TriggerEngine {
             closed: AtomicBool::new(false),
             zombies: Mutex::new(Vec::new()),
             consume: Arc::new(ArcSwap::from_pointee(ConsumeSet::default())),
+            held: Arc::new(Mutex::new(false)),
             secure_input: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -488,11 +497,41 @@ impl TriggerEngine {
         *self.pending.lock() = bindings.clone();
         if let Some(inner) = self.inner.lock().as_ref() {
             let next_consume = ConsumeSet::from_bindings(&bindings);
-            let current_consume = self.consume.load();
-            self.consume
-                .store(Arc::new(current_consume.intersect(&next_consume)));
+            let shrunk = self.consume.load().intersect(&next_consume);
+            publish_consume(&self.consume, &self.held, shrunk);
             let _ = inner.tx.send(Msg::Control(Control::SetBindings(bindings)));
         }
+    }
+
+    /// Hold every trigger while the app captures keys itself, or release them.
+    ///
+    /// Holding empties the consume set at once, so every key reaches the focused
+    /// window, and the dispatcher drops each press it sees from then on, in order
+    /// with the raw events. A release follows its press: a press made before the
+    /// hold still releases, and a press taken by the hold never fires its release.
+    /// Bindings are consumed again once the dispatcher has processed the release.
+    /// The hold is queued before the consume set is emptied, so a key-down in
+    /// between is swallowed and then dropped rather than passed through and fired.
+    /// A hold requested while stopped applies when the engine starts.
+    pub fn set_held(&self, held: bool) {
+        let inner = self.inner.lock();
+        let mut requested = self.held.lock();
+        *requested = held;
+        if let Some(inner) = inner.as_ref() {
+            let _ = inner.tx.send(Msg::Control(Control::Hold(held)));
+        }
+        if held {
+            self.consume.store(Arc::new(ConsumeSet::default()));
+        }
+    }
+
+    pub fn is_held(&self) -> bool {
+        *self.held.lock()
+    }
+
+    /// Whether the OS hook would swallow this key-down right now.
+    pub fn consumes(&self, key: KeySpec, mods: ModSet) -> bool {
+        self.consume.load().consumes(key, mods)
     }
 
     /// Start with the platform backend.
@@ -579,6 +618,7 @@ impl TriggerEngine {
         let initial_bindings = initial.clone();
         let consume_for_dispatch = Arc::clone(&self.consume);
         let consume_for_source = Arc::clone(&self.consume);
+        let held_requested = Arc::clone(&self.held);
         let secure_input = Arc::clone(&self.secure_input);
 
         let dispatcher = std::thread::Builder::new()
@@ -591,19 +631,32 @@ impl TriggerEngine {
                 let mut emit = |te: TriggerEvent| {
                     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_event(te)));
                 };
-                let initial_consume = ConsumeSet::from_bindings(&initial);
+                let mut bindings_consume = ConsumeSet::from_bindings(&initial);
                 matcher.set_bindings(initial, &mut emit);
-                consume_for_dispatch.store(Arc::new(initial_consume));
+                let mut held = *held_requested.lock();
+                if !held {
+                    publish_consume(
+                        &consume_for_dispatch,
+                        &held_requested,
+                        bindings_consume.clone(),
+                    );
+                }
+                let mut taken = HashSet::new();
                 while let Ok(msg) = rx.recv() {
+                    let mut filtered = |te: TriggerEvent| {
+                        if passes_hold(held, &mut taken, &te) {
+                            emit(te);
+                        }
+                    };
                     match msg {
                         Msg::Raw(ev) => {
                             if gate.accepts_raw() {
-                                matcher.handle(ev, Instant::now(), &mut emit);
+                                matcher.handle(ev, Instant::now(), &mut filtered);
                             }
                         }
                         Msg::Fallback(ev, epoch) => {
                             if gate.accepts_fallback(&ev, epoch) {
-                                emit(ev);
+                                filtered(ev);
                             }
                         }
                         Msg::Control(Control::SecureInput(enabled)) => {
@@ -612,28 +665,46 @@ impl TriggerEngine {
                                 // Host clears hold ownership and requests an immediate
                                 // stop BEFORE synthetic releases can queue a user post-roll.
                                 on_secure_input(gate.state);
-                                matcher.reset(&mut emit);
-                                gate.release_all(&mut emit);
+                                matcher.reset(&mut filtered);
+                                gate.release_all(&mut filtered);
                             }
                         }
                         Msg::Control(Control::ReconfigureFallback) => {
                             if gate.reconfigure() {
                                 secure_input.store(gate.state.packed(), Ordering::SeqCst);
                                 on_secure_input(gate.state);
-                                matcher.reset(&mut emit);
-                                gate.release_all(&mut emit);
+                                matcher.reset(&mut filtered);
+                                gate.release_all(&mut filtered);
                             }
                         }
                         Msg::Control(Control::SetBindings(b)) => {
-                            let next_consume = ConsumeSet::from_bindings(&b);
-                            matcher.set_bindings(b, &mut emit);
+                            bindings_consume = ConsumeSet::from_bindings(&b);
+                            matcher.set_bindings(b, &mut filtered);
                             // Matcher first, consume second: additions become
                             // swallowable only after they can fire.
-                            consume_for_dispatch.store(Arc::new(next_consume));
+                            if !held {
+                                publish_consume(
+                                    &consume_for_dispatch,
+                                    &held_requested,
+                                    bindings_consume.clone(),
+                                );
+                            }
                         }
-                        Msg::Control(Control::ReEnable) => matcher.reset(&mut emit),
+                        Msg::Control(Control::Hold(next)) => {
+                            held = next;
+                            if held {
+                                consume_for_dispatch.store(Arc::new(ConsumeSet::default()));
+                            } else {
+                                publish_consume(
+                                    &consume_for_dispatch,
+                                    &held_requested,
+                                    bindings_consume.clone(),
+                                );
+                            }
+                        }
+                        Msg::Control(Control::ReEnable) => matcher.reset(&mut filtered),
                         Msg::Control(Control::SourceExited) => {
-                            matcher.reset(&mut emit);
+                            matcher.reset(&mut filtered);
                             on_source_exited(epoch);
                         }
                         Msg::Control(Control::ChordMatched) => {
@@ -644,8 +715,8 @@ impl TriggerEngine {
                                 secure_input.store(gate.state.packed(), Ordering::SeqCst);
                                 on_secure_input(gate.state);
                             }
-                            matcher.reset(&mut emit);
-                            gate.release_all(&mut emit);
+                            matcher.reset(&mut filtered);
+                            gate.release_all(&mut filtered);
                             break;
                         }
                     }
@@ -702,9 +773,8 @@ impl TriggerEngine {
         let latest = self.pending.lock().clone();
         if latest != initial_bindings {
             let next_consume = ConsumeSet::from_bindings(&latest);
-            let current_consume = self.consume.load();
-            self.consume
-                .store(Arc::new(current_consume.intersect(&next_consume)));
+            let shrunk = self.consume.load().intersect(&next_consume);
+            publish_consume(&self.consume, &self.held, shrunk);
             let _ = inner.tx.send(Msg::Control(Control::SetBindings(latest)));
         }
         *guard = Some(inner);
@@ -780,6 +850,30 @@ impl TriggerEngine {
         if let Some(inner) = inner {
             self.shut_down(inner);
         }
+    }
+}
+
+/// Publish a consume set unless a hold is requested. Publishers and
+/// [`TriggerEngine::set_held`] serialize on the hold's lock, so a set published
+/// here is never visible after a newer hold has cleared it. The OS hook only
+/// loads the set and never takes this lock.
+fn publish_consume(consume: &ArcSwap<ConsumeSet>, held: &Mutex<bool>, set: ConsumeSet) {
+    let held = held.lock();
+    if !*held {
+        consume.store(Arc::new(set));
+    }
+}
+
+/// Whether a matched event reaches the caller under the current hold. A press
+/// made while held is taken, and so is its release, whenever the hold ends.
+fn passes_hold(held: bool, taken: &mut HashSet<TriggerId>, te: &TriggerEvent) -> bool {
+    match te.phase {
+        KeyPhase::Pressed if held => {
+            taken.insert(te.id.clone());
+            false
+        }
+        KeyPhase::Pressed => true,
+        KeyPhase::Released => !taken.remove(&te.id),
     }
 }
 
@@ -875,6 +969,132 @@ mod tests {
             ]
         );
         assert!(!engine.is_running());
+    }
+
+    fn meta_j(id: &str) -> Vec<(TriggerId, Trigger)> {
+        vec![(
+            id.to_string(),
+            Trigger::ComboExact {
+                mods: ModSet::empty().with(Modifier::Meta),
+                key: KeySpec::Named(NamedKey::J),
+            },
+        )]
+    }
+
+    fn consumes_meta_j(engine: &TriggerEngine) -> bool {
+        engine.consumes(
+            KeySpec::Named(NamedKey::J),
+            ModSet::empty().with(Modifier::Meta),
+        )
+    }
+
+    #[test]
+    fn held_engine_takes_new_presses_and_keeps_earlier_releases() {
+        let engine = TriggerEngine::new();
+        engine.set_bindings(vec![(
+            "hold".into(),
+            Trigger::ModifierHold {
+                modifier: Modifier::Alt,
+                side: Side::Right,
+            },
+        )]);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&events);
+        let step = Duration::from_millis(5);
+        let alt = |down| raw(NamedKey::AltRight, Some(Side::Right), down);
+        let script = vec![
+            (alt(true), step),
+            (Msg::Control(Control::Hold(true)), step),
+            (alt(false), step),
+            (alt(true), step),
+            (Msg::Control(Control::Hold(false)), step),
+            (alt(false), step),
+            (alt(true), step),
+            (alt(false), step),
+        ];
+        engine
+            .start_with_source(Arc::new(MockSource::new(script)), move |te| {
+                sink.lock().push(te.phase)
+            })
+            .expect("start");
+        std::thread::sleep(Duration::from_millis(200));
+        engine.stop();
+
+        assert_eq!(
+            *events.lock(),
+            vec![
+                KeyPhase::Pressed,
+                KeyPhase::Released,
+                KeyPhase::Pressed,
+                KeyPhase::Released,
+            ]
+        );
+    }
+
+    #[test]
+    fn holding_passes_every_key_through_until_released() {
+        let engine = TriggerEngine::new();
+        engine.set_bindings(meta_j("first"));
+        engine.start_with_source(quiet(), |_| {}).expect("start");
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(consumes_meta_j(&engine));
+
+        engine.set_held(true);
+        assert!(!consumes_meta_j(&engine));
+        engine.set_bindings(meta_j("second"));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!consumes_meta_j(&engine));
+
+        engine.set_held(false);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(consumes_meta_j(&engine));
+        engine.stop();
+    }
+
+    #[test]
+    fn hold_requested_while_stopped_applies_on_start() {
+        let engine = TriggerEngine::new();
+        engine.set_bindings(meta_j("combo"));
+        engine.set_held(true);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&events);
+        let step = Duration::from_millis(5);
+        let script = vec![
+            (raw(NamedKey::MetaLeft, Some(Side::Left), true), step),
+            (raw(NamedKey::J, None, true), step),
+            (raw(NamedKey::J, None, false), step),
+            (raw(NamedKey::MetaLeft, Some(Side::Left), false), step),
+        ];
+        engine
+            .start_with_source(Arc::new(MockSource::new(script)), move |te| {
+                sink.lock().push(te)
+            })
+            .expect("start");
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(!consumes_meta_j(&engine));
+        engine.stop();
+        assert!(events.lock().is_empty());
+    }
+
+    #[test]
+    fn a_hold_outlives_a_source_exit_and_restart() {
+        let engine = TriggerEngine::new();
+        engine.set_bindings(meta_j("combo"));
+        let (epoch, exit, report) = start_exiting(&engine);
+        engine.set_held(true);
+        exit_and_wait(&exit, &report);
+        let RestartOutcome::Admitted(outcome) =
+            engine.restart_with_source(epoch, || true, quiet(), |_| {}, EngineCallbacks::default())
+        else {
+            panic!("restart admitted");
+        };
+        outcome.result.expect("restarted");
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!consumes_meta_j(&engine));
+        engine.set_held(false);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(consumes_meta_j(&engine));
+        engine.stop();
     }
 
     #[test]
