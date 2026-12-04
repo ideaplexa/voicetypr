@@ -80,6 +80,13 @@ public static class HotkeySmoke {
         return true;
     }
 
+    // A lone left Ctrl tap.
+    public static bool SendCtrlTap() {
+        if (!Send(new[] { Key(0xA2, 0x1D, false) })) return false;
+        System.Threading.Thread.Sleep(60);
+        return Send(new[] { Key(0xA2, 0x1D, true) });
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
@@ -104,9 +111,23 @@ $identifier = 'com.ideaplexa.voicetypr'
 $dataDir = Join-Path $env:APPDATA $identifier
 $logDir = Join-Path (Join-Path $env:LOCALAPPDATA $identifier) 'logs'
 New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
-# Setup finished, so no First try step can take the press; a known toggle shortcut.
-@{ onboarding_completed = $true; hotkey = 'CommandOrControl+Shift+Space'; recording_mode = 'toggle' } |
-    ConvertTo-Json | Set-Content -LiteralPath (Join-Path $dataDir 'settings') -Encoding utf8NoBOM
+
+# Setup finished, so no First try step can take the press, and a known shortcut.
+function Set-Seed([hashtable]$Shortcut) {
+    $settings = @{ onboarding_completed = $true; recording_mode = 'toggle' } + $Shortcut
+    $settings | ConvertTo-Json -Depth 5 |
+        Set-Content -LiteralPath (Join-Path $dataDir 'settings') -Encoding utf8NoBOM
+}
+$comboSeed = @{ hotkey = 'CommandOrControl+Shift+Space'; shortcut_bindings = @() }
+# A lone Ctrl tap toggles, the shape the setup writer saves.
+$ctrlTapSeed = @{
+    hotkey = ''
+    shortcut_bindings = @(@{
+        id = 'onboarding-primary-hold'; action = 'toggle_recording'; shortcut = ''; trigger = 'pressed'
+        enabled = $true; allow_risky_combo = $false; trigger_kind = 'isolated_tap'
+        modifier = @{ modifier = 'control'; side = 'either' }
+    })
+}
 
 function Get-LogCount([string]$Pattern) {
     if (-not (Test-Path -LiteralPath $logDir)) { return 0 }
@@ -135,18 +156,20 @@ function Wait-Until([scriptblock]$Condition, [int]$Seconds) {
 $hookLine = 'Toggle: (Starting recording via hotkey|Throttling hotkey press)'
 $inWindowLine = 'Toggle: in-app hotkey'
 
-# Sends the shortcut once and reports which routes logged it, counting only the
-# lines this press added.
-function Send-Press([string]$Name) {
+# Sends one press and reports which routes logged it, counting only the lines
+# this press added.
+function Send-Press([string]$Name, [scriptblock]$Keys) {
     $hookBefore = Get-LogCount $hookLine
     $windowBefore = Get-LogCount $inWindowLine
-    if (-not [HotkeySmoke]::SendShortcut()) { throw 'FAIL: SendInput rejected the shortcut' }
+    if (-not (& $Keys)) { throw 'FAIL: SendInput rejected the press' }
     $heard = Wait-Until { (Get-LogCount $hookLine) -gt $hookBefore } 8
     $inWindow = (Get-LogCount $inWindowLine) -gt $windowBefore
     Write-Host ("{0}: hook {1}, in-window route {2}" -f $Name, $heard, $inWindow)
     Start-Sleep -Milliseconds 1200
     return $heard
 }
+$combo = { [HotkeySmoke]::SendShortcut() }
+$ctrlTap = { [HotkeySmoke]::SendCtrlTap() }
 
 function Set-Focus([System.Diagnostics.Process]$Process) {
     for ($i = 0; $i -lt 10 -and -not [HotkeySmoke]::ForegroundIs([uint32]$Process.Id); $i++) {
@@ -156,65 +179,78 @@ function Set-Focus([System.Diagnostics.Process]$Process) {
     return [HotkeySmoke]::ForegroundIs([uint32]$Process.Id)
 }
 
-$proc = Start-Process -FilePath $ExePath -PassThru
-$appPid = $proc.Id
-try {
-    if (-not (Wait-Until { Test-LogLine 'keytrigger: native trigger engine started' } 90)) {
+# Launches the app on a fresh log count and brings its main window to the front.
+function Start-App {
+    $engineBefore = Get-LogCount 'keytrigger: native trigger engine started'
+    $app = Start-Process -FilePath $ExePath -PassThru
+    $script:appPid = $app.Id
+    if (-not (Wait-Until { (Get-LogCount 'keytrigger: native trigger engine started') -gt $engineBefore } 90)) {
         throw 'FAIL: trigger engine did not start'
     }
-    if (-not (Wait-Until { $proc.Refresh(); $proc.MainWindowHandle -ne [IntPtr]::Zero } 60)) {
+    if (-not (Wait-Until { $app.Refresh(); $app.MainWindowHandle -ne [IntPtr]::Zero } 60)) {
         throw 'FAIL: main window did not open'
     }
     # Let the bindings rebuild after the engine start.
     Start-Sleep -Seconds 2
-
-    if (-not (Set-Focus $proc)) { throw 'FAIL: focus not acquired' }
+    if (-not (Set-Focus $app)) { throw 'FAIL: focus not acquired' }
     Write-Host 'focus acquired'
     Start-Sleep -Milliseconds 800
+    return $app
+}
 
+function Stop-App {
+    if ($script:appPid) { Stop-Process -Id $script:appPid -Force -ErrorAction SilentlyContinue }
+    $script:appPid = $null
+    Start-Sleep -Seconds 2
+}
+
+$script:appPid = $null
+try {
+    # Part 1: a combo shortcut.
+    Set-Seed $comboSeed
+    $proc = Start-App
     if (Test-LogLine $hookLine) { throw 'FAIL: hook line present before the press' }
-    $first = Send-Press 'press 1, our window focused'
-    if ($first) {
-        Write-Host 'PASS: the keyboard hook heard the shortcut with the Voicetypr window focused'
-        return
-    }
-
-    # Diagnosis only, each press counted on its own.
-    $second = Send-Press 'press 2, our window still focused'
+    $first = Send-Press 'press 1, combo, our window focused' $combo
+    $second = Send-Press 'press 2, combo, our window still focused' $combo
     [void][HotkeySmoke]::ClickContent($proc.MainWindowHandle)
     Start-Sleep -Milliseconds 800
     $clicked = $false
-    if ([HotkeySmoke]::ForegroundIs([uint32]$appPid)) { $clicked = Send-Press 'press 3, after a click in our window' }
-
+    if ([HotkeySmoke]::ForegroundIs([uint32]$script:appPid)) {
+        $clicked = Send-Press 'press 3, combo, after a click in our window' $combo
+    }
     $otherApp = $false
     $other = Start-Process -FilePath 'notepad.exe' -PassThru
     try {
         if ((Wait-Until { $other.Refresh(); $other.MainWindowHandle -ne [IntPtr]::Zero } 20) -and (Set-Focus $other)) {
             Start-Sleep -Milliseconds 800
-            $otherApp = Send-Press 'press 4, another app focused'
+            $otherApp = Send-Press 'press 4, combo, another app focused' $combo
         } else {
             Write-Host 'press 4 skipped: another app could not be focused'
         }
     } finally {
         Stop-Process -Id $other.Id -Force -ErrorAction SilentlyContinue
     }
+    Stop-App
 
-    foreach ($label in @('engine fault', 'window hidden at start')) {
-        $pattern = @{
-            'engine fault' = 'keytrigger: (SetWindowsHookExW failed|hook message pump failed|event source exited|failed to load)'
-            'window hidden at start' = 'Main window hidden'
-        }[$label]
-        Write-Host ("{0}: {1}" -f $label, (Test-LogLine $pattern))
-    }
+    # Part 2: a lone Ctrl tap, the shortcut shape Windows users rely on.
+    Set-Seed $ctrlTapSeed
+    [void](Start-App)
+    $tap = Send-Press 'press 5, lone Ctrl tap, our window focused' $ctrlTap
 
-    if ($otherApp -and -not $second -and -not $clicked) {
-        throw 'FAIL: the hook is blind only while the Voicetypr window has focus'
+    Write-Host ("engine fault: {0}" -f (Test-LogLine 'keytrigger: (SetWindowsHookExW failed|hook message pump failed|event source exited|failed to load)'))
+
+    if (-not $first) {
+        if ($otherApp -and -not $second -and -not $clicked) {
+            throw 'FAIL: the hook is blind only while the Voicetypr window has focus'
+        }
+        if ($second -or $clicked) {
+            throw 'FAIL: the first press with the Voicetypr window focused was lost; later ones were heard'
+        }
+        throw 'FAIL: the shortcut was not heard'
     }
-    if ($second -or $clicked) {
-        throw 'FAIL: the first press with the Voicetypr window focused was lost; later ones were heard'
-    }
-    throw 'FAIL: the shortcut was not heard'
+    if (-not $tap) { throw 'FAIL: the hook did not hear a lone Ctrl tap with the Voicetypr window focused' }
+    Write-Host 'PASS: the keyboard hook heard a combo and a lone Ctrl tap with the Voicetypr window focused'
 }
 finally {
-    Stop-Process -Id $appPid -Force -ErrorAction SilentlyContinue
+    Stop-App
 }
