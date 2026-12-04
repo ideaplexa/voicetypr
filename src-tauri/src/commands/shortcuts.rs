@@ -333,31 +333,18 @@ fn parse_modifier(value: &str) -> Result<ModifierSpec, String> {
 
 fn replace_primary(
     hotkey: &str,
-    recording_mode: &str,
     settings: &ShortcutSettings,
     request: &SetPrimaryRecordingShortcutRequest,
 ) -> Result<(String, String, ShortcutSettings), String> {
-    let captured = effective_primary(hotkey, recording_mode, &settings.bindings);
     let captured_index = effective_primary_index(hotkey, &settings.bindings);
     let mut next = settings.clone();
     if let Some(binding) = captured_index.and_then(|index| next.bindings.get_mut(index)) {
         binding.enabled = false;
     }
-    let requested_mode = match request.mode {
+    // The mode is always the one requested: what the editor shows is what is saved.
+    let mode = match request.mode {
         PrimaryShortcutMode::Hold => "push_to_talk",
         PrimaryShortcutMode::Toggle => "toggle",
-    };
-    // A combo replacement inherits the native primary's real mode, even if
-    // recording_mode still contains a stale value. Explicit mode changes to an
-    // existing combo (or to a bare modifier) use the requested mode.
-    let mode = if matches!(request.kind, PrimaryShortcutKind::Combo) && captured.binding.is_some() {
-        if captured.mode == "hold" {
-            "push_to_talk"
-        } else {
-            "toggle"
-        }
-    } else {
-        requested_mode
     };
     match request.kind {
         PrimaryShortcutKind::Combo => {
@@ -460,7 +447,6 @@ pub async fn set_primary_recording_shortcut(
     let written = crate::trigger::policy::write_recording_keys(&app, |saved| {
         let (hotkey, mode, bindings) = replace_primary(
             &saved.hotkey,
-            &saved.recording_mode,
             &ShortcutSettings {
                 bindings: saved.bindings.clone(),
             },
@@ -1119,8 +1105,10 @@ mod primary_replacement_tests {
             mode,
         }
     }
+    /// Settings' "Use suggested shortcut" after the user flips Hold to talk off:
+    /// the saved mode follows the switch, not the lone modifier being replaced.
     #[test]
-    fn native_hold_survives_stale_toggle_when_replaced_by_combo() {
+    fn combo_replacing_a_native_hold_saves_the_requested_mode() {
         let settings = ShortcutSettings {
             bindings: vec![bare(
                 "onboarding-primary-hold",
@@ -1134,7 +1122,6 @@ mod primary_replacement_tests {
         );
         let (hotkey, mode, next) = replace_primary(
             "",
-            "toggle",
             &settings,
             &request(
                 PrimaryShortcutKind::Combo,
@@ -1144,8 +1131,30 @@ mod primary_replacement_tests {
         )
         .unwrap();
         assert_eq!(hotkey, "CommandOrControl+Space");
-        assert_eq!(mode, "push_to_talk");
+        assert_eq!(mode, "toggle");
         assert!(!next.bindings[0].enabled);
+    }
+    /// The same save with the switch left on keeps hold, as Settings did before.
+    #[test]
+    fn combo_replacing_a_native_hold_keeps_hold_when_hold_is_requested() {
+        let settings = ShortcutSettings {
+            bindings: vec![bare(
+                "onboarding-primary-hold",
+                ShortcutAction::HoldToRecord,
+                true,
+            )],
+        };
+        let (_, mode, _) = replace_primary(
+            "",
+            &settings,
+            &request(
+                PrimaryShortcutKind::Combo,
+                "CommandOrControl+Space",
+                PrimaryShortcutMode::Hold,
+            ),
+        )
+        .unwrap();
+        assert_eq!(mode, "push_to_talk");
     }
     #[test]
     fn combo_replacement_disables_only_captured_primary() {
@@ -1167,7 +1176,6 @@ mod primary_replacement_tests {
         };
         let (_, _, next) = replace_primary(
             "",
-            "toggle",
             &settings,
             &request(
                 PrimaryShortcutKind::Combo,
@@ -1185,7 +1193,6 @@ mod primary_replacement_tests {
         let empty = ShortcutSettings::default();
         let (_, _, first) = replace_primary(
             "",
-            "toggle",
             &empty,
             &request(
                 PrimaryShortcutKind::BareModifier,
@@ -1196,7 +1203,6 @@ mod primary_replacement_tests {
         .unwrap();
         let (_, _, combo) = replace_primary(
             "",
-            "toggle",
             &first,
             &request(
                 PrimaryShortcutKind::Combo,
@@ -1207,7 +1213,6 @@ mod primary_replacement_tests {
         .unwrap();
         let (_, _, second) = replace_primary(
             "CommandOrControl+Space",
-            "push_to_talk",
             &combo,
             &request(
                 PrimaryShortcutKind::BareModifier,
@@ -1264,7 +1269,6 @@ mod primary_replacement_tests {
 
         let (_, _, combo) = replace_primary(
             "",
-            "toggle",
             &settings,
             &request(
                 PrimaryShortcutKind::Combo,
@@ -1279,7 +1283,6 @@ mod primary_replacement_tests {
 
         let (_, _, lone) = replace_primary(
             "",
-            "toggle",
             &settings,
             &request(
                 PrimaryShortcutKind::BareModifier,
@@ -1297,7 +1300,6 @@ mod primary_replacement_tests {
 
         let (_, _, reenabled) = replace_primary(
             "CommandOrControl+Space",
-            "push_to_talk",
             &combo,
             &request(
                 PrimaryShortcutKind::BareModifier,
@@ -1319,7 +1321,6 @@ mod primary_replacement_tests {
         padded.id = " onboarding-primary-hold ".into();
         let (_, _, saved) = replace_primary(
             "",
-            "toggle",
             &ShortcutSettings {
                 bindings: vec![custom.clone(), padded],
             },
