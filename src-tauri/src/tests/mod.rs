@@ -8,6 +8,9 @@ mod model_commands;
 mod settings_commands;
 
 #[cfg(test)]
+mod settings_store_atomic_save;
+
+#[cfg(test)]
 mod transcription_history;
 
 #[cfg(test)]

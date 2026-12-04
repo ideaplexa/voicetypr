@@ -7,6 +7,7 @@ use serde_json::Value as JsonValue;
 use std::{
     collections::HashMap,
     fs,
+    io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -260,6 +261,30 @@ enum AutoSaveMessage {
     Cancel,
 }
 
+/// Writes `bytes` to a sibling temp file, syncs it, then renames it over `path`,
+/// so a crash or failed write never leaves `path` truncated or half-written.
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut temp_name = path.file_name().unwrap_or_default().to_os_string();
+    temp_name.push(".tmp");
+    let temp_path = path.with_file_name(temp_name);
+
+    let written = fs::File::create(&temp_path).and_then(|mut file| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    });
+    if let Err(error) = written.and_then(|()| fs::rename(&temp_path, path)) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
+
+    // Persist the rename itself; the new contents are already in place.
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        let _ = fs::File::open(parent).and_then(|dir| dir.sync_all());
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 struct StoreInner<R: Runtime> {
     app: AppHandle<R>,
@@ -293,7 +318,7 @@ impl<R: Runtime> StoreInner<R> {
         fs::create_dir_all(self.path.parent().expect("invalid store path"))?;
 
         let bytes = (self.serialize_fn)(&self.cache).map_err(crate::Error::Serialize)?;
-        fs::write(&self.path, bytes)?;
+        write_atomic(&self.path, &bytes)?;
 
         Ok(())
     }
