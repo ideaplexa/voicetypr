@@ -905,6 +905,32 @@ pub(crate) fn decode_shortcut_settings_value(
     })
 }
 
+/// The stored shortcut list with only `enabled` turned off on the row the decoder
+/// lists at `decoded_index`. Every other byte of the stored value is kept.
+pub(crate) fn disable_stored_binding(
+    mut raw: serde_json::Value,
+    decoded_index: usize,
+) -> Option<serde_json::Value> {
+    let rows = if raw.is_array() {
+        raw.as_array_mut()?
+    } else {
+        raw.get_mut("bindings")?.as_array_mut()?
+    };
+    let raw_index = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| {
+            decode_shortcut_settings_value(serde_json::json!([row]))
+                .is_ok_and(|loaded| loaded.settings.bindings.len() == 1)
+        })
+        .nth(decoded_index)?
+        .0;
+    rows[raw_index]
+        .as_object_mut()?
+        .insert("enabled".to_string(), serde_json::Value::Bool(false));
+    Some(raw)
+}
+
 fn migrate_legacy_tap_bindings(value: &mut serde_json::Value) -> bool {
     let Some(bindings) = (if value.is_array() {
         value.as_array_mut()
