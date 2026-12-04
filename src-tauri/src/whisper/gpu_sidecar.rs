@@ -173,7 +173,7 @@ impl GpuSidecarProcess {
     async fn spawn(app: &AppHandle) -> Result<Self, String> {
         let path = resolve_sidecar_binary(app)?;
         ensure_vulkan_loader_available()?;
-        log::info!("Spawning Whisper Vulkan sidecar: {}", path.display());
+        log::info!("Spawning Whisper Vulkan sidecar");
 
         let mut command = Command::new(&path);
         command
@@ -393,7 +393,7 @@ impl GpuSidecarClient {
     ) -> Result<(), String> {
         let model_path = model_path
             .to_str()
-            .ok_or_else(|| format!("Model path contains invalid UTF-8: {:?}", model_path))?;
+            .ok_or_else(|| "Model path contains invalid UTF-8".to_string())?;
         let id = self.next_request_id();
         match self
             .send(app, &SidecarRequest::Probe { id, model_path })
@@ -440,18 +440,14 @@ impl GpuSidecarClient {
         app: &AppHandle,
         request: GpuTranscribeRequest<'_>,
     ) -> Result<WhisperTranscriptionOutput, String> {
-        let model_path = request.model_path.to_str().ok_or_else(|| {
-            format!(
-                "Model path contains invalid UTF-8: {:?}",
-                request.model_path
-            )
-        })?;
-        let audio_path = request.audio_path.to_str().ok_or_else(|| {
-            format!(
-                "Audio path contains invalid UTF-8: {:?}",
-                request.audio_path
-            )
-        })?;
+        let model_path = request
+            .model_path
+            .to_str()
+            .ok_or_else(|| "Model path contains invalid UTF-8".to_string())?;
+        let audio_path = request
+            .audio_path
+            .to_str()
+            .ok_or_else(|| "Audio path contains invalid UTF-8".to_string())?;
         let id = self.next_request_id();
         let mode = request.mode;
 
@@ -818,25 +814,18 @@ fn resolve_sidecar_binary(app: &AppHandle) -> Result<PathBuf, String> {
         std::env::current_exe().ok(),
         dev_sidecar_cwd(),
     );
-    let mut tried = Vec::new();
-
     for dir in &search_dirs {
         for name in SIDECAR_CANDIDATES {
             let candidate = dir.join(name);
             if candidate.exists() {
                 return Ok(candidate);
             }
-            tried.push(candidate);
         }
     }
 
-    let searched = tried
-        .iter()
-        .map(|path| path.display().to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
     Err(format!(
-        "Whisper Vulkan sidecar not found. Searched: {searched}"
+        "Whisper Vulkan sidecar not found in {} locations",
+        search_dirs.len() * SIDECAR_CANDIDATES.len()
     ))
 }
 
