@@ -449,10 +449,12 @@ impl Builder {
                 if let RunEvent::Exit = event {
                     let collection = app_handle.state::<StoreState>();
                     let stores = collection.stores.read().unwrap();
-                    for (path, rid) in stores.iter() {
+                    for rid in stores.values() {
                         if let Ok(store) = app_handle.resources_table().get::<Store<R>>(*rid) {
                             if let Err(err) = store.save() {
-                                tracing::error!("failed to save store {path:?} with error {err:?}");
+                                tracing::error!(
+                                    "failed to save a store on exit with error {err:?}"
+                                );
                             }
                         }
                     }
