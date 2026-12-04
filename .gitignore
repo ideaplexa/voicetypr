@@ -81,3 +81,4 @@ sidecar/whisper-vulkan/target/
 # Harness reports hold transcripts and reference text.
 perf-report.json
 perf-report.md
+runs.jsonl
