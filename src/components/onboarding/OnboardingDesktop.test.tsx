@@ -9,7 +9,6 @@ const {
   invokeMock,
   checkShortcutMock,
   updateSettingsMock,
-  refreshSettingsMock,
   adoptSavedMock,
   onCompleteMock,
   onCompletionStartMock,
@@ -22,7 +21,6 @@ const {
   invokeMock: vi.fn(),
   checkShortcutMock: vi.fn(),
   updateSettingsMock: vi.fn(),
-  refreshSettingsMock: vi.fn(() => Promise.resolve()),
   adoptSavedMock: vi.fn(),
   onCompleteMock: vi.fn(),
   onCompletionStartMock: vi.fn(),
@@ -69,7 +67,6 @@ vi.mock("@/contexts/SettingsContext", () => ({
   useSettings: () => ({
     settings: settingsView.current,
     updateSettings: updateSettingsMock,
-    refreshSettings: refreshSettingsMock,
     adoptSaved: adoptSavedMock,
   }),
 }));
@@ -198,8 +195,12 @@ const reachPolish = async (user: User) => {
 // From the first try, without dictating, to the fork's "Done for now".
 const unmockedCommands: string[] = [];
 /** What setup's native commands answer in these tests; any other command is recorded and fails the test. */
-const nativeAnswer = (command: string): Promise<unknown> => {
+const nativeAnswer = (command: string, args?: unknown): Promise<unknown> => {
   switch (command) {
+    case "set_primary_recording_shortcut": {
+      const request = (args as { request?: { kind: string; value: string; mode: "hold" | "toggle" } } | undefined)?.request;
+      return Promise.resolve({ binding: null, hotkey: request?.kind === "combo" ? request.value : null, mode: request?.mode ?? "toggle" });
+    }
     case "discover_remote_servers":
     case "list_remote_servers":
     case "get_audio_devices":
@@ -231,7 +232,6 @@ const nativeAnswer = (command: string): Promise<unknown> => {
     case "start_microphone_test":
     case "stop_microphone_test":
     case "set_audio_device":
-    case "set_primary_recording_shortcut":
     case "update_enhancement_options":
     case "set_telemetry_consent":
     case "record_onboarding_completed":
@@ -327,7 +327,7 @@ describe("OnboardingDesktop", () => {
 
     it("names a refused shortcut and offers the default or a report", async () => {
       failWhen((command, args) =>
-        command === "set_primary_recording_shortcut" && args?.request?.value === "CommandOrControl+Shift+Space"
+        command === "set_primary_recording_shortcut" && args?.request?.value === "CommandOrControl+K"
           ? "Invalid key combination: Single-key shortcuts must be a function key (F1-F24), a numpad key, or a navigation key"
           : null,
       );
@@ -336,7 +336,12 @@ describe("OnboardingDesktop", () => {
       await reachSetup(user);
       await toShortcut(user);
       expect(screen.getAllByRole("button", { name: /report a problem/i })).toHaveLength(1);
-      await user.click(screen.getByRole("button", { name: /^continue$/i }));
+      await user.click(screen.getByRole("button", { name: /^Change$/ }));
+      await user.click(screen.getByTitle("Change hotkey"));
+      fireEvent.keyDown(window, { key: "k", code: "KeyK", metaKey: true });
+      fireEvent.keyUp(window, { key: "k", code: "KeyK", metaKey: true });
+      await user.click(screen.getByTitle("Save hotkey"));
+      await user.click(screen.getAllByRole("button", { name: /save hotkey/i }).slice(-1)[0]);
 
       const notice = (await screen.findByText(/^Voicetypr can’t use that key as a shortcut\. Your shortcut wasn’t changed: Voicetypr still records with .+\.$/)).closest<HTMLElement>("[role=alert]");
       expect(notice).not.toBeNull();
@@ -407,7 +412,9 @@ describe("OnboardingDesktop", () => {
     await finishSetup(user);
 
     await screen.findByRole("heading", { name: /welcome back/i });
-    expect(invokeMock).toHaveBeenCalledWith(...primaryWrite("combo", "CommandOrControl+Shift+Space", "toggle"));
+    // The saved combo is kept as it is; only the missing saved mode is written.
+    expect(invokeMock).not.toHaveBeenCalledWith("set_primary_recording_shortcut", expect.anything());
+    expect(updateSettingsMock).toHaveBeenCalledWith({ recording_mode: "toggle" });
 
     await user.click(screen.getByRole("button", { name: /start using voicetypr/i }));
 
@@ -419,7 +426,7 @@ describe("OnboardingDesktop", () => {
     expect(onCompleteMock).toHaveBeenCalledWith(undefined);
   });
 
-  it("saves a combo hotkey over an onboarding hold binding in one native write", async () => {
+  it("keeps a saved combo over a stale onboarding hold binding without rewriting bindings", async () => {
     const user = userEvent.setup();
     const userBinding = {
       id: "user-custom",
@@ -466,9 +473,9 @@ describe("OnboardingDesktop", () => {
 
     await screen.findByRole("heading", { name: /welcome back/i });
 
-    // The native writer retires the old hold row in the same write, so setup
-    // never rewrites the binding list itself.
-    expect(invokeMock).toHaveBeenCalledWith(...primaryWrite("combo", "CommandOrControl+Shift+Space", "toggle"));
+    // The combo already records, and the engine retires the stale hold row on
+    // its own, so setup never rewrites the binding list.
+    expect(invokeMock).not.toHaveBeenCalledWith("set_primary_recording_shortcut", expect.anything());
     expect(invokeMock).not.toHaveBeenCalledWith("update_shortcut_settings", expect.anything());
   });
 
@@ -491,7 +498,8 @@ describe("OnboardingDesktop", () => {
 
     await finishSetup(user);
 
-    expect(invokeMock).toHaveBeenCalledWith(...primaryWrite("combo", "CommandOrControl+Alt+M", "toggle"));
+    expect(invokeMock).not.toHaveBeenCalledWith("set_primary_recording_shortcut", expect.anything());
+    expect(updateSettingsMock).toHaveBeenCalledWith({ recording_mode: "toggle" });
   });
 
   it("keeps a user-edited hotkey when settings arrive later", async () => {
@@ -592,8 +600,9 @@ describe("OnboardingDesktop", () => {
     renderOnboarding();
     await finishSetup(user);
 
-    // The saved modifier is already the one recording, so nothing is written.
+    // The saved modifier is kept as it is, and its stale saved mode is brought in line.
     expect(invokeMock).not.toHaveBeenCalledWith("set_primary_recording_shortcut", expect.anything());
+    expect(updateSettingsMock).toHaveBeenCalledWith({ recording_mode: "push_to_talk" });
   });
 
   it("lets an upgrading user continue with the lone modifier they already saved", async () => {
@@ -654,6 +663,7 @@ describe("OnboardingDesktop", () => {
     expect(screen.queryByText(/Windows can miss a single key tap/)).not.toBeInTheDocument();
     expect(checkShortcutMock).not.toHaveBeenCalled();
     expect(invokeMock).not.toHaveBeenCalledWith("set_primary_recording_shortcut", expect.anything());
+    expect(updateSettingsMock).toHaveBeenCalledWith({ recording_mode: "push_to_talk" });
   });
 
   it("keeps the selected local model when onboarding is rerun", async () => {
@@ -2029,14 +2039,12 @@ describe("OnboardingDesktop", () => {
     const pendingSave = new Promise<void>((resolve) => {
       resolveSave = resolve;
     });
-    invokeMock.mockImplementation((command: string) =>
-      command === "set_primary_recording_shortcut" ? pendingSave : nativeAnswer(command),
-    );
+    // The shown shortcut is the saved one, so the save is the mode write alone.
+    const modeSaves = () => updateSettingsMock.mock.calls.filter(([values]) => "recording_mode" in (values as object));
+    updateSettingsMock.mockImplementation((values: object) => ("recording_mode" in values ? pendingSave : Promise.resolve()));
     await user.click(screen.getByRole("button", { name: /^continue$/i }));
     expect(screen.getByRole("button", { name: /^continue$/i })).toBeDisabled();
-    expect(
-      invokeMock.mock.calls.filter(([command]) => command === "set_primary_recording_shortcut"),
-    ).toHaveLength(1);
+    expect(modeSaves()).toHaveLength(1);
     await act(async () => {
       resolveSave?.();
       await pendingSave;
@@ -2044,9 +2052,7 @@ describe("OnboardingDesktop", () => {
     await screen.findByRole("heading", { name: "Let AI tidy your words" });
     await user.click(screen.getByRole("button", { name: /^continue$/i }));
     await screen.findByRole("heading", { name: "Try it for real" });
-    expect(
-      invokeMock.mock.calls.filter(([command]) => command === "set_primary_recording_shortcut"),
-    ).toHaveLength(1);
+    expect(modeSaves()).toHaveLength(1);
   });
 
   describe("buy and trial steps", () => {
@@ -2598,6 +2604,8 @@ describe("OnboardingDesktop", () => {
       await skipForNow(user);
       expect(await screen.findByRole("heading", { name: "Let AI tidy your words" })).toBeInTheDocument();
       expect(invokeMock).toHaveBeenCalledWith(...primaryWrite("combo", "Alt+Space", "toggle"));
+      // What the writer saved is adopted, so a later settings save can't restore the old shortcut.
+      expect(adoptSavedMock).toHaveBeenCalledWith({ hotkey: "Alt+Space", recording_mode: "toggle" });
       expect(screen.getByText(/^Your shortcut is .*Space\. Change it any time in Settings → Shortcuts\.$/)).toBeInTheDocument();
     });
 

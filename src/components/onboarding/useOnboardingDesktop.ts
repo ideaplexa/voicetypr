@@ -66,7 +66,7 @@ export function useOnboardingDesktop({
   licenseStatus,
 }: OnboardingDesktopProps) {
   const needsTrial = licenseStatus?.status !== "licensed" && licenseStatus?.status !== "trial";
-  const { settings, updateSettings, refreshSettings, inSaveQueue, adoptSaved } = useSettings();
+  const { settings, updateSettings, inSaveQueue, adoptSaved } = useSettings();
   const preparation = useOfflinePreparation(modelManagement);
   const {
     permissionStatus: microphonePermissionStatus,
@@ -625,8 +625,13 @@ export function useOnboardingDesktop({
       });
       if (!verdict.ok) throw new ShortcutRefused(verdict.message);
     }
-    // A kept lone modifier that is already the one recording needs no write.
-    if (keptPrimary && !settings?.hotkey) return;
+    // A kept shortcut is not written again, so one the rule now refuses keeps
+    // working; only a stale saved mode is brought in line with it.
+    if ((keptPrimary && !settings?.hotkey) || keptCombo) {
+      const mode = holdToTalk ? "push_to_talk" : "toggle";
+      if (settings?.recording_mode !== mode) await updateSettings({ recording_mode: mode });
+      return;
+    }
     if (capturedBareModifier) {
       await writePrimaryShortcut("bare_modifier", `${capturedBareModifier.modifier}:${capturedBareModifier.side}`, holdToTalk);
     } else if (hotkey) {
@@ -637,10 +642,11 @@ export function useOnboardingDesktop({
   // One native write for keys, rows and mode together, so a refused or failed
   // save leaves the shortcut exactly as it was.
   const writePrimaryShortcut = async (kind: "combo" | "bare_modifier", value: string, hold: boolean) => {
-    await invoke("set_primary_recording_shortcut", {
+    const saved = await invoke<EffectivePrimaryShortcut>("set_primary_recording_shortcut", {
       request: { kind, value, mode: hold ? "hold" : "toggle" },
     });
-    await refreshSettings().catch(() => undefined);
+    // The writer's answer is what was saved, so later settings saves carry it.
+    adoptSaved?.({ hotkey: saved.hotkey ?? "", recording_mode: saved.mode === "hold" ? "push_to_talk" : "toggle" });
   };
 
   /** Saves the shortcut on screen; on failure the step shows why and how to go on. */
