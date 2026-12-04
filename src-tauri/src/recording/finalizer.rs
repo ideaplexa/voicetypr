@@ -75,7 +75,7 @@ async fn recover<R: RecordingRuntime>(
     let owned = {
         let state = app.state::<AppState>();
         !crate::commands::audio::recording_generation_is_stale(generation)
-            && !state.is_cancellation_requested()
+            && !state.is_take_cancelled(generation)
             && state.get_current_state() == RecordingState::Stopping
     };
     if !owned {

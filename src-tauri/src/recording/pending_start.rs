@@ -244,8 +244,8 @@ impl StartRequest<'_> {
                 "start_source",
                 serde_json::json!(source.telemetry_label()),
             );
-            // Only this owned request can clear cancellation from an older take.
-            state.clear_cancellation();
+            // Only this owned request replaces the older take's cancellation.
+            state.begin_take_cancellation(generation);
             audio::clear_pending_stop_after_start(&state);
             let interrupt = state.capture_interrupts.begin(generation);
             // Native hint capture is dispatched after the early island is scheduled.

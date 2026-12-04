@@ -39,8 +39,8 @@ async fn cancel_while_settings_are_suspended_never_constructs_the_microphone() {
             state
                 .transition_recording_state(crate::RecordingState::Idle)
                 .unwrap();
-            // Clearing a shared flag for another attempt cannot revive this one.
-            state.clear_cancellation();
+            // Another attempt's fresh cancellation cannot revive this one.
+            state.begin_take_cancellation(generation + 1);
             resume_tx.send(()).unwrap();
         }
     );
@@ -55,7 +55,7 @@ async fn cancel_wakes_its_own_readiness_without_interrupting_the_next_capture() 
     let (_ready_tx, ready_rx) = tokio::sync::oneshot::channel();
     state.cancel_capture(42);
     let next = state.capture_interrupts.begin(43);
-    state.clear_cancellation();
+    state.begin_take_cancellation(43);
     let result = tokio::time::timeout(
         Duration::from_millis(100),
         crate::audio::recorder::wait_for_readiness(ready_rx, &interrupted),

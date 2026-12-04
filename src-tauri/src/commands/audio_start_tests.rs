@@ -201,7 +201,7 @@ async fn run(case: Case) {
                 state.current_recording_path.begin(replacement);
                 state.capture_files.begin(replacement);
                 state.capture_interrupts.begin(replacement);
-                state.clear_cancellation();
+                state.begin_take_cancellation(replacement);
                 std::fs::write(&replacement_for_hook, b"replacement").unwrap();
                 assert!(state
                     .current_recording_path

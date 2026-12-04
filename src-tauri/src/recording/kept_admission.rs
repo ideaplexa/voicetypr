@@ -16,8 +16,8 @@ pub(super) fn admit<R: RecordingRuntime>(
                 let mut store = STORE.lock().unwrap_or_else(|e| e.into_inner());
                 store.apply_availability(probes);
                 store.lease(id, anyway, || {
-                    state.clear_cancellation();
                     let generation = audio::begin_recording_generation();
+                    state.begin_take_cancellation(generation);
                     let (cancel, cancelled) = tokio::sync::watch::channel(false);
                     RetryRegistration {
                         generation,

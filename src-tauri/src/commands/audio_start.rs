@@ -152,7 +152,7 @@ pub(super) fn construct(
                 ),
                 _ => None,
             };
-            let cancellation = state.should_cancel_recording.clone();
+            let cancellation = state.cancellation_for(setup.generation).as_arc();
             let interrupt = setup.interrupt.clone();
             let cancelled: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
                 interrupt.is_interrupted() || cancellation.load(AtomicOrdering::SeqCst)
@@ -270,7 +270,7 @@ pub(super) fn fail_start<R: RecordingRuntime>(
             // Check and restore under the same publication lock so a retired
             // failure can never stop or reset a replacement.
             let interrupted = !state.capture_interrupts.is_active(generation)
-                || state.is_cancellation_requested();
+                || state.is_take_cancelled(generation);
             if let Err(stop_error) = stop_owned(app, files, generation) {
                 log::warn!("Recorder cleanup after start failure: {stop_error}");
             }

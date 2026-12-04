@@ -1,8 +1,9 @@
 use crate::recording::take::TakeId;
+use crate::transcription::request::CancellationToken;
 use crate::writing::ContextHint;
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tauri::{Emitter, Manager};
@@ -52,7 +53,7 @@ pub struct AppState {
     pub active_custom_pressed_bindings: Arc<Mutex<HashSet<String>>>,
     pub trigger_engine: Arc<keytrigger::TriggerEngine>,
     pub engine_bindings: Arc<Mutex<Vec<crate::trigger::EngineBinding>>>,
-    pub should_cancel_recording: Arc<AtomicBool>,
+    take_cancellation: Mutex<(u64, CancellationToken)>,
     pub stop_in_flight: Arc<std::sync::atomic::AtomicU64>,
     /// A stop queued during Starting: the take it targets and when it was pressed.
     pub pending_stop_requested: Arc<Mutex<Option<(u64, Instant)>>>,
@@ -94,7 +95,7 @@ impl AppState {
             active_custom_pressed_bindings: Arc::new(Mutex::new(HashSet::new())),
             trigger_engine: Arc::new(keytrigger::TriggerEngine::new()),
             engine_bindings: Arc::new(Mutex::new(Vec::new())),
-            should_cancel_recording: Arc::new(AtomicBool::new(false)),
+            take_cancellation: Mutex::new((0, CancellationToken::new())),
             stop_in_flight: crate::commands::audio::StopInFlightGuard::flag(),
             pending_stop_requested: Arc::new(Mutex::new(None)),
             capture_interrupts: Default::default(),
@@ -177,8 +178,38 @@ impl AppState {
         self.recording_state.current()
     }
 
+    fn take_cancellation(&self) -> std::sync::MutexGuard<'_, (u64, CancellationToken)> {
+        self.take_cancellation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A new take starts with its own cancellation; nothing an older take holds
+    /// can reach it.
+    pub(crate) fn begin_take_cancellation(&self, generation: u64) {
+        *self.take_cancellation() = (generation, CancellationToken::new());
+    }
+
+    /// The token a take's engines and watchdog hold. A stale take gets an
+    /// already-cancelled token of its own.
+    pub(crate) fn cancellation_for(&self, generation: u64) -> CancellationToken {
+        let current = self.take_cancellation();
+        if current.0 != generation
+            && crate::commands::audio::recording_generation_is_stale(generation)
+        {
+            let stale = CancellationToken::new();
+            stale.cancel();
+            return stale;
+        }
+        current.1.clone()
+    }
+
+    pub(crate) fn is_take_cancelled(&self, generation: u64) -> bool {
+        self.cancellation_for(generation).is_cancelled()
+    }
+
     pub fn request_cancellation(&self) {
-        self.should_cancel_recording.store(true, Ordering::SeqCst);
+        self.take_cancellation().1.cancel();
         log::info!("Recording cancellation requested");
     }
 
@@ -189,12 +220,8 @@ impl AppState {
         self.capture_interrupts.interrupt(generation);
     }
 
-    pub fn clear_cancellation(&self) {
-        self.should_cancel_recording.store(false, Ordering::SeqCst);
-    }
-
     pub fn is_cancellation_requested(&self) -> bool {
-        self.should_cancel_recording.load(Ordering::SeqCst)
+        self.take_cancellation().1.is_cancelled()
     }
 
     pub fn emit_to_window(

@@ -684,7 +684,7 @@ pub async fn handoff(app: &AppHandle, generation: u64, path: &Path, kind: Recove
             // Normal finalization must not delete the fallback owner's file.
             audio::clear_in_flight_transcription_audio_for_generation(generation);
             if audio::delivery_aborted(
-                app.state::<crate::AppState>().is_cancellation_requested(),
+                app.state::<crate::AppState>().is_take_cancelled(generation),
                 generation,
             ) {
                 let mut store = STORE.lock().unwrap_or_else(|e| e.into_inner());
@@ -706,7 +706,7 @@ pub async fn handoff(app: &AppHandle, generation: u64, path: &Path, kind: Recove
                 });
             });
             if !audio::delivery_aborted(
-                app.state::<crate::AppState>().is_cancellation_requested(),
+                app.state::<crate::AppState>().is_take_cancelled(generation),
                 generation,
             ) {
                 crate::telemetry::capture_error(
@@ -793,7 +793,7 @@ pub async fn keep(
     kind: RecoveryKind,
 ) -> Result<(), String> {
     if audio::delivery_aborted(
-        app.state::<crate::AppState>().is_cancellation_requested(),
+        app.state::<crate::AppState>().is_take_cancelled(generation),
         generation,
     ) {
         return Err("Dictation discarded".into());
@@ -876,7 +876,7 @@ pub async fn keep(
     let probes = probe_store_availability(None);
     let mut store = STORE.lock().unwrap_or_else(|e| e.into_inner());
     if audio::delivery_aborted(
-        app.state::<crate::AppState>().is_cancellation_requested(),
+        app.state::<crate::AppState>().is_take_cancelled(generation),
         generation,
     ) {
         store.discard(&id);
@@ -1074,7 +1074,7 @@ async fn retry<R: crate::commands::recording_runtime::RecordingRuntime>(
     )
     .await;
     let cancelled = matches!(&result, Err(RetryError::Cancelled))
-        || audio::delivery_aborted(state.is_cancellation_requested(), generation);
+        || audio::delivery_aborted(state.is_take_cancelled(generation), generation);
     let mut result = if cancelled {
         Err(RetryError::Cancelled)
     } else {
@@ -1121,7 +1121,7 @@ async fn retry<R: crate::commands::recording_runtime::RecordingRuntime>(
     let retained = completion::publish(&app, generation, |store| {
         // Cancel may have arrived while refreshing model availability. Recheck
         // inside the same transaction that commits success/deletes the clip.
-        if audio::delivery_aborted(state.is_cancellation_requested(), generation)
+        if audio::delivery_aborted(state.is_take_cancelled(generation), generation)
             || *lease.cancelled.borrow()
         {
             result = Err(RetryError::Cancelled);
@@ -1299,7 +1299,7 @@ async fn retry_inner(
     let state = app.state::<crate::AppState>();
     // An accepted retry owns its lease across the original clip's TTL/cap
     // eviction. Explicit Discard/Esc still cancels this generation.
-    if audio::delivery_aborted(state.is_cancellation_requested(), generation) {
+    if audio::delivery_aborted(state.is_take_cancelled(generation), generation) {
         return Err("Retry discarded".into());
     }
     // Polish changed the words when the pipeline kept the pre-Polish text.
@@ -1318,7 +1318,7 @@ async fn retry_inner(
     .await
     .ok_or("Retry discarded")??;
     let future = audio::persist_if_current(&state, generation, || async {
-        if audio::delivery_aborted(state.is_cancellation_requested(), generation) {
+        if audio::delivery_aborted(state.is_take_cancelled(generation), generation) {
             return Err("Retry discarded".into());
         }
         if settings.auto_paste_transcription

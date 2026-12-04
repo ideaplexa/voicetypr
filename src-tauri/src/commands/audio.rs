@@ -1077,7 +1077,7 @@ pub(crate) fn claim_transcription<R: crate::commands::recording_runtime::Recordi
     let claimed = app_state
         .pending_start
         .with_current(generation, || {
-            let owned = !app_state.is_cancellation_requested();
+            let owned = !app_state.is_take_cancelled(generation);
             if owned {
                 set_in_flight_transcription_audio(generation, audio_path.to_path_buf());
             }
@@ -1142,7 +1142,7 @@ pub(crate) fn persist_if_current<R>(
     generation: u64,
     commit: impl FnOnce() -> R,
 ) -> Option<R> {
-    if delivery_aborted(app_state.is_cancellation_requested(), generation) {
+    if delivery_aborted(app_state.is_take_cancelled(generation), generation) {
         None
     } else {
         Some(commit())
@@ -1973,6 +1973,7 @@ fn build_desktop_transcription_request(
     job: &TranscriptionJob,
     spoken_language: Option<String>,
     audio_path: PathBuf,
+    generation: u64,
 ) -> Result<TranscriptionRequest, TranscriptionFailure> {
     let engine = ProviderEngine::from_engine_str(active.engine_name()).ok_or_else(|| {
         TranscriptionFailure::local(format!(
@@ -1985,8 +1986,7 @@ fn build_desktop_transcription_request(
     } else {
         None
     };
-    let cancellation =
-        CancellationToken::from_arc(app.state::<AppState>().should_cancel_recording.clone());
+    let cancellation = app.state::<AppState>().cancellation_for(generation);
 
     Ok(TranscriptionRequest {
         source: TranscriptionSource::DesktopRecording,
@@ -5329,7 +5329,7 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
     if !start_permit.is_current(&app)
         || recording_generation_is_stale(recording_generation)
         || capture_interrupt.is_interrupted()
-        || app_state.is_cancellation_requested()
+        || app_state.is_take_cancelled(recording_generation)
     {
         capture_interrupt.interrupt();
         start_cleanup::abort_start(&app, Some(&capture_files), recording_generation)?;
@@ -5389,7 +5389,8 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
             log::warn!("Recording readiness timed out after 2s; continuing capture");
         }
         StartReadinessDecision::Failed(_)
-            if app_state.is_cancellation_requested() || capture_interrupt.is_interrupted() =>
+            if app_state.is_take_cancelled(recording_generation)
+                || capture_interrupt.is_interrupted() =>
         {
             // The cancellation path below owns its Idle transition and file cleanup.
         }
@@ -5403,7 +5404,7 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
             );
         }
     }
-    if app_state.is_cancellation_requested() || capture_interrupt.is_interrupted() {
+    if app_state.is_take_cancelled(recording_generation) || capture_interrupt.is_interrupted() {
         start_cleanup::abort_start(&app, Some(&capture_files), recording_generation)?;
         return Ok(false);
     }
@@ -5795,7 +5796,10 @@ pub(crate) async fn stop_take(
         dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Failed;
         let path = app_state.current_recording_path.take(task_generation);
         if let Some(path) = path {
-            if delivery_aborted(app_state.is_cancellation_requested(), task_generation) {
+            if delivery_aborted(
+                app_state.is_take_cancelled(task_generation),
+                task_generation,
+            ) {
                 let _ = std::fs::remove_file(path);
             } else {
                 crate::recording::kept::handoff(
@@ -5813,7 +5817,7 @@ pub(crate) async fn stop_take(
     }
 
     // Check if cancellation was requested
-    if app_state.is_cancellation_requested() {
+    if app_state.is_take_cancelled(task_generation) {
         dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Cancelled;
         log::info!("Recording was cancelled, skipping transcription");
 
@@ -6554,7 +6558,7 @@ pub(crate) async fn stop_take(
 
         // Check for cancellation before loading model
         let app_state = app_for_task.state::<AppState>();
-        if app_state.is_cancellation_requested() {
+        if app_state.is_take_cancelled(task_generation) {
             speech_evidence_attempt.set_outcome(SpeechEvidenceOutcome::CancelledBeforeEngine);
             log::info!("Transcription cancelled before model loading");
             // The task observed cancellation itself (cancel set the flag but
@@ -6614,6 +6618,7 @@ pub(crate) async fn stop_take(
                             &transcription_job_for_task,
                             language_for_task.clone(),
                             audio_path_clone.clone(),
+                            task_generation,
                         ) {
                             Ok(request) => transcribe_with_app(&app_for_task, request)
                                 .await
@@ -6634,6 +6639,7 @@ pub(crate) async fn stop_take(
                         &transcription_job_for_task,
                         language_for_task.clone(),
                         audio_path_clone.clone(),
+                        task_generation,
                     ) {
                         Ok(request) => transcribe_with_app(&app_for_task, request)
                             .await
@@ -6764,7 +6770,7 @@ pub(crate) async fn stop_take(
         // flags before the (synchronous) copy so a cancel already in effect
         // skips the write.
         let pre_discard =
-            app_state.is_cancellation_requested() || recording_generation_is_stale(task_generation);
+            app_state.is_take_cancelled(task_generation) || recording_generation_is_stale(task_generation);
         // A voice command is decided here, before any audio is saved, so a
         // command's recording is never written.
         let voice_utterance = match &transcription_result {
@@ -6786,7 +6792,7 @@ pub(crate) async fn stop_take(
         // already persisted — revoke it now so a cancelled dictation is never
         // left on disk, and drop the filename so history does not reference a
         // file we just deleted.
-        if delivery_aborted(app_state.is_cancellation_requested(), task_generation) && !pre_discard
+        if delivery_aborted(app_state.is_take_cancelled(task_generation), task_generation) && !pre_discard
         {
             if let Some(ref saved) = recording_file {
                 revoke_saved_recording(&app_for_task, saved).await;
@@ -6805,13 +6811,13 @@ pub(crate) async fn stop_take(
         if matches!(&transcription_result, Err(TranscriptionFailure::Local { code: Some(TranscriptionErrorCode::Unauthorized), .. })) {
             crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::Refused(crate::outcome::Refusal::CloudKeyRejected));
         }
-        if let Some(kind) = recovery_kind.filter(|_| !delivery_aborted(app_state.is_cancellation_requested(), task_generation)) {
+        if let Some(kind) = recovery_kind.filter(|_| !delivery_aborted(app_state.is_take_cancelled(task_generation), task_generation)) {
             crate::recording::kept::handoff(&app_for_task, task_generation, &audio_path_clone, kind).await;
         } else {
             finalize_in_flight_audio(task_generation, &audio_path_clone);
         }
 
-        if delivery_aborted(app_state.is_cancellation_requested(), task_generation) {
+        if delivery_aborted(app_state.is_take_cancelled(task_generation), task_generation) {
             if !recording_generation_is_stale(task_generation) { update_recording_state_for(&app_for_task, Some(TakeId::new(task_generation)), RecordingState::Idle, None); }
             return;
         }
@@ -6825,7 +6831,7 @@ pub(crate) async fn stop_take(
                 // its own attempt, so the flag alone would let a stale prior-
                 // generation result slip through and paste during a newer
                 // recording.
-                let cancelled = app_state.is_cancellation_requested();
+                let cancelled = app_state.is_take_cancelled(task_generation);
                 let stale = recording_generation_is_stale(task_generation);
                 if cancelled || stale {
                     log::info!(
@@ -7084,7 +7090,7 @@ pub(crate) async fn stop_take(
                     // await is invisible to the outer task's pre-delivery gate,
                     // which already passed. Abort before ANY side effect: no
                     // island feedback, no text insertion, no history; revoke audio.
-                    if delivery_aborted(app_state.is_cancellation_requested(), task_generation) {
+                    if delivery_aborted(app_state.is_take_cancelled(task_generation), task_generation) {
                         dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Cancelled;
                         log::info!(
                             "Delivery discarded after enhancement (cancelled/stale gen={})",
@@ -7146,7 +7152,7 @@ pub(crate) async fn stop_take(
                     // Recheck (Race 3) IMMEDIATELY before text insertion: a
                     // cancel arriving during the pill-hide / sleep / settings-
                     // read window above must not paste stale/cancelled text.
-                    if delivery_aborted(app_state.is_cancellation_requested(), task_generation) {
+                    if delivery_aborted(app_state.is_take_cancelled(task_generation), task_generation) {
                         dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Cancelled;
                         log::info!(
                             "Delivery discarded before insertion (cancelled/stale gen={})",
@@ -7301,7 +7307,7 @@ pub(crate) async fn stop_take(
                     // arriving during text insertion must not persist a history
                     // row (or reference a recording) for the cancelled/stale
                     // dictation. Revoke any saved audio too.
-                    if delivery_aborted(app_state.is_cancellation_requested(), task_generation) {
+                    if delivery_aborted(app_state.is_take_cancelled(task_generation), task_generation) {
                         log::info!(
                             "Delivery discarded before history save (cancelled/stale gen={})",
                             task_generation
@@ -8307,12 +8313,9 @@ pub(crate) async fn transcribe_upload_audio(
                 task: transcription_job.task,
                 context: RequestContext::default(),
                 timeout: TimeoutPolicy::Upload,
-                cancellation: if retry_generation.is_some() {
-                    CancellationToken::from_arc(
-                        app.state::<AppState>().should_cancel_recording.clone(),
-                    )
-                } else {
-                    CancellationToken::new()
+                cancellation: match retry_generation {
+                    Some(generation) => app.state::<AppState>().cancellation_for(generation),
+                    None => CancellationToken::new(),
                 },
                 initial_prompt,
                 audio_ctx,
@@ -8366,7 +8369,7 @@ pub(crate) async fn transcribe_audio_file_impl(
     .await?;
     if let Some(generation) = retry_generation {
         if delivery_aborted(
-            app.state::<AppState>().is_cancellation_requested(),
+            app.state::<AppState>().is_take_cancelled(generation),
             generation,
         ) {
             return Err("Retry discarded".into());
