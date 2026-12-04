@@ -95,7 +95,8 @@ function bareModifierFallback(binding: ShortcutBinding | null): BareModifierFall
  * Windows its low-level hook receives nothing while one of our own WebView2
  * windows has focus, so the global hotkey silently does nothing. Because the
  * keys still reach the DOM, this hook re-handles them:
- *   - combos (e.g. Ctrl+Space) — matched on keydown against `settings.hotkey`,
+ *   - combos (e.g. Ctrl+Space) — matched on keydown against the engine's
+ *     resolved primary combo (`get_effective_primary_shortcut`),
  *     anywhere in the window on Windows, in editable fields on macOS;
  *   - bare-modifier isolated-tap (e.g. Control alone) — a clean modifier
  *     keydown→keyup with no other key, matched against the native primary
@@ -110,27 +111,30 @@ export function useInAppRecordingHotkey(): void {
   const recording = useRecording();
   const lastToggleRef = useRef(0);
 
+  // The combo the engine installs, once it has answered: a malformed stored
+  // hotkey resolves to the fallback default. Undefined while a load is pending.
+  const resolvedHotkeyRef = useRef<string | null | undefined>(undefined);
   // Only emulate the backend's effective bare primary on Windows.
   const bareModifierRef = useRef<BareModifierFallback | null>(null);
-  const bareModifierLoadTokenRef = useRef(0);
+  const primaryLoadTokenRef = useRef(0);
 
-  const reloadBareModifier = useCallback((): void => {
-    const token = ++bareModifierLoadTokenRef.current;
+  const reloadPrimary = useCallback((): void => {
+    const token = ++primaryLoadTokenRef.current;
+    resolvedHotkeyRef.current = undefined;
     bareModifierRef.current = null;
-    if (isMacOS) return;
     void loadEffectivePrimaryShortcut()
       .then((primary) => {
-        if (token === bareModifierLoadTokenRef.current) {
-          bareModifierRef.current = primary.hotkey ? null : bareModifierFallback(primary.binding);
-        }
+        if (token !== primaryLoadTokenRef.current) return;
+        resolvedHotkeyRef.current = primary.hotkey;
+        bareModifierRef.current = isMacOS || primary.hotkey ? null : bareModifierFallback(primary.binding);
       })
       .catch(() => undefined);
   }, []);
 
   useEffect(() => {
-    reloadBareModifier();
-    return () => { ++bareModifierLoadTokenRef.current; };
-  }, [hotkey, reloadBareModifier]);
+    reloadPrimary();
+    return () => { ++primaryLoadTokenRef.current; };
+  }, [hotkey, reloadPrimary]);
 
   // Keep the latest hotkey + recording controls in a ref so the listeners are
   // bound once and never re-attach on state changes. Updated in an effect (not
@@ -142,11 +146,10 @@ export function useInAppRecordingHotkey(): void {
 
   // Resolve directly from the backend, even before SettingsContext refreshes.
   useEffect(() => {
-    if (isMacOS) return; // native engine handles bare-modifier taps on macOS
     let unlisten: (() => void) | undefined;
     let cancelled = false;
     void listen("shortcut-settings-changed", () => {
-      reloadBareModifier();
+      reloadPrimary();
     }).then((unlistenFn) => {
       // listen() resolved after unmount → unlisten right away to avoid a leak;
       // otherwise hold the unlisten fn for cleanup.
@@ -160,7 +163,7 @@ export function useInAppRecordingHotkey(): void {
       cancelled = true;
       unlisten?.();
     };
-  }, [reloadBareModifier]);
+  }, [reloadPrimary]);
 
   useEffect(() => {
     // A pending lone-modifier tap: the code of the modifier pressed with no
@@ -295,7 +298,8 @@ export function useInAppRecordingHotkey(): void {
 
       const editable = isEditableTarget(event.target);
 
-      const currentHotkey = latest.current.hotkey;
+      const resolvedHotkey = resolvedHotkeyRef.current;
+      const currentHotkey = resolvedHotkey === undefined ? latest.current.hotkey : resolvedHotkey;
       const bareModifier = bareModifierRef.current;
 
       if (bareModifier) {

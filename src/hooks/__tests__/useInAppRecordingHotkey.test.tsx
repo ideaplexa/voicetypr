@@ -324,6 +324,18 @@ describe("useInAppRecordingHotkey", () => {
     expect(mockRecording.toggleRecording).toHaveBeenCalledTimes(1);
   });
 
+  it("matches the default the engine installs when the stored combo is malformed", async () => {
+    mockSettings.hotkey = "Control+NotAKey";
+    mockInvoke.mockImplementation((command: string) => Promise.resolve(command === "get_effective_primary_shortcut"
+      ? { binding: null, hotkey: "Control+Space", mode: "toggle" }
+      : null));
+    await renderWithBareModifier();
+
+    fireHotkey(editable);
+
+    expect(mockRecording.toggleRecording).toHaveBeenCalledTimes(1);
+  });
+
   it("ignores a combo that does not match the configured hotkey", () => {
     renderHook(() => useInAppRecordingHotkey());
 
