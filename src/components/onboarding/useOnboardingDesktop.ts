@@ -15,7 +15,7 @@ import { useMicrophonePermission } from "@/hooks/useMicrophonePermission";
 import { getCloudProviderByModel, isCloudEngine } from "@/lib/cloudProviders";
 import { createLogger } from "@/lib/logger";
 import { isMacOS } from "@/lib/platform";
-import { freeOnboardingPrimaryId, isOnboardingPrimaryRow, loadEffectivePrimaryShortcut, type EffectivePrimaryShortcut } from "@/lib/primary-shortcut";
+import { loadEffectivePrimaryShortcut, type EffectivePrimaryShortcut } from "@/lib/primary-shortcut";
 import { shortcutKeyCaps } from "@/lib/shortcut-key-caps";
 import { loneModifierShortcut } from "@/hooks/useRecordingShortcutVerdict";
 import { findActivePrimaryBinding } from "@/lib/shortcut-display";
@@ -23,13 +23,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { ScreenId } from "@/components/navigation";
-import type {
-  ModifierKind,
-  ModifierSide,
-  RecordingShortcutVerdict,
-  ShortcutBinding,
-  ShortcutSettings,
-} from "@/types/shortcuts";
+import type { RecordingShortcutVerdict, ShortcutSettings } from "@/types/shortcuts";
 import { isCloudModel, isLocalModel, type AppSettings, type ModelInfo } from "@/types";
 import { useOfflinePreparation } from "@/components/onboarding/useOfflinePreparation";
 import type { StartingPolishStyle } from "@/components/onboarding/UseStep";
@@ -72,7 +66,7 @@ export function useOnboardingDesktop({
   licenseStatus,
 }: OnboardingDesktopProps) {
   const needsTrial = licenseStatus?.status !== "licensed" && licenseStatus?.status !== "trial";
-  const { settings, updateSettings, inSaveQueue, adoptSaved } = useSettings();
+  const { settings, updateSettings, refreshSettings, inSaveQueue, adoptSaved } = useSettings();
   const preparation = useOfflinePreparation(modelManagement);
   const {
     permissionStatus: microphonePermissionStatus,
@@ -631,85 +625,22 @@ export function useOnboardingDesktop({
       });
       if (!verdict.ok) throw new ShortcutRefused(verdict.message);
     }
+    // A kept lone modifier that is already the one recording needs no write.
+    if (keptPrimary && !settings?.hotkey) return;
     if (capturedBareModifier) {
-      // ── Bare modifier path ────────────────────────────────────────────
-      // 1. Unregister (and clear) any existing primary global shortcut.
-      //    set_global_shortcut("") is the backend's "clear primary" contract.
-      await invoke("set_global_shortcut", { shortcut: "" });
-
-      // 2. Upsert the native binding with the stable id, action determined by Hold to talk.
-      //    holdToTalk ON  → modifier_hold / hold_to_record (PTT).
-      //    holdToTalk OFF → isolated_tap / toggle_recording (single tap to toggle).
-      //    A kept saved shortcut leaves the binding list exactly as it is.
-      // Saves replace every row the engine counts as the primary (renamed `-N` copies
-      // included) and leave other bindings alone, as the native primary writer does.
-      const otherBindings = (currentSettings?.bindings ?? []).filter((b) => !isOnboardingPrimaryRow(b));
-      const primaryId = freeOnboardingPrimaryId(otherBindings);
-      const newBinding: ShortcutBinding = holdToTalk
-        ? {
-            id: primaryId,
-            action: "hold_to_record",
-            shortcut: "",
-            trigger: "hold",
-            enabled: true,
-            allow_risky_combo: false,
-            trigger_kind: "modifier_hold",
-            modifier: {
-              modifier: capturedBareModifier.modifier as ModifierKind,
-              side: capturedBareModifier.side as ModifierSide,
-            },
-          }
-        : {
-            id: primaryId,
-            action: "toggle_recording",
-            shortcut: "",
-            trigger: "pressed",
-            enabled: true,
-            allow_risky_combo: false,
-            trigger_kind: "isolated_tap",
-            modifier: {
-              modifier: capturedBareModifier.modifier as ModifierKind,
-              side: capturedBareModifier.side as ModifierSide,
-            },
-          };
-      if (!keptPrimary) {
-        await invoke("update_shortcut_settings", {
-          settings: {
-            bindings: [
-              ...otherBindings,
-              newBinding,
-            ],
-          },
-        });
-      }
-
-      // 3. Persist the remaining settings.
-      await updateSettings({
-        hotkey: "",
-        recording_mode: holdToTalk ? "push_to_talk" : "toggle",
-      });
-    } else {
-      // ── Combo / safe single-key path ──────────────────────────────────
-      // 1. Register the new primary shortcut (also saves hotkey to store).
-      await invoke("set_global_shortcut", { shortcut: hotkey });
-
-      // 2. Remove any onboarding-created HoldToRecord binding so there is
-      //    never BOTH a primary global shortcut and a modifier_hold binding.
-      const currentSettings = await invoke<ShortcutSettings>("get_shortcut_settings");
-      if ((currentSettings?.bindings ?? []).some((b) => isOnboardingPrimaryRow(b))) {
-        await invoke("update_shortcut_settings", {
-          settings: {
-            bindings: (currentSettings?.bindings ?? []).filter((b) => !isOnboardingPrimaryRow(b)),
-          },
-        });
-      }
-
-      // 3. Persist the remaining settings.
-      await updateSettings({
-        hotkey,
-        recording_mode: holdToTalk ? "push_to_talk" : "toggle",
-      });
+      await writePrimaryShortcut("bare_modifier", `${capturedBareModifier.modifier}:${capturedBareModifier.side}`, holdToTalk);
+    } else if (hotkey) {
+      await writePrimaryShortcut("combo", hotkey, holdToTalk);
     }
+  };
+
+  // One native write for keys, rows and mode together, so a refused or failed
+  // save leaves the shortcut exactly as it was.
+  const writePrimaryShortcut = async (kind: "combo" | "bare_modifier", value: string, hold: boolean) => {
+    await invoke("set_primary_recording_shortcut", {
+      request: { kind, value, mode: hold ? "hold" : "toggle" },
+    });
+    await refreshSettings().catch(() => undefined);
   };
 
   /** Saves the shortcut on screen; on failure the step shows why and how to go on. */
@@ -752,16 +683,7 @@ export function useOnboardingDesktop({
     const fallback = defaultHotkey();
     let saved = "";
     try {
-      await invoke("set_global_shortcut", { shortcut: fallback });
-      const currentSettings = await invoke<ShortcutSettings>("get_shortcut_settings");
-      if ((currentSettings?.bindings ?? []).some((b) => isOnboardingPrimaryRow(b))) {
-        await invoke("update_shortcut_settings", {
-          settings: {
-            bindings: (currentSettings?.bindings ?? []).filter((b) => !isOnboardingPrimaryRow(b)),
-          },
-        });
-      }
-      await updateSettings({ hotkey: fallback, recording_mode: "toggle" });
+      await writePrimaryShortcut("combo", fallback, false);
       saved = fallback;
     } catch (error) {
       // Still move on: a broken save never traps the user on this step; the next screen says so.
