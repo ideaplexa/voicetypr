@@ -25,6 +25,8 @@ export interface LanguageStatus {
   alternative: LanguageAlternative | null;
   /** Languages the selected source can be asked for; null for a remote Voicetypr. */
   supported: string[] | null;
+  /** The selected source's name, as the Transcription page lists it. */
+  source_label: string;
 }
 
 export interface LanguageNotice {
@@ -37,13 +39,14 @@ export interface LanguageNotice {
 const nameOf = (code: string) => languages.find((entry) => entry.value === code)?.label ?? code;
 
 /** The reason in the user's words and the one action; null when the choice is honoured. */
-export function languageNotice(status: LanguageStatus | null, sourceName: string): LanguageNotice | null {
+export function languageNotice(status: LanguageStatus | null): LanguageNotice | null {
   if (!status || status.resolution.status === "honoured") return null;
   const requested = nameOf(status.resolution.requested);
   const action = status.alternative
     ? { label: `Use ${status.alternative.label} for ${requested}`, alternative: status.alternative }
     : null;
-  const next = action ? "" : ` Download a model that speaks ${requested} to use it.`;
+  const next = action ? "" : ` Download a model that supports ${requested}.`;
+  const sourceName = status.source_label;
   if (status.resolution.status === "unsupported") {
     return {
       title: `${sourceName} can't transcribe ${requested}`,

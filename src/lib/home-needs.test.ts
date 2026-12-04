@@ -14,7 +14,7 @@ describe("homeNeeds", () => {
     expect(homeNeeds({ ...none, language: notice })).toEqual([
       { id: "language", icon: "language", title: notice.title, description: notice.description, button: "Use Whisper Large v3 for German", action: { kind: "use_source", engine: "whisper", model: "large-v3" } },
     ]);
-    expect(homeNeeds({ ...none, language: { ...notice, action: null } })[0]).toMatchObject({ button: "Open Models", action: { kind: "screen", screen: "transcription" } });
+    expect(homeNeeds({ ...none, language: { ...notice, action: null } })[0]).toMatchObject({ button: "Choose a model", action: { kind: "screen", screen: "transcription" } });
   });
   it("does not treat a model download as a problem", () => {
     expect(homeNeeds({ ...none, status: { label: "Downloading", ready: false, pending: true, screen: "transcription" } })).toEqual([]);

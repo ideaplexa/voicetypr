@@ -78,13 +78,18 @@ pub struct LanguageStatus {
     /// The languages the selected source can be asked for, from the one support
     /// table; `None` for a remote Voicetypr, which applies its own.
     pub supported: Option<Vec<String>>,
+    /// The selected source's name, as the Transcription page lists it.
+    pub source_label: String,
 }
 
 /// Picks among ready sources in the order of measured accuracy on real speech
 /// (reports/VOIC-25: Soniox, then Whisper by accuracy, then Parakeet, then the
 /// other cloud engines). Only sources that would honour `language` qualify.
+/// A user on an on-device model stays on the device: a ready local model comes
+/// first, and the cloud is offered only when none speaks the language.
 pub(crate) fn best_alternative(
     language: &str,
+    on_device: bool,
     cloud_with_key: &[(String, String, String)],
     local: &[(String, String, String, u8)],
 ) -> Option<LanguageAlternative> {
@@ -114,26 +119,30 @@ pub(crate) fn best_alternative(
             model.clone(),
         )
     });
-    cloud("soniox")
-        .or_else(|| {
-            ready
-                .first()
-                .map(|(engine, model, label, _)| LanguageAlternative {
-                    engine: engine.clone(),
-                    model: model.clone(),
-                    label: label.clone(),
-                })
-        })
-        .or_else(|| {
-            cloud_with_key
-                .iter()
-                .find(|(engine, _, cloud_model)| honours(engine, engine, Some(cloud_model)))
-                .map(|(engine, label, _)| LanguageAlternative {
-                    engine: engine.clone(),
-                    model: engine.clone(),
-                    label: label.clone(),
-                })
-        })
+    let best_local = || {
+        ready
+            .first()
+            .map(|(engine, model, label, _)| LanguageAlternative {
+                engine: engine.clone(),
+                model: model.clone(),
+                label: label.clone(),
+            })
+    };
+    let first = if on_device {
+        best_local().or_else(|| cloud("soniox"))
+    } else {
+        cloud("soniox").or_else(best_local)
+    };
+    first.or_else(|| {
+        cloud_with_key
+            .iter()
+            .find(|(engine, _, cloud_model)| honours(engine, engine, Some(cloud_model)))
+            .map(|(engine, label, _)| LanguageAlternative {
+                engine: engine.clone(),
+                model: engine.clone(),
+                label: label.clone(),
+            })
+    })
 }
 
 /// The user's language against the selected source, with a ready source that
@@ -141,60 +150,72 @@ pub(crate) fn best_alternative(
 #[tauri::command]
 pub async fn get_language_status(app: AppHandle) -> Result<LanguageStatus, String> {
     let settings = super::settings::get_settings(app.clone()).await?;
+    let engine = settings.current_model_engine.as_str();
     let resolution = resolve_for_active_source(
         &app,
-        &settings.current_model_engine,
+        engine,
         &settings.current_model,
         &settings.speech_language,
     )
     .await;
-    let supported = if is_remote(&app).await {
-        None
-    } else {
-        let engine = settings.current_model_engine.as_str();
-        let cloud_model = crate::cloud_stt::CloudProvider::from_id(engine)
-            .map(|provider| provider.selected_model(&app).id);
-        Some(
-            crate::menu::languages::supported(&settings.current_model, engine, cloud_model)
-                .into_iter()
-                .map(|(code, _)| code)
-                .collect(),
-        )
+    let remote = is_remote(&app).await;
+    let cloud = crate::cloud_stt::CloudProvider::from_id(engine);
+    let supported = (!remote).then(|| {
+        let cloud_model = cloud.map(|provider| provider.selected_model(&app).id);
+        crate::menu::languages::supported(&settings.current_model, engine, cloud_model)
+            .into_iter()
+            .map(|(code, _)| code)
+            .collect()
+    });
+    // (engine, model, label, accuracy, downloaded), as the Transcription page lists them.
+    let mut local = Vec::new();
+    if let Some(whisper) =
+        app.try_state::<tauri::async_runtime::RwLock<crate::whisper::manager::WhisperManager>>()
+    {
+        for model in whisper.read().await.get_models_status().into_values() {
+            local.push((
+                "whisper".to_string(),
+                model.name,
+                model.display_name,
+                model.accuracy_score,
+                model.downloaded,
+            ));
+        }
+    }
+    if let Some(parakeet) = app.try_state::<crate::parakeet::ParakeetManager>() {
+        for model in parakeet.list_models() {
+            local.push((
+                "parakeet".to_string(),
+                model.name,
+                model.display_name,
+                model.accuracy_score,
+                model.downloaded,
+            ));
+        }
+    }
+    let source_label = match cloud {
+        Some(provider) => provider.display_name().to_string(),
+        None => local
+            .iter()
+            .find(|(e, model, ..)| e == engine && *model == settings.current_model)
+            .map_or_else(
+                || settings.current_model.clone(),
+                |(_, _, label, ..)| label.clone(),
+            ),
     };
     if resolution.honoured() {
         return Ok(LanguageStatus {
             resolution,
             alternative: None,
             supported,
+            source_label,
         });
     }
-    let mut local = Vec::new();
-    if let Some(whisper) =
-        app.try_state::<tauri::async_runtime::RwLock<crate::whisper::manager::WhisperManager>>()
-    {
-        for model in whisper.read().await.get_models_status().into_values() {
-            if model.downloaded {
-                local.push((
-                    "whisper".to_string(),
-                    model.name,
-                    model.display_name,
-                    model.accuracy_score,
-                ));
-            }
-        }
-    }
-    if let Some(parakeet) = app.try_state::<crate::parakeet::ParakeetManager>() {
-        for model in parakeet.list_models() {
-            if model.downloaded {
-                local.push((
-                    "parakeet".to_string(),
-                    model.name,
-                    model.display_name,
-                    model.accuracy_score,
-                ));
-            }
-        }
-    }
+    let ready: Vec<(String, String, String, u8)> = local
+        .into_iter()
+        .filter(|(.., downloaded)| *downloaded)
+        .map(|(engine, model, label, accuracy, _)| (engine, model, label, accuracy))
+        .collect();
     let cloud_with_key: Vec<(String, String, String)> = crate::cloud_stt::CloudProvider::ALL
         .iter()
         .filter(|provider| {
@@ -208,11 +229,13 @@ pub async fn get_language_status(app: AppHandle) -> Result<LanguageStatus, Strin
             )
         })
         .collect();
-    let alternative = best_alternative(resolution.requested(), &cloud_with_key, &local);
+    let on_device = !remote && matches!(engine, "whisper" | "parakeet");
+    let alternative = best_alternative(resolution.requested(), on_device, &cloud_with_key, &ready);
     Ok(LanguageStatus {
         resolution,
         alternative,
         supported,
+        source_label,
     })
 }
 
@@ -246,7 +269,7 @@ mod tests {
                 9,
             ),
         ];
-        let pick = super::best_alternative("de", &[], &local).unwrap();
+        let pick = super::best_alternative("de", false, &[], &local).unwrap();
         assert_eq!(
             pick.model, "large-v3",
             "an English-only Whisper never qualifies"
@@ -257,10 +280,25 @@ mod tests {
             "stt-async-v6".to_string(),
         )];
         assert_eq!(
-            super::best_alternative("de", &soniox, &local)
+            super::best_alternative("de", false, &soniox, &local)
                 .unwrap()
                 .engine,
-            "soniox"
+            "soniox",
+            "a cloud user is offered the most accurate source"
+        );
+        assert_eq!(
+            super::best_alternative("de", true, &soniox, &local)
+                .unwrap()
+                .model,
+            "large-v3",
+            "an on-device user stays on the device when a ready model can"
+        );
+        assert_eq!(
+            super::best_alternative("ja", true, &soniox, &local[1..2])
+                .unwrap()
+                .engine,
+            "soniox",
+            "and is offered the cloud only when no ready model speaks the language"
         );
         let only_cohere = vec![(
             "cohere".to_string(),
@@ -268,7 +306,7 @@ mod tests {
             "cohere-transcribe-03-2026".to_string(),
         )];
         assert_eq!(
-            super::best_alternative("hi", &only_cohere, &[]),
+            super::best_alternative("hi", false, &only_cohere, &[]),
             None,
             "Cohere has no Hindi"
         );
@@ -278,7 +316,7 @@ mod tests {
             "nova-2".to_string(),
         )];
         assert_eq!(
-            super::best_alternative("ar", &nova_2, &[]),
+            super::best_alternative("ar", false, &nova_2, &[]),
             None,
             "Deepgram's selected model decides, and Nova 2 has no Arabic"
         );
@@ -307,7 +345,9 @@ mod tests {
             tied("large-v3-turbo", "large-v3"),
         ] {
             assert_eq!(
-                super::best_alternative("de", &[], &local).unwrap().model,
+                super::best_alternative("de", false, &[], &local)
+                    .unwrap()
+                    .model,
                 "large-v3"
             );
         }

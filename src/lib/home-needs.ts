@@ -133,7 +133,7 @@ export function homeNeeds({
             button: language.action.label,
             action: { kind: "use_source" as const, engine: language.action.alternative.engine, model: language.action.alternative.model },
           }
-        : { button: "Open Models", action: { kind: "screen" as const, screen: "transcription" as const } }),
+        : { button: "Choose a model", action: { kind: "screen" as const, screen: "transcription" as const } }),
     });
   if (accessibilityMissing)
     rows.push({
