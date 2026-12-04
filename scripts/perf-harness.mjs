@@ -9,12 +9,13 @@ import {
   scoreClip,
   wilson,
 } from "./perf-harness/score.mjs";
+import { renderCleanup, runCleanup } from "./real-speech/cleanup.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 const corpusDir = args.corpus ? resolve(args.corpus) : null;
 if (!corpusDir) {
   fail(
-    "Usage: node scripts/perf-harness.mjs --corpus <dir> (--pairs <engine:model,...> | --engines whisper --models <csv>) [--bin <path>] [--reps 5] [--langs en,de] [--out <dir>] [--score-only]",
+    "Usage: node scripts/perf-harness.mjs --corpus <dir> (--pairs <engine:model,...> | --engines whisper --models <csv>) [--bin <path>] [--reps 5] [--langs en,de] [--out <dir>] [--score-only] [--cleanup <provider:model,...> [--cleanup-judge <provider:model>]]",
   );
 }
 
@@ -96,10 +97,14 @@ for (const { engine, model } of combos) {
 
 const scored = results.map((row) => scoreRow(row, manifest));
 const report = buildReport({ corpusType, corpusDir, bin, reps, results: scored, skipped });
+if (args.cleanup) {
+  report.cleanup = runCleanup({ bin, corpusDir, outDir, rows: results, pairs: csv(args.cleanup), judge: args["cleanup-judge"] });
+}
+const markdown = renderMarkdown(report) + (report.cleanup ? renderCleanup(report.cleanup) : "");
 writeFileSync(join(outDir, "perf-report.json"), `${JSON.stringify(report, null, 2)}\n`);
-writeFileSync(join(outDir, "perf-report.md"), renderMarkdown(report));
+writeFileSync(join(outDir, "perf-report.md"), markdown);
 
-console.log(renderMarkdown(report));
+console.log(markdown);
 console.log(`Wrote ${join(outDir, "perf-report.json")}`);
 console.log(`Wrote ${join(outDir, "perf-report.md")}`);
 

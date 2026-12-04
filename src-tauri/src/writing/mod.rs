@@ -11,6 +11,8 @@ mod protected_terms_tests;
 mod settings;
 mod snippets;
 mod spoken_punctuation;
+#[cfg(test)]
+mod spoken_punctuation_controls_tests;
 mod vocabulary;
 mod voice_commands;
 

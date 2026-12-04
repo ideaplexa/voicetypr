@@ -532,7 +532,17 @@ async fn build_cli_app(
 
 async fn warm_ai_key_cache(app: &tauri::AppHandle) -> Result<(), Box<dyn Error>> {
     for key_name in ai_provider_key_names() {
-        if let Some(api_key) = keyring_get(app.clone(), key_name.clone())? {
+        let stored = keyring_get(app.clone(), key_name.clone())?;
+        // Debug builds only, like VOICETYPR_API_URL: lets the accuracy harness
+        // clean transcripts under its own test identifier without writing a
+        // key into that identifier's store. Release builds never read it.
+        #[cfg(debug_assertions)]
+        let stored = stored.or_else(|| {
+            env::var(format!("VOICETYPR_{}", key_name.to_ascii_uppercase()))
+                .ok()
+                .filter(|key| !key.trim().is_empty())
+        });
+        if let Some(api_key) = stored {
             // key_name is "ai_api_key_{provider}"; recover the provider id.
             let provider = key_name
                 .strip_prefix("ai_api_key_")
