@@ -133,86 +133,85 @@ function Wait-Until([scriptblock]$Condition, [int]$Seconds) {
 }
 
 $hookLine = 'Toggle: (Starting recording via hotkey|Throttling hotkey press)'
+$inWindowLine = 'Toggle: in-app hotkey'
+
+# Sends the shortcut once and reports which routes logged it, counting only the
+# lines this press added.
+function Send-Press([string]$Name) {
+    $hookBefore = Get-LogCount $hookLine
+    $windowBefore = Get-LogCount $inWindowLine
+    if (-not [HotkeySmoke]::SendShortcut()) { throw 'FAIL: SendInput rejected the shortcut' }
+    $heard = Wait-Until { (Get-LogCount $hookLine) -gt $hookBefore } 8
+    $inWindow = (Get-LogCount $inWindowLine) -gt $windowBefore
+    Write-Host ("{0}: hook {1}, in-window route {2}" -f $Name, $heard, $inWindow)
+    Start-Sleep -Milliseconds 1200
+    return $heard
+}
+
+function Set-Focus([System.Diagnostics.Process]$Process) {
+    for ($i = 0; $i -lt 10 -and -not [HotkeySmoke]::ForegroundIs([uint32]$Process.Id); $i++) {
+        [HotkeySmoke]::Focus($Process.MainWindowHandle)
+        Start-Sleep -Milliseconds 300
+    }
+    return [HotkeySmoke]::ForegroundIs([uint32]$Process.Id)
+}
+
 $proc = Start-Process -FilePath $ExePath -PassThru
 $appPid = $proc.Id
 try {
     if (-not (Wait-Until { Test-LogLine 'keytrigger: native trigger engine started' } 90)) {
         throw 'FAIL: trigger engine did not start'
     }
-    $proc.Refresh()
     if (-not (Wait-Until { $proc.Refresh(); $proc.MainWindowHandle -ne [IntPtr]::Zero } 60)) {
         throw 'FAIL: main window did not open'
     }
-    $hwnd = $proc.MainWindowHandle
     # Let the bindings rebuild after the engine start.
     Start-Sleep -Seconds 2
 
-    $focused = $false
-    for ($i = 0; $i -lt 10 -and -not $focused; $i++) {
-        [HotkeySmoke]::Focus($hwnd)
-        Start-Sleep -Milliseconds 300
-        $focused = [HotkeySmoke]::ForegroundIs([uint32]$appPid)
-    }
-    if (-not $focused) { throw 'FAIL: focus not acquired' }
+    if (-not (Set-Focus $proc)) { throw 'FAIL: focus not acquired' }
     Write-Host 'focus acquired'
+    Start-Sleep -Milliseconds 800
 
     if (Test-LogLine $hookLine) { throw 'FAIL: hook line present before the press' }
-    if (-not [HotkeySmoke]::ForegroundIs([uint32]$appPid)) { throw 'FAIL: focus not acquired' }
-    if (-not [HotkeySmoke]::SendShortcut()) { throw 'FAIL: SendInput rejected the shortcut' }
-
-    if (Wait-Until { Test-LogLine $hookLine } 15) {
+    $first = Send-Press 'press 1, our window focused'
+    if ($first) {
         Write-Host 'PASS: the keyboard hook heard the shortcut with the Voicetypr window focused'
         return
     }
-    $heardInWindow = Test-LogLine 'Toggle: in-app hotkey'
 
-    # Diagnosis only: give the web content focus and press again, so the result
-    # says whether the window hears the shortcut at all.
-    [void][HotkeySmoke]::ClickContent($hwnd)
-    Start-Sleep -Milliseconds 500
-    if ([HotkeySmoke]::ForegroundIs([uint32]$appPid)) {
-        Start-Sleep -Milliseconds 400
-        [void][HotkeySmoke]::SendShortcut()
-        [void](Wait-Until { (Test-LogLine $hookLine) -or (Test-LogLine 'Toggle: in-app hotkey') } 10)
-    }
-    # Control press: the same shortcut with another app in front tells a hook
-    # that is blind only to our window from one that hears no injected input.
-    $hookWithOtherApp = $false
+    # Diagnosis only, each press counted on its own.
+    $second = Send-Press 'press 2, our window still focused'
+    [void][HotkeySmoke]::ClickContent($proc.MainWindowHandle)
+    Start-Sleep -Milliseconds 800
+    $clicked = $false
+    if ([HotkeySmoke]::ForegroundIs([uint32]$appPid)) { $clicked = Send-Press 'press 3, after a click in our window' }
+
+    $otherApp = $false
     $other = Start-Process -FilePath 'notepad.exe' -PassThru
     try {
-        if (Wait-Until { $other.Refresh(); $other.MainWindowHandle -ne [IntPtr]::Zero } 20) {
-            for ($i = 0; $i -lt 10 -and -not [HotkeySmoke]::ForegroundIs([uint32]$other.Id); $i++) {
-                [HotkeySmoke]::Focus($other.MainWindowHandle)
-                Start-Sleep -Milliseconds 300
-            }
-            if ([HotkeySmoke]::ForegroundIs([uint32]$other.Id)) {
-                $hookCount = Get-LogCount $hookLine
-                Start-Sleep -Milliseconds 800
-                [void][HotkeySmoke]::SendShortcut()
-                $hookWithOtherApp = Wait-Until { (Get-LogCount $hookLine) -gt $hookCount } 10
-            } else {
-                Write-Host 'control: other app focus not acquired'
-            }
+        if ((Wait-Until { $other.Refresh(); $other.MainWindowHandle -ne [IntPtr]::Zero } 20) -and (Set-Focus $other)) {
+            Start-Sleep -Milliseconds 800
+            $otherApp = Send-Press 'press 4, another app focused'
+        } else {
+            Write-Host 'press 4 skipped: another app could not be focused'
         }
     } finally {
         Stop-Process -Id $other.Id -Force -ErrorAction SilentlyContinue
     }
-    Write-Host ("hook with another app focused: {0}" -f $hookWithOtherApp)
 
-    $markers = [ordered]@{
-        'mode loaded' = 'Recording mode set to'
-        'engine health' = 'keytrigger: health'
-        'engine fault' = 'keytrigger: (SetWindowsHookExW failed|hook message pump failed|event source exited|failed to load)'
-        'window hidden at start' = 'Main window hidden'
-        'hook after click' = $hookLine
-        'in-window route after click' = 'Toggle: in-app hotkey'
-        'other toggle line' = 'Toggle: (Ignoring|Cancelled)'
+    foreach ($label in @('engine fault', 'window hidden at start')) {
+        $pattern = @{
+            'engine fault' = 'keytrigger: (SetWindowsHookExW failed|hook message pump failed|event source exited|failed to load)'
+            'window hidden at start' = 'Main window hidden'
+        }[$label]
+        Write-Host ("{0}: {1}" -f $label, (Test-LogLine $pattern))
     }
-    foreach ($label in $markers.Keys) {
-        Write-Host ("{0}: {1}" -f $label, (Test-LogLine $markers[$label]))
+
+    if ($otherApp -and -not $second -and -not $clicked) {
+        throw 'FAIL: the hook is blind only while the Voicetypr window has focus'
     }
-    if ($heardInWindow) {
-        throw 'FAIL: only the in-window fallback heard the shortcut; the hook did not'
+    if ($second -or $clicked) {
+        throw 'FAIL: the first press with the Voicetypr window focused was lost; later ones were heard'
     }
     throw 'FAIL: the shortcut was not heard'
 }
