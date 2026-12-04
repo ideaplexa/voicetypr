@@ -82,7 +82,7 @@ impl StartPermit {
     ) -> Result<Option<T>, E> {
         if !self.is_current(app)
             || interrupt.is_interrupted()
-            || app.state::<crate::AppState>().is_cancellation_requested()
+            || app.state::<crate::AppState>().is_take_cancelled(generation)
             || crate::commands::audio::recording_generation_is_stale(generation)
         {
             interrupt.interrupt();

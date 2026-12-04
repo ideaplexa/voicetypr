@@ -343,7 +343,6 @@ fn a_current_take_that_cannot_claim_is_never_stranded_in_stopping_body() {
     assert_eq!(state.get_current_state(), RecordingState::Idle);
 
     // A stale take's failed claim leaves the current take alone.
-    state.clear_cancellation();
     let current = publish(app.handle()).unwrap().unwrap();
     drive_to(&state, RecordingState::Stopping);
     state.request_cancellation();
@@ -357,5 +356,84 @@ fn a_current_take_that_cannot_claim_is_never_stranded_in_stopping() {
     isolated(
         "a_current_take_that_cannot_claim_is_never_stranded_in_stopping",
         a_current_take_that_cannot_claim_is_never_stranded_in_stopping_body,
+    );
+}
+
+fn a_stale_watchdog_cannot_cancel_the_next_take_body() {
+    let app = mock_app();
+    let state = app.state::<AppState>();
+    let older = publish(app.handle()).unwrap().unwrap();
+    // A's engines and watchdog hold A's token.
+    let older_watchdog = state.cancellation_for(older);
+    drive_to(&state, RecordingState::Stopping);
+    state.pending_start.begin_cancel(&state);
+    update_recording_state_for(
+        app.handle(),
+        Some(TakeId::new(older)),
+        RecordingState::Idle,
+        None,
+    );
+    let newer = publish(app.handle()).unwrap().unwrap();
+    let newer_engine = state.cancellation_for(newer);
+
+    // A's deadline passes only now, on another thread.
+    std::thread::spawn(move || older_watchdog.cancel())
+        .join()
+        .unwrap();
+
+    assert!(!newer_engine.is_cancelled());
+    assert!(!state.is_take_cancelled(newer));
+    assert!(!state.is_cancellation_requested());
+    assert!(state.is_take_cancelled(older));
+    assert!(
+        state.cancellation_for(older).is_cancelled(),
+        "a stale take never receives a live token"
+    );
+}
+
+#[test]
+fn a_stale_watchdog_cannot_cancel_the_next_take() {
+    isolated(
+        "a_stale_watchdog_cannot_cancel_the_next_take",
+        a_stale_watchdog_cannot_cancel_the_next_take_body,
+    );
+}
+
+fn an_engine_timeout_keeps_the_take_and_a_discard_does_not_body() {
+    use crate::commands::audio::{delivery_aborted, should_save_recording_audio};
+    let app = mock_app();
+    let state = app.state::<AppState>();
+    let timed_out = publish(app.handle()).unwrap().unwrap();
+    let engine = state.cancellation_for(timed_out);
+
+    // The watchdog's deadline passes: the engine is told to stop...
+    engine.time_out();
+    assert!(engine.is_cancelled());
+    // ...but the take is not discarded: its audio is saved and it is delivered
+    // to the failure path (History row and kept audio), not dropped.
+    assert!(!state.is_take_cancelled(timed_out));
+    assert!(!delivery_aborted(
+        state.is_take_cancelled(timed_out),
+        timed_out
+    ));
+    assert!(should_save_recording_audio(
+        state.is_take_cancelled(timed_out),
+        None
+    ));
+
+    // A user discard after the timeout still discards the take.
+    state.pending_start.begin_cancel(&state);
+    assert!(state.is_take_cancelled(timed_out));
+    assert!(!should_save_recording_audio(
+        state.is_take_cancelled(timed_out),
+        None
+    ));
+}
+
+#[test]
+fn an_engine_timeout_keeps_the_take_and_a_discard_does_not() {
+    isolated(
+        "an_engine_timeout_keeps_the_take_and_a_discard_does_not",
+        an_engine_timeout_keeps_the_take_and_a_discard_does_not_body,
     );
 }

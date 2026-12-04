@@ -63,7 +63,7 @@ async fn retired_start_after_settings_cannot_replace_or_remove_the_next_takes_wa
             state.current_recording_path.begin(b);
             state.capture_files.begin(b);
             state.capture_interrupts.begin(b);
-            state.clear_cancellation();
+            state.begin_take_cancellation(b);
             state
                 .recording_state
                 .force_set(RecordingState::Starting)

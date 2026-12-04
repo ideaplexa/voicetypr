@@ -69,7 +69,7 @@ async fn cancel_during_loading_cannot_be_cleared_by_a_late_start() {
     assert!(result.is_none());
     assert!(request
         .commit(|| {
-            state.clear_cancellation();
+            state.begin_take_cancellation(crate::commands::audio::current_recording_generation());
             opened.store(true, Ordering::SeqCst);
         })
         .is_none());
@@ -92,7 +92,7 @@ async fn ready_start_commits_once_and_keeps_duplicate_calls_idempotent() {
     );
     assert_eq!(
         request.commit(|| {
-            state.clear_cancellation();
+            state.begin_take_cancellation(crate::commands::audio::current_recording_generation());
             state
                 .transition_recording_state(RecordingState::Starting)
                 .unwrap();
@@ -115,7 +115,10 @@ async fn cancel_after_ready_validation_still_prevents_publication() {
         .await
         .is_some());
     assert!(state.pending_start.begin_cancel(&state).1);
-    assert!(request.commit(|| state.clear_cancellation()).is_none());
+    assert!(request
+        .commit(|| state
+            .begin_take_cancellation(crate::commands::audio::current_recording_generation()))
+        .is_none());
     assert!(state.is_cancellation_requested());
     assert_eq!(state.get_current_state(), RecordingState::Idle);
 }

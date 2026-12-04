@@ -315,7 +315,7 @@ fn admission_holds_publication_lock_until_retry_phase_is_complete() {
                 .pending_start
                 .admit_retry(state, || {
                     let generation = audio::begin_recording_generation();
-                    state.clear_cancellation();
+                    state.begin_take_cancellation(generation);
                     state
                         .transition_recording_state(RecordingState::Starting)
                         .unwrap();

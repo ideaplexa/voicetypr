@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -109,31 +109,69 @@ impl RequestContext {
     }
 }
 
+/// Why a token was cancelled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CancelCause {
+    UserDiscard,
+    EngineTimeout,
+}
+
 /// Typed cancellation (replaces today's string-matched "Transcription cancelled").
-/// Backed by Arc<AtomicBool> to match the existing `cancel_flag` closures.
+/// Backed by Arc<AtomicBool> to match the existing `cancel_flag` closures, with
+/// the cause beside it.
 #[derive(Clone, Default)]
-pub struct CancellationToken(Arc<AtomicBool>);
+pub struct CancellationToken {
+    flag: Arc<AtomicBool>,
+    cause: Arc<AtomicU8>,
+}
+
+const USER_DISCARD: u8 = 1;
+const ENGINE_TIMEOUT: u8 = 2;
 
 impl CancellationToken {
     pub fn new() -> Self {
         Self::default()
     }
     pub fn from_arc(flag: Arc<AtomicBool>) -> Self {
-        Self(flag)
+        Self {
+            flag,
+            cause: Arc::default(),
+        }
     }
 
+    /// A user discard: always the recorded cause, whatever came first.
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.cause.store(USER_DISCARD, Ordering::SeqCst);
+        self.flag.store(true, Ordering::SeqCst);
+    }
+
+    /// An engine deadline: aborts the engine, but a user discard that came
+    /// first stays the cause.
+    pub fn time_out(&self) {
+        let _ = self
+            .cause
+            .compare_exchange(0, ENGINE_TIMEOUT, Ordering::SeqCst, Ordering::SeqCst);
+        self.flag.store(true, Ordering::SeqCst);
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.flag.load(Ordering::SeqCst)
+    }
+
+    pub fn cause(&self) -> Option<CancelCause> {
+        if !self.is_cancelled() {
+            return None;
+        }
+        Some(match self.cause.load(Ordering::SeqCst) {
+            ENGINE_TIMEOUT => CancelCause::EngineTimeout,
+            _ => CancelCause::UserDiscard,
+        })
     }
 
     /// Inner flag for delegating to APIs that take `Option<Arc<AtomicBool>>`
     /// (e.g. the Parakeet manager).
     pub fn as_arc(&self) -> Arc<AtomicBool> {
-        self.0.clone()
+        self.flag.clone()
     }
 }
 

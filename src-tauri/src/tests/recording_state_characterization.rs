@@ -154,12 +154,13 @@ fn clear_cancellation_clears_flag_for_new_operation() {
     let state = AppState::new();
     state.request_cancellation();
 
-    // Flag-level contract: clear_cancellation still clears stale cancellation
-    // for a new operation. The start_recording race is fixed by clearing only
-    // before Starting and checking the flag at commit before entering Recording.
-    state.clear_cancellation();
+    // A new operation starts with its own cancellation, so the stale one no
+    // longer reads as requested.
+    let stale = state.cancellation_for(crate::commands::audio::current_recording_generation());
+    state.begin_take_cancellation(crate::commands::audio::current_recording_generation());
 
     assert!(!state.is_cancellation_requested());
+    assert!(stale.is_cancelled(), "the older operation stays cancelled");
 }
 
 #[test]
@@ -202,7 +203,7 @@ fn pending_stop_set_after_starting_publish_survives_to_recording_commit() {
     // start_recording: open a new generation and clear stale flags (BEFORE
     // publishing Starting — this is the fix).
     let started_generation = begin_recording_generation();
-    app_state.clear_cancellation();
+    app_state.begin_take_cancellation(started_generation);
     crate::commands::audio::clear_pending_stop_after_start(&app_state);
     assert_eq!(current_recording_generation(), started_generation);
 
