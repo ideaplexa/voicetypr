@@ -1,0 +1,94 @@
+import { languages } from "@/components/languages";
+import { useSettings } from "@/contexts/SettingsContext";
+import { createLogger } from "@/lib/logger";
+import type { SpeechModelEngine } from "@/types";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { useEffect, useState } from "react";
+
+const log = createLogger("language-status");
+
+/** What the selected source does with the spoken language (`get_language_status`). */
+export type LanguageResolution =
+  | { status: "honoured"; language: string }
+  | { status: "unsupported"; requested: string; used: string }
+  | { status: "auto_detects"; requested: string };
+
+export interface LanguageAlternative {
+  engine: SpeechModelEngine;
+  model: string;
+  label: string;
+}
+
+export interface LanguageStatus {
+  resolution: LanguageResolution;
+  alternative: LanguageAlternative | null;
+  /** Languages the selected source can be asked for; null for a remote Voicetypr. */
+  supported: string[] | null;
+  /** The selected source's name, as the Transcription page lists it. */
+  source_label: string;
+}
+
+export interface LanguageNotice {
+  title: string;
+  description: string;
+  /** The one action, when a ready source honours the language. */
+  action: { label: string; alternative: LanguageAlternative } | null;
+}
+
+const nameOf = (code: string) => languages.find((entry) => entry.value === code)?.label ?? code;
+
+/** The reason in the user's words and the one action; null when the choice is honoured. */
+export function languageNotice(status: LanguageStatus | null): LanguageNotice | null {
+  if (!status || status.resolution.status === "honoured") return null;
+  const requested = nameOf(status.resolution.requested);
+  const action = status.alternative
+    ? { label: `Use ${status.alternative.label} for ${requested}`, alternative: status.alternative }
+    : null;
+  const next = action ? "" : ` Download a model that supports ${requested}.`;
+  const sourceName = status.source_label;
+  if (status.resolution.status === "unsupported") {
+    return {
+      title: `${sourceName} can't transcribe ${requested}`,
+      description: `It writes ${nameOf(status.resolution.used)} instead.${next}`,
+      action,
+    };
+  }
+  return {
+    title: `${sourceName} picks the language itself`,
+    description: `On Windows it doesn't take your choice of ${requested} and may write another language.${next}`,
+    action,
+  };
+}
+
+/** Events after which the selected source, its readiness or its alternatives may differ. */
+const SOURCE_EVENTS = ["model-changed", "sharing-status-changed", "model-downloaded", "model-deleted"];
+
+/** Re-read whenever the language or the source changes; never shows an answer about an older source. */
+export function useLanguageStatus(): LanguageStatus | null {
+  const { settings } = useSettings();
+  const [status, setStatus] = useState<{ key: string; value: LanguageStatus | null } | null>(null);
+  const [revision, setRevision] = useState(0);
+  const settingsKey = settings ? `${settings.speech_language}\0${settings.current_model_engine}\0${settings.current_model}` : null;
+  const key = settingsKey === null ? null : `${settingsKey}\0${revision}`;
+  useEffect(() => {
+    const unlisteners = SOURCE_EVENTS.map((event) => listen(event, () => setRevision((value) => value + 1)));
+    return () => unlisteners.forEach((unlisten) => void unlisten.then((stop) => stop()));
+  }, []);
+  useEffect(() => {
+    if (key === null) return;
+    let active = true;
+    invoke<LanguageStatus>("get_language_status")
+      .then((value) => {
+        if (active) setStatus({ key, value: value?.resolution ? value : null });
+      })
+      .catch((error) => {
+        log.error("Failed to read language status:", error);
+        if (active) setStatus({ key, value: null });
+      });
+    return () => {
+      active = false;
+    };
+  }, [key]);
+  return status && status.key === key ? status.value : null;
+}

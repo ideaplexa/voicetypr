@@ -207,7 +207,7 @@ impl CloudProvider {
     }
 
     /// Selected API model for this provider from `cloud_stt_models_by_provider`.
-    pub fn selected_model(self, app: &AppHandle) -> &'static CloudSttModel {
+    pub fn selected_model<R: tauri::Runtime>(self, app: &AppHandle<R>) -> &'static CloudSttModel {
         let stored = read_stored_cloud_stt_model_id(app, self.id());
         self.model_by_id(self.resolve_model_id(stored.as_deref()))
             .unwrap_or_else(|| self.default_model())
@@ -364,7 +364,10 @@ pub(crate) fn stored_models_by_provider<R: tauri::Runtime>(
         .unwrap_or_default()
 }
 
-fn read_stored_cloud_stt_model_id(app: &AppHandle, provider_id: &str) -> Option<String> {
+fn read_stored_cloud_stt_model_id<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    provider_id: &str,
+) -> Option<String> {
     let store = app.store("settings").ok()?;
     stored_models_by_provider(&store).get(provider_id).cloned()
 }

@@ -1,5 +1,5 @@
 pub(crate) mod actions;
-mod languages;
+pub(crate) mod languages;
 mod model;
 pub(crate) mod quick;
 pub(crate) mod runtime;
