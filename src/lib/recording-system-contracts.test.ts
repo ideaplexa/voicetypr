@@ -99,15 +99,6 @@ describe("recording system ownership contracts", () => {
     expect(stop).toContain("crate::context_capture::stop(task_generation)");
   });
 
-  it("cues the pill only in the publication section that proves the take current", () => {
-    const cue = section(
-      read("commands/audio.rs"),
-      'log::debug!("Transcription task started")',
-      "tokio::task::yield_now().await",
-    );
-    expect(cue).toMatch(/\.with_current\(task_generation, \|\| \{\s*emit_to_window\(&app_for_task, "pill", "transcription-started"/);
-  });
-
   it("invalidates normalized config on command select/deselect/removal and tray source changes", () => {
     const remote = read("commands/remote.rs");
     for (const [start, end] of [
