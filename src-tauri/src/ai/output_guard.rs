@@ -254,15 +254,104 @@ fn numbers(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// A number was changed, added, moved or dropped. A side without digits is
-/// not compared: "four hundred" becoming "400" is formatting, and comparing
-/// it would reject 3% of good edits on real speech instead of 1%. A speaker
-/// who corrected themselves ("3 boxes, no wait, 4 boxes") may lose numbers,
-/// but what remains keeps its order.
-fn numbers_changed(input: &str, output: &str, corrected: bool) -> bool {
+/// Spelled-out numbers of each language the replay covers, with the endings
+/// that make a compound one ("einundzwanzig", "tweehonderd", "duemila").
+/// Ordinal words are left out: "first" and "prima" are everyday words.
+/// Words that are also the indefinite article ("un", "ein", "een", "um") are
+/// left out, or every sentence would carry a number.
+const NUMBER_WORDS: &[(&str, &str, &str)] = &[
+    ("en", "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand million billion dozen half", ""),
+    ("de", "null zwei drei vier fünf sechs sieben acht neun zehn elf zwölf hundert tausend million millionen milliarde milliarden", "zehn zwanzig dreißig vierzig fünfzig sechzig siebzig achtzig neunzig hundert tausend"),
+    ("fr", "zéro deux trois quatre cinq six sept huit neuf dix onze douze treize quatorze quinze seize vingt vingts trente quarante cinquante soixante cent cents mille million millions milliard milliards", ""),
+    ("es", "cero dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince veinte treinta cuarenta cincuenta sesenta setenta ochenta noventa cien ciento mil millón millones", "cientos cientas"),
+    ("it", "zero due tre quattro cinque sei sette otto nove dieci undici dodici tredici quattordici quindici sedici diciassette diciotto diciannove venti trenta quaranta cinquanta sessanta settanta ottanta novanta cento mille mila milione milioni miliardo miliardi", "mila cento"),
+    ("pt", "zero dois duas três quatro cinco seis sete oito nove dez onze doze treze catorze quatorze quinze dezesseis dezessete dezoito dezenove vinte trinta quarenta cinquenta sessenta setenta oitenta noventa cem cento mil milhão milhões bilhão", "centos centas"),
+    ("nl", "nul twee drie vier vijf zes zeven acht negen tien elf twaalf honderd duizend miljoen miljard", "tien twintig dertig veertig vijftig zestig zeventig tachtig negentig honderd duizend"),
+    ("pl", "zero jeden jedna jedno jednego dwa dwie dwóch trzy trzech cztery czterech pięć pięciu sześć sześciu siedem siedmiu osiem ośmiu dziewięć dziewięciu dziesięć dziesięciu sto stu trzysta czterysta pięćset sześćset siedemset osiemset dziewięćset tysiąc tysiące tysięcy milion miliony milionów miliard", "naście nastu dzieści dziestu dziesiąt dziesięciu"),
+];
+
+/// Words for the number table: "ß" is "ss", as Swiss German writes it.
+fn number_words(text: &str) -> Vec<String> {
+    plain_words(text)
+        .into_iter()
+        .map(|word| word.replace('ß', "ss"))
+        .collect()
+}
+
+/// The text says a number in words, in a language `leans` accepts, or in
+/// Roman numerals of three letters or more ("XIX"; "IV" is also a drip).
+fn has_number_word(text: &str, leans: impl Fn(&str) -> bool) -> bool {
+    static ROMAN: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\b[IVXLC]{3,}\b").unwrap());
+    static LISTS: std::sync::LazyLock<Vec<(BTreeSet<String>, Vec<String>)>> =
+        std::sync::LazyLock::new(|| {
+            NUMBER_WORDS
+                .iter()
+                .map(|(_, words, endings)| {
+                    (
+                        number_words(words).into_iter().collect(),
+                        number_words(endings),
+                    )
+                })
+                .collect()
+        });
+    let words = number_words(text);
+    ROMAN.is_match(text)
+        || NUMBER_WORDS
+            .iter()
+            .zip(LISTS.iter())
+            .filter(|((code, _, _), _)| leans(code))
+            .any(|(_, (list, endings))| {
+                words.iter().any(|word| {
+                    list.contains(word)
+                        || endings.iter().any(|ending| word.ends_with(ending.as_str()))
+                })
+            })
+}
+
+/// The languages the input leans to: at least half the lead's function
+/// words, or every language when the lead has fewer than `min_lead`. Close
+/// languages (Spanish and Portuguese, German and Dutch) trade the lead on
+/// short text.
+fn leans_to(code: &str, scores: &[usize], min_lead: usize) -> bool {
+    let lead = scores.iter().copied().max().unwrap_or(0);
+    let score = FUNCTION_WORDS
+        .iter()
+        .position(|(lang, _)| *lang == code)
+        .map_or(0, |index| scores[index]);
+    lead < min_lead || score * 2 >= lead
+}
+
+/// A number was changed, added, moved or dropped. Digits becoming words
+/// ("400" to "four hundred") is formatting, so an output that still has
+/// digits is compared on them, and one with words for numbers is not
+/// compared; an output with neither lost every number, unless the speaker
+/// took something back ("call 911 no wait call me") or the numbers were only
+/// line markers or ordinals ("1st" becoming "first"). Its number words are read in every language when the input
+/// has fewer than two function words: a missed word costs a false rejection.
+/// A speaker who corrected themselves ("3 boxes, wait, 4 boxes") may lose
+/// numbers, but what remains keeps its order.
+fn numbers_changed(
+    input: &str,
+    output: &str,
+    corrected: bool,
+    took_back: bool,
+    scores: &[usize],
+) -> bool {
+    static MARKER_OR_ORDINAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?im)^\s*[0-9]+[.)]\s|\b(?:1(?:er|re)|[0-9]+(?:st|nd|rd|th|e|ème|º|ª))\b",
+        )
+        .unwrap()
+    });
     let (before, after) = (numbers(input), numbers(output));
-    if before.is_empty() || after.is_empty() {
+    if before.is_empty() {
         return false;
+    }
+    if after.is_empty() {
+        return !took_back
+            && !numbers(&MARKER_OR_ORDINAL.replace_all(input, "")).is_empty()
+            && !has_number_word(output, |code| leans_to(code, scores, 2));
     }
     if before.len() == after.len() || !corrected {
         return before != after;
@@ -336,24 +425,15 @@ fn negation_count(words: &[String], lists: &[&BTreeSet<String>]) -> usize {
         .count()
 }
 
-/// The count of negations changed beyond what a correction explains. The
-/// lists are those of every language the input leans to (at least half the
-/// lead's function words), or all of them when nothing leads: close languages
-/// (Spanish and Portuguese, German and Dutch) trade the lead on short text.
+/// The count of negations changed beyond what a correction explains, in the
+/// lists of every language the input leans to.
 fn negation_changed(input: &str, output: &str, scores: &[usize]) -> bool {
     static LISTS: std::sync::LazyLock<Vec<BTreeSet<String>>> =
         std::sync::LazyLock::new(|| NEGATIONS.iter().map(|(_, words)| word_set(words)).collect());
-    let lead = scores.iter().copied().max().unwrap_or(0);
     let lists: Vec<&BTreeSet<String>> = NEGATIONS
         .iter()
         .enumerate()
-        .filter(|(_, (code, _))| {
-            let score = FUNCTION_WORDS
-                .iter()
-                .position(|(lang, _)| lang == code)
-                .map_or(0, |index| scores[index]);
-            lead == 0 || score * 2 >= lead
-        })
+        .filter(|(_, (code, _))| leans_to(code, scores, 1))
         .map(|(index, _)| &LISTS[index])
         .collect();
     let (before, after) = (negation_words(input), negation_words(output));
@@ -430,18 +510,16 @@ fn second_half(text: &str) -> String {
 /// with no function words of a known language is not checked for a switch.
 fn meaning_changed(input: &str, output: &str) -> Option<OutputGuardReason> {
     let scores = language_scores(input);
-    let corrected = {
-        let (before, after) = (plain_words(input), plain_words(output));
-        let language = leading_language(&scores).map_or("", |index| FUNCTION_WORDS[index].0);
-        static CUES: std::sync::LazyLock<BTreeSet<String>> =
-            std::sync::LazyLock::new(|| word_set(CORRECTION_CUES));
-        before.iter().any(|word| CUES.contains(word))
-            || !corrections(&before, &after, language).is_empty()
-    };
+    let (before, after) = (plain_words(input), plain_words(output));
+    let language = leading_language(&scores).map_or("", |index| FUNCTION_WORDS[index].0);
+    static CUES: std::sync::LazyLock<BTreeSet<String>> =
+        std::sync::LazyLock::new(|| word_set(CORRECTION_CUES));
+    let took_back = !corrections(&before, &after, language).is_empty();
+    let corrected = took_back || before.iter().any(|word| CUES.contains(word));
     if leading_language(&scores).is_some_and(|own| switched_language(own, input, output)) {
         return Some(OutputGuardReason::ChangedLanguage);
     }
-    if numbers_changed(input, output, corrected) {
+    if numbers_changed(input, output, corrected, took_back, &scores) {
         return Some(OutputGuardReason::ChangedNumber);
     }
     if negation_changed(input, output, &scores) {
@@ -513,6 +591,31 @@ mod tests {
                 OutputGuardReason::ChangedNumber,
             ),
             (
+                "call 911 now",
+                "Call now.",
+                OutputGuardReason::ChangedNumber,
+            ),
+            (
+                "the wait is 5 minutes",
+                "The wait is several minutes.",
+                OutputGuardReason::ChangedNumber,
+            ),
+            (
+                "call 911 reset the alarm",
+                "Call, reset the alarm.",
+                OutputGuardReason::ChangedNumber,
+            ),
+            (
+                "schedule 5 IV bags",
+                "Schedule IV bags.",
+                OutputGuardReason::ChangedNumber,
+            ),
+            (
+                "the invoice is 2,450 euros and due at 5",
+                "The invoice is due soon.",
+                OutputGuardReason::ChangedNumber,
+            ),
+            (
                 "never surrender",
                 "Surrender.",
                 OutputGuardReason::ChangedNegation,
@@ -549,6 +652,22 @@ mod tests {
         for (input, output) in [
             ("it costs 1,000 dollars", "It costs 1000 dollars."),
             ("we sold four hundred of them", "We sold 400 of them."),
+            ("i have 3 cats", "I have three cats."),
+            ("ich komme um 21 uhr", "Ich komme um einundzwanzig Uhr."),
+            ("born in the 19 century", "Born in the XIX century."),
+            ("call 911 no wait call me", "Call me."),
+            ("it was my 1st day", "It was my first day."),
+            ("c'est le 2e étage", "C'est le deuxième étage."),
+            (
+                "die rechnung kostet 30 euro",
+                "Die Rechnung kostet dreißig Euro.",
+            ),
+            (
+                "die rechnung kostet 30 euro",
+                "Die Rechnung kostet dreissig Euro.",
+            ),
+            ("1. apples\n2. pears", "- Apples\n- Pears"),
+            ("no dobra wpisz hasło", "Dobra, wpisz hasło."),
             ("i don't think so", "I dont think so."),
             ("es gibt keine zeit", "Es gibt keine Zeit."),
             ("um so the the plan is fine", "So the plan is fine."),

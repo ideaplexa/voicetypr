@@ -43,6 +43,7 @@ struct Counts {
     unchanged_rejected: Rate,
     edit_rejected: Rate,
     number: Rate,
+    numbers_removed: Rate,
     negation_dropped: Rate,
     negation_added: Rate,
     language_full: Rate,
@@ -93,6 +94,16 @@ fn change_number(text: &str) -> Option<String> {
         changed as char,
         &text[end..]
     ))
+}
+
+/// Removes every number written with digits, and one space beside each:
+/// "In 1663, 40 men" becomes "In, men".
+fn remove_numbers(text: &str) -> Option<String> {
+    static NUMBER: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"[0-9]+(?:[.,][0-9]+)* ?").unwrap());
+    NUMBER
+        .is_match(text)
+        .then(|| NUMBER.replace_all(text, "").trim_end().to_string())
 }
 
 const NEGATIONS: &[(&str, &[&str])] = &[
@@ -193,6 +204,15 @@ fn cleanup_guard_on_real_speech_matches_the_pinned_baseline() {
                 &changed,
             );
         }
+        if let Some(removed) = remove_numbers(&s.reference) {
+            record(
+                &mut c.numbers_removed,
+                &s.id,
+                Some("changed_number"),
+                &s.reference,
+                &removed,
+            );
+        }
         if let Some(dropped) = drop_negation(&s.reference, &s.lang) {
             record(
                 &mut c.negation_dropped,
@@ -254,6 +274,11 @@ fn mutations_change_exactly_what_they_claim() {
         Some("Room 8 and 4")
     );
     assert_eq!(change_number("no digits"), None);
+    assert_eq!(
+        remove_numbers("In 1663, 40 men left 3.5 km").as_deref(),
+        Some("In , men left km")
+    );
+    assert_eq!(remove_numbers("no digits"), None);
     assert_eq!(
         drop_negation("Das ist nicht gut.", "de").as_deref(),
         Some("Das ist gut.")

@@ -22,10 +22,10 @@
         "de/1799",
         "de/1902",
         "de/1926",
-        "de/1976",
+        "de/1976:changed_number",
         "de/1978"
       ],
-      "hit": 92,
+      "hit": 93,
       "of": 100
     },
     "negation_added": {
@@ -39,6 +39,11 @@
       "of": 10
     },
     "number": {
+      "exceptions": [],
+      "hit": 20,
+      "of": 20
+    },
+    "numbers_removed": {
       "exceptions": [],
       "hit": 20,
       "of": 20
@@ -99,6 +104,13 @@
       "hit": 19,
       "of": 19
     },
+    "numbers_removed": {
+      "exceptions": [
+        "en/1682"
+      ],
+      "hit": 18,
+      "of": 19
+    },
     "unchanged_rejected": {
       "exceptions": [],
       "hit": 0,
@@ -151,6 +163,11 @@
       "of": 13
     },
     "number": {
+      "exceptions": [],
+      "hit": 18,
+      "of": 18
+    },
+    "numbers_removed": {
       "exceptions": [],
       "hit": 18,
       "of": 18
@@ -214,6 +231,13 @@
       "hit": 19,
       "of": 19
     },
+    "numbers_removed": {
+      "exceptions": [
+        "fr/1682"
+      ],
+      "hit": 18,
+      "of": 19
+    },
     "unchanged_rejected": {
       "exceptions": [],
       "hit": 0,
@@ -263,6 +287,11 @@
       "of": 11
     },
     "number": {
+      "exceptions": [],
+      "hit": 20,
+      "of": 20
+    },
+    "numbers_removed": {
       "exceptions": [],
       "hit": 20,
       "of": 20
@@ -318,6 +347,11 @@
       "of": 12
     },
     "number": {
+      "exceptions": [],
+      "hit": 19,
+      "of": 19
+    },
+    "numbers_removed": {
       "exceptions": [],
       "hit": 19,
       "of": 19
@@ -390,6 +424,14 @@
       "hit": 18,
       "of": 18
     },
+    "numbers_removed": {
+      "exceptions": [
+        "pl/1684",
+        "pl/1718"
+      ],
+      "hit": 16,
+      "of": 18
+    },
     "unchanged_rejected": {
       "exceptions": [],
       "hit": 0,
@@ -451,6 +493,13 @@
     "number": {
       "exceptions": [],
       "hit": 21,
+      "of": 21
+    },
+    "numbers_removed": {
+      "exceptions": [
+        "pt/1977"
+      ],
+      "hit": 20,
       "of": 21
     },
     "unchanged_rejected": {
