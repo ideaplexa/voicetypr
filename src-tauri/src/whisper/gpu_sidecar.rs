@@ -292,6 +292,22 @@ pub struct GpuSidecarClient {
     active_owner: std::sync::Mutex<Option<Arc<AtomicBool>>>,
 }
 
+/// Holds the sidecar for one request. A request dropped while it waits for its
+/// reply (its task was aborted) discards the process, so a child still decoding
+/// an abandoned request never serves the next one.
+struct ProcessLease<'a, T> {
+    process: tokio::sync::MutexGuard<'a, Option<T>>,
+    awaiting_reply: bool,
+}
+
+impl<T> Drop for ProcessLease<'_, T> {
+    fn drop(&mut self) {
+        if self.awaiting_reply {
+            self.process.take();
+        }
+    }
+}
+
 /// Marks whose request holds the sidecar; clears it however the request ends.
 struct ActiveRequest<'a>(&'a GpuSidecarClient);
 
@@ -326,6 +342,19 @@ impl GpuSidecarClient {
     fn begin_request(&self, owner: Option<Arc<AtomicBool>>) -> ActiveRequest<'_> {
         *self.active_owner() = owner;
         ActiveRequest(self)
+    }
+
+    /// Start a request: clear any older abort, publish the owner, then look at
+    /// its flag. A cancel landing before publication is seen here; one landing
+    /// after it finds the owner and signals the abort.
+    fn admit(&self, owner: Option<Arc<AtomicBool>>) -> ActiveRequest<'_> {
+        self.abort_requested.store(false, Ordering::SeqCst);
+        let cancelled = owner.as_ref().map(Arc::clone);
+        let active = self.begin_request(owner);
+        if cancelled.is_some_and(|owner| owner.load(Ordering::SeqCst)) {
+            self.abort_requested.store(true, Ordering::SeqCst);
+        }
+        active
     }
 
     /// Abort the in-flight request only if `owner` armed it. A late abort from
@@ -575,20 +604,18 @@ impl GpuSidecarClient {
         request: &SidecarRequest<'_>,
         owner: Option<Arc<AtomicBool>>,
     ) -> Result<SidecarResponse, String> {
-        let mut guard = self.process.lock().await;
-        self.abort_requested.store(false, Ordering::SeqCst);
-        // An owner cancelled while this request waited for the sidecar aborts now.
-        let already_cancelled = owner
-            .as_ref()
-            .is_some_and(|owner| owner.load(Ordering::SeqCst));
-        let _active = self.begin_request(owner);
-        if already_cancelled {
-            self.abort_requested.store(true, Ordering::SeqCst);
-        }
+        let mut lease = ProcessLease {
+            process: self.process.lock().await,
+            awaiting_reply: false,
+        };
+        let _active = self.admit(owner);
+        let guard = &mut lease.process;
         if guard.is_none() {
             guard.replace(GpuSidecarProcess::spawn(app).await?);
         }
 
+        lease.awaiting_reply = true;
+        let guard = &mut lease.process;
         let result = match guard.as_mut() {
             Some(process) => {
                 let abort_notified = self.abort_notify.notified();
@@ -605,6 +632,8 @@ impl GpuSidecarClient {
             }
             None => Err("Vulkan sidecar was not started".to_string()),
         };
+        lease.awaiting_reply = false;
+        let guard = &mut lease.process;
 
         let response = match result {
             Ok(response) => {
@@ -994,6 +1023,51 @@ mod tests {
             .await
             .expect("the in-flight request is woken to abort")
             .unwrap();
+    }
+
+    #[test]
+    fn a_request_whose_owner_was_already_cancelled_aborts_at_admission() {
+        let client = GpuSidecarClient::new();
+        let take = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let _request = client.admit(Some(take));
+        assert!(client.abort_pending());
+
+        let next = GpuSidecarClient::new();
+        let _request = next.admit(Some(Arc::new(std::sync::atomic::AtomicBool::new(false))));
+        assert!(!next.abort_pending());
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_request_discards_the_process_it_was_waiting_on() {
+        let process = tokio::sync::Mutex::new(Some("decoding take A"));
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let abandoned = async {
+            let mut lease = super::ProcessLease {
+                process: process.lock().await,
+                awaiting_reply: true,
+            };
+            let _ = &mut lease;
+            entered_tx.send(()).unwrap();
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            _ = abandoned => unreachable!(),
+            _ = entered_rx => {}
+        }
+        assert!(
+            process.lock().await.is_none(),
+            "take B never inherits A's child"
+        );
+
+        let finished = tokio::sync::Mutex::new(Some("idle"));
+        drop(super::ProcessLease {
+            process: finished.lock().await,
+            awaiting_reply: false,
+        });
+        assert!(
+            finished.lock().await.is_some(),
+            "a completed request keeps the warm process"
+        );
     }
 
     #[test]
