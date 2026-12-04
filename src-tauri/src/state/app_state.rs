@@ -204,8 +204,11 @@ impl AppState {
         current.1.clone()
     }
 
+    /// Whether the user discarded this take (or it is stale). An engine
+    /// timeout aborts the engine but keeps the take and its audio.
     pub(crate) fn is_take_cancelled(&self, generation: u64) -> bool {
-        self.cancellation_for(generation).is_cancelled()
+        self.cancellation_for(generation).cause()
+            == Some(crate::transcription::request::CancelCause::UserDiscard)
     }
 
     pub fn request_cancellation(&self) {

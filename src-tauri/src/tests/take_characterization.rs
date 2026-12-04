@@ -398,3 +398,42 @@ fn a_stale_watchdog_cannot_cancel_the_next_take() {
         a_stale_watchdog_cannot_cancel_the_next_take_body,
     );
 }
+
+fn an_engine_timeout_keeps_the_take_and_a_discard_does_not_body() {
+    use crate::commands::audio::{delivery_aborted, should_save_recording_audio};
+    let app = mock_app();
+    let state = app.state::<AppState>();
+    let timed_out = publish(app.handle()).unwrap().unwrap();
+    let engine = state.cancellation_for(timed_out);
+
+    // The watchdog's deadline passes: the engine is told to stop...
+    engine.time_out();
+    assert!(engine.is_cancelled());
+    // ...but the take is not discarded: its audio is saved and it is delivered
+    // to the failure path (History row and kept audio), not dropped.
+    assert!(!state.is_take_cancelled(timed_out));
+    assert!(!delivery_aborted(
+        state.is_take_cancelled(timed_out),
+        timed_out
+    ));
+    assert!(should_save_recording_audio(
+        state.is_take_cancelled(timed_out),
+        None
+    ));
+
+    // A user discard after the timeout still discards the take.
+    state.pending_start.begin_cancel(&state);
+    assert!(state.is_take_cancelled(timed_out));
+    assert!(!should_save_recording_audio(
+        state.is_take_cancelled(timed_out),
+        None
+    ));
+}
+
+#[test]
+fn an_engine_timeout_keeps_the_take_and_a_discard_does_not() {
+    isolated(
+        "an_engine_timeout_keeps_the_take_and_a_discard_does_not",
+        an_engine_timeout_keeps_the_take_and_a_discard_does_not_body,
+    );
+}

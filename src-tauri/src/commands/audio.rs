@@ -3432,6 +3432,30 @@ mod tests {
     }
 
     #[test]
+    fn an_engine_timeout_is_kept_and_offered_for_retry() {
+        let timeout = super::desktop_failure_from_transcription_error(
+            crate::transcription::error::TranscriptionError::new(
+                TranscriptionErrorCode::Timeout,
+                crate::transcription::TranscriptionSource::DesktopRecording,
+                "Transcription timed out",
+            ),
+        );
+        for engine in [
+            crate::transcription::engines::ActiveEngineSelection::Whisper {
+                model_name: "base".into(),
+                model_path: std::path::PathBuf::new(),
+            },
+            crate::transcription::engines::ActiveEngineSelection::Parakeet {
+                model_name: "parakeet-tdt-0.6b-v3".into(),
+            },
+        ] {
+            assert!(crate::recording::island::recovery_for_failure(&timeout, &engine).is_some());
+        }
+        assert!(super::should_save_recording_audio(false, Some(&timeout)));
+        assert!(!timeout.message().to_ascii_lowercase().contains("cancelled"));
+    }
+
+    #[test]
     fn is_retryable_failure_excludes_cancellation_and_too_short() {
         assert!(
             TranscriptionFailure::local("Transcription timed out".to_string())
@@ -6818,6 +6842,10 @@ pub(crate) async fn stop_take(
         }
 
         if delivery_aborted(app_state.is_take_cancelled(task_generation), task_generation) {
+            // A discard during the kept-audio handoff also revokes the saved copy.
+            if let Some(ref saved) = recording_file {
+                revoke_saved_recording(&app_for_task, saved).await;
+            }
             if !recording_generation_is_stale(task_generation) { update_recording_state_for(&app_for_task, Some(TakeId::new(task_generation)), RecordingState::Idle, None); }
             return;
         }

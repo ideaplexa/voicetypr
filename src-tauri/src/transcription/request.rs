@@ -145,6 +145,15 @@ impl CancellationToken {
         self.flag.store(true, Ordering::SeqCst);
     }
 
+    /// An engine deadline: aborts the engine, but a user discard that came
+    /// first stays the cause.
+    pub fn time_out(&self) {
+        let _ = self
+            .cause
+            .compare_exchange(0, ENGINE_TIMEOUT, Ordering::SeqCst, Ordering::SeqCst);
+        self.flag.store(true, Ordering::SeqCst);
+    }
+
     pub fn is_cancelled(&self) -> bool {
         self.flag.load(Ordering::SeqCst)
     }

@@ -633,7 +633,7 @@ fn spawn_cancel_watchdog(
     tokio::spawn(async move {
         tokio::time::sleep(budget).await;
         timed_out.store(true, Ordering::SeqCst);
-        cancellation.cancel();
+        cancellation.time_out();
         log::warn!(
             "Transcription watchdog timed out after {} seconds",
             budget.as_secs()
@@ -675,7 +675,7 @@ where
         Ok(result) => result,
         Err(_) => {
             timed_out.store(true, Ordering::SeqCst);
-            cancellation.cancel();
+            cancellation.time_out();
             log::warn!(
                 "Transcription hard timeout elapsed after {} seconds",
                 hard_deadline.as_secs()
@@ -924,6 +924,10 @@ mod tests {
 
         assert!(started.load(Ordering::SeqCst));
         assert!(cancellation.is_cancelled());
+        assert_eq!(
+            cancellation.cause(),
+            Some(crate::transcription::request::CancelCause::EngineTimeout)
+        );
         assert!(timed_out.load(Ordering::SeqCst));
         assert_eq!(result.unwrap_err().code, TranscriptionErrorCode::Timeout);
     }
