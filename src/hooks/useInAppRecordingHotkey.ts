@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef } from "react";
 import { useSetting } from "@/contexts/SettingsContext";
 import { useRecording } from "@/hooks/useRecording";
+import { hotkeyCaptureActive } from "@/lib/hotkey-capture";
 import { createLogger } from "@/lib/logger";
 import { isMacOS } from "@/lib/platform";
 import { loadEffectivePrimaryShortcut } from "@/lib/primary-shortcut";
@@ -284,6 +285,8 @@ export function useInAppRecordingHotkey(): void {
         pendingTap = null;
       }
       if (event.isComposing) return;
+      // A capturing hotkey field owns every key, Escape included.
+      if (hotkeyCaptureActive()) return;
 
       // Esc Esc cancel: the Windows hook is blind in our window, so report Esc
       // here. The backend counts a press both routes saw once and decides
