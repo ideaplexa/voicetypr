@@ -6,7 +6,7 @@
   "lists_formatting-01": true,
   "lists_formatting-02": false,
   "numbers_dates_times-01": true,
-  "numbers_dates_times-02": false,
+  "numbers_dates_times-02": true,
   "names_jargon_identifiers-01": true,
   "names_jargon_identifiers-07": false,
   "code_switching-01": true,
