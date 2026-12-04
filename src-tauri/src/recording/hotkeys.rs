@@ -25,12 +25,17 @@ fn handle_toggle_mode(app: &tauri::AppHandle, app_state: &AppState, event_state:
         log::info!("Toggle: Ignoring duplicate key press while hotkey is held");
         return;
     }
-    if super::onboarding_try::claim_hotkey(app, KeyPhase::Pressed) {
-        claim_toggle_window(app_state);
+    // Claim the press before the First try sees it, so a press the in-window
+    // route already took never reaches the try a second time.
+    let claimed = claim_toggle_window(app_state);
+    if super::onboarding_try::step_in_front(app) {
+        if claimed {
+            super::onboarding_try::claim_hotkey(app, KeyPhase::Pressed);
+        }
         return;
     }
 
-    if !claim_toggle_window(app_state) {
+    if !claimed {
         log::info!("Toggle: Throttling hotkey press (too fast)");
         crate::outcome::present_now(
             app,
@@ -191,9 +196,9 @@ fn handle_ptt_mode(
     current_state: RecordingState,
     event_state: KeyPhase,
 ) {
-    if super::onboarding_try::claim_hotkey(app, event_state) {
-        if matches!(event_state, KeyPhase::Pressed) {
-            claim_toggle_window(app_state);
+    if super::onboarding_try::step_in_front(app) {
+        if !matches!(event_state, KeyPhase::Pressed) || claim_toggle_window(app_state) {
+            super::onboarding_try::claim_hotkey(app, event_state);
         }
         return;
     }
