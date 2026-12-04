@@ -152,6 +152,17 @@ impl SidecarResponse {
         }
     }
 
+    /// The variant alone: its fields can hold a transcript.
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Health { .. } => "health",
+            Self::Probe { .. } => "probe",
+            Self::Transcription { .. } => "transcription",
+            Self::Shutdown { .. } => "shutdown",
+            Self::Error { .. } => "error",
+        }
+    }
+
     fn ok(&self) -> bool {
         match self {
             Self::Health { ok, .. }
@@ -240,12 +251,7 @@ impl GpuSidecarProcess {
             .map_err(|_| "Vulkan sidecar request timed out".to_string())?
             .map_err(|err| format!("failed to read Vulkan sidecar response: {err}"))?
             .ok_or_else(|| "Vulkan sidecar exited before responding".to_string())?;
-        serde_json::from_str::<SidecarResponse>(&line).map_err(|err| {
-            format!(
-                "failed to parse Vulkan sidecar response: {err}; response_bytes={}",
-                line.len()
-            )
-        })
+        parse_response(&line)
     }
 
     async fn kill_and_wait(&mut self) {
@@ -419,12 +425,12 @@ impl GpuSidecarClient {
                 Ok(())
             }
             Ok(SidecarResponse::Error { code, message, .. }) => {
-                let error = format!("{code}: {message}");
+                let error = sidecar_error(&code, &message);
                 self.record_gpu_error(mode, &error).await;
                 Err(error)
             }
             Ok(other) => {
-                let error = format!("unexpected Vulkan probe response: {other:?}");
+                let error = format!("unexpected Vulkan probe response: {}", other.kind());
                 self.record_gpu_error(mode, &error).await;
                 Err(error)
             }
@@ -501,14 +507,14 @@ impl GpuSidecarClient {
                 })
             }
             Ok(SidecarResponse::Error { code, message, .. }) => {
-                let error = format!("{code}: {message}");
+                let error = sidecar_error(&code, &message);
                 if code == "context_failed" {
                     self.record_gpu_error(mode, &error).await;
                 }
                 Err(error)
             }
             Ok(other) => {
-                let error = format!("unexpected Vulkan transcription response: {other:?}");
+                let error = format!("unexpected Vulkan transcription response: {}", other.kind());
                 self.record_gpu_error(mode, &error).await;
                 Err(error)
             }
@@ -654,6 +660,36 @@ pub(crate) fn should_attempt_vulkan_warm_on_preload(
         return false;
     }
     true
+}
+
+/// Serde quotes what it could not parse, so report only where it failed.
+fn parse_response(line: &str) -> Result<SidecarResponse, String> {
+    serde_json::from_str::<SidecarResponse>(line).map_err(|err| {
+        format!(
+            "failed to parse Vulkan sidecar response: {:?} error at column {}; response_bytes={}",
+            err.classify(),
+            err.column(),
+            line.len()
+        )
+    })
+}
+
+/// The sidecar's error, with any word that looks like a file path replaced:
+/// whisper and OS errors can name the model or audio file.
+fn sidecar_error(code: &str, message: &str) -> String {
+    let redact = |text: &str| {
+        text.split(' ')
+            .map(|word| {
+                if word.contains('/') || word.contains('\\') {
+                    "[path]"
+                } else {
+                    word
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    format!("{}: {}", redact(code), redact(message))
 }
 
 fn classify_gpu_error(error: &str) -> GpuDiagnostic {
@@ -878,6 +914,34 @@ fn dev_sidecar_cwd() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sidecar_replies_never_carry_a_path_or_transcript_into_an_error() {
+        let parse = super::parse_response(r#"{"type":"private/model.bin"}"#).unwrap_err();
+        assert!(parse.starts_with("failed to parse Vulkan sidecar response"));
+        assert!(!parse.contains("private"));
+
+        let error = super::sidecar_error(
+            "context_failed",
+            r"failed to load C:\Users\me\model.bin or ./models/x.bin: no vulkan device",
+        );
+        assert_eq!(
+            error,
+            "context_failed: failed to load [path] or [path] no vulkan device"
+        );
+
+        let reply = super::SidecarResponse::Transcription {
+            id: 1,
+            ok: true,
+            backend: "vulkan".into(),
+            text: "secret words".into(),
+            transcript_language: None,
+            segments: Vec::new(),
+            audio_duration_ms: 0,
+            processing_duration_ms: 0,
+        };
+        assert_eq!(reply.kind(), "transcription");
+    }
+
     use super::{
         classify_gpu_error, seconds_to_duration_ms, should_attempt_vulkan_warm_on_preload,
         sidecar_search_dirs, sidecar_segments_to_transcription_segments,
