@@ -849,14 +849,7 @@ pub async fn restore_license(app: AppHandle) -> Result<LicenseStatus, String> {
 
                 // Reset recording state when license is restored
                 let app_state = app.state::<AppState>();
-                if let Err(e) = app_state.recording_state.reset() {
-                    log::warn!(
-                        "Failed to reset recording state during license restore: {}",
-                        e
-                    );
-                } else {
-                    log::info!("Reset recording state to Idle during license restore");
-                }
+                settle_recording_state(&app_state, "during license restore");
 
                 let status = licensed_status(
                     LicenseVerificationState::Verified,
@@ -894,12 +887,7 @@ pub async fn restore_license(app: AppHandle) -> Result<LicenseStatus, String> {
             let status = preserve_paid_entitlement(&app)?;
             seed_runtime_license_cache(&app, &status).await;
             let app_state = app.state::<AppState>();
-            if let Err(error) = app_state.recording_state.reset() {
-                log::warn!(
-                    "Failed to reset recording state after offline license restore: {}",
-                    error
-                );
-            }
+            settle_recording_state(&app_state, "after offline license restore");
             Ok(status)
         }
     }
@@ -943,14 +931,7 @@ pub async fn activate_license(
     // Reset recording state to Idle when activating license
     // This ensures we're not stuck in Error state from previous license issues
     let app_state = app.state::<AppState>();
-    if let Err(e) = app_state.recording_state.reset() {
-        log::warn!(
-            "Failed to reset recording state during license activation: {}",
-            e
-        );
-    } else {
-        log::info!("Reset recording state to Idle during license activation");
-    }
+    settle_recording_state(&app_state, "during license activation");
 
     activate_license_internal(trimmed_key.to_string(), app).await
 }
@@ -992,14 +973,7 @@ async fn activate_license_internal(
 
                 // Reset recording state when license is successfully activated
                 let app_state = app.state::<AppState>();
-                if let Err(e) = app_state.recording_state.reset() {
-                    log::warn!(
-                        "Failed to reset recording state after successful activation: {}",
-                        e
-                    );
-                } else {
-                    log::info!("Reset recording state to Idle after successful activation");
-                }
+                settle_recording_state(&app_state, "after successful activation");
 
                 let status = licensed_status(
                     LicenseVerificationState::Verified,
@@ -1063,11 +1037,7 @@ pub async fn deactivate_license(app: AppHandle) -> Result<(), String> {
 
                 // Reset recording state when license is deactivated
                 let app_state = app.state::<AppState>();
-                if let Err(e) = app_state.recording_state.reset() {
-                    log::warn!("Failed to reset recording state after deactivation: {}", e);
-                } else {
-                    log::info!("Reset recording state to Idle after deactivation");
-                }
+                settle_recording_state(&app_state, "after deactivation");
 
                 Ok(())
             } else {
@@ -1097,14 +1067,7 @@ pub async fn deactivate_license(app: AppHandle) -> Result<(), String> {
 
             // Reset recording state even on API failure (since we removed from keychain)
             let app_state = app.state::<AppState>();
-            if let Err(e) = app_state.recording_state.reset() {
-                log::warn!(
-                    "Failed to reset recording state after deactivation failure: {}",
-                    e
-                );
-            } else {
-                log::info!("Reset recording state to Idle after deactivation failure");
-            }
+            settle_recording_state(&app_state, "after deactivation failure");
 
             Err(format!("Failed to deactivate license: {}", e))
         }
@@ -1226,9 +1189,58 @@ pub async fn invalidate_license_cache(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// A licence change never touches a live take; it only clears a settled Error.
+fn settle_recording_state(app_state: &AppState, context: &str) {
+    match app_state.recording_state.reset_if_settled() {
+        Ok(true) => log::info!("Reset recording state to Idle {context}"),
+        Ok(false) => log::info!("Kept the live take's recording state {context}"),
+        Err(e) => log::warn!("Failed to reset recording state {context}: {e}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_licence_change_during_dictation_keeps_the_take_and_the_next_press_stops_it() {
+        use crate::recording::toggle::{route, ToggleRoute};
+        use crate::RecordingState::*;
+        for live in [Starting, Recording, Stopping, Transcribing] {
+            let state = AppState::new();
+            for phase in [Starting, Recording, Stopping, Transcribing] {
+                state.transition_recording_state(phase).unwrap();
+                if phase == live {
+                    break;
+                }
+            }
+
+            settle_recording_state(&state, "during license activation");
+
+            assert_eq!(state.get_current_state(), live);
+            let next_press = route(&state);
+            match live {
+                Starting | Recording => assert_eq!(next_press, ToggleRoute::Stop),
+                _ => assert_eq!(next_press, ToggleRoute::Finishing),
+            }
+        }
+    }
+
+    #[test]
+    fn a_licence_change_after_a_failed_dictation_clears_the_error() {
+        let state = AppState::new();
+        state
+            .transition_recording_state(crate::RecordingState::Error)
+            .unwrap();
+
+        settle_recording_state(&state, "after successful activation");
+
+        assert_eq!(state.get_current_state(), crate::RecordingState::Idle);
+        assert_eq!(
+            crate::recording::toggle::route(&state),
+            crate::recording::toggle::ToggleRoute::Start
+        );
+    }
 
     fn at(value: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(value)

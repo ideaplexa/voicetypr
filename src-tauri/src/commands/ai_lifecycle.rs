@@ -233,6 +233,15 @@ pub(crate) async fn prefetch(app: AppHandle, expected_generation: u64) {
     let Ok(settings) = super::settings::get_settings(app.clone()).await else {
         return;
     };
+    // The language the transcript will be in, which differs from the saved
+    // choice when the source cannot honour it.
+    let spoken = super::speech_language::normalize_for_active_source(
+        &app,
+        &settings.current_model_engine,
+        &settings.current_model,
+        &settings.speech_language,
+    )
+    .await;
     let Ok(config) = crate::writing::effective_pipeline_config(&app) else {
         return;
     };
@@ -246,7 +255,7 @@ pub(crate) async fn prefetch(app: AppHandle, expected_generation: u64) {
     } else if settings.speech_language == "auto" {
         None
     } else {
-        Some(settings.speech_language.as_str())
+        Some(spoken.as_str())
     };
     let output_language =
         if config.final_text_language == super::settings::FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT {

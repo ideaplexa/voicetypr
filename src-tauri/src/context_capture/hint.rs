@@ -35,7 +35,10 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
         let state = app.state::<crate::state::AppState>();
         state.pending_start.with_active(&state, generation, || {
             if let Some(hint) = hint {
-                state.set_recording_app_context(hint);
+                state.set_recording_app_context_for(
+                    crate::recording::take::TakeId::new(generation),
+                    hint,
+                );
             }
         });
     });
