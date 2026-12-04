@@ -310,6 +310,9 @@ mod panic_prevention_scenarios {
 
         log::info!("Testing panic handler setup");
 
+        // The hook is process-wide: restore the test harness's hook afterwards, or
+        // every later failing test in this binary panics without printing why.
+        let previous = std::panic::take_hook();
         let result = std::panic::catch_unwind(|| {
             // Simulate panic handler setup (from lib.rs)
             std::panic::set_hook(Box::new(|panic_info| {
@@ -323,6 +326,7 @@ mod panic_prevention_scenarios {
             assert_eq!(sum, 15);
             "completed_panic_handler_test"
         });
+        std::panic::set_hook(previous);
 
         assert!(result.is_ok());
         log::info!("✅ Panic handler setup completed without issues");
