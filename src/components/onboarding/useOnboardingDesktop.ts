@@ -684,12 +684,13 @@ export function useOnboardingDesktop({
 
   // With no saved shortcut the trigger engine binds this default anyway
   // (FALLBACK_PRIMARY), so it is saved explicitly and every screen shows the
-  // shortcut that actually works. Resolves to whether it was saved.
+  // shortcut that actually works. Only the keys change: Hold to talk stays as the
+  // user set it. Resolves to whether it was saved.
   const chooseDefaultShortcut = async () => {
     const fallback = defaultHotkey();
     let saved = "";
     try {
-      await writePrimaryShortcut("combo", fallback, false);
+      await writePrimaryShortcut("combo", fallback, holdToTalk);
       saved = fallback;
     } catch (error) {
       // Still move on: a broken save never traps the user on this step; the next screen says so.
@@ -699,7 +700,6 @@ export function useOnboardingDesktop({
     if (saved) {
       setHotkey(saved);
       setCapturedBareModifier(null);
-      setHoldToTalk(false);
     } else {
       // Show what the engine binds now, key and mode, as it resolves them.
       try {
