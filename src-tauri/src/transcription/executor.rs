@@ -222,10 +222,23 @@ async fn route_once(
             let manager = app.state::<ParakeetManager>();
             let cancel = request.cancellation.as_arc();
 
-            if let Err(e) = manager
-                .load_model_with_cancel(app, model_name, Some(cancel.clone()))
-                .await
+            let load = manager.load_model_with_cancel(app, model_name, Some(cancel.clone()));
+            let loaded = if cfg!(target_os = "macos")
+                && matches!(source, TranscriptionSource::DesktopRecording)
             {
+                let generation = crate::commands::audio::current_recording_generation();
+                tell_if_slow(load, PARAKEET_PREPARING_AFTER, || manager.is_loading_model(), || {
+                    crate::outcome::present(
+                        app,
+                        crate::outcome::Scope::take(generation),
+                        crate::outcome::Outcome::Note(crate::outcome::Note::ParakeetPreparing),
+                    )
+                })
+                .await
+            } else {
+                load.await
+            };
+            if let Err(e) = loaded {
                 if request.cancellation.is_cancelled() {
                     return Err(cancelled(source));
                 }
@@ -383,7 +396,8 @@ async fn run_with_policy(
         .map(PreparedInput::path)
         .unwrap_or(input_path);
 
-    let budget = watchdog_budget_for(attempt_path, &request.timeout);
+    let budget = watchdog_budget_for(attempt_path, &request.timeout)
+        .map(|budget| budget + preparation_allowance(active, &request.timeout));
 
     match active {
         // Cloud is network IO: an async timeout that drops the in-flight future is
@@ -406,12 +420,12 @@ async fn run_with_policy(
         _ => {
             let timed_out = Arc::new(AtomicBool::new(false));
             let watchdog = budget.map(|deadline| {
-                spawn_cancel_watchdog(
+                AbortOnDrop(spawn_cancel_watchdog(
                     app,
                     request.cancellation.clone(),
                     deadline,
                     timed_out.clone(),
-                )
+                ))
             });
 
             // Run the local engine. The helper returns the RAW result for any
@@ -438,9 +452,7 @@ async fn run_with_policy(
             // Abort the cooperative watchdog BEFORE consulting `timed_out`. Once
             // aborted it can no longer set the flag, closing the completion-window
             // race for a decode that beat the cooperative deadline.
-            if let Some(handle) = watchdog {
-                handle.abort();
-            }
+            drop(watchdog);
 
             // The helper's hard-timeout branch already returned a Timeout; don't
             // rebuild it. Remap only non-timeout results when the watchdog fired
@@ -542,6 +554,55 @@ pub(crate) fn effective_parakeet_audio_duration_ms(
     }
     crate::parakeet::messages::wav_duration_seconds(input_path)
         .map(|s| (s.max(0.0) * 1000.0) as u64)
+}
+
+/// A warm Parakeet load takes about half a second. A load still running after this
+/// is the one-time Neural Engine compile macOS redoes after an update (80-106 s).
+const PARAKEET_PREPARING_AFTER: Duration = Duration::from_secs(5);
+
+/// Runs `work` to the end. Once it has run for `after`, checks `is_slow` every second
+/// and calls `on_slow` the first time it holds.
+async fn tell_if_slow<T>(
+    work: impl std::future::Future<Output = T>,
+    after: Duration,
+    is_slow: impl Fn() -> bool,
+    on_slow: impl FnOnce(),
+) -> T {
+    tokio::pin!(work);
+    let mut check =
+        tokio::time::interval_at(tokio::time::Instant::now() + after, Duration::from_secs(1));
+    check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            biased;
+            output = &mut work => return output,
+            _ = check.tick() => if is_slow() { break; },
+        }
+    }
+    on_slow();
+    work.await
+}
+
+/// A cold Parakeet load (the Neural Engine compile) may run inside a dictation's
+/// budget, so the watchdog leaves room for one full load on top of the decode.
+fn preparation_allowance(active: &ActiveEngineSelection, policy: &TimeoutPolicy) -> Duration {
+    if cfg!(target_os = "macos")
+        && matches!(policy, TimeoutPolicy::Interactive)
+        && matches!(active, ActiveEngineSelection::Parakeet { .. })
+    {
+        Duration::from_secs(crate::parakeet::messages::LOAD_MODEL_TIMEOUT_SECS)
+    } else {
+        Duration::ZERO
+    }
+}
+
+/// Aborts the watchdog when the attempt ends, including when its task is aborted.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// The watchdog/timeout budget for an attempt, or `None` to run unbounded.
@@ -711,7 +772,8 @@ mod tests {
     use super::{
         deferred_executor_route_error, effective_parakeet_audio_duration_ms,
         ensure_cloud_task_supported, is_normalized_wav, remap_timed_out,
-        run_local_engine_with_hard_timeout, watchdog_budget_for, wav_duration_ms,
+        run_local_engine_with_hard_timeout, tell_if_slow, watchdog_budget_for, wav_duration_ms,
+        PARAKEET_PREPARING_AFTER,
     };
     use crate::provider_capabilities::ProviderEngine;
     use crate::transcription::error::{TranscriptionError, TranscriptionErrorCode};
@@ -1095,5 +1157,117 @@ mod tests {
             ensure_cloud_task_supported(*provider, false, TranscriptionSource::AudioFile)
                 .expect("transcribe task must be accepted on cloud");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_parakeet_compile_tells_the_user_once_and_still_delivers_the_take() {
+        let told = std::cell::Cell::new(0);
+        let compile = async {
+            tokio::time::sleep(std::time::Duration::from_secs(106)).await;
+            "loaded"
+        };
+
+        let result = tell_if_slow(
+            compile,
+            PARAKEET_PREPARING_AFTER,
+            || true,
+            || told.set(told.get() + 1),
+        )
+        .await;
+
+        assert_eq!(result, "loaded");
+        assert_eq!(told.get(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_warm_parakeet_load_shows_nothing() {
+        let told = std::cell::Cell::new(false);
+        let warm = async {
+            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+            "loaded"
+        };
+
+        let result = tell_if_slow(warm, PARAKEET_PREPARING_AFTER, || true, || told.set(true)).await;
+
+        assert_eq!(result, "loaded");
+        assert!(!told.get());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_behind_another_job_shows_nothing_until_the_load_itself_runs() {
+        let start = tokio::time::Instant::now();
+        let told_at = std::cell::Cell::new(None);
+        let queued_then_compile = async {
+            tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+            "loaded"
+        };
+        let loading = || start.elapsed() >= std::time::Duration::from_secs(40);
+
+        let result = tell_if_slow(
+            queued_then_compile,
+            PARAKEET_PREPARING_AFTER,
+            loading,
+            || told_at.set(Some(start.elapsed().as_secs())),
+        )
+        .await;
+
+        assert_eq!(result, "loaded");
+        assert_eq!(told_at.get(), Some(40));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_long_wait_with_no_load_running_shows_nothing() {
+        let told = std::cell::Cell::new(false);
+        let behind_a_file_job = async {
+            tokio::time::sleep(std::time::Duration::from_secs(90)).await;
+            "loaded"
+        };
+
+        let result = tell_if_slow(
+            behind_a_file_job,
+            PARAKEET_PREPARING_AFTER,
+            || false,
+            || told.set(true),
+        )
+        .await;
+
+        assert_eq!(result, "loaded");
+        assert!(!told.get());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_aborted_take_leaves_no_watchdog_to_cancel_the_next_one() {
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = cancelled.clone();
+        let watchdog = super::AbortOnDrop(tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(180)).await;
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }));
+        let take = tokio::spawn(async move {
+            let _watchdog = watchdog;
+            std::future::pending::<()>().await;
+        });
+
+        take.abort();
+        let _ = take.await;
+        tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+
+        assert!(!cancelled.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_short_parakeet_dictation_outlasts_two_measured_compiles() {
+        let measured_compile = std::time::Duration::from_secs(106);
+        let parakeet = super::ActiveEngineSelection::Parakeet {
+            model_name: "parakeet-tdt-0.6b-v3".to_string(),
+        };
+        let budget = super::transcription_watchdog_budget(Some(5_000))
+            + super::preparation_allowance(&parakeet, &TimeoutPolicy::Interactive);
+        assert!(budget > measured_compile * 2 + std::time::Duration::from_secs(60));
+        assert_eq!(
+            super::preparation_allowance(&parakeet, &TimeoutPolicy::Upload),
+            std::time::Duration::ZERO
+        );
     }
 }

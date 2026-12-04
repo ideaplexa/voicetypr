@@ -835,6 +835,11 @@ impl ParakeetManager {
         Ok(directory)
     }
 
+    /// True while a model load runs in the sidecar (a cold one is the Neural Engine compile).
+    pub fn is_loading_model(&self) -> bool {
+        self.client.is_loading_model()
+    }
+
     pub async fn load_model(&self, app: &AppHandle, model_name: &str) -> Result<(), ParakeetError> {
         self.load_model_with_cancel(app, model_name, None).await
     }
