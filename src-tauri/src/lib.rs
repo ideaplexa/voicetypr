@@ -1331,6 +1331,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             trigger::policy::check_recording_shortcut,
             list_shortcut_actions,
             get_supported_languages,
+            commands::speech_language::get_language_status,
             set_model_from_tray,
             update_tray_menu,
             get_tray_status,

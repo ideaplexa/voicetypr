@@ -188,13 +188,12 @@ describe("ModelsTab", () => {
     });
   });
 
-  it("resets language for an English-only native model", async () => {
+  it("keeps the user's spoken language when an English-only model is picked", async () => {
     render(<ModelsTab />);
     await capturedOnSelect("parakeet-unified-640ms");
     expect(mockUpdateSettings).toHaveBeenCalledWith({
       current_model: "parakeet-unified-640ms",
       current_model_engine: "parakeet",
-      speech_language: "en",
     });
   });
 });
