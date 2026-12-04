@@ -198,10 +198,19 @@ impl StartRequest<'_> {
             {
                 return Ok(None);
             }
+            // A new start supersedes an in-flight kept retry, settling its phase.
+            super::kept::cancel_active_retry_owned(app);
+            // Only a settled phase admits Starting; check before the take changes
+            // so a busy take is never made stale by a start that loses.
+            if !matches!(
+                state.get_current_state(),
+                RecordingState::Idle | RecordingState::Error
+            ) {
+                return Ok(None);
+            }
             if state.get_current_state() == RecordingState::Error {
                 crate::update_recording_state(app, RecordingState::Idle, Some("recover".into()));
             }
-            super::kept::cancel_active_retry_owned(app);
             state
                 .pointer_recording
                 .store(source.is_toggle(), std::sync::atomic::Ordering::SeqCst);
