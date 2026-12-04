@@ -13,7 +13,11 @@ pub async fn toggle_recording(
     if source == StartSource::Hotkey {
         use tauri::Manager;
         let state = app.state::<crate::AppState>();
-        if !crate::recording::hotkeys::claim_toggle_window(&state) {
+        if crate::recording::hotkeys::claim_toggle_window(
+            &state,
+            crate::recording::hotkeys::PressRoute::InWindow,
+        ) != crate::recording::hotkeys::PressClaim::Won
+        {
             log::info!("Toggle: in-app hotkey ignored; this press was already handled");
             return Ok(ToggleRoute::NoChange);
         }

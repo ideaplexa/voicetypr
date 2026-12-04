@@ -66,7 +66,7 @@ pub struct AppState {
     pub license_cache: Arc<tokio::sync::RwLock<crate::commands::license::RuntimeLicenseCache>>,
     pub license_validation_lock: Arc<tokio::sync::Mutex<()>>,
     pub pill_event_queue: Arc<Mutex<Vec<QueuedPillEvent>>>,
-    pub last_toggle_press: Arc<Mutex<Option<Instant>>>,
+    pub(crate) last_toggle_press: Arc<Mutex<crate::recording::hotkeys::LastTogglePress>>,
     pub last_escape_press: Arc<Mutex<Option<crate::recording::escape_handler::EscapePress>>>,
     pub recording_app_context: Arc<Mutex<Option<ContextHint>>>,
     recording_app_context_take: Mutex<Option<TakeId>>,

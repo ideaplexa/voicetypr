@@ -27,15 +27,19 @@ fn handle_toggle_mode(app: &tauri::AppHandle, app_state: &AppState, event_state:
     }
     // Claim the press before the First try sees it, so a press the in-window
     // route already took never reaches the try a second time.
-    let claimed = claim_toggle_window(app_state);
+    let claim = claim_toggle_window(app_state, PressRoute::Hook);
     if super::onboarding_try::step_in_front(app) {
-        if claimed {
+        if claim == PressClaim::Won {
             super::onboarding_try::claim_hotkey(app, KeyPhase::Pressed);
         }
         return;
     }
 
-    if !claimed {
+    if claim == PressClaim::OtherRoute {
+        log::debug!("Toggle: press already handled in the window");
+        return;
+    }
+    if claim == PressClaim::Repeat {
         log::info!("Toggle: Throttling hotkey press (too fast)");
         crate::outcome::present_now(
             app,
@@ -120,24 +124,54 @@ fn handle_toggle_mode(app: &tauri::AppHandle, app_state: &AppState, event_state:
 
 const TOGGLE_WINDOW: std::time::Duration = std::time::Duration::from_millis(300);
 
+/// Which route heard a press: the native hook, or the main window's in-app fallback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PressRoute {
+    Hook,
+    InWindow,
+}
+
+/// The press that last claimed the toggle window, and the route that heard it.
+pub(crate) type LastTogglePress = Option<(std::time::Instant, PressRoute)>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PressClaim {
+    /// This press toggles.
+    Won,
+    /// The same route pressed again inside the window: a real second press, throttled.
+    Repeat,
+    /// The other route already took this press: the same press, dropped silently.
+    OtherRoute,
+}
+
 /// One press, one toggle: the native hotkey and the main window's in-app
 /// fallback claim the same window, so a press both of them see toggles once.
-pub(crate) fn claim_toggle_window(app_state: &AppState) -> bool {
+pub(crate) fn claim_toggle_window(app_state: &AppState, route: PressRoute) -> PressClaim {
     match app_state.last_toggle_press.lock() {
-        Ok(mut last_press) => claim_toggle_at(&mut last_press, std::time::Instant::now()),
+        Ok(mut last_press) => claim_toggle_at(&mut last_press, std::time::Instant::now(), route),
         Err(e) => {
             log::error!("Failed to lock last_toggle_press: {}", e);
-            true
+            PressClaim::Won
         }
     }
 }
 
-fn claim_toggle_at(last_press: &mut Option<std::time::Instant>, now: std::time::Instant) -> bool {
-    if last_press.is_some_and(|last| now.duration_since(last) < TOGGLE_WINDOW) {
-        return false;
+fn claim_toggle_at(
+    last_press: &mut LastTogglePress,
+    now: std::time::Instant,
+    route: PressRoute,
+) -> PressClaim {
+    if let Some((last, last_route)) = *last_press {
+        if now.duration_since(last) < TOGGLE_WINDOW {
+            return if last_route == route {
+                PressClaim::Repeat
+            } else {
+                PressClaim::OtherRoute
+            };
+        }
     }
-    *last_press = Some(now);
-    true
+    *last_press = Some((now, route));
+    PressClaim::Won
 }
 
 fn claim_toggle_press(toggle_key_held: &AtomicBool) -> bool {
@@ -197,7 +231,9 @@ fn handle_ptt_mode(
     event_state: KeyPhase,
 ) {
     if super::onboarding_try::step_in_front(app) {
-        if !matches!(event_state, KeyPhase::Pressed) || claim_toggle_window(app_state) {
+        if !matches!(event_state, KeyPhase::Pressed)
+            || claim_toggle_window(app_state, PressRoute::Hook) == PressClaim::Won
+        {
             super::onboarding_try::claim_hotkey(app, event_state);
         }
         return;
@@ -500,17 +536,54 @@ pub(crate) fn dispatch_action(
 mod tests {
     #[test]
     fn a_press_seen_by_both_routes_toggles_once() {
+        use super::{PressClaim, PressRoute};
         let start = std::time::Instant::now();
         let mut last = None;
-        assert!(super::claim_toggle_at(&mut last, start));
-        assert!(!super::claim_toggle_at(
-            &mut last,
-            start + std::time::Duration::from_millis(40)
-        ));
-        assert!(super::claim_toggle_at(
-            &mut last,
-            start + std::time::Duration::from_millis(340)
-        ));
+        assert_eq!(
+            super::claim_toggle_at(&mut last, start, PressRoute::Hook),
+            PressClaim::Won
+        );
+        assert_ne!(
+            super::claim_toggle_at(
+                &mut last,
+                start + std::time::Duration::from_millis(40),
+                PressRoute::InWindow
+            ),
+            PressClaim::Won
+        );
+        assert_eq!(
+            super::claim_toggle_at(
+                &mut last,
+                start + std::time::Duration::from_millis(340),
+                PressRoute::Hook
+            ),
+            PressClaim::Won
+        );
+    }
+
+    #[test]
+    fn the_other_routes_copy_of_a_press_is_silent_and_a_real_second_press_is_throttled() {
+        use super::{PressClaim, PressRoute};
+        let start = std::time::Instant::now();
+        let at = |ms| start + std::time::Duration::from_millis(ms);
+        for (first, second) in [
+            (PressRoute::InWindow, PressRoute::Hook),
+            (PressRoute::Hook, PressRoute::InWindow),
+        ] {
+            let mut last = None;
+            assert_eq!(
+                super::claim_toggle_at(&mut last, at(0), first),
+                PressClaim::Won
+            );
+            assert_eq!(
+                super::claim_toggle_at(&mut last, at(30), second),
+                PressClaim::OtherRoute
+            );
+            assert_eq!(
+                super::claim_toggle_at(&mut last, at(120), first),
+                PressClaim::Repeat
+            );
+        }
     }
 
     use super::{
