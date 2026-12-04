@@ -34,6 +34,21 @@ export function isOnboardingPrimaryId(id: string): boolean {
   return /^\+?\d+$/.test(n) && Number(n) <= 0xffffffff;
 }
 
+/** The lone-modifier recording row the primary-shortcut writer owns, as `replace_primary` in commands/shortcuts.rs finds it. */
+export function isOnboardingPrimaryRow(binding: ShortcutBinding): boolean {
+  return isOnboardingPrimaryId(binding.id) &&
+    (binding.action === "hold_to_record" || binding.action === "toggle_recording") &&
+    (binding.trigger_kind === "modifier_hold" || binding.trigger_kind === "isolated_tap");
+}
+
+/** The id `replace_primary` gives a new primary row: the base id, or the first free `-N` beside a row that holds it. */
+export function freeOnboardingPrimaryId(bindings: ShortcutBinding[]): string {
+  const taken = new Set(bindings.map((binding) => binding.id.trim()));
+  let id = ONBOARDING_PRIMARY_ID;
+  for (let suffix = 2; taken.has(id); suffix++) id = `${ONBOARDING_PRIMARY_ID}-${suffix}`;
+  return id;
+}
+
 /** Resolve the recording trigger and behavior that the user actually has active. */
 export function findActivePrimaryBinding(bindings: ShortcutBinding[]): ShortcutBinding | null {
   const eligible = bindings.filter((binding) =>
