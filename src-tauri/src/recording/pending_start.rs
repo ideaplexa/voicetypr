@@ -134,6 +134,16 @@ impl StartRequests {
     }
 
     /// Cleanup may run after interruption, but never against a replacement.
+    /// The current take and its phase, read together in the publication lock
+    /// so a stop never pairs one take's phase with another take's generation.
+    pub(crate) fn current_take(&self, state: &AppState) -> (u64, RecordingState) {
+        let _requests = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            audio::current_recording_generation(),
+            state.get_current_state(),
+        )
+    }
+
     pub(crate) fn with_current<T>(&self, generation: u64, work: impl FnOnce() -> T) -> Option<T> {
         let _requests = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if audio::recording_generation_is_stale(generation) {
@@ -198,10 +208,19 @@ impl StartRequest<'_> {
             {
                 return Ok(None);
             }
+            // A new start supersedes an in-flight kept retry, settling its phase.
+            super::kept::cancel_active_retry_owned(app);
+            // Only a settled phase admits Starting; check before the take changes
+            // so a busy take is never made stale by a start that loses.
+            if !matches!(
+                state.get_current_state(),
+                RecordingState::Idle | RecordingState::Error
+            ) {
+                return Ok(None);
+            }
             if state.get_current_state() == RecordingState::Error {
                 crate::update_recording_state(app, RecordingState::Idle, Some("recover".into()));
             }
-            super::kept::cancel_active_retry_owned(app);
             state
                 .pointer_recording
                 .store(source.is_toggle(), std::sync::atomic::Ordering::SeqCst);

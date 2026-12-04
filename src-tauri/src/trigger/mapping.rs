@@ -7,6 +7,7 @@ use keytrigger::{KeySpec, ModSet, Modifier, NamedKey, Side, TapKey, Trigger};
 use crate::commands::key_normalizer::normalize_shortcut_keys;
 use crate::commands::shortcuts::{
     ModifierKind, ShortcutAction, ShortcutBinding, ShortcutTrigger, SideKind, TriggerKind,
+    FALLBACK_PRIMARY,
 };
 
 /// Max single-press duration that still counts as an isolated tap.
@@ -22,6 +23,23 @@ pub fn is_engine_kind(binding: &ShortcutBinding) -> bool {
 
 /// Convert a binding to its `keytrigger::Trigger`, or `None` if required fields
 /// are missing or a combo string fails to parse.
+/// The trigger the engine installs for a row: the synthesized `escape-cancel`
+/// always sits on Escape, every other row on its own mapping.
+pub(crate) fn installed_trigger(binding: &ShortcutBinding) -> Option<Trigger> {
+    if binding.id == "escape-cancel" {
+        Some(island_escape_trigger())
+    } else {
+        to_trigger(binding)
+    }
+}
+
+pub(crate) fn island_escape_trigger() -> Trigger {
+    Trigger::Chord {
+        mods: ModSet::empty(),
+        key: KeySpec::Named(NamedKey::Escape),
+    }
+}
+
 pub fn to_trigger(binding: &ShortcutBinding) -> Option<Trigger> {
     match binding.trigger_kind {
         TriggerKind::Combo => parse_combo(&binding.shortcut).ok(),
@@ -132,6 +150,56 @@ pub(crate) fn same_shortcut(a: &str, b: &str) -> bool {
         (Ok(a), Ok(b)) => a == b,
         _ => normalize_shortcut_keys(a).eq_ignore_ascii_case(&normalize_shortcut_keys(b)),
     }
+}
+
+/// A stored primary combo wins over a lone-modifier binding only when it is set
+/// and the engine can install it. The engine planner and the Recording page's
+/// resolver both ask this, so they agree on which shortcut records.
+pub(crate) fn combo_is_authoritative(hotkey: &str) -> bool {
+    !hotkey.trim().is_empty() && parse_combo(hotkey).is_ok()
+}
+
+/// Ids the primary-shortcut writer mints for its lone-modifier row:
+/// `onboarding-primary-hold`, or `onboarding-primary-hold-N` when that id was taken.
+pub(crate) fn is_onboarding_primary_id(id: &str) -> bool {
+    let id = id.trim();
+    id == ONBOARDING_PRIMARY_ID
+        || id
+            .strip_prefix(ONBOARDING_PRIMARY_ID)
+            .and_then(|rest| rest.strip_prefix('-'))
+            .is_some_and(|n| n.parse::<u32>().is_ok())
+}
+
+pub(crate) const ONBOARDING_PRIMARY_ID: &str = "onboarding-primary-hold";
+
+/// Whether the default combo may stand in for a primary that cannot record.
+/// An empty hotkey always falls back. A malformed one falls back only when no
+/// enabled custom binding already uses the default chord, so the fallback
+/// never makes another action start recording too. The engine planner and the
+/// Recording page's resolver both ask this.
+pub(crate) fn fallback_primary_allowed(hotkey: &str, bindings: &[ShortcutBinding]) -> bool {
+    if hotkey.trim().is_empty() {
+        return true;
+    }
+    let fallback = parse_combo(FALLBACK_PRIMARY).ok();
+    !bindings.iter().any(|binding| {
+        binding.enabled && validate(binding).is_ok() && installed_trigger(binding) == fallback
+    })
+}
+
+/// An enabled lone-modifier recording binding the engine can install. The
+/// engine planner and the Recording page's resolver both ask this.
+pub(crate) fn records_as_lone_modifier(binding: &ShortcutBinding) -> bool {
+    binding.enabled
+        && matches!(
+            binding.action,
+            ShortcutAction::HoldToRecord | ShortcutAction::ToggleRecording
+        )
+        && matches!(
+            binding.trigger_kind,
+            TriggerKind::ModifierHold | TriggerKind::IsolatedTap
+        )
+        && validate(binding).is_ok()
 }
 
 pub(crate) fn parse_combo(shortcut: &str) -> Result<Trigger, String> {

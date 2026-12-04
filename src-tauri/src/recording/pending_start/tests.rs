@@ -203,7 +203,6 @@ async fn license_pending_start_is_retired_by_secure_input_even_after_exit() {
         .commit(|| panic!("late license readiness cannot construct a mic"))
         .is_none());
     assert!(!state.is_cancellation_requested());
-    assert!(!state.pending_stop_after_start.load(Ordering::SeqCst));
     assert!(state.pending_stop_requested.lock().unwrap().is_none());
 
     // A delayed notification must not retire a request made in the new route.

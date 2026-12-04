@@ -218,6 +218,32 @@ impl ParakeetManager {
         TranscriptionActiveGuard(&self.real_transcription_active)
     }
 
+    /// The transcribe request names its model so the sidecar decodes with it
+    /// even if another job loaded a different model, or the child was respawned.
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    fn transcribe_command(
+        definition: &ParakeetModelDefinition,
+        audio_path: &Path,
+        language: Option<String>,
+        translate: bool,
+        custom_vocabulary: Vec<ParakeetVocabularyTerm>,
+    ) -> ParakeetCommand {
+        ParakeetCommand::Transcribe {
+            audio_path: audio_path.to_string_lossy().to_string(),
+            model_id: Some(definition.id.to_string()),
+            model_version: Some(Self::model_version_for(definition).to_string()),
+            language,
+            translate_to_english: translate,
+            prompt: None,
+            use_word_timestamps: Some(true),
+            chunk_duration: None,
+            overlap_duration: None,
+            attention: None,
+            local_attention_context: None,
+            custom_vocabulary: (!custom_vocabulary.is_empty()).then_some(custom_vocabulary),
+        }
+    }
+
     fn model_version_for(definition: &ParakeetModelDefinition) -> &'static str {
         match definition.kind {
             ParakeetModelKind::TdtV2 => "v2",
@@ -809,6 +835,11 @@ impl ParakeetManager {
         Ok(directory)
     }
 
+    /// True while a model load runs in the sidecar (a cold one is the Neural Engine compile).
+    pub fn is_loading_model(&self) -> bool {
+        self.client.is_loading_model()
+    }
+
     pub async fn load_model(&self, app: &AppHandle, model_name: &str) -> Result<(), ParakeetError> {
         self.load_model_with_cancel(app, model_name, None).await
     }
@@ -1092,21 +1123,20 @@ impl ParakeetManager {
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
         {
+            let Some(definition) = self.get_model_definition(model_name) else {
+                return Err(ParakeetError::SpawnError(format!(
+                    "Unknown Parakeet model: {model_name}"
+                )));
+            };
             let _active_guard = self.mark_real_transcription_active();
             let inference_start = Instant::now();
-            let command = ParakeetCommand::Transcribe {
-                audio_path: audio_path.to_string_lossy().to_string(),
-                language: options.language,
-                translate_to_english: options.translate,
-                prompt: None,
-                use_word_timestamps: Some(true),
-                chunk_duration: None,
-                overlap_duration: None,
-                attention: None,
-                local_attention_context: None,
-                custom_vocabulary: (!options.custom_vocabulary.is_empty())
-                    .then_some(options.custom_vocabulary),
-            };
+            let command = Self::transcribe_command(
+                definition,
+                &audio_path,
+                options.language,
+                options.translate,
+                options.custom_vocabulary,
+            );
 
             let result = self
                 .send_command_with_progress_and_cancel(
@@ -1238,6 +1268,27 @@ mod tests {
     use std::fs;
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     use tempfile::TempDir;
+
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    #[test]
+    fn transcribe_names_the_same_model_as_its_load() {
+        for definition in AVAILABLE_MODELS.iter() {
+            let command = ParakeetManager::transcribe_command(
+                definition,
+                std::path::Path::new("take.wav"),
+                None,
+                false,
+                Vec::new(),
+            );
+            let json = serde_json::to_value(&command).unwrap();
+            assert_eq!(json["type"], "transcribe");
+            assert_eq!(json["model_id"], definition.id);
+            assert_eq!(
+                json["model_version"],
+                ParakeetManager::model_version_for(definition)
+            );
+        }
+    }
 
     #[test]
     fn switched_selection_skips_preload_without_a_failure() {

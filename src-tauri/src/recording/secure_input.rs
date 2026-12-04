@@ -306,7 +306,6 @@ mod tests {
         assert!(!second.unwrap().enabled);
         assert!(!permit.is_current(app.handle()));
         assert!(capture_interrupt.is_interrupted());
-        assert!(!state.pending_stop_after_start.load(Ordering::SeqCst));
         assert!(state.pending_stop_requested.lock().unwrap().is_none());
         // Model returning from a blocked settings/remote lookup. Even a latch
         // not yet attached to a worker must not authorize mic construction.

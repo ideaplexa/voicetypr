@@ -94,6 +94,9 @@ pub enum Note {
     CommandSkipped {
         reason: crate::insertion::voice_keys::SkipReason,
     },
+    /// macOS is compiling Parakeet for the Neural Engine; the take waits and is kept.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    ParakeetPreparing,
 }
 /// The `dictation-note` wire shape. Only `crate::outcome` sends it.
 #[derive(Clone, Serialize)]
@@ -379,6 +382,7 @@ mod tests {
             Note::CommandSkipped {
                 reason: crate::insertion::voice_keys::SkipReason::TypedSince,
             },
+            Note::ParakeetPreparing,
         ] {
             let value = serde_json::to_value(NoteEvent {
                 generation: 42,

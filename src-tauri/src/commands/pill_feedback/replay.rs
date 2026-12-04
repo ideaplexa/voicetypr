@@ -96,6 +96,12 @@ pub(super) fn revalidate(
             {
                 continue;
             }
+            if event == "dictation-note"
+                && payload["kind"] == "parakeet_preparing"
+                && state != RecordingState::Transcribing
+            {
+                continue;
+            }
         }
         if seen.insert((family, key)) {
             replay.push((event, payload));

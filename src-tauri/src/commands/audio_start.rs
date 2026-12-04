@@ -307,9 +307,10 @@ pub(super) fn update_state(
     next: RecordingState,
     error: Option<String>,
 ) {
-    app.state::<AppState>()
-        .pending_start
-        .with_current(generation, || {
-            crate::update_recording_state(app, next, error);
-        });
+    crate::state::app_state::update_recording_state_for(
+        app,
+        Some(crate::recording::take::TakeId::new(generation)),
+        next,
+        error,
+    );
 }

@@ -104,7 +104,7 @@ async fn recover<R: RecordingRuntime>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::AtomicU64;
     use std::sync::Arc;
 
     type App = tauri::App<tauri::test::MockRuntime>;
@@ -112,7 +112,7 @@ mod tests {
     struct Take {
         app: App,
         generation: u64,
-        stop_in_flight: Arc<AtomicBool>,
+        stop_in_flight: Arc<AtomicU64>,
         _root: tempfile::TempDir,
     }
 
@@ -145,7 +145,8 @@ mod tests {
         }
 
         fn finalizer(&self) -> TakeFinalizer<tauri::test::MockRuntime> {
-            let stop = StopInFlightGuard::try_acquire(self.stop_in_flight.clone()).unwrap();
+            let stop = StopInFlightGuard::try_acquire(self.stop_in_flight.clone(), self.generation)
+                .unwrap();
             TakeFinalizer::arm(self.app.handle(), self.generation, stop)
         }
 
@@ -155,10 +156,7 @@ mod tests {
 
         fn settles(&self) {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while self
-                .stop_in_flight
-                .load(std::sync::atomic::Ordering::SeqCst)
-            {
+            while StopInFlightGuard::is_held(&self.stop_in_flight) {
                 assert!(std::time::Instant::now() < deadline, "recovery never ran");
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
@@ -210,9 +208,7 @@ mod tests {
         take.finalizer().settled();
 
         assert_eq!(take.state(), RecordingState::Stopping);
-        assert!(!take
-            .stop_in_flight
-            .load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!StopInFlightGuard::is_held(&take.stop_in_flight));
         assert!(take_notices().is_empty());
     }
 

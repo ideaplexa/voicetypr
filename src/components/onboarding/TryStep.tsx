@@ -134,7 +134,7 @@ export function TryStep({
           <p className="flex-1">{problem}</p>
           <SecondaryButton
             onClick={() => {
-              if (!holdToTalk) return void start();
+              if (!holdToTalk) return void start("click");
               dismissProblem();
               document.getElementById("try-hold")?.focus();
             }}
@@ -162,14 +162,14 @@ export function TryStep({
         holdToTalk ? (
           <QuietButton
             id="try-hold"
-            onPointerDown={() => void start()}
+            onPointerDown={() => void start("click")}
             onPointerUp={() => void stop()}
             onPointerCancel={() => void stop()}
             onPointerLeave={() => { if (listening) void stop(); }}
             onKeyDown={(event) => {
               if ((event.key === " " || event.key === "Enter") && !event.repeat) {
                 event.preventDefault();
-                void start();
+                void start("click");
               }
             }}
             onKeyUp={(event) => { if (event.key === " " || event.key === "Enter") void stop(); }}
@@ -177,7 +177,7 @@ export function TryStep({
             Or press and hold here
           </QuietButton>
         ) : (
-          <QuietButton onClick={() => void (listening ? stop() : start())}>Or click here to talk</QuietButton>
+          <QuietButton onClick={() => void (listening ? stop() : start("click"))}>Or click here to talk</QuietButton>
         )
       ) : null}
       <PillPreview appIcon={appIcon} state={working ? "transcribing" : "listening"} scale={1.3} />

@@ -361,9 +361,12 @@ mod tests {
             normalize_speech_language_for_model("parakeet", "parakeet-tdt-0.6b-v2", "fr"),
             "en"
         );
+        // Windows x64 runs Parakeet through ONNX, which detects the language
+        // itself: a multilingual model is handed the choice and ignores it.
+        let detects = cfg!(all(target_os = "windows", target_arch = "x86_64"));
         assert_eq!(
             normalize_speech_language_for_model("parakeet", "parakeet-tdt-0.6b-v3", "ja"),
-            "en"
+            if detects { "ja" } else { "en" }
         );
         assert_eq!(
             normalize_speech_language_for_model("parakeet", "parakeet-tdt-0.6b-v3", "fr"),
@@ -371,7 +374,7 @@ mod tests {
         );
         assert_eq!(
             normalize_speech_language_for_model("parakeet", "nemotron-multilingual-1120ms", "sw"),
-            "en"
+            if detects { "sw" } else { "en" }
         );
         assert_eq!(
             normalize_speech_language_for_model("parakeet", "nemotron-multilingual-1120ms", "pl"),
