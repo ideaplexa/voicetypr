@@ -633,6 +633,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     // A retry may confirm a held note's take without changing the recording UI.
     note(value: DictationNote, recordingGeneration = machine.recording ? machine.takeGeneration : undefined) {
       if (value.kind === 'mic_silent_live' && value.generation !== recordingGeneration) return;
+      if (value.kind === 'parakeet_preparing' && machine.state !== 'transcribing') return;
       if (machine.observeGeneration(value.generation)) this.feedback(noteCard(value), false);
     },
     tooShort(value: RecordingTooShort) { if (machine.observeGeneration(value.generation)) this.feedback(shortCard(value)); },

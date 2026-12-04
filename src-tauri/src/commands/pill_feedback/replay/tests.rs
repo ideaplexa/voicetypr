@@ -103,6 +103,24 @@ fn flush_drops_live_warning_after_take_ends_but_keeps_it_while_recording() {
 }
 
 #[test]
+fn flush_replays_preparing_only_while_its_take_is_transcribing() {
+    let queued = vec![note(7, "parakeet_preparing")];
+    for state in [
+        RecordingState::Idle,
+        RecordingState::Starting,
+        RecordingState::Recording,
+        RecordingState::Stopping,
+        RecordingState::Error,
+    ] {
+        assert!(revalidate(queued.clone(), 7, state, None, &[]).is_empty());
+    }
+    assert_eq!(
+        revalidate(queued.clone(), 7, RecordingState::Transcribing, None, &[]),
+        queued
+    );
+}
+
+#[test]
 fn flush_cannot_replay_a_withdrawn_live_warning() {
     let mut queued = vec![note(7, "mic_silent_live"), note(7, "mic_silent")];
     super::super::withdraw_queued_live_mic_silent(&mut queued, 7, false, &AtomicBool::new(true));
