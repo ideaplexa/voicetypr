@@ -9,16 +9,26 @@
 //! - The C hook callback cannot capture Rust state, so per-thread state (the
 //!   event `Sender` and the down-key set for repeat detection) lives in a
 //!   `thread_local` set on the pump thread.
-//! - There is NO timeout-disabled notification on Windows (unlike macOS); the
-//!   tiny callback keeps us under `LowLevelHooksTimeout`. A host-side health
-//!   check can restart the thread if needed.
+//! - A key-up can be lost (lock screen, UAC, secure desktop). When a key-down
+//!   arrives for a key the hook still has as down, it asks `GetAsyncKeyState`
+//!   about that one key; if the OS had it up, the hook reports the missed
+//!   key-up and treats the press as fresh (`vk::classify_key_down`). Known
+//!   gaps: a lost key-up of a held key that is never pressed again leaves its
+//!   hold active until the next event on that key; a lost key-up of a key whose
+//!   press the hook swallowed is not checked (the OS never saw it down), so the
+//!   first later press counts as a repeat; and `GetAsyncKeyState` also reads
+//!   "up" when it cannot see the key (another desktop, UIPI), which would turn
+//!   a real repeat into a missed key-up plus a new press.
+//! - There is NO timeout-disabled notification on Windows (unlike macOS);
+//!   keep the callback tiny to stay under `LowLevelHooksTimeout`. A silently
+//!   removed hook is not detected. If the pump itself ends, `run` returns, the
+//!   engine reports the source as exited, and the host restarts it once.
 //!
 //! NOTE: cfg(windows)-only; verified by CI compilation + manual smoke (this repo
 //! cannot run Windows runtime tests on macOS).
 
 use std::cell::RefCell;
-use std::collections::HashSet;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
@@ -26,13 +36,14 @@ use arc_swap::ArcSwap;
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
     UnhookWindowsHookEx, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PM_NOREMOVE,
     WH_KEYBOARD_LL, WM_KEYDOWN, WM_QUIT, WM_SYSKEYDOWN,
 };
 
-use super::vk::{map_modifier_vk, should_consume_keydown};
+use super::vk::{classify_key_down, map_modifier_vk, should_consume_keydown, KeyBits, KeyDown};
 use crate::engine::{ConsumeSet, KeyEventSource, Msg, ReadySignal};
 use crate::types::{KeySpec, ModSet, Modifier, NamedKey, RawKeyEvent, Side};
 
@@ -40,7 +51,10 @@ struct HookState {
     tx: Sender<Msg>,
     /// Currently-down virtual-key codes, for autorepeat detection (LL hooks do
     /// not flag repeats).
-    down: HashSet<u32>,
+    down: KeyBits,
+    /// Down keys whose press the hook swallowed: the OS never recorded them
+    /// as down, so their state is not checked until a repeat passes through.
+    swallowed: KeyBits,
     /// Lock-free consume set shared with the matcher's binding set; the hook
     /// consults it (no lock) to decide whether to swallow a key-down.
     consume: Arc<ArcSwap<ConsumeSet>>,
@@ -53,12 +67,15 @@ thread_local! {
 pub struct WinKeyboardHook {
     /// Pump-thread id, set once the queue exists; 0 until ready / after stop.
     thread_id: AtomicU32,
+    /// Sticky stop request, for a stop that arrives before `thread_id` is set.
+    stop_requested: AtomicBool,
 }
 
 impl WinKeyboardHook {
     pub fn new() -> Self {
         Self {
             thread_id: AtomicU32::new(0),
+            stop_requested: AtomicBool::new(false),
         }
     }
 }
@@ -69,7 +86,8 @@ impl KeyEventSource for WinKeyboardHook {
         HOOK_STATE.with(|s| {
             *s.borrow_mut() = Some(HookState {
                 tx: tx.clone(),
-                down: HashSet::new(),
+                down: KeyBits::default(),
+                swallowed: KeyBits::default(),
                 consume: consume_for_hook,
             });
         });
@@ -81,6 +99,12 @@ impl KeyEventSource for WinKeyboardHook {
         }
         self.thread_id
             .store(unsafe { GetCurrentThreadId() }, Ordering::SeqCst);
+        if self.stop_requested.load(Ordering::SeqCst) {
+            self.thread_id.store(0, Ordering::SeqCst);
+            HOOK_STATE.with(|s| *s.borrow_mut() = None);
+            ready.err("stopped before the hook was installed");
+            return;
+        }
 
         let hook =
             match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook_proc), None, 0) } {
@@ -101,6 +125,9 @@ impl KeyEventSource for WinKeyboardHook {
         loop {
             let result = unsafe { GetMessageW(&mut msg, None, 0, 0) };
             if result.0 <= 0 {
+                if result.0 < 0 {
+                    log::warn!("keytrigger: hook message pump failed");
+                }
                 break; // 0 = WM_QUIT, -1 = error
             }
         }
@@ -113,10 +140,13 @@ impl KeyEventSource for WinKeyboardHook {
     }
 
     fn request_stop(&self) {
+        self.stop_requested.store(true, Ordering::SeqCst);
         let id = self.thread_id.load(Ordering::SeqCst);
         if id != 0 {
-            unsafe {
-                let _ = PostThreadMessageW(id, WM_QUIT, WPARAM(0), LPARAM(0));
+            let posted = unsafe { PostThreadMessageW(id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+            if posted.is_err() {
+                // The engine's join is bounded; it gives up on this thread.
+                log::warn!("keytrigger: could not post the hook pump's quit message");
             }
         }
     }
@@ -157,13 +187,38 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
             let vk = kb.vkCode;
             HOOK_STATE.with(|s| {
                 if let Some(state) = s.borrow_mut().as_mut() {
+                    let (key, side) = map_vk(vk, kb.scanCode, kb.flags.0);
                     let is_repeat = if down {
-                        !state.down.insert(vk)
+                        let held = state.down.contains(vk);
+                        let swallowed = state.swallowed.contains(vk);
+                        match classify_key_down(held, swallowed, || unsafe {
+                            GetAsyncKeyState(vk as i32) < 0
+                        }) {
+                            KeyDown::Fresh => {
+                                state.down.insert(vk);
+                                false
+                            }
+                            KeyDown::Repeat => {
+                                // Repeats are never swallowed: from here the
+                                // OS tracks this key too.
+                                state.swallowed.remove(vk);
+                                true
+                            }
+                            KeyDown::MissedUp => {
+                                let _ = state.tx.send(Msg::Raw(RawKeyEvent {
+                                    key,
+                                    side,
+                                    down: false,
+                                    is_repeat: false,
+                                }));
+                                false
+                            }
+                        }
                     } else {
-                        state.down.remove(&vk);
+                        state.down.remove(vk);
+                        state.swallowed.remove(vk);
                         false
                     };
-                    let (key, side) = map_vk(vk, kb.scanCode, kb.flags.0);
                     let _ = state.tx.send(Msg::Raw(RawKeyEvent {
                         key,
                         side,
@@ -191,6 +246,7 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
                         crate::note_text_key_down();
                     }
                     if consumed {
+                        state.swallowed.insert(vk);
                         let _ = state
                             .tx
                             .send(Msg::Control(crate::engine::Control::ChordMatched));
@@ -363,20 +419,20 @@ fn map_vk(vk: u32, scan_code: u32, flags: u32) -> (KeySpec, Option<Side>) {
     }
 }
 
-/// Derive the side-agnostic [`ModSet`] currently held from the set of down
-/// virtual-key codes (the LL hook reports side-specific modifier vks).
-fn modset_from_down(down: &HashSet<u32>) -> ModSet {
+/// Derive the side-agnostic [`ModSet`] currently held from the down keys.
+fn modset_from_down(down: &KeyBits) -> ModSet {
+    let held = |vks: &[u32]| vks.iter().any(|vk| down.contains(*vk));
     let mut m = ModSet::empty();
-    if down.contains(&0x10) || down.contains(&0xA0) || down.contains(&0xA1) {
+    if held(&[0x10, 0xA0, 0xA1]) {
         m.insert(Modifier::Shift);
     }
-    if down.contains(&0x11) || down.contains(&0xA2) || down.contains(&0xA3) {
+    if held(&[0x11, 0xA2, 0xA3]) {
         m.insert(Modifier::Control);
     }
-    if down.contains(&0x12) || down.contains(&0xA4) || down.contains(&0xA5) {
+    if held(&[0x12, 0xA4, 0xA5]) {
         m.insert(Modifier::Alt);
     }
-    if down.contains(&0x5B) || down.contains(&0x5C) {
+    if held(&[0x5B, 0x5C]) {
         m.insert(Modifier::Meta);
     }
     m

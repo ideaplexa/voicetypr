@@ -1,8 +1,5 @@
 use crate::audio::device_watcher::try_start_device_watcher_if_ready;
 use crate::commands::first_week::{load_first_week, FirstWeekProgress};
-use crate::commands::key_normalizer::{
-    normalize_shortcut_keys, validate_key_combination_allowing_safe_single_key,
-};
 use crate::commands::remote::{resolve_shareable_model_config, save_remote_settings};
 use crate::commands::shortcuts;
 use crate::commands::updater::{UpdateChannel, UPDATE_CHANNEL_EXPLICIT_KEY};
@@ -19,7 +16,7 @@ use tauri::async_runtime::Mutex as AsyncMutex;
 /// Generation counter for tray menu updates to prevent race conditions.
 /// Each update increments this and checks if it's still current before applying.
 static TRAY_MENU_GENERATION: AtomicU64 = AtomicU64::new(0);
-static SETTINGS_SAVE_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
+pub(crate) static SETTINGS_SAVE_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
@@ -35,6 +32,8 @@ pub const TRANSCRIPTION_TASK_TRANSLATE_TO_ENGLISH: &str = "translate_to_english"
 pub const FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT: &str = "same_as_transcript";
 pub const TRANSCRIPTION_MODE_REGULAR: &str = "regular";
 pub const TRANSCRIPTION_MODE_LIVE_PREVIEW: &str = "live_preview";
+pub const DEFAULT_WHISPER_SPEED_MODE: bool =
+    cfg!(all(target_os = "macos", target_arch = "aarch64"));
 
 pub(crate) async fn persist_settings_and_invalidate<F, M>(
     app: &AppHandle,
@@ -78,7 +77,7 @@ pub(crate) async fn persist_generic_settings<R: tauri::Runtime>(
     crate::cloud_stt::migrate_soniox_model(store);
     if let Err(error) = store.save() {
         // Reload remains inside the same consent transaction.
-        let _ = store.reload();
+        crate::trigger::policy::reload_settings_store(store);
         return Err(error.to_string());
     }
     crate::commands::ai_lifecycle::invalidate();
@@ -158,7 +157,7 @@ pub struct Settings {
     #[serde(default = "default_transcription_acceleration")]
     pub transcription_acceleration: String,
     // Whisper context-load speed optimization. Only applied on Apple-Silicon Metal.
-    #[serde(default)]
+    #[serde(default = "default_whisper_speed_mode")]
     pub whisper_speed_mode: bool,
     // Product-facing streaming preview mode: "regular" | "live_preview"
     #[serde(default = "default_transcription_mode")]
@@ -219,7 +218,7 @@ impl Default for Settings {
             save_failed_recordings: true,
             recording_retention_days: Some(30), // Default cleanup period when saving is enabled
             transcription_acceleration: "auto".to_string(),
-            whisper_speed_mode: false,
+            whisper_speed_mode: DEFAULT_WHISPER_SPEED_MODE,
             transcription_mode: TRANSCRIPTION_MODE_REGULAR.to_string(),
             transcript_paragraphs: true,
             transcript_remove_fillers: false,
@@ -286,6 +285,27 @@ fn default_transcription_acceleration() -> String {
     "auto".to_string()
 }
 
+fn default_whisper_speed_mode() -> bool {
+    DEFAULT_WHISPER_SPEED_MODE
+}
+
+pub(crate) const WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED: &str =
+    "whisper_speed_mode_default_on_migrated";
+
+/// One-time switch of existing installs to the speed-mode default. Returns
+/// whether the store changed; later user choices are never overridden.
+pub(crate) fn migrate_whisper_speed_mode_default_on<R: tauri::Runtime>(
+    store: &tauri_plugin_store::Store<R>,
+    platform_default: bool,
+) -> bool {
+    if !platform_default || store.get(WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED).is_some() {
+        return false;
+    }
+    store.set("whisper_speed_mode", json!(true));
+    store.set(WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED, json!(true));
+    true
+}
+
 fn default_transcription_mode() -> String {
     TRANSCRIPTION_MODE_REGULAR.to_string()
 }
@@ -313,7 +333,7 @@ pub(crate) fn read_whisper_speed_mode(app: &AppHandle) -> bool {
         .ok()
         .and_then(|store| store.get("whisper_speed_mode"))
         .and_then(|value| value.as_bool())
-        .unwrap_or(false)
+        .unwrap_or(DEFAULT_WHISPER_SPEED_MODE)
 }
 
 pub fn normalize_transcription_mode(value: Option<&str>) -> String {
@@ -683,7 +703,7 @@ pub async fn get_settings(app: AppHandle) -> Result<Settings, String> {
         whisper_speed_mode: store
             .get("whisper_speed_mode")
             .and_then(|v| v.as_bool())
-            .unwrap_or_else(|| Settings::default().whisper_speed_mode),
+            .unwrap_or(DEFAULT_WHISPER_SPEED_MODE),
         transcription_mode: normalize_transcription_mode(
             store
                 .get("transcription_mode")
@@ -819,45 +839,22 @@ pub async fn save_settings(
         normalize_transcription_mode(Some(&settings.transcription_mode));
     let normalized_update_channel = UpdateChannel::from_stored(Some(&settings.update_channel));
 
-    let normalized_hotkey = normalize_shortcut_keys(&settings.hotkey);
-    if !normalized_hotkey.is_empty() {
-        validate_key_combination_allowing_safe_single_key(&normalized_hotkey)
-            .map_err(|e| format!("Invalid hotkey: {}", e))?;
-        crate::trigger::mapping::parse_combo(&normalized_hotkey)
-            .map_err(|e| format!("Invalid hotkey '{}': {}", settings.hotkey, e))?;
-    }
-
     let app_state = app.state::<crate::AppState>();
-    let recording_mode = match settings.recording_mode.as_str() {
-        "push_to_talk" => crate::RecordingMode::PushToTalk,
-        _ => crate::RecordingMode::Toggle,
+    // Checked now, written only at the commit point below, so a save that fails
+    // before then never leaves recording keys staged in the shared store.
+    let next_recording_keys = |saved: &crate::trigger::policy::RecordingKeys| {
+        Ok(crate::trigger::policy::RecordingKeys {
+            hotkey: settings.hotkey.clone(),
+            recording_mode: settings.recording_mode.clone(),
+            use_different_ptt_key: settings.use_different_ptt_key,
+            ptt_hotkey: settings
+                .ptt_hotkey
+                .clone()
+                .or_else(|| saved.ptt_hotkey.clone()),
+            ..saved.clone()
+        })
     };
-
-    let ptt_hotkey_for_validation =
-        if recording_mode == crate::RecordingMode::PushToTalk && settings.use_different_ptt_key {
-            // A hold key equal to the primary is just the primary.
-            settings.ptt_hotkey.as_deref().filter(|value| {
-                !value.trim().is_empty()
-                    && !crate::trigger::mapping::same_shortcut(value, &settings.hotkey)
-            })
-        } else {
-            None
-        };
-    if let Some(ptt_hotkey) = ptt_hotkey_for_validation {
-        let normalized_ptt = normalize_shortcut_keys(ptt_hotkey);
-        validate_key_combination_allowing_safe_single_key(&normalized_ptt)
-            .map_err(|e| format!("Invalid push-to-talk hotkey: {}", e))?;
-        crate::trigger::mapping::parse_combo(&normalized_ptt)
-            .map_err(|e| format!("Invalid push-to-talk hotkey '{}': {}", ptt_hotkey, e))?;
-    }
-    shortcuts::validate_shortcut_settings(
-        shortcuts::load_shortcut_settings(&app)?,
-        &shortcuts::ExistingShortcutStrings {
-            primary_hotkey: Some(settings.hotkey.clone()),
-            ptt_hotkey: ptt_hotkey_for_validation.map(str::to_string),
-        },
-    )?;
-    store.set("hotkey", json!(settings.hotkey));
+    crate::trigger::policy::check_recording_keys_now(&app, next_recording_keys)?;
     store.set("current_model", json!(settings.current_model));
     store.set("current_model_engine", json!(settings.current_model_engine));
 
@@ -909,15 +906,6 @@ pub async fn save_settings(
         }
     }
 
-    // Save push-to-talk settings
-    store.set("recording_mode", json!(settings.recording_mode.clone()));
-    store.set(
-        "use_different_ptt_key",
-        json!(settings.use_different_ptt_key),
-    );
-    if let Some(ref ptt_hotkey) = settings.ptt_hotkey {
-        store.set("ptt_hotkey", json!(ptt_hotkey));
-    }
     store.set(
         "keep_transcription_in_clipboard",
         json!(settings.keep_transcription_in_clipboard),
@@ -1025,7 +1013,7 @@ pub async fn save_settings(
         }
         // Leave nothing half-applied in memory, such as the built-in Polish switch.
         if let Err(error) = save_remote_settings(&app, &remote_settings) {
-            let _ = store.reload();
+            crate::trigger::policy::reload_settings_store(&store);
             return Err(error);
         }
     }
@@ -1043,6 +1031,7 @@ pub async fn save_settings(
     }
 
     persist_generic_settings(&store).await?;
+    crate::trigger::policy::write_recording_keys(&app, next_recording_keys)?;
 
     crate::commands::shortcuts::sync_runtime_recording_mode(&app_state, &settings.recording_mode);
 
@@ -1238,52 +1227,14 @@ pub async fn set_global_shortcut(app: AppHandle, shortcut: String) -> Result<(),
         return Err("Invalid shortcut format".to_string());
     }
 
-    let normalized_shortcut = normalize_shortcut_keys(&shortcut);
-    if !normalized_shortcut.is_empty() {
-        validate_key_combination_allowing_safe_single_key(&normalized_shortcut)
-            .map_err(|e| format!("Invalid key combination: {}", e))?;
-        crate::trigger::mapping::parse_combo(&normalized_shortcut)
-            .map_err(|_| "Invalid shortcut format".to_string())?;
-    }
-
-    let store = app.store("settings").map_err(|e| {
-        log::error!("Failed to get settings store: {}", e);
-        "Failed to access settings store".to_string()
+    // Saves inside the writer lock; a failed save is rolled back there, so
+    // rebuild_engine_bindings cannot apply a change that was not persisted.
+    crate::trigger::policy::write_recording_keys(&app, |saved| {
+        Ok(crate::trigger::policy::RecordingKeys {
+            hotkey: shortcut,
+            ..saved.clone()
+        })
     })?;
-
-    let recording_mode = store
-        .get("recording_mode")
-        .and_then(|value| value.as_str().map(str::to_string))
-        .unwrap_or_else(|| "toggle".to_string());
-    let ptt_hotkey = if recording_mode == "push_to_talk"
-        && store
-            .get("use_different_ptt_key")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false)
-    {
-        store
-            .get("ptt_hotkey")
-            .and_then(|value| value.as_str().map(str::to_string))
-            .filter(|value| !value.trim().is_empty())
-    } else {
-        None
-    };
-
-    shortcuts::validate_shortcut_settings(
-        shortcuts::load_shortcut_settings(&app)?,
-        &shortcuts::ExistingShortcutStrings {
-            primary_hotkey: Some(shortcut.clone()),
-            ptt_hotkey,
-        },
-    )?;
-
-    store.set("hotkey", json!(shortcut));
-    if let Err(error) = store.save() {
-        // Discard the uncommitted hotkey so rebuild_engine_bindings cannot
-        // apply a change the user's save failed to persist.
-        let _ = store.reload();
-        return Err(format!("Failed to save settings: {}", error));
-    }
 
     crate::trigger::engine_host::rebuild_engine_bindings(&app);
     log::info!("Successfully updated global shortcut");

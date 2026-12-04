@@ -1,6 +1,7 @@
 import appIcon from "../../../src-tauri/icons/128x128@2x.png";
 import { PillPreview } from "@/components/discovery/PillPreview";
 import { FrameHeading, FrameKeys, PrimaryButton, QuietButton, SecondaryButton } from "@/components/onboarding/Frame";
+import { failureReason } from "@/components/onboarding/OfflinePreparationStatus";
 import type { PermissionStatus } from "@/components/onboarding/onboardingTypes";
 import { useFirstDictation, type FirstDictation } from "@/components/onboarding/useFirstDictation";
 import { isMacOS } from "@/lib/platform";
@@ -14,6 +15,8 @@ export interface TryDownload {
   /** Bytes, when known. */
   size: number | undefined;
   error: string | undefined;
+  /** Downloaded and being checked once before it can run. */
+  verifying: boolean;
   onRetry: () => void;
 }
 
@@ -53,12 +56,16 @@ export function TryStep({
   const micOff = microphone === "denied" || microphone === "restricted";
 
   if (waited) {
-    const percent = download?.progress === undefined ? (engineReady ? 100 : 0) : Math.round(download.progress);
+    const percent = download?.progress === undefined ? (engineReady || download?.verifying ? 100 : 0) : Math.round(download.progress);
     return (
       <section className="flex w-[560px] flex-col items-center gap-[30px]">
         <FrameHeading
           title="Almost ready"
-          line={download
+          line={download?.error
+            ? `${download.model} has to finish downloading before you can try it.`
+            : download?.verifying
+            ? `Checking ${download.model}. This happens once, and you can try it the moment it’s done.`
+            : download
             ? `${download.model} is still downloading. You can try it the moment it’s done.`
             : "Your engine isn’t connected yet. Go back to choose it again."}
         />
@@ -66,26 +73,29 @@ export function TryStep({
           <div className="flex flex-col gap-3 self-stretch rounded-2xl border border-border bg-card p-6">
             <div className="flex items-center">
               <span className="flex-1 text-base font-semibold text-foreground">{download.model}</span>
-              <span className="text-sm text-muted-foreground tabular-nums">
-                {download.size ? `${mb((download.size * percent) / 100)} of ${mb(download.size)} MB` : `${percent}%`}
-              </span>
+              {download.error ? null : (
+                <span className="text-sm text-muted-foreground tabular-nums">
+                  {download.size ? `${mb((download.size * percent) / 100)} of ${mb(download.size)} MB` : `${percent}%`}
+                </span>
+              )}
             </div>
-            <span
-              role="progressbar"
-              aria-label={`Downloading ${download.model}`}
-              aria-valuenow={percent}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              className="relative h-1.5 self-stretch overflow-hidden rounded-[3px] bg-border"
-            >
-              <span className="absolute inset-y-0 left-0 rounded-[3px] bg-sage" style={{ width: `${percent}%` }} />
-            </span>
             {download.error ? (
               <p role="alert" className="flex items-center justify-between gap-3 text-sm text-destructive">
-                The download stopped.
+                The download stopped. {failureReason(download.error)}
                 <SecondaryButton onClick={download.onRetry}>Retry</SecondaryButton>
               </p>
-            ) : null}
+            ) : (
+              <span
+                role="progressbar"
+                aria-label={`Downloading ${download.model}`}
+                aria-valuenow={percent}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                className="relative h-1.5 self-stretch overflow-hidden rounded-[3px] bg-border"
+              >
+                <span className="absolute inset-y-0 left-0 rounded-[3px] bg-sage" style={{ width: `${percent}%` }} />
+              </span>
+            )}
           </div>
         ) : null}
         <PrimaryButton disabled={!engineReady} onClick={() => setWaited(false)}>Try it</PrimaryButton>

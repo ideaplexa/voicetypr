@@ -1,3 +1,9 @@
+## 2.1.0-beta.13 (draft, not released)
+
+### Improvements
+
+* **Faster dictation on Apple Silicon Macs:** Whisper models now transcribe faster because Speed mode is on by default. This update turns it on even if it was off before. To turn it off, select a Whisper model, then go to Transcription → Whisper performance → Speed mode.
+
 ## 2.1.0-beta.12 (beta)
 
 ### Improvements

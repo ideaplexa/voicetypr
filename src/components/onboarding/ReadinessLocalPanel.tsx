@@ -47,6 +47,14 @@ const size = (bytes: number | undefined) => {
   return mb >= 1000 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
 };
 
+/** The on-device models the panel lists, recommended first. */
+export function shownLocalModels(localModelNames: string[], recommendedModel: string | undefined, models: Record<string, ModelInfo>) {
+  return [
+    ...localModelNames.filter((name) => name === recommendedModel),
+    ...localModelNames.filter((name) => name !== recommendedModel),
+  ].filter((name) => models[name] && isLocalModel(models[name]) && !(isMacOS && models[name].display_name === "Small (English)"));
+}
+
 /** 04 Choose a model: every on-device model, recommended first, its download as the control. */
 export function ReadinessLocalPanel({
   localModelNames,
@@ -65,10 +73,7 @@ export function ReadinessLocalPanel({
   isModelReady,
   onGpuToggle,
 }: ReadinessLocalPanelProps) {
-  const names = [
-    ...localModelNames.filter((name) => name === recommendedModel),
-    ...localModelNames.filter((name) => name !== recommendedModel),
-  ].filter((name) => models[name] && isLocalModel(models[name]) && !(isMacOS && models[name].display_name === "Small (English)"));
+  const names = shownLocalModels(localModelNames, recommendedModel, models);
   return (
     <div className="flex flex-col gap-3 self-stretch">
       <div role="radiogroup" aria-label="Model" className="flex flex-col overflow-hidden rounded-[14px] border border-border bg-card">

@@ -18,6 +18,7 @@ export function WhisperSpeedCard() {
           <Switch
             id="whisper-speed-mode"
             checked={settings?.whisper_speed_mode ?? false}
+            disabled={!settings}
             onCheckedChange={(checked) => {
               void updateSettings({ whisper_speed_mode: checked }).catch((error) => {
                 log.error("Failed to update Whisper speed mode:", error);

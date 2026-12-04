@@ -159,11 +159,21 @@ async fn island_action_inner(
             crate::commands::permissions::open_accessibility_settings()
         }
         _ => {
+            // The pill's Open carries the same pre-trial kind as the refusal, so the app answers alike.
+            let trial_not_started = matches!(action, IslandAction::OpenLicense)
+                && matches!(
+                    &*app.state::<AppState>().license_cache.read().await,
+                    crate::commands::license::RuntimeLicenseCache::Ready(cached)
+                        if cached.status.status == crate::license::LicenseState::None
+                );
             match action {
                 IslandAction::OpenLicense => app.emit_to(
                     "main",
                     "license-required",
-                    serde_json::json!({"action":"restore"}),
+                    serde_json::json!({
+                        "action": "restore",
+                        "kind": if trial_not_started { "trial_not_started" } else { "trial_ended" }
+                    }),
                 ),
                 IslandAction::OpenStorage => app.emit_to(
                     "main",

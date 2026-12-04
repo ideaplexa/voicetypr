@@ -12,7 +12,7 @@ use crate::commands::key_normalizer::{
 };
 use crate::AppState;
 
-const SHORTCUT_BINDINGS_KEY: &str = "shortcut_bindings";
+pub(crate) const SHORTCUT_BINDINGS_KEY: &str = "shortcut_bindings";
 const RETIRED_FORMATTING_SHORTCUTS_NOTICE_KEY: &str = "retired_formatting_shortcuts_notice_shown";
 
 pub const MAX_SINGLE_KEY_BINDINGS: usize = 5;
@@ -237,31 +237,34 @@ pub struct EffectivePrimaryShortcut {
     pub mode: &'static str,
 }
 
-fn active_native_primary(bindings: &[ShortcutBinding]) -> Option<&ShortcutBinding> {
-    let eligible = |binding: &&ShortcutBinding| {
-        binding.enabled
-            && matches!(
-                binding.action,
-                ShortcutAction::HoldToRecord | ShortcutAction::ToggleRecording
-            )
-            && matches!(
-                binding.trigger_kind,
-                TriggerKind::ModifierHold | TriggerKind::IsolatedTap
-            )
+/// The lone-modifier row that records when no combo is authoritative, with its
+/// index: the onboarding row first, then any other installable one.
+fn active_native_primary(bindings: &[ShortcutBinding]) -> Option<(usize, &ShortcutBinding)> {
+    let eligible = |(_, binding): &(usize, &ShortcutBinding)| {
+        crate::trigger::mapping::records_as_lone_modifier(binding)
     };
     bindings
         .iter()
+        .enumerate()
         .filter(eligible)
-        .find(|binding| binding.id == "onboarding-primary-hold")
-        .or_else(|| bindings.iter().find(eligible))
+        .find(|(_, binding)| crate::trigger::mapping::is_onboarding_primary_id(&binding.id))
+        .or_else(|| bindings.iter().enumerate().find(eligible))
 }
 
-fn effective_primary(
+/// Index of the row `effective_primary` shows as the primary, if a row is shown.
+fn effective_primary_index(hotkey: &str, bindings: &[ShortcutBinding]) -> Option<usize> {
+    if crate::trigger::mapping::combo_is_authoritative(hotkey) {
+        return None;
+    }
+    active_native_primary(bindings).map(|(index, _)| index)
+}
+
+pub(crate) fn effective_primary(
     hotkey: &str,
     recording_mode: &str,
     bindings: &[ShortcutBinding],
 ) -> EffectivePrimaryShortcut {
-    if !hotkey.trim().is_empty() {
+    if crate::trigger::mapping::combo_is_authoritative(hotkey) {
         return EffectivePrimaryShortcut {
             hotkey: Some(hotkey.to_string()),
             binding: None,
@@ -272,7 +275,7 @@ fn effective_primary(
             },
         };
     }
-    if let Some(binding) = active_native_primary(bindings) {
+    if let Some((_, binding)) = active_native_primary(bindings) {
         return EffectivePrimaryShortcut {
             hotkey: None,
             binding: Some(binding.clone()),
@@ -284,7 +287,8 @@ fn effective_primary(
         };
     }
     EffectivePrimaryShortcut {
-        hotkey: Some(FALLBACK_PRIMARY.to_string()),
+        hotkey: crate::trigger::mapping::fallback_primary_allowed(hotkey, bindings)
+            .then(|| FALLBACK_PRIMARY.to_string()),
         binding: None,
         mode: if recording_mode == "push_to_talk" {
             "hold"
@@ -334,11 +338,10 @@ fn replace_primary(
     request: &SetPrimaryRecordingShortcutRequest,
 ) -> Result<(String, String, ShortcutSettings), String> {
     let captured = effective_primary(hotkey, recording_mode, &settings.bindings);
+    let captured_index = effective_primary_index(hotkey, &settings.bindings);
     let mut next = settings.clone();
-    if let Some(id) = captured.binding.as_ref().map(|binding| &binding.id) {
-        if let Some(binding) = next.bindings.iter_mut().find(|binding| &binding.id == id) {
-            binding.enabled = false;
-        }
+    if let Some(binding) = captured_index.and_then(|index| next.bindings.get_mut(index)) {
+        binding.enabled = false;
     }
     let requested_mode = match request.mode {
         PrimaryShortcutMode::Hold => "push_to_talk",
@@ -370,31 +373,38 @@ fn replace_primary(
         PrimaryShortcutKind::BareModifier => {
             let modifier = parse_modifier(&request.value)?;
             // Reuse the intended record, including one disabled by a previous combo.
-            let reuse = captured
-                .binding
-                .as_ref()
-                .map(|binding| binding.id.clone())
-                .or_else(|| {
-                    next.bindings
-                        .iter()
-                        .find(|b| {
-                            b.id == "onboarding-primary-hold"
-                                && matches!(
-                                    b.action,
-                                    ShortcutAction::HoldToRecord | ShortcutAction::ToggleRecording
-                                )
-                                && matches!(
-                                    b.trigger_kind,
-                                    TriggerKind::ModifierHold | TriggerKind::IsolatedTap
-                                )
-                        })
-                        .map(|b| b.id.clone())
-                });
-            let id = reuse.unwrap_or_else(|| {
-                let mut id = "onboarding-primary-hold".to_string();
+            let reuse = captured_index.or_else(|| {
+                next.bindings.iter().position(|b| {
+                    crate::trigger::mapping::is_onboarding_primary_id(&b.id)
+                        && matches!(
+                            b.action,
+                            ShortcutAction::HoldToRecord | ShortcutAction::ToggleRecording
+                        )
+                        && matches!(
+                            b.trigger_kind,
+                            TriggerKind::ModifierHold | TriggerKind::IsolatedTap
+                        )
+                })
+            });
+            // Dispatch resolves an id to its first installed row, so the written
+            // row keeps its id only while no other row shares it.
+            let unique_id = |index: usize| {
+                let id = next.bindings[index].id.trim();
+                (!next
+                    .bindings
+                    .iter()
+                    .enumerate()
+                    .any(|(other, binding)| other != index && binding.id.trim() == id))
+                .then(|| next.bindings[index].id.clone())
+            };
+            let id = reuse.and_then(unique_id).unwrap_or_else(|| {
+                let mut id = crate::trigger::mapping::ONBOARDING_PRIMARY_ID.to_string();
                 let mut suffix = 2;
-                while next.bindings.iter().any(|binding| binding.id == id) {
-                    id = format!("onboarding-primary-hold-{suffix}");
+                while next.bindings.iter().any(|binding| binding.id.trim() == id) {
+                    id = format!(
+                        "{}-{suffix}",
+                        crate::trigger::mapping::ONBOARDING_PRIMARY_ID
+                    );
                     suffix += 1;
                 }
                 id
@@ -421,10 +431,9 @@ fn replace_primary(
                 },
                 modifier: Some(modifier),
             };
-            if let Some(stored) = next.bindings.iter_mut().find(|stored| stored.id == id) {
-                *stored = binding;
-            } else {
-                next.bindings.push(binding);
+            match reuse {
+                Some(index) => next.bindings[index] = binding,
+                None => next.bindings.push(binding),
             }
             Ok((String::new(), mode.to_string(), next))
         }
@@ -448,58 +457,35 @@ pub async fn set_primary_recording_shortcut(
     app: AppHandle,
     request: SetPrimaryRecordingShortcutRequest,
 ) -> Result<EffectivePrimaryShortcut, String> {
-    let store = app.store("settings").map_err(|e| e.to_string())?;
-    let old_hotkey = store
-        .get("hotkey")
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_else(|| FALLBACK_PRIMARY.to_string());
-    let old_mode = store
-        .get("recording_mode")
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_else(|| "toggle".to_string());
-    let old_bindings = load_shortcut_settings(&app)?;
-    let (hotkey, mode, bindings) =
-        replace_primary(&old_hotkey, &old_mode, &old_bindings, &request)?;
-    let ptt_hotkey = if mode == "push_to_talk"
-        && store
-            .get("use_different_ptt_key")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false)
-    {
-        store
-            .get("ptt_hotkey")
-            .and_then(|value| value.as_str().map(str::to_string))
-            .filter(|value| !value.trim().is_empty())
-    } else {
-        None
-    };
-    let prepared = prepare_shortcut_settings(
-        bindings,
-        &ExistingShortcutStrings {
-            primary_hotkey: Some(hotkey.clone()),
-            ptt_hotkey,
-        },
-    )?;
-    let bindings = ShortcutSettings { bindings: prepared };
-    store.set("hotkey", serde_json::json!(hotkey));
-    store.set("recording_mode", serde_json::json!(mode));
-    store.set(
-        SHORTCUT_BINDINGS_KEY,
-        serde_json::to_value(&bindings).map_err(|e| e.to_string())?,
-    );
-    if let Err(error) = store.save() {
-        let _ = store.reload();
-        return Err(format!("Failed to save settings: {error}"));
-    }
+    let written = crate::trigger::policy::write_recording_keys(&app, |saved| {
+        let (hotkey, mode, bindings) = replace_primary(
+            &saved.hotkey,
+            &saved.recording_mode,
+            &ShortcutSettings {
+                bindings: saved.bindings.clone(),
+            },
+            &request,
+        )?;
+        Ok(crate::trigger::policy::RecordingKeys {
+            hotkey,
+            recording_mode: mode,
+            bindings: bindings.bindings,
+            ..saved.clone()
+        })
+    })?;
     let app_state = app.state::<AppState>();
-    sync_runtime_recording_mode(&app_state, &mode);
+    sync_runtime_recording_mode(&app_state, &written.recording_mode);
     crate::trigger::engine_host::rebuild_engine_bindings(&app);
     clear_active_custom_shortcut_state(&app_state);
     if let Err(error) = crate::commands::settings::update_tray_menu(app.clone()).await {
         log::warn!("Failed to update tray menu after primary shortcut change: {error}");
     }
     let _ = app.emit("shortcut-settings-changed", ());
-    Ok(effective_primary(&hotkey, &mode, &bindings.bindings))
+    Ok(effective_primary(
+        &written.hotkey,
+        &written.recording_mode,
+        &written.bindings,
+    ))
 }
 
 #[tauri::command]
@@ -512,13 +498,15 @@ pub fn update_shortcut_settings(
     app: AppHandle,
     settings: ShortcutSettings,
 ) -> Result<ShortcutSettings, String> {
-    let existing = current_existing_shortcuts(&app);
-    let prepared = prepare_shortcut_settings(settings, &existing)?;
+    let written = crate::trigger::policy::write_recording_keys(&app, |saved| {
+        Ok(crate::trigger::policy::RecordingKeys {
+            bindings: settings.bindings,
+            ..saved.clone()
+        })
+    })?;
     let sanitized = ShortcutSettings {
-        bindings: prepared.clone(),
+        bindings: written.bindings,
     };
-
-    save_shortcut_settings(&app, &sanitized)?;
 
     // Apply after the settings commit so runtime state reflects the durable source of truth.
     crate::trigger::engine_host::rebuild_engine_bindings(&app);
@@ -834,51 +822,70 @@ fn prepare_enabled_shortcut(
     Ok(())
 }
 
+/// Reads the bindings and persists any legacy migration. The migration write
+/// runs under the recording-keys writer lock and re-reads inside it, so it can't
+/// overwrite a save made in between. It never asks the rule: it keeps the user's
+/// keys and only changes their stored shape.
 pub(crate) fn load_shortcut_settings<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+) -> Result<ShortcutSettings, String> {
+    let (settings, should_notice) =
+        crate::trigger::policy::with_recording_keys_lock(|| migrate_stored_shortcut_settings(app))?;
+    if should_notice {
+        let message = "Formatting-mode shortcuts were retired.";
+        crate::outcome::present(
+            app,
+            crate::outcome::Scope::Session,
+            crate::outcome::Outcome::Changed(crate::outcome::Changed::ShortcutsRetired),
+        );
+        let _ = app.emit("shortcut-bindings-retired", message);
+    }
+    Ok(settings)
+}
+
+/// Reads the bindings without writing anything, for callers that already hold
+/// the recording-keys writer lock.
+pub(crate) fn read_shortcut_settings<R: tauri::Runtime>(
     app: &AppHandle<R>,
 ) -> Result<ShortcutSettings, String> {
     let store = app.store("settings").map_err(|e| e.to_string())?;
     match store.get(SHORTCUT_BINDINGS_KEY) {
-        Some(value) => {
-            let loaded = decode_shortcut_settings_value(value.clone())?;
-            let should_notice = loaded.dropped_unknown_actions
-                && !store
-                    .get(RETIRED_FORMATTING_SHORTCUTS_NOTICE_KEY)
-                    .and_then(|value| value.as_bool())
-                    .unwrap_or(false);
-
-            if loaded.migrated_tap_bindings || loaded.dropped_unknown_actions {
-                store.set(
-                    SHORTCUT_BINDINGS_KEY,
-                    serde_json::to_value(&loaded.settings)
-                        .map_err(|e| format!("Failed to serialize shortcut settings: {}", e))?,
-                );
-            }
-            if should_notice {
-                store.set(
-                    RETIRED_FORMATTING_SHORTCUTS_NOTICE_KEY,
-                    serde_json::Value::Bool(true),
-                );
-            }
-            if loaded.migrated_tap_bindings || loaded.dropped_unknown_actions || should_notice {
-                store.save().map_err(|e| e.to_string())?;
-            }
-            drop(store);
-
-            if should_notice {
-                let message = "Formatting-mode shortcuts were retired.";
-                crate::outcome::present(
-                    app,
-                    crate::outcome::Scope::Session,
-                    crate::outcome::Outcome::Changed(crate::outcome::Changed::ShortcutsRetired),
-                );
-                let _ = app.emit("shortcut-bindings-retired", message);
-            }
-
-            Ok(loaded.settings)
-        }
+        Some(value) => Ok(decode_shortcut_settings_value(value)?.settings),
         None => Ok(ShortcutSettings::default()),
     }
+}
+
+fn migrate_stored_shortcut_settings<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+) -> Result<(ShortcutSettings, bool), String> {
+    let store = app.store("settings").map_err(|e| e.to_string())?;
+    let Some(value) = store.get(SHORTCUT_BINDINGS_KEY) else {
+        return Ok((ShortcutSettings::default(), false));
+    };
+    let loaded = decode_shortcut_settings_value(value)?;
+    let should_notice = loaded.dropped_unknown_actions
+        && !store
+            .get(RETIRED_FORMATTING_SHORTCUTS_NOTICE_KEY)
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+
+    if loaded.migrated_tap_bindings || loaded.dropped_unknown_actions {
+        store.set(
+            SHORTCUT_BINDINGS_KEY,
+            serde_json::to_value(&loaded.settings)
+                .map_err(|e| format!("Failed to serialize shortcut settings: {}", e))?,
+        );
+    }
+    if should_notice {
+        store.set(
+            RETIRED_FORMATTING_SHORTCUTS_NOTICE_KEY,
+            serde_json::Value::Bool(true),
+        );
+    }
+    if loaded.migrated_tap_bindings || loaded.dropped_unknown_actions || should_notice {
+        store.save().map_err(|e| e.to_string())?;
+    }
+    Ok((loaded.settings, should_notice))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -946,57 +953,6 @@ fn migrate_legacy_tap_bindings(value: &mut serde_json::Value) -> bool {
     }
 
     changed
-}
-
-pub(crate) fn save_shortcut_settings<R: tauri::Runtime>(
-    app: &AppHandle<R>,
-    settings: &ShortcutSettings,
-) -> Result<(), String> {
-    let store = app.store("settings").map_err(|e| e.to_string())?;
-    store.set(
-        SHORTCUT_BINDINGS_KEY,
-        serde_json::to_value(settings)
-            .map_err(|e| format!("Failed to serialize shortcut settings: {}", e))?,
-    );
-    store.save().map_err(|e| e.to_string())
-}
-
-fn current_existing_shortcuts(app: &AppHandle) -> ExistingShortcutStrings {
-    let store = match app.store("settings") {
-        Ok(store) => store,
-        Err(_) => {
-            return ExistingShortcutStrings {
-                primary_hotkey: Some(FALLBACK_PRIMARY.to_string()),
-                ptt_hotkey: None,
-            }
-        }
-    };
-
-    let primary_hotkey = store
-        .get("hotkey")
-        .and_then(|value| value.as_str().map(str::to_string))
-        .or_else(|| Some(FALLBACK_PRIMARY.to_string()));
-
-    let recording_mode = store
-        .get("recording_mode")
-        .and_then(|value| value.as_str().map(str::to_string))
-        .unwrap_or_else(|| "toggle".to_string());
-    let use_different_ptt_key = store
-        .get("use_different_ptt_key")
-        .and_then(|value| value.as_bool())
-        .unwrap_or(false);
-    let ptt_hotkey = if recording_mode == "push_to_talk" && use_different_ptt_key {
-        store
-            .get("ptt_hotkey")
-            .and_then(|value| value.as_str().map(str::to_string))
-    } else {
-        None
-    };
-
-    ExistingShortcutStrings {
-        primary_hotkey,
-        ptt_hotkey,
-    }
 }
 
 fn validate_enabled_binding(binding: &ShortcutBinding) -> Result<(), String> {
@@ -1105,6 +1061,9 @@ fn shortcut_action_definitions() -> Vec<ShortcutActionDefinition> {
         },
     ]
 }
+
+#[cfg(test)]
+mod hold_ownership_tests;
 
 #[cfg(test)]
 mod primary_replacement_tests {
@@ -1276,5 +1235,120 @@ mod primary_replacement_tests {
             assert_eq!(effective.hotkey.as_deref(), Some(FALLBACK_PRIMARY));
             assert!(effective.binding.is_none());
         }
+    }
+
+    /// A custom combo listed first shares the onboarding id. Saving a combo or
+    /// a lone modifier as the primary changes only the shown modifier row.
+    #[test]
+    fn primary_saves_change_only_the_shown_row_when_an_unrelated_row_shares_its_id() {
+        let custom = ShortcutBinding {
+            id: "onboarding-primary-hold".into(),
+            action: ShortcutAction::OpenDashboard,
+            shortcut: "CommandOrControl+Shift+O".into(),
+            trigger: ShortcutTrigger::Pressed,
+            enabled: true,
+            allow_risky_combo: false,
+            trigger_kind: TriggerKind::Combo,
+            modifier: None,
+        };
+        let settings = ShortcutSettings {
+            bindings: vec![
+                custom.clone(),
+                bare(
+                    "onboarding-primary-hold",
+                    ShortcutAction::HoldToRecord,
+                    true,
+                ),
+            ],
+        };
+
+        let (_, _, combo) = replace_primary(
+            "",
+            "toggle",
+            &settings,
+            &request(
+                PrimaryShortcutKind::Combo,
+                "CommandOrControl+Space",
+                PrimaryShortcutMode::Hold,
+            ),
+        )
+        .unwrap();
+        assert_eq!(combo.bindings.len(), 2);
+        assert_eq!(combo.bindings[0], custom);
+        assert!(!combo.bindings[1].enabled);
+
+        let (_, _, lone) = replace_primary(
+            "",
+            "toggle",
+            &settings,
+            &request(
+                PrimaryShortcutKind::BareModifier,
+                "alt:right",
+                PrimaryShortcutMode::Toggle,
+            ),
+        )
+        .unwrap();
+        assert_eq!(lone.bindings.len(), 2);
+        assert_eq!(lone.bindings[0], custom);
+        assert_eq!(lone.bindings[1].trigger_kind, TriggerKind::IsolatedTap);
+        assert_eq!(lone.bindings[1].modifier.unwrap().side, SideKind::Right);
+        assert!(lone.bindings[1].enabled);
+        assert_records_on_dispatch(&lone, 1);
+
+        let (_, _, reenabled) = replace_primary(
+            "CommandOrControl+Space",
+            "push_to_talk",
+            &combo,
+            &request(
+                PrimaryShortcutKind::BareModifier,
+                "alt:left",
+                PrimaryShortcutMode::Hold,
+            ),
+        )
+        .unwrap();
+        assert_eq!(reenabled.bindings.len(), 2);
+        assert_eq!(reenabled.bindings[0], custom);
+        assert!(reenabled.bindings[1].enabled);
+        assert_records_on_dispatch(&reenabled, 1);
+
+        let mut padded = bare(
+            "onboarding-primary-hold",
+            ShortcutAction::HoldToRecord,
+            true,
+        );
+        padded.id = " onboarding-primary-hold ".into();
+        let (_, _, saved) = replace_primary(
+            "",
+            "toggle",
+            &ShortcutSettings {
+                bindings: vec![custom.clone(), padded],
+            },
+            &request(
+                PrimaryShortcutKind::BareModifier,
+                "alt:right",
+                PrimaryShortcutMode::Hold,
+            ),
+        )
+        .unwrap();
+        assert_eq!(saved.bindings[0], custom);
+        assert_ne!(saved.bindings[1].id.trim(), custom.id);
+        assert_records_on_dispatch(&saved, 1);
+    }
+
+    /// Dispatch looks an id up by its first match; the saved modifier's id must
+    /// resolve to that row's recording action.
+    fn assert_records_on_dispatch(settings: &ShortcutSettings, row: usize) {
+        let id = &settings.bindings[row].id;
+        let dispatched = settings
+            .bindings
+            .iter()
+            .find(|binding| binding.enabled && &binding.id == id)
+            .unwrap();
+        assert!(crate::trigger::mapping::is_onboarding_primary_id(id));
+        assert!(matches!(
+            dispatched.action,
+            ShortcutAction::HoldToRecord | ShortcutAction::ToggleRecording
+        ));
+        assert_eq!(dispatched, &settings.bindings[row]);
     }
 }
