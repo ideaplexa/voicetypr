@@ -134,6 +134,13 @@ impl StartRequests {
     }
 
     /// Cleanup may run after interruption, but never against a replacement.
+    /// The current take, read in the publication lock so it agrees with the
+    /// state a start or cancel published.
+    pub(crate) fn current_generation(&self) -> u64 {
+        let _requests = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        audio::current_recording_generation()
+    }
+
     pub(crate) fn with_current<T>(&self, generation: u64, work: impl FnOnce() -> T) -> Option<T> {
         let _requests = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if audio::recording_generation_is_stale(generation) {

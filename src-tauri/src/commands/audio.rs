@@ -5533,9 +5533,6 @@ async fn stop_recording_with_mode_at(
     stop_requested: Instant,
     expected_generation: Option<u64>,
 ) -> Result<String, String> {
-    #[cfg(debug_assertions)]
-    let stop_start = Instant::now();
-
     log_start("RECORDING_STOP");
     log_with_context(
         log::Level::Debug,
@@ -5551,15 +5548,41 @@ async fn stop_recording_with_mode_at(
         return Ok(String::new());
     }
     let state_before_queue = app_state.get_current_state();
-    let target_generation = current_recording_generation();
+    let task_generation = app_state.pending_start.current_generation();
+    stop_take(
+        app,
+        state,
+        post_roll,
+        stop_requested,
+        expected_generation,
+        state_before_queue,
+        task_generation,
+    )
+    .await
+}
+
+/// One stop owns one take: context capture, guard admission and the recorder
+/// stop all use the generation snapshotted at entry, never a later re-read.
+pub(crate) async fn stop_take(
+    app: AppHandle,
+    state: State<'_, RecorderState>,
+    post_roll: Duration,
+    stop_requested: Instant,
+    expected_generation: Option<u64>,
+    state_before_queue: RecordingState,
+    task_generation: u64,
+) -> Result<String, String> {
+    #[cfg(debug_assertions)]
+    let stop_start = Instant::now();
+    let app_state = app.state::<AppState>();
     if crate::recording::secure_input::system_stop_must_yield(
         expected_generation,
-        target_generation,
+        task_generation,
         state_before_queue,
     ) {
         return Ok(String::new());
     }
-    crate::context_capture::stop(target_generation);
+    crate::context_capture::stop(task_generation);
     if queue_stop_during_start(
         state_before_queue,
         &app_state.pending_stop_after_start,
@@ -5570,7 +5593,6 @@ async fn stop_recording_with_mode_at(
         log::info!("stop_recording during Starting: queueing pending stop after start");
         return Ok(String::new());
     }
-    let task_generation = current_recording_generation();
     let Some(stop_guard) =
         StopInFlightGuard::try_acquire(app_state.stop_in_flight.clone(), task_generation)
     else {

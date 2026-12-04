@@ -287,3 +287,44 @@ fn a_new_takes_stop_is_not_blocked_by_an_older_takes_handoff() {
         a_new_takes_stop_is_not_blocked_by_an_older_takes_handoff_body,
     );
 }
+
+fn a_stop_snapshots_its_take_in_the_publication_lock_body() {
+    use crate::commands::audio::begin_recording_generation;
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let state = Arc::new(AppState::new());
+    let older = begin_recording_generation();
+    let (entered, publishing) = mpsc::channel();
+    // Cancel and a new start publish together under the publication lock.
+    let start = {
+        let state = state.clone();
+        std::thread::spawn(move || {
+            state
+                .pending_start
+                .admit_retry(&state, || {
+                    entered.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(100));
+                    Ok(begin_recording_generation())
+                })
+                .unwrap()
+        })
+    };
+    publishing.recv().unwrap();
+
+    let snapshot = state.pending_start.current_generation();
+    let newer = start.join().unwrap();
+
+    assert_ne!(older, newer);
+    assert_eq!(
+        snapshot, newer,
+        "a stop never snapshots a take a publication is replacing"
+    );
+}
+
+#[test]
+fn a_stop_snapshots_its_take_in_the_publication_lock() {
+    isolated(
+        "a_stop_snapshots_its_take_in_the_publication_lock",
+        a_stop_snapshots_its_take_in_the_publication_lock_body,
+    );
+}

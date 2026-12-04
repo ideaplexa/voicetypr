@@ -89,6 +89,16 @@ describe("recording system ownership contracts", () => {
     );
   });
 
+  it("stops the one take it snapshotted in the publication lock", () => {
+    const audio = read("commands/audio.rs");
+    const entry = section(audio, "async fn stop_recording_with_mode_at", "pub(crate) async fn stop_take");
+    expect(entry).toContain("app_state.pending_start.current_generation()");
+    expect(entry).not.toContain("current_recording_generation()");
+    const stop = section(audio, "pub(crate) async fn stop_take", "let context_finish");
+    expect(stop).not.toContain("current_recording_generation()");
+    expect(stop).toContain("crate::context_capture::stop(task_generation)");
+  });
+
   it("invalidates normalized config on command select/deselect/removal and tray source changes", () => {
     const remote = read("commands/remote.rs");
     for (const [start, end] of [
