@@ -1,5 +1,6 @@
 import type { BareModifierSpec } from "@/components/HotkeyInput";
 import {
+  formatBareModifierLabel,
   isRemoteServerOnline,
   type DiscoveredRemoteServer,
   type OnboardingDesktopProps,
@@ -14,7 +15,8 @@ import { useMicrophonePermission } from "@/hooks/useMicrophonePermission";
 import { getCloudProviderByModel, isCloudEngine } from "@/lib/cloudProviders";
 import { createLogger } from "@/lib/logger";
 import { isMacOS } from "@/lib/platform";
-import { loadEffectivePrimaryShortcut } from "@/lib/primary-shortcut";
+import { isOnboardingPrimaryId, loadEffectivePrimaryShortcut } from "@/lib/primary-shortcut";
+import { shortcutKeyCaps } from "@/lib/shortcut-key-caps";
 import { loneModifierShortcut } from "@/hooks/useRecordingShortcutVerdict";
 import { findActivePrimaryBinding } from "@/lib/shortcut-display";
 import { invoke } from "@tauri-apps/api/core";
@@ -608,9 +610,9 @@ export function useOnboardingDesktop({
     }
   };
 
-  // Stable id for the onboarding-created HoldToRecord modifier_hold binding.
-  // Using a fixed id means repeated saves replace the same entry instead of
-  // accumulating stale bindings.
+  // Stable id for the onboarding-created lone-modifier binding. Saves replace
+  // every row the engine counts as this one (renamed `-N` copies included), so
+  // stale bindings never accumulate.
   const ONBOARDING_HOLD_ID = "onboarding-primary-hold";
 
   const saveHotkeySettings = async () => {
@@ -675,7 +677,7 @@ export function useOnboardingDesktop({
         await invoke("update_shortcut_settings", {
           settings: {
             bindings: [
-              ...(currentSettings?.bindings ?? []).filter((b) => b.id !== ONBOARDING_HOLD_ID),
+              ...(currentSettings?.bindings ?? []).filter((b) => !isOnboardingPrimaryId(b.id)),
               newBinding,
             ],
           },
@@ -695,10 +697,10 @@ export function useOnboardingDesktop({
       // 2. Remove any onboarding-created HoldToRecord binding so there is
       //    never BOTH a primary global shortcut and a modifier_hold binding.
       const currentSettings = await invoke<ShortcutSettings>("get_shortcut_settings");
-      if ((currentSettings?.bindings ?? []).some((b) => b.id === ONBOARDING_HOLD_ID)) {
+      if ((currentSettings?.bindings ?? []).some((b) => isOnboardingPrimaryId(b.id))) {
         await invoke("update_shortcut_settings", {
           settings: {
-            bindings: (currentSettings?.bindings ?? []).filter((b) => b.id !== ONBOARDING_HOLD_ID),
+            bindings: (currentSettings?.bindings ?? []).filter((b) => !isOnboardingPrimaryId(b.id)),
           },
         });
       }
@@ -718,11 +720,27 @@ export function useOnboardingDesktop({
     } catch (error) {
       const { kind, message } = describeSaveError(error);
       log.error(`Shortcut save failed (${kind})`);
-      setStepError(message);
+      setStepError(await afterFailedShortcutSave(message));
       return false;
     }
     setStepError(null);
     return true;
+  };
+
+  // A save can fail part-way, so the step reads back the shortcut that records
+  // now and names it, rather than guessing whether anything changed.
+  const afterFailedShortcutSave = async (reason: string) => {
+    const effective = await loadEffectivePrimaryShortcut().catch(() => null);
+    const modifier = effective?.binding?.modifier;
+    const label = modifier
+      ? formatBareModifierLabel(modifier)
+      : shortcutKeyCaps(effective?.hotkey, isMacOS ? "darwin" : "windows").join(" + ");
+    if (!effective || !label) return reason;
+    const chosen = capturedBareModifier
+      ? modifier?.modifier === capturedBareModifier.modifier && modifier.side === capturedBareModifier.side
+      : !modifier && effective.hotkey === hotkey;
+    if (chosen && (effective.mode === "hold") === holdToTalk) return `${reason} Voicetypr records with ${label}.`;
+    return `${reason} Your shortcut wasn’t changed: Voicetypr still records with ${label}.`;
   };
 
   // With no saved shortcut the trigger engine binds this default anyway
@@ -734,10 +752,10 @@ export function useOnboardingDesktop({
     try {
       await invoke("set_global_shortcut", { shortcut: fallback });
       const currentSettings = await invoke<ShortcutSettings>("get_shortcut_settings");
-      if ((currentSettings?.bindings ?? []).some((b) => b.id === ONBOARDING_HOLD_ID)) {
+      if ((currentSettings?.bindings ?? []).some((b) => isOnboardingPrimaryId(b.id))) {
         await invoke("update_shortcut_settings", {
           settings: {
-            bindings: (currentSettings?.bindings ?? []).filter((b) => b.id !== ONBOARDING_HOLD_ID),
+            bindings: (currentSettings?.bindings ?? []).filter((b) => !isOnboardingPrimaryId(b.id)),
           },
         });
       }

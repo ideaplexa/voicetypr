@@ -332,7 +332,7 @@ describe("OnboardingDesktop", () => {
       expect(screen.getAllByRole("button", { name: /report a problem/i })).toHaveLength(1);
       await user.click(screen.getByRole("button", { name: /^continue$/i }));
 
-      const notice = (await screen.findByText("Voicetypr can’t use that key as a shortcut.")).closest<HTMLElement>("[role=alert]");
+      const notice = (await screen.findByText(/^Voicetypr can’t use that key as a shortcut\. Voicetypr records with .+\.$/)).closest<HTMLElement>("[role=alert]");
       expect(notice).not.toBeNull();
       expect(within(notice!).queryByRole("button", { name: /report a problem/i })).not.toBeInTheDocument();
       expect(screen.getAllByRole("button", { name: /report a problem/i })).toHaveLength(1);
@@ -1412,10 +1412,69 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /^back$/i }));
     await user.click(screen.getByRole("button", { name: /^continue$/i }));
 
-    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(await screen.findByText(`${message} Your shortcut wasn’t changed: Voicetypr still records with ⌘ + ⇧ + Space.`)).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Your shortcut" })).toBeInTheDocument();
     expect(invokeMock).not.toHaveBeenCalledWith("set_global_shortcut", { shortcut: "" });
     expect(invokeMock).not.toHaveBeenCalledWith("update_shortcut_settings", expect.anything());
+  });
+
+  it("names the shortcut still in force when a save is refused after the check passed", async () => {
+    const base = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation((command: string, ...rest: unknown[]) =>
+      command === "update_shortcut_settings" ? Promise.reject("Recording shortcut refused")
+        : command === "get_effective_primary_shortcut" ? Promise.resolve({ binding: null, hotkey: "Alt+Space", mode: "toggle" })
+        : base?.(command, ...rest),
+    );
+    const user = userEvent.setup();
+    renderOnboarding();
+    await reachSetup(user);
+    await toShortcut(user);
+    await user.click(screen.getByRole("button", { name: /^Change$/ }));
+    await user.click(screen.getByTitle("Change hotkey"));
+    fireEvent.keyDown(window, { key: "Alt", code: "AltRight", altKey: true });
+    fireEvent.keyUp(window, { key: "Alt", code: "AltRight" });
+    await waitFor(() => expect(screen.getByTitle("Save hotkey")).not.toBeDisabled());
+    await user.click(screen.getByTitle("Save hotkey"));
+    await user.click(screen.getAllByRole("button", { name: /save hotkey/i }).slice(-1)[0]);
+
+    expect(
+      await screen.findByText("Voicetypr couldn’t save your shortcut. Your shortcut wasn’t changed: Voicetypr still records with ⌥ + Space."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Your shortcut" })).toBeInTheDocument();
+  });
+
+  it("replaces a renamed onboarding shortcut row instead of keeping it beside the new one", async () => {
+    const renamed = {
+      id: "onboarding-primary-hold-2",
+      action: "hold_to_record",
+      shortcut: "",
+      trigger: "hold",
+      enabled: true,
+      allow_risky_combo: false,
+      trigger_kind: "modifier_hold",
+      modifier: { modifier: "control", side: "left" },
+    };
+    const base = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation((command: string, ...rest: unknown[]) =>
+      command === "get_shortcut_settings" ? Promise.resolve({ bindings: [renamed] }) : base?.(command, ...rest),
+    );
+    const user = userEvent.setup();
+    renderOnboarding();
+    await reachSetup(user);
+    await toShortcut(user);
+    await user.click(screen.getByRole("button", { name: /^Change$/ }));
+    await user.click(screen.getByTitle("Change hotkey"));
+    fireEvent.keyDown(window, { key: "Alt", code: "AltRight", altKey: true });
+    fireEvent.keyUp(window, { key: "Alt", code: "AltRight" });
+    await waitFor(() => expect(screen.getByTitle("Save hotkey")).not.toBeDisabled());
+    await user.click(screen.getByTitle("Save hotkey"));
+    await user.click(screen.getAllByRole("button", { name: /save hotkey/i }).slice(-1)[0]);
+
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("update_shortcut_settings", expect.anything()));
+    const saved = invokeMock.mock.calls.filter(([command]) => command === "update_shortcut_settings").slice(-1)[0]?.[1] as {
+      settings: { bindings: Array<{ id: string; modifier?: { modifier: string } }> };
+    };
+    expect(saved.settings.bindings.map((b) => [b.id, b.modifier?.modifier])).toEqual([["onboarding-primary-hold", "alt"]]);
   });
 
   it("starts the sharing choice unticked and saves it on completion", async () => {
