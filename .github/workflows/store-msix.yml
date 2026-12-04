@@ -190,6 +190,10 @@ jobs:
         run: |
           & ./src-tauri/windows/assert-no-vulkan-import.ps1 -ExePath "$env:CARGO_TARGET_DIR\release\voicetypr.exe"
 
+      - name: Check CPU baseline (no AVX-512 code)
+        shell: bash
+        run: bash scripts/check-cpu-baseline.sh D:/b/app/release/voicetypr.exe D:/b/vulkan/release/whisper-vulkan-sidecar.exe
+
       - name: Assert ONNX Runtime is lazy-loaded, not imported or statically linked
         shell: pwsh
         run: |
