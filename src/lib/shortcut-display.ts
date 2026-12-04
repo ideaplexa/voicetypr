@@ -12,7 +12,7 @@ const BARE_MOD_ICONS: Record<string, string> = {
 /**
  * Locate the active native "primary" recording trigger among shortcut bindings.
  *
- * The primary is the onboarding hold binding, or — failing that — the first
+ * The primary is the enabled onboarding hold binding, or — failing that — the first
  * enabled engine-kind binding (`modifier_hold` / `isolated_tap`)
  * that drives recording (`hold_to_record` / `toggle_recording`). Combo shortcuts
  * live in `settings.hotkey` (the `global_shortcut` path) and are intentionally
@@ -22,7 +22,7 @@ const BARE_MOD_ICONS: Record<string, string> = {
  */
 export function findActivePrimaryBinding(bindings: ShortcutBinding[]): ShortcutBinding | null {
   return (
-    bindings.find((b) => b.id === "onboarding-primary-hold") ??
+    bindings.find((b) => b.id === "onboarding-primary-hold" && b.enabled) ??
     bindings.find(
       (b) =>
         b.enabled &&

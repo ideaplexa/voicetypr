@@ -101,17 +101,15 @@ export function StepFooter({
   );
 }
 
-/** A setup step that failed: what went wrong, what to do next, and a way to tell us. */
+/** A setup step that failed: what went wrong and the one thing to do next. */
 export function StepErrorAlert({
   title,
   description,
   actions,
-  onReportProblem,
 }: {
   title: string;
   description: string;
   actions?: ReactNode;
-  onReportProblem: () => void;
 }) {
   return (
     <Alert variant="destructive" className="text-left">
@@ -119,14 +117,52 @@ export function StepErrorAlert({
       <AlertTitle>{title}</AlertTitle>
       <AlertDescription>
         <p>{description}</p>
-        <div className="mt-3 flex flex-wrap gap-2">
-          {actions}
-          <Button size="sm" variant="ghost" onClick={onReportProblem}>
-            Report a problem
-          </Button>
-        </div>
+        {actions ? <div className="mt-3 flex flex-wrap gap-2">{actions}</div> : null}
       </AlertDescription>
     </Alert>
+  );
+}
+
+/** The fixed setup footer: leave setup for now on the left, tell us on the right. */
+export function SetupFooterLinks({
+  showFinishLater,
+  onFinishLater,
+  finishLaterDisabled,
+  onReportProblem,
+  showReportProblem,
+}: {
+  showFinishLater: boolean;
+  onFinishLater: () => void;
+  finishLaterDisabled: boolean;
+  onReportProblem: () => void;
+  showReportProblem: boolean;
+}) {
+  return (
+    <footer className="mx-auto flex w-full max-w-5xl items-center justify-between gap-4 px-8 pt-3 pb-5">
+      {showFinishLater ? (
+        <Button
+          variant="link"
+          size="sm"
+          className="h-auto px-0 text-muted-foreground"
+          disabled={finishLaterDisabled}
+          onClick={onFinishLater}
+        >
+          Finish later
+        </Button>
+      ) : (
+        <span />
+      )}
+      {showReportProblem ? (
+        <Button
+          variant="link"
+          size="sm"
+          className="h-auto px-0 text-muted-foreground"
+          onClick={onReportProblem}
+        >
+          Report a problem
+        </Button>
+      ) : null}
+    </footer>
   );
 }
 

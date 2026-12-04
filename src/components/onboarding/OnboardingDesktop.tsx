@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { HotkeyStep } from "@/components/onboarding/HotkeyStep";
-import { StepDots } from "@/components/onboarding/OnboardingChrome";
+import { SetupFooterLinks, StepDots } from "@/components/onboarding/OnboardingChrome";
 import { PermissionsStep } from "@/components/onboarding/PermissionsStep";
 import { ReadinessStep } from "@/components/onboarding/ReadinessStep";
 import { SourceStep } from "@/components/onboarding/SourceStep";
@@ -37,6 +37,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     hotkey,
     holdToTalk,
     capturedBareModifier,
+    hotkeyCheck,
     onHotkeyChange,
     onEditingChange,
     onBareModifier,
@@ -53,6 +54,9 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     onAnalyticsChange,
     completeOnboarding,
     onOpenAnyway,
+    isCapturingHotkey,
+    isLeavingSetup,
+    onFinishLater,
   } = useOnboardingDesktop(props);
   const { status: licenseStatus, checkStatus, openPurchasePage } = useLicense();
   const licenseBlocked = blockedLicenseStatus(licenseStatus);
@@ -63,7 +67,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   }, [onSuccessStep, checkStatus]);
 
   return (
-    <div className="min-h-screen overflow-hidden bg-[radial-gradient(110%_80%_at_50%_-10%,var(--sage-bg),transparent_55%),linear-gradient(180deg,var(--background),var(--background))] text-foreground">
+    <div className="flex h-screen flex-col overflow-hidden bg-[radial-gradient(110%_80%_at_50%_-10%,var(--sage-bg),transparent_55%),linear-gradient(180deg,var(--background),var(--background))] text-foreground">
       {currentStep !== "success" && (
         <div className="mx-auto flex w-full max-w-5xl items-center justify-between gap-4 px-8 py-6">
           <div>
@@ -74,92 +78,100 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
         </div>
       )}
 
-      <main className="mx-auto flex min-h-[calc(100vh-76px)] w-full max-w-5xl items-center justify-center px-8 pb-10">
-        {currentStep === "welcome" && <WelcomeStep onNext={handleNext} />}
+      <main className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto flex min-h-full w-full max-w-5xl items-center justify-center px-8 pb-6">
+          {currentStep === "welcome" && <WelcomeStep onNext={handleNext} />}
 
-        {currentStep === "source" && (
-          <SourceStep
-            sourceType={sourceType}
-            onConfirmSource={confirmSource}
-            onBack={handleBack}
-            onNext={handleNext}
-            nextDisabled={nextDisabled}
-          />
-        )}
+          {currentStep === "source" && (
+            <SourceStep
+              sourceType={sourceType}
+              onConfirmSource={confirmSource}
+              onBack={handleBack}
+              onNext={handleNext}
+              nextDisabled={nextDisabled}
+            />
+          )}
 
-        {currentStep === "permissions" && (
-          <PermissionsStep
-            permissions={permissions}
-            checkingPermissions={checkingPermissions}
-            isRequestingPermission={isRequestingPermission}
-            onCheck={checkSinglePermission}
-            onRequest={requestPermission}
-            onBack={handleBack}
-            onNext={handleNext}
-            nextDisabled={nextDisabled}
-          />
-        )}
+          {currentStep === "permissions" && (
+            <PermissionsStep
+              permissions={permissions}
+              checkingPermissions={checkingPermissions}
+              isRequestingPermission={isRequestingPermission}
+              onCheck={checkSinglePermission}
+              onRequest={requestPermission}
+              onBack={handleBack}
+              onNext={handleNext}
+              nextDisabled={nextDisabled}
+            />
+          )}
 
-        {currentStep === "readiness" && (
-          <ReadinessStep
-            sourceType={sourceType}
-            onBack={handleBack}
-            onNext={handleNext}
-            nextDisabled={nextDisabled}
-            continueError={stepError}
-            onReportProblem={() => onReportOpenChange(true)}
-            local={local}
-            cloud={cloud}
-            remote={remote}
-          />
-        )}
+          {currentStep === "readiness" && (
+            <ReadinessStep
+              sourceType={sourceType}
+              onBack={handleBack}
+              onNext={handleNext}
+              nextDisabled={nextDisabled}
+              continueError={stepError}
+              local={local}
+              cloud={cloud}
+              remote={remote}
+            />
+          )}
 
-        {currentStep === "hotkey" && (
-          <HotkeyStep
-            hotkey={hotkey}
-            holdToTalk={holdToTalk}
-            capturedBareModifier={capturedBareModifier}
-            onHotkeyChange={onHotkeyChange}
-            onEditingChange={onEditingChange}
-            onBareModifier={onBareModifier}
-            onHoldToTalkChange={onHoldToTalkChange}
-            saveError={stepError}
-            saving={isSavingHotkey}
-            onContinueWithDefaultHotkey={onContinueWithDefaultHotkey}
-            onReportProblem={() => onReportOpenChange(true)}
-            onBack={handleBack}
-            onNext={handleNext}
-            nextDisabled={nextDisabled}
-          />
-        )}
+          {currentStep === "hotkey" && (
+            <HotkeyStep
+              hotkey={hotkey}
+              holdToTalk={holdToTalk}
+              capturedBareModifier={capturedBareModifier}
+              hotkeyCheck={hotkeyCheck}
+              onHotkeyChange={onHotkeyChange}
+              onEditingChange={onEditingChange}
+              onBareModifier={onBareModifier}
+              onHoldToTalkChange={onHoldToTalkChange}
+              saveError={stepError}
+              saving={isSavingHotkey || isLeavingSetup}
+              onContinueWithDefaultHotkey={onContinueWithDefaultHotkey}
+              onBack={handleBack}
+              onNext={handleNext}
+              nextDisabled={nextDisabled}
+            />
+          )}
 
-        {currentStep === "success" && (
-          <SuccessStep
-            capturedBareModifier={capturedBareModifier}
-            holdToTalk={holdToTalk}
-            hotkey={hotkey}
-            telemetryOptIn={telemetryOptIn}
-            analyticsOptIn={analyticsOptIn}
-            isSavingCompletion={isSavingCompletion}
-            onTelemetryChange={onTelemetryChange}
-            onAnalyticsChange={onAnalyticsChange}
-            onComplete={async () => {
-              await completeOnboarding();
-            }}
-            finishError={stepError}
-            onOpenAnyway={onOpenAnyway}
-            onReportProblem={() => onReportOpenChange(true)}
-            licenseBlocked={licenseBlocked}
-            onBuy={() => void openPurchasePage()}
-            onHaveKey={async () => {
-              if (await completeOnboarding()) {
-                focusLicenseKeyOnOpen();
-                props.onShowLicense?.();
-              }
-            }}
-          />
-        )}
+          {currentStep === "success" && (
+            <SuccessStep
+              capturedBareModifier={capturedBareModifier}
+              holdToTalk={holdToTalk}
+              hotkey={hotkey}
+              telemetryOptIn={telemetryOptIn}
+              analyticsOptIn={analyticsOptIn}
+              isSavingCompletion={isSavingCompletion}
+              onTelemetryChange={onTelemetryChange}
+              onAnalyticsChange={onAnalyticsChange}
+              onComplete={async () => {
+                await completeOnboarding();
+              }}
+              finishError={stepError}
+              onOpenAnyway={onOpenAnyway}
+              licenseBlocked={licenseBlocked}
+              onBuy={() => void openPurchasePage()}
+              onHaveKey={async () => {
+                if (await completeOnboarding()) {
+                  focusLicenseKeyOnOpen();
+                  props.onShowLicense?.();
+                }
+              }}
+            />
+          )}
+        </div>
       </main>
+
+      <SetupFooterLinks
+        showFinishLater={!onSuccessStep}
+        onFinishLater={onFinishLater}
+        finishLaterDisabled={isLeavingSetup || isSavingCompletion || isSavingHotkey}
+        onReportProblem={() => onReportOpenChange(true)}
+        showReportProblem={!isCapturingHotkey}
+      />
 
       <Dialog open={isReportOpen} onOpenChange={onReportOpenChange}>
         <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-2xl">

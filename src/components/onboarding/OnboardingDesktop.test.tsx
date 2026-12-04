@@ -1,7 +1,8 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { OnboardingDesktop } from "./OnboardingDesktop";
+import { HOTKEY_CHECK_QUIET_MS } from "./useOnboardingDesktop";
 
 const {
   invokeMock,
@@ -175,11 +176,30 @@ beforeEach(() => {
       case "set_active_remote_server":
       case "set_global_shortcut":
         return Promise.resolve(true);
+      case "get_telemetry_status":
+      case "get_product_analytics_status":
+        return Promise.resolve({ enabled: true });
       default:
         return Promise.resolve(null);
     }
   });
 });
+
+/** Saves the hotkey step, then presses the shortcut through the check and continues. */
+async function saveHotkeyAndHearIt(
+  user: ReturnType<typeof userEvent.setup>,
+  bindingId = "primary",
+) {
+  await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+  await screen.findByText("Press it now to check");
+  await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("arm_hotkey_check", { armed: true }));
+  act(() => {
+    for (const handler of eventListeners.get("hotkey-check-heard") ?? [])
+      handler({ payload: bindingId });
+  });
+  await screen.findByText("Voicetypr heard it");
+  await user.click(screen.getByRole("button", { name: /^continue$/i }));
+}
 
 describe("OnboardingDesktop", () => {
   it("saves the hotkey and reaches success without a sample transcription", async () => {
@@ -190,7 +210,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
 
     await screen.findByRole("heading", { name: /you're all set/i });
     expect(screen.queryByText(/do your first transcription/i)).not.toBeInTheDocument();
@@ -320,7 +340,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
     await screen.findByRole("heading", { name: /you're all set/i });
 
     invokeMock.mockImplementation((command: string) =>
@@ -347,7 +367,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
     await screen.findByRole("heading", { name: /you're all set/i });
 
     updateSettingsMock.mockRejectedValueOnce("Failed to save settings: disk full");
@@ -365,7 +385,7 @@ describe("OnboardingDesktop", () => {
     });
   });
 
-  it("strips a stale onboarding hold binding when a combo hotkey is saved", async () => {
+  it("disables a stale onboarding hold binding when a combo hotkey is saved", async () => {
     const user = userEvent.setup();
     const userBinding = {
       id: "user-custom",
@@ -387,6 +407,11 @@ describe("OnboardingDesktop", () => {
       trigger_kind: "modifier_hold",
       modifier: { modifier: "alt", side: "right" },
     };
+    const userModifier = {
+      ...onboardingHold,
+      id: "user-extra-modifier",
+      modifier: { modifier: "control", side: "left" },
+    };
     invokeMock.mockImplementation((command: string) => {
       switch (command) {
         case "discover_remote_servers":
@@ -398,7 +423,7 @@ describe("OnboardingDesktop", () => {
         case "set_global_shortcut":
           return Promise.resolve(true);
         case "get_shortcut_settings":
-          return Promise.resolve({ bindings: [userBinding, onboardingHold] });
+          return Promise.resolve({ bindings: [userBinding, onboardingHold, userModifier] });
         default:
           return Promise.resolve(null);
       }
@@ -409,18 +434,19 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
 
     await screen.findByRole("heading", { name: /you're all set/i });
 
-    // Combo save registers the primary global shortcut AND removes only the
+    // Combo save registers the primary global shortcut AND disables only the
     // onboarding-created hold binding, so recording can never fire from both a
-    // global shortcut and a modifier_hold trigger at once.
+    // global shortcut and a modifier_hold trigger at once. The disabled row
+    // stays, and the user's own lone-modifier shortcut stays enabled.
     expect(invokeMock).toHaveBeenCalledWith("set_global_shortcut", {
       shortcut: "CommandOrControl+Shift+Space",
     });
     expect(invokeMock).toHaveBeenCalledWith("update_shortcut_settings", {
-      settings: { bindings: [userBinding] },
+      settings: { bindings: [userBinding, { ...onboardingHold, enabled: false }, userModifier] },
     });
   });
 
@@ -460,7 +486,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user, "onboarding-primary-hold");
 
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith("update_shortcut_settings", {
@@ -766,6 +792,155 @@ describe("OnboardingDesktop", () => {
     expect(screen.queryByText(/use gpu acceleration/i)).not.toBeInTheDocument();
   });
 
+  it("cannot save or advance while the field is refusing a lone Ctrl on Windows", async () => {
+    platformMock.isMacOS = false;
+    platformMock.isWindows = true;
+    const user = userEvent.setup();
+    renderOnboarding();
+    await user.click(screen.getByRole("button", { name: /start setup/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+
+    await user.click(screen.getByTitle("Change hotkey"));
+    fireEvent.keyDown(window, { key: "Control", code: "ControlLeft", ctrlKey: true });
+    fireEvent.keyUp(window, { key: "Control", code: "ControlLeft" });
+
+    expect(
+      await screen.findByText(/on its own doesn't work as a hotkey on Windows/),
+    ).toBeInTheDocument();
+    const saves = screen.getAllByRole("button", { name: /^save hotkey$/i });
+    for (const save of saves) {
+      expect(save).toBeDisabled();
+      await user.click(save);
+    }
+    expect(invokeMock).not.toHaveBeenCalledWith("set_global_shortcut", expect.anything());
+    expect(screen.queryByText("Press it now to check")).not.toBeInTheDocument();
+  });
+
+  it("ignores a different recording shortcut and keeps waiting for the saved one", async () => {
+    const user = userEvent.setup();
+    renderOnboarding();
+    await user.click(screen.getByRole("button", { name: /start setup/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+
+    await screen.findByText("Press it now to check");
+    act(() => {
+      for (const handler of eventListeners.get("hotkey-check-heard") ?? [])
+        handler({ payload: "my-extra-shortcut" });
+    });
+    expect(screen.getByText("Press it now to check")).toBeInTheDocument();
+    expect(screen.queryByText("Voicetypr heard it")).not.toBeInTheDocument();
+  });
+
+  it("says when the check cannot run and keeps the saved shortcut", async () => {
+    const user = userEvent.setup();
+    const base = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation((command: string, args?: { armed?: boolean }) =>
+      command === "arm_hotkey_check" && args?.armed
+        ? Promise.reject("not available")
+        : base?.(command, args),
+    );
+    renderOnboarding();
+    await user.click(screen.getByRole("button", { name: /start setup/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+
+    await screen.findByText("Voicetypr couldn't check the shortcut. Continue keeps it.");
+    expect(screen.queryByText("Press it now to check")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^continue$/i }));
+    await screen.findByRole("heading", { name: /you're all set/i });
+    expect(invokeMock).toHaveBeenCalledWith("arm_hotkey_check", { armed: false });
+  });
+
+  it(
+    "says when it hasn't heard the shortcut and still hears a later press",
+    { timeout: 20_000 },
+    async () => {
+      const user = userEvent.setup();
+      renderOnboarding();
+      await user.click(screen.getByRole("button", { name: /start setup/i }));
+      await user.click(screen.getByRole("button", { name: /continue/i }));
+      await user.click(screen.getByRole("button", { name: /continue/i }));
+      await user.click(screen.getByRole("button", { name: /continue/i }));
+      await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+      await screen.findByText("Press it now to check");
+
+      expect(
+        await screen.findByText(
+          "Voicetypr hasn't heard it yet. Press it again, or pick another shortcut with the pencil.",
+          undefined,
+          { timeout: HOTKEY_CHECK_QUIET_MS + 2_000 },
+        ),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /^continue$/i })).toBeEnabled();
+
+      act(() => {
+        for (const handler of eventListeners.get("hotkey-check-heard") ?? [])
+          handler({ payload: "primary" });
+      });
+      expect(screen.getByText("Voicetypr heard it")).toBeInTheDocument();
+      expect(screen.queryByText(/hasn't heard it yet/)).not.toBeInTheDocument();
+    },
+  );
+
+  it("holds every shortcut while the hotkey field captures keys", async () => {
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const user = userEvent.setup();
+    renderOnboarding();
+    await user.click(screen.getByRole("button", { name: /start setup/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    expect(invokeMock).not.toHaveBeenCalledWith("hold_shortcuts", { held: true });
+
+    await user.click(screen.getByTitle("Change hotkey"));
+    expect(invokeMock).toHaveBeenLastCalledWith("hold_shortcuts", { held: true });
+
+    await user.click(screen.getByTitle("Cancel"));
+    expect(invokeMock).toHaveBeenLastCalledWith("hold_shortcuts", { held: false });
+    focus.mockRestore();
+  });
+
+  it("keeps a shortcut nobody pressed and disarms the check", async () => {
+    const user = userEvent.setup();
+    renderOnboarding();
+
+    await user.click(screen.getByRole("button", { name: /start setup/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+
+    await user.click(screen.getByTitle("Change hotkey"));
+    fireEvent.keyDown(window, { key: "Alt", code: "AltRight", altKey: true });
+    fireEvent.keyUp(window, { key: "Alt", code: "AltRight" });
+    await waitFor(() => expect(screen.getByTitle("Save hotkey")).not.toBeDisabled());
+    await user.click(screen.getByTitle("Save hotkey"));
+    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+
+    await screen.findByText("Press it now to check");
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("arm_hotkey_check", { armed: true }),
+    );
+    expect(invokeMock.mock.calls.map(([command]) => command)).not.toContain("start_recording");
+
+    expect(screen.queryByRole("button", { name: /continue with/i })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^continue$/i }));
+
+    await screen.findByRole("heading", { name: /you're all set/i });
+    expect(invokeMock).not.toHaveBeenCalledWith("set_global_shortcut", {
+      shortcut: "CommandOrControl+Shift+Space",
+    });
+    expect(updateSettingsMock).not.toHaveBeenCalledWith(
+      expect.objectContaining({ hotkey: "CommandOrControl+Shift+Space" }),
+    );
+    expect(invokeMock).toHaveBeenCalledWith("arm_hotkey_check", { armed: false });
+  });
+
   it("saves isolated_tap binding when bare modifier captured with Hold to talk OFF", async () => {
     const user = userEvent.setup();
     renderOnboarding();
@@ -789,7 +964,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByTitle("Save hotkey"));
 
     // Hold to talk is OFF by default; save the step
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user, "onboarding-primary-hold");
 
     await screen.findByRole("heading", { name: /you're all set/i });
 
@@ -838,7 +1013,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("switch", { name: /hold to talk/i }));
 
     // Save the step
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user, "onboarding-primary-hold");
 
     await screen.findByRole("heading", { name: /you're all set/i });
 
@@ -871,7 +1046,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
 
     await screen.findByRole("heading", { name: /you're all set/i });
 
@@ -897,7 +1072,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
 
     await screen.findByRole("heading", { name: "Setup is done" });
     expect(licenseState.checkStatus).toHaveBeenCalled();
@@ -932,7 +1107,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
     await screen.findByRole("heading", { name: "Setup is done" });
 
     await user.click(screen.getByRole("button", { name: "I have a key" }));
@@ -948,7 +1123,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
 
     await screen.findByRole("heading", { name: /you're all set/i });
     expect(screen.getByText(/ready to use/i)).toBeInTheDocument();
@@ -965,7 +1140,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
 
     await screen.findByRole("heading", { name: /you're all set/i });
 
@@ -1003,7 +1178,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
     await user.click(screen.getByRole("checkbox", { name: /crash & error reporting/i }));
     await user.click(screen.getByRole("checkbox", { name: /usage analytics/i }));
     await user.click(screen.getByRole("button", { name: /start using voicetypr/i }));
@@ -1052,7 +1227,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
     await user.click(screen.getByRole("checkbox", { name: /crash & error reporting/i }));
     await user.click(screen.getByRole("checkbox", { name: /usage analytics/i }));
     await user.click(screen.getByRole("button", { name: /start using voicetypr/i }));
@@ -1108,7 +1283,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    await user.click(screen.getByRole("button", { name: /save hotkey/i }));
+    await saveHotkeyAndHearIt(user);
     await user.click(screen.getByRole("checkbox", { name: /crash & error reporting/i }));
     await user.click(screen.getByRole("checkbox", { name: /usage analytics/i }));
     await user.click(screen.getByRole("button", { name: /start using voicetypr/i }));
@@ -1130,5 +1305,204 @@ describe("OnboardingDesktop", () => {
     expect(completionAttempts).toBe(2);
     expect(onCompletionStartMock).toHaveBeenCalledTimes(2);
     expect(onCompletionErrorMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("setup footer links", () => {
+  const stepsInOrder = [
+    "welcome",
+    "source",
+    "permissions",
+    "readiness",
+    "hotkey",
+    "success",
+  ] as const;
+
+  /** Walks from the welcome screen to the given step. */
+  async function goTo(
+    user: ReturnType<typeof userEvent.setup>,
+    step: (typeof stepsInOrder)[number],
+  ) {
+    const depth = stepsInOrder.indexOf(step);
+    if (depth >= 1) await user.click(screen.getByRole("button", { name: /start setup/i }));
+    for (let i = 2; i <= Math.min(depth, 4); i++) {
+      await user.click(screen.getByRole("button", { name: /continue/i }));
+    }
+    if (depth === 5) {
+      await saveHotkeyAndHearIt(user);
+      await screen.findByRole("heading", { name: /you're all set/i });
+    }
+  }
+
+  function expectBothLinksOnce() {
+    expect(screen.getAllByRole("button", { name: /^finish later$/i })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: /^report a problem$/i })).toHaveLength(1);
+    for (const alert of screen.queryAllByRole("alert")) {
+      expect(within(alert).queryByRole("button", { name: /report a problem/i })).toBeNull();
+    }
+  }
+
+  it.each(stepsInOrder.filter((step) => step !== "success"))(
+    "shows Finish later and Report a problem on the %s step",
+    async (step) => {
+      const user = userEvent.setup();
+      renderOnboarding();
+      await goTo(user, step);
+      expectBothLinksOnce();
+
+      await user.click(screen.getByRole("button", { name: /^report a problem$/i }));
+      expect(await screen.findByText("Report a problem form")).toBeInTheDocument();
+    },
+  );
+
+  it("leaves the last step one way out, with Report a problem still in the footer", async () => {
+    const user = userEvent.setup();
+    renderOnboarding();
+    await goTo(user, "success");
+
+    expect(screen.queryByRole("button", { name: /^finish later$/i })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /^report a problem$/i })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: /start using voicetypr/i })).toBeInTheDocument();
+  });
+
+  it.each(stepsInOrder.filter((step) => step !== "success"))(
+    "Finish later on the %s step opens the app without saving privacy choices",
+    async (step) => {
+      const user = userEvent.setup();
+      renderOnboarding();
+      await goTo(user, step);
+
+      await user.click(screen.getByRole("button", { name: /^finish later$/i }));
+
+      await waitFor(() => expect(onOpenAnywayMock).toHaveBeenCalledTimes(1));
+      const commands = invokeMock.mock.calls.map(([command]) => command);
+      expect(commands).not.toContain("set_telemetry_consent");
+      expect(commands).not.toContain("set_product_analytics_consent");
+      expect(
+        updateSettingsMock.mock.calls.some(([patch]) => patch?.onboarding_completed === true),
+      ).toBe(false);
+    },
+  );
+
+  it("finishing setup keeps stored privacy choices it has not read yet", async () => {
+    const user = userEvent.setup();
+    const base = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation((command: string, args?: unknown) =>
+      command === "get_telemetry_status" || command === "get_product_analytics_status"
+        ? new Promise(() => undefined)
+        : base?.(command, args),
+    );
+    renderOnboarding();
+    await goTo(user, "success");
+
+    await user.click(screen.getByRole("button", { name: /start using voicetypr/i }));
+
+    await waitFor(() =>
+      expect(updateSettingsMock).toHaveBeenCalledWith(
+        expect.objectContaining({ onboarding_completed: true }),
+        expect.anything(),
+      ),
+    );
+    const commands = invokeMock.mock.calls.map(([command]) => command);
+    expect(commands).not.toContain("set_telemetry_consent");
+    expect(commands).not.toContain("set_product_analytics_consent");
+  });
+
+  it("never writes a privacy box whose stored value loads while finishing", async () => {
+    const user = userEvent.setup();
+    const base = invokeMock.getMockImplementation();
+    let loadStored: (() => void) | undefined;
+    const stored = new Promise<void>((resolve) => {
+      loadStored = resolve;
+    });
+    let finishTelemetryWrite: (() => void) | undefined;
+    invokeMock.mockImplementation((command: string, args?: unknown) => {
+      if (command === "get_telemetry_status") return stored.then(() => ({ enabled: true }));
+      if (command === "get_product_analytics_status")
+        return stored.then(() => ({ enabled: false }));
+      if (command === "set_telemetry_consent")
+        return new Promise<void>((resolve) => {
+          finishTelemetryWrite = resolve;
+        });
+      return base?.(command, args);
+    });
+    renderOnboarding();
+    await goTo(user, "success");
+
+    await user.click(screen.getByRole("checkbox", { name: /crash & error reporting/i }));
+    await user.click(screen.getByRole("button", { name: /start using voicetypr/i }));
+    await waitFor(() => expect(finishTelemetryWrite).toBeDefined());
+    await act(async () => {
+      loadStored?.();
+      await stored;
+    });
+    await act(async () => {
+      finishTelemetryWrite?.();
+    });
+
+    await waitFor(() =>
+      expect(updateSettingsMock).toHaveBeenCalledWith(
+        expect.objectContaining({ onboarding_completed: true }),
+        expect.anything(),
+      ),
+    );
+    expect(invokeMock).toHaveBeenCalledWith("set_telemetry_consent", { enabled: false });
+    expect(invokeMock.mock.calls.map(([command]) => command)).not.toContain(
+      "set_product_analytics_consent",
+    );
+  });
+
+  it("keeps a privacy choice made before the stored ones finish loading", async () => {
+    const user = userEvent.setup();
+    const base = invokeMock.getMockImplementation();
+    let loadStored: (() => void) | undefined;
+    const stored = new Promise<void>((resolve) => {
+      loadStored = resolve;
+    });
+    invokeMock.mockImplementation((command: string, args?: unknown) =>
+      command === "get_telemetry_status" || command === "get_product_analytics_status"
+        ? stored.then(() => ({ enabled: true }))
+        : base?.(command, args),
+    );
+    renderOnboarding();
+    await goTo(user, "success");
+
+    await user.click(screen.getByRole("checkbox", { name: /usage analytics/i }));
+    await act(async () => {
+      loadStored?.();
+      await stored;
+    });
+    expect(screen.getByRole("checkbox", { name: /usage analytics/i })).not.toBeChecked();
+
+    await user.click(screen.getByRole("button", { name: /start using voicetypr/i }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("set_product_analytics_consent", { enabled: false }),
+    );
+    expect(invokeMock).toHaveBeenCalledWith("set_telemetry_consent", { enabled: true });
+  });
+
+  it("Finish later saves the default hotkey first when none is saved", async () => {
+    const user = userEvent.setup();
+    settingsState.hotkey = "";
+    renderOnboarding();
+    await goTo(user, "source");
+
+    await user.click(screen.getByRole("button", { name: /^finish later$/i }));
+
+    await waitFor(() => expect(onOpenAnywayMock).toHaveBeenCalledTimes(1));
+    expect(invokeMock).toHaveBeenCalledWith("set_global_shortcut", {
+      shortcut: "CommandOrControl+Shift+Space",
+    });
+  });
+
+  it("hides Report a problem while the hotkey field captures keys", async () => {
+    const user = userEvent.setup();
+    renderOnboarding();
+    await goTo(user, "hotkey");
+
+    await user.click(screen.getByTitle("Change hotkey"));
+
+    expect(screen.queryByRole("button", { name: /^report a problem$/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^finish later$/i })).toBeInTheDocument();
   });
 });

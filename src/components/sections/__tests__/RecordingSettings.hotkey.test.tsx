@@ -31,12 +31,15 @@ vi.mock("@/lib/platform", () => ({ isMacOS: true, isWindows: false }));
 const hotkeyInput = vi.hoisted(() => ({
   onChange: null as null | ((v: string) => void),
 }));
-vi.mock("@/components/HotkeyInput", () => ({
-  HotkeyInput: ({ onChange }: { onChange?: (v: string) => void }) => {
-    hotkeyInput.onChange = onChange ?? null;
-    return <div data-testid="hotkey-input" />;
-  },
-}));
+vi.mock("@/components/HotkeyInput", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/HotkeyInput")>();
+  return {
+    HotkeyInput: (props: React.ComponentProps<typeof actual.HotkeyInput>) => {
+      hotkeyInput.onChange = props.onChange ?? null;
+      return <actual.HotkeyInput {...props} />;
+    },
+  };
+});
 
 const mockInvoke = vi.fn<(cmd: string, args?: Record<string, unknown>) => Promise<unknown>>();
 
@@ -186,5 +189,84 @@ describe("GeneralSettings combo-hotkey save", () => {
     // Other bindings must be left intact.
     const cancel = bindings.find((b) => b.id === "cancel-recording");
     expect(cancel?.enabled).toBe(true);
+  });
+
+  it("leaves lone-modifier shortcuts alone when one combo replaces another", async () => {
+    mockSettings = { ...baseSettings, hotkey: "CommandOrControl+Alt+K" };
+    const extraModifier: ShortcutBinding = {
+      ...nativePrimary,
+      id: "user-extra-modifier",
+      modifier: { modifier: "control", side: "left" },
+    };
+    const defaultInvoke = mockInvoke.getMockImplementation();
+    mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_shortcut_settings") {
+        return { bindings: [{ ...nativePrimary, enabled: false }, extraModifier, cancelBinding] };
+      }
+      return defaultInvoke?.(cmd, args);
+    });
+    render(<RecordingSettings />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    });
+    await act(async () => {
+      hotkeyInput.onChange?.("CommandOrControl+Shift+Space");
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+
+    await waitFor(() => {
+      expect(mockUpdateSettings).toHaveBeenCalledWith({ hotkey: "CommandOrControl+Shift+Space" });
+    });
+    expect(mockInvoke).not.toHaveBeenCalledWith("update_shortcut_settings", expect.anything());
+  });
+
+  it("holds every shortcut while the hotkey field captures keys", async () => {
+    const holds = () =>
+      mockInvoke.mock.calls.filter(([cmd]) => cmd === "hold_shortcuts").map(([, args]) => args);
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    render(<RecordingSettings />);
+    expect(holds()).toEqual([]);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    });
+    expect(holds()).toEqual([{ held: true }]);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    });
+    expect(holds()).toEqual([{ held: true }, { held: false }]);
+    focus.mockRestore();
+  });
+
+  it("gives shortcuts back while another app has focus during capture", async () => {
+    const holds = () =>
+      mockInvoke.mock.calls.filter(([cmd]) => cmd === "hold_shortcuts").map(([, args]) => args);
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    render(<RecordingSettings />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    });
+
+    focus.mockReturnValue(false);
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    expect(holds()).toEqual([{ held: true }, { held: false }]);
+
+    focus.mockReturnValue(true);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(holds()).toEqual([{ held: true }, { held: false }, { held: true }]);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    });
+    expect(holds()).toEqual([{ held: true }, { held: false }, { held: true }, { held: false }]);
+    focus.mockRestore();
   });
 });

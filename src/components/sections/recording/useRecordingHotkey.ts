@@ -1,4 +1,5 @@
 import type { BareModifierSpec } from "@/components/HotkeyInput";
+import { DEFAULT_HOTKEY } from "@/components/onboarding/onboardingTypes";
 import { useSettings } from "@/contexts/SettingsContext";
 import { createLogger } from "@/lib/logger";
 import { findActivePrimaryBinding } from "@/lib/shortcut-display";
@@ -128,36 +129,48 @@ export function useRecordingHotkey() {
         setPendingHotkey("");
         setPendingBareModifier(null);
         toast.success("Hotkey updated successfully!");
-      } catch (err) {
-        log.error("Failed to save bare modifier hotkey:", err);
+      } catch {
+        log.error("Failed to save bare modifier hotkey");
         toast.error("Failed to save hotkey. Please try again.");
       }
     } else if (pendingHotkey) {
-      try {
-        await invoke("set_global_shortcut", { shortcut: pendingHotkey });
-        // Replacing a bare-modifier primary with a combo: disable the existing
-        // native primary binding so only the combo fires. Otherwise both the
-        // native trigger and the new combo global shortcut stay active at once.
-        const existing = await invoke<ShortcutSettings>("get_shortcut_settings");
-        const primary = findActivePrimaryBinding(existing.bindings);
-        if (primary) {
-          const updatedBindings = existing.bindings.map((b) =>
-            b.id === primary.id ? { ...b, enabled: false } : b,
-          );
-          await invoke("update_shortcut_settings", {
-            settings: { bindings: updatedBindings },
-          });
-        }
-        await updateSettings({ hotkey: pendingHotkey });
-        setNativeBinding(null);
-        setIsEditingHotkey(false);
-        setPendingHotkey("");
-        toast.success("Hotkey updated successfully!");
-      } catch (err) {
-        log.error("Failed to update hotkey:", err);
-        const errorMessage = err instanceof Error ? err.message : String(err);
-        toast.error(errorMessage || "Failed to update hotkey. Please try a different combination.");
+      await saveComboHotkey(pendingHotkey);
+    }
+  };
+
+  const saveComboHotkey = async (shortcut: string) => {
+    try {
+      // Replacing a bare-modifier primary with a combo: disable that exact
+      // primary so only the combo fires. A combo hotkey already owns recording,
+      // so a combo-to-combo change disables nothing. The primary is read before
+      // the combo is saved, because saving can already disable it, and a second
+      // read would pick another lone-modifier shortcut the user added.
+      const before = await invoke<ShortcutSettings>("get_shortcut_settings");
+      const primaryId = settings?.hotkey
+        ? undefined
+        : findActivePrimaryBinding(before.bindings)?.id;
+      await invoke("set_global_shortcut", { shortcut });
+      const existing = await invoke<ShortcutSettings>("get_shortcut_settings");
+      if (existing.bindings.some((b) => b.id === primaryId && b.enabled)) {
+        await invoke("update_shortcut_settings", {
+          settings: {
+            bindings: existing.bindings.map((b) =>
+              b.id === primaryId ? { ...b, enabled: false } : b,
+            ),
+          },
+        });
       }
+      await updateSettings({ hotkey: shortcut });
+      setNativeBinding(null);
+      setIsEditingHotkey(false);
+      setPendingHotkey("");
+      toast.success("Hotkey updated successfully!");
+      return true;
+    } catch (err) {
+      log.error("Failed to update hotkey");
+      const errorMessage = err instanceof Error ? err.message : String(err);
+      toast.error(errorMessage || "Failed to update hotkey. Please try a different combination.");
+      return false;
     }
   };
 
@@ -173,5 +186,6 @@ export function useRecordingHotkey() {
     startEditing,
     handleCancelHotkey,
     handleSaveHotkey,
+    switchToDefaultHotkey: () => saveComboHotkey(DEFAULT_HOTKEY),
   };
 }

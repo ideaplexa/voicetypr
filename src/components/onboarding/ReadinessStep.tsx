@@ -23,7 +23,6 @@ export interface ReadinessStepProps {
   onNext: () => void | Promise<void>;
   nextDisabled: boolean;
   continueError: string | null;
-  onReportProblem: () => void;
   local: ReadinessLocalPanelProps;
   cloud: ReadinessCloudPanelProps;
   remote: ReadinessRemotePanelProps;
@@ -35,7 +34,6 @@ export function ReadinessStep({
   onNext,
   nextDisabled,
   continueError,
-  onReportProblem,
   local,
   cloud,
   remote,
@@ -63,8 +61,7 @@ export function ReadinessStep({
         <div className="mx-auto mt-4 w-full max-w-xl">
           <StepErrorAlert
             title={continueError}
-            description="Click Continue to try again. If this keeps happening, send us a report."
-            onReportProblem={onReportProblem}
+            description="Click Continue to try again. If this keeps happening, use Report a problem below."
           />
         </div>
       ) : null}

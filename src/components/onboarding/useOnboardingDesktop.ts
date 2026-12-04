@@ -2,6 +2,7 @@ import type { BareModifierSpec } from "@/components/HotkeyInput";
 import {
   DEFAULT_HOTKEY,
   isRemoteServerOnline,
+  type HotkeyCheck,
   type DiscoveredRemoteServer,
   type OnboardingDesktopProps,
   type PermissionState,
@@ -14,9 +15,10 @@ import { useAccessibilityPermission } from "@/hooks/useAccessibilityPermission";
 import { useMicrophonePermission } from "@/hooks/useMicrophonePermission";
 import { getCloudProviderByModel, isCloudEngine } from "@/lib/cloudProviders";
 import { createLogger } from "@/lib/logger";
-import { isMacOS } from "@/lib/platform";
+import { isMacOS, isWindows } from "@/lib/platform";
 import { findActivePrimaryBinding } from "@/lib/shortcut-display";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type {
@@ -28,6 +30,9 @@ import type {
 import { isCloudModel, isLocalModel, type ModelInfo } from "@/types";
 
 const log = createLogger("onboarding");
+
+/** How long the hotkey check waits for a press before saying it heard nothing. */
+export const HOTKEY_CHECK_QUIET_MS = 8_000;
 
 // Backend errors come back from invoke() as plain strings that may carry key
 // names or file details, so only a coarse kind is logged and shown.
@@ -117,15 +122,26 @@ export function useOnboardingDesktop({
   const [isReportOpen, setIsReportOpen] = useState(false);
   const [canOpenAnyway, setCanOpenAnyway] = useState(false);
   const [isSavingHotkey, setIsSavingHotkey] = useState(false);
+  const [isLeavingSetup, setIsLeavingSetup] = useState(false);
+  // After a save the step asks for one real press of the shortcut.
+  const [hotkeyCheck, setHotkeyCheck] = useState<HotkeyCheck>("off");
+  // Bumped on every edit of the choice, so a save that finishes after a newer
+  // edit does not start a check for the older choice.
+  const hotkeyDraft = useRef(0);
   const hotkeySaveInFlight = useRef(false);
   const [cloudModelSetup, setCloudModelSetup] = useState<string | null>(null);
   const [isSavingCloudKey, setIsSavingCloudKey] = useState(false);
   const [hotkeyHydrated, setHotkeyHydrated] = useState(() => Boolean(settings?.hotkey));
   const [previousSettings, setPreviousSettings] = useState(settings);
   const sourceChosenByUser = useRef(false);
+  // A privacy box is written only when its stored value was read or the user set
+  // it, so an unread opt-out is never overwritten with the default-on state.
+  const consentLoaded = useRef(false);
+  const consentTouched = useRef({ telemetry: false, analytics: false });
 
   // Hydrate persisted consent so a relaunched onboarding cannot silently
-  // overwrite a previously stored opt-out with the default-on state.
+  // overwrite a previously stored opt-out with the default-on state. A box the
+  // user already changed keeps the user's choice.
   useEffect(() => {
     let cancelled = false;
     Promise.all([
@@ -134,11 +150,12 @@ export function useOnboardingDesktop({
     ])
       .then(([telemetry, analytics]) => {
         if (cancelled) return;
-        setTelemetryOptIn(telemetry.enabled);
-        setAnalyticsOptIn(analytics.enabled);
+        if (!consentTouched.current.telemetry) setTelemetryOptIn(telemetry.enabled);
+        if (!consentTouched.current.analytics) setAnalyticsOptIn(analytics.enabled);
+        consentLoaded.current = true;
       })
       .catch((error) => {
-        log.error("Failed to read stored privacy choices:", error);
+        log.error(`Failed to read stored privacy choices (${describeSaveError(error).kind})`);
       });
     return () => {
       cancelled = true;
@@ -314,11 +331,22 @@ export function useOnboardingDesktop({
   useEffect(() => {
     if (!settings || hotkeyHydrated) return;
     let cancelled = false;
+    const draft = hotkeyDraft.current;
     void invoke<ShortcutSettings>("get_shortcut_settings")
       .then((shortcutSettings) => {
         if (cancelled) return;
+        // A choice the user made while this read ran wins over the stored one.
+        if (draft !== hotkeyDraft.current) {
+          setHotkeyHydrated(true);
+          return;
+        }
         const primary = findActivePrimaryBinding(shortcutSettings.bindings);
-        if (primary?.modifier) {
+        if (primary?.modifier && isWindows) {
+          // Setup does not offer a lone modifier on Windows; start from the default
+          // in the same mode.
+          setHotkey(DEFAULT_HOTKEY);
+          setHoldToTalk(primary.action === "hold_to_record");
+        } else if (primary?.modifier) {
           setCapturedBareModifier(primary.modifier);
           setHotkey("");
           setHoldToTalk(primary.action === "hold_to_record");
@@ -329,8 +357,10 @@ export function useOnboardingDesktop({
       })
       .catch((error) => {
         if (cancelled) return;
-        log.error("[OnboardingDesktop] Failed to restore configured hotkey:", error);
-        setHotkey("Alt+Space");
+        log.error(
+          `[OnboardingDesktop] Failed to restore configured hotkey (${describeSaveError(error).kind})`,
+        );
+        if (draft === hotkeyDraft.current) setHotkey("Alt+Space");
         setHotkeyHydrated(true);
       });
     return () => {
@@ -489,7 +519,27 @@ export function useOnboardingDesktop({
   // accumulating stale bindings.
   const ONBOARDING_HOLD_ID = "onboarding-primary-hold";
 
-  const saveHotkeySettings = async () => {
+  const disableOnboardingHold = async () => {
+    const current = await invoke<ShortcutSettings>("get_shortcut_settings");
+    const bindings = current?.bindings ?? [];
+    if (!bindings.some((b) => b.id === ONBOARDING_HOLD_ID && b.enabled)) return;
+    await invoke("update_shortcut_settings", {
+      settings: {
+        bindings: bindings.map((b) => (b.id === ONBOARDING_HOLD_ID ? { ...b, enabled: false } : b)),
+      },
+    });
+  };
+
+  // Leaving setup early saves only the hotkey; the rest is setup's to save.
+  const saveHotkeySettings = async ({ hotkeyOnly = false }: { hotkeyOnly?: boolean } = {}) => {
+    const setupFields = hotkeyOnly
+      ? {}
+      : {
+          current_model: selectedModelName || "",
+          current_model_engine: selectedModel?.engine ?? "whisper",
+          speech_language: "en",
+          onboarding_completed: false,
+        };
     if (capturedBareModifier) {
       // ── Bare modifier path ────────────────────────────────────────────
       // 1. Unregister (and clear) any existing primary global shortcut.
@@ -540,41 +590,42 @@ export function useOnboardingDesktop({
       await updateSettings({
         hotkey: "",
         recording_mode: holdToTalk ? "push_to_talk" : "toggle",
-        current_model: selectedModelName || "",
-        current_model_engine: selectedModel?.engine ?? "whisper",
-        speech_language: "en",
-        onboarding_completed: false,
+        ...setupFields,
       });
     } else {
       // ── Combo / safe single-key path ──────────────────────────────────
       // 1. Register the new primary shortcut (also saves hotkey to store).
       await invoke("set_global_shortcut", { shortcut: hotkey });
 
-      // 2. Remove any onboarding-created HoldToRecord binding so there is
+      // 2. Disable any onboarding-created bare-modifier binding so there is
       //    never BOTH a primary global shortcut and a modifier_hold binding.
-      const currentSettings = await invoke<ShortcutSettings>("get_shortcut_settings");
-      if ((currentSettings?.bindings ?? []).some((b) => b.id === ONBOARDING_HOLD_ID)) {
-        await invoke("update_shortcut_settings", {
-          settings: {
-            bindings: (currentSettings?.bindings ?? []).filter((b) => b.id !== ONBOARDING_HOLD_ID),
-          },
-        });
-      }
+      //    The row stays: the trigger engine reads a disabled primary as a
+      //    finished migration, and deleting it would make it pick another
+      //    lone-modifier shortcut the user added.
+      await disableOnboardingHold();
 
       // 3. Persist the remaining settings.
       await updateSettings({
         hotkey,
         recording_mode: holdToTalk ? "push_to_talk" : "toggle",
-        current_model: selectedModelName || "",
-        current_model_engine: selectedModel?.engine ?? "whisper",
-        speech_language: "en",
-        onboarding_completed: false,
+        ...setupFields,
       });
     }
   };
 
   const handleGpuToggle = async (checked: boolean) => {
     await updateSettings({ transcription_acceleration: checked ? "auto" : "cpu" });
+  };
+
+  // Which boxes may be written is decided once, before any write, so stored
+  // choices that finish loading mid-save are never overwritten by the defaults.
+  const saveConsent = async () => {
+    const writeTelemetry = consentLoaded.current || consentTouched.current.telemetry;
+    const writeAnalytics = consentLoaded.current || consentTouched.current.analytics;
+    if (writeTelemetry) await invoke("set_telemetry_consent", { enabled: telemetryOptIn });
+    if (writeAnalytics) {
+      await invoke("set_product_analytics_consent", { enabled: analyticsOptIn });
+    }
   };
 
   const completeOnboarding = async (): Promise<boolean> => {
@@ -586,10 +637,7 @@ export function useOnboardingDesktop({
       // settings context updates optimistically, so setting onboarding_completed
       // first would mount the main app's consent dialog while these writes were
       // still pending. That dialog would then retain the old default-on state.
-      await invoke("set_telemetry_consent", { enabled: telemetryOptIn });
-      await invoke("set_product_analytics_consent", {
-        enabled: analyticsOptIn,
-      });
+      await saveConsent();
       privacySaved = true;
 
       await updateSettings({ onboarding_completed: true }, { publishAfterSave: true });
@@ -620,7 +668,63 @@ export function useOnboardingDesktop({
     }
   };
 
+  // The check listens on the real trigger path: while armed, the backend reports
+  // the recording shortcut as heard instead of recording. It stays armed for the
+  // rest of the step so a second press never starts a recording here, and is
+  // re-armed before the backend's two-minute expiry.
+  // The prompt shows only once the backend has acknowledged the arm; a failed
+  // arm or renewal ends the check with a line saying so. Only the binding this
+  // step saved can satisfy it.
+  const checkingHotkey = currentStep === "hotkey" && hotkeyCheck !== "off";
+  const expectedBindingId = capturedBareModifier ? ONBOARDING_HOLD_ID : "primary";
+  useEffect(() => {
+    if (!checkingHotkey) return;
+    let disposed = false;
+    let rearm: number | undefined;
+    const disarm = () => {
+      window.clearInterval(rearm);
+      void invoke("arm_hotkey_check", { armed: false }).catch(() => undefined);
+    };
+    const fail = (what: string, error: unknown) => {
+      log.error(
+        `[OnboardingDesktop] ${what} the hotkey check failed (${describeSaveError(error).kind})`,
+      );
+      disarm();
+      if (!disposed) setHotkeyCheck("unavailable");
+    };
+    const arm = () => invoke("arm_hotkey_check", { armed: true });
+    const heard = listen<string>("hotkey-check-heard", ({ payload }) => {
+      if (!disposed && payload === expectedBindingId) setHotkeyCheck("heard");
+    });
+    void heard
+      .then(() => (disposed ? undefined : arm()))
+      .then(() => {
+        if (disposed) return;
+        setHotkeyCheck((current) => (current === "arming" ? "waiting" : current));
+        rearm = window.setInterval(() => {
+          arm().catch((error: unknown) => fail("Renewing", error));
+        }, 60_000);
+      })
+      .catch((error: unknown) => fail("Arming", error));
+    return () => {
+      disposed = true;
+      disarm();
+      void heard.then((unlisten) => unlisten()).catch(() => undefined);
+    };
+  }, [checkingHotkey, expectedBindingId]);
+
+  // A check that hears nothing for a while says so in the same row; a press
+  // still turns it into "heard".
+  useEffect(() => {
+    if (hotkeyCheck !== "waiting") return;
+    const timer = setTimeout(() => {
+      setHotkeyCheck((current) => (current === "waiting" ? "unheard" : current));
+    }, HOTKEY_CHECK_QUIET_MS);
+    return () => clearTimeout(timer);
+  }, [hotkeyCheck]);
+
   const handleNext = async () => {
+    if (isLeavingSetup) return;
     try {
       if (currentStep === "welcome") {
         setCurrentStep("source");
@@ -656,9 +760,16 @@ export function useOnboardingDesktop({
       }
 
       if (currentStep === "hotkey") {
+        if (hotkeyCheck !== "off") {
+          // The check never blocks and never swaps the saved shortcut.
+          setHotkeyCheck("off");
+          setCurrentStep("success");
+          return;
+        }
         if (hotkeySaveInFlight.current) return;
         hotkeySaveInFlight.current = true;
         setIsSavingHotkey(true);
+        const draft = hotkeyDraft.current;
         try {
           await saveHotkeySettings();
         } catch (error) {
@@ -671,7 +782,8 @@ export function useOnboardingDesktop({
           setIsSavingHotkey(false);
         }
         setStepError(null);
-        setCurrentStep("success");
+        // A choice edited while this save ran is checked after its own save.
+        if (draft === hotkeyDraft.current) setHotkeyCheck("arming");
         return;
       }
     } catch (error) {
@@ -683,24 +795,20 @@ export function useOnboardingDesktop({
   // With no saved hotkey the trigger engine binds this default anyway
   // (engine_host::rebuild_engine_bindings), so skipping saves it explicitly and
   // every screen shows the hotkey that actually works.
+  // It is the recovery for a failed save: only the key changes and the chosen
+  // Hold to talk mode stays.
   const continueWithDefaultHotkey = async () => {
-    if (hotkeySaveInFlight.current) return;
+    if (hotkeySaveInFlight.current || isLeavingSetup) return;
+    const keepHold = holdToTalk;
     hotkeySaveInFlight.current = true;
     setIsSavingHotkey(true);
     let saved = "";
     try {
       await invoke("set_global_shortcut", { shortcut: DEFAULT_HOTKEY });
-      const currentSettings = await invoke<ShortcutSettings>("get_shortcut_settings");
-      if ((currentSettings?.bindings ?? []).some((b) => b.id === ONBOARDING_HOLD_ID)) {
-        await invoke("update_shortcut_settings", {
-          settings: {
-            bindings: (currentSettings?.bindings ?? []).filter((b) => b.id !== ONBOARDING_HOLD_ID),
-          },
-        });
-      }
+      await disableOnboardingHold();
       await updateSettings({
         hotkey: DEFAULT_HOTKEY,
-        recording_mode: "toggle",
+        recording_mode: keepHold ? "push_to_talk" : "toggle",
         current_model: selectedModelName || "",
         current_model_engine: selectedModel?.engine ?? "whisper",
         speech_language: "en",
@@ -718,7 +826,8 @@ export function useOnboardingDesktop({
     setIsSavingHotkey(false);
     setHotkey(saved);
     setCapturedBareModifier(null);
-    setHoldToTalk(false);
+    setHoldToTalk(keepHold);
+    setHotkeyCheck("off");
     setStepError(null);
     setCurrentStep("success");
   };
@@ -728,8 +837,7 @@ export function useOnboardingDesktop({
   const openAnyway = async () => {
     setIsSavingCompletion(true);
     try {
-      await invoke("set_telemetry_consent", { enabled: telemetryOptIn });
-      await invoke("set_product_analytics_consent", { enabled: analyticsOptIn });
+      await saveConsent();
     } catch (error) {
       log.error(`Saving privacy choices failed (${describeSaveError(error).kind})`);
       setCanOpenAnyway(false);
@@ -741,9 +849,58 @@ export function useOnboardingDesktop({
     onOpenAnyway();
   };
 
+  // Leaves setup for the app now. Setup is not marked finished, so it shows
+  // again at the next launch, as an unfinished setup always has. The app always
+  // has a hotkey: with none saved, the default is saved first. It is offered
+  // before the last step only, so privacy choices are never saved here; the app
+  // asks for them itself.
+  const finishLater = async () => {
+    if (isLeavingSetup || isSavingCompletion || hotkeySaveInFlight.current) return;
+    setIsLeavingSetup(true);
+    hotkeySaveInFlight.current = true;
+    try {
+      // A choice made on the hotkey step but not yet checked is kept, not dropped.
+      let keptChoice = false;
+      if (
+        currentStep === "hotkey" &&
+        hotkeyCheck === "off" &&
+        hotkeyDraft.current > 0 &&
+        (hotkey || capturedBareModifier)
+      ) {
+        try {
+          await saveHotkeySettings({ hotkeyOnly: true });
+          keptChoice = true;
+        } catch (error) {
+          log.error(
+            `[OnboardingDesktop] Saving the chosen hotkey before leaving setup failed (${describeSaveError(error).kind})`,
+          );
+        }
+      }
+      const shortcuts = await invoke<ShortcutSettings>("get_shortcut_settings");
+      if (
+        !keptChoice &&
+        !settings?.hotkey &&
+        !findActivePrimaryBinding(shortcuts?.bindings ?? [])
+      ) {
+        await invoke("set_global_shortcut", { shortcut: DEFAULT_HOTKEY });
+        await updateSettings({ hotkey: DEFAULT_HOTKEY });
+      }
+    } catch (error) {
+      // With nothing saved the trigger engine binds the default, so leaving is still safe.
+      log.error(
+        `[OnboardingDesktop] Saving a hotkey before leaving setup failed (${describeSaveError(error).kind})`,
+      );
+    } finally {
+      hotkeySaveInFlight.current = false;
+      setIsLeavingSetup(false);
+    }
+    onOpenAnyway();
+  };
+
   const handleBack = () => {
     const previousIndex = currentIndex - 1;
     if (previousIndex >= 0) {
+      setHotkeyCheck("off");
       setStepError(null);
       setCurrentStep(steps[previousIndex]);
     }
@@ -861,6 +1018,7 @@ export function useOnboardingDesktop({
     hotkey,
     holdToTalk,
     capturedBareModifier,
+    hotkeyCheck,
     // Hidden while the hotkey editor captures keys, so Report a problem never
     // opens behind an editor that swallows typing.
     stepError: isEditingHotkey ? null : stepError,
@@ -870,26 +1028,53 @@ export function useOnboardingDesktop({
     },
     isReportOpen,
     onReportOpenChange: setIsReportOpen,
+    // Report a problem hides while the hotkey editor captures keys, so the
+    // dialog never opens behind an editor that swallows typing.
+    isCapturingHotkey: isEditingHotkey,
+    isLeavingSetup,
+    onFinishLater: () => {
+      void finishLater();
+    },
     onHotkeyChange: (value: string) => {
+      hotkeyDraft.current += 1;
+      setHotkeyHydrated(true);
       setHotkey(value);
       setCapturedBareModifier(null);
+      setHotkeyCheck("off");
       setStepError(null);
     },
     onEditingChange: (editing: boolean) => {
       setIsEditingHotkey(editing);
-      if (editing) setStepError(null);
+      if (editing) {
+        setHotkeyCheck("off");
+        setStepError(null);
+      }
     },
     onBareModifier: (spec: BareModifierSpec) => {
+      hotkeyDraft.current += 1;
+      setHotkeyHydrated(true);
       setCapturedBareModifier(spec);
       setHotkey("");
+      setHotkeyCheck("off");
       setStepError(null);
     },
-    onHoldToTalkChange: setHoldToTalk,
+    onHoldToTalkChange: (checked: boolean) => {
+      hotkeyDraft.current += 1;
+      setHotkeyHydrated(true);
+      setHoldToTalk(checked);
+      setHotkeyCheck("off");
+    },
     telemetryOptIn,
     analyticsOptIn,
     isSavingCompletion,
-    onTelemetryChange: setTelemetryOptIn,
-    onAnalyticsChange: setAnalyticsOptIn,
+    onTelemetryChange: (checked: boolean) => {
+      consentTouched.current.telemetry = true;
+      setTelemetryOptIn(checked);
+    },
+    onAnalyticsChange: (checked: boolean) => {
+      consentTouched.current.analytics = true;
+      setAnalyticsOptIn(checked);
+    },
     completeOnboarding,
     onOpenAnyway: canOpenAnyway
       ? () => {

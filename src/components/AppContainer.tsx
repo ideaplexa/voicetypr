@@ -1,13 +1,15 @@
-import { useCallback, useRef, useState, type SetStateAction } from "react";
+import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
 import { AppErrorBoundary } from "./ErrorBoundary";
 import { AppShell } from "./AppShell";
 import type { ScreenId } from "./navigation";
 import { OnboardingDesktop } from "./onboarding/OnboardingDesktop";
+import { ONBOARDING_RESET_EVENT } from "./onboarding/onboardingTypes";
 import { UpdateAnnouncementDialog } from "./UpdateAnnouncementDialog";
 import { PrivacyConsentDialog } from "./PrivacyConsentDialog";
 import { useReadiness } from "@/contexts/ReadinessContext";
 import { useSettings } from "@/contexts/SettingsContext";
 import { useInAppRecordingHotkey } from "@/hooks/useInAppRecordingHotkey";
+import { isWindows } from "@/lib/platform";
 import { useModelManagementContext } from "@/contexts/ModelManagementContext";
 import { useModelAvailabilityContext } from "@/contexts/ModelAvailabilityContext";
 import { useAppBootstrap } from "./app/useAppBootstrap";
@@ -36,20 +38,19 @@ export function AppContainer() {
   }, []);
   const [forceShowOnboarding, setForceShowOnboarding] = useState(false);
   const { settings, refreshSettings } = useSettings();
-  // Set when finishing setup could not be saved and the user opened the app anyway.
+  // Set when the user left setup for the app without finishing it; it lasts
+  // until setup is finished, setup is reset, or the app restarts.
   const [openedWithoutFinishing, setOpenedWithoutFinishing] = useState(false);
-  if (openedWithoutFinishing && settings?.onboarding_completed === true) {
-    setOpenedWithoutFinishing(false);
-  }
+  useEffect(() => {
+    const reopenSetup = () => setOpenedWithoutFinishing(false);
+    window.addEventListener(ONBOARDING_RESET_EVENT, reopenSetup);
+    return () => window.removeEventListener(ONBOARDING_RESET_EVENT, reopenSetup);
+  }, []);
   const { checkAccessibilityPermission, checkMicrophonePermission } = useReadiness();
   const modelAvailability = useModelAvailabilityContext();
 
   // Use the model management context for onboarding
   const modelManagement = useModelManagementContext();
-
-  // In-app fallback: toggle recording when the global hotkey is swallowed by a
-  // focused WebView2 text field (e.g. Ctrl+Space in the bug-report box).
-  useInAppRecordingHotkey();
 
   // Track explicit onboarding completion so recovery-driven onboarding doesn't trigger post-onboarding effects.
   const hasCompletedOnboardingRef = useRef(false);
@@ -70,6 +71,12 @@ export function AppContainer() {
     forceShowOnboarding ||
     (modelAvailability.hasModels === false && !openedWithoutFinishing),
   );
+
+  // In-app fallback: toggle recording when the global hotkey is swallowed by a
+  // focused WebView2 text field (e.g. Ctrl+Space in the bug-report box). Off in
+  // setup. Off on Windows, where the trigger engine's hook now hears keys in our
+  // own windows, so a lone-modifier tap would otherwise toggle twice.
+  useInAppRecordingHotkey(!showOnboarding && !isWindows);
 
   useOnboardingRecovery({
     forceShowOnboarding,
@@ -98,6 +105,7 @@ export function AppContainer() {
           onCompletionStart={markOnboardingCompletionStarted}
           onCompletionError={clearOnboardingCompletionMarker}
           onComplete={() => {
+            setOpenedWithoutFinishing(false);
             setForceShowOnboarding(false);
             refreshSettings();
             void modelAvailability.checkModels();
@@ -105,6 +113,8 @@ export function AppContainer() {
           onOpenAnyway={() => {
             setOpenedWithoutFinishing(true);
             setForceShowOnboarding(false);
+            // With no model ready, land where the user picks one.
+            if (modelAvailability.hasModels === false) setActiveSection("models");
           }}
           onShowLicense={() => setActiveSection("license")}
           modelManagement={modelManagement}

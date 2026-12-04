@@ -6,17 +6,20 @@ import {
 } from "@/lib/keyboard-normalizer";
 import { formatBareModifierDisplay } from "./formatBareModifierDisplay";
 import {
+  cancelPendingRefusal,
   handleHotkeyKeyDown,
   handleHotkeyKeyUp,
   type HotkeyCaptureHandlerContext,
 } from "./hotkeyCaptureHandlers";
 import type { BareModifierSpec, HotkeyInputProps } from "./types";
+import { holdShortcuts } from "@/lib/shortcut-hold";
 
 export function useHotkeyCapture({
   onChange,
   validationRules = ValidationPresets.standard(),
   onEditingChange,
   allowBareModifier = false,
+  refuseBareModifier = false,
   onBareModifier,
   inline = false,
 }: HotkeyInputProps) {
@@ -54,6 +57,11 @@ export function useHotkeyCapture({
   });
   useEffect(() => {
     if (mode !== "edit" && !inline) return;
+    return holdShortcuts();
+  }, [mode, inline]);
+
+  useEffect(() => {
+    if (mode !== "edit" && !inline) return;
 
     const ctx: HotkeyCaptureHandlerContext = {
       keysRef,
@@ -62,6 +70,7 @@ export function useHotkeyCapture({
       onChangeRef,
       onBareModifierRef,
       allowBareModifier,
+      refuseBareModifier,
       inline,
       setKeys,
       setValidationError,
@@ -79,8 +88,9 @@ export function useHotkeyCapture({
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("keyup", handleKeyUp);
+      cancelPendingRefusal(ctx);
     };
-  }, [mode, allowBareModifier, inline]);
+  }, [mode, allowBareModifier, refuseBareModifier, inline]);
 
   const handleSave = useCallback(() => {
     // ── Bare modifier save ────────────────────────────────────────────────

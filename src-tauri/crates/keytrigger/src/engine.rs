@@ -3,6 +3,7 @@
 //! invokes the caller's `on_event`. No lock is ever taken on the OS-callback
 //! path — backends only send on the channel.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use parking_lot::Mutex;
 use crate::backend::platform_source;
 use crate::matcher::Matcher;
 use crate::types::{
-    EngineError, KeySpec, ModSet, NamedKey, RawKeyEvent, Trigger, TriggerEvent, TriggerId,
+    EngineError, KeyPhase, KeySpec, ModSet, NamedKey, RawKeyEvent, Trigger, TriggerEvent, TriggerId,
 };
 
 /// Messages flowing to the dispatcher thread. Raw events and control messages
@@ -32,6 +33,9 @@ pub enum Control {
     ReEnable,
     /// Swap the binding set.
     SetBindings(Vec<(TriggerId, Trigger)>),
+    /// Hold every trigger (true) or give them back (false). While held, no key
+    /// is consumed and no press fires; a press taken this way keeps its release.
+    Hold(bool),
     /// Reset the matcher and stop the dispatcher loop.
     Stop,
 }
@@ -212,6 +216,10 @@ pub struct TriggerEngine {
     pending: Mutex<Vec<(TriggerId, Trigger)>>,
     running: AtomicBool,
     consume: Arc<ArcSwap<ConsumeSet>>,
+    /// The latest requested hold. It outlives a restart, and every consume
+    /// writer publishes under its lock, so no writer can publish bindings over
+    /// a newer hold.
+    held: Arc<Mutex<bool>>,
 }
 
 impl Default for TriggerEngine {
@@ -227,6 +235,7 @@ impl TriggerEngine {
             pending: Mutex::new(Vec::new()),
             running: AtomicBool::new(false),
             consume: Arc::new(ArcSwap::from_pointee(ConsumeSet::default())),
+            held: Arc::new(Mutex::new(false)),
         }
     }
 
@@ -246,10 +255,31 @@ impl TriggerEngine {
         *self.pending.lock() = bindings.clone();
         if let Some(inner) = self.inner.lock().as_ref() {
             let next_consume = ConsumeSet::from_bindings(&bindings);
-            let current_consume = self.consume.load();
-            self.consume
-                .store(Arc::new(current_consume.intersect(&next_consume)));
+            let shrunk = self.consume.load().intersect(&next_consume);
+            publish_consume(&self.consume, &self.held, shrunk);
             let _ = inner.tx.send(Msg::Control(Control::SetBindings(bindings)));
+        }
+    }
+
+    /// Hold every trigger while the app captures keys itself, or release them.
+    ///
+    /// Holding empties the consume set at once, so every key reaches the focused
+    /// window, and the dispatcher drops each press it sees from then on, in order
+    /// with the raw events. A release follows its press: a press made before the
+    /// hold still releases, and a press taken by the hold never fires its release.
+    /// Bindings are consumed again once the dispatcher has processed the release.
+    /// The hold is queued before the consume set is emptied, so a key-down in
+    /// between is swallowed and then dropped rather than passed through and fired.
+    /// A hold requested while stopped applies when the engine starts.
+    pub fn set_held(&self, held: bool) {
+        let inner = self.inner.lock();
+        let mut requested = self.held.lock();
+        *requested = held;
+        if let Some(inner) = inner.as_ref() {
+            let _ = inner.tx.send(Msg::Control(Control::Hold(held)));
+        }
+        if held {
+            self.consume.store(Arc::new(ConsumeSet::default()));
         }
     }
 
@@ -277,6 +307,7 @@ impl TriggerEngine {
         let initial = self.pending.lock().clone();
         let consume_for_dispatch = Arc::clone(&self.consume);
         let consume_for_source = Arc::clone(&self.consume);
+        let held_requested = Arc::clone(&self.held);
 
         let dispatcher = std::thread::Builder::new()
             .name("keytrigger-dispatch".into())
@@ -285,22 +316,53 @@ impl TriggerEngine {
                 let mut emit = |te: TriggerEvent| {
                     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_event(te)));
                 };
-                let initial_consume = ConsumeSet::from_bindings(&initial);
+                let mut bindings_consume = ConsumeSet::from_bindings(&initial);
                 matcher.set_bindings(initial, &mut emit);
-                consume_for_dispatch.store(Arc::new(initial_consume));
+                let mut held = *held_requested.lock();
+                if !held {
+                    publish_consume(
+                        &consume_for_dispatch,
+                        &held_requested,
+                        bindings_consume.clone(),
+                    );
+                }
+                let mut taken = HashSet::new();
                 while let Ok(msg) = rx.recv() {
+                    let mut filtered = |te: TriggerEvent| {
+                        if passes_hold(held, &mut taken, &te) {
+                            emit(te);
+                        }
+                    };
                     match msg {
-                        Msg::Raw(ev) => matcher.handle(ev, Instant::now(), &mut emit),
+                        Msg::Raw(ev) => matcher.handle(ev, Instant::now(), &mut filtered),
                         Msg::Control(Control::SetBindings(b)) => {
-                            let next_consume = ConsumeSet::from_bindings(&b);
-                            matcher.set_bindings(b, &mut emit);
+                            bindings_consume = ConsumeSet::from_bindings(&b);
+                            matcher.set_bindings(b, &mut filtered);
                             // Matcher first, consume second: additions become
                             // swallowable only after they can fire.
-                            consume_for_dispatch.store(Arc::new(next_consume));
+                            if !held {
+                                publish_consume(
+                                    &consume_for_dispatch,
+                                    &held_requested,
+                                    bindings_consume.clone(),
+                                );
+                            }
                         }
-                        Msg::Control(Control::ReEnable) => matcher.reset(&mut emit),
+                        Msg::Control(Control::Hold(next)) => {
+                            held = next;
+                            if held {
+                                consume_for_dispatch.store(Arc::new(ConsumeSet::default()));
+                            } else {
+                                publish_consume(
+                                    &consume_for_dispatch,
+                                    &held_requested,
+                                    bindings_consume.clone(),
+                                );
+                            }
+                        }
+                        Msg::Control(Control::ReEnable) => matcher.reset(&mut filtered),
                         Msg::Control(Control::Stop) => {
-                            matcher.reset(&mut emit);
+                            matcher.reset(&mut filtered);
                             break;
                         }
                     }
@@ -369,6 +431,29 @@ impl TriggerEngine {
             let _ = inner.source_thread.join();
         }
         self.running.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Publish a consume set unless a hold is requested. Publishers and
+/// [`TriggerEngine::set_held`] serialize on the hold's lock, so a set published
+/// here is never visible after a newer hold has cleared it.
+fn publish_consume(consume: &ArcSwap<ConsumeSet>, held: &Mutex<bool>, set: ConsumeSet) {
+    let held = held.lock();
+    if !*held {
+        consume.store(Arc::new(set));
+    }
+}
+
+/// Whether a matched event reaches the caller under the current hold. A press
+/// made while held is taken, and so is its release, whenever the hold ends.
+fn passes_hold(held: bool, taken: &mut HashSet<TriggerId>, te: &TriggerEvent) -> bool {
+    match te.phase {
+        KeyPhase::Pressed if held => {
+            taken.insert(te.id.clone());
+            false
+        }
+        KeyPhase::Pressed => true,
+        KeyPhase::Released => !taken.remove(&te.id),
     }
 }
 
@@ -443,6 +528,118 @@ mod tests {
             ]
         );
         assert!(!engine.is_running());
+    }
+
+    #[test]
+    fn held_engine_takes_new_presses_and_keeps_earlier_releases() {
+        let engine = TriggerEngine::new();
+        engine.set_bindings(vec![(
+            "hold".into(),
+            Trigger::ModifierHold {
+                modifier: Modifier::Alt,
+                side: Side::Right,
+            },
+        )]);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&events);
+        let step = Duration::from_millis(5);
+        let script = vec![
+            (raw(NamedKey::AltRight, Some(Side::Right), true), step),
+            (Msg::Control(Control::Hold(true)), step),
+            (raw(NamedKey::AltRight, Some(Side::Right), false), step),
+            (raw(NamedKey::AltRight, Some(Side::Right), true), step),
+            (Msg::Control(Control::Hold(false)), step),
+            (raw(NamedKey::AltRight, Some(Side::Right), false), step),
+            (raw(NamedKey::AltRight, Some(Side::Right), true), step),
+            (raw(NamedKey::AltRight, Some(Side::Right), false), step),
+        ];
+        engine
+            .start_with_source(Arc::new(MockSource::new(script)), move |te| {
+                sink.lock().push(te)
+            })
+            .expect("start");
+        std::thread::sleep(Duration::from_millis(200));
+        engine.stop();
+
+        let phases: Vec<KeyPhase> = events.lock().iter().map(|te| te.phase).collect();
+        assert_eq!(
+            phases,
+            vec![
+                KeyPhase::Pressed,
+                KeyPhase::Released,
+                KeyPhase::Pressed,
+                KeyPhase::Released,
+            ]
+        );
+    }
+
+    #[test]
+    fn holding_passes_every_key_through_until_released() {
+        let meta = ModSet::empty().with(Modifier::Meta);
+        let combo = |id: &str| {
+            vec![(
+                id.to_string(),
+                Trigger::ComboExact {
+                    mods: meta,
+                    key: j(),
+                },
+            )]
+        };
+        let engine = TriggerEngine::new();
+        engine.set_bindings(combo("first"));
+        engine
+            .start_with_source(Arc::new(MockSource::new(Vec::new())), |_| {})
+            .expect("start");
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(engine.consume.load().consumes(j(), meta));
+
+        engine.set_held(true);
+        assert!(!engine.consume.load().consumes(j(), meta));
+        engine.set_bindings(combo("second"));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!engine.consume.load().consumes(j(), meta));
+
+        engine.set_held(false);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(engine.consume.load().consumes(j(), meta));
+        engine.stop();
+    }
+
+    #[test]
+    fn hold_requested_while_stopped_applies_on_start() {
+        let meta = ModSet::empty().with(Modifier::Meta);
+        let engine = TriggerEngine::new();
+        engine.set_bindings(vec![(
+            "combo".into(),
+            Trigger::ComboExact {
+                mods: meta,
+                key: j(),
+            },
+        )]);
+        engine.set_held(true);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&events);
+        let script = vec![
+            (
+                raw(NamedKey::MetaLeft, Some(Side::Left), true),
+                Duration::from_millis(5),
+            ),
+            (raw(NamedKey::J, None, true), Duration::from_millis(5)),
+            (raw(NamedKey::J, None, false), Duration::from_millis(5)),
+            (
+                raw(NamedKey::MetaLeft, Some(Side::Left), false),
+                Duration::from_millis(5),
+            ),
+        ];
+        engine
+            .start_with_source(Arc::new(MockSource::new(script)), move |te| {
+                sink.lock().push(te)
+            })
+            .expect("start");
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(!engine.consume.load().consumes(j(), meta));
+        engine.stop();
+        assert!(events.lock().is_empty());
     }
 
     #[test]

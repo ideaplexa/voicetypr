@@ -18,12 +18,43 @@ export interface HotkeyCaptureHandlerContext {
   onChangeRef: MutableRefObject<(value: string) => void>;
   onBareModifierRef: MutableRefObject<((spec: BareModifierSpec) => void) | undefined>;
   allowBareModifier: boolean;
+  refuseBareModifier: boolean;
   inline: boolean;
   setKeys: (keys: Set<string>) => void;
   setValidationError: (error: string) => void;
   setPendingBareModifier: (spec: BareModifierSpec | null) => void;
   setPendingHotkey: (hotkey: string) => void;
   setCurrentKeysDisplay: (display: string) => void;
+}
+
+const MODIFIER_KEYS = ["Control", "Shift", "Alt", "Meta"];
+
+/**
+ * How long a released lone modifier waits for the release of a key whose press
+ * the Windows hook took, before it is refused.
+ */
+export const LONE_MODIFIER_REFUSAL_DELAY_MS = 250;
+
+const pendingRefusals = new WeakMap<object, ReturnType<typeof setTimeout>>();
+
+/** Cancels a deferred lone-modifier refusal; returns whether one was pending. */
+export function cancelPendingRefusal(ctx: Pick<HotkeyCaptureHandlerContext, "keysRef">) {
+  const timer = pendingRefusals.get(ctx.keysRef);
+  if (timer === undefined) return false;
+  clearTimeout(timer);
+  pendingRefusals.delete(ctx.keysRef);
+  return true;
+}
+
+function refuseLoneModifier(ctx: HotkeyCaptureHandlerContext, modifiers: string[]) {
+  ctx.setValidationError(bareModifierRefusal(modifiers));
+  ctx.setPendingHotkey("");
+  ctx.keysRef.current = new Set();
+  ctx.setKeys(new Set());
+  ctx.setCurrentKeysDisplay("");
+  if (ctx.inline) {
+    ctx.onChangeRef.current("");
+  }
 }
 
 function addMappedKey(newKeys: Set<string>, mappedKey: string) {
@@ -81,6 +112,13 @@ function addMappedKey(newKeys: Set<string>, mappedKey: string) {
   }
 }
 
+/** The line shown when a modifier is released on its own where that cannot work. */
+export function bareModifierRefusal(modifiers: string[]): string {
+  const names = modifiers.map((mod) => formatKeyForDisplay(mod, isMacOS)).join(" + ");
+  const verb = modifiers.length > 1 ? "don't" : "doesn't";
+  return `${names} on its own ${verb} work as a hotkey on Windows. Add a key, like Ctrl + Shift + Space.`;
+}
+
 function partitionKeys(keys: Iterable<string>) {
   const modifiers: string[] = [];
   const regularKeys: string[] = [];
@@ -98,6 +136,8 @@ export function handleHotkeyKeyDown(e: KeyboardEvent, ctx: HotkeyCaptureHandlerC
   e.preventDefault();
   e.stopPropagation();
 
+  // Every modifier was already up, so this press starts a new attempt.
+  const startsNewAttempt = cancelPendingRefusal(ctx);
   const key = e.key;
   const code = e.code || ""; // Get physical key code with fallback for older browsers
 
@@ -107,7 +147,7 @@ export function handleHotkeyKeyDown(e: KeyboardEvent, ctx: HotkeyCaptureHandlerC
     return;
   }
 
-  const newKeys = new Set(ctx.keysRef.current);
+  const newKeys = new Set(startsNewAttempt ? [] : ctx.keysRef.current);
 
   // Add modifier keys - handle platform differences correctly
   if (isMacOS) {
@@ -180,6 +220,14 @@ export function handleHotkeyKeyDown(e: KeyboardEvent, ctx: HotkeyCaptureHandlerC
     modifiers.includes(mod),
   );
   const shortcut = [...orderedModifiers, ...regularKeys].join("+");
+  // A modifier held on its own is still being built into a combination; the
+  // refusal waits for its release.
+  if (ctx.refuseBareModifier && regularKeys.length === 0) {
+    ctx.setCurrentKeysDisplay(
+      orderedModifiers.map((mod) => formatKeyForDisplay(mod, isMacOS)).join(" + "),
+    );
+    return;
+  }
   if (shortcut) {
     // Update current keys display
     const displayKeys = [];
@@ -229,8 +277,8 @@ export function handleHotkeyKeyUp(e: KeyboardEvent, ctx: HotkeyCaptureHandlerCon
   e.stopPropagation();
 
   if (ctx.keysRef.current.size > 0) {
-    // Format the shortcut
-    const { modifiers, regularKeys } = partitionKeys(ctx.keysRef.current);
+    let keys = ctx.keysRef.current;
+    let { modifiers, regularKeys } = partitionKeys(keys);
 
     // ── Bare modifier release ─────────────────────────────────────────
     // When allowBareModifier is true and the released sequence has no
@@ -241,6 +289,33 @@ export function handleHotkeyKeyUp(e: KeyboardEvent, ctx: HotkeyCaptureHandlerCon
       return;
     }
     // ─────────────────────────────────────────────────────────────────
+
+    // The Windows hook takes the press of a key that completes a registered
+    // shortcut, so only its release arrives here, possibly after the modifiers
+    // were let go. That release completes the chord with the modifiers held for
+    // it. A lone modifier is refused only once every modifier is up and no such
+    // release follows.
+    if (ctx.refuseBareModifier && regularKeys.length === 0) {
+      if (MODIFIER_KEYS.includes(e.key)) {
+        if (e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return;
+        cancelPendingRefusal(ctx);
+        pendingRefusals.set(
+          ctx.keysRef,
+          setTimeout(() => {
+            pendingRefusals.delete(ctx.keysRef);
+            refuseLoneModifier(ctx, modifiers);
+          }, LONE_MODIFIER_REFUSAL_DELAY_MS),
+        );
+        return;
+      }
+      if (e.key === "Escape") return;
+      cancelPendingRefusal(ctx);
+      keys = new Set(keys);
+      addMappedKey(keys, e.code ? mapCodeToKey(e.code) : e.key);
+      ctx.keysRef.current = new Set();
+      ctx.setKeys(keys);
+      ({ modifiers, regularKeys } = partitionKeys(keys));
+    }
 
     // Standard order: CommandOrControl+Control+Alt+Shift+Key
     const orderedModifiers = ["CommandOrControl", "Control", "Alt", "Shift"].filter((mod) =>

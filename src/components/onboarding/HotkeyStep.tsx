@@ -8,18 +8,21 @@ import {
   DEFAULT_HOTKEY,
   formatBareModifierLabel,
   ONBOARDING_HOTKEY_VALIDATION,
+  type HotkeyCheck,
 } from "@/components/onboarding/onboardingTypes";
+import { isWindows } from "@/lib/platform";
 import { formatPrimaryHotkeyLabel } from "@/lib/shortcut-display";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
-import { Info, Keyboard } from "lucide-react";
+import { Check, Info, Keyboard } from "lucide-react";
 
 export function HotkeyStep({
   hotkey,
   holdToTalk,
   capturedBareModifier,
+  hotkeyCheck,
   onHotkeyChange,
   onEditingChange,
   onBareModifier,
@@ -27,7 +30,6 @@ export function HotkeyStep({
   saveError,
   saving,
   onContinueWithDefaultHotkey,
-  onReportProblem,
   onBack,
   onNext,
   nextDisabled,
@@ -35,6 +37,7 @@ export function HotkeyStep({
   hotkey: string;
   holdToTalk: boolean;
   capturedBareModifier: BareModifierSpec | null;
+  hotkeyCheck: HotkeyCheck;
   onHotkeyChange: (value: string) => void;
   onEditingChange: (editing: boolean) => void;
   onBareModifier: (spec: BareModifierSpec) => void;
@@ -43,11 +46,13 @@ export function HotkeyStep({
   /** A hotkey is being saved; the step waits for it. */
   saving: boolean;
   onContinueWithDefaultHotkey: () => void;
-  onReportProblem: () => void;
   onBack: () => void;
   onNext: () => void | Promise<void>;
   nextDisabled: boolean;
 }) {
+  const defaultLabel = formatPrimaryHotkeyLabel(null, DEFAULT_HOTKEY);
+  // The check never blocks and never swaps the shortcut: Continue keeps it.
+  const nextLabel = hotkeyCheck === "off" ? "Save hotkey" : "Continue";
   return (
     <OnboardingPanel
       title="Pick your hotkey and recording mode"
@@ -58,7 +63,7 @@ export function HotkeyStep({
           backDisabled={saving}
           onNext={onNext}
           nextDisabled={nextDisabled || saving}
-          nextLabel="Save hotkey"
+          nextLabel={nextLabel}
         />
       }
     >
@@ -73,21 +78,24 @@ export function HotkeyStep({
           <CardDescription>Double tap Esc cancels an active recording.</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
-          <HotkeyInput
-            value={hotkey}
-            onChange={onHotkeyChange}
-            onEditingChange={onEditingChange}
-            onBareModifier={onBareModifier}
-            allowBareModifier
-            validationRules={ONBOARDING_HOTKEY_VALIDATION}
-            placeholder={
-              capturedBareModifier
-                ? holdToTalk
-                  ? `Hold ${formatBareModifierLabel(capturedBareModifier)} · push-to-talk`
-                  : `Tap ${formatBareModifierLabel(capturedBareModifier)} · toggle on/off`
-                : undefined
-            }
-          />
+          <fieldset disabled={saving} className="min-w-0">
+            <HotkeyInput
+              value={hotkey}
+              onChange={onHotkeyChange}
+              onEditingChange={onEditingChange}
+              onBareModifier={onBareModifier}
+              allowBareModifier={!isWindows}
+              refuseBareModifier={isWindows}
+              validationRules={ONBOARDING_HOTKEY_VALIDATION}
+              placeholder={
+                capturedBareModifier
+                  ? holdToTalk
+                    ? `Hold ${formatBareModifierLabel(capturedBareModifier)} · push-to-talk`
+                    : `Tap ${formatBareModifierLabel(capturedBareModifier)} · toggle on/off`
+                  : undefined
+              }
+            />
+          </fieldset>
           {capturedBareModifier ? (
             holdToTalk ? (
               <Alert>
@@ -110,15 +118,54 @@ export function HotkeyStep({
             )
           ) : null}
           <div className="flex items-center gap-3">
-            <Switch id="hold-to-talk" checked={holdToTalk} disabled={saving} onCheckedChange={onHoldToTalkChange} />
+            <Switch
+              id="hold-to-talk"
+              checked={holdToTalk}
+              disabled={saving}
+              onCheckedChange={onHoldToTalkChange}
+            />
             <label htmlFor="hold-to-talk" className="text-sm cursor-pointer select-none">
               Hold to talk (push-to-talk)
             </label>
           </div>
+          {hotkeyCheck !== "off" && hotkeyCheck !== "arming" ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-center gap-2.5 rounded-lg bg-muted/50 px-3 py-2.5 text-sm"
+            >
+              {hotkeyCheck === "heard" ? (
+                <>
+                  <Check className="size-4 text-sage" />
+                  <span className="font-medium text-foreground">Voicetypr heard it</span>
+                </>
+              ) : hotkeyCheck === "unavailable" ? (
+                <>
+                  <Info className="size-4 text-muted-foreground" />
+                  <span className="text-foreground">
+                    Voicetypr couldn't check the shortcut. Continue keeps it.
+                  </span>
+                </>
+              ) : hotkeyCheck === "unheard" ? (
+                <>
+                  <Info className="size-4 text-muted-foreground" />
+                  <span className="text-foreground">
+                    Voicetypr hasn't heard it yet. Press it again, or pick another shortcut with the
+                    pencil.
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Keyboard className="size-4 text-muted-foreground" />
+                  <span className="text-foreground">Press it now to check</span>
+                </>
+              )}
+            </div>
+          ) : null}
           {saveError ? (
             <StepErrorAlert
               title={saveError}
-              description="Pick another hotkey above, or continue with the default and change it later in Settings → Recording. If this keeps happening, send us a report."
+              description="Pick another hotkey above, or continue with the default and change it later in Settings → Recording. If this keeps happening, use Report a problem below."
               actions={
                 <Button
                   size="sm"
@@ -126,10 +173,9 @@ export function HotkeyStep({
                   disabled={saving}
                   onClick={onContinueWithDefaultHotkey}
                 >
-                  Continue with {formatPrimaryHotkeyLabel(null, DEFAULT_HOTKEY)}
+                  Continue with {defaultLabel}
                 </Button>
               }
-              onReportProblem={onReportProblem}
             />
           ) : null}
         </CardContent>

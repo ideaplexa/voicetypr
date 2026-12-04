@@ -22,7 +22,6 @@ export function SuccessStep({
   onComplete,
   finishError,
   onOpenAnyway,
-  onReportProblem,
   licenseBlocked,
   onBuy,
   onHaveKey,
@@ -39,7 +38,6 @@ export function SuccessStep({
   finishError: string | null;
   /** Offered only when the privacy choices are saved. */
   onOpenAnyway?: () => void;
-  onReportProblem: () => void;
   /** Set when this device has no active trial or license, so dictation is blocked. */
   licenseBlocked: ReturnType<typeof blockedLicenseStatus>;
   onBuy: () => void;
@@ -136,8 +134,8 @@ export function SuccessStep({
           title={finishError}
           description={
             onOpenAnyway
-              ? `Click ${finishLabel} to try again, or Open Voicetypr anyway to leave without saving setup. Until setup is saved, some things such as choosing a microphone may not work, and setup will show again next time. If this keeps happening, send us a report.`
-              : `Click ${finishLabel} to try again. If this keeps happening, send us a report.`
+              ? `Click ${finishLabel} to try again, or Open Voicetypr anyway to leave without saving setup. Until setup is saved, some things such as choosing a microphone may not work, and setup will show again next time. If this keeps happening, use Report a problem below.`
+              : `Click ${finishLabel} to try again. If this keeps happening, use Report a problem below.`
           }
           actions={
             onOpenAnyway ? (
@@ -151,7 +149,6 @@ export function SuccessStep({
               </Button>
             ) : null
           }
-          onReportProblem={onReportProblem}
         />
       ) : null}
 
