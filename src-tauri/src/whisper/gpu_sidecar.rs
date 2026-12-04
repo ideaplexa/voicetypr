@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -277,6 +278,9 @@ pub struct GpuTranscribeRequest<'a> {
     pub translate: bool,
     pub initial_prompt: Option<&'a str>,
     pub mode: &'a str,
+    /// The cancellation flag of the take or upload this request serves. Only an
+    /// abort for this same flag can stop the request.
+    pub owner: Arc<AtomicBool>,
 }
 
 pub struct GpuSidecarClient {
@@ -285,6 +289,16 @@ pub struct GpuSidecarClient {
     status: AsyncRwLock<AccelerationRuntimeStatus>,
     abort_requested: AtomicBool,
     abort_notify: tokio::sync::Notify,
+    active_owner: std::sync::Mutex<Option<Arc<AtomicBool>>>,
+}
+
+/// Marks whose request holds the sidecar; clears it however the request ends.
+struct ActiveRequest<'a>(&'a GpuSidecarClient);
+
+impl Drop for ActiveRequest<'_> {
+    fn drop(&mut self) {
+        *self.0.active_owner() = None;
+    }
 }
 
 impl Default for GpuSidecarClient {
@@ -301,7 +315,34 @@ impl GpuSidecarClient {
             status: AsyncRwLock::new(AccelerationRuntimeStatus::default()),
             abort_requested: AtomicBool::new(false),
             abort_notify: tokio::sync::Notify::new(),
+            active_owner: std::sync::Mutex::new(None),
         }
+    }
+
+    fn active_owner(&self) -> std::sync::MutexGuard<'_, Option<Arc<AtomicBool>>> {
+        self.active_owner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn begin_request(&self, owner: Option<Arc<AtomicBool>>) -> ActiveRequest<'_> {
+        *self.active_owner() = owner;
+        ActiveRequest(self)
+    }
+
+    /// Abort the in-flight request only if `owner` armed it. A late abort from
+    /// an older take or another job finds a different owner and does nothing.
+    pub(crate) fn abort_request(&self, owner: &Arc<AtomicBool>) -> bool {
+        let active = self.active_owner();
+        if !active.as_ref().is_some_and(|a| Arc::ptr_eq(a, owner)) {
+            return false;
+        }
+        self.request_abort();
+        true
+    }
+
+    pub(crate) fn is_serving(&self, owner: &Arc<AtomicBool>) -> bool {
+        self.active_owner()
+            .as_ref()
+            .is_some_and(|a| Arc::ptr_eq(a, owner))
     }
 
     pub async fn status(&self) -> AccelerationRuntimeStatus {
@@ -396,7 +437,7 @@ impl GpuSidecarClient {
             .ok_or_else(|| format!("Model path contains invalid UTF-8: {:?}", model_path))?;
         let id = self.next_request_id();
         match self
-            .send(app, &SidecarRequest::Probe { id, model_path })
+            .send(app, &SidecarRequest::Probe { id, model_path }, None)
             .await
         {
             Ok(SidecarResponse::Probe {
@@ -466,6 +507,7 @@ impl GpuSidecarClient {
                     translate: request.translate,
                     initial_prompt: request.initial_prompt,
                 },
+                Some(request.owner.clone()),
             )
             .await
         {
@@ -531,9 +573,18 @@ impl GpuSidecarClient {
         &self,
         app: &AppHandle,
         request: &SidecarRequest<'_>,
+        owner: Option<Arc<AtomicBool>>,
     ) -> Result<SidecarResponse, String> {
         let mut guard = self.process.lock().await;
         self.abort_requested.store(false, Ordering::SeqCst);
+        // An owner cancelled while this request waited for the sidecar aborts now.
+        let already_cancelled = owner
+            .as_ref()
+            .is_some_and(|owner| owner.load(Ordering::SeqCst));
+        let _active = self.begin_request(owner);
+        if already_cancelled {
+            self.abort_requested.store(true, Ordering::SeqCst);
+        }
         if guard.is_none() {
             guard.replace(GpuSidecarProcess::spawn(app).await?);
         }
@@ -909,6 +960,51 @@ mod tests {
             .expect("idle abort should not wait for the full timeout");
 
         assert!(!client.abort_pending());
+    }
+
+    #[test]
+    fn a_stale_abort_leaves_the_current_request_alone() {
+        let client = GpuSidecarClient::new();
+        let older_take = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let current_take = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _request = client.begin_request(Some(current_take.clone()));
+
+        assert!(!client.abort_request(&older_take));
+        assert!(!client.abort_pending());
+        assert!(client.is_serving(&current_take));
+    }
+
+    #[tokio::test]
+    async fn the_owners_abort_stops_its_request() {
+        let client = Arc::new(GpuSidecarClient::new());
+        let current_take = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _request = client.begin_request(Some(current_take.clone()));
+        let waiter_client = Arc::clone(&client);
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let waiter = tokio::spawn(async move {
+            let notified = waiter_client.abort_notified_for_test();
+            ready_tx.send(()).unwrap();
+            notified.await;
+        });
+        ready_rx.await.unwrap();
+
+        assert!(client.abort_request(&current_take));
+        assert!(client.abort_pending());
+        tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("the in-flight request is woken to abort")
+            .unwrap();
+    }
+
+    #[test]
+    fn an_abort_after_its_request_ended_is_a_no_op() {
+        let client = GpuSidecarClient::new();
+        let older_take = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        drop(client.begin_request(Some(older_take.clone())));
+
+        assert!(!client.abort_request(&older_take));
+        assert!(!client.abort_pending());
+        assert!(!client.is_serving(&older_take));
     }
 
     #[tokio::test]

@@ -23,7 +23,7 @@ pub(super) async fn cancel<R: RecordingRuntime>(app: AppHandle<R>) -> Result<(),
         if let Some(native) = R::native(&app).filter(|_| phase == RecordingState::Transcribing) {
             native
                 .state::<crate::whisper::gpu_sidecar::GpuSidecarClient>()
-                .request_abort();
+                .abort_request(&state.cancellation_for(cancel_generation).as_arc());
         }
         phase
     }) else {
@@ -35,7 +35,11 @@ pub(super) async fn cancel<R: RecordingRuntime>(app: AppHandle<R>) -> Result<(),
     if let Some(native) = R::native(&app).filter(|_| phase == RecordingState::Transcribing) {
         native
             .state::<crate::whisper::gpu_sidecar::GpuSidecarClient>()
-            .reap_aborted_process_if(|| !recording_generation_is_stale(cancel_generation))
+            .reap_aborted_process_if(|| {
+                native
+                    .state::<crate::whisper::gpu_sidecar::GpuSidecarClient>()
+                    .is_serving(&state.cancellation_for(cancel_generation).as_arc())
+            })
             .await;
     }
 
