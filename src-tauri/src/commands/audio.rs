@@ -6497,10 +6497,14 @@ pub(crate) async fn stop_take(
 
         // Update state to transcribing
         update_recording_state_for(&app_for_task, Some(TakeId::new(task_generation)), RecordingState::Transcribing, None);
-        // Also emit legacy event to pill window
-        if !recording_generation_is_stale(task_generation) {
-            let _ = emit_to_window(&app_for_task, "pill", "transcription-started", ());
-        }
+        // Also emit legacy event to pill window, in the same publication
+        // section as the freshness check so a stale take cannot cue after B.
+        let _ = app_for_task
+            .state::<AppState>()
+            .pending_start
+            .with_current(task_generation, || {
+                emit_to_window(&app_for_task, "pill", "transcription-started", ())
+            });
         // Give UI a moment to render the loader before heavy CPU work
         tokio::task::yield_now().await;
 
