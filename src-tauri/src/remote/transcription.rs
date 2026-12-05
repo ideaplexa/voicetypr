@@ -357,6 +357,9 @@ impl RealTranscriptionContext {
 
         let temp_path = temp_file.path().to_path_buf();
 
+        // A LAN client's request takes the engine as a dictation does.
+        let engine_turn = crate::transcription::engine_priority::ENGINE
+            .acquire_blocking(crate::transcription::engine_priority::EngineUse::Dictation);
         // Route to appropriate transcription engine
         let result = match engine.as_str() {
             "parakeet" => self.transcribe_with_parakeet(
@@ -393,6 +396,7 @@ impl RealTranscriptionContext {
                     .with_audio_duration_ms(Some(output.audio_duration_ms))
             }
         };
+        drop(engine_turn);
 
         let duration_ms = start.elapsed().as_millis() as u64;
         let result = result.with_processing_duration_ms(Some(duration_ms));

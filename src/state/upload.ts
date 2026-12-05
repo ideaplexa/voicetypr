@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 export type UploadStatus = "idle" | "processing" | "done" | "error" | "cancelled";
 export type UploadResult =
@@ -31,6 +32,8 @@ type UploadState = {
   cancelling: boolean;
   /** Saving to History: past this point Cancel is no longer offered. */
   committing: boolean;
+  /** The upload waits between windows while a dictation uses the engine. */
+  pausedForDictation: boolean;
   resultText: string | null;
   error: string | null;
   speakerSegments: SpeakerSegment[];
@@ -52,6 +55,7 @@ export const useUploadStore = create<UploadState>((set, get) => ({
   status: "idle",
   cancelling: false,
   committing: false,
+  pausedForDictation: false,
   resultText: null,
   error: null,
   speakerSegments: [],
@@ -91,6 +95,7 @@ export const useUploadStore = create<UploadState>((set, get) => ({
       status: "processing",
       cancelling: false,
       committing: false,
+      pausedForDictation: false,
       error: null,
       resultText: null,
       speakerSegments: [],
@@ -98,10 +103,17 @@ export const useUploadStore = create<UploadState>((set, get) => ({
       diarized: false,
     });
     try {
+      const stopListening = await listen<{ paused: boolean }>(
+        "file-transcription-paused",
+        (event) => set({ pausedForDictation: event.payload.paused }),
+      ).catch(() => null);
       const res = await invoke<UploadTranscriptionResult>("transcribe_audio_file", {
         filePath: selectedFile.path,
         modelName,
         modelEngine,
+      }).finally(() => {
+        stopListening?.();
+        set({ pausedForDictation: false });
       });
       const cancelledResult = cancelled();
       if (cancelledResult) return cancelledResult;

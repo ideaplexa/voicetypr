@@ -19,7 +19,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::recording::file_jobs::TempAudio;
 use tauri::{AppHandle, Manager};
@@ -33,6 +33,7 @@ use crate::parakeet::messages::ParakeetResponse;
 use crate::provider_capabilities::ProviderEngine;
 use crate::secure_store::secure_get;
 use crate::transcription::engine_clock::{EngineClock, FileTranscriptionMark};
+use crate::transcription::engine_priority::{EngineUse, ENGINE};
 use crate::transcription::engines::{
     parakeet_segments_to_transcription_segments, resolve_engine_for_model,
     transcribe_whisper_with_acceleration, transcription_watchdog_budget, ActiveEngineSelection,
@@ -44,8 +45,10 @@ use crate::transcription::request::{
     CancellationToken, CleanupPolicy, EngineSelection, QueueWait, TimeoutPolicy,
     TranscriptionAudio, TranscriptionRequest,
 };
+use crate::transcription::upload_windows;
 use crate::transcription::{
-    TranscriptionJob, TranscriptionResult, TranscriptionSource, TranscriptionTask,
+    TranscriptionJob, TranscriptionResult, TranscriptionSegment, TranscriptionSource,
+    TranscriptionTask, TranscriptionWord,
 };
 
 /// Resolve, route, and run one transcription request.
@@ -458,13 +461,7 @@ async fn run_with_policy(
             // read) and would convert a genuine success into a Timeout.
             let result = if matches!(active, ActiveEngineSelection::Whisper { .. }) {
                 run_local_engine_with_hard_timeout(
-                    clock.scope(run_whisper_with_retry(
-                        app,
-                        active,
-                        job,
-                        attempt_path,
-                        request,
-                    )),
+                    clock.scope(route_local(app, active, job, attempt_path, request)),
                     budget,
                     LOCAL_ENGINE_TIMEOUT_GRACE,
                     request.cancellation.clone(),
@@ -475,7 +472,7 @@ async fn run_with_policy(
                 .await
             } else {
                 clock
-                    .scope(route_once(app, active, job, attempt_path, request))
+                    .scope(route_local(app, active, job, attempt_path, request))
                     .await
             };
 
@@ -743,6 +740,196 @@ where
             Err(timed_out_error(source))
         }
     }
+}
+
+/// Runs a local engine with its priority lock held: a dictation in one turn,
+/// a file upload one window per turn so a dictation can go between windows.
+async fn route_local(
+    app: &AppHandle,
+    active: &ActiveEngineSelection,
+    job: &TranscriptionJob,
+    attempt_path: &Path,
+    request: &TranscriptionRequest,
+) -> Result<TranscriptionResult, TranscriptionError> {
+    if request.source != TranscriptionSource::AudioFile {
+        return local_turn(
+            app,
+            active,
+            job,
+            attempt_path,
+            request,
+            EngineUse::Dictation,
+        )
+        .await
+        .map(|(result, _)| result);
+    }
+    let windows = match upload_windows::split(attempt_path) {
+        Ok(Some(windows)) => windows,
+        Ok(None) => {
+            return local_turn(
+                app,
+                active,
+                job,
+                attempt_path,
+                request,
+                EngineUse::UploadWindow,
+            )
+            .await
+            .map(|(result, _)| result)
+        }
+        Err(_) => {
+            log::warn!("upload_window: could not cut the file into windows; decoding it whole");
+            return local_turn(
+                app,
+                active,
+                job,
+                attempt_path,
+                request,
+                EngineUse::UploadWindow,
+            )
+            .await
+            .map(|(result, _)| result);
+        }
+    };
+    let started = Instant::now();
+    let mut parts = Vec::with_capacity(windows.len());
+    for (index, window) in windows.iter().enumerate() {
+        let (result, engine_time) = local_turn(
+            app,
+            active,
+            job,
+            window.audio.path(),
+            request,
+            EngineUse::UploadWindow,
+        )
+        .await?;
+        log::info!(
+            "upload_window: decoded idx={} audio_s={:.1} engine_ms={}",
+            index,
+            window.audio_ms as f64 / 1000.0,
+            engine_time.as_millis()
+        );
+        parts.push((window.start_ms, result));
+    }
+    log::info!(
+        "upload_window: done windows={} total_ms={}",
+        parts.len(),
+        started.elapsed().as_millis()
+    );
+    Ok(join_windows(job, parts))
+}
+
+/// One local engine run in a turn of the priority lock; also returns the time
+/// it held the engine.
+async fn local_turn(
+    app: &AppHandle,
+    active: &ActiveEngineSelection,
+    job: &TranscriptionJob,
+    attempt_path: &Path,
+    request: &TranscriptionRequest,
+    kind: EngineUse,
+) -> Result<(TranscriptionResult, Duration), TranscriptionError> {
+    let paused = kind == EngineUse::UploadWindow
+        && request.queue_wait == QueueWait::FileDialog
+        && ENGINE.dictation_pending();
+    if paused {
+        tell_file_dialog_paused(app, true);
+    }
+    let cancellation = request.cancellation.clone();
+    let turn = ENGINE
+        .acquire(kind, move || cancellation.is_cancelled())
+        .await;
+    if paused {
+        tell_file_dialog_paused(app, false);
+    }
+    let Some(_turn) = turn else {
+        return Err(cancelled(request.source));
+    };
+    let started = Instant::now();
+    let result = if matches!(active, ActiveEngineSelection::Whisper { .. }) {
+        run_whisper_with_retry(app, active, job, attempt_path, request).await
+    } else {
+        route_once(app, active, job, attempt_path, request).await
+    };
+    result.map(|result| (result, started.elapsed()))
+}
+
+/// Tells the Transcribe-a-file dialog its upload waits for a dictation.
+fn tell_file_dialog_paused(app: &AppHandle, paused: bool) {
+    if paused {
+        log::info!("upload_window: paused for a dictation");
+    }
+    let _ = crate::state::app_state::emit_to_window(
+        app,
+        "main",
+        "file-transcription-paused",
+        serde_json::json!({ "paused": paused }),
+    );
+}
+
+/// The upload's result from its windows' results, in order: the texts joined,
+/// segment and word times moved to the file's timeline, and timings summed.
+fn join_windows(
+    job: &TranscriptionJob,
+    parts: Vec<(u64, TranscriptionResult)>,
+) -> TranscriptionResult {
+    let text = parts
+        .iter()
+        .map(|(_, part)| part.raw_text.trim())
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut joined = TranscriptionResult::new(job, text);
+    let shift = |at: Option<u64>, by: u64| at.map(|ms| ms + by);
+    let mut language = None;
+    for (start_ms, part) in parts {
+        joined.whisper_style_hint_sent |= part.whisper_style_hint_sent;
+        language = language.or(part.transcript_language);
+        if let Some(segments) = part.segments {
+            joined
+                .segments
+                .get_or_insert_with(Vec::new)
+                .extend(segments.into_iter().map(|segment| TranscriptionSegment {
+                    start_ms: shift(segment.start_ms, start_ms),
+                    end_ms: shift(segment.end_ms, start_ms),
+                    ..segment
+                }));
+        }
+        if let Some(words) = part.words {
+            joined
+                .words
+                .get_or_insert_with(Vec::new)
+                .extend(words.into_iter().map(|word| TranscriptionWord {
+                    start_ms: shift(word.start_ms, start_ms),
+                    end_ms: shift(word.end_ms, start_ms),
+                    ..word
+                }));
+        }
+        let timings = &mut joined.timings;
+        let sum = |total: Option<u64>, add: Option<u64>| match (total, add) {
+            (Some(total), Some(add)) => Some(total + add),
+            (total, add) => total.or(add),
+        };
+        timings.audio_duration_ms = sum(timings.audio_duration_ms, part.timings.audio_duration_ms);
+        timings.processing_duration_ms = sum(
+            timings.processing_duration_ms,
+            part.timings.processing_duration_ms,
+        );
+        timings.spans_ms = match (timings.spans_ms.take(), part.timings.spans_ms) {
+            (Some(serde_json::Value::Object(mut total)), Some(serde_json::Value::Object(add))) => {
+                for (key, value) in add {
+                    let added = total
+                        .get(&key)
+                        .and_then(serde_json::Value::as_u64)
+                        .zip(value.as_u64());
+                    total.insert(key, added.map_or(value, |(a, b)| (a + b).into()));
+                }
+                Some(serde_json::Value::Object(total))
+            }
+            (total, add) => total.or(add),
+        };
+    }
+    joined.with_transcript_language(language)
 }
 
 /// Whisper desktop parity: retry the engine up to 3 times (500 ms apart),
