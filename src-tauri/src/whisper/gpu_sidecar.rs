@@ -534,7 +534,7 @@ impl GpuSidecarClient {
         app: &AppHandle,
         request: &SidecarRequest<'_>,
     ) -> Result<SidecarResponse, String> {
-        let mut guard = self.process.lock().await;
+        let mut guard = crate::transcription::engine_clock::queue(self.process.lock()).await;
         self.abort_requested.store(false, Ordering::SeqCst);
         if guard.is_none() {
             guard.replace(GpuSidecarProcess::spawn(app).await?);

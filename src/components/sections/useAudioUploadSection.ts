@@ -29,6 +29,8 @@ export function useAudioUploadSection() {
     select,
     clearSelection,
     start,
+    cancel,
+    cancelling,
     reset,
   } = useUploadStore();
   const isProcessing = status === "processing";
@@ -278,6 +280,8 @@ export function useAudioUploadSection() {
     activeSourceLabel,
     handleFileSelect,
     handleTranscribe,
+    handleCancel: () => void cancel(),
+    isCancelling: cancelling,
     handleCopy,
     handleSaveAs,
     handleReset,

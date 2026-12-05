@@ -25,11 +25,14 @@ use crate::recording::file_jobs::TempAudio;
 use tauri::{AppHandle, Manager};
 
 pub(crate) const LOCAL_ENGINE_TIMEOUT_GRACE: Duration = Duration::from_secs(2);
+/// A dictation queued for the engine longer than this says what it waits for.
+const ENGINE_WAIT_CUE_AFTER: Duration = Duration::from_secs(1);
 
 use crate::parakeet::manager::{ParakeetManager, ParakeetTranscriptionOptions};
 use crate::parakeet::messages::ParakeetResponse;
 use crate::provider_capabilities::ProviderEngine;
 use crate::secure_store::secure_get;
+use crate::transcription::engine_clock::{EngineClock, FileTranscriptionMark};
 use crate::transcription::engines::{
     parakeet_segments_to_transcription_segments, resolve_engine_for_model,
     transcribe_whisper_with_acceleration, transcription_watchdog_budget, ActiveEngineSelection,
@@ -402,22 +405,36 @@ async fn run_with_policy(
     match active {
         // Cloud is network IO: an async timeout that drops the in-flight future is
         // safe and is the only way to bound a request the provider will not cancel.
-        ActiveEngineSelection::Cloud { .. } => match budget {
-            Some(deadline) => match tokio::time::timeout(
-                deadline,
-                route_once(app, active, job, attempt_path, request),
-            )
-            .await
-            {
-                Ok(result) => result,
-                Err(_) => Err(timed_out_error(source)),
-            },
-            None => route_once(app, active, job, attempt_path, request).await,
-        },
+        ActiveEngineSelection::Cloud { .. } => {
+            let request_until_cancelled = async {
+                tokio::select! {
+                    biased;
+                    () = request.cancellation.cancelled() => Err(cancelled(source)),
+                    result = route_once(app, active, job, attempt_path, request) => result,
+                }
+            };
+            match budget {
+                Some(deadline) => {
+                    match tokio::time::timeout(deadline, request_until_cancelled).await {
+                        Ok(result) => result,
+                        Err(_) => Err(timed_out_error(source)),
+                    }
+                }
+                None => request_until_cancelled.await,
+            }
+        }
         // Local engines run a BLOCKING decode: a sibling watchdog flips the shared
         // cancel flag on deadline; the engine observes it and aborts cooperatively.
         // (Remote via the executor is deferred to Stage 5 and returns immediately.)
         _ => {
+            // The budget counts engine time only: waiting in the queue for an
+            // engine another job holds pauses the clock (see `engine_clock`).
+            let clock = EngineClock::new();
+            let _file_mark =
+                matches!(source, TranscriptionSource::AudioFile).then(FileTranscriptionMark::enter);
+            let _wait_cue = request.take_generation.map(|generation| {
+                AbortOnDrop(spawn_engine_wait_cue(app, clock.clone(), generation))
+            });
             let timed_out = Arc::new(AtomicBool::new(false));
             let watchdog = budget.map(|deadline| {
                 AbortOnDrop(spawn_cancel_watchdog(
@@ -425,6 +442,7 @@ async fn run_with_policy(
                     request.cancellation.clone(),
                     deadline,
                     timed_out.clone(),
+                    clock.clone(),
                 ))
             });
 
@@ -437,16 +455,25 @@ async fn run_with_policy(
             // read) and would convert a genuine success into a Timeout.
             let result = if matches!(active, ActiveEngineSelection::Whisper { .. }) {
                 run_local_engine_with_hard_timeout(
-                    run_whisper_with_retry(app, active, job, attempt_path, request),
+                    clock.scope(run_whisper_with_retry(
+                        app,
+                        active,
+                        job,
+                        attempt_path,
+                        request,
+                    )),
                     budget,
                     LOCAL_ENGINE_TIMEOUT_GRACE,
                     request.cancellation.clone(),
                     timed_out.clone(),
                     source,
+                    &clock,
                 )
                 .await
             } else {
-                route_once(app, active, job, attempt_path, request).await
+                clock
+                    .scope(route_once(app, active, job, attempt_path, request))
+                    .await
             };
 
             // Abort the cooperative watchdog BEFORE consulting `timed_out`. Once
@@ -625,13 +652,14 @@ fn spawn_cancel_watchdog(
     cancellation: CancellationToken,
     budget: Duration,
     timed_out: Arc<AtomicBool>,
+    clock: EngineClock,
 ) -> tokio::task::JoinHandle<()> {
     #[cfg(target_os = "windows")]
     let app = app.clone();
     #[cfg(not(target_os = "windows"))]
     let _ = app;
     tokio::spawn(async move {
-        tokio::time::sleep(budget).await;
+        clock.elapse(budget).await;
         timed_out.store(true, Ordering::SeqCst);
         cancellation.time_out();
         log::warn!(
@@ -647,6 +675,33 @@ fn spawn_cancel_watchdog(
     })
 }
 
+/// Tells the pill, for this take, what the dictation is queued behind once it
+/// has waited for the engine past [`ENGINE_WAIT_CUE_AFTER`], and clears it when
+/// the dictation gets the engine.
+fn spawn_engine_wait_cue(
+    app: &AppHandle,
+    clock: EngineClock,
+    generation: u64,
+) -> tokio::task::JoinHandle<()> {
+    let app = app.clone();
+    tokio::spawn(crate::transcription::engine_clock::report_waits(
+        clock,
+        ENGINE_WAIT_CUE_AFTER,
+        crate::transcription::engine_clock::engine_holder,
+        move |waiting_for| {
+            if waiting_for.is_some() {
+                log::info!("Dictation is queued behind another engine job");
+            }
+            let _ = crate::state::app_state::emit_to_window(
+                &app,
+                "pill",
+                "transcription-wait",
+                serde_json::json!({ "generation": generation, "waiting_for": waiting_for }),
+            );
+        },
+    ))
+}
+
 async fn run_local_engine_with_hard_timeout<Fut>(
     run: Fut,
     budget: Option<Duration>,
@@ -654,6 +709,7 @@ async fn run_local_engine_with_hard_timeout<Fut>(
     cancellation: CancellationToken,
     timed_out: Arc<AtomicBool>,
     source: TranscriptionSource,
+    clock: &EngineClock,
 ) -> Result<TranscriptionResult, TranscriptionError>
 where
     Fut: std::future::Future<Output = Result<TranscriptionResult, TranscriptionError>>,
@@ -666,14 +722,16 @@ where
     };
 
     let hard_deadline = deadline.saturating_add(grace);
-    match tokio::time::timeout(hard_deadline, run).await {
+    tokio::pin!(run);
+    tokio::select! {
+        biased;
         // The engine completed within the hard deadline. Return the raw result;
         // the caller remaps against the (by-then aborted) watchdog flag. Reading
         // `timed_out` here would race the still-live cooperative watchdog and
         // could convert a genuine success that landed near the cooperative
         // deadline into a Timeout.
-        Ok(result) => result,
-        Err(_) => {
+        result = &mut run => result,
+        () = clock.elapse(hard_deadline) => {
             timed_out.store(true, Ordering::SeqCst);
             cancellation.time_out();
             log::warn!(
@@ -770,10 +828,10 @@ fn should_delete_input(policy: &CleanupPolicy, success: bool, retryable: bool) -
 mod tests {
     use super::should_delete_input;
     use super::{
-        deferred_executor_route_error, effective_parakeet_audio_duration_ms,
+        cancelled, deferred_executor_route_error, effective_parakeet_audio_duration_ms,
         ensure_cloud_task_supported, is_normalized_wav, remap_timed_out,
         run_local_engine_with_hard_timeout, tell_if_slow, watchdog_budget_for, wav_duration_ms,
-        PARAKEET_PREPARING_AFTER,
+        EngineClock, LOCAL_ENGINE_TIMEOUT_GRACE, PARAKEET_PREPARING_AFTER,
     };
     use crate::provider_capabilities::ProviderEngine;
     use crate::transcription::error::{TranscriptionError, TranscriptionErrorCode};
@@ -919,6 +977,7 @@ mod tests {
             cancellation.clone(),
             timed_out.clone(),
             TranscriptionSource::DesktopRecording,
+            &EngineClock::new(),
         )
         .await;
 
@@ -930,6 +989,71 @@ mod tests {
         );
         assert!(timed_out.load(Ordering::SeqCst));
         assert_eq!(result.unwrap_err().code, TranscriptionErrorCode::Timeout);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_take_queued_behind_a_file_job_times_out_on_its_decode_not_its_wait() {
+        let gate = Arc::new(tokio::sync::Mutex::new(()));
+        let file_job = gate.clone().lock_owned().await;
+        let cancellation = CancellationToken::new();
+        let timed_out = Arc::new(AtomicBool::new(false));
+        let clock = EngineClock::new();
+        let decode_started = Arc::new(AtomicBool::new(false));
+        let take = tokio::spawn({
+            let (gate, cancellation, timed_out, clock, decode_started) = (
+                gate.clone(),
+                cancellation.clone(),
+                timed_out.clone(),
+                clock.clone(),
+                decode_started.clone(),
+            );
+            async move {
+                let should_cancel = {
+                    let cancellation = cancellation.clone();
+                    move || cancellation.is_cancelled()
+                };
+                let decode = clock.scope(async move {
+                    let _engine =
+                        crate::transcription::engines::lock_local_model_gate(&gate, should_cancel)
+                            .await
+                            .map_err(|_| cancelled(TranscriptionSource::DesktopRecording))?;
+                    decode_started.store(true, Ordering::SeqCst);
+                    std::future::pending::<Result<TranscriptionResult, TranscriptionError>>().await
+                });
+                run_local_engine_with_hard_timeout(
+                    decode,
+                    Some(Duration::from_secs(180)),
+                    LOCAL_ENGINE_TIMEOUT_GRACE,
+                    cancellation,
+                    timed_out,
+                    TranscriptionSource::DesktopRecording,
+                    &clock,
+                )
+                .await
+            }
+        });
+
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        assert!(
+            !take.is_finished(),
+            "the wait for the engine must not time out"
+        );
+        assert!(!cancellation.is_cancelled());
+        assert!(!decode_started.load(Ordering::SeqCst));
+
+        drop(file_job);
+        tokio::time::sleep(Duration::from_secs(181)).await;
+        assert!(decode_started.load(Ordering::SeqCst));
+        assert!(!take.is_finished(), "the decode gets its whole budget");
+
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let result = take.await.unwrap();
+        assert_eq!(result.unwrap_err().code, TranscriptionErrorCode::Timeout);
+        assert_eq!(
+            cancellation.cause(),
+            Some(crate::transcription::request::CancelCause::EngineTimeout)
+        );
+        assert!(timed_out.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
@@ -950,6 +1074,7 @@ mod tests {
             cancellation.clone(),
             timed_out.clone(),
             TranscriptionSource::DesktopRecording,
+            &EngineClock::new(),
         )
         .await;
 

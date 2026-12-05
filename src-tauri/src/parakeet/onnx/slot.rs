@@ -1,7 +1,7 @@
 //! Serialized model ownership shared by the Windows adapter and platform-neutral tests.
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -162,8 +162,8 @@ impl<M: Model> Slot<M> {
         {
             return Err("Transcription cancelled".into());
         }
+        let clock = crate::transcription::engine_clock::current();
         tokio::task::spawn_blocking(move || {
-            let mut state = core.state.lock().unwrap_or_else(|error| error.into_inner());
             let cancelled = || {
                 cancel.load(Ordering::SeqCst)
                     || core.shutdown_started.load(Ordering::SeqCst)
@@ -171,6 +171,7 @@ impl<M: Model> Slot<M> {
                     || !core.admitting.load(Ordering::SeqCst)
                     || core.generation.load(Ordering::SeqCst) != generation
             };
+            let mut state = lock_for_transcription(&core.state, clock.as_ref(), cancelled)?;
             if cancelled() {
                 return Err("Transcription cancelled".into());
             }
@@ -229,6 +230,7 @@ impl<M: Model> Slot<M> {
         {
             return Err("Transcription cancelled".into());
         }
+        let clock = crate::transcription::engine_clock::current();
         tokio::task::spawn_blocking(move || {
             let mut reader = hound::WavReader::open(path)
                 .map_err(|_| "Cannot read the audio file for Parakeet transcription".to_string())?;
@@ -240,7 +242,6 @@ impl<M: Model> Slot<M> {
             {
                 return Err("Parakeet requires normalized 16 kHz mono audio".into());
             }
-            let mut state = core.state.lock().unwrap_or_else(|error| error.into_inner());
             let cancelled = || {
                 cancel.load(Ordering::SeqCst)
                     || core.shutdown_started.load(Ordering::SeqCst)
@@ -248,6 +249,7 @@ impl<M: Model> Slot<M> {
                     || !core.admitting.load(Ordering::SeqCst)
                     || core.generation.load(Ordering::SeqCst) != generation
             };
+            let mut state = lock_for_transcription(&core.state, clock.as_ref(), cancelled)?;
             if cancelled() {
                 return Err("Transcription cancelled".into());
             }
@@ -381,6 +383,28 @@ impl<M: Model> Slot<M> {
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = None;
     }
+}
+
+/// Takes the model for one transcription. Waiting while another
+/// transcription holds it pauses the request's engine clock and gives up on
+/// cancel.
+fn lock_for_transcription<'a, S>(
+    state: &'a Mutex<S>,
+    clock: Option<&crate::transcription::engine_clock::EngineClock>,
+    cancelled: impl Fn() -> bool,
+) -> Result<MutexGuard<'a, S>, String> {
+    crate::transcription::engine_clock::queue_blocking(clock, || loop {
+        match state.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(TryLockError::Poisoned(error)) => return Ok(error.into_inner()),
+            Err(TryLockError::WouldBlock) => {
+                if cancelled() {
+                    return Err("Transcription cancelled".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+    })
 }
 
 #[cfg(test)]
@@ -576,6 +600,40 @@ mod tests {
         );
         assert!(a.is_ok() && b.is_ok());
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_transcription_queued_behind_another_pauses_its_clock_and_can_be_cancelled() {
+        let slot = Arc::new(slot(
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+            Duration::from_millis(400),
+        ));
+        slot.load("model".into(), token()).await.unwrap();
+        let file_job = tokio::spawn({
+            let slot = Arc::clone(&slot);
+            async move { slot.transcribe(vec![0.1], token()).await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let clock = crate::transcription::engine_clock::EngineClock::new();
+        let cancel = token();
+        let take = tokio::spawn(clock.scope({
+            let slot = Arc::clone(&slot);
+            let cancel = Arc::clone(&cancel);
+            async move { slot.transcribe(vec![0.1], cancel).await }
+        }));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(clock.is_queued());
+
+        cancel.store(true, Ordering::SeqCst);
+        let result = tokio::time::timeout(Duration::from_millis(200), take)
+            .await
+            .expect("a queued take gives up on cancel without waiting for the file job")
+            .unwrap();
+        assert_eq!(result.unwrap_err(), "Transcription cancelled");
+        assert!(!clock.is_queued());
+        assert!(file_job.await.unwrap().is_ok());
     }
 
     #[tokio::test]

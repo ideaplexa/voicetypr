@@ -702,20 +702,23 @@ impl ParakeetManager {
         gate: &'a tokio::sync::Mutex<()>,
         cancel: &AtomicBool,
     ) -> Result<tokio::sync::MutexGuard<'a, ()>, ParakeetError> {
-        loop {
-            if cancel.load(Ordering::SeqCst) {
-                return Err(ParakeetError::Unavailable("Transcription cancelled".into()));
-            }
-            tokio::select! {
-                guard = gate.lock() => {
-                    if cancel.load(Ordering::SeqCst) {
-                        return Err(ParakeetError::Unavailable("Transcription cancelled".into()));
-                    }
-                    return Ok(guard);
+        crate::transcription::engine_clock::queue(async {
+            loop {
+                if cancel.load(Ordering::SeqCst) {
+                    return Err(ParakeetError::Unavailable("Transcription cancelled".into()));
                 }
-                _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                tokio::select! {
+                    guard = gate.lock() => {
+                        if cancel.load(Ordering::SeqCst) {
+                            return Err(ParakeetError::Unavailable("Transcription cancelled".into()));
+                        }
+                        return Ok(guard);
+                    }
+                    _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                }
             }
-        }
+        })
+        .await
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]

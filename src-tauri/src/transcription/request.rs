@@ -158,6 +158,14 @@ impl CancellationToken {
         self.flag.load(Ordering::SeqCst)
     }
 
+    /// Completes once the token is cancelled, for racing work that is safe to
+    /// drop (network IO).
+    pub async fn cancelled(&self) {
+        while !self.is_cancelled() {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
     pub fn cause(&self) -> Option<CancelCause> {
         if !self.is_cancelled() {
             return None;
@@ -188,6 +196,8 @@ pub struct TranscriptionRequest {
     pub initial_prompt: Option<String>,
     pub audio_ctx: Option<i32>,
     pub speed_mode_override: Option<bool>,
+    /// The take the pill shows for this request; `None` for file jobs.
+    pub take_generation: Option<u64>,
 }
 
 impl std::fmt::Debug for CancellationToken {
@@ -252,6 +262,7 @@ mod tests {
             initial_prompt: None,
             audio_ctx: None,
             speed_mode_override: None,
+            take_generation: None,
         };
 
         assert_eq!(request.source, TranscriptionSource::AudioBytes);
@@ -298,6 +309,7 @@ mod tests {
             initial_prompt: Some("custom vocab".to_string()),
             audio_ctx: None,
             speed_mode_override: None,
+            take_generation: None,
         };
 
         assert_eq!(request.initial_prompt.as_deref(), Some("custom vocab"));

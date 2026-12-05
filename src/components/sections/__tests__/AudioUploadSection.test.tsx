@@ -137,6 +137,37 @@ describe("AudioUploadSection - Essential User Flows", () => {
       expect(toast.success).toHaveBeenCalledWith("Transcription completed and saved to history!");
     });
 
+    it("user can cancel a file while it is Processing and nothing is saved", async () => {
+      const user = userEvent.setup();
+      let finishTranscription: (error: Error) => void = () => {};
+      vi.mocked(open).mockResolvedValue("/audio/meeting.mp3");
+      vi.mocked(invoke).mockImplementation(async (cmd) => {
+        if (cmd === "get_model_status") return { models: [readyLocalModel] };
+        if (cmd === "check_whisper_models") return ["base.en"];
+        if (cmd === "transcribe_audio_file") {
+          return new Promise((_, reject) => {
+            finishTranscription = reject;
+          });
+        }
+        if (cmd === "cancel_file_transcription") {
+          finishTranscription(new Error("File transcription cancelled"));
+          return true;
+        }
+        return null;
+      });
+
+      render(<AudioUploadSection />);
+      await user.click(await screen.findByRole("button", { name: /select file/i }));
+      await user.click(await screen.findByRole("button", { name: /transcribe/i }));
+      await user.click(await screen.findByRole("button", { name: "Cancel" }));
+
+      expect(await screen.findByText(/Transcription cancelled/)).toBeInTheDocument();
+      expect(invoke).toHaveBeenCalledWith("cancel_file_transcription");
+      expect(invoke).not.toHaveBeenCalledWith("save_transcription", expect.anything());
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+    });
+
     it("keeps result actions available with a long Parakeet speaker timeline", async () => {
       const user = userEvent.setup();
       mockSettings.current_model = "parakeet-tdt-0.6b-v3";

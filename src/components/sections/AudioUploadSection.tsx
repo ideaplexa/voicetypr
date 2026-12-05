@@ -35,6 +35,8 @@ export function AudioUploadSection() {
     activeSourceLabel,
     handleFileSelect,
     handleTranscribe,
+    handleCancel,
+    isCancelling,
     handleCopy,
     handleSaveAs,
     handleReset,
@@ -112,6 +114,8 @@ export function AudioUploadSection() {
                     onTranscribe={() => {
                       void handleTranscribe();
                     }}
+                    isCancelling={isCancelling}
+                    onCancel={handleCancel}
                   />
                 ) : (
                   <AudioUploadDropzone

@@ -1,3 +1,4 @@
+use super::file_transcription_cancel::FILE_TRANSCRIPTION_CANCELLED;
 use super::normalized_audio::{normalize_upload_audio, NormalizedTempFile};
 use crate::recording::island::{
     self, plan_translation_failure, polish_was_guarded, recovery_for_failure,
@@ -2052,6 +2053,7 @@ fn build_desktop_transcription_request(
         initial_prompt,
         audio_ctx: None,
         speed_mode_override: None,
+        take_generation: Some(generation),
     })
 }
 
@@ -8204,7 +8206,8 @@ pub async fn transcribe_audio_file(
     model_name: String,
     model_engine: Option<String>,
 ) -> Result<UploadTranscription, String> {
-    transcribe_audio_file_impl(
+    let job = super::file_transcription_cancel::FILE_TRANSCRIPTION.begin();
+    let result = transcribe_audio_file_impl(
         app,
         file_path,
         model_name,
@@ -8214,8 +8217,13 @@ pub async fn transcribe_audio_file(
         None,
         None,
         None,
+        Some(job.token()),
     )
-    .await
+    .await;
+    if job.token().is_cancelled() {
+        return Err(FILE_TRANSCRIPTION_CANCELLED.into());
+    }
+    result
 }
 
 pub async fn transcribe_audio_file_for_cli(
@@ -8236,6 +8244,7 @@ pub async fn transcribe_audio_file_for_cli(
         language_override,
         audio_ctx,
         speed_mode_override,
+        None,
         None,
     )
     .await
@@ -8357,7 +8366,12 @@ pub(crate) async fn transcribe_upload_audio(
     speed_mode_override: Option<bool>,
     retry_generation: Option<u64>,
     diarize: bool,
+    file_cancellation: Option<CancellationToken>,
 ) -> Result<(TranscriptionResult, bool), String> {
+    let cancellation = match retry_generation {
+        Some(generation) => app.state::<AppState>().cancellation_for(generation),
+        None => file_cancellation.unwrap_or_default(),
+    };
     // Use the provided file path directly
     let audio_path = std::path::Path::new(file_path);
 
@@ -8478,12 +8492,15 @@ pub(crate) async fn transcribe_upload_audio(
             request_context,
         );
 
-        let response = client::transcribe_audio(&server_conn, request, timeout_ms)
-            .await
-            .map_err(|e| {
-                log::warn!("🌐 [Remote Upload] Remote transcription FAILED: {}", e);
-                e.to_string()
-            })?;
+        let response = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return Err(FILE_TRANSCRIPTION_CANCELLED.into()),
+            response = client::transcribe_audio(&server_conn, request, timeout_ms) => response,
+        }
+        .map_err(|e| {
+            log::warn!("🌐 [Remote Upload] Remote transcription FAILED: {}", e);
+            e.to_string()
+        })?;
 
         log::info!(
             "🌐 [Remote Upload] Transcription COMPLETED: {} chars received",
@@ -8507,15 +8524,20 @@ pub(crate) async fn transcribe_upload_audio(
                 .map_err(upload_error_to_string)?;
                 let normalized_file = normalize_upload_audio(&recordings_dir, &wav_path).await?;
                 if diarize {
-                    cloud_result = maybe_return_diarized_cloud_upload(
-                        app,
-                        *provider,
-                        model_name,
-                        normalized_file.path(),
-                        &language,
-                        &transcription_job,
-                    )
-                    .await?;
+                    cloud_result = tokio::select! {
+                        biased;
+                        () = cancellation.cancelled() => {
+                            return Err(FILE_TRANSCRIPTION_CANCELLED.into())
+                        }
+                        result = maybe_return_diarized_cloud_upload(
+                            app,
+                            *provider,
+                            model_name,
+                            normalized_file.path(),
+                            &language,
+                            &transcription_job,
+                        ) => result?,
+                    };
                 }
                 let path = normalized_file.path().to_path_buf();
                 _executor_audio_guard = Some(normalized_file);
@@ -8555,13 +8577,11 @@ pub(crate) async fn transcribe_upload_audio(
                 task: transcription_job.task,
                 context: RequestContext::default(),
                 timeout: TimeoutPolicy::Upload,
-                cancellation: match retry_generation {
-                    Some(generation) => app.state::<AppState>().cancellation_for(generation),
-                    None => CancellationToken::new(),
-                },
+                cancellation: cancellation.clone(),
                 initial_prompt,
                 audio_ctx,
                 speed_mode_override,
+                take_generation: None,
             };
             transcribe_with_app(app, request)
                 .await
@@ -8587,6 +8607,7 @@ pub(crate) async fn transcribe_audio_file_impl(
     audio_ctx: Option<i32>,
     speed_mode_override: Option<bool>,
     retry_generation: Option<u64>,
+    file_cancellation: Option<CancellationToken>,
 ) -> Result<UploadTranscription, String> {
     // History retries may use the original saved WAV without an executor copy.
     // Register before the first await; RAII releases on completion/error/cancel.
@@ -8607,6 +8628,7 @@ pub(crate) async fn transcribe_audio_file_impl(
         speed_mode_override,
         retry_generation,
         retry_generation.is_none(),
+        file_cancellation,
     )
     .await?;
     if let Some(generation) = retry_generation {
