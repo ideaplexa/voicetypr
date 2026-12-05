@@ -16,8 +16,20 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-if ($env:OS -ne 'Windows_NT') { throw 'The hotkey smoke must run on Windows.' }
-if (-not (Test-Path -LiteralPath $ExePath)) { throw 'Executable not found.' }
+$script:appPid = $null
+function Stop-App {
+    if ($script:appPid) { Stop-Process -Id $script:appPid -Force -ErrorAction SilentlyContinue }
+    $script:appPid = $null
+    Start-Sleep -Seconds 2
+}
+
+# Everything runs inside one boundary: an unexpected error (a file or .NET
+# failure whose message may carry a path) prints a fixed label instead.
+$failed = $false
+try {
+
+if ($env:OS -ne 'Windows_NT') { throw 'FAIL: the hotkey smoke must run on Windows' }
+if (-not (Test-Path -LiteralPath $ExePath)) { throw 'FAIL: executable not found' }
 
 Add-Type -TypeDefinition @'
 using System;
@@ -153,12 +165,18 @@ function Wait-Until([scriptblock]$Condition, [int]$Seconds) {
     return $false
 }
 
-$hookLine = 'Toggle: (Starting recording via hotkey|Throttling hotkey press)'
+# Only the hook route writes these; a focused press may stop a start the
+# previous press made, so a hook stop counts too.
+$hookLine = 'Toggle: (Starting recording via hotkey|Stopping recording via hotkey|stop requested while starting|Cancelled a start that was still validating|Throttling hotkey press)'
 $inWindowLine = 'Toggle: in-app hotkey'
 
 # Sends one press and reports which routes logged it, counting only the lines
-# this press added.
-function Send-Press([string]$Name, [scriptblock]$Keys) {
+# this press added. With an owner, that process must own the foreground right
+# before the keys go out.
+function Send-Press([string]$Name, [scriptblock]$Keys, [uint32]$Owner = 0) {
+    if ($Owner -and -not [HotkeySmoke]::ForegroundIs($Owner)) {
+        throw "FAIL: focus moved away before $Name"
+    }
     $hookBefore = Get-LogCount $hookLine
     $windowBefore = Get-LogCount $inWindowLine
     if (-not (& $Keys)) { throw 'FAIL: SendInput rejected the press' }
@@ -198,26 +216,16 @@ function Start-App {
     return $app
 }
 
-function Stop-App {
-    if ($script:appPid) { Stop-Process -Id $script:appPid -Force -ErrorAction SilentlyContinue }
-    $script:appPid = $null
-    Start-Sleep -Seconds 2
-}
-
-$script:appPid = $null
-try {
     # Part 1: a combo shortcut.
     Set-Seed $comboSeed
     $proc = Start-App
     if (Test-LogLine $hookLine) { throw 'FAIL: hook line present before the press' }
-    $first = Send-Press 'press 1, combo, our window focused' $combo
-    $second = Send-Press 'press 2, combo, our window still focused' $combo
-    [void][HotkeySmoke]::ClickContent($proc.MainWindowHandle)
+    $ours = [uint32]$script:appPid
+    $first = Send-Press 'press 1, combo, our window focused' $combo $ours
+    $second = Send-Press 'press 2, combo, our window still focused' $combo $ours
+    if (-not [HotkeySmoke]::ClickContent($proc.MainWindowHandle)) { throw 'FAIL: the click in our window was rejected' }
     Start-Sleep -Milliseconds 800
-    $clicked = $false
-    if ([HotkeySmoke]::ForegroundIs([uint32]$script:appPid)) {
-        $clicked = Send-Press 'press 3, combo, after a click in our window' $combo
-    }
+    $clicked = Send-Press 'press 3, combo, after a click in our window' $combo $ours
     $otherApp = $false
     $other = Start-Process -FilePath 'notepad.exe' -PassThru
     try {
@@ -235,7 +243,7 @@ try {
     # Part 2: a lone Ctrl tap, the shortcut shape Windows users rely on.
     Set-Seed $ctrlTapSeed
     [void](Start-App)
-    $tap = Send-Press 'press 5, lone Ctrl tap, our window focused' $ctrlTap
+    $tap = Send-Press 'press 5, lone Ctrl tap, our window focused' $ctrlTap ([uint32]$script:appPid)
 
     Write-Host ("engine fault: {0}" -f (Test-LogLine 'keytrigger: (SetWindowsHookExW failed|hook message pump failed|event source exited|failed to load)'))
 
@@ -248,9 +256,21 @@ try {
         }
         throw 'FAIL: the shortcut was not heard'
     }
+    if (-not $second) { throw 'FAIL: press 2 with the Voicetypr window focused was not heard' }
+    if (-not $clicked) { throw 'FAIL: press 3 after a click in the Voicetypr window was not heard' }
     if (-not $tap) { throw 'FAIL: the hook did not hear a lone Ctrl tap with the Voicetypr window focused' }
-    Write-Host 'PASS: the keyboard hook heard a combo and a lone Ctrl tap with the Voicetypr window focused'
+    Write-Host 'PASS: the keyboard hook heard every press made with the Voicetypr window focused'
+}
+catch {
+    $message = $_.Exception.Message
+    if ($message -match '^FAIL: [A-Za-z0-9 ,;()-]+$') {
+        Write-Host $message
+    } else {
+        Write-Host 'FAIL: the smoke script stopped on an unexpected error'
+    }
+    $failed = $true
 }
 finally {
     Stop-App
 }
+if ($failed) { exit 1 }
