@@ -71,8 +71,18 @@ impl CaptureHold {
 pub fn release_capture_hold(app: &AppHandle) {
     let state = app.state::<AppState>();
     if state.capture_hold.release(&state.trigger_engine) {
+        hold_changed(app);
         log::info!("keytrigger: shortcuts released because the main window lost focus");
     }
+}
+
+/// The macOS Secure Input fallback registers chords with the OS, which would
+/// swallow them from the field: it stands down while held and returns after.
+fn hold_changed(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    crate::trigger::secure_input::refresh(app);
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
 }
 
 /// A hotkey field in the main window started or stopped capturing keys.
@@ -89,6 +99,7 @@ pub fn set_hotkey_capture(
     let held = state
         .capture_hold
         .request(&state.trigger_engine, active, focused, Instant::now());
+    hold_changed(window.app_handle());
     log::debug!(
         "keytrigger: shortcuts {}",
         if held {
@@ -106,6 +117,7 @@ pub fn set_hotkey_capture(
                 .capture_hold
                 .lapse(&state.trigger_engine, Instant::now())
             {
+                hold_changed(&app);
                 log::warn!("keytrigger: shortcut hold lapsed without a renewal");
             }
         });

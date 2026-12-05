@@ -6,7 +6,7 @@ use global_hotkey::{
 };
 use keytrigger::{KeyPhase, KeySpec, Modifier, NamedKey, Trigger, TriggerEvent};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     sync::{
         atomic::{AtomicU32, Ordering},
         Mutex,
@@ -32,6 +32,25 @@ impl Drop for Registered {
     }
 }
 thread_local! { static REGISTERED: RefCell<Option<Registered>> = const { RefCell::new(None) }; }
+// Set while the fallback is unregistered for a capturing hotkey field, so
+// registering it again does not repeat the Secure Input notice.
+thread_local! { static SUSPENDED: Cell<bool> = const { Cell::new(false) }; }
+
+#[derive(Debug, PartialEq, Eq)]
+enum Registration {
+    Off,
+    /// A hotkey field captures keys: no chord may be swallowed by the OS.
+    Suspended,
+    On,
+}
+
+fn registration(state: keytrigger::SecureInputState, held: bool) -> Registration {
+    match (state.enabled, held) {
+        (false, _) => Registration::Off,
+        (true, true) => Registration::Suspended,
+        (true, false) => Registration::On,
+    }
+}
 
 pub(crate) fn bindings(app: &AppHandle, triggers: &[(String, Trigger)]) {
     let desired: Vec<_> = triggers
@@ -107,17 +126,31 @@ pub(crate) fn refresh(app: &AppHandle) {
 }
 
 fn reconcile(app: &AppHandle) {
-    let state = app
-        .state::<crate::AppState>()
-        .trigger_engine
-        .secure_input_state();
+    let engine = &app.state::<crate::AppState>().trigger_engine;
+    let state = engine.secure_input_state();
+    let held = engine.is_held();
     let desired = DESIRED.lock().unwrap_or_else(|e| e.into_inner()).clone();
     REGISTERED.with(|slot| {
         let mut slot = slot.borrow_mut();
-        if !state.enabled {
-            slot.take();
-            crate::outcome::clear_notice(app, crate::outcome::NoticeKind::SecureInput);
-            return;
+        match registration(state, held) {
+            Registration::Off => {
+                slot.take();
+                SUSPENDED.set(false);
+                crate::outcome::clear_notice(app, crate::outcome::NoticeKind::SecureInput);
+                return;
+            }
+            // The engine already released any fallback press made before the hold.
+            Registration::Suspended => {
+                if slot.take().is_none() && !SUSPENDED.get() {
+                    crate::outcome::present_now(
+                        app,
+                        crate::outcome::Outcome::Ignored(crate::outcome::Ignored::SecureInput),
+                    );
+                }
+                SUSPENDED.set(true);
+                return;
+            }
+            Registration::On => {}
         }
         if slot
             .as_ref()
@@ -183,16 +216,34 @@ fn reconcile(app: &AppHandle) {
             desired,
             keys,
         });
-        crate::outcome::present_now(
-            app,
-            crate::outcome::Outcome::Ignored(crate::outcome::Ignored::SecureInput),
-        );
+        if !SUSPENDED.replace(false) {
+            crate::outcome::present_now(
+                app,
+                crate::outcome::Outcome::Ignored(crate::outcome::Ignored::SecureInput),
+            );
+        }
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_capturing_field_suspends_the_fallback_until_the_hold_ends() {
+        let on = keytrigger::SecureInputState {
+            enabled: true,
+            epoch: 3,
+        };
+        let off = keytrigger::SecureInputState {
+            enabled: false,
+            epoch: 4,
+        };
+        assert_eq!(registration(on, true), Registration::Suspended);
+        assert_eq!(registration(on, false), Registration::On);
+        assert_eq!(registration(off, true), Registration::Off);
+        assert_eq!(registration(off, false), Registration::Off);
+    }
+
     #[test]
     fn fallback_only_registers_exact_modified_supported_keys() {
         let mods = keytrigger::ModSet::empty().with(Modifier::Alt);
