@@ -266,12 +266,25 @@ impl Store {
             .collect()
     }
 
+    #[cfg(test)]
     fn retain(
         &mut self,
         dir: &Path,
         path: &Path,
         generation: u64,
         kind: RecoveryKind,
+    ) -> Result<Recovery, String> {
+        self.retain_attempt(dir, path, generation, kind, None)
+    }
+    /// [`Store::retain`] pinned to the engine and model that failed, so the
+    /// first insert and its persisted index already carry them.
+    fn retain_attempt(
+        &mut self,
+        dir: &Path,
+        path: &Path,
+        generation: u64,
+        kind: RecoveryKind,
+        attempted: Option<RetrySelection>,
     ) -> Result<Recovery, String> {
         if self.closed {
             return Err("Recovery is shutting down".into());
@@ -299,7 +312,9 @@ impl Store {
             generation,
             id: id.clone(),
             kind,
-            engine_short: "Whisper".into(),
+            engine_short: attempted
+                .as_ref()
+                .map_or_else(|| "Whisper".into(), RetrySelection::short_name),
             alt_engine_short: None,
             alt_engine_id: None,
             expires_in_ms,
@@ -322,7 +337,7 @@ impl Store {
             target,
             retry_generation: None,
             disk,
-            retry_selection: None,
+            retry_selection: attempted,
         })?;
         // Capacity/deletion failures must leave the incoming source untouched.
         self.promote(&id);
@@ -843,7 +858,7 @@ async fn keep(
     let recovery = {
         let mut store = STORE.lock().unwrap_or_else(|e| e.into_inner());
         store.app.get_or_insert_with(|| app.clone());
-        store.retain(&dir, path, generation, kind)?
+        store.retain_attempt(&dir, path, generation, kind, attempted.clone())?
     };
     let id = recovery.id.clone();
     let expires_in_ms = recovery.expires_in_ms;
@@ -911,10 +926,9 @@ async fn keep(
     store.apply_availability(probes);
     let mut publication = None;
     if let Some(clip) = store.clips.iter_mut().find(|c| c.recovery.id == id) {
-        clip.recovery.engine_short = attempted
-            .as_ref()
-            .map_or(engine_short, RetrySelection::short_name);
-        clip.retry_selection = attempted;
+        if attempted.is_none() {
+            clip.recovery.engine_short = engine_short;
+        }
         clip.recovery.set_alternative(alternative);
         clip.announced = true;
         clip.recovery.expires_in_ms = clip.remaining_ms(Instant::now());

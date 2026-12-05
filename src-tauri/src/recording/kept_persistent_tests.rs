@@ -898,3 +898,44 @@ fn an_engine_failure_is_stored_in_a_shape_older_builds_still_read() {
         RecoveryKind::EngineTimedOut
     );
 }
+
+#[test]
+fn a_failed_engine_take_is_pinned_in_its_first_persisted_entry() {
+    let data = tempfile::tempdir().unwrap();
+    let source = data.path().join("take.wav");
+    super::super::availability_tests::writer(&source)
+        .finalize()
+        .unwrap();
+    let dir = data.path().join(DIRECTORY);
+    let mut store = Store::default();
+    let attempted = RetrySelection {
+        model: "base.en".into(),
+        engine: Some("whisper".into()),
+    };
+    let recovery = store
+        .retain_attempt(
+            &dir,
+            &source,
+            7,
+            RecoveryKind::EngineTimedOut,
+            Some(attempted),
+        )
+        .unwrap();
+    assert_eq!(
+        recovery.engine_short,
+        RetrySelection {
+            model: "base.en".into(),
+            engine: Some("whisper".into()),
+        }
+        .short_name()
+    );
+    let index = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .expect("retention persists the clip at once");
+    let entry = Entry::read(&std::fs::read(index).unwrap()).unwrap();
+    let selection = entry.selection.expect("the first entry is already pinned");
+    assert_eq!(selection.model, "base.en");
+    assert_eq!(selection.engine.as_deref(), Some("whisper"));
+}

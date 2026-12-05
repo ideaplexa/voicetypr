@@ -42,6 +42,9 @@ struct Entry {
     capture_id: Option<String>,
     /// A kind older builds cannot read. `recovery.kind` then holds one they
     /// can (Integrity), so a downgrade keeps the clip and its deletion intent.
+    /// Lossy by design: an older build rewrites the entry without this field, so
+    /// after a downgrade the clip comes back as Integrity (audio, selection,
+    /// expiry and deletions survive; the timeout label and same-model card do not).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     engine_failure: Option<RecoveryKind>,
 }
