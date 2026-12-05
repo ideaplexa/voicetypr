@@ -41,8 +41,8 @@ fn fitted(work: Rect, outer: Rect, chrome: (f64, f64)) -> Option<Fit> {
     let usable = [work.x, work.y, work.width, work.height, chrome.0, chrome.1]
         .iter()
         .all(|value| value.is_finite())
-        && work.width > chrome.0
-        && work.height > chrome.1;
+        && work.width - chrome.0 >= 1.0
+        && work.height - chrome.1 >= 1.0;
     if !usable {
         return None;
     }
@@ -211,5 +211,7 @@ mod tests {
         assert_eq!(fitted(work(0.0, 0.0), low, CHROME), None);
         assert_eq!(fitted(work(8.0, 20.0), low, CHROME), None);
         assert_eq!(fitted(work(f64::NAN, 1032.0), low, CHROME), None);
+        // Less than one pixel of content would round to a zero size and minimum.
+        assert_eq!(fitted(work(1920.0, CHROME.1 + 0.2), low, CHROME), None);
     }
 }
