@@ -614,7 +614,7 @@ impl GpuSidecarClient {
         owner: Option<Arc<AtomicBool>>,
     ) -> Result<SidecarResponse, String> {
         let mut lease = ProcessLease {
-            process: self.process.lock().await,
+            process: crate::transcription::engine_clock::queue(self.process.lock()).await,
             awaiting_reply: false,
         };
         let _active = self.admit(owner);

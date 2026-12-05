@@ -123,6 +123,12 @@ export function AudioUploadResultPanels({
         </SettingsCard>
       )}
 
+      {status === "cancelled" && (
+        <p role="status" className="text-sm text-muted-foreground">
+          Transcription cancelled. Nothing was saved to History.
+        </p>
+      )}
+
       {status === "error" && storeError && (
         <div className="rounded-lg bg-amber-500/10 border border-amber-200/50 p-4 flex items-start gap-2">
           <AlertCircle className="h-4 w-4 text-amber-600 mt-0.5" />

@@ -10,6 +10,8 @@ export interface DictationContext {
   changed_since_last: boolean;
   show_start_card: boolean;
 }
+/** A dictation queued for the engine another job holds; `waiting_for: null` once it has the engine. */
+export interface EngineWait { generation: number; waiting_for: 'file_transcription' | 'model' | null }
 export interface PillPointer { inside: boolean; x?: number; y?: number }
 export interface PillSettings {
   pill_indicator_mode?: 'never' | 'always' | 'when_recording';

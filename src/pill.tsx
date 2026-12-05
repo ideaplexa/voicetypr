@@ -8,7 +8,7 @@ import type { PasteOutcomePayload } from '@/types/paste-outcome';
 import type { PillAudioLevel } from '@/types';
 import type { PillGeometry } from '@/pill-geometry';
 import type { ToggleRoute } from '@/types/recording-toggle';
-import { islandShowsLiveWords, type DictationContext, type PillPointer, type PillSettings, type RecordingStatePayload } from '@/pill/contracts';
+import { islandShowsLiveWords, type DictationContext, type EngineWait, type PillPointer, type PillSettings, type RecordingStatePayload } from '@/pill/contracts';
 import { createIsland } from '@/pill/renderer';
 import '@fontsource-variable/geist';
 import '@fontsource-variable/geist-mono';
@@ -204,6 +204,7 @@ export function createRecordingPill(root: HTMLElement, deps: RecordingPillDeps =
     if (typeof value?.generation === 'number' && value.generation < Math.max(island.machine.takeGeneration, island.machine.latestRecordingGeneration)) return;
     island.work('transcribing'); recordingEvent();
   });
+  subscribe<EngineWait>('transcription-wait', value => island.engineWait(value));
   subscribe('enhancing-started', () => { island.work('polishing'); recordingEvent(); });
   for (const name of ['enhancing-completed', 'enhancing-failed']) subscribe(name, () => { if (island.machine.state === 'polishing') island.work('transcribing'); });
   subscribeFeedback<RecordingTooShort>('recording-too-short', value => island.tooShort(value));

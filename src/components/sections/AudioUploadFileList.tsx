@@ -7,12 +7,18 @@ export function AudioUploadFileList({
   canChange,
   onChangeFile,
   onTranscribe,
+  isCancelling,
+  canCancel,
+  onCancel,
 }: {
   fileName: string | null;
   isProcessing: boolean;
   canChange: boolean;
   onChangeFile: () => void;
   onTranscribe: () => void;
+  isCancelling: boolean;
+  canCancel: boolean;
+  onCancel: () => void;
 }) {
   return (
     <>
@@ -27,19 +33,26 @@ export function AudioUploadFileList({
           </Button>
         )}
       </div>
-      <Button onClick={onTranscribe} className="w-full" disabled={isProcessing}>
-        {isProcessing ? (
-          <>
-            <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-            Processing...
-          </>
-        ) : (
-          <>
-            <FileText className="h-4 w-4 mr-2" />
-            Transcribe
-          </>
+      <div className="flex gap-2">
+        <Button onClick={onTranscribe} className="flex-1" disabled={isProcessing}>
+          {isProcessing ? (
+            <>
+              <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+              {isCancelling ? "Cancelling..." : "Processing..."}
+            </>
+          ) : (
+            <>
+              <FileText className="h-4 w-4 mr-2" />
+              Transcribe
+            </>
+          )}
+        </Button>
+        {isProcessing && canCancel && (
+          <Button variant="outline" onClick={onCancel} disabled={isCancelling}>
+            Cancel
+          </Button>
         )}
-      </Button>
+      </div>
     </>
   );
 }

@@ -1,3 +1,4 @@
+use super::file_transcription_cancel::FILE_TRANSCRIPTION_CANCELLED;
 use super::normalized_audio::{normalize_upload_audio, NormalizedTempFile};
 use crate::recording::island::{
     self, plan_translation_failure, polish_was_guarded, recovery_for_failure,
@@ -42,7 +43,7 @@ use crate::transcription::executor::{
     ensure_cloud_task_supported, transcribe_with_app, watchdog_budget_for,
 };
 use crate::transcription::request::{
-    AudioFormatHint, CancellationToken, CleanupPolicy, EngineSelection, RequestContext,
+    AudioFormatHint, CancellationToken, CleanupPolicy, EngineSelection, QueueWait, RequestContext,
     TimeoutPolicy, TranscriptionAudio, TranscriptionRequest,
 };
 use crate::transcription::stream::{
@@ -1967,7 +1968,7 @@ fn build_remote_server_error_payload(
     })
 }
 
-fn build_failed_transcription_row(
+pub(crate) fn build_failed_transcription_row(
     failure: &TranscriptionFailure,
     model: &str,
     recording_file: &str,
@@ -2052,6 +2053,7 @@ fn build_desktop_transcription_request(
         initial_prompt,
         audio_ctx: None,
         speed_mode_override: None,
+        queue_wait: QueueWait::Take(generation),
     })
 }
 
@@ -2059,7 +2061,7 @@ fn build_desktop_transcription_request(
 /// `TranscriptionFailure`, preserving the existing failure dispatch (cancel /
 /// timeout / generic). Translation failures never reach here — they are a
 /// writing-stage outcome, not a transcription failure.
-fn desktop_failure_from_transcription_error(
+pub(crate) fn desktop_failure_from_transcription_error(
     error: crate::transcription::error::TranscriptionError,
 ) -> TranscriptionFailure {
     let message = match error.code {
@@ -7020,7 +7022,23 @@ pub(crate) async fn stop_take(
             crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::Refused(crate::outcome::Refusal::CloudKeyRejected));
         }
         if let Some(kind) = recovery_kind.filter(|_| !delivery_aborted(app_state.is_take_cancelled(task_generation), task_generation)) {
-            crate::recording::kept::handoff(&app_for_task, task_generation, &audio_path_clone, kind).await;
+            match (kind, &engine_selection_for_task) {
+                (
+                    RecoveryKind::EngineTimedOut | RecoveryKind::EngineFailed,
+                    ActiveEngineSelection::Whisper { .. } | ActiveEngineSelection::Parakeet { .. },
+                ) => {
+                    crate::recording::kept::handoff_failed_engine(
+                        &app_for_task,
+                        task_generation,
+                        &audio_path_clone,
+                        kind,
+                        engine_selection_for_task.engine_name(),
+                        engine_selection_for_task.model_name(),
+                    )
+                    .await
+                }
+                _ => crate::recording::kept::handoff(&app_for_task, task_generation, &audio_path_clone, kind).await,
+            }
         } else {
             finalize_in_flight_audio(task_generation, &audio_path_clone);
         }
@@ -7726,18 +7744,24 @@ pub(crate) async fn stop_take(
                         // Log the full internal detail before any feedback so nothing is lost.
                         log::warn!("Local transcription failure: {}", e);
 
-                        if can_retry_from_history {
-                            crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: true }));
-                        } else {
-                            match classify_local_failure(e) {
-                                LocalFailureKind::AuthInvalid => {
-                                    crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: false }));
-                                }
-                                LocalFailureKind::ModelUnavailable => {
-                                    crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: false }));
-                                }
-                                LocalFailureKind::Generic => {
-                                    crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: false }));
+                        if let Some(note) = crate::recording::island::local_failure_note(
+                            recovery_kind.is_some_and(RecoveryKind::offers_same_model_retry)
+                                && crate::recording::kept::has_generation(task_generation),
+                            can_retry_from_history,
+                        ) {
+                            if note.retry_from_history {
+                                crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: true }));
+                            } else {
+                                match classify_local_failure(e) {
+                                    LocalFailureKind::AuthInvalid => {
+                                        crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: false }));
+                                    }
+                                    LocalFailureKind::ModelUnavailable => {
+                                        crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: false }));
+                                    }
+                                    LocalFailureKind::Generic => {
+                                        crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: false }));
+                                    }
                                 }
                             }
                         }
@@ -8204,7 +8228,8 @@ pub async fn transcribe_audio_file(
     model_name: String,
     model_engine: Option<String>,
 ) -> Result<UploadTranscription, String> {
-    transcribe_audio_file_impl(
+    let job = super::file_transcription_cancel::FILE_TRANSCRIPTION.begin();
+    let result = transcribe_audio_file_impl(
         app,
         file_path,
         model_name,
@@ -8214,8 +8239,13 @@ pub async fn transcribe_audio_file(
         None,
         None,
         None,
+        Some(job.token()),
     )
-    .await
+    .await;
+    if job.cancelled_by_user() {
+        return Err(FILE_TRANSCRIPTION_CANCELLED.into());
+    }
+    result
 }
 
 pub async fn transcribe_audio_file_for_cli(
@@ -8236,6 +8266,7 @@ pub async fn transcribe_audio_file_for_cli(
         language_override,
         audio_ctx,
         speed_mode_override,
+        None,
         None,
     )
     .await
@@ -8357,7 +8388,13 @@ pub(crate) async fn transcribe_upload_audio(
     speed_mode_override: Option<bool>,
     retry_generation: Option<u64>,
     diarize: bool,
+    file_cancellation: Option<CancellationToken>,
 ) -> Result<(TranscriptionResult, bool), String> {
+    let file_dialog = file_cancellation.is_some();
+    let cancellation = match retry_generation {
+        Some(generation) => app.state::<AppState>().cancellation_for(generation),
+        None => file_cancellation.unwrap_or_default(),
+    };
     // Use the provided file path directly
     let audio_path = std::path::Path::new(file_path);
 
@@ -8478,12 +8515,15 @@ pub(crate) async fn transcribe_upload_audio(
             request_context,
         );
 
-        let response = client::transcribe_audio(&server_conn, request, timeout_ms)
-            .await
-            .map_err(|e| {
-                log::warn!("🌐 [Remote Upload] Remote transcription FAILED: {}", e);
-                e.to_string()
-            })?;
+        let response = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return Err(FILE_TRANSCRIPTION_CANCELLED.into()),
+            response = client::transcribe_audio(&server_conn, request, timeout_ms) => response,
+        }
+        .map_err(|e| {
+            log::warn!("🌐 [Remote Upload] Remote transcription FAILED: {}", e);
+            e.to_string()
+        })?;
 
         log::info!(
             "🌐 [Remote Upload] Transcription COMPLETED: {} chars received",
@@ -8555,13 +8595,15 @@ pub(crate) async fn transcribe_upload_audio(
                 task: transcription_job.task,
                 context: RequestContext::default(),
                 timeout: TimeoutPolicy::Upload,
-                cancellation: match retry_generation {
-                    Some(generation) => app.state::<AppState>().cancellation_for(generation),
-                    None => CancellationToken::new(),
-                },
+                cancellation: cancellation.clone(),
                 initial_prompt,
                 audio_ctx,
                 speed_mode_override,
+                queue_wait: if file_dialog {
+                    QueueWait::FileDialog
+                } else {
+                    QueueWait::Counted
+                },
             };
             transcribe_with_app(app, request)
                 .await
@@ -8587,6 +8629,7 @@ pub(crate) async fn transcribe_audio_file_impl(
     audio_ctx: Option<i32>,
     speed_mode_override: Option<bool>,
     retry_generation: Option<u64>,
+    file_cancellation: Option<CancellationToken>,
 ) -> Result<UploadTranscription, String> {
     // History retries may use the original saved WAV without an executor copy.
     // Register before the first await; RAII releases on completion/error/cancel.
@@ -8607,8 +8650,15 @@ pub(crate) async fn transcribe_audio_file_impl(
         speed_mode_override,
         retry_generation,
         retry_generation.is_none(),
+        file_cancellation.clone(),
     )
     .await?;
+    // Cancelled while the engine finished: stop before Polish can start a paid request.
+    if file_cancellation.is_some_and(|token| {
+        token.cause() == Some(crate::transcription::request::CancelCause::UserDiscard)
+    }) {
+        return Err(FILE_TRANSCRIPTION_CANCELLED.into());
+    }
     if let Some(generation) = retry_generation {
         if delivery_aborted(
             app.state::<AppState>().is_take_cancelled(generation),
