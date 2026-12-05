@@ -10,13 +10,13 @@ const AUDITED = new Set([
   'err.column()',
   'error', // strings built in this file
   'gpu_available',
+  'known', // a sidecar error code from a fixed list
+  'line', // a fixed diagnostic line
   'line.len()',
   'load_time_ms',
   'mode',
   'other.kind()', // the variant name, never its fields
   'processing_duration_ms',
-  'redact(code)', // path-like words replaced
-  'redact(message)',
   'request.id()',
   'response.id()',
   'search_dirs.len() * SIDECAR_CANDIDATES.len()',

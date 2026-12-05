@@ -674,22 +674,35 @@ fn parse_response(line: &str) -> Result<SidecarResponse, String> {
     })
 }
 
-/// The sidecar's error, with any word that looks like a file path replaced:
-/// whisper and OS errors can name the model or audio file.
+/// The codes the Vulkan sidecar sends with an error.
+const SIDECAR_ERROR_CODES: [&str; 5] = [
+    "stdin_read_failed",
+    "invalid_request",
+    "probe_failed",
+    "context_failed",
+    "transcription_failed",
+];
+
+/// The sidecar's error as its known code and a fixed line for the diagnostic
+/// its text maps to. The text itself never travels: whisper and OS errors can
+/// name the model or audio file, in any quoting.
 fn sidecar_error(code: &str, message: &str) -> String {
-    let redact = |text: &str| {
-        text.split(' ')
-            .map(|word| {
-                if word.contains('/') || word.contains('\\') {
-                    "[path]"
-                } else {
-                    word
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
+    let known = SIDECAR_ERROR_CODES
+        .iter()
+        .find(|known| **known == code)
+        .copied()
+        .unwrap_or("unknown_code");
+    let line = match classify_gpu_error(&[code, message].join(": ")).code {
+        "model_missing" => "select or download a local Whisper model",
+        "vulkan_loader_missing" => "Vulkan loader missing",
+        "sidecar_missing" => "the sidecar was not started",
+        "sidecar_protocol_error" => "failed to parse its request",
+        "sidecar_timeout" => "timed out",
+        "vulkan_device_missing" => "no Vulkan device",
+        "driver_or_runtime_failed" => "Vulkan backend init failed",
+        _ => "GPU error",
     };
-    format!("{}: {}", redact(code), redact(message))
+    format!("Vulkan sidecar {known}: {line}")
 }
 
 fn classify_gpu_error(error: &str) -> GpuDiagnostic {
@@ -924,10 +937,7 @@ mod tests {
             "context_failed",
             r"failed to load C:\Users\me\model.bin or ./models/x.bin: no vulkan device",
         );
-        assert_eq!(
-            error,
-            "context_failed: failed to load [path] or [path] no vulkan device"
-        );
+        assert_eq!(error, "Vulkan sidecar context_failed: no Vulkan device");
 
         let reply = super::SidecarResponse::Transcription {
             id: 1,
@@ -940,6 +950,72 @@ mod tests {
             processing_duration_ms: 0,
         };
         assert_eq!(reply.kind(), "transcription");
+    }
+
+    #[test]
+    fn quoted_paths_with_spaces_leave_no_component_in_a_sidecar_error() {
+        let windows =
+            r#"failed to load "C:\Users\Jane Doe\My Models\ggml base.en.bin": no vulkan device"#;
+        let posix =
+            "cannot open '/Users/jane doe/Library/Application Support/voice notes/take 12.wav'";
+        let uri = "file:///home/sam%20lee/Private%20Clips/clip%201.wav not found";
+        for (code, message) in [
+            ("context_failed", windows),
+            ("transcription_failed", posix),
+            ("probe_failed", uri),
+            ("C:\\Users\\Jane Doe\\code", posix),
+        ] {
+            let error = super::sidecar_error(code, message).to_ascii_lowercase();
+            for piece in [
+                "users",
+                "jane",
+                "doe",
+                "my models",
+                "ggml",
+                "base.en",
+                "library",
+                "application",
+                "support",
+                "voice notes",
+                "take 12",
+                ".wav",
+                "home",
+                "sam",
+                "private",
+                "clip",
+            ] {
+                assert!(!error.contains(piece), "{piece} leaked");
+            }
+        }
+    }
+
+    #[test]
+    fn a_sidecar_error_keeps_the_diagnostic_its_text_maps_to() {
+        let path = r"C:\Users\Jane Doe\model.bin";
+        for (code, message) in [
+            ("context_failed", format!("{path}: no vulkan device")),
+            (
+                "context_failed",
+                format!("vulkan loader missing near {path}"),
+            ),
+            ("probe_failed", "vkCreateInstance failed".to_string()),
+            (
+                "transcription_failed",
+                format!("decode of {path} timed out"),
+            ),
+            ("transcription_failed", format!("could not read {path}")),
+            (
+                "invalid_request",
+                "model path contains invalid bytes".to_string(),
+            ),
+            ("invalid_request", "failed to parse request".to_string()),
+            ("stdin_read_failed", "broken pipe".to_string()),
+            ("something_new", "vulkan backend init failed".to_string()),
+        ] {
+            let raw = classify_gpu_error(&format!("{code}: {message}")).code;
+            let kept = classify_gpu_error(&super::sidecar_error(code, &message)).code;
+            assert_eq!(kept, raw, "{code}");
+        }
     }
 
     use super::{
