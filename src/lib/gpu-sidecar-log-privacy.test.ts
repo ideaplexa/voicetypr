@@ -11,7 +11,7 @@ const AUDITED = new Set([
   'error', // strings built in this file
   'gpu_available',
   'known', // a sidecar error code from a fixed list
-  'line', // a fixed diagnostic line
+  'diagnostic_line', // a fixed line per GPU diagnostic
   'line.len()',
   'load_time_ms',
   'mode',
@@ -63,5 +63,10 @@ describe('Whisper Vulkan sidecar log privacy', () => {
   it('catches a path however it is named', () => {
     const leak = 'fn f(p: &Path) { log::info!("{p:?}"); let dir = x; format!("at {}", dir.display()); }\n#[cfg(test)]\nmod tests {}';
     expect(interpolated(leak).filter(value => !AUDITED.has(value))).toEqual(['p', 'dir.display()']);
+  });
+
+  it('rejects the raw sidecar line, which carries stderr or reply text', () => {
+    const leak = 'fn f(line: &str) { log::warn!("sidecar said {line}"); format!("{}", line); }\n#[cfg(test)]\nmod tests {}';
+    expect(interpolated(leak).filter(value => !AUDITED.has(value))).toEqual(['line', 'line']);
   });
 });

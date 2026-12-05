@@ -692,7 +692,7 @@ fn sidecar_error(code: &str, message: &str) -> String {
         .find(|known| **known == code)
         .copied()
         .unwrap_or("unknown_code");
-    let line = match classify_gpu_error(&[code, message].join(": ")).code {
+    let diagnostic_line = match classify_gpu_error(&[code, message].join(": ")).code {
         "model_missing" => "select or download a local Whisper model",
         "vulkan_loader_missing" => "Vulkan loader missing",
         "sidecar_missing" => "the sidecar was not started",
@@ -702,7 +702,7 @@ fn sidecar_error(code: &str, message: &str) -> String {
         "driver_or_runtime_failed" => "Vulkan backend init failed",
         _ => "GPU error",
     };
-    format!("Vulkan sidecar {known}: {line}")
+    format!("Vulkan sidecar {known}: {diagnostic_line}")
 }
 
 fn classify_gpu_error(error: &str) -> GpuDiagnostic {
