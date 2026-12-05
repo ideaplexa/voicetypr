@@ -48,6 +48,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 import { useInAppRecordingHotkey } from "@/hooks/useInAppRecordingHotkey";
+import { holdHotkeyCapture } from "@/lib/hotkey-capture";
 
 function fireHotkey(target: Element, init: KeyboardEventInit = {}): void {
   target.dispatchEvent(
@@ -202,6 +203,38 @@ describe("useInAppRecordingHotkey", () => {
 
     expect(mockRecording.toggleRecording).not.toHaveBeenCalled();
     expect(mockRecording.stopRecording).not.toHaveBeenCalled();
+  });
+
+  describe("while a hotkey field captures", () => {
+    let release: () => void = () => {};
+    afterEach(() => release());
+
+    it("leaves the shortcut and Escape to the field", async () => {
+      mockRecording.state = "recording";
+      renderHook(() => useInAppRecordingHotkey());
+      release = holdHotkeyCapture();
+
+      fireHotkey(editable);
+      nonEditable.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, code: "Escape", key: "Escape" }));
+
+      expect(mockRecording.toggleRecording).not.toHaveBeenCalled();
+      expect(mockInvoke.mock.calls.filter(([command]) => command === "in_app_escape")).toHaveLength(0);
+
+      release();
+      fireHotkey(editable);
+      expect(mockRecording.toggleRecording).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves a bare-modifier tap to the field", async () => {
+      mockSettings.hotkey = "";
+      mockInvoke.mockResolvedValue({ binding: bareControlBinding, hotkey: null, mode: "toggle" });
+      await renderWithBareModifier();
+      release = holdHotkeyCapture();
+
+      fireModifierTap(editable);
+
+      expect(mockRecording.toggleRecording).not.toHaveBeenCalled();
+    });
   });
 
   describe("Esc Esc cancel", () => {

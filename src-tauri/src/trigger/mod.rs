@@ -3,6 +3,7 @@
 //! Wires the standalone `keytrigger` crate into Voicetypr so Combo/SingleKey
 //! shortcuts and modifier-only bindings drive the same shortcut actions.
 
+pub mod capture_hold;
 pub(crate) mod cli;
 pub mod dispatch;
 pub mod engine_host;

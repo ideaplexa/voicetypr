@@ -192,7 +192,7 @@ fn onboarding_open(app: &AppHandle) -> bool {
 }
 
 /// Uses the window events only, so it never waits on the UI thread.
-fn step_in_front(app: &AppHandle) -> bool {
+pub(crate) fn step_in_front(app: &AppHandle) -> bool {
     ARMED.load(Ordering::SeqCst) && FOCUSED.load(Ordering::SeqCst) && onboarding_open(app)
 }
 

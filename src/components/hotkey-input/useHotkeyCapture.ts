@@ -4,6 +4,7 @@ import {
   validateKeyCombinationWithRules,
   ValidationPresets,
 } from "@/lib/keyboard-normalizer";
+import { holdHotkeyCapture } from "@/lib/hotkey-capture";
 import { formatBareModifierDisplay } from "./formatBareModifierDisplay";
 import {
   handleHotkeyKeyDown,
@@ -75,8 +76,10 @@ export function useHotkeyCapture({
 
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("keyup", handleKeyUp);
+    const releaseCapture = holdHotkeyCapture();
 
     return () => {
+      releaseCapture();
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("keyup", handleKeyUp);
     };
