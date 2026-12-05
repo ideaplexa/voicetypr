@@ -88,6 +88,13 @@ impl SidecarRequest<'_> {
         }
     }
 
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Probe { .. } => "probe",
+            Self::Transcribe { .. } => "transcription",
+        }
+    }
+
     fn response_timeout(&self) -> Duration {
         match self {
             Self::Probe { .. } => CONTROL_REQUEST_TIMEOUT,
@@ -182,10 +189,10 @@ struct GpuSidecarProcess {
 }
 
 impl GpuSidecarProcess {
-    async fn spawn(app: &AppHandle) -> Result<Self, String> {
+    async fn spawn(app: &AppHandle, request_kind: &'static str) -> Result<Self, String> {
         let path = resolve_sidecar_binary(app)?;
         ensure_vulkan_loader_available()?;
-        log::info!("Spawning Whisper Vulkan sidecar");
+        log::info!("Spawning Whisper Vulkan sidecar for a {request_kind} request");
 
         let mut command = Command::new(&path);
         command
@@ -308,8 +315,8 @@ struct ProcessLease<'a, T> {
 
 impl<T> Drop for ProcessLease<'_, T> {
     fn drop(&mut self) {
-        if self.awaiting_reply {
-            self.process.take();
+        if self.awaiting_reply && self.process.take().is_some() {
+            log::info!("Discarding Whisper Vulkan sidecar after an abandoned request");
         }
     }
 }
@@ -613,7 +620,7 @@ impl GpuSidecarClient {
         let _active = self.admit(owner);
         let guard = &mut lease.process;
         if guard.is_none() {
-            guard.replace(GpuSidecarProcess::spawn(app).await?);
+            guard.replace(GpuSidecarProcess::spawn(app, request.kind()).await?);
         }
 
         lease.awaiting_reply = true;
@@ -641,6 +648,7 @@ impl GpuSidecarClient {
             Ok(response) => {
                 if self.abort_requested.swap(false, Ordering::SeqCst) {
                     if let Some(process) = guard.as_mut() {
+                        log::info!("Stopping Whisper Vulkan sidecar after an aborted request");
                         process.kill_and_wait().await;
                     }
                     guard.take();
@@ -650,6 +658,9 @@ impl GpuSidecarClient {
             }
             Err(error) => {
                 if let Some(process) = guard.as_mut() {
+                    if error == SIDECAR_ABORT_ERROR {
+                        log::info!("Stopping Whisper Vulkan sidecar after an aborted request");
+                    }
                     process.kill_and_wait().await;
                 }
                 guard.take();

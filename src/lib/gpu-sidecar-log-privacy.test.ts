@@ -18,6 +18,7 @@ const AUDITED = new Set([
   'other.kind()', // the variant name, never its fields
   'processing_duration_ms',
   'request.id()',
+  'request_kind', // "probe" or "transcription"
   'response.id()',
   'search_dirs.len() * SIDECAR_CANDIDATES.len()',
   'status',
