@@ -11,9 +11,18 @@ use tauri::{LogicalSize, PhysicalPosition, PhysicalSize, WebviewWindow};
 /// `tauri.conf.json`.
 const DESIGN: (f64, f64) = (1000.0, 680.0);
 
-/// The minimum content size, in physical pixels, a fit last applied to the
-/// main window; `None` while it is still the configured design minimum.
+/// The minimum content size, in logical pixels as the window holds it, a fit
+/// last applied to the main window; `None` while it is still the configured
+/// design minimum.
 static APPLIED_MINIMUM: Mutex<Option<(f64, f64)>> = Mutex::new(None);
+
+/// The minimum in force, in physical pixels at `scale`: a lowered logical
+/// minimum covers a different number of pixels once the scale changes.
+fn minimum_in_force(applied: Option<(f64, f64)>, scale: f64, design: (f64, f64)) -> (f64, f64) {
+    applied.map_or(design, |(width, height)| {
+        ((width * scale).round(), (height * scale).round())
+    })
+}
 
 /// A rectangle in physical pixels: origin and size.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -142,7 +151,7 @@ pub fn fit_to_work_area(window: &WebviewWindow) {
     let mut applied_minimum = APPLIED_MINIMUM
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let in_force = applied_minimum.unwrap_or(design);
+    let in_force = minimum_in_force(*applied_minimum, scale, design);
     let Some(Fit {
         minimum,
         inner,
@@ -154,13 +163,16 @@ pub fn fit_to_work_area(window: &WebviewWindow) {
     let mut applied = true;
     if minimum != in_force {
         let logical = if minimum == design {
-            LogicalSize::new(DESIGN.0, DESIGN.1)
+            None
         } else {
-            LogicalSize::new(minimum.0 / scale, minimum.1 / scale)
+            Some((minimum.0 / scale, minimum.1 / scale))
         };
-        applied = window.set_min_size(Some(logical)).is_ok();
+        let (width, height) = logical.unwrap_or(DESIGN);
+        applied = window
+            .set_min_size(Some(LogicalSize::new(width, height)))
+            .is_ok();
         if applied {
-            *applied_minimum = (minimum != design).then_some(minimum);
+            *applied_minimum = logical;
         }
     }
     drop(applied_minimum);
@@ -378,5 +390,23 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn a_lowered_minimum_is_reapplied_after_the_scale_changes() {
+        // A minimum lowered to 900x600 pixels at 200% holds 450x300 points; on
+        // a 100% screen with the same room it must become 900x600 again.
+        let room = work(916.0, 647.0);
+        let outer = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 916.0,
+            height: 647.0,
+        };
+        let in_force = minimum_in_force(Some((450.0, 300.0)), 1.0, (1000.0, 680.0));
+        let fit = fitted(room, outer, CHROME, (1000.0, 680.0), in_force).unwrap();
+        assert_eq!(fit.minimum, (900.0, 600.0));
+        let settled = minimum_in_force(Some((900.0, 600.0)), 1.0, (1000.0, 680.0));
+        assert_eq!(fitted(room, outer, CHROME, (1000.0, 680.0), settled), None);
     }
 }
