@@ -195,6 +195,7 @@ async fn route_once(
                 request.initial_prompt.as_deref(),
                 request.audio_ctx,
                 request.speed_mode_override,
+                request.cancellation.as_arc(),
                 move || token.is_cancelled(),
             )
             .await
@@ -669,8 +670,7 @@ fn spawn_cancel_watchdog(
         #[cfg(target_os = "windows")]
         {
             app.state::<crate::whisper::gpu_sidecar::GpuSidecarClient>()
-                .abort_active_process()
-                .await;
+                .abort_request(&cancellation.as_arc());
         }
     })
 }
