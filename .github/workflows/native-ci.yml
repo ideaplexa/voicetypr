@@ -100,15 +100,6 @@ jobs:
       - name: Rust tests
         run: cd src-tauri && cargo test --workspace
 
-      # TEMPORARY (keytrigger hold race): remove before merge.
-      - name: Keytrigger tests, 50 runs
-        timeout-minutes: 15
-        run: |
-          cd src-tauri
-          for i in $(seq 1 50); do
-            cargo test -q -p keytrigger --lib || { echo "keytrigger tests failed on run $i"; exit 1; }
-          done
-
       - name: Clippy
         run: cd src-tauri && cargo clippy --workspace --all-targets -- -D warnings
 
@@ -215,17 +206,6 @@ jobs:
         shell: pwsh
         working-directory: src-tauri
         run: ./run-tests.ps1
-
-      # TEMPORARY (keytrigger hold race): remove before merge.
-      - name: Keytrigger tests, 50 runs
-        timeout-minutes: 15
-        shell: pwsh
-        working-directory: src-tauri
-        run: |
-          for ($i = 1; $i -le 50; $i++) {
-            cargo test -q -p keytrigger --lib
-            if ($LASTEXITCODE -ne 0) { throw "keytrigger tests failed on run $i" }
-          }
 
       # Build the real NSIS installer with the same flags as release.yml (static CRT,
       # relative PDB path) so the install check below tests what ships.
