@@ -1236,8 +1236,10 @@ mod tests {
     }
 
     /// Plays `script` and returns the phases emitted before the engine stops
-    /// (a stop releases whatever is still active).
-    fn phases_before_stop(script: Vec<(Msg, Duration)>, settle: Duration) -> Vec<KeyPhase> {
+    /// (a stop releases whatever is still active): once `expected` have
+    /// arrived, or after a generous deadline on a slow runner, plus a settle
+    /// for any unexpected extra.
+    fn phases_before_stop(script: Vec<(Msg, Duration)>, expected: usize) -> Vec<KeyPhase> {
         let engine = TriggerEngine::new();
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&events);
@@ -1246,7 +1248,11 @@ mod tests {
                 sink.lock().push(te.phase)
             })
             .expect("start");
-        std::thread::sleep(settle);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while events.lock().len() < expected && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(100));
         let phases = events.lock().clone();
         engine.stop();
         phases
@@ -1261,7 +1267,7 @@ mod tests {
                 (fallback(KeyPhase::Pressed), step),
                 (Msg::Control(Control::Hold(true)), step),
             ],
-            Duration::from_millis(150),
+            1,
         );
         assert_eq!(held_through_capture, vec![KeyPhase::Pressed]);
 
@@ -1272,7 +1278,7 @@ mod tests {
                 (Msg::Control(Control::Hold(true)), step),
                 (fallback(KeyPhase::Released), Duration::from_millis(100)),
             ],
-            Duration::from_millis(250),
+            2,
         );
         assert_eq!(released, vec![KeyPhase::Pressed, KeyPhase::Released]);
     }
@@ -1289,7 +1295,7 @@ mod tests {
                 (fallback(KeyPhase::Pressed), step),
                 (fallback(KeyPhase::Released), step),
             ],
-            Duration::from_millis(150),
+            2,
         );
         assert_eq!(phases, vec![KeyPhase::Pressed, KeyPhase::Released]);
     }
