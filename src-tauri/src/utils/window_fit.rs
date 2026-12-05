@@ -1,12 +1,18 @@
 //! Keeps the main window inside the screen's work area, so its bottom row
 //! (Back, Skip for now, Continue) never sits under the Windows taskbar on a
 //! small or highly scaled display.
-use tauri::{LogicalPosition, LogicalSize, WebviewWindow};
+use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The design size of the main window, matching `tauri.conf.json`.
+use tauri::{LogicalSize, PhysicalPosition, PhysicalSize, WebviewWindow};
+
+/// The design content size of the main window in logical pixels, matching
+/// `tauri.conf.json`.
 const DESIGN: (f64, f64) = (1000.0, 680.0);
 
-/// A rectangle in logical pixels: origin and size.
+/// Whether a fit lowered the main window's minimum below the design size.
+static MINIMUM_LOWERED: AtomicBool = AtomicBool::new(false);
+
+/// A rectangle in physical pixels: origin and size.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Rect {
     x: f64,
@@ -15,100 +21,123 @@ struct Rect {
     height: f64,
 }
 
-/// The content size, minimum content size and frame origin to apply.
+/// What to apply, in physical pixels: the minimum content size, and a new
+/// content size and frame origin when the frame must change.
 #[derive(Debug, PartialEq)]
 struct Fit {
-    inner: (f64, f64),
     minimum: (f64, f64),
+    frame: Option<Frame>,
+}
+
+#[derive(Debug, PartialEq)]
+struct Frame {
+    inner: (f64, f64),
     origin: (f64, f64),
 }
 
-/// What to apply so a window whose frame is `outer` (with `chrome` between
-/// its frame and its content) lies inside `work`: the content size, the new
-/// minimum content size and the frame's origin. A window shrunk below the
-/// design size on a small screen grows back toward it where this work area
-/// allows, which also restores the design minimum. `None` when it already
-/// fits at the size it should have.
-fn fitted(work: Rect, outer: Rect, chrome: (f64, f64)) -> Option<Fit> {
-    let inside = outer.x >= work.x
-        && outer.y >= work.y
-        && outer.x + outer.width <= work.x + work.width
-        && outer.y + outer.height <= work.y + work.height;
-    let width = outer.width.max(DESIGN.0 + chrome.0).min(work.width);
-    let height = outer.height.max(DESIGN.1 + chrome.1).min(work.height);
-    if inside && width == outer.width && height == outer.height {
-        return None;
-    }
-    let inner = ((width - chrome.0).floor(), (height - chrome.1).floor());
-    let minimum = (DESIGN.0.min(inner.0), DESIGN.1.min(inner.1));
+/// How a window whose frame is `outer` (with `chrome` between its frame and
+/// its content) comes to lie inside `work`. A window below the design size
+/// grows back toward it where the work area allows, and a minimum lowered on
+/// a small screen (`minimum_lowered`) returns on a larger one even when the
+/// user already enlarged the window. Everything is in physical pixels, so a
+/// fitted frame measures the same on the next call. `None` when nothing
+/// changes.
+fn fitted(
+    work: Rect,
+    outer: Rect,
+    chrome: (f64, f64),
+    design: (f64, f64),
+    minimum_lowered: bool,
+) -> Option<Fit> {
+    let room = (
+        (work.width - chrome.0).floor(),
+        (work.height - chrome.1).floor(),
+    );
+    let minimum = (design.0.min(room.0), design.1.min(room.1));
+    let width = outer.width.max(design.0 + chrome.0).min(work.width);
+    let height = outer.height.max(design.1 + chrome.1).min(work.height);
     let clamp = |at: f64, size: f64, start: f64, span: f64| at.max(start).min(start + span - size);
     let origin = (
         clamp(outer.x, width, work.x, work.width),
         clamp(outer.y, height, work.y, work.height),
     );
-    Some(Fit {
-        inner,
-        minimum,
-        origin,
-    })
+    let frame = (width != outer.width || height != outer.height || origin != (outer.x, outer.y))
+        .then(|| Frame {
+            inner: ((width - chrome.0).floor(), (height - chrome.1).floor()),
+            origin,
+        });
+    if frame.is_none() && minimum_lowered == (minimum != design) {
+        return None;
+    }
+    Some(Fit { minimum, frame })
 }
 
 /// Shrinks and moves a normal (not maximised or full-screen) main window so it
-/// lies inside the work area of the display it is on.
+/// lies inside the work area of the display it is on, and grows it back
+/// toward the design size where that work area allows.
 pub fn fit_to_work_area(window: &WebviewWindow) {
     if window.is_maximized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
         return;
     }
     let measured = crate::utils::monitor::catch_monitor_panic(|| {
         let monitor = window.current_monitor().ok().flatten()?;
-        let scale = monitor.scale_factor();
+        let scale = window.scale_factor().ok()?;
         let work = monitor.work_area();
         let position = window.outer_position().ok()?;
         let outer = window.outer_size().ok()?;
         let inner = window.inner_size().ok()?;
-        let logical = |value: f64| value / scale;
         Some((
             Rect {
-                x: logical(work.position.x as f64),
-                y: logical(work.position.y as f64),
-                width: logical(work.size.width as f64),
-                height: logical(work.size.height as f64),
+                x: work.position.x as f64,
+                y: work.position.y as f64,
+                width: work.size.width as f64,
+                height: work.size.height as f64,
             },
             Rect {
-                x: logical(position.x as f64),
-                y: logical(position.y as f64),
-                width: logical(outer.width as f64),
-                height: logical(outer.height as f64),
+                x: position.x as f64,
+                y: position.y as f64,
+                width: outer.width as f64,
+                height: outer.height as f64,
             },
             (
-                logical(outer.width.saturating_sub(inner.width) as f64),
-                logical(outer.height.saturating_sub(inner.height) as f64),
+                outer.width.saturating_sub(inner.width) as f64,
+                outer.height.saturating_sub(inner.height) as f64,
             ),
+            ((DESIGN.0 * scale).round(), (DESIGN.1 * scale).round()),
+            scale,
         ))
     })
     .flatten();
-    let Some((work, outer, chrome)) = measured else {
+    let Some((work, outer, chrome, design, scale)) = measured else {
         return;
     };
-    let Some(Fit {
-        inner,
-        minimum,
-        origin,
-    }) = fitted(work, outer, chrome)
-    else {
+    let lowered = MINIMUM_LOWERED.load(Ordering::Relaxed);
+    let Some(Fit { minimum, frame }) = fitted(work, outer, chrome, design, lowered) else {
         return;
     };
-    let applied = window
-        .set_min_size(Some(LogicalSize::new(minimum.0, minimum.1)))
-        .is_ok()
-        && window.set_size(LogicalSize::new(inner.0, inner.1)).is_ok()
-        && window
-            .set_position(LogicalPosition::new(origin.0, origin.1))
-            .is_ok();
-    if applied {
-        log::info!("Main window moved inside the work area");
+    let lower = minimum != design;
+    let minimum = if lower {
+        LogicalSize::new(minimum.0 / scale, minimum.1 / scale)
     } else {
-        log::warn!("Could not move the main window inside the work area");
+        LogicalSize::new(DESIGN.0, DESIGN.1)
+    };
+    let mut applied = window.set_min_size(Some(minimum)).is_ok();
+    if applied {
+        MINIMUM_LOWERED.store(lower, Ordering::Relaxed);
+    }
+    if let Some(Frame { inner, origin }) = frame {
+        applied = applied
+            && window
+                .set_size(PhysicalSize::new(inner.0 as u32, inner.1 as u32))
+                .is_ok()
+            && window
+                .set_position(PhysicalPosition::new(origin.0 as i32, origin.1 as i32))
+                .is_ok();
+    }
+    if applied {
+        log::info!("Main window fitted to the work area");
+    } else {
+        log::warn!("Could not fit the main window to the work area");
     }
 }
 
@@ -116,15 +145,20 @@ pub fn fit_to_work_area(window: &WebviewWindow) {
 mod tests {
     use super::*;
 
-    const DESIGNED: Rect = Rect {
+    // 1920x1080 at 150% with a 72px taskbar: the design content size is
+    // 1500x1020 and the frame adds 16x47.
+    const DESIGN_150: (f64, f64) = (1500.0, 1020.0);
+    const CHROME: (f64, f64) = (16.0, 47.0);
+    const FRAME: Rect = Rect {
         x: 0.0,
         y: 0.0,
-        width: 1010.7,
-        height: 711.3,
+        width: 1516.0,
+        height: 1067.0,
     };
-    const CHROME: (f64, f64) = (10.7, 31.3);
+    const LAPTOP: Rect = work(1920.0, 1008.0);
+    const LARGE: Rect = work(3840.0, 2088.0);
 
-    fn work(width: f64, height: f64) -> Rect {
+    const fn work(width: f64, height: f64) -> Rect {
         Rect {
             x: 0.0,
             y: 0.0,
@@ -133,91 +167,113 @@ mod tests {
         }
     }
 
+    /// The frame the window manager reports after `fit` is applied to `outer`.
+    fn applied(outer: Rect, fit: &Fit) -> Rect {
+        match &fit.frame {
+            Some(Frame { inner, origin }) => Rect {
+                x: origin.0,
+                y: origin.1,
+                width: inner.0 + CHROME.0,
+                height: inner.1 + CHROME.1,
+            },
+            None => outer,
+        }
+    }
+
     #[test]
     fn a_window_inside_the_work_area_is_left_alone() {
         let centred = Rect {
-            x: 460.0,
-            y: 160.0,
-            ..DESIGNED
+            x: 1162.0,
+            y: 300.0,
+            ..FRAME
         };
-        assert_eq!(fitted(work(1920.0, 1032.0), centred, CHROME), None);
+        assert_eq!(fitted(LARGE, centred, CHROME, DESIGN_150, false), None);
     }
 
     #[test]
     fn the_bottom_row_clears_the_taskbar_on_a_150_percent_laptop() {
-        // 1920x1080 at 150% with a 48px taskbar: a 1280x672 work area, and the
-        // window centred on the whole screen overlaps the taskbar.
         let centred = Rect {
-            x: 134.0,
-            y: 4.0,
-            ..DESIGNED
+            x: 202.0,
+            y: 6.0,
+            ..FRAME
         };
-        let Fit {
-            inner,
-            minimum,
-            origin,
-        } = fitted(work(1280.0, 672.0), centred, CHROME).unwrap();
-        assert_eq!(inner.0, 1000.0);
+        let fit = fitted(LAPTOP, centred, CHROME, DESIGN_150, false).unwrap();
+        let Frame { inner, origin } = fit.frame.as_ref().expect("the window must shrink");
+        assert_eq!(inner.0, 1500.0);
         assert!(
-            origin.1 >= 0.0 && origin.1 + inner.1 + CHROME.1 <= 672.0,
+            origin.1 >= 0.0 && origin.1 + inner.1 + CHROME.1 <= 1008.0,
             "the bottom row would sit under the taskbar"
         );
-        assert_eq!(minimum, inner);
+        assert_eq!(fit.minimum, *inner);
+    }
+
+    #[test]
+    fn a_window_fitted_to_a_small_screen_is_left_alone_on_the_next_show() {
+        let centred = Rect {
+            x: 202.0,
+            y: 6.0,
+            ..FRAME
+        };
+        let fit = fitted(LAPTOP, centred, CHROME, DESIGN_150, false).unwrap();
+        let fitted_frame = applied(centred, &fit);
+        assert_eq!(fitted(LAPTOP, fitted_frame, CHROME, DESIGN_150, true), None);
+    }
+
+    #[test]
+    fn a_window_dragged_past_the_edge_moves_back() {
+        let low = Rect {
+            x: 300.0,
+            y: 1500.0,
+            ..FRAME
+        };
+        let fit = fitted(LARGE, low, CHROME, DESIGN_150, false).unwrap();
+        assert_eq!(
+            fit.frame,
+            Some(Frame {
+                inner: DESIGN_150,
+                origin: (300.0, 2088.0 - 1067.0),
+            })
+        );
+        assert_eq!(fit.minimum, DESIGN_150);
     }
 
     #[test]
     fn a_shrunk_window_grows_back_to_the_design_size_on_a_larger_screen() {
-        let laptop = Rect {
-            x: 134.0,
-            y: 4.0,
-            ..DESIGNED
+        let small = fitted(LAPTOP, FRAME, CHROME, DESIGN_150, false).unwrap();
+        let shrunk = applied(FRAME, &small);
+        let large = fitted(LARGE, shrunk, CHROME, DESIGN_150, true).unwrap();
+        assert_eq!(large.minimum, DESIGN_150);
+        assert_eq!(large.frame.as_ref().unwrap().inner, DESIGN_150);
+        let grown = applied(shrunk, &large);
+        assert_eq!(fitted(LARGE, grown, CHROME, DESIGN_150, false), None);
+    }
+
+    #[test]
+    fn the_design_minimum_returns_after_the_user_enlarged_the_window() {
+        let enlarged = Rect {
+            x: 400.0,
+            y: 200.0,
+            width: 1800.0,
+            height: 1200.0,
         };
-        let small = fitted(work(1280.0, 672.0), laptop, CHROME).unwrap();
-        let shrunk = Rect {
-            x: 200.0,
-            y: 100.0,
-            width: small.inner.0 + CHROME.0,
-            height: small.inner.1 + CHROME.1,
-        };
-        let Fit {
-            inner,
-            minimum,
-            origin,
-        } = fitted(work(1920.0, 1032.0), shrunk, CHROME)
-            .expect("a shrunk window grows back on a larger screen");
-        assert_eq!(inner, DESIGN);
-        assert_eq!(minimum, DESIGN);
-        assert_eq!(origin, (200.0, 100.0));
-        let grown = Rect {
-            x: 200.0,
-            y: 100.0,
-            ..DESIGNED
-        };
-        assert_eq!(fitted(work(1920.0, 1032.0), grown, CHROME), None);
+        let fit = fitted(LARGE, enlarged, CHROME, DESIGN_150, true).unwrap();
+        assert_eq!(
+            fit,
+            Fit {
+                minimum: DESIGN_150,
+                frame: None,
+            }
+        );
     }
 
     #[test]
     fn a_shrunk_window_grows_only_as_far_as_the_screen_allows() {
         let shrunk = Rect {
-            x: 0.0,
-            y: 0.0,
-            width: 1010.7,
-            height: 600.0,
+            height: 900.0,
+            ..FRAME
         };
-        let Fit { inner, minimum, .. } = fitted(work(1920.0, 650.0), shrunk, CHROME).unwrap();
-        assert_eq!(inner, (1000.0, (650.0 - CHROME.1).floor()));
-        assert_eq!(minimum, inner);
-    }
-
-    #[test]
-    fn a_window_dragged_past_the_edge_moves_back_without_shrinking() {
-        let low = Rect {
-            x: 200.0,
-            y: 500.0,
-            ..DESIGNED
-        };
-        let Fit { inner, origin, .. } = fitted(work(1920.0, 1032.0), low, CHROME).unwrap();
-        assert_eq!(inner, (1000.0, 680.0));
-        assert_eq!(origin, (200.0, 1032.0 - 711.3));
+        let fit = fitted(work(3840.0, 1000.0), shrunk, CHROME, DESIGN_150, true).unwrap();
+        assert_eq!(fit.frame.as_ref().unwrap().inner, (1500.0, 953.0));
+        assert_eq!(fit.minimum, (1500.0, 953.0));
     }
 }
