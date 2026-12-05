@@ -25,17 +25,20 @@ struct Fit {
 
 /// What to apply so a window whose frame is `outer` (with `chrome` between
 /// its frame and its content) lies inside `work`: the content size, the new
-/// minimum content size and the frame's origin. `None` when it already fits.
+/// minimum content size and the frame's origin. A window shrunk below the
+/// design size on a small screen grows back toward it where this work area
+/// allows, which also restores the design minimum. `None` when it already
+/// fits at the size it should have.
 fn fitted(work: Rect, outer: Rect, chrome: (f64, f64)) -> Option<Fit> {
     let inside = outer.x >= work.x
         && outer.y >= work.y
         && outer.x + outer.width <= work.x + work.width
         && outer.y + outer.height <= work.y + work.height;
-    if inside {
+    let width = outer.width.max(DESIGN.0 + chrome.0).min(work.width);
+    let height = outer.height.max(DESIGN.1 + chrome.1).min(work.height);
+    if inside && width == outer.width && height == outer.height {
         return None;
     }
-    let width = outer.width.min(work.width);
-    let height = outer.height.min(work.height);
     let inner = ((width - chrome.0).floor(), (height - chrome.1).floor());
     let minimum = (DESIGN.0.min(inner.0), DESIGN.1.min(inner.1));
     let clamp = |at: f64, size: f64, start: f64, span: f64| at.max(start).min(start + span - size);
@@ -159,6 +162,50 @@ mod tests {
             origin.1 >= 0.0 && origin.1 + inner.1 + CHROME.1 <= 672.0,
             "the bottom row would sit under the taskbar"
         );
+        assert_eq!(minimum, inner);
+    }
+
+    #[test]
+    fn a_shrunk_window_grows_back_to_the_design_size_on_a_larger_screen() {
+        let laptop = Rect {
+            x: 134.0,
+            y: 4.0,
+            ..DESIGNED
+        };
+        let small = fitted(work(1280.0, 672.0), laptop, CHROME).unwrap();
+        let shrunk = Rect {
+            x: 200.0,
+            y: 100.0,
+            width: small.inner.0 + CHROME.0,
+            height: small.inner.1 + CHROME.1,
+        };
+        let Fit {
+            inner,
+            minimum,
+            origin,
+        } = fitted(work(1920.0, 1032.0), shrunk, CHROME)
+            .expect("a shrunk window grows back on a larger screen");
+        assert_eq!(inner, DESIGN);
+        assert_eq!(minimum, DESIGN);
+        assert_eq!(origin, (200.0, 100.0));
+        let grown = Rect {
+            x: 200.0,
+            y: 100.0,
+            ..DESIGNED
+        };
+        assert_eq!(fitted(work(1920.0, 1032.0), grown, CHROME), None);
+    }
+
+    #[test]
+    fn a_shrunk_window_grows_only_as_far_as_the_screen_allows() {
+        let shrunk = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 1010.7,
+            height: 600.0,
+        };
+        let Fit { inner, minimum, .. } = fitted(work(1920.0, 650.0), shrunk, CHROME).unwrap();
+        assert_eq!(inner, (1000.0, (650.0 - CHROME.1).floor()));
         assert_eq!(minimum, inner);
     }
 
