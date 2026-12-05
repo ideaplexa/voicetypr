@@ -48,6 +48,10 @@ pub enum Control {
     ChordMatched,
     /// Reset the matcher and stop the dispatcher loop.
     Stop,
+    /// Tests only: acknowledged in channel order, touching nothing, so a test
+    /// knows every earlier message has been handled.
+    #[cfg(test)]
+    Fence(Sender<()>),
 }
 
 /// One-shot readiness signal a backend fires once its loop is live (so `start`
@@ -724,6 +728,10 @@ impl TriggerEngine {
                         Msg::Control(Control::ChordMatched) => {
                             log::debug!("keytrigger: configured chord matched at the hook");
                         }
+                        #[cfg(test)]
+                        Msg::Control(Control::Fence(ack)) => {
+                            let _ = ack.send(());
+                        }
                         Msg::Control(Control::Stop) => {
                             if gate.transition(false) {
                                 secure_input.store(gate.state.packed(), Ordering::SeqCst);
@@ -1062,7 +1070,7 @@ mod tests {
     /// The test's end of a stepped source.
     struct Stepped {
         feed: mpsc::Sender<Msg>,
-        fences: mpsc::Receiver<Vec<TriggerEvent>>,
+        events: Arc<Mutex<Vec<TriggerEvent>>>,
         entered: mpsc::Receiver<()>,
         gate: mpsc::Sender<()>,
     }
@@ -1070,21 +1078,19 @@ mod tests {
     impl Stepped {
         /// Feeds `msgs` and then a fence, and returns every event emitted so
         /// far once the dispatcher has handled them all: the channel keeps
-        /// their order. The fence is a source-exit report, which resets the
-        /// matcher, so feed it with no key held.
+        /// their order, and the fence changes no state.
         fn play(&self, msgs: impl IntoIterator<Item = Msg>) -> Vec<KeyPhase> {
             for msg in msgs {
                 self.feed.send(msg).expect("source running");
             }
+            let (ack, acked) = mpsc::channel();
             self.feed
-                .send(Msg::Control(Control::SourceExited))
+                .send(Msg::Control(Control::Fence(ack)))
                 .expect("source running");
-            self.fences
+            acked
                 .recv_timeout(Duration::from_secs(30))
-                .expect("dispatcher reached the fence")
-                .iter()
-                .map(|te| te.phase)
-                .collect()
+                .expect("dispatcher reached the fence");
+            self.events.lock().iter().map(|te| te.phase).collect()
         }
     }
 
@@ -1098,7 +1104,6 @@ mod tests {
     /// its readiness waits for `Stepped::gate`.
     fn stepped(gated: bool) -> (Stepped, SteppedStart) {
         let (feed, feed_rx) = mpsc::channel();
-        let (fence_tx, fences) = mpsc::channel();
         let (entered_tx, entered) = mpsc::channel();
         let (gate, gate_rx) = mpsc::channel();
         let source = Arc::new(SteppedSource {
@@ -1109,15 +1114,10 @@ mod tests {
         });
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&events);
-        let callbacks = EngineCallbacks {
-            on_source_exited: Box::new(move |_| {
-                let _ = fence_tx.send(events.lock().clone());
-            }),
-            ..EngineCallbacks::default()
-        };
+        let callbacks = EngineCallbacks::default();
         let stepped = Stepped {
             feed,
-            fences,
+            events,
             entered,
             gate,
         };
