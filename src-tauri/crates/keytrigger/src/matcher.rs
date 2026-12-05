@@ -387,6 +387,14 @@ impl Matcher {
         self.active.clear();
     }
 
+    /// Drop pending tap candidates (isolated and double taps) without touching
+    /// keys held down or active level triggers, so a tap that began before a
+    /// boundary cannot complete after it while a held trigger still releases.
+    pub fn forget_taps(&mut self) {
+        self.last_tap.clear();
+        self.isolated.clear();
+    }
+
     /// Test/inspection helper: number of currently-active level triggers.
     pub fn active_count(&self) -> usize {
         self.active.values().filter(|&&v| v).count()
@@ -444,6 +452,60 @@ mod tests {
         let mut m = Matcher::new();
         m.set_bindings(b, &mut |_| {});
         m
+    }
+
+    #[test]
+    fn forgetting_taps_drops_tap_candidates_but_keeps_held_triggers() {
+        let mut m = with_bindings(vec![
+            (
+                "tap".into(),
+                Trigger::IsolatedTap {
+                    key: TapKey::Mod(Modifier::Control, Side::Left),
+                    within: Duration::from_millis(500),
+                },
+            ),
+            (
+                "double".into(),
+                Trigger::DoubleTap {
+                    key: TapKey::Key(KeySpec::Named(NamedKey::Space)),
+                    within: Duration::from_millis(500),
+                },
+            ),
+            (
+                "hold".into(),
+                Trigger::ModifierHold {
+                    modifier: Modifier::Alt,
+                    side: Side::Right,
+                },
+            ),
+        ]);
+        let t = Instant::now();
+        let ms = |n| t + Duration::from_millis(n);
+        let before = drive(
+            &mut m,
+            &[
+                (kdown(NamedKey::Space), ms(0)),
+                (kup(NamedKey::Space), ms(10)),
+                (mdown(NamedKey::ControlLeft, Side::Left), ms(20)),
+            ],
+        );
+        assert!(before.is_empty());
+        m.forget_taps();
+        let after = drive(
+            &mut m,
+            &[
+                (mup(NamedKey::ControlLeft, Side::Left), ms(30)),
+                (kdown(NamedKey::Space), ms(40)),
+                (kup(NamedKey::Space), ms(50)),
+            ],
+        );
+        assert!(after.is_empty());
+
+        let held = drive(&mut m, &[(mdown(NamedKey::AltRight, Side::Right), ms(60))]);
+        assert_eq!(held, vec![press("hold")]);
+        m.forget_taps();
+        let released = drive(&mut m, &[(mup(NamedKey::AltRight, Side::Right), ms(70))]);
+        assert_eq!(released, vec![release("hold")]);
     }
 
     #[test]
