@@ -3,6 +3,8 @@
 //! small or highly scaled display.
 use std::sync::Mutex;
 
+#[cfg(target_os = "macos")]
+use tauri::Manager;
 use tauri::{LogicalSize, PhysicalPosition, PhysicalSize, WebviewWindow};
 
 /// The design content size of the main window in logical pixels, matching
@@ -22,18 +24,14 @@ struct Rect {
     height: f64,
 }
 
-/// What to apply, in physical pixels: the minimum content size, and a new
-/// content size and frame origin when the frame must change.
+/// What to apply, in physical pixels: the minimum content size, a new
+/// content size when the frame must shrink or may grow back, and a new frame
+/// origin when it must move. A move alone leaves the size as it is.
 #[derive(Debug, PartialEq)]
 struct Fit {
     minimum: (f64, f64),
-    frame: Option<Frame>,
-}
-
-#[derive(Debug, PartialEq)]
-struct Frame {
-    inner: (f64, f64),
-    origin: (f64, f64),
+    inner: Option<(f64, f64)>,
+    origin: Option<(f64, f64)>,
 }
 
 /// How a window whose frame is `outer` (with `chrome` between its frame and
@@ -42,7 +40,8 @@ struct Frame {
 /// the work area (`applied_minimum` is the one in force) even when the user
 /// already resized the window. Everything is in physical pixels, so a fitted
 /// frame measures the same on the next call. `None` when nothing changes or
-/// the work area cannot hold any content.
+/// the work area cannot hold any content (a monitor mid-change can report
+/// one), so a bad reading never shrinks the window.
 fn fitted(
     work: Rect,
     outer: Rect,
@@ -50,11 +49,14 @@ fn fitted(
     design: (f64, f64),
     applied_minimum: (f64, f64),
 ) -> Option<Fit> {
+    let finite = [work.x, work.y, work.width, work.height, chrome.0, chrome.1]
+        .iter()
+        .all(|value| value.is_finite());
     let room = (
         (work.width - chrome.0).floor(),
         (work.height - chrome.1).floor(),
     );
-    if !(room.0 >= 1.0 && room.1 >= 1.0) {
+    if !(finite && room.0 >= 1.0 && room.1 >= 1.0) {
         return None;
     }
     let minimum = (design.0.min(room.0), design.1.min(room.1));
@@ -65,58 +67,75 @@ fn fitted(
         clamp(outer.x, width, work.x, work.width),
         clamp(outer.y, height, work.y, work.height),
     );
-    let frame = (width != outer.width || height != outer.height || origin != (outer.x, outer.y))
-        .then(|| Frame {
-            inner: ((width - chrome.0).floor(), (height - chrome.1).floor()),
-            origin,
-        });
-    if frame.is_none() && minimum == applied_minimum {
+    let inner = (width != outer.width || height != outer.height)
+        .then(|| ((width - chrome.0).floor(), (height - chrome.1).floor()));
+    let origin = (origin != (outer.x, outer.y)).then_some(origin);
+    if inner.is_none() && origin.is_none() && minimum == applied_minimum {
         return None;
     }
-    Some(Fit { minimum, frame })
+    Some(Fit {
+        minimum,
+        inner,
+        origin,
+    })
+}
+
+/// What a fit measures, in physical pixels: the work area, the window frame,
+/// the chrome between frame and content, the design size, and the scale.
+type Measured = (Rect, Rect, (f64, f64), (f64, f64), f64);
+
+/// Measures the main window; `None` for a maximised or full-screen window,
+/// when the monitor can't be read, or mid-way through a move between
+/// displays, when the window's coordinates and the monitor's are in different
+/// spaces (the next show fits it).
+fn measure(window: &WebviewWindow) -> Option<Measured> {
+    if window.is_maximized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
+        return None;
+    }
+    let monitor = window.current_monitor().ok().flatten()?;
+    let scale = window.scale_factor().ok()?;
+    if monitor.scale_factor() != scale {
+        return None;
+    }
+    let work = monitor.work_area();
+    let position = window.outer_position().ok()?;
+    let outer = window.outer_size().ok()?;
+    let inner = window.inner_size().ok()?;
+    Some((
+        Rect {
+            x: work.position.x as f64,
+            y: work.position.y as f64,
+            width: work.size.width as f64,
+            height: work.size.height as f64,
+        },
+        Rect {
+            x: position.x as f64,
+            y: position.y as f64,
+            width: outer.width as f64,
+            height: outer.height as f64,
+        },
+        (
+            outer.width.saturating_sub(inner.width) as f64,
+            outer.height.saturating_sub(inner.height) as f64,
+        ),
+        ((DESIGN.0 * scale).round(), (DESIGN.1 * scale).round()),
+        scale,
+    ))
 }
 
 /// Shrinks and moves a normal (not maximised or full-screen) main window so it
 /// lies inside the work area of the display it is on, and grows it back
-/// toward the design size where that work area allows.
+/// toward the design size where that work area allows. On macOS the monitor
+/// lookup runs on the main thread, where AppKit requires it; callers may be on
+/// a worker (an async command).
 pub fn fit_to_work_area(window: &WebviewWindow) {
-    if window.is_maximized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
-        return;
-    }
-    let measured = crate::utils::monitor::catch_monitor_panic(|| {
-        let monitor = window.current_monitor().ok().flatten()?;
-        let scale = window.scale_factor().ok()?;
-        // Mid-way through a move between displays the window's coordinates
-        // and the monitor's are in different spaces; the next show fits it.
-        if monitor.scale_factor() != scale {
-            return None;
-        }
-        let work = monitor.work_area();
-        let position = window.outer_position().ok()?;
-        let outer = window.outer_size().ok()?;
-        let inner = window.inner_size().ok()?;
-        Some((
-            Rect {
-                x: work.position.x as f64,
-                y: work.position.y as f64,
-                width: work.size.width as f64,
-                height: work.size.height as f64,
-            },
-            Rect {
-                x: position.x as f64,
-                y: position.y as f64,
-                width: outer.width as f64,
-                height: outer.height as f64,
-            },
-            (
-                outer.width.saturating_sub(inner.width) as f64,
-                outer.height.saturating_sub(inner.height) as f64,
-            ),
-            ((DESIGN.0 * scale).round(), (DESIGN.1 * scale).round()),
-            scale,
-        ))
-    })
-    .flatten();
+    #[cfg(target_os = "macos")]
+    let measured = {
+        let main_window = window.clone();
+        crate::utils::monitor::on_main(window.app_handle(), move || measure(&main_window))
+    };
+    #[cfg(not(target_os = "macos"))]
+    let measured = crate::utils::monitor::catch_monitor_panic(|| measure(window)).flatten();
     let Some((work, outer, chrome, design, scale)) = measured else {
         return;
     };
@@ -124,7 +143,12 @@ pub fn fit_to_work_area(window: &WebviewWindow) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let in_force = applied_minimum.unwrap_or(design);
-    let Some(Fit { minimum, frame }) = fitted(work, outer, chrome, design, in_force) else {
+    let Some(Fit {
+        minimum,
+        inner,
+        origin,
+    }) = fitted(work, outer, chrome, design, in_force)
+    else {
         return;
     };
     let mut applied = true;
@@ -140,15 +164,17 @@ pub fn fit_to_work_area(window: &WebviewWindow) {
         }
     }
     drop(applied_minimum);
-    if let Some(Frame { inner, origin }) = frame {
-        applied = applied
-            && window
-                .set_size(PhysicalSize::new(inner.0 as u32, inner.1 as u32))
+    applied = applied
+        && inner.is_none_or(|(width, height)| {
+            window
+                .set_size(PhysicalSize::new(width as u32, height as u32))
                 .is_ok()
-            && window
-                .set_position(PhysicalPosition::new(origin.0 as i32, origin.1 as i32))
-                .is_ok();
-    }
+        })
+        && origin.is_none_or(|(x, y)| {
+            window
+                .set_position(PhysicalPosition::new(x as i32, y as i32))
+                .is_ok()
+        });
     if applied {
         log::info!("Main window fitted to the work area");
     } else {
@@ -184,14 +210,15 @@ mod tests {
 
     /// The frame the window manager reports after `fit` is applied to `outer`.
     fn applied(outer: Rect, fit: &Fit) -> Rect {
-        match &fit.frame {
-            Some(Frame { inner, origin }) => Rect {
-                x: origin.0,
-                y: origin.1,
-                width: inner.0 + CHROME.0,
-                height: inner.1 + CHROME.1,
-            },
-            None => outer,
+        let (x, y) = fit.origin.unwrap_or((outer.x, outer.y));
+        let (width, height) = fit.inner.map_or((outer.width, outer.height), |inner| {
+            (inner.0 + CHROME.0, inner.1 + CHROME.1)
+        });
+        Rect {
+            x,
+            y,
+            width,
+            height,
         }
     }
 
@@ -213,13 +240,14 @@ mod tests {
             ..FRAME
         };
         let fit = fitted(LAPTOP, centred, CHROME, DESIGN_150, DESIGN_150).unwrap();
-        let Frame { inner, origin } = fit.frame.as_ref().expect("the window must shrink");
+        let inner = fit.inner.expect("the window must shrink");
+        let (_, y) = fit.origin.expect("the window must move up");
         assert_eq!(inner.0, 1500.0);
         assert!(
-            origin.1 >= 0.0 && origin.1 + inner.1 + CHROME.1 <= 1008.0,
+            y >= 0.0 && y + inner.1 + CHROME.1 <= 1008.0,
             "the bottom row would sit under the taskbar"
         );
-        assert_eq!(fit.minimum, *inner);
+        assert_eq!(fit.minimum, inner);
     }
 
     #[test]
@@ -238,7 +266,7 @@ mod tests {
     }
 
     #[test]
-    fn a_window_dragged_past_the_edge_moves_back() {
+    fn a_window_dragged_past_the_edge_moves_back_without_resizing() {
         let low = Rect {
             x: 300.0,
             y: 1500.0,
@@ -246,13 +274,13 @@ mod tests {
         };
         let fit = fitted(LARGE, low, CHROME, DESIGN_150, DESIGN_150).unwrap();
         assert_eq!(
-            fit.frame,
-            Some(Frame {
-                inner: DESIGN_150,
-                origin: (300.0, 2088.0 - 1067.0),
-            })
+            fit,
+            Fit {
+                minimum: DESIGN_150,
+                inner: None,
+                origin: Some((300.0, 2088.0 - 1067.0)),
+            }
         );
-        assert_eq!(fit.minimum, DESIGN_150);
     }
 
     #[test]
@@ -261,7 +289,7 @@ mod tests {
         let shrunk = applied(FRAME, &small);
         let large = fitted(LARGE, shrunk, CHROME, DESIGN_150, small.minimum).unwrap();
         assert_eq!(large.minimum, DESIGN_150);
-        assert_eq!(large.frame.as_ref().unwrap().inner, DESIGN_150);
+        assert_eq!(large.inner.unwrap(), DESIGN_150);
         let grown = applied(shrunk, &large);
         assert_eq!(fitted(LARGE, grown, CHROME, DESIGN_150, DESIGN_150), None);
     }
@@ -279,7 +307,8 @@ mod tests {
             fit,
             Fit {
                 minimum: DESIGN_150,
-                frame: None,
+                inner: None,
+                origin: None,
             }
         );
     }
@@ -298,7 +327,7 @@ mod tests {
             (1500.0, 853.0),
         )
         .unwrap();
-        assert_eq!(fit.frame.as_ref().unwrap().inner, (1500.0, 953.0));
+        assert_eq!(fit.inner.unwrap(), (1500.0, 953.0));
         assert_eq!(fit.minimum, (1500.0, 953.0));
     }
 
@@ -323,7 +352,8 @@ mod tests {
             fit,
             Fit {
                 minimum: (1500.0, 993.0),
-                frame: None,
+                inner: None,
+                origin: None,
             }
         );
     }
@@ -336,6 +366,16 @@ mod tests {
         );
         assert_eq!(
             fitted(work(3840.0, 47.5), FRAME, CHROME, DESIGN_150, DESIGN_150),
+            None
+        );
+        assert_eq!(
+            fitted(
+                work(f64::NAN, 2088.0),
+                FRAME,
+                CHROME,
+                DESIGN_150,
+                DESIGN_150
+            ),
             None
         );
     }
