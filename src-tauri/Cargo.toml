@@ -7,6 +7,7 @@ edition = "2021"
 
 [workspace]
 members = [".", "crates/keytrigger", "crates/transcript-text", "crates/vulkan-device-select"]
+exclude = ["vendor"]
 resolver = "2"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -154,6 +155,11 @@ tauri-plugin-store = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-os = "2"
 tauri-plugin-single-instance = "2"
+
+[patch.crates-io]
+# Atomic store saves; see vendor/tauri-plugin-store/README.vendored.md.
+tauri-plugin-store = { path = "vendor/tauri-plugin-store" }
+
 [profile.dev]
 # Keep development transcriptions responsive without paying full release-build
 # compile times. Audio preparation is CPU-heavy and otherwise runs unoptimized.
