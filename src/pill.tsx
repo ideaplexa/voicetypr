@@ -199,7 +199,11 @@ export function createRecordingPill(root: HTMLElement, deps: RecordingPillDeps =
   subscribe<PillAudioLevel>('audio-level', value => island.level(value));
   subscribe<RecordingStatePayload>('recording-state-changed', value => { if (recordingState(value)) recordingEvent(); });
   subscribe('recording-started', () => { island.start(); recordingEvent(); });
-  subscribe('transcription-started', () => { island.work('transcribing'); recordingEvent(); });
+  subscribe<{ generation?: number } | null>('transcription-started', value => {
+    // Sent after the take's tagged state, so it can land after a newer take published; drop it then.
+    if (typeof value?.generation === 'number' && value.generation < Math.max(island.machine.takeGeneration, island.machine.latestRecordingGeneration)) return;
+    island.work('transcribing'); recordingEvent();
+  });
   subscribe('enhancing-started', () => { island.work('polishing'); recordingEvent(); });
   for (const name of ['enhancing-completed', 'enhancing-failed']) subscribe(name, () => { if (island.machine.state === 'polishing') island.work('transcribing'); });
   subscribeFeedback<RecordingTooShort>('recording-too-short', value => island.tooShort(value));

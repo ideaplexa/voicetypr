@@ -99,6 +99,15 @@ describe("recording system ownership contracts", () => {
     expect(stop).toContain("crate::context_capture::stop(task_generation)");
   });
 
+  it("ties the saved recording copy to its take until History records it", () => {
+    const audio = read("commands/audio.rs");
+    const save = section(audio, "let mut recording_file =", "Clean up the task-owned temp recording");
+    expect(save).toContain("let mut saved_copy = UnrecordedCopy::new(&app_for_task, recording_file.clone());");
+    const task = section(audio, "let mut recording_file =", "async fn save_transcription");
+    expect(task.match(/&mut saved_copy,/g)).toHaveLength(3);
+    expect(task).not.toMatch(/saved_copy\.recorded\(\)/);
+  });
+
   it("invalidates normalized config on command select/deselect/removal and tray source changes", () => {
     const remote = read("commands/remote.rs");
     for (const [start, end] of [

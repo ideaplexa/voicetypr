@@ -12,7 +12,15 @@
 //! or another unambiguous command, or between two recognizer commas
 //! ("täglich, Punkt, Lisinopril"), where the next word starts a sentence. Words that are mostly prose ("colon",
 //! "dos puntos") convert only after the language's prefix ("command colon").
-//! A command right after an article stays a word ("a new line of products").
+//! A command right after a determiner (article, demonstrative, possessive)
+//! stays a word ("a new line of products", "das Komma fehlt"); in German also
+//! with one inflected lowercase adjective between them ("der springende
+//! Punkt"), since German capitalises nouns ("der Patient Punkt" converts).
+//! Words that are often pronouns or verbs ("that", "sein", "dat", "to") are
+//! not on the lists. Opening brackets and quotes still convert after a
+//! determiner ("bei diesem Klammer auf kurz"). A few fixed phrases ("tres en
+//! punto") and a mark that opens a dictation of three or more words ("Comma
+//! placement matters") also stay words.
 //! The prefix forces any command; the escape word ("literal period") keeps the
 //! next command as a word. A comma the recognizer writes next to a converted
 //! bracket, quote or joining symbol is a pause, not punctuation, and goes; the
@@ -123,8 +131,12 @@ struct Language {
     prefix: &'static str,
     /// Keeps the next command as words, e.g. "literal period".
     escape: &'static str,
-    /// Articles: a command right after one is talked about, not dictated.
+    /// Articles, demonstratives and possessives: a command right after one is
+    /// talked about, not dictated.
     articles: &'static [&'static str],
+    /// Fixed phrases that end in a command name and mean something else
+    /// ("en punto" is "on the dot").
+    fixed_phrases: &'static [&'static str],
     commands: &'static [Command],
 }
 
@@ -134,7 +146,10 @@ const ENGLISH: Language = Language {
     code: "en",
     prefix: "command",
     escape: "literal",
-    articles: &["a", "an", "the"],
+    articles: &[
+        "a", "an", "the", "my", "your", "his", "its", "our", "their", "every", "each",
+    ],
+    fixed_phrases: &[],
     commands: &[
         comma(&["comma"]),
         always(&["full stop"], ".", AfterWord),
@@ -200,7 +215,13 @@ const GERMAN: Language = Language {
     code: "de",
     prefix: "Befehl",
     escape: "wörtlich",
-    articles: &["ein", "eine", "einen", "einem", "einer", "eines"],
+    articles: &[
+        "ein", "eine", "einen", "einem", "einer", "eines", "der", "die", "das", "dem", "den",
+        "des", "dieser", "diese", "dieses", "diesem", "diesen", "mein", "meine", "meinen",
+        "meinem", "meiner", "seine", "seinen", "seinem", "seiner", "ihre", "ihren", "ihrem",
+        "ihrer", "unser", "unsere", "jeder", "jede", "jedes", "jedem", "jeden",
+    ],
+    fixed_phrases: &[],
     commands: &[
         comma(&["Komma", "Beistrich"]),
         phrase_end(&["Punkt"]),
@@ -287,7 +308,11 @@ const FRENCH: Language = Language {
     code: "fr",
     prefix: "commande",
     escape: "littéralement",
-    articles: &["un", "une", "le", "la", "les", "des", "du"],
+    articles: &[
+        "un", "une", "le", "la", "les", "des", "du", "ce", "cet", "cette", "ces", "mon", "ma",
+        "mes", "ton", "ta", "son", "sa", "ses", "notre", "votre", "chaque",
+    ],
+    fixed_phrases: &["en point"],
     commands: &[
         comma(&["virgule"]),
         phrase_end(&["point"]),
@@ -420,7 +445,12 @@ const SPANISH: Language = Language {
     code: "es",
     prefix: "comando",
     escape: "literal",
-    articles: &["un", "una", "unos", "unas", "el", "la", "los", "las"],
+    articles: &[
+        "un", "una", "unos", "unas", "el", "la", "los", "las", "este", "esta", "estos", "estas",
+        "ese", "esa", "esos", "esas", "aquel", "aquella", "mi", "mis", "tu", "tus", "su", "sus",
+        "nuestro", "nuestra", "cada", "cierto", "cierta",
+    ],
+    fixed_phrases: &["en punto"],
     commands: &[
         comma(&["coma"]),
         phrase_end(&["punto", "punto final"]),
@@ -534,7 +564,12 @@ const ITALIAN: Language = Language {
     code: "it",
     prefix: "comando",
     escape: "letterale",
-    articles: &["un", "uno", "una", "il", "lo", "la", "i", "gli", "le"],
+    articles: &[
+        "un", "uno", "una", "il", "lo", "la", "i", "gli", "le", "questo", "questa", "questi",
+        "queste", "quel", "quello", "quella", "mio", "mia", "tuo", "tua", "suo", "sua", "nostro",
+        "nostra", "ogni",
+    ],
+    fixed_phrases: &["in punto"],
     commands: &[
         comma(&["virgola"]),
         phrase_end(&["punto"]),
@@ -619,7 +654,11 @@ const PORTUGUESE: Language = Language {
     code: "pt",
     prefix: "comando",
     escape: "literal",
-    articles: &["um", "uma", "uns", "umas", "o", "a", "os", "as"],
+    articles: &[
+        "um", "uma", "uns", "umas", "o", "a", "os", "as", "este", "esta", "esse", "essa", "aquele",
+        "aquela", "meu", "minha", "seu", "sua", "nosso", "nossa", "cada", "certo", "certa",
+    ],
+    fixed_phrases: &["em ponto"],
     commands: &[
         comma(&["vírgula", "virgula"]),
         phrase_end(&["ponto", "ponto final"]),
@@ -713,7 +752,10 @@ const DUTCH: Language = Language {
     code: "nl",
     prefix: "commando",
     escape: "letterlijk",
-    articles: &["een", "de"],
+    articles: &[
+        "een", "de", "het", "dit", "deze", "mijn", "jouw", "onze", "hun", "elk", "elke",
+    ],
+    fixed_phrases: &[],
     commands: &[
         comma(&["komma"]),
         phrase_end(&["punt"]),
@@ -791,7 +833,11 @@ const POLISH: Language = Language {
     code: "pl",
     prefix: "polecenie",
     escape: "dosłownie",
-    articles: &[],
+    articles: &[
+        "ten", "ta", "te", "tamten", "tamta", "mój", "moja", "twój", "twoja", "nasz", "nasza",
+        "każdy", "każda",
+    ],
+    fixed_phrases: &[],
     commands: &[
         comma(&["przecinek"]),
         phrase_end(&["kropka"]),
@@ -1090,7 +1136,7 @@ enum Preceding {
 
 /// Classify the word right before a command. One recognizer-added mark
 /// between a prefix or escape and the command is tolerated ("command, comma").
-fn preceding_word(before: &str, language: &Language) -> Preceding {
+fn preceding_word(before: &str, matched: &Command, phrase: &str, language: &Language) -> Preceding {
     let adjacent = before.trim_end_matches(SPACES);
     let after_mark = adjacent
         .strip_suffix(ENGINE_MARKS)
@@ -1113,17 +1159,57 @@ fn preceding_word(before: &str, language: &Language) -> Preceding {
             }
         }
     }
-    match last_word(adjacent) {
-        Some((_, word))
-            if language
-                .articles
-                .iter()
-                .any(|article| is_word(&word, article)) =>
-        {
-            Preceding::Article
-        }
-        _ => Preceding::Other,
+    let is_article = |word: &str| {
+        language
+            .articles
+            .iter()
+            .any(|article| is_word(word, article))
+    };
+    let Some((start, word)) = last_word(adjacent) else {
+        return Preceding::Other;
+    };
+    if language
+        .fixed_phrases
+        .contains(&format!("{word} {}", normalize_phrase(phrase)).as_str())
+    {
+        return Preceding::Article;
     }
+    if opens_quote_or_bracket(matched) {
+        return Preceding::Other;
+    }
+    let earlier = adjacent[..start].trim_end_matches(SPACES);
+    let adjective = language.code == "de"
+        && earlier.len() < start
+        && adjacent[start..].starts_with(char::is_lowercase)
+        && ["e", "en", "er", "es", "em"]
+            .iter()
+            .any(|ending| word.ends_with(ending))
+        && last_word(earlier).is_some_and(|(_, word)| is_article(&word));
+    if is_article(&word) || adjective {
+        Preceding::Article
+    } else {
+        Preceding::Other
+    }
+}
+
+fn opens_quote_or_bracket(command: &Command) -> bool {
+    command.placement == Placement::Opening
+        && command
+            .symbol
+            .starts_with(['(', '[', '{', '„', '“', '«', '‘', '‚'])
+}
+
+/// A mark that attaches to a previous word, opening a dictation of three or
+/// more words, is its name: "Comma placement matters". Closing marks are
+/// left alone: they may close a quote from the previous take.
+fn opens_dictation(command: &Command, text: &str, start: usize, end: usize) -> bool {
+    command.placement == Placement::AfterWord
+        && text[..start].trim().is_empty()
+        && text[end..]
+            .split_whitespace()
+            .filter(|word| word.chars().any(char::is_alphanumeric))
+            .count()
+            >= 2
 }
 
 /// End of the dictation (a recognizer comma may trail: "Punkt,"), a
@@ -1148,9 +1234,27 @@ fn at_phrase_end(matcher: &Matcher, text: &str, end: usize) -> bool {
 /// Whisper writes the pauses around a dictated period word as commas
 /// ("zweimal täglich, Punkt, Lisinopril"). The comma before must still be in
 /// the uncopied transcript (`before`), not one a previous command consumed.
-fn set_off_by_commas(before: &str, text: &str, end: usize) -> bool {
-    before.trim_end_matches(SPACES).ends_with(',')
-        && text[skip_spaces(text, end)..].starts_with(',')
+/// Parakeet writes only the comma after ("Fettgewebe Punkt, kein"); in German,
+/// where that is measured on med-dictate, a word right before it is enough,
+/// unless that word is a preposition ("von Punkt zu Punkt, bis"). "The trial
+/// period, which ends today" shows why not elsewhere.
+fn set_off_by_commas(before: &str, text: &str, end: usize, language: &Language) -> bool {
+    const GERMAN_PREPOSITIONS: &[&str] = &[
+        "zu", "von", "um", "auf", "in", "an", "bis", "nach", "ab", "mit", "bei", "über", "unter",
+        "vor", "hinter", "durch", "für", "gegen", "ohne", "zum", "zur", "am", "im", "vom", "beim",
+    ];
+    let before = before.trim_end_matches(SPACES);
+    let comma_after = text[skip_spaces(text, end)..].starts_with(',');
+    let previous = before
+        .rsplit(|ch: char| !is_word_char(ch))
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    (before.ends_with(',') && comma_after)
+        || (language.code == "de"
+            && comma_after
+            && !previous.is_empty()
+            && !GERMAN_PREPOSITIONS.contains(&previous.as_str()))
 }
 
 /// Capitalise the word that starts at `at`, after spaces and opening symbols,
@@ -1229,7 +1333,7 @@ pub(crate) fn apply_spoken_punctuation(
         let before = &text[cursor..found.start()];
         let copied_from = out.len();
         let mut starts_sentence = false;
-        match preceding_word(before, matcher.language) {
+        match preceding_word(before, command, found.as_str(), matcher.language) {
             Preceding::Escape(start) => {
                 out.push_str(&before[..start]);
                 out.push_str(found.as_str());
@@ -1255,10 +1359,13 @@ pub(crate) fn apply_spoken_punctuation(
                 }
                 continue;
             }
+            Preceding::Other if opens_dictation(command, text, found.start(), found.end()) => {
+                continue;
+            }
             Preceding::Other => {
                 starts_sentence = command.trigger == Trigger::PhraseEnd
                     && !at_phrase_end(matcher, text, found.end())
-                    && set_off_by_commas(before, text, found.end());
+                    && set_off_by_commas(before, text, found.end(), matcher.language);
                 if !starts_sentence && !triggers(command, matcher, text, found.start(), found.end())
                 {
                     continue;

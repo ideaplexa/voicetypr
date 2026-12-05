@@ -324,27 +324,28 @@ pub fn disable_stale_onboarding_binding<R: Runtime>(
     let _write = RECORDING_KEYS_WRITE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut keys = RecordingKeys::load(app)?;
+    let keys = RecordingKeys::load(app)?;
     if !crate::trigger::mapping::combo_is_authoritative(&keys.hotkey) {
         return Ok(false);
     }
-    let Some(binding) = keys
+    if !keys
         .bindings
-        .get_mut(index)
-        .filter(|binding| *binding == planned && binding.enabled)
+        .get(index)
+        .is_some_and(|binding| binding == planned && binding.enabled)
+    {
+        return Ok(false);
+    }
+    let store = app.store("settings").map_err(|e| e.to_string())?;
+    let original = store.get(SHORTCUT_BINDINGS_KEY);
+    // Patch only this row's `enabled` in the stored list as it is: legacy rows
+    // and unknown actions stay for their own migration and notice.
+    let Some(patched) = original
+        .clone()
+        .and_then(|raw| crate::commands::shortcuts::disable_stored_binding(raw, index))
     else {
         return Ok(false);
     };
-    binding.enabled = false;
-    let store = app.store("settings").map_err(|e| e.to_string())?;
-    let original = store.get(SHORTCUT_BINDINGS_KEY);
-    store.set(
-        SHORTCUT_BINDINGS_KEY,
-        serde_json::to_value(ShortcutSettings {
-            bindings: keys.bindings,
-        })
-        .map_err(|e| format!("Failed to serialize shortcut settings: {e}"))?,
-    );
+    store.set(SHORTCUT_BINDINGS_KEY, patched);
     if let Err(error) = store.save() {
         match original {
             Some(value) => store.set(SHORTCUT_BINDINGS_KEY, value),
@@ -1131,6 +1132,56 @@ mod tests {
             read_shortcut_settings(app.handle()).unwrap().bindings,
             saved_by_user
         );
+    }
+
+    #[test]
+    fn the_stale_row_repair_changes_only_that_rows_enabled_flag() {
+        let (app, _root) = mock_app();
+        let store = app.store("settings").unwrap();
+        let planned = lone_binding("onboarding-primary-hold", TriggerKind::ModifierHold);
+        let retired = serde_json::json!({
+            "id": "retired",
+            "action": "summon_assistant",
+            "shortcut": "CommandOrControl+Shift+K",
+            "trigger": "pressed",
+            "enabled": true,
+            "allow_risky_combo": false,
+            "trigger_kind": "combo",
+            "modifier": null,
+        });
+        let legacy_tap = serde_json::json!({
+            "id": "legacy-tap",
+            "action": "toggle_recording",
+            "shortcut": "",
+            "trigger": "pressed",
+            "enabled": true,
+            "allow_risky_combo": false,
+            "trigger_kind": concat!("double", "_tap"),
+            concat!("double", "_tap_ms"): 300,
+            "modifier": { "modifier": "alt", "side": "right" },
+        });
+        let stored = serde_json::json!({ "bindings": [
+            retired.clone(),
+            legacy_tap.clone(),
+            serde_json::to_value(&planned).unwrap(),
+        ]});
+        store.set("hotkey", serde_json::json!("Alt+Space"));
+        store.set(SHORTCUT_BINDINGS_KEY, stored.clone());
+        let decoded_index = read_shortcut_settings(app.handle())
+            .unwrap()
+            .bindings
+            .iter()
+            .position(|binding| *binding == planned)
+            .unwrap();
+
+        assert_eq!(
+            disable_stale_onboarding_binding(app.handle(), decoded_index, &planned),
+            Ok(true)
+        );
+
+        let mut expected = stored;
+        expected["bindings"][2]["enabled"] = serde_json::json!(false);
+        assert_eq!(store.get(SHORTCUT_BINDINGS_KEY), Some(expected));
     }
 
     #[test]

@@ -557,6 +557,8 @@ fn resolve_smart_formatting_outcome(
 
 /// A built-in Polish failure pastes the fallback text without a notice: no
 /// error reaches the pill or the window, and no warning is kept in History.
+/// A guard rejection is not a failure of the service: the user is told why
+/// their words were kept, as with their own provider.
 fn reported_polish_error(
     error: Option<AiProviderError>,
     builtin_polish: bool,
@@ -566,7 +568,7 @@ fn reported_polish_error(
         return error;
     }
     warnings.retain(|warning| warning.code != "ai_formatting_failed");
-    None
+    error.filter(|error| matches!(error, AiProviderError::OutputGuard(_)))
 }
 
 pub async fn process_transcription(
@@ -1346,6 +1348,16 @@ mod tests {
             "the user's own provider still reports its failures"
         );
         assert_eq!(own_warnings.len(), 1);
+    }
+
+    #[test]
+    fn a_built_in_polish_that_changed_the_meaning_says_why_the_words_were_kept() {
+        let rejected =
+            AiProviderError::OutputGuard(crate::ai::output_guard::OutputGuardReason::ChangedNumber);
+        assert_eq!(
+            reported_polish_error(Some(rejected.clone()), true, &mut Vec::new()),
+            Some(rejected)
+        );
     }
 
     #[test]

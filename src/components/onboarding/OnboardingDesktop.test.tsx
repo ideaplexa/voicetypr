@@ -228,6 +228,7 @@ const nativeAnswer = (command: string, args?: unknown): Promise<unknown> => {
     case "validate_stt_key":
     case "keyring_set":
     case "arm_onboarding_try":
+    case "set_hotkey_capture":
     case "cancel_onboarding_try":
     case "start_microphone_test":
     case "stop_microphone_test":
@@ -355,6 +356,29 @@ describe("OnboardingDesktop", () => {
       await user.click(screen.getByRole("button", { name: /^use /i }));
       await screen.findByRole("heading", { name: "Let AI tidy your words" });
       expect(invokeMock).toHaveBeenCalledWith(...primaryWrite("combo", "Alt+Space", "toggle"));
+    });
+
+    it("the default offered after a refused shortcut keeps Hold to talk", async () => {
+      Object.assign(settingsState, { recording_mode: "push_to_talk" });
+      failWhen((command, args) =>
+        command === "set_primary_recording_shortcut" && args?.request?.value === "CommandOrControl+K" ? "Recording shortcut refused" : null,
+      );
+      const user = userEvent.setup();
+      renderOnboarding();
+      await reachSetup(user);
+      await toShortcut(user);
+      await user.click(screen.getByRole("button", { name: /^Change$/ }));
+      await user.click(screen.getByTitle("Change hotkey"));
+      fireEvent.keyDown(window, { key: "k", code: "KeyK", metaKey: true });
+      fireEvent.keyUp(window, { key: "k", code: "KeyK", metaKey: true });
+      await user.click(screen.getByTitle("Save hotkey"));
+      await user.click(screen.getAllByRole("button", { name: /save hotkey/i }).slice(-1)[0]);
+      await screen.findByRole("alert");
+
+      await user.click(screen.getByRole("button", { name: /^use /i }));
+      await screen.findByRole("heading", { name: "Let AI tidy your words" });
+      expect(invokeMock).toHaveBeenCalledWith(...primaryWrite("combo", "Alt+Space", "hold"));
+      expect(invokeMock).not.toHaveBeenCalledWith(...primaryWrite("combo", "Alt+Space", "toggle"));
     });
 
     it("names the problem when leaving the engine step fails", async () => {
@@ -2607,6 +2631,21 @@ describe("OnboardingDesktop", () => {
       // What the writer saved is adopted, so a later settings save can't restore the old shortcut.
       expect(adoptSavedMock).toHaveBeenCalledWith({ hotkey: "Alt+Space", recording_mode: "toggle" });
       expect(screen.getByText(/^Your shortcut is .*Space\. Change it any time in Settings → Shortcuts\.$/)).toBeInTheDocument();
+    });
+
+    it("Skip on the shortcut keeps Hold to talk for a hold-to-talk user", async () => {
+      Object.assign(settingsState, { recording_mode: "push_to_talk" });
+      const user = userEvent.setup();
+      renderOnboarding();
+      await reachSetup(user);
+      await toShortcut(user);
+      expect(screen.getByRole("radio", { name: /^hold to talk/i })).toHaveAttribute("aria-checked", "true");
+      await skipForNow(user);
+      expect(await screen.findByRole("heading", { name: "Let AI tidy your words" })).toBeInTheDocument();
+      expect(invokeMock).toHaveBeenCalledWith(...primaryWrite("combo", "Alt+Space", "hold"));
+      expect(adoptSavedMock).toHaveBeenCalledWith({ hotkey: "Alt+Space", recording_mode: "push_to_talk" });
+      await user.click(screen.getByRole("button", { name: /^back$/i }));
+      expect(await screen.findByRole("radio", { name: /^hold to talk/i })).toHaveAttribute("aria-checked", "true");
     });
 
     it("Skip on the shortcut still moves on when no shortcut can be saved, and says so", async () => {

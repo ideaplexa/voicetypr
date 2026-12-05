@@ -612,6 +612,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init());
 
+    // Windows: while a Voicetypr window has focus, the trigger engine's
+    // WH_KEYBOARD_LL hook is not called, so no shortcut works there (wry#1761).
+    // Turning off tao's Raw Input device events is the reported workaround;
+    // Voicetypr reads no device events.
+    #[cfg(target_os = "windows")]
+    {
+        builder = builder.device_event_filter(tauri::DeviceEventFilter::Always);
+    }
+
     // Add NSPanel plugin on macOS
     #[cfg(target_os = "macos")]
     {
@@ -1299,6 +1308,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             stop_recording,
             commands::recording_toggle::toggle_recording,
             commands::recording_toggle::in_app_escape,
+            trigger::capture_hold::set_hotkey_capture,
             commands::recording_toggle::in_app_hotkey_released,
             cancel_recording,
             get_current_recording_state,
@@ -1515,12 +1525,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             if let ("main", tauri::WindowEvent::Focused(focused)) = (window.label(), event) {
                 recording::onboarding_try::focus_changed(*focused);
+                // A field left capturing must not keep the shortcuts held.
+                if !*focused {
+                    trigger::capture_hold::release_capture_hold(window.app_handle());
+                }
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 // Only hide the window instead of closing it (except for pill)
                 if window.label() == "main" {
                     audio::mic_test::stop_all();
                     recording::onboarding_try::focus_changed(false);
+                    trigger::capture_hold::release_capture_hold(window.app_handle());
                     // Close-to-tray ONLY when a tray icon exists. If tray creation
                     // failed at startup, prevent_close + hide would strand the app as a
                     // background process with no way back -> let the close proceed (quit).

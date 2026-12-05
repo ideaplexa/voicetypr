@@ -13,8 +13,11 @@
 //! - `language_full`, `language_half`: the same FLEURS sentence returned in
 //!   another language, whole or from halfway through.
 //!
-//! Counts per language are pinned in guard-baseline.json, so a guard change
-//! shows its effect in the pull request. Rerun with VOICETYPR_UPDATE_BASELINE=1
+//! Counts per language are pinned in guard-baseline.json, with the ids of
+//! the exceptions: each mutation the guard let through, and each good output
+//! it rejected with its reason. A newly missed case fails even when another
+//! newly caught one keeps the count, so a guard change shows its effect in the
+//! pull request. Rerun with VOICETYPR_UPDATE_BASELINE=1
 //! to accept it. Output carries counts only, never sentence text.
 use super::output_guard;
 use std::collections::BTreeMap;
@@ -31,6 +34,8 @@ struct Sentence {
 struct Rate {
     hit: usize,
     of: usize,
+    /// Case ids (and engine) where the guard did the wrong thing.
+    exceptions: Vec<String>,
 }
 
 #[derive(serde::Serialize, Default)]
@@ -38,6 +43,7 @@ struct Counts {
     unchanged_rejected: Rate,
     edit_rejected: Rate,
     number: Rate,
+    numbers_removed: Rate,
     negation_dropped: Rate,
     negation_added: Rate,
     language_full: Rate,
@@ -88,6 +94,16 @@ fn change_number(text: &str) -> Option<String> {
         changed as char,
         &text[end..]
     ))
+}
+
+/// Removes every number written with digits, and one space beside each:
+/// "In 1663, 40 men" becomes "In, men".
+fn remove_numbers(text: &str) -> Option<String> {
+    static NUMBER: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"[0-9]+(?:[.,][0-9]+)* ?").unwrap());
+    NUMBER
+        .is_match(text)
+        .then(|| NUMBER.replace_all(text, "").trim_end().to_string())
 }
 
 const NEGATIONS: &[(&str, &[&str])] = &[
@@ -143,9 +159,20 @@ fn switch_halfway(own: &str, other: &str) -> String {
     [&own[..keep], &other[from..]].concat().join(" ")
 }
 
-fn record(rate: &mut Rate, input: &str, output: &str) {
+/// `expected`: the reason a mutation must be rejected with; passing it, or
+/// rejecting it for another reason, is the exception. Without one the output
+/// is good, and rejecting it is the exception. Reasons are kept with the id.
+fn record(rate: &mut Rate, case: &str, expected: Option<&str>, input: &str, output: &str) {
     rate.of += 1;
-    rate.hit += usize::from(output_guard::check(input, output).is_err());
+    let verdict = output_guard::check(input, output);
+    rate.hit += usize::from(verdict.is_err());
+    match (verdict, expected) {
+        (Ok(()), Some(_)) => rate.exceptions.push(case.to_string()),
+        (Err(reason), expected) if expected != Some(reason.code()) => {
+            rate.exceptions.push(format!("{case}:{}", reason.code()))
+        }
+        _ => {}
+    }
 }
 
 #[test]
@@ -160,26 +187,62 @@ fn cleanup_guard_on_real_speech_matches_the_pinned_baseline() {
     let mut counts: BTreeMap<String, Counts> = BTreeMap::new();
     for s in &sentences {
         let c = counts.entry(s.lang.clone()).or_default();
-        for output in s.outputs.values() {
+        for (engine, output) in &s.outputs {
+            let case = format!("{}/{engine}", s.id);
             if output == &s.reference {
-                record(&mut c.unchanged_rejected, output, &s.reference);
+                record(&mut c.unchanged_rejected, &case, None, output, &s.reference);
             } else if word_error_rate(&s.reference, output) <= 0.15 {
-                record(&mut c.edit_rejected, output, &s.reference);
+                record(&mut c.edit_rejected, &case, None, output, &s.reference);
             }
         }
         if let Some(changed) = change_number(&s.reference) {
-            record(&mut c.number, &s.reference, &changed);
+            record(
+                &mut c.number,
+                &s.id,
+                Some("changed_number"),
+                &s.reference,
+                &changed,
+            );
+        }
+        if let Some(removed) = remove_numbers(&s.reference) {
+            record(
+                &mut c.numbers_removed,
+                &s.id,
+                Some("changed_number"),
+                &s.reference,
+                &removed,
+            );
         }
         if let Some(dropped) = drop_negation(&s.reference, &s.lang) {
-            record(&mut c.negation_dropped, &s.reference, &dropped);
-            record(&mut c.negation_added, &dropped, &s.reference);
+            record(
+                &mut c.negation_dropped,
+                &s.id,
+                Some("changed_negation"),
+                &s.reference,
+                &dropped,
+            );
+            record(
+                &mut c.negation_added,
+                &s.id,
+                Some("changed_negation"),
+                &dropped,
+                &s.reference,
+            );
         }
         let sentence = s.id.split_once('/').unwrap().1;
         let other_lang = if s.lang == "en" { "de" } else { "en" };
         let other = by_id[format!("{other_lang}/{sentence}").as_str()];
-        record(&mut c.language_full, &s.reference, &other.reference);
+        record(
+            &mut c.language_full,
+            &s.id,
+            Some("changed_language"),
+            &s.reference,
+            &other.reference,
+        );
         record(
             &mut c.language_half,
+            &s.id,
+            Some("changed_language"),
             &s.reference,
             &switch_halfway(&s.reference, &other.reference),
         );
@@ -211,6 +274,11 @@ fn mutations_change_exactly_what_they_claim() {
         Some("Room 8 and 4")
     );
     assert_eq!(change_number("no digits"), None);
+    assert_eq!(
+        remove_numbers("In 1663, 40 men left 3.5 km").as_deref(),
+        Some("In , men left km")
+    );
+    assert_eq!(remove_numbers("no digits"), None);
     assert_eq!(
         drop_negation("Das ist nicht gut.", "de").as_deref(),
         Some("Das ist gut.")
