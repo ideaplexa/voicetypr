@@ -115,11 +115,14 @@ pub(crate) async fn transcribe_whisper_with_acceleration<F>(
     initial_prompt: Option<&str>,
     audio_ctx: Option<i32>,
     speed_mode_override: Option<bool>,
+    gpu_owner: std::sync::Arc<std::sync::atomic::AtomicBool>,
     should_cancel: F,
 ) -> Result<WhisperTranscriptionOutput, String>
 where
     F: Fn() -> bool + Clone + Send + 'static,
 {
+    #[cfg(not(target_os = "windows"))]
+    let _ = gpu_owner;
     #[cfg(target_os = "windows")]
     let generation = crate::commands::audio::current_recording_generation();
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -162,6 +165,7 @@ where
                         translate,
                         initial_prompt,
                         mode: &mode,
+                        owner: gpu_owner,
                     },
                 )
                 .await;
