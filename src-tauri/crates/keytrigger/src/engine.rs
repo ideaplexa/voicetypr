@@ -661,6 +661,10 @@ impl TriggerEngine {
                                 matcher.handle(ev, Instant::now(), &mut filtered);
                             }
                         }
+                        // A registered-hotkey press while held is dropped before
+                        // the gate, so it never owns its id after the hold; a
+                        // release still ends a press made before the hold.
+                        Msg::Fallback(ev, _) if held && ev.phase == KeyPhase::Pressed => {}
                         Msg::Fallback(ev, epoch) => {
                             if gate.accepts_fallback(&ev, epoch) {
                                 filtered(ev);
@@ -704,14 +708,6 @@ impl TriggerEngine {
                             matcher.forget_taps();
                             if held {
                                 consume_for_dispatch.store(Arc::new(ConsumeSet::default()));
-                                // The host drops its registered fallback while
-                                // held, so a fallback press made before the hold
-                                // would never hear its release.
-                                gate.release_all(&mut |te: TriggerEvent| {
-                                    if passes_hold(held, &mut taken, &te) {
-                                        emit(te);
-                                    }
-                                });
                             } else {
                                 publish_consume(
                                     &consume_for_dispatch,
@@ -1229,30 +1225,73 @@ mod tests {
         assert_eq!(*events.lock(), vec![KeyPhase::Pressed, KeyPhase::Released]);
     }
 
-    #[test]
-    fn a_fallback_press_made_before_the_hold_is_released_when_it_starts() {
+    fn fallback(phase: KeyPhase) -> Msg {
+        Msg::Fallback(
+            TriggerEvent {
+                id: "primary".into(),
+                phase,
+            },
+            1,
+        )
+    }
+
+    /// Plays `script` and returns the phases emitted before the engine stops
+    /// (a stop releases whatever is still active).
+    fn phases_before_stop(script: Vec<(Msg, Duration)>, settle: Duration) -> Vec<KeyPhase> {
         let engine = TriggerEngine::new();
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&events);
-        let step = Duration::from_millis(5);
-        let press = TriggerEvent {
-            id: "primary".into(),
-            phase: KeyPhase::Pressed,
-        };
-        let script = vec![
-            (Msg::Control(Control::SecureInput(true)), step),
-            (Msg::Fallback(press, 1), step),
-            (Msg::Control(Control::Hold(true)), step),
-        ];
         engine
             .start_with_source(Arc::new(MockSource::new(script)), move |te| {
                 sink.lock().push(te.phase)
             })
             .expect("start");
-        std::thread::sleep(Duration::from_millis(150));
-        let before_stop = events.lock().clone();
+        std::thread::sleep(settle);
+        let phases = events.lock().clone();
         engine.stop();
-        assert_eq!(before_stop, vec![KeyPhase::Pressed, KeyPhase::Released]);
+        phases
+    }
+
+    #[test]
+    fn a_fallback_hold_made_before_capture_lasts_until_its_real_release() {
+        let step = Duration::from_millis(5);
+        let held_through_capture = phases_before_stop(
+            vec![
+                (Msg::Control(Control::SecureInput(true)), step),
+                (fallback(KeyPhase::Pressed), step),
+                (Msg::Control(Control::Hold(true)), step),
+            ],
+            Duration::from_millis(150),
+        );
+        assert_eq!(held_through_capture, vec![KeyPhase::Pressed]);
+
+        let released = phases_before_stop(
+            vec![
+                (Msg::Control(Control::SecureInput(true)), step),
+                (fallback(KeyPhase::Pressed), step),
+                (Msg::Control(Control::Hold(true)), step),
+                (fallback(KeyPhase::Released), Duration::from_millis(100)),
+            ],
+            Duration::from_millis(250),
+        );
+        assert_eq!(released, vec![KeyPhase::Pressed, KeyPhase::Released]);
+    }
+
+    #[test]
+    fn a_fallback_press_during_capture_does_not_block_the_next_one() {
+        let step = Duration::from_millis(5);
+        let phases = phases_before_stop(
+            vec![
+                (Msg::Control(Control::SecureInput(true)), step),
+                (Msg::Control(Control::Hold(true)), step),
+                (fallback(KeyPhase::Pressed), step),
+                (Msg::Control(Control::Hold(false)), step),
+                (fallback(KeyPhase::Pressed), step),
+                (fallback(KeyPhase::Released), step),
+            ],
+            Duration::from_millis(150),
+        );
+        assert_eq!(phases, vec![KeyPhase::Pressed, KeyPhase::Released]);
     }
 
     #[test]
