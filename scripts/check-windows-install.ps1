@@ -215,9 +215,10 @@ function Wait-InstallDirProcesses([int]$TimeoutSeconds) {
     }
 }
 
+# Best effort: the leftover itself is the failure, the holder only explains it.
 function Format-Holders([string]$Path) {
-    $holders = @([FileHolders]::Of($Path))
-    if ($holders.Count -eq 0) { return 'no process holds it now' }
+    try { $holders = @([FileHolders]::Of($Path)) } catch { return "holder unknown: $($_.Exception.Message)" }
+    if ($holders.Count -eq 0) { return 'no holder reported now' }
     return "held by $($holders -join ', ')"
 }
 
@@ -305,11 +306,18 @@ try {
     Write-Host 'voicetypr.exe --version exited 0.'
 
     # Nothing from the install directory may still run or hold voicetypr.exe
-    # open, or the uninstaller's Delete skips it and leaves it behind.
-    Wait-InstallDirProcesses 60
-    $holders = @([FileHolders]::Of($mainExe))
-    if ($holders.Count -gt 0) {
-        throw "voicetypr.exe is still open before the uninstall, held by $($holders -join ', ')."
+    # open, or the uninstaller's Delete skips it and leaves it behind. On a
+    # refusal the cleanup below does not run the uninstaller over it either.
+    try {
+        Wait-InstallDirProcesses 60
+        $holders = @([FileHolders]::Of($mainExe))
+        if ($holders.Count -gt 0) {
+            throw "voicetypr.exe is still open before the uninstall, held by $($holders -join ', ')."
+        }
+    }
+    catch {
+        $installed = $false
+        throw
     }
 
     # 4. Silent uninstall. _?= keeps the NSIS uninstaller in-process so Start-Process
