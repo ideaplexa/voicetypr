@@ -168,6 +168,34 @@ describe("AudioUploadSection - Essential User Flows", () => {
       expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
     });
 
+    it("discards text that finishes after Cancel was pressed", async () => {
+      const user = userEvent.setup();
+      let finishTranscription: (value: { text: string; words: null }) => void = () => {};
+      vi.mocked(open).mockResolvedValue("/audio/meeting.mp3");
+      vi.mocked(invoke).mockImplementation(async (cmd) => {
+        if (cmd === "get_model_status") return { models: [readyLocalModel] };
+        if (cmd === "check_whisper_models") return ["base.en"];
+        if (cmd === "transcribe_audio_file") {
+          return new Promise((resolve) => {
+            finishTranscription = resolve;
+          });
+        }
+        if (cmd === "cancel_file_transcription") return true;
+        return null;
+      });
+
+      render(<AudioUploadSection />);
+      await user.click(await screen.findByRole("button", { name: /select file/i }));
+      await user.click(await screen.findByRole("button", { name: /transcribe/i }));
+      await user.click(await screen.findByRole("button", { name: "Cancel" }));
+      expect(await screen.findByText("Cancelling...")).toBeInTheDocument();
+      finishTranscription({ text: "Finished just as Cancel landed", words: null });
+
+      expect(await screen.findByText(/Transcription cancelled/)).toBeInTheDocument();
+      expect(screen.queryByText(/Finished just as Cancel landed/)).not.toBeInTheDocument();
+      expect(invoke).not.toHaveBeenCalledWith("save_transcription", expect.anything());
+    });
+
     it("keeps result actions available with a long Parakeet speaker timeline", async () => {
       const user = userEvent.setup();
       mockSettings.current_model = "parakeet-tdt-0.6b-v3";

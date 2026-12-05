@@ -43,7 +43,7 @@ use crate::transcription::executor::{
     ensure_cloud_task_supported, transcribe_with_app, watchdog_budget_for,
 };
 use crate::transcription::request::{
-    AudioFormatHint, CancellationToken, CleanupPolicy, EngineSelection, RequestContext,
+    AudioFormatHint, CancellationToken, CleanupPolicy, EngineSelection, QueueWait, RequestContext,
     TimeoutPolicy, TranscriptionAudio, TranscriptionRequest,
 };
 use crate::transcription::stream::{
@@ -2053,7 +2053,7 @@ fn build_desktop_transcription_request(
         initial_prompt,
         audio_ctx: None,
         speed_mode_override: None,
-        take_generation: Some(generation),
+        queue_wait: QueueWait::Take(generation),
     })
 }
 
@@ -8220,7 +8220,7 @@ pub async fn transcribe_audio_file(
         Some(job.token()),
     )
     .await;
-    if job.token().is_cancelled() {
+    if job.cancelled_by_user() {
         return Err(FILE_TRANSCRIPTION_CANCELLED.into());
     }
     result
@@ -8368,6 +8368,7 @@ pub(crate) async fn transcribe_upload_audio(
     diarize: bool,
     file_cancellation: Option<CancellationToken>,
 ) -> Result<(TranscriptionResult, bool), String> {
+    let file_dialog = file_cancellation.is_some();
     let cancellation = match retry_generation {
         Some(generation) => app.state::<AppState>().cancellation_for(generation),
         None => file_cancellation.unwrap_or_default(),
@@ -8524,20 +8525,15 @@ pub(crate) async fn transcribe_upload_audio(
                 .map_err(upload_error_to_string)?;
                 let normalized_file = normalize_upload_audio(&recordings_dir, &wav_path).await?;
                 if diarize {
-                    cloud_result = tokio::select! {
-                        biased;
-                        () = cancellation.cancelled() => {
-                            return Err(FILE_TRANSCRIPTION_CANCELLED.into())
-                        }
-                        result = maybe_return_diarized_cloud_upload(
-                            app,
-                            *provider,
-                            model_name,
-                            normalized_file.path(),
-                            &language,
-                            &transcription_job,
-                        ) => result?,
-                    };
+                    cloud_result = maybe_return_diarized_cloud_upload(
+                        app,
+                        *provider,
+                        model_name,
+                        normalized_file.path(),
+                        &language,
+                        &transcription_job,
+                    )
+                    .await?;
                 }
                 let path = normalized_file.path().to_path_buf();
                 _executor_audio_guard = Some(normalized_file);
@@ -8581,7 +8577,11 @@ pub(crate) async fn transcribe_upload_audio(
                 initial_prompt,
                 audio_ctx,
                 speed_mode_override,
-                take_generation: None,
+                queue_wait: if file_dialog {
+                    QueueWait::FileDialog
+                } else {
+                    QueueWait::Counted
+                },
             };
             transcribe_with_app(app, request)
                 .await
@@ -8628,9 +8628,15 @@ pub(crate) async fn transcribe_audio_file_impl(
         speed_mode_override,
         retry_generation,
         retry_generation.is_none(),
-        file_cancellation,
+        file_cancellation.clone(),
     )
     .await?;
+    // Cancelled while the engine finished: stop before Polish can start a paid request.
+    if file_cancellation.is_some_and(|token| {
+        token.cause() == Some(crate::transcription::request::CancelCause::UserDiscard)
+    }) {
+        return Err(FILE_TRANSCRIPTION_CANCELLED.into());
+    }
     if let Some(generation) = retry_generation {
         if delivery_aborted(
             app.state::<AppState>().is_take_cancelled(generation),

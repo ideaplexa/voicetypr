@@ -8,6 +8,7 @@ export function AudioUploadFileList({
   onChangeFile,
   onTranscribe,
   isCancelling,
+  canCancel,
   onCancel,
 }: {
   fileName: string | null;
@@ -16,6 +17,7 @@ export function AudioUploadFileList({
   onChangeFile: () => void;
   onTranscribe: () => void;
   isCancelling: boolean;
+  canCancel: boolean;
   onCancel: () => void;
 }) {
   return (
@@ -45,7 +47,7 @@ export function AudioUploadFileList({
             </>
           )}
         </Button>
-        {isProcessing && (
+        {isProcessing && canCancel && (
           <Button variant="outline" onClick={onCancel} disabled={isCancelling}>
             Cancel
           </Button>

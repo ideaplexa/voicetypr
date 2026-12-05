@@ -718,20 +718,22 @@ impl ParakeetClient {
             self.inner.clone(),
             cancel_flag.as_ref(),
         ));
-        let guard =
-            if cancel_flag.is_some() && crate::transcription::engine_clock::current().is_some() {
-                admission.await?
-            } else {
-                match tokio::time::timeout(Duration::from_secs(timeout_secs), admission).await {
-                    Ok(guard) => guard?,
-                    Err(_) => {
-                        return Err(ParakeetError::Timeout {
-                            operation: command.operation_name().to_string(),
-                            timeout_secs,
-                        })
-                    }
+        let guard = if cancel_flag.is_some()
+            && crate::transcription::engine_clock::current()
+                .is_some_and(|clock| clock.pauses_while_queued())
+        {
+            admission.await?
+        } else {
+            match tokio::time::timeout(Duration::from_secs(timeout_secs), admission).await {
+                Ok(guard) => guard?,
+                Err(_) => {
+                    return Err(ParakeetError::Timeout {
+                        operation: command.operation_name().to_string(),
+                        timeout_secs,
+                    })
                 }
-            };
+            }
+        };
         let held = Arc::new(tokio::sync::Mutex::new(Some(HeldSlot {
             loading: matches!(command, ParakeetCommand::LoadModel { .. })
                 .then(|| LoadingModel::start(&self.loading_model)),

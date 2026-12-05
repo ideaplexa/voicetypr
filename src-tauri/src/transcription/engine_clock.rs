@@ -22,6 +22,7 @@ tokio::task_local! {
 #[derive(Clone)]
 pub(crate) struct EngineClock {
     queued: Arc<watch::Sender<usize>>,
+    pauses_while_queued: bool,
 }
 
 impl Default for EngineClock {
@@ -34,7 +35,21 @@ impl EngineClock {
     pub(crate) fn new() -> Self {
         Self {
             queued: Arc::new(watch::Sender::new(0)),
+            pauses_while_queued: true,
         }
+    }
+
+    /// For a request whose wait nobody sees or can cancel: queue time counts
+    /// against its budget and engine admission keeps its own bound.
+    pub(crate) fn counting_queue_time() -> Self {
+        Self {
+            pauses_while_queued: false,
+            ..Self::new()
+        }
+    }
+
+    pub(crate) fn pauses_while_queued(&self) -> bool {
+        self.pauses_while_queued
     }
 
     pub(crate) fn is_queued(&self) -> bool {
@@ -49,9 +64,12 @@ impl EngineClock {
         CURRENT.scope(self.clone(), work)
     }
 
-    fn enter_queue(&self) -> QueueMark {
+    fn enter_queue(&self) -> Option<QueueMark> {
+        if !self.pauses_while_queued {
+            return None;
+        }
         self.queued.send_modify(|count| *count += 1);
-        QueueMark(self.clone())
+        Some(QueueMark(self.clone()))
     }
 
     /// Completes once `budget` of engine time has passed: time spent queued for
@@ -108,7 +126,7 @@ pub(crate) fn current() -> Option<EngineClock> {
 
 /// Waits for an engine lock with the current request's clock paused.
 pub(crate) async fn queue<F: Future>(lock: F) -> F::Output {
-    let _mark = CURRENT.try_with(EngineClock::enter_queue).ok();
+    let _mark = CURRENT.try_with(EngineClock::enter_queue).ok().flatten();
     lock.await
 }
 
@@ -118,7 +136,7 @@ pub(crate) async fn queue<F: Future>(lock: F) -> F::Output {
     allow(dead_code)
 )]
 pub(crate) fn queue_blocking<T>(clock: Option<&EngineClock>, lock: impl FnOnce() -> T) -> T {
-    let _mark = clock.map(EngineClock::enter_queue);
+    let _mark = clock.and_then(EngineClock::enter_queue);
     lock()
 }
 
@@ -207,6 +225,25 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_wait_nobody_sees_still_counts_against_the_budget() {
+        let clock = EngineClock::counting_queue_time();
+        let gate = Arc::new(tokio::sync::Mutex::new(()));
+        let held = gate.clone().lock_owned().await;
+        let waiter = tokio::spawn(clock.scope({
+            let gate = gate.clone();
+            async move {
+                let _guard = queue(gate.lock()).await;
+            }
+        }));
+        let started = tokio::time::Instant::now();
+        clock.elapse(Duration::from_secs(10)).await;
+        assert_eq!(started.elapsed(), Duration::from_secs(10));
+        assert!(!clock.is_queued());
+        drop(held);
+        waiter.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_wait_is_reported_after_the_threshold_and_cleared_on_admission() {
         let clock = EngineClock::new();
         let reports = Arc::new(Mutex::new(Vec::new()));
@@ -219,13 +256,13 @@ mod tests {
                 move |holder| reports.lock().unwrap().push(holder)
             },
         ));
-        let short = clock.enter_queue();
+        let short = clock.enter_queue().unwrap();
         tokio::time::sleep(Duration::from_millis(900)).await;
         drop(short);
         tokio::time::sleep(Duration::from_secs(5)).await;
         assert!(reports.lock().unwrap().is_empty());
 
-        let long = clock.enter_queue();
+        let long = clock.enter_queue().unwrap();
         tokio::time::sleep(Duration::from_millis(999)).await;
         assert!(reports.lock().unwrap().is_empty());
         tokio::time::sleep(Duration::from_millis(2)).await;

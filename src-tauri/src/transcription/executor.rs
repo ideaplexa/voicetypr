@@ -41,8 +41,8 @@ use crate::transcription::error::{
     from_local_engine_string, from_stt_error, TranscriptionError, TranscriptionErrorCode,
 };
 use crate::transcription::request::{
-    CancellationToken, CleanupPolicy, EngineSelection, TimeoutPolicy, TranscriptionAudio,
-    TranscriptionRequest,
+    CancellationToken, CleanupPolicy, EngineSelection, QueueWait, TimeoutPolicy,
+    TranscriptionAudio, TranscriptionRequest,
 };
 use crate::transcription::{
     TranscriptionJob, TranscriptionResult, TranscriptionSource, TranscriptionTask,
@@ -406,36 +406,38 @@ async fn run_with_policy(
     match active {
         // Cloud is network IO: an async timeout that drops the in-flight future is
         // safe and is the only way to bound a request the provider will not cancel.
-        ActiveEngineSelection::Cloud { .. } => {
-            let request_until_cancelled = async {
-                tokio::select! {
-                    biased;
-                    () = request.cancellation.cancelled() => Err(cancelled(source)),
-                    result = route_once(app, active, job, attempt_path, request) => result,
-                }
-            };
-            match budget {
-                Some(deadline) => {
-                    match tokio::time::timeout(deadline, request_until_cancelled).await {
-                        Ok(result) => result,
-                        Err(_) => Err(timed_out_error(source)),
-                    }
-                }
-                None => request_until_cancelled.await,
-            }
-        }
+        ActiveEngineSelection::Cloud { .. } => match budget {
+            Some(deadline) => match tokio::time::timeout(
+                deadline,
+                route_once(app, active, job, attempt_path, request),
+            )
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => Err(timed_out_error(source)),
+            },
+            None => route_once(app, active, job, attempt_path, request).await,
+        },
         // Local engines run a BLOCKING decode: a sibling watchdog flips the shared
         // cancel flag on deadline; the engine observes it and aborts cooperatively.
         // (Remote via the executor is deferred to Stage 5 and returns immediately.)
         _ => {
             // The budget counts engine time only: waiting in the queue for an
             // engine another job holds pauses the clock (see `engine_clock`).
-            let clock = EngineClock::new();
+            let clock = match request.queue_wait {
+                QueueWait::Counted => EngineClock::counting_queue_time(),
+                QueueWait::Take(_) | QueueWait::FileDialog => EngineClock::new(),
+            };
             let _file_mark =
                 matches!(source, TranscriptionSource::AudioFile).then(FileTranscriptionMark::enter);
-            let _wait_cue = request.take_generation.map(|generation| {
-                AbortOnDrop(spawn_engine_wait_cue(app, clock.clone(), generation))
-            });
+            let _wait_cue = match request.queue_wait {
+                QueueWait::Take(generation) => Some(AbortOnDrop(spawn_engine_wait_cue(
+                    app,
+                    clock.clone(),
+                    generation,
+                ))),
+                QueueWait::Counted | QueueWait::FileDialog => None,
+            };
             let timed_out = Arc::new(AtomicBool::new(false));
             let watchdog = budget.map(|deadline| {
                 AbortOnDrop(spawn_cancel_watchdog(
