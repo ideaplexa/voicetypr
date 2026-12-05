@@ -48,6 +48,10 @@ pub enum Control {
     ChordMatched,
     /// Reset the matcher and stop the dispatcher loop.
     Stop,
+    /// Tests only: acknowledged in channel order, touching nothing, so a test
+    /// knows every earlier message has been handled.
+    #[cfg(test)]
+    Fence(Sender<()>),
 }
 
 /// One-shot readiness signal a backend fires once its loop is live (so `start`
@@ -724,6 +728,10 @@ impl TriggerEngine {
                         Msg::Control(Control::ChordMatched) => {
                             log::debug!("keytrigger: configured chord matched at the hook");
                         }
+                        #[cfg(test)]
+                        Msg::Control(Control::Fence(ack)) => {
+                            let _ = ack.send(());
+                        }
                         Msg::Control(Control::Stop) => {
                             if gate.transition(false) {
                                 secure_input.store(gate.state.packed(), Ordering::SeqCst);
@@ -900,6 +908,17 @@ fn passes_hold(held: bool, taken: &mut HashSet<TriggerId>, te: &TriggerEvent) ->
 
 #[cfg(test)]
 impl TriggerEngine {
+    fn start_for_test(
+        &self,
+        source: Arc<dyn KeyEventSource>,
+        on_event: impl Fn(TriggerEvent) + Send + 'static,
+        callbacks: EngineCallbacks,
+    ) -> StartOutcome {
+        let _lifecycle = self.lifecycle.lock();
+        self.start_locked(&mut || true, source, on_event, callbacks)
+            .expect("admitted")
+    }
+
     fn start_locked_for_test(
         &self,
         source: Arc<dyn KeyEventSource>,
@@ -1009,6 +1028,140 @@ mod tests {
         )
     }
 
+    /// A source the test steps through: it reports when the engine runs it,
+    /// can hold its readiness until the test opens it, and sends only what the
+    /// test feeds it. Nothing in a stepped test waits on time.
+    struct SteppedSource {
+        entered: Mutex<Option<mpsc::Sender<()>>>,
+        gate: Mutex<Option<mpsc::Receiver<()>>>,
+        feed: Mutex<Option<mpsc::Receiver<Msg>>>,
+        stop: AtomicBool,
+    }
+
+    impl KeyEventSource for SteppedSource {
+        fn run(&self, tx: Sender<Msg>, ready: ReadySignal, _c: Arc<ArcSwap<ConsumeSet>>) {
+            if let Some(entered) = self.entered.lock().take() {
+                let _ = entered.send(());
+            }
+            if let Some(gate) = self.gate.lock().take() {
+                let _ = gate.recv();
+            }
+            ready.ok();
+            let feed = self.feed.lock().take().expect("fed once");
+            while !self.stop.load(Ordering::SeqCst) {
+                match feed.recv_timeout(Duration::from_millis(5)) {
+                    Ok(msg) => {
+                        if tx.send(msg).is_err() {
+                            return;
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        std::thread::sleep(Duration::from_millis(5))
+                    }
+                }
+            }
+        }
+        fn request_stop(&self) {
+            self.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// The test's end of a stepped source.
+    struct Stepped {
+        feed: mpsc::Sender<Msg>,
+        events: Arc<Mutex<Vec<TriggerEvent>>>,
+        entered: mpsc::Receiver<()>,
+        gate: mpsc::Sender<()>,
+    }
+
+    impl Stepped {
+        /// Feeds `msgs` and then a fence, and returns every event emitted so
+        /// far once the dispatcher has handled them all: the channel keeps
+        /// their order, and the fence changes no state.
+        fn play(&self, msgs: impl IntoIterator<Item = Msg>) -> Vec<KeyPhase> {
+            for msg in msgs {
+                self.feed.send(msg).expect("source running");
+            }
+            let (ack, acked) = mpsc::channel();
+            self.feed
+                .send(Msg::Control(Control::Fence(ack)))
+                .expect("source running");
+            acked
+                .recv_timeout(Duration::from_secs(30))
+                .expect("dispatcher reached the fence");
+            self.events.lock().iter().map(|te| te.phase).collect()
+        }
+    }
+
+    type SteppedStart = (
+        Arc<dyn KeyEventSource>,
+        Box<dyn Fn(TriggerEvent) + Send>,
+        EngineCallbacks,
+    );
+
+    /// A stepped source and the callbacks that record into it. With `gated`,
+    /// its readiness waits for `Stepped::gate`.
+    fn stepped(gated: bool) -> (Stepped, SteppedStart) {
+        let (feed, feed_rx) = mpsc::channel();
+        let (entered_tx, entered) = mpsc::channel();
+        let (gate, gate_rx) = mpsc::channel();
+        let source = Arc::new(SteppedSource {
+            entered: Mutex::new(Some(entered_tx)),
+            gate: Mutex::new(gated.then_some(gate_rx)),
+            feed: Mutex::new(Some(feed_rx)),
+            stop: AtomicBool::new(false),
+        });
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&events);
+        let callbacks = EngineCallbacks::default();
+        let stepped = Stepped {
+            feed,
+            events,
+            entered,
+            gate,
+        };
+        let on_event: Box<dyn Fn(TriggerEvent) + Send> =
+            Box::new(move |te: TriggerEvent| sink.lock().push(te));
+        (stepped, (source, on_event, callbacks))
+    }
+
+    fn start_stepped(engine: &TriggerEngine) -> Stepped {
+        let (stepped, (source, on_event, callbacks)) = stepped(false);
+        engine
+            .start_for_test(source, on_event, callbacks)
+            .result
+            .expect("start");
+        stepped
+    }
+
+    /// Starts `engine` on a gated source and runs `while_starting` once the
+    /// start has taken the dispatcher's first hold and spawned the source, but
+    /// before the source is ready.
+    fn start_stepped_gated(
+        engine: &Arc<TriggerEngine>,
+        while_starting: impl FnOnce(&TriggerEngine),
+    ) -> Stepped {
+        let (stepped, (source, on_event, callbacks)) = stepped(true);
+        let starting = Arc::clone(engine);
+        let start =
+            std::thread::spawn(move || starting.start_for_test(source, on_event, callbacks).result);
+        stepped.entered.recv().expect("source entered");
+        while_starting(engine);
+        stepped.gate.send(()).expect("open gate");
+        start.join().expect("start thread").expect("start");
+        stepped
+    }
+
+    fn meta_j_press() -> Vec<Msg> {
+        vec![
+            raw(NamedKey::MetaLeft, Some(Side::Left), true),
+            raw(NamedKey::J, None, true),
+            raw(NamedKey::J, None, false),
+            raw(NamedKey::MetaLeft, Some(Side::Left), false),
+        ]
+    }
+
     #[test]
     fn held_engine_takes_new_presses_and_keeps_earlier_releases() {
         let engine = TriggerEngine::new();
@@ -1019,30 +1172,21 @@ mod tests {
                 side: Side::Right,
             },
         )]);
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&events);
-        let step = Duration::from_millis(5);
+        let stepped = start_stepped(&engine);
         let alt = |down| raw(NamedKey::AltRight, Some(Side::Right), down);
-        let script = vec![
-            (alt(true), step),
-            (Msg::Control(Control::Hold(true)), step),
-            (alt(false), step),
-            (alt(true), step),
-            (Msg::Control(Control::Hold(false)), step),
-            (alt(false), step),
-            (alt(true), step),
-            (alt(false), step),
-        ];
-        engine
-            .start_with_source(Arc::new(MockSource::new(script)), move |te| {
-                sink.lock().push(te.phase)
-            })
-            .expect("start");
-        std::thread::sleep(Duration::from_millis(200));
+        let phases = stepped.play([
+            alt(true),
+            Msg::Control(Control::Hold(true)),
+            alt(false),
+            alt(true),
+            Msg::Control(Control::Hold(false)),
+            alt(false),
+            alt(true),
+            alt(false),
+        ]);
         engine.stop();
-
         assert_eq!(
-            *events.lock(),
+            phases,
             vec![
                 KeyPhase::Pressed,
                 KeyPhase::Released,
@@ -1056,18 +1200,18 @@ mod tests {
     fn holding_passes_every_key_through_until_released() {
         let engine = TriggerEngine::new();
         engine.set_bindings(meta_j("first"));
-        engine.start_with_source(quiet(), |_| {}).expect("start");
-        std::thread::sleep(Duration::from_millis(50));
+        let stepped = start_stepped(&engine);
+        stepped.play([]);
         assert!(consumes_meta_j(&engine));
 
         engine.set_held(true);
         assert!(!consumes_meta_j(&engine));
         engine.set_bindings(meta_j("second"));
-        std::thread::sleep(Duration::from_millis(50));
+        stepped.play([]);
         assert!(!consumes_meta_j(&engine));
 
         engine.set_held(false);
-        std::thread::sleep(Duration::from_millis(50));
+        stepped.play([]);
         assert!(consumes_meta_j(&engine));
         engine.stop();
     }
@@ -1077,24 +1221,10 @@ mod tests {
         let engine = TriggerEngine::new();
         engine.set_bindings(meta_j("combo"));
         engine.set_held(true);
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&events);
-        let step = Duration::from_millis(5);
-        let script = vec![
-            (raw(NamedKey::MetaLeft, Some(Side::Left), true), step),
-            (raw(NamedKey::J, None, true), step),
-            (raw(NamedKey::J, None, false), step),
-            (raw(NamedKey::MetaLeft, Some(Side::Left), false), step),
-        ];
-        engine
-            .start_with_source(Arc::new(MockSource::new(script)), move |te| {
-                sink.lock().push(te)
-            })
-            .expect("start");
-        std::thread::sleep(Duration::from_millis(150));
+        let stepped = start_stepped(&engine);
+        assert!(stepped.play(meta_j_press()).is_empty());
         assert!(!consumes_meta_j(&engine));
         engine.stop();
-        assert!(events.lock().is_empty());
     }
 
     #[test]
@@ -1104,79 +1234,27 @@ mod tests {
         let (epoch, exit, report) = start_exiting(&engine);
         engine.set_held(true);
         exit_and_wait(&exit, &report);
+        let (stepped, (source, on_event, callbacks)) = stepped(false);
         let RestartOutcome::Admitted(outcome) =
-            engine.restart_with_source(epoch, || true, quiet(), |_| {}, EngineCallbacks::default())
+            engine.restart_with_source(epoch, || true, source, on_event, callbacks)
         else {
             panic!("restart admitted");
         };
         outcome.result.expect("restarted");
-        std::thread::sleep(Duration::from_millis(50));
+        stepped.play([]);
         assert!(!consumes_meta_j(&engine));
         engine.set_held(false);
-        std::thread::sleep(Duration::from_millis(50));
+        stepped.play([]);
         assert!(consumes_meta_j(&engine));
         engine.stop();
-    }
-
-    /// A source that waits for its gate before it reports ready, then plays
-    /// its script: a hold can change while the engine is still starting.
-    struct GatedSource {
-        gate: Mutex<Option<mpsc::Receiver<()>>>,
-        script: MockSource,
-    }
-
-    impl KeyEventSource for GatedSource {
-        fn run(&self, tx: Sender<Msg>, ready: ReadySignal, consume: Arc<ArcSwap<ConsumeSet>>) {
-            if let Some(gate) = self.gate.lock().take() {
-                let _ = gate.recv();
-            }
-            self.script.run(tx, ready, consume);
-        }
-        fn request_stop(&self) {
-            self.script.request_stop();
-        }
-    }
-
-    fn meta_j_press(step: Duration) -> Vec<(Msg, Duration)> {
-        vec![
-            (raw(NamedKey::MetaLeft, Some(Side::Left), true), step),
-            (raw(NamedKey::J, None, true), step),
-            (raw(NamedKey::J, None, false), step),
-            (raw(NamedKey::MetaLeft, Some(Side::Left), false), step),
-        ]
-    }
-
-    /// Start `engine` on a gated source, run `while_starting` once the
-    /// dispatcher is up but before the source is ready, then let it play.
-    fn start_gated(
-        engine: &Arc<TriggerEngine>,
-        while_starting: impl FnOnce(&TriggerEngine),
-    ) -> Arc<Mutex<Vec<TriggerEvent>>> {
-        let (gate, gate_rx) = mpsc::channel();
-        let source = Arc::new(GatedSource {
-            gate: Mutex::new(Some(gate_rx)),
-            script: MockSource::new(meta_j_press(Duration::from_millis(10))),
-        });
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&events);
-        let starting = Arc::clone(engine);
-        let start = std::thread::spawn(move || {
-            starting.start_with_source(source, move |te| sink.lock().push(te))
-        });
-        std::thread::sleep(Duration::from_millis(100));
-        while_starting(engine);
-        gate.send(()).expect("open gate");
-        start.join().expect("start thread").expect("start");
-        std::thread::sleep(Duration::from_millis(200));
-        events
     }
 
     #[test]
     fn a_hold_acquired_while_the_engine_starts_takes_effect() {
         let engine = Arc::new(TriggerEngine::new());
         engine.set_bindings(meta_j("combo"));
-        let events = start_gated(&engine, |engine| engine.set_held(true));
-        assert!(events.lock().is_empty());
+        let stepped = start_stepped_gated(&engine, |engine| engine.set_held(true));
+        assert!(stepped.play(meta_j_press()).is_empty());
         assert!(!consumes_meta_j(&engine));
         engine.stop();
     }
@@ -1186,9 +1264,11 @@ mod tests {
         let engine = Arc::new(TriggerEngine::new());
         engine.set_bindings(meta_j("combo"));
         engine.set_held(true);
-        let events = start_gated(&engine, |engine| engine.set_held(false));
-        let phases: Vec<KeyPhase> = events.lock().iter().map(|te| te.phase).collect();
-        assert_eq!(phases, vec![KeyPhase::Pressed, KeyPhase::Released]);
+        let stepped = start_stepped_gated(&engine, |engine| engine.set_held(false));
+        assert_eq!(
+            stepped.play(meta_j_press()),
+            vec![KeyPhase::Pressed, KeyPhase::Released]
+        );
         assert!(consumes_meta_j(&engine));
         engine.stop();
     }
@@ -1200,29 +1280,21 @@ mod tests {
             "tap".into(),
             Trigger::IsolatedTap {
                 key: crate::types::TapKey::Mod(Modifier::Control, Side::Left),
-                within: Duration::from_millis(500),
+                within: Duration::from_secs(60),
             },
         )]);
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&events);
-        let step = Duration::from_millis(5);
+        let stepped = start_stepped(&engine);
         let control = |down| raw(NamedKey::ControlLeft, Some(Side::Left), down);
-        let script = vec![
-            (Msg::Control(Control::Hold(true)), step),
-            (control(true), step),
-            (Msg::Control(Control::Hold(false)), step),
-            (control(false), step),
-            (control(true), step),
-            (control(false), step),
-        ];
-        engine
-            .start_with_source(Arc::new(MockSource::new(script)), move |te| {
-                sink.lock().push(te.phase)
-            })
-            .expect("start");
-        std::thread::sleep(Duration::from_millis(200));
+        let phases = stepped.play([
+            Msg::Control(Control::Hold(true)),
+            control(true),
+            Msg::Control(Control::Hold(false)),
+            control(false),
+            control(true),
+            control(false),
+        ]);
         engine.stop();
-        assert_eq!(*events.lock(), vec![KeyPhase::Pressed, KeyPhase::Released]);
+        assert_eq!(phases, vec![KeyPhase::Pressed, KeyPhase::Released]);
     }
 
     fn fallback(phase: KeyPhase) -> Msg {
@@ -1235,68 +1307,34 @@ mod tests {
         )
     }
 
-    /// Plays `script` and returns the phases emitted before the engine stops
-    /// (a stop releases whatever is still active): once `expected` have
-    /// arrived, or after a generous deadline on a slow runner, plus a settle
-    /// for any unexpected extra.
-    fn phases_before_stop(script: Vec<(Msg, Duration)>, expected: usize) -> Vec<KeyPhase> {
-        let engine = TriggerEngine::new();
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&events);
-        engine
-            .start_with_source(Arc::new(MockSource::new(script)), move |te| {
-                sink.lock().push(te.phase)
-            })
-            .expect("start");
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while events.lock().len() < expected && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        std::thread::sleep(Duration::from_millis(100));
-        let phases = events.lock().clone();
-        engine.stop();
-        phases
-    }
-
     #[test]
     fn a_fallback_hold_made_before_capture_lasts_until_its_real_release() {
-        let step = Duration::from_millis(5);
-        let held_through_capture = phases_before_stop(
-            vec![
-                (Msg::Control(Control::SecureInput(true)), step),
-                (fallback(KeyPhase::Pressed), step),
-                (Msg::Control(Control::Hold(true)), step),
-            ],
-            1,
-        );
+        let engine = TriggerEngine::new();
+        let stepped = start_stepped(&engine);
+        let held_through_capture = stepped.play([
+            Msg::Control(Control::SecureInput(true)),
+            fallback(KeyPhase::Pressed),
+            Msg::Control(Control::Hold(true)),
+        ]);
         assert_eq!(held_through_capture, vec![KeyPhase::Pressed]);
-
-        let released = phases_before_stop(
-            vec![
-                (Msg::Control(Control::SecureInput(true)), step),
-                (fallback(KeyPhase::Pressed), step),
-                (Msg::Control(Control::Hold(true)), step),
-                (fallback(KeyPhase::Released), Duration::from_millis(100)),
-            ],
-            2,
-        );
+        let released = stepped.play([fallback(KeyPhase::Released)]);
         assert_eq!(released, vec![KeyPhase::Pressed, KeyPhase::Released]);
+        engine.stop();
     }
 
     #[test]
     fn a_fallback_press_during_capture_does_not_block_the_next_one() {
-        let step = Duration::from_millis(5);
-        let phases = phases_before_stop(
-            vec![
-                (Msg::Control(Control::SecureInput(true)), step),
-                (Msg::Control(Control::Hold(true)), step),
-                (fallback(KeyPhase::Pressed), step),
-                (Msg::Control(Control::Hold(false)), step),
-                (fallback(KeyPhase::Pressed), step),
-                (fallback(KeyPhase::Released), step),
-            ],
-            2,
-        );
+        let engine = TriggerEngine::new();
+        let stepped = start_stepped(&engine);
+        let phases = stepped.play([
+            Msg::Control(Control::SecureInput(true)),
+            Msg::Control(Control::Hold(true)),
+            fallback(KeyPhase::Pressed),
+            Msg::Control(Control::Hold(false)),
+            fallback(KeyPhase::Pressed),
+            fallback(KeyPhase::Released),
+        ]);
+        engine.stop();
         assert_eq!(phases, vec![KeyPhase::Pressed, KeyPhase::Released]);
     }
 
