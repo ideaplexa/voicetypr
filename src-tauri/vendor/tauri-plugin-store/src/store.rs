@@ -266,36 +266,46 @@ enum AutoSaveMessage {
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-    // A symlinked store keeps its link: the target is replaced, as fs::write did.
-    let path = match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => fs::canonicalize(path)?,
-        _ => path.to_path_buf(),
-    };
+    // A symlinked store keeps its link: the target is replaced, as fs::write did,
+    // even when the target does not exist yet.
+    let path = resolve_links(path)?;
     let existing = fs::metadata(&path).ok().map(|meta| meta.permissions());
-
-    // One temp file per save, so two writers of the same store never share one.
-    let mut temp_name = std::ffi::OsString::from(".");
-    temp_name.push(path.file_name().unwrap_or_default());
-    temp_name.push(format!(
-        ".{}.{}.tmp",
-        std::process::id(),
-        SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let temp_path = path.with_file_name(temp_name);
 
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
 
-    let written = options.open(&temp_path).and_then(|mut file| {
+    // One temp file per save, so two writers of the same store never share one.
+    // A name already taken belongs to someone else: pick another, never touch it.
+    let mut attempt = 0;
+    let (temp_path, mut file) = loop {
+        let mut temp_name = std::ffi::OsString::from(".");
+        temp_name.push(path.file_name().unwrap_or_default());
+        temp_name.push(format!(
+            ".{}.{}.tmp",
+            std::process::id(),
+            SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let temp_path = path.with_file_name(temp_name);
+        match options.open(&temp_path) {
+            Ok(file) => break (temp_path, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && attempt < 10_000 => {
+                attempt += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    };
+
+    let written = (|| {
         file.write_all(bytes)?;
         file.sync_all()?;
         match existing {
             Some(permissions) => file.set_permissions(permissions),
             None => Ok(()),
         }
-    });
+    })();
+    drop(file);
     if let Err(error) = written.and_then(|()| replace(&temp_path, &path)) {
         let _ = fs::remove_file(&temp_path);
         return Err(error);
@@ -307,6 +317,25 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let _ = fs::File::open(parent).and_then(|dir| dir.sync_all());
     }
     Ok(())
+}
+
+/// Follows a chain of symlinks to the path that is written, without requiring
+/// the last target to exist. A relative target is relative to its link's folder.
+fn resolve_links(path: &Path) -> std::io::Result<PathBuf> {
+    let mut path = path.to_path_buf();
+    for _ in 0..40 {
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                let target = fs::read_link(&path)?;
+                path = match path.parent() {
+                    Some(parent) => parent.join(target),
+                    None => target,
+                };
+            }
+            _ => return Ok(path),
+        }
+    }
+    Err(std::io::Error::other("too many levels of symbolic links"))
 }
 
 /// Renames `from` over `to`. On Windows a scanner or indexer can hold the

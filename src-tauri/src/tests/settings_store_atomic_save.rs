@@ -66,7 +66,7 @@ fn a_save_keeps_the_files_permissions_and_its_symlink() {
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("real-settings");
     std::fs::write(&target, "{}").unwrap();
-    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
     let link = dir.path().join("settings");
     std::os::unix::fs::symlink(&target, &link).unwrap();
 
@@ -83,9 +83,59 @@ fn a_save_keeps_the_files_permissions_and_its_symlink() {
     assert_eq!(saved["hotkey"], json!("Alt+Space"));
     assert_eq!(
         std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
-        0o600
+        0o640
     );
     assert!(leftovers(dir.path()).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_store_behind_a_dangling_relative_symlink_saves_into_its_target() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("real")).unwrap();
+    let link = dir.path().join("settings");
+    std::os::unix::fs::symlink("real/settings.json", &link).unwrap();
+
+    let store = store_at(&link);
+    store.set("hotkey", json!("Alt+Space"));
+    store.save().unwrap();
+
+    assert!(std::fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    let target = dir.path().join("real").join("settings.json");
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&target).unwrap()).unwrap();
+    assert_eq!(saved["hotkey"], json!("Alt+Space"));
+    assert!(leftovers(&dir.path().join("real")).is_empty());
+}
+
+#[test]
+fn a_save_never_touches_a_temp_file_it_did_not_create() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings");
+    // Every name this process's first saves could pick is already taken.
+    let taken: Vec<_> = (0..2000)
+        .map(|n| {
+            dir.path()
+                .join(format!(".settings.{}.{n}.tmp", std::process::id()))
+        })
+        .collect();
+    for candidate in &taken {
+        std::fs::write(candidate, "theirs").unwrap();
+    }
+
+    let store = store_at(&path);
+    store.set("hotkey", json!("Alt+Space"));
+    store.save().unwrap();
+
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["hotkey"], json!("Alt+Space"));
+    for candidate in &taken {
+        assert_eq!(std::fs::read(candidate).unwrap(), b"theirs");
+    }
+    assert_eq!(leftovers(dir.path()).len(), taken.len());
 }
 
 #[cfg(windows)]
