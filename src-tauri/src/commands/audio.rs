@@ -7022,7 +7022,23 @@ pub(crate) async fn stop_take(
             crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::Refused(crate::outcome::Refusal::CloudKeyRejected));
         }
         if let Some(kind) = recovery_kind.filter(|_| !delivery_aborted(app_state.is_take_cancelled(task_generation), task_generation)) {
-            crate::recording::kept::handoff(&app_for_task, task_generation, &audio_path_clone, kind).await;
+            match (kind, &engine_selection_for_task) {
+                (
+                    RecoveryKind::EngineTimedOut | RecoveryKind::EngineFailed,
+                    ActiveEngineSelection::Whisper { .. } | ActiveEngineSelection::Parakeet { .. },
+                ) => {
+                    crate::recording::kept::handoff_failed_engine(
+                        &app_for_task,
+                        task_generation,
+                        &audio_path_clone,
+                        kind,
+                        engine_selection_for_task.engine_name(),
+                        engine_selection_for_task.model_name(),
+                    )
+                    .await
+                }
+                _ => crate::recording::kept::handoff(&app_for_task, task_generation, &audio_path_clone, kind).await,
+            }
         } else {
             finalize_in_flight_audio(task_generation, &audio_path_clone);
         }
@@ -7729,7 +7745,8 @@ pub(crate) async fn stop_take(
                         log::warn!("Local transcription failure: {}", e);
 
                         if let Some(note) = crate::recording::island::local_failure_note(
-                            crate::recording::kept::has_generation(task_generation),
+                            recovery_kind.is_some_and(RecoveryKind::offers_same_model_retry)
+                                && crate::recording::kept::has_generation(task_generation),
                             can_retry_from_history,
                         ) {
                             if note.retry_from_history {

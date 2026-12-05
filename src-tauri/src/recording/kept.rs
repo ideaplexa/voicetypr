@@ -666,6 +666,31 @@ pub fn alternative_id(id: &str) -> Option<String> {
 /// A fallback owner is installed before any fallible storage operation or await.
 /// Failed handoffs expire with the same bounded lifetime as ordinary recovery.
 pub async fn handoff(app: &AppHandle, generation: u64, path: &Path, kind: RecoveryKind) {
+    handoff_with(app, generation, path, kind, None).await;
+}
+/// [`handoff`] for a take whose local engine failed or timed out: its first
+/// Retry goes to that engine and model, whatever Settings say by then.
+pub async fn handoff_failed_engine(
+    app: &AppHandle,
+    generation: u64,
+    path: &Path,
+    kind: RecoveryKind,
+    engine: &str,
+    model: &str,
+) {
+    let attempted = RetrySelection {
+        model: model.into(),
+        engine: Some(engine.into()),
+    };
+    handoff_with(app, generation, path, kind, Some(attempted)).await;
+}
+async fn handoff_with(
+    app: &AppHandle,
+    generation: u64,
+    path: &Path,
+    kind: RecoveryKind,
+    attempted: Option<RetrySelection>,
+) {
     STORE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -674,7 +699,7 @@ pub async fn handoff(app: &AppHandle, generation: u64, path: &Path, kind: Recove
             path.to_owned(),
             super::storage::CaptureFiles::for_path(path),
         ));
-    match keep(app, generation, path, kind).await {
+    match keep(app, generation, path, kind, attempted).await {
         Ok(()) => STORE
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -786,11 +811,12 @@ pub async fn local_alternative(app: &AppHandle) -> Option<(String, String)> {
 /// Move ownership away from normal finalization before any await. A detached
 /// writer retains its original path until its header is finalized; retry checks
 /// that header and copies a lease, so discard/expiry never races decoding.
-pub async fn keep(
+async fn keep(
     app: &AppHandle,
     generation: u64,
     path: &Path,
     kind: RecoveryKind,
+    attempted: Option<RetrySelection>,
 ) -> Result<(), String> {
     if audio::delivery_aborted(
         app.state::<crate::AppState>().is_take_cancelled(generation),
@@ -885,7 +911,10 @@ pub async fn keep(
     store.apply_availability(probes);
     let mut publication = None;
     if let Some(clip) = store.clips.iter_mut().find(|c| c.recovery.id == id) {
-        clip.recovery.engine_short = engine_short;
+        clip.recovery.engine_short = attempted
+            .as_ref()
+            .map_or(engine_short, RetrySelection::short_name);
+        clip.retry_selection = attempted;
         clip.recovery.set_alternative(alternative);
         clip.announced = true;
         clip.recovery.expires_in_ms = clip.remaining_ms(Instant::now());

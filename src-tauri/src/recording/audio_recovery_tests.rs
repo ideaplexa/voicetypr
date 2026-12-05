@@ -96,7 +96,10 @@ fn a_local_engine_timeout_or_failure_is_kept_for_a_retry_on_the_same_model() {
 }
 #[test]
 fn a_kept_recording_card_is_the_only_failure_message() {
-    use crate::recording::island::local_failure_note;
+    use crate::recording::island::{local_failure_note, RecoveryKind};
+    assert!(RecoveryKind::EngineTimedOut.offers_same_model_retry());
+    assert!(RecoveryKind::EngineFailed.offers_same_model_retry());
+    assert!(!RecoveryKind::CloudFailed.offers_same_model_retry());
     assert_eq!(local_failure_note(true, true), None);
     assert_eq!(local_failure_note(true, false), None);
     assert_eq!(

@@ -40,6 +40,42 @@ struct Entry {
     // Opaque app-owned capture UUID only, never an arbitrary source path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     capture_id: Option<String>,
+    /// A kind older builds cannot read. `recovery.kind` then holds one they
+    /// can (Integrity), so a downgrade keeps the clip and its deletion intent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    engine_failure: Option<RecoveryKind>,
+}
+
+impl Entry {
+    fn new(
+        expires_at_ms: u64,
+        recovery: Recovery,
+        selection: Option<RetrySelection>,
+        capture_id: Option<String>,
+    ) -> Self {
+        let mut recovery = recovery;
+        let engine_failure = matches!(
+            recovery.kind,
+            RecoveryKind::EngineTimedOut | RecoveryKind::EngineFailed
+        )
+        .then(|| std::mem::replace(&mut recovery.kind, RecoveryKind::Integrity));
+        Self {
+            version: 1,
+            expires_at_ms,
+            recovery,
+            selection,
+            capture_id,
+            engine_failure,
+        }
+    }
+
+    fn read(bytes: &[u8]) -> Option<Self> {
+        let mut entry = serde_json::from_slice::<Self>(bytes).ok()?;
+        if let Some(kind) = entry.engine_failure.take() {
+            entry.recovery.kind = kind;
+        }
+        Some(entry)
+    }
 }
 
 fn capture_source(dir: &Path, id: &str) -> Option<PathBuf> {
@@ -112,13 +148,12 @@ impl DiskClip {
         {
             return Err(std::io::ErrorKind::PermissionDenied.into());
         }
-        let entry = Entry {
-            version: 1,
+        let entry = Entry::new(
             expires_at_ms,
-            recovery: clip.recovery.clone(),
-            selection: clip.retry_selection.clone(),
-            capture_id: capture_id(clip, self.index.parent().unwrap()),
-        };
+            clip.recovery.clone(),
+            clip.retry_selection.clone(),
+            capture_id(clip, self.index.parent().unwrap()),
+        );
         let mut file = tempfile::Builder::new()
             .prefix(".index-")
             .tempfile_in(self.index.parent().unwrap())?;
@@ -241,7 +276,7 @@ impl Store {
                 let Ok(bytes) = std::fs::read(&path) else {
                     continue;
                 };
-                serde_json::from_slice::<Entry>(&bytes).ok()
+                Entry::read(&bytes)
             } else {
                 None
             };
@@ -402,6 +437,7 @@ fn recover_orphan(path: &Path, id: &str, now: u64) -> Option<Entry> {
         expires_at_ms,
         selection: None,
         capture_id: None,
+        engine_failure: None,
         recovery: Recovery {
             generation: u64::MAX,
             id: id.into(),
