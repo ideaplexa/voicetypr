@@ -1968,7 +1968,7 @@ fn build_remote_server_error_payload(
     })
 }
 
-fn build_failed_transcription_row(
+pub(crate) fn build_failed_transcription_row(
     failure: &TranscriptionFailure,
     model: &str,
     recording_file: &str,
@@ -2061,7 +2061,7 @@ fn build_desktop_transcription_request(
 /// `TranscriptionFailure`, preserving the existing failure dispatch (cancel /
 /// timeout / generic). Translation failures never reach here — they are a
 /// writing-stage outcome, not a transcription failure.
-fn desktop_failure_from_transcription_error(
+pub(crate) fn desktop_failure_from_transcription_error(
     error: crate::transcription::error::TranscriptionError,
 ) -> TranscriptionFailure {
     let message = match error.code {
@@ -7728,18 +7728,23 @@ pub(crate) async fn stop_take(
                         // Log the full internal detail before any feedback so nothing is lost.
                         log::warn!("Local transcription failure: {}", e);
 
-                        if can_retry_from_history {
-                            crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: true }));
-                        } else {
-                            match classify_local_failure(e) {
-                                LocalFailureKind::AuthInvalid => {
-                                    crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: false }));
-                                }
-                                LocalFailureKind::ModelUnavailable => {
-                                    crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: false }));
-                                }
-                                LocalFailureKind::Generic => {
-                                    crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: false }));
+                        if let Some(note) = crate::recording::island::local_failure_note(
+                            crate::recording::kept::has_generation(task_generation),
+                            can_retry_from_history,
+                        ) {
+                            if note.retry_from_history {
+                                crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: true }));
+                            } else {
+                                match classify_local_failure(e) {
+                                    LocalFailureKind::AuthInvalid => {
+                                        crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: false }));
+                                    }
+                                    LocalFailureKind::ModelUnavailable => {
+                                        crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: false }));
+                                    }
+                                    LocalFailureKind::Generic => {
+                                        crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: false }));
+                                    }
                                 }
                             }
                         }

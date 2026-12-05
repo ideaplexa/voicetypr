@@ -1410,6 +1410,10 @@ mod availability_tests;
 mod lifecycle_tests;
 
 #[cfg(test)]
+#[path = "kept_timeout_tests.rs"]
+mod timeout_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]

@@ -16,6 +16,10 @@ pub enum RecoveryKind {
     NoSpeech,
     Integrity,
     MicDroppedEmpty,
+    /// The local engine ran out of time (often a cold load); the same model can retry.
+    EngineTimedOut,
+    /// The local engine failed for another reason; the same model can retry.
+    EngineFailed,
 }
 impl RecoveryKind {
     pub fn ttl_ms(self) -> u64 {
@@ -270,8 +274,22 @@ pub fn recovery_for_failure(
             ..
         } => RecoveryKind::ModelMissing,
         _ if matches!(selection, ActiveEngineSelection::Cloud { .. }) => RecoveryKind::CloudFailed,
-        _ => RecoveryKind::Integrity,
+        TranscriptionFailure::Local {
+            code: Some(TranscriptionErrorCode::Timeout),
+            ..
+        } => RecoveryKind::EngineTimedOut,
+        _ => RecoveryKind::EngineFailed,
     })
+}
+
+/// The failure note for a local take, beside its kept-recording card. A kept
+/// recording's card already names the failure and offers Retry, so a second
+/// note would only repeat or contradict it.
+pub fn local_failure_note(
+    recording_kept: bool,
+    retry_from_history: bool,
+) -> Option<crate::outcome::TranscribeFailed> {
+    (!recording_kept).then_some(crate::outcome::TranscribeFailed { retry_from_history })
 }
 
 pub async fn validate_recording_license(app: &AppHandle) -> Result<(), String> {
