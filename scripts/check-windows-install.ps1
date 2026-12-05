@@ -305,20 +305,18 @@ try {
     }
     Write-Host 'voicetypr.exe --version exited 0.'
 
-    # Nothing from the install directory may still run or hold voicetypr.exe
-    # open, or the uninstaller's Delete skips it and leaves it behind. On a
-    # refusal the cleanup below does not run the uninstaller over it either.
+    # Nothing from the install directory may still run, or the uninstaller's
+    # Delete skips its exe and leaves it behind. On a refusal the cleanup below
+    # does not run the uninstaller over it either. The holder lookup is only a
+    # diagnostic: a leftover file after the uninstall is what fails the check.
     try {
         Wait-InstallDirProcesses 60
-        $holders = @([FileHolders]::Of($mainExe))
-        if ($holders.Count -gt 0) {
-            throw "voicetypr.exe is still open before the uninstall, held by $($holders -join ', ')."
-        }
     }
     catch {
         $installed = $false
         throw
     }
+    Write-Host "voicetypr.exe before the uninstall: $(Format-Holders $mainExe)"
 
     # 4. Silent uninstall. _?= keeps the NSIS uninstaller in-process so Start-Process
     # waits for it (otherwise it relaunches from %TEMP% and returns immediately).
