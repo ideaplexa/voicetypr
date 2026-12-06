@@ -68,8 +68,26 @@ pub fn apply_engine_bindings<R: RecordingRuntime>(
             Vec::new()
         }
     };
+    // A hold whose binding changes mid-take ends without its key-up: that
+    // take stops with no post-roll. Other bindings, and a hold the onboarding
+    // try owns, release as before.
+    let generation = crate::commands::audio::current_recording_generation();
+    let onboarding_try =
+        R::native(app).is_some_and(crate::recording::onboarding_try::step_in_front);
+    let mut stop = None;
     for binding in &needs_release {
-        if let Some(app) = R::native(app) {
+        if binding.action == ShortcutAction::HoldToRecord
+            && binding.trigger == ShortcutTrigger::Hold
+            && !onboarding_try
+        {
+            stop = stop.or(
+                crate::recording::hotkeys::release_hold_binding_without_key_up(
+                    app_state.inner(),
+                    &binding.id,
+                    generation,
+                ),
+            );
+        } else if let Some(app) = R::native(app) {
             crate::recording::hotkeys::dispatch_action(
                 app,
                 app_state.inner(),
@@ -79,6 +97,9 @@ pub fn apply_engine_bindings<R: RecordingRuntime>(
                 KeyPhase::Released,
             );
         }
+    }
+    if let (Some(generation), Some(app)) = (stop, R::native(app)) {
+        crate::recording::hotkeys::stop_take_without_post_roll(app, generation);
     }
 
     match app_state.engine_bindings.lock() {

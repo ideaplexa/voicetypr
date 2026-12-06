@@ -223,6 +223,84 @@ fn handle_hold_to_record_source(
     }
 }
 
+/// A hold ended without the user's key-up: its binding changed or went away,
+/// or the key source died. That is not a user stop (invariant 2). A start still
+/// validating is abandoned; the take `generation`, which owned the hold, is
+/// interrupted so a start in flight aborts at its own guard and the capture
+/// keeps no post-roll. Returns the take the caller stops, off any lock, with
+/// [`stop_take_without_post_roll`]. A newer take is never touched.
+pub(crate) fn end_hold_without_key_up(app_state: &AppState, generation: u64) -> Option<u64> {
+    if !app_state.ptt_key_held.swap(false, Ordering::SeqCst) {
+        return None;
+    }
+    if app_state.pending_start.cancel_released_hold(app_state) {
+        return None;
+    }
+    if !app_state.capture_interrupts.interrupt(generation) {
+        return None;
+    }
+    (app_state.get_current_state() == RecordingState::Recording).then_some(generation)
+}
+
+/// [`end_hold_without_key_up`] for one hold binding that is no longer
+/// installed as it was; other bindings still held keep the take.
+pub(crate) fn release_hold_binding_without_key_up(
+    app_state: &AppState,
+    id: &str,
+    generation: u64,
+) -> Option<u64> {
+    let last = {
+        let mut holds = app_state
+            .active_custom_hold_bindings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        holds.remove(id) && holds.is_empty()
+    };
+    if !last {
+        return None;
+    }
+    end_hold_without_key_up(app_state, generation)
+}
+
+/// [`end_hold_without_key_up`] for every held key at once, when the key
+/// source that would have reported their key-ups died.
+pub(crate) fn release_all_holds_without_key_up(
+    app_state: &AppState,
+    generation: u64,
+) -> Option<u64> {
+    app_state.toggle_key_held.store(false, Ordering::SeqCst);
+    app_state
+        .active_custom_hold_bindings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    app_state
+        .active_custom_pressed_bindings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    end_hold_without_key_up(app_state, generation)
+}
+
+/// Stop take `generation` with no post-roll. Yields if a newer take is current.
+pub(crate) fn stop_take_without_post_roll(app: &tauri::AppHandle, generation: u64) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let recorder_state = app.state::<RecorderState>();
+        if crate::commands::audio::stop_recording_with_mode(
+            app.clone(),
+            recorder_state,
+            std::time::Duration::ZERO,
+            Some(generation),
+        )
+        .await
+        .is_err()
+        {
+            log::warn!("Hold ended without its key-up: could not stop its take");
+        }
+    });
+}
+
 /// Handle push-to-talk mode recording (hold to record, release to stop)
 fn handle_ptt_mode(
     app: &tauri::AppHandle,
@@ -531,6 +609,10 @@ pub(crate) fn dispatch_action(
         ShortcutAction::Unknown => {}
     }
 }
+
+#[cfg(test)]
+#[path = "hotkeys/hold_release_tests.rs"]
+mod hold_release_tests;
 
 #[cfg(test)]
 mod tests {

@@ -35,8 +35,9 @@ pub enum Control {
     /// matcher, synthesizing `Released` for any active trigger.
     ReEnable,
     /// The event source returned without a stop request (sent by the engine's
-    /// source-thread wrapper, not by backends): reset the matcher like
-    /// `ReEnable`, then tell the host so it can restart the engine.
+    /// source-thread wrapper, not by backends): tell the host, so it can end
+    /// holds the dead source can no longer release and restart the engine,
+    /// then reset the matcher like `ReEnable`.
     SourceExited,
     /// Swap the binding set.
     SetBindings(Vec<(TriggerId, Trigger)>),
@@ -721,9 +722,11 @@ impl TriggerEngine {
                             }
                         }
                         Msg::Control(Control::ReEnable) => matcher.reset(&mut filtered),
+                        // The host hears of the exit first, so it can end what
+                        // the dead source held before the reset releases it.
                         Msg::Control(Control::SourceExited) => {
-                            matcher.reset(&mut filtered);
                             on_source_exited(epoch);
+                            matcher.reset(&mut filtered);
                         }
                         Msg::Control(Control::ChordMatched) => {
                             log::debug!("keytrigger: configured chord matched at the hook");
@@ -1160,6 +1163,70 @@ mod tests {
             raw(NamedKey::J, None, false),
             raw(NamedKey::MetaLeft, Some(Side::Left), false),
         ]
+    }
+
+    /// When told to, presses right Alt and returns as a dead hook or pump would.
+    struct PressThenExit {
+        go: Mutex<Option<mpsc::Receiver<()>>>,
+    }
+
+    impl KeyEventSource for PressThenExit {
+        fn run(&self, tx: Sender<Msg>, ready: ReadySignal, _c: Arc<ArcSwap<ConsumeSet>>) {
+            ready.ok();
+            if let Some(go) = self.go.lock().take() {
+                let _ = go.recv();
+            }
+            let _ = tx.send(raw(NamedKey::AltRight, Some(Side::Right), true));
+        }
+        fn request_stop(&self) {}
+    }
+
+    #[test]
+    fn a_dead_source_is_reported_before_its_held_triggers_are_released() {
+        let engine = TriggerEngine::new();
+        engine.set_bindings(vec![(
+            "hold".into(),
+            Trigger::ModifierHold {
+                modifier: Modifier::Alt,
+                side: Side::Right,
+            },
+        )]);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (go_tx, go_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let on_event = {
+            let seen = Arc::clone(&seen);
+            move |event: TriggerEvent| {
+                seen.lock().push(format!("{:?}", event.phase));
+                if event.phase == KeyPhase::Released {
+                    let _ = done_tx.send(());
+                }
+            }
+        };
+        let exited = Arc::clone(&seen);
+        let outcome = {
+            let _lifecycle = engine.lifecycle.lock();
+            engine
+                .start_locked(
+                    &mut || true,
+                    Arc::new(PressThenExit {
+                        go: Mutex::new(Some(go_rx)),
+                    }),
+                    on_event,
+                    EngineCallbacks {
+                        on_source_exited: Box::new(move |_| exited.lock().push("exited".into())),
+                        ..EngineCallbacks::default()
+                    },
+                )
+                .expect("admitted")
+        };
+        outcome.result.expect("start");
+        go_tx.send(()).expect("press and exit");
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("released after the exit");
+        engine.stop();
+        assert_eq!(*seen.lock(), vec!["Pressed", "exited", "Released"]);
     }
 
     #[test]

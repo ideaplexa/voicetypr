@@ -488,8 +488,7 @@ pub async fn set_primary_recording_shortcut(
     })?;
     let app_state = app.state::<AppState>();
     sync_runtime_recording_mode(&app_state, &written.recording_mode);
-    crate::trigger::engine_host::rebuild_engine_bindings(&app);
-    clear_active_custom_shortcut_state(&app_state);
+    rebuild_after_shortcut_save(&app);
     if let Err(error) = crate::commands::settings::update_tray_menu(app.clone()).await {
         log::warn!("Failed to update tray menu after primary shortcut change: {error}");
     }
@@ -522,10 +521,7 @@ pub fn update_shortcut_settings(
     };
 
     // Apply after the settings commit so runtime state reflects the durable source of truth.
-    crate::trigger::engine_host::rebuild_engine_bindings(&app);
-
-    let app_state = app.state::<AppState>();
-    clear_active_custom_shortcut_state(&app_state);
+    rebuild_after_shortcut_save(&app);
 
     // Notify the frontend so an in-session binding change refreshes the in-app
     // bare-modifier fallback (and any other shortcut-derived state) without an
@@ -1129,13 +1125,55 @@ fn allows_single_key(binding: &ShortcutBinding) -> bool {
     binding.allow_risky_combo
 }
 
-fn clear_active_custom_shortcut_state(app_state: &AppState) {
-    if let Ok(mut active_holds) = app_state.active_custom_hold_bindings.lock() {
-        active_holds.clear();
+/// Rebuild after a shortcut save without orphaning a key that is still held.
+/// The rebuild ends holds of removed or changed bindings itself; a hold of an
+/// unchanged binding keeps its owner, so the user's key-up still stops the
+/// take normally. Owners of ids no longer installed are dropped, and a live
+/// hold left with none ends without its key-up.
+fn rebuild_after_shortcut_save<R: crate::commands::recording_runtime::RecordingRuntime>(
+    app: &AppHandle<R>,
+) {
+    let generation = crate::commands::audio::current_recording_generation();
+    crate::trigger::engine_host::rebuild_engine_bindings(app);
+    let app_state = app.state::<AppState>();
+    if let Some(take) = forget_uninstalled_shortcut_owners(&app_state, generation) {
+        if let Some(app) = R::native(app) {
+            crate::recording::hotkeys::stop_take_without_post_roll(app, take);
+        }
     }
-    if let Ok(mut active_pressed) = app_state.active_custom_pressed_bindings.lock() {
-        active_pressed.clear();
+}
+
+/// Drops hold and press owners whose binding is no longer installed. When that
+/// leaves a live hold with no owner, it ends as [`end_hold_without_key_up`]
+/// says and the take to stop is returned.
+///
+/// [`end_hold_without_key_up`]: crate::recording::hotkeys::end_hold_without_key_up
+fn forget_uninstalled_shortcut_owners(app_state: &AppState, generation: u64) -> Option<u64> {
+    let installed: HashSet<String> = app_state
+        .engine_bindings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|binding| binding.id.clone())
+        .collect();
+    app_state
+        .active_custom_pressed_bindings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|id| installed.contains(id));
+    let orphaned = {
+        let mut holds = app_state
+            .active_custom_hold_bindings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let was_held = !holds.is_empty();
+        holds.retain(|id| installed.contains(id));
+        was_held && holds.is_empty()
+    };
+    if !orphaned {
+        return None;
     }
+    crate::recording::hotkeys::end_hold_without_key_up(app_state, generation)
 }
 
 fn shortcut_action_definitions() -> Vec<ShortcutActionDefinition> {
