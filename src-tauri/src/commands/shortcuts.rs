@@ -831,6 +831,15 @@ pub(crate) fn load_shortcut_settings<R: tauri::Runtime>(
     Ok(settings)
 }
 
+/// How many stored shortcut rows this version cannot read.
+pub(crate) fn stored_unreadable_rows<R: tauri::Runtime>(app: &AppHandle<R>) -> usize {
+    app.store("settings")
+        .ok()
+        .and_then(|store| store.get(SHORTCUT_BINDINGS_KEY))
+        .and_then(|value| decode_shortcut_settings_value(value).ok())
+        .map_or(0, |loaded| loaded.unreadable_rows)
+}
+
 /// Reads the bindings without writing anything, for callers that already hold
 /// the recording-keys writer lock.
 pub(crate) fn read_shortcut_settings<R: tauri::Runtime>(
@@ -881,19 +890,34 @@ pub(crate) struct LoadedShortcutSettings {
     pub settings: ShortcutSettings,
     pub migrated_tap_bindings: bool,
     pub dropped_unknown_actions: bool,
+    /// Stored rows this version cannot read; left out so the rest still record.
+    pub unreadable_rows: usize,
 }
 
 pub(crate) fn decode_shortcut_settings_value(
     mut raw: serde_json::Value,
 ) -> Result<LoadedShortcutSettings, String> {
     let migrated_tap_bindings = migrate_legacy_tap_bindings(&mut raw);
-    let settings_value = if raw.is_array() {
-        serde_json::json!({ "bindings": raw })
+    let rows = if raw.is_array() {
+        raw.as_array()
     } else {
-        raw
+        raw.get("bindings").and_then(serde_json::Value::as_array)
     };
-    let mut settings: ShortcutSettings = serde_json::from_value(settings_value)
-        .map_err(|e| format!("Failed to parse shortcut settings: {}", e))?;
+    let mut unreadable_rows = 0;
+    let mut settings = match rows {
+        Some(rows) => ShortcutSettings {
+            bindings: rows
+                .iter()
+                .filter_map(|row| {
+                    let binding = serde_json::from_value::<ShortcutBinding>(row.clone()).ok();
+                    unreadable_rows += usize::from(binding.is_none());
+                    binding
+                })
+                .collect(),
+        },
+        None => serde_json::from_value(raw)
+            .map_err(|e| format!("Failed to parse shortcut settings: {}", e))?,
+    };
     let original_len = settings.bindings.len();
     settings
         .bindings
@@ -904,6 +928,7 @@ pub(crate) fn decode_shortcut_settings_value(
         settings,
         migrated_tap_bindings,
         dropped_unknown_actions,
+        unreadable_rows,
     })
 }
 

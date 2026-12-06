@@ -1,10 +1,14 @@
 //! What a stored recording shortcut becomes when an older version's settings
 //! are opened by this one: each shape any 1.x, 2.0.x or 2.1 beta could write,
 //! loaded through the real startup path (rebuild from the store, then the
-//! shortcut screen's first read), and what records afterwards.
+//! shortcut screen's first read), what records afterwards, and what the
+//! rebuild reports as unusable.
 
 use super::rebuild_engine_bindings;
-use crate::commands::shortcuts::{effective_primary, load_shortcut_settings, FALLBACK_PRIMARY};
+use crate::commands::shortcuts::{
+    effective_primary, load_shortcut_settings, stored_unreadable_rows, FALLBACK_PRIMARY,
+};
+use crate::trigger::validity::{StoredShortcutReport, Unusable};
 use crate::AppState;
 use serde_json::{json, Value};
 use tauri::Manager;
@@ -17,21 +21,22 @@ enum After {
     Combo(&'static str),
     /// The stored lone-modifier row records.
     LoneModifier(&'static str),
-    /// The stored shortcut is not installed; the default combo records instead,
-    /// and nothing but a log line says so.
-    SilentFallback,
-    /// Nothing records: the stored list cannot be read at all.
-    NothingRecords,
+    /// The stored shortcut is not installed; the default combo records instead.
+    Fallback,
 }
 
 struct Case {
     name: &'static str,
     hotkey: Option<&'static str>,
+    ptt_hotkey: Option<&'static str>,
     recording_mode: &'static str,
     bindings: Value,
     after: After,
     /// Ids of stored rows still installed besides the primary.
     also_installed: &'static [&'static str],
+    /// What the rebuild reports: the primary combo's problem, unusable rows by
+    /// reason, and unreadable rows.
+    report: (Option<Unusable>, Option<Unusable>, Vec<Unusable>, usize),
 }
 
 fn app(dir: &std::path::Path) -> tauri::App<tauri::test::MockRuntime> {
@@ -74,70 +79,87 @@ fn every_stored_shortcut_shape_after_an_upgrade() {
     let cases = vec![
         Case {
             name: "1.x/2.0 combo",
+            ptt_hotkey: None,
             hotkey: Some("CommandOrControl+Shift+Space"),
             recording_mode: "toggle",
             bindings: json!([]),
             after: After::Combo("CommandOrControl+Shift+Space"),
             also_installed: &[],
+            report: (None, None, vec![], 0),
         },
         Case {
             name: "1.x combo in loose spelling",
+            ptt_hotkey: None,
             hotkey: Some("cmd+shift+space"),
             recording_mode: "push_to_talk",
             bindings: json!([]),
             after: After::Combo("cmd+shift+space"),
             also_installed: &[],
+            report: (None, None, vec![], 0),
         },
         Case {
             name: "2.0 safe single key",
+            ptt_hotkey: None,
             hotkey: Some("F13"),
             recording_mode: "toggle",
             bindings: json!([]),
             after: After::Combo("F13"),
             also_installed: &[],
+            report: (None, None, vec![], 0),
         },
         Case {
             name: "combo whose key the engine maps on one platform only",
+            ptt_hotkey: None,
             hotkey: Some("Shift+NumpadEnter"),
             recording_mode: "toggle",
             bindings: json!([]),
             after: After::Combo("Shift+NumpadEnter"),
             also_installed: &[],
+            report: (None, None, vec![], 0),
         },
         Case {
             name: "1.x/2.0.0-2.0.4 combo with a key the engine cannot install",
+            ptt_hotkey: None,
             hotkey: Some("Alt+CapsLock"),
             recording_mode: "toggle",
             bindings: json!([]),
-            after: After::SilentFallback,
+            after: After::Fallback,
             also_installed: &[],
+            report: (Some(Unusable::UnsupportedKey), None, vec![], 0),
         },
         Case {
             name: "1.x combo with a system key",
+            ptt_hotkey: None,
             hotkey: Some("Control+PrintScreen"),
             recording_mode: "toggle",
             bindings: json!([]),
-            after: After::SilentFallback,
+            after: After::Fallback,
             also_installed: &[],
+            report: (Some(Unusable::UnsupportedKey), None, vec![], 0),
         },
         Case {
             name: "1.x combo with a media key",
+            ptt_hotkey: None,
             hotkey: Some("CommandOrControl+MediaPlayPause"),
             recording_mode: "toggle",
             bindings: json!([]),
-            after: After::SilentFallback,
+            after: After::Fallback,
             also_installed: &[],
+            report: (Some(Unusable::UnsupportedKey), None, vec![], 0),
         },
         Case {
             name: "modifier-only combo",
+            ptt_hotkey: None,
             hotkey: Some("Control+Shift"),
             recording_mode: "toggle",
             bindings: json!([]),
-            after: After::SilentFallback,
+            after: After::Fallback,
             also_installed: &[],
+            report: (Some(Unusable::UnsupportedKey), None, vec![], 0),
         },
         Case {
             name: "2.0 onboarding hold a modifier (left Control)",
+            ptt_hotkey: None,
             hotkey: Some(""),
             recording_mode: "push_to_talk",
             bindings: json!([lone(
@@ -150,9 +172,11 @@ fn every_stored_shortcut_shape_after_an_upgrade() {
             )]),
             after: After::LoneModifier(ONBOARDING),
             also_installed: &[],
+            report: (None, None, vec![], 0),
         },
         Case {
             name: "2.0 onboarding tap a modifier (right Alt)",
+            ptt_hotkey: None,
             hotkey: Some(""),
             recording_mode: "toggle",
             bindings: json!([lone(
@@ -165,9 +189,11 @@ fn every_stored_shortcut_shape_after_an_upgrade() {
             )]),
             after: After::LoneModifier(ONBOARDING),
             also_installed: &[],
+            report: (None, None, vec![], 0),
         },
         Case {
             name: "2.0 onboarding hold Meta, either side",
+            ptt_hotkey: None,
             hotkey: Some(""),
             recording_mode: "push_to_talk",
             bindings: json!([lone(
@@ -180,9 +206,11 @@ fn every_stored_shortcut_shape_after_an_upgrade() {
             )]),
             after: After::LoneModifier(ONBOARDING),
             also_installed: &[],
+            report: (None, None, vec![], 0),
         },
         Case {
             name: "2.0.0 double tap, converted to a tap",
+            ptt_hotkey: None,
             hotkey: Some(""),
             recording_mode: "toggle",
             bindings: json!([{
@@ -198,9 +226,11 @@ fn every_stored_shortcut_shape_after_an_upgrade() {
             }]),
             after: After::LoneModifier(ONBOARDING),
             also_installed: &[],
+            report: (None, None, vec![], 0),
         },
         Case {
             name: "hold a modifier stored with the press trigger",
+            ptt_hotkey: None,
             hotkey: Some(""),
             recording_mode: "push_to_talk",
             bindings: json!([lone(
@@ -211,11 +241,13 @@ fn every_stored_shortcut_shape_after_an_upgrade() {
                 "control",
                 "left"
             )]),
-            after: After::SilentFallback,
+            after: After::Fallback,
             also_installed: &[],
+            report: (None, None, vec![Unusable::Malformed], 0),
         },
         Case {
             name: "hold a modifier stored as a toggle",
+            ptt_hotkey: None,
             hotkey: Some(""),
             recording_mode: "toggle",
             bindings: json!([lone(
@@ -226,11 +258,13 @@ fn every_stored_shortcut_shape_after_an_upgrade() {
                 "control",
                 "left"
             )]),
-            after: After::SilentFallback,
+            after: After::Fallback,
             also_installed: &[],
+            report: (None, None, vec![Unusable::Malformed], 0),
         },
         Case {
             name: "lone-modifier row without its modifier",
+            ptt_hotkey: None,
             hotkey: Some(""),
             recording_mode: "push_to_talk",
             bindings: json!([{
@@ -242,26 +276,40 @@ fn every_stored_shortcut_shape_after_an_upgrade() {
                 "allow_risky_combo": false,
                 "trigger_kind": "modifier_hold",
             }]),
-            after: After::SilentFallback,
+            after: After::Fallback,
             also_installed: &[],
+            report: (None, None, vec![Unusable::Malformed], 0),
         },
         Case {
             name: "a row naming a modifier this version does not know",
+            ptt_hotkey: None,
             hotkey: Some(""),
             recording_mode: "push_to_talk",
-            bindings: json!([lone(
-                ONBOARDING,
-                "modifier_hold",
-                "hold_to_record",
-                "hold",
-                "fn",
-                "left"
-            )]),
-            after: After::NothingRecords,
+            bindings: json!([
+                lone(
+                    ONBOARDING,
+                    "modifier_hold",
+                    "hold_to_record",
+                    "hold",
+                    "fn",
+                    "left"
+                ),
+                lone(
+                    "my-extra",
+                    "modifier_hold",
+                    "hold_to_record",
+                    "hold",
+                    "shift",
+                    "right"
+                ),
+            ]),
+            after: After::LoneModifier("my-extra"),
             also_installed: &[],
+            report: (None, None, vec![], 1),
         },
         Case {
             name: "combo and an enabled onboarding row both stored",
+            ptt_hotkey: None,
             hotkey: Some("Alt+Space"),
             recording_mode: "toggle",
             bindings: json!([lone(
@@ -274,9 +322,11 @@ fn every_stored_shortcut_shape_after_an_upgrade() {
             )]),
             after: After::Combo("Alt+Space"),
             also_installed: &[],
+            report: (None, None, vec![], 0),
         },
         Case {
             name: "extra lone-modifier shortcut beside the combo",
+            ptt_hotkey: None,
             hotkey: Some("Alt+Space"),
             recording_mode: "toggle",
             bindings: json!([lone(
@@ -289,14 +339,27 @@ fn every_stored_shortcut_shape_after_an_upgrade() {
             )]),
             after: After::Combo("Alt+Space"),
             also_installed: &["my-extra"],
+            report: (None, None, vec![], 0),
+        },
+        Case {
+            name: "separate push-to-talk key the engine cannot install",
+            ptt_hotkey: Some("Alt+CapsLock"),
+            hotkey: Some("Alt+Space"),
+            recording_mode: "push_to_talk",
+            bindings: json!([]),
+            after: After::Combo("Alt+Space"),
+            also_installed: &[],
+            report: (None, Some(Unusable::UnsupportedKey), vec![], 0),
         },
         Case {
             name: "no hotkey ever stored",
+            ptt_hotkey: None,
             hotkey: None,
             recording_mode: "toggle",
             bindings: json!([]),
             after: After::Combo(FALLBACK_PRIMARY),
             also_installed: &[],
+            report: (None, None, vec![], 0),
         },
     ];
 
@@ -308,10 +371,30 @@ fn every_stored_shortcut_shape_after_an_upgrade() {
             store.set("hotkey", json!(hotkey));
         }
         store.set("recording_mode", json!(case.recording_mode));
+        if let Some(ptt) = case.ptt_hotkey {
+            store.set("ptt_hotkey", json!(ptt));
+            store.set("use_different_ptt_key", json!(true));
+        }
         store.set("shortcut_bindings", case.bindings.clone());
 
         rebuild_engine_bindings(app.handle());
         let installed = installed(&app);
+        let keys = crate::trigger::policy::read_recording_keys(app.handle()).unwrap();
+        let report = StoredShortcutReport::of(&keys, stored_unreadable_rows(app.handle()));
+        let (primary, push_to_talk, rows, unreadable_rows) = case.report;
+        assert_eq!(report.primary, primary, "{}", case.name);
+        assert_eq!(report.push_to_talk, push_to_talk, "{}", case.name);
+        assert_eq!(
+            report
+                .rows
+                .iter()
+                .map(|(_, unusable)| *unusable)
+                .collect::<Vec<_>>(),
+            rows,
+            "{}",
+            case.name
+        );
+        assert_eq!(report.unreadable_rows, unreadable_rows, "{}", case.name);
         let loaded = load_shortcut_settings(app.handle());
         let hotkey = case.hotkey.unwrap_or(FALLBACK_PRIMARY);
 
@@ -334,7 +417,7 @@ fn every_stored_shortcut_shape_after_an_upgrade() {
                 assert!(installed.contains(&id.to_string()), "{}", case.name);
                 assert!(!installed.contains(&"primary".to_string()), "{}", case.name);
             }
-            After::SilentFallback => {
+            After::Fallback => {
                 let shown =
                     effective_primary(hotkey, case.recording_mode, &loaded.unwrap().bindings);
                 assert_eq!(
@@ -351,10 +434,9 @@ fn every_stored_shortcut_shape_after_an_upgrade() {
                     case.name
                 );
             }
-            After::NothingRecords => {
-                assert!(loaded.is_err(), "{}", case.name);
-                assert!(installed.is_empty(), "{}: {installed:?}", case.name);
-            }
+        }
+        if case.ptt_hotkey.is_some() {
+            assert!(!installed.contains(&"ptt".to_string()), "{}", case.name);
         }
         for id in case.also_installed {
             assert!(installed.contains(&id.to_string()), "{}: {id}", case.name);

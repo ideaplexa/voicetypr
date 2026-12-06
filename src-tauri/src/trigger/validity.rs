@@ -61,6 +61,93 @@ pub(crate) fn persisted_shortcut_status(shortcut: StoredShortcut<'_>) -> Result<
     }
 }
 
+/// The stored recording shortcuts that cannot record, as the engine rebuild
+/// found them. Kept for the screens that tell the user.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct StoredShortcutReport {
+    /// The primary combo, when one is stored and cannot record.
+    pub primary: Option<Unusable>,
+    /// The separate push-to-talk combo, when it is in use and cannot record.
+    pub push_to_talk: Option<Unusable>,
+    /// Enabled rows of the shortcut list that cannot record, by id.
+    pub rows: Vec<(String, Unusable)>,
+    /// Stored rows this version cannot read at all.
+    pub unreadable_rows: usize,
+}
+
+impl StoredShortcutReport {
+    pub(crate) fn of(keys: &crate::trigger::policy::RecordingKeys, unreadable_rows: usize) -> Self {
+        let combo =
+            |shortcut: &str| persisted_shortcut_status(StoredShortcut::Combo(shortcut)).err();
+        let push_to_talk = keys
+            .ptt_hotkey
+            .as_deref()
+            .filter(|ptt| {
+                keys.recording_mode == "push_to_talk"
+                    && keys.use_different_ptt_key
+                    && !ptt.trim().is_empty()
+            })
+            .and_then(combo);
+        Self {
+            primary: (!keys.hotkey.trim().is_empty())
+                .then(|| combo(&keys.hotkey))
+                .flatten(),
+            push_to_talk,
+            rows: keys
+                .bindings
+                .iter()
+                .filter(|binding| binding.enabled)
+                .filter_map(|binding| {
+                    persisted_shortcut_status(StoredShortcut::Binding(binding))
+                        .err()
+                        .map(|unusable| (binding.id.clone(), unusable))
+                })
+                .collect(),
+            unreadable_rows,
+        }
+    }
+
+    fn is_clean(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+static LAST_REPORT: std::sync::Mutex<Option<StoredShortcutReport>> = std::sync::Mutex::new(None);
+
+/// Keeps the rebuild's report and logs it once when it changes: counts and
+/// reasons only, never a shortcut.
+pub(crate) fn record(report: StoredShortcutReport) {
+    let mut last = LAST_REPORT.lock().unwrap_or_else(|e| e.into_inner());
+    if last.as_ref() == Some(&report) {
+        return;
+    }
+    let changed_from_clean = last.as_ref().is_none_or(StoredShortcutReport::is_clean);
+    let label = |unusable: Option<Unusable>| unusable.map_or("none", Unusable::label);
+    let summary = (!report.is_clean() || !changed_from_clean).then(|| {
+        format!(
+            "keytrigger: stored shortcuts not usable: primary={} push_to_talk={} rows={} unreadable_rows={}",
+            label(report.primary),
+            label(report.push_to_talk),
+            report.rows.len(),
+            report.unreadable_rows
+        )
+    });
+    *last = Some(report);
+    drop(last);
+    if let Some(summary) = summary {
+        log::warn!("{summary}");
+    }
+}
+
+/// The last report the engine rebuild recorded.
+#[allow(dead_code)]
+pub(crate) fn last_report() -> Option<StoredShortcutReport> {
+    LAST_REPORT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
 /// Whether a stored row can record (an enabled row that passes the check).
 pub(crate) fn binding_is_usable(binding: &ShortcutBinding) -> bool {
     persisted_shortcut_status(StoredShortcut::Binding(binding)).is_ok()

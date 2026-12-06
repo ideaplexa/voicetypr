@@ -168,6 +168,10 @@ fn rebuild_bindings<R: RecordingRuntime>(app: &AppHandle<R>, generation: Option<
         RecordingMode::Toggle
     };
     let escape_cancel_active = escape_cancel_eligible(crate::get_recording_state(app));
+    crate::trigger::validity::record(crate::trigger::validity::StoredShortcutReport::of(
+        &keys,
+        crate::commands::shortcuts::stored_unreadable_rows(app),
+    ));
 
     let (bindings, stale_index) = plan_engine_bindings(
         &keys.bindings,
@@ -235,9 +239,9 @@ fn plan_engine_bindings(
 ) -> (Vec<ShortcutBinding>, Option<usize>) {
     // Persisted bindings may predate current validation rules; the update/save
     // path rejects them, but at startup we read straight from the store. Skip
-    // (and warn) any enabled binding that fails per-binding validation so it is
-    // not installed into the engine. At minimum this excludes a custom combo
-    // that resolves to bare `SingleKey(Escape)` — Escape is reserved for the
+    // any enabled binding `persisted_shortcut_status` rejects so it is not
+    // installed (the rebuild reports them once). At minimum this excludes a
+    // custom combo that resolves to bare `SingleKey(Escape)`, reserved for the
     // synthesized `escape-cancel`. The synthesized escape-cancel/primary/ptt
     // ids are appended below and bypass this gate.
     let installable: Vec<(usize, &ShortcutBinding)> = persisted
@@ -247,19 +251,7 @@ fn plan_engine_bindings(
             if !binding.enabled {
                 return false;
             }
-            match crate::trigger::validity::persisted_shortcut_status(
-                crate::trigger::validity::StoredShortcut::Binding(binding),
-            ) {
-                Ok(()) => true,
-                Err(unusable) => {
-                    log::warn!(
-                        "keytrigger: skipping persisted binding '{}' at rebuild: {}",
-                        binding.id,
-                        unusable.label()
-                    );
-                    false
-                }
-            }
+            crate::trigger::validity::binding_is_usable(binding)
         })
         .collect();
 
@@ -322,12 +314,16 @@ fn plan_engine_bindings(
 
     if recording_mode == RecordingMode::PushToTalk && use_different_ptt_key {
         if let Some(ptt_hotkey) = ptt_hotkey.filter(|value| !value.trim().is_empty()) {
+            let usable = crate::trigger::validity::persisted_shortcut_status(
+                crate::trigger::validity::StoredShortcut::Combo(ptt_hotkey),
+            )
+            .is_ok();
             // A hold key equal to the primary is just the primary (already Hold).
             let same_as_primary = bindings.iter().any(|binding| {
                 binding.id == "primary"
                     && crate::trigger::mapping::same_shortcut(&binding.shortcut, ptt_hotkey)
             });
-            if !same_as_primary {
+            if usable && !same_as_primary {
                 bindings.push(ShortcutBinding {
                     id: "ptt".to_string(),
                     action: ShortcutAction::HoldToRecord,
