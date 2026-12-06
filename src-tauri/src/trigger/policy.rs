@@ -13,9 +13,8 @@ use crate::commands::key_normalizer::{
     validate_key_combination_allowing_safe_single_key,
 };
 use crate::commands::shortcuts::{
-    read_shortcut_settings, validate_shortcut_settings, ExistingShortcutStrings, ModifierKind,
-    ShortcutAction, ShortcutBinding, ShortcutSettings, SideKind, TriggerKind, FALLBACK_PRIMARY,
-    SHORTCUT_BINDINGS_KEY,
+    read_shortcut_settings, ExistingShortcutStrings, ModifierKind, ShortcutAction, ShortcutBinding,
+    ShortcutSettings, SideKind, TriggerKind, FALLBACK_PRIMARY, SHORTCUT_BINDINGS_KEY,
 };
 
 const WINDOWS_LONE_MODIFIER: &str =
@@ -282,7 +281,8 @@ fn settle_recording_keys(
                 .cloned()
         })
         .collect();
-    let prepared = validate_shortcut_settings(
+    let unchanged: Vec<bool> = kept.iter().map(Option::is_some).collect();
+    let prepared = crate::commands::shortcuts::validate_shortcut_settings_keeping(
         ShortcutSettings {
             bindings: next.bindings.clone(),
         },
@@ -290,6 +290,7 @@ fn settle_recording_keys(
             primary_hotkey: Some(next.hotkey.clone()),
             ptt_hotkey: next.active_ptt().map(str::to_string),
         },
+        &unchanged,
     )?;
     let next = RecordingKeys {
         bindings: prepared

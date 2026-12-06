@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use keytrigger::KeyPhase;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -341,10 +341,9 @@ fn replace_primary(
     if let Some(binding) = captured_index.and_then(|index| next.bindings.get_mut(index)) {
         binding.enabled = false;
     }
-    // Rows that can't record are turned off, as the notice said; one on Escape
-    // too, which never records and would refuse every save.
+    // Rows the notice reported as lost are turned off; it said so.
     for binding in &mut next.bindings {
-        if binding.enabled && !crate::trigger::validity::binding_is_usable(binding) {
+        if binding.enabled && crate::trigger::validity::row_lost(binding).is_some() {
             binding.enabled = false;
         }
     }
@@ -696,19 +695,33 @@ pub async fn toggle_ai_formatting(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 pub fn validate_shortcut_settings(
     settings: ShortcutSettings,
     existing: &ExistingShortcutStrings,
 ) -> Result<ShortcutSettings, String> {
-    prepare_shortcut_settings(settings, existing)
+    prepare_shortcut_settings(settings, existing, &[])
+        .map(|prepared| ShortcutSettings { bindings: prepared })
+}
+
+/// Like [`validate_shortcut_settings`], where `unchanged[i]` marks the i-th
+/// known-action row as saved exactly as before: two such rows on one key were
+/// both saved already, so they don't block saving something else.
+pub(crate) fn validate_shortcut_settings_keeping(
+    settings: ShortcutSettings,
+    existing: &ExistingShortcutStrings,
+    unchanged: &[bool],
+) -> Result<ShortcutSettings, String> {
+    prepare_shortcut_settings(settings, existing, unchanged)
         .map(|prepared| ShortcutSettings { bindings: prepared })
 }
 
 fn prepare_shortcut_settings(
     settings: ShortcutSettings,
     existing: &ExistingShortcutStrings,
+    unchanged: &[bool],
 ) -> Result<Vec<ShortcutBinding>, String> {
-    let mut seen_enabled = HashSet::new();
+    let mut seen_enabled = HashMap::new();
     let primary = existing
         .primary_hotkey
         .as_deref()
@@ -740,6 +753,7 @@ fn prepare_shortcut_settings(
         if binding.action == ShortcutAction::Unknown {
             continue;
         }
+        let kept = unchanged.get(prepared.len()).copied().unwrap_or(false);
 
         let sanitized = ShortcutBinding {
             id: binding.id.trim().to_string(),
@@ -753,6 +767,7 @@ fn prepare_shortcut_settings(
                 primary.as_deref(),
                 ptt.as_deref(),
                 &mut seen_enabled,
+                kept,
             )?;
         }
         prepared.push(sanitized);
@@ -794,15 +809,22 @@ fn prepare_enabled_shortcut(
     binding: &ShortcutBinding,
     primary: Option<&str>,
     ptt: Option<&str>,
-    seen_enabled: &mut HashSet<String>,
+    seen_enabled: &mut HashMap<String, bool>,
+    kept: bool,
 ) -> Result<(), String> {
     if binding.trigger_kind != TriggerKind::Combo {
-        crate::trigger::mapping::validate(binding)?;
+        if !kept {
+            crate::trigger::mapping::validate(binding)?;
+        }
         return Ok(());
     }
 
-    validate_enabled_binding(binding)?;
-    crate::trigger::mapping::validate(binding)?;
+    // A row saved exactly as before keeps working as it does; only its clash
+    // with what changes now (the primary, push-to-talk or another row) counts.
+    if !kept {
+        validate_enabled_binding(binding)?;
+        crate::trigger::mapping::validate(binding)?;
+    }
 
     let normalized = normalize_shortcut_keys(&binding.shortcut);
     // Dedup/collision on the RESOLVED trigger, not the raw string: on Windows
@@ -822,14 +844,17 @@ fn prepare_enabled_shortcut(
             binding.shortcut
         ));
     }
-    if !seen_enabled.insert(dedup_key) {
+    if let Some(seen_kept) = seen_enabled.insert(dedup_key, kept) {
+        if kept && seen_kept {
+            return Ok(());
+        }
         return Err(format!(
             "Duplicate enabled shortcut binding: {}",
             binding.shortcut
         ));
     }
 
-    if normalized == "Escape" {
+    if normalized == "Escape" && !kept {
         return Err("Escape is reserved for recording cancellation".to_string());
     }
 
@@ -1281,7 +1306,7 @@ mod primary_replacement_tests {
                 ShortcutBinding {
                     id: "cancel".into(),
                     action: ShortcutAction::CancelRecording,
-                    shortcut: "Control+Shift+Period".into(),
+                    shortcut: "Escape".into(),
                     trigger: ShortcutTrigger::Pressed,
                     enabled: true,
                     allow_risky_combo: false,

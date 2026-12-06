@@ -832,3 +832,79 @@ fn a_stored_row_on_escape_does_not_block_choosing_a_shortcut() {
     save_primary(&app, "Control+Shift+K").unwrap();
     assert_eq!(status(&app), ShortcutStatus::Usable);
 }
+
+#[test]
+fn usable_saved_rows_do_not_block_choosing_a_shortcut() {
+    let row = |id: &str, shortcut: &str| {
+        json!({
+            "id": id,
+            "action": "open_dashboard",
+            "shortcut": shortcut,
+            "trigger": "pressed",
+            "enabled": true,
+            "allow_risky_combo": true,
+            "trigger_kind": "combo",
+            "modifier": null,
+        })
+    };
+    let cases = [
+        (
+            "a row stored as a literal space",
+            json!([row("space", " ")]),
+        ),
+        (
+            "two saved rows on one key",
+            json!([
+                row("first", "Control+Shift+J"),
+                row("second", "Control+Shift+J")
+            ]),
+        ),
+    ];
+    for (name, bindings) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path());
+        let store = app.store("settings").unwrap();
+        store.set("hotkey", json!("Alt+CapsLock"));
+        store.set(SHORTCUT_BINDINGS_KEY, bindings.clone());
+        rebuild_engine_bindings(app.handle());
+        assert!(!matches!(status(&app), ShortcutStatus::Usable), "{name}");
+
+        save_primary(&app, "Control+Shift+K").unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(status(&app), ShortcutStatus::Usable, "{name}");
+        let kept = crate::trigger::policy::read_recording_keys(app.handle()).unwrap();
+        assert!(
+            kept.bindings.iter().all(|binding| binding.enabled),
+            "{name}: usable rows stay on"
+        );
+    }
+}
+
+#[test]
+fn a_new_row_on_the_key_of_a_saved_row_is_still_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    let row: crate::commands::shortcuts::ShortcutBinding = serde_json::from_value(json!({
+        "id": "first",
+        "action": "open_dashboard",
+        "shortcut": "Control+Shift+J",
+        "trigger": "pressed",
+        "enabled": true,
+        "allow_risky_combo": false,
+        "trigger_kind": "combo",
+        "modifier": null,
+    }))
+    .unwrap();
+    let add = |id: &str| {
+        crate::trigger::policy::write_recording_keys(app.handle(), |saved| {
+            let mut next = saved.clone();
+            next.bindings
+                .push(crate::commands::shortcuts::ShortcutBinding {
+                    id: id.to_string(),
+                    ..row.clone()
+                });
+            Ok(next)
+        })
+    };
+    add("first").unwrap();
+    assert!(add("second").is_err());
+}
