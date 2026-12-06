@@ -908,3 +908,45 @@ fn a_new_row_on_the_key_of_a_saved_row_is_still_refused() {
     add("first").unwrap();
     assert!(add("second").is_err());
 }
+
+#[test]
+fn a_saved_row_vouches_for_one_copy_and_counts_as_stored() {
+    let row = |id: &str, shortcut: &str| -> crate::commands::shortcuts::ShortcutBinding {
+        serde_json::from_value(json!({
+            "id": id,
+            "action": "open_dashboard",
+            "shortcut": shortcut,
+            "trigger": "pressed",
+            "enabled": true,
+            "allow_risky_combo": true,
+            "trigger_kind": "combo",
+            "modifier": null,
+        }))
+        .unwrap()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    let store = app.store("settings").unwrap();
+    store.set(
+        SHORTCUT_BINDINGS_KEY,
+        json!([row("saved", "Control+Shift+J"), row("space", " ")]),
+    );
+    let write = |bindings: Vec<crate::commands::shortcuts::ShortcutBinding>| {
+        crate::trigger::policy::write_recording_keys(app.handle(), |saved| {
+            let mut next = saved.clone();
+            next.bindings.extend(bindings);
+            Ok(next)
+        })
+    };
+    assert!(
+        write(vec![row("saved", "Control+Shift+J")]).is_err(),
+        "a second copy of a saved row is checked like a new one"
+    );
+    let single_keys: Vec<_> = (13..=17)
+        .map(|n| row(&format!("f{n}"), &format!("F{n}")))
+        .collect();
+    assert!(
+        write(single_keys).unwrap_err().contains("at most"),
+        "the saved space row counts toward the single-key limit"
+    );
+}

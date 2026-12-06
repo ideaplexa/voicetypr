@@ -269,15 +269,19 @@ fn settle_recording_keys(
     saved: &RecordingKeys,
     platform: Platform,
 ) -> Result<RecordingKeys, String> {
+    // Each saved row vouches for at most one submitted row.
+    let mut unclaimed: Vec<Option<&ShortcutBinding>> = saved.bindings.iter().map(Some).collect();
     let kept: Vec<Option<ShortcutBinding>> = next
         .bindings
         .iter()
         .filter(|binding| binding.action != ShortcutAction::Unknown)
         .map(|binding| {
-            saved
-                .bindings
-                .iter()
-                .find(|stored| stored.id == binding.id && *stored == binding)
+            unclaimed
+                .iter_mut()
+                .find(|stored| {
+                    stored.is_some_and(|stored| stored.id == binding.id && stored == binding)
+                })
+                .and_then(Option::take)
                 .cloned()
         })
         .collect();

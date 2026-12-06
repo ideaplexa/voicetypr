@@ -749,11 +749,18 @@ fn prepare_shortcut_settings(
     }
 
     let mut prepared = Vec::with_capacity(settings.bindings.len());
+    let mut stored_enabled = Vec::new();
     for binding in settings.bindings {
         if binding.action == ShortcutAction::Unknown {
             continue;
         }
         let kept = unchanged.get(prepared.len()).copied().unwrap_or(false);
+        // Counted as it will be stored: a kept row keeps its original spelling.
+        let stored_shortcut = if kept {
+            binding.shortcut.clone()
+        } else {
+            binding.shortcut.trim().to_string()
+        };
 
         let sanitized = ShortcutBinding {
             id: binding.id.trim().to_string(),
@@ -769,16 +776,15 @@ fn prepare_shortcut_settings(
                 &mut seen_enabled,
                 kept,
             )?;
+            stored_enabled.push(stored_shortcut);
         }
         prepared.push(sanitized);
     }
 
-    let single_key_count = prepared
+    let single_key_count = stored_enabled
         .iter()
-        .filter(|pb| {
-            pb.enabled
-                && !pb.shortcut.is_empty()
-                && is_single_key_shortcut(&normalize_shortcut_keys(&pb.shortcut))
+        .filter(|shortcut| {
+            !shortcut.is_empty() && is_single_key_shortcut(&normalize_shortcut_keys(shortcut))
         })
         .count();
     if single_key_count > MAX_SINGLE_KEY_BINDINGS {
