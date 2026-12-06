@@ -491,6 +491,9 @@ fn record_start(app: &AppHandle, outcome: keytrigger::StartOutcome) {
 mod primary_tests;
 
 #[cfg(test)]
+mod upgrade_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{
         bindings_needing_release, escape_cancel_eligible, plan_engine_bindings,
