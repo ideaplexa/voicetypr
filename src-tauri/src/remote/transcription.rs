@@ -400,11 +400,23 @@ impl RealTranscriptionContext {
                 }
             })
         };
-        let result = match upload_windows::Windows::open(&temp_path) {
+        // Audio in another format is normalised first so a long file can be cut.
+        let mut opened = upload_windows::Windows::open(&temp_path);
+        let mut _normalized = None;
+        if opened.is_err() {
+            if let Ok(audio) = TempAudio::new() {
+                if crate::audio::decode::normalize_to_wav(&temp_path, audio.path()).is_ok() {
+                    opened = upload_windows::Windows::open(audio.path());
+                    _normalized = Some(audio);
+                }
+            }
+        }
+        let never_cancelled = std::sync::atomic::AtomicBool::new(false);
+        let result = match opened {
             Ok(Some(mut windows)) => {
                 let mut parts = Vec::new();
                 let mut previous = String::new();
-                while let Some(window) = windows.next_window()? {
+                while let Some(window) = windows.next_window(&never_cancelled)? {
                     let prompt = upload_windows::window_prompt(context, &previous);
                     let _turn = ENGINE.acquire_blocking(EngineUse::UploadWindow);
                     let part = decode(window.audio.path(), prompt.as_deref())?;

@@ -779,8 +779,9 @@ async fn route_local(
         if request.cancellation.is_cancelled() {
             return Err(cancelled(source));
         }
+        let cancel = request.cancellation.as_arc();
         let (rest, next) = tokio::task::spawn_blocking(move || {
-            let next = windows.next_window();
+            let next = windows.next_window(&cancel);
             (windows, next)
         })
         .await
@@ -788,6 +789,7 @@ async fn route_local(
         windows = rest;
         let window = match next {
             Ok(Some(window)) => window,
+            Ok(None) if request.cancellation.is_cancelled() => return Err(cancelled(source)),
             Ok(None) => break,
             Err(_) => return Err(window_error(source)),
         };

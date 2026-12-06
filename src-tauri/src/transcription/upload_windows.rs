@@ -6,6 +6,7 @@
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 use crate::recording::file_jobs::TempAudio;
@@ -22,9 +23,13 @@ const WINDOW_SECS_RANGE: std::ops::RangeInclusive<u32> = 5..=120;
 const SAMPLE_RATE: usize = 16_000;
 /// The span whose loudness decides a cut: about one short pause.
 const HOP: usize = SAMPLE_RATE / 10;
-/// How many words of the previous window's text lead the next window's
-/// prompt, so a sentence that runs across a cut keeps its context.
+/// How much of the previous window's text leads the next window's prompt, so
+/// a sentence that runs across a cut keeps its context: at most this many
+/// words and characters (text without spaces counts by characters).
 const CONTEXT_WORDS: usize = 24;
+const CONTEXT_CHARS: usize = 120;
+/// Samples read or written between checks for a cancel.
+const CANCEL_CHECK: usize = SAMPLE_RATE;
 
 /// The window size in effect, read once.
 pub(crate) fn window_secs() -> u32 {
@@ -111,10 +116,18 @@ impl Windows {
         }))
     }
 
-    /// Cuts and writes the next window; `None` after the last one. Blocking.
-    pub(crate) fn next_window(&mut self) -> Result<Option<UploadWindow>, String> {
+    /// Cuts and writes the next window; `None` after the last one, or once
+    /// `cancel` is set. Blocking.
+    pub(crate) fn next_window(
+        &mut self,
+        cancel: &AtomicBool,
+    ) -> Result<Option<UploadWindow>, String> {
+        let cancelled = || cancel.load(Ordering::SeqCst);
         let wanted = self.window - self.buffered.len();
-        for sample in self.reader.samples::<i16>().take(wanted) {
+        for (read, sample) in self.reader.samples::<i16>().take(wanted).enumerate() {
+            if read % CANCEL_CHECK == 0 && cancelled() {
+                return Ok(None);
+            }
             self.buffered
                 .push(sample.map_err(|error| error.to_string())?);
             self.unread -= 1;
@@ -130,7 +143,10 @@ impl Windows {
         let audio = TempAudio::new().map_err(|error| error.to_string())?;
         let mut writer =
             hound::WavWriter::create(audio.path(), self.spec).map_err(|error| error.to_string())?;
-        for &sample in &self.buffered[..end] {
+        for (written, &sample) in self.buffered[..end].iter().enumerate() {
+            if written % CANCEL_CHECK == 0 && cancelled() {
+                return Ok(None);
+            }
             writer
                 .write_sample(sample)
                 .map_err(|error| error.to_string())?;
@@ -163,15 +179,19 @@ pub(crate) fn class_of_unwindowed(path: &Path) -> crate::transcription::engine_p
     }
 }
 
-/// The prompt for the window after one whose text was `previous`: the
-/// request's own prompt, then the end of `previous`.
+/// The prompt for the window after one whose text was `previous`: the end of
+/// `previous`, then the request's own prompt. Whisper keeps the end of a long
+/// prompt, so the request's prompt (style hint, vocabulary) is the part kept.
 pub(crate) fn window_prompt(base: Option<&str>, previous: &str) -> Option<String> {
     let words = previous.split_whitespace().collect::<Vec<_>>();
     let tail = words[words.len().saturating_sub(CONTEXT_WORDS)..].join(" ");
+    let skip = tail.chars().count().saturating_sub(CONTEXT_CHARS);
+    let tail = tail.chars().skip(skip).collect::<String>();
+    let tail = tail.trim();
     match (base.filter(|base| !base.is_empty()), tail.is_empty()) {
         (base, true) => base.map(str::to_owned),
-        (Some(base), false) => Some(format!("{base} {tail}")),
-        (None, false) => Some(tail),
+        (Some(base), false) => Some(format!("{tail} {base}")),
+        (None, false) => Some(tail.to_owned()),
     }
 }
 
@@ -304,7 +324,7 @@ mod tests {
         let mut windows = Windows::open_with(file.path(), window).unwrap().unwrap();
         let mut rebuilt = Vec::new();
         let mut starts = Vec::new();
-        while let Some(next) = windows.next_window().unwrap() {
+        while let Some(next) = windows.next_window(&AtomicBool::new(false)).unwrap() {
             let audio = read(&next);
             assert!(!audio.is_empty() && audio.len() <= window);
             assert_eq!(
@@ -325,6 +345,18 @@ mod tests {
     }
 
     #[test]
+    fn a_cancel_stops_cutting_without_a_window() {
+        let file = wav(&speech_with_pauses(22 * SAMPLE_RATE, &[]));
+        let mut windows = Windows::open_with(file.path(), 10 * SAMPLE_RATE)
+            .unwrap()
+            .unwrap();
+        assert!(windows
+            .next_window(&AtomicBool::new(true))
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
     fn a_file_that_fits_in_a_window_is_not_cut() {
         let file = wav(&speech_with_pauses(3 * SAMPLE_RATE, &[]));
         assert!(Windows::open_with(file.path(), 10 * SAMPLE_RATE)
@@ -339,10 +371,14 @@ mod tests {
         assert_eq!(window_prompt(None, &previous), Some(tail.clone()));
         assert_eq!(
             window_prompt(Some("Hint."), &previous),
-            Some(format!("Hint. {tail}"))
+            Some(format!("{tail} Hint.")),
+            "the request's prompt comes last, where Whisper keeps it"
         );
         assert_eq!(window_prompt(Some("Hint."), "  "), Some("Hint.".into()));
         assert_eq!(window_prompt(None, ""), None);
+        let unspaced = "字".repeat(500);
+        let prompt = window_prompt(Some("Hint."), &unspaced).unwrap();
+        assert_eq!(prompt, format!("{} Hint.", "字".repeat(CONTEXT_CHARS)));
     }
 
     #[test]
@@ -433,7 +469,7 @@ mod tests {
             let whole = decode(clip, None);
             let mut windows = Windows::open(clip).unwrap().expect("longer than a window");
             let (mut windowed, mut bare, mut count) = (Vec::new(), Vec::new(), 0);
-            while let Some(window) = windows.next_window().unwrap() {
+            while let Some(window) = windows.next_window(&AtomicBool::new(false)).unwrap() {
                 let previous = windowed.last().map_or("", String::as_str);
                 let prompt = window_prompt(None, previous);
                 windowed.push(
