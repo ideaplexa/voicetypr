@@ -950,3 +950,27 @@ fn a_saved_row_vouches_for_one_copy_and_counts_as_stored() {
         "the saved space row counts toward the single-key limit"
     );
 }
+
+#[test]
+fn a_saved_row_clashes_by_the_key_it_installs() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    let store = app.store("settings").unwrap();
+    store.set("hotkey", json!("Alt+Space"));
+    store.set(
+        SHORTCUT_BINDINGS_KEY,
+        json!([{
+            "id": "open-home",
+            "action": "open_dashboard",
+            "shortcut": "Control+Shift+ ",
+            "trigger": "pressed",
+            "enabled": true,
+            "allow_risky_combo": false,
+            "trigger_kind": "combo",
+            "modifier": null,
+        }]),
+    );
+    rebuild_engine_bindings(app.handle());
+    assert!(installed(&app).contains(&"open-home".to_string()));
+    assert!(save_primary(&app, "Control+Shift+Space").is_err());
+}

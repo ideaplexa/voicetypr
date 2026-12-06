@@ -771,6 +771,7 @@ fn prepare_shortcut_settings(
         if sanitized.enabled {
             prepare_enabled_shortcut(
                 &sanitized,
+                &stored_shortcut,
                 primary.as_deref(),
                 ptt.as_deref(),
                 &mut seen_enabled,
@@ -811,8 +812,11 @@ fn trigger_dedup_key(normalized: &str) -> String {
     }
 }
 
+/// `stored_shortcut` is the spelling that will be stored, which a kept row keeps
+/// untrimmed; clashes are judged on it, since that is the key the engine installs.
 fn prepare_enabled_shortcut(
     binding: &ShortcutBinding,
+    stored_shortcut: &str,
     primary: Option<&str>,
     ptt: Option<&str>,
     seen_enabled: &mut HashMap<String, bool>,
@@ -832,7 +836,7 @@ fn prepare_enabled_shortcut(
         crate::trigger::mapping::validate(binding)?;
     }
 
-    let normalized = normalize_shortcut_keys(&binding.shortcut);
+    let normalized = normalize_shortcut_keys(stored_shortcut);
     // Dedup/collision on the RESOLVED trigger, not the raw string: on Windows
     // `CommandOrControl+A` and `Control+A` are distinct strings that parse_combo
     // collapses to one trigger, so a string compare would let both fire at once.
