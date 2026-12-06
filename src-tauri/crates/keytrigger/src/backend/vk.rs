@@ -173,6 +173,22 @@ pub(crate) enum OsKey {
     Unknown,
 }
 
+/// What a zero `GetAsyncKeyState` read means. The OS also returns zero when
+/// the call fails: input on another desktop, no hook or journal access to the
+/// input desktop (`readable_desktop` rules both out), or UIPI keeping this
+/// process from the foreground thread (a foreground process of higher
+/// integrity). It is a definite "up" only when every reason is ruled out.
+pub(crate) fn zero_key_state(
+    readable_desktop: bool,
+    foreground_integrity: Option<u32>,
+    own_integrity: Option<u32>,
+) -> OsKey {
+    match (foreground_integrity, own_integrity) {
+        (Some(foreground), Some(own)) if readable_desktop && foreground <= own => OsKey::Up,
+        _ => OsKey::Unknown,
+    }
+}
+
 /// Classify a key-down. `held`: the hook has the key as down. `swallowed`:
 /// the hook consumed its press, so the OS never recorded it as down and
 /// cannot vouch for it (its repeats are trusted until one passes through).
@@ -241,6 +257,25 @@ mod tests {
             classify_key_down(true, false, || OsKey::Unknown),
             KeyDown::Repeat
         );
+    }
+
+    #[test]
+    fn a_zero_key_state_is_up_only_when_the_os_could_have_read_it() {
+        const MEDIUM: u32 = 0x2000;
+        const HIGH: u32 = 0x3000;
+        assert_eq!(zero_key_state(true, Some(MEDIUM), Some(MEDIUM)), OsKey::Up);
+        // Same desktop, desktop rights granted, but an elevated window is in
+        // front: UIPI makes the read fail with zero.
+        assert_eq!(
+            zero_key_state(true, Some(HIGH), Some(MEDIUM)),
+            OsKey::Unknown
+        );
+        assert_eq!(
+            zero_key_state(false, Some(MEDIUM), Some(MEDIUM)),
+            OsKey::Unknown
+        );
+        assert_eq!(zero_key_state(true, None, Some(MEDIUM)), OsKey::Unknown);
+        assert_eq!(zero_key_state(true, Some(MEDIUM), None), OsKey::Unknown);
     }
 
     /// The hook's down set for a sequence of `(vk, scan, flags, down)`

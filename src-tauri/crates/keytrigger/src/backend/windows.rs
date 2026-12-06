@@ -42,7 +42,11 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+};
 use windows::Win32::System::Power::{
     RegisterSuspendResumeNotification, UnregisterSuspendResumeNotification,
     DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS,
@@ -52,19 +56,24 @@ use windows::Win32::System::StationsAndDesktops::{
     DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, DESKTOP_HOOKCONTROL, DESKTOP_JOURNALRECORD,
     DESKTOP_READOBJECTS, HDESK, UOI_NAME,
 };
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, OpenProcess, OpenProcessToken,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, PeekMessageW, PostQuitMessage, PostThreadMessageW,
-    SetWindowsHookExW, UnhookWindowsHookEx, DEVICE_NOTIFY_CALLBACK, EVENT_SYSTEM_DESKTOPSWITCH,
-    HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND,
-    PM_NOREMOVE, WH_KEYBOARD_LL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_KEYDOWN, WM_QUIT, WM_SYSKEYDOWN,
+    CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, PeekMessageW,
+    PostQuitMessage, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
+    DEVICE_NOTIFY_CALLBACK, EVENT_SYSTEM_DESKTOPSWITCH, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+    MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, PM_NOREMOVE, WH_KEYBOARD_LL,
+    WINEVENT_OUTOFCONTEXT, WM_APP, WM_KEYDOWN, WM_QUIT, WM_SYSKEYDOWN,
 };
 
 use super::session::{SessionAction, SessionSignal, SessionWatch};
 use super::vk::{
-    classify_key_down, map_modifier_vk, should_consume_keydown, tracked_vk, KeyBits, KeyDown, OsKey,
+    classify_key_down, map_modifier_vk, should_consume_keydown, tracked_vk, zero_key_state,
+    KeyBits, KeyDown, OsKey,
 };
 use crate::engine::{ConsumeSet, Control, KeyEventSource, Msg, ReadySignal};
 use crate::types::{KeySpec, ModSet, Modifier, NamedKey, RawKeyEvent, Side};
@@ -92,6 +101,8 @@ thread_local! {
     static HOOK_STATE: RefCell<Option<HookState>> = const { RefCell::new(None) };
     /// The name of the desktop the pump thread (and so its hook) belongs to.
     static HOOK_DESKTOP: Cell<Option<DesktopName>> = const { Cell::new(None) };
+    /// This process's integrity level.
+    static OWN_INTEGRITY: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
 /// A desktop's name, NUL-padded. Names are unique within a window station, so
@@ -130,6 +141,7 @@ impl KeyEventSource for WinKeyboardHook {
             .ok()
             .and_then(desktop_name);
         HOOK_DESKTOP.with(|d| d.set(own_desktop));
+        OWN_INTEGRITY.with(|i| i.set(integrity(unsafe { GetCurrentProcess() })));
 
         // Force the thread message queue to exist before anyone posts to it.
         let mut msg = MSG::default();
@@ -286,11 +298,58 @@ fn input_desktop_is_ours_with(access: DESKTOP_ACCESS_FLAGS) -> bool {
 fn os_key(vk: u32) -> OsKey {
     if unsafe { GetAsyncKeyState(vk as i32) } < 0 {
         OsKey::Down
-    } else if key_state_is_readable() {
-        OsKey::Up
     } else {
-        OsKey::Unknown
+        zero_key_state(
+            key_state_is_readable(),
+            foreground_integrity(),
+            OWN_INTEGRITY.with(Cell::get),
+        )
     }
+}
+
+/// The integrity level of the process that owns the foreground window.
+fn foreground_integrity() -> Option<u32> {
+    let window = unsafe { GetForegroundWindow() };
+    if window.is_invalid() {
+        return None;
+    }
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+    if pid == 0 {
+        return None;
+    }
+    if pid == unsafe { GetCurrentProcessId() } {
+        return OWN_INTEGRITY.with(Cell::get);
+    }
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let level = integrity(process);
+    let _ = unsafe { CloseHandle(process) };
+    level
+}
+
+/// The mandatory integrity level (RID) of `process`'s token.
+fn integrity(process: HANDLE) -> Option<u32> {
+    let mut token = HANDLE::default();
+    unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }.ok()?;
+    let mut buffer = [0u64; 16];
+    let mut needed = 0;
+    let read = unsafe {
+        GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            Some(buffer.as_mut_ptr().cast()),
+            std::mem::size_of_val(&buffer) as u32,
+            &mut needed,
+        )
+    };
+    let level = read.ok().and_then(|()| {
+        let label = unsafe { &*(buffer.as_ptr() as *const TOKEN_MANDATORY_LABEL) };
+        let sid = label.Label.Sid;
+        let count = unsafe { *GetSidSubAuthorityCount(sid) };
+        (count > 0).then(|| unsafe { *GetSidSubAuthority(sid, u32::from(count) - 1) })
+    });
+    let _ = unsafe { CloseHandle(token) };
+    level
 }
 
 /// Act on a session signal, on the pump thread.
