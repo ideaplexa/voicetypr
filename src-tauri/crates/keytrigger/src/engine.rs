@@ -300,6 +300,11 @@ pub struct EngineCallbacks {
     pub on_secure_input: Box<dyn Fn(crate::SecureInputState) + Send>,
     /// The event source of the start with this epoch exited unexpectedly.
     pub on_source_exited: Box<dyn Fn(u64) + Send>,
+    /// Key-ups may be lost (the source died, the tap was re-enabled after a
+    /// gap, or the engine is stopping). Called before the reset that
+    /// synthesizes `Released` for every active trigger, so the host can end
+    /// what was held without taking those releases for the user's key-ups.
+    pub on_key_ups_lost: Box<dyn Fn() + Send>,
 }
 
 impl Default for EngineCallbacks {
@@ -307,6 +312,7 @@ impl Default for EngineCallbacks {
         Self {
             on_secure_input: Box::new(|_| {}),
             on_source_exited: Box::new(|_| {}),
+            on_key_ups_lost: Box::new(|| {}),
         }
     }
 }
@@ -616,6 +622,7 @@ impl TriggerEngine {
         let EngineCallbacks {
             on_secure_input,
             on_source_exited,
+            on_key_ups_lost,
         } = callbacks;
 
         let (tx, rx) = mpsc::channel::<Msg>();
@@ -720,8 +727,12 @@ impl TriggerEngine {
                                 );
                             }
                         }
-                        Msg::Control(Control::ReEnable) => matcher.reset(&mut filtered),
+                        Msg::Control(Control::ReEnable) => {
+                            on_key_ups_lost();
+                            matcher.reset(&mut filtered);
+                        }
                         Msg::Control(Control::SourceExited) => {
+                            on_key_ups_lost();
                             matcher.reset(&mut filtered);
                             on_source_exited(epoch);
                         }
@@ -737,6 +748,7 @@ impl TriggerEngine {
                                 secure_input.store(gate.state.packed(), Ordering::SeqCst);
                                 on_secure_input(gate.state);
                             }
+                            on_key_ups_lost();
                             matcher.reset(&mut filtered);
                             gate.release_all(&mut filtered);
                             break;
@@ -1160,6 +1172,76 @@ mod tests {
             raw(NamedKey::J, None, false),
             raw(NamedKey::MetaLeft, Some(Side::Left), false),
         ]
+    }
+
+    /// When told to, presses right Alt and returns as a dead hook or pump would.
+    struct PressThenExit {
+        go: Mutex<Option<mpsc::Receiver<()>>>,
+    }
+
+    impl KeyEventSource for PressThenExit {
+        fn run(&self, tx: Sender<Msg>, ready: ReadySignal, _c: Arc<ArcSwap<ConsumeSet>>) {
+            ready.ok();
+            if let Some(go) = self.go.lock().take() {
+                let _ = go.recv();
+            }
+            let _ = tx.send(raw(NamedKey::AltRight, Some(Side::Right), true));
+        }
+        fn request_stop(&self) {}
+    }
+
+    #[test]
+    fn lost_key_ups_are_reported_before_held_triggers_are_released() {
+        let engine = TriggerEngine::new();
+        engine.set_bindings(vec![(
+            "hold".into(),
+            Trigger::ModifierHold {
+                modifier: Modifier::Alt,
+                side: Side::Right,
+            },
+        )]);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (go_tx, go_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let on_event = {
+            let seen = Arc::clone(&seen);
+            move |event: TriggerEvent| {
+                seen.lock().push(format!("{:?}", event.phase));
+                if event.phase == KeyPhase::Released {
+                    let _ = done_tx.send(());
+                }
+            }
+        };
+        let exited = Arc::clone(&seen);
+        let outcome = {
+            let _lifecycle = engine.lifecycle.lock();
+            engine
+                .start_locked(
+                    &mut || true,
+                    Arc::new(PressThenExit {
+                        go: Mutex::new(Some(go_rx)),
+                    }),
+                    on_event,
+                    EngineCallbacks {
+                        on_key_ups_lost: Box::new(move || exited.lock().push("lost".into())),
+                        ..EngineCallbacks::default()
+                    },
+                )
+                .expect("admitted")
+        };
+        outcome.result.expect("start");
+        go_tx.send(()).expect("press and exit");
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("released after the exit");
+        let before_stop = seen.lock().clone();
+        engine.stop();
+        assert_eq!(before_stop, vec!["Pressed", "lost", "Released"]);
+        assert_eq!(
+            seen.lock().last().map(String::as_str),
+            Some("lost"),
+            "stopping loses key-ups too"
+        );
     }
 
     #[test]

@@ -27,6 +27,11 @@ pub fn apply_engine_bindings<R: RecordingRuntime>(
     bindings: &[ShortcutBinding],
 ) {
     let app_state = app.state::<AppState>();
+    let old_bindings: Vec<EngineBinding> = app_state
+        .engine_bindings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
 
     let mut new_bindings: Vec<EngineBinding> = Vec::new();
     let mut triggers = Vec::new();
@@ -36,12 +41,15 @@ pub fn apply_engine_bindings<R: RecordingRuntime>(
     {
         match installed_trigger(binding) {
             Some(trigger) => {
+                let engine_id = engine_id(&old_bindings, binding, trigger);
+                triggers.push((engine_id.clone(), trigger));
                 new_bindings.push(EngineBinding {
                     id: binding.id.clone(),
+                    engine_id,
                     action: binding.action,
                     trigger: binding.trigger,
+                    key: trigger,
                 });
-                triggers.push((binding.id.clone(), trigger));
             }
             None => {
                 // A binding that survived validation/rebuild but still resolves
@@ -56,34 +64,60 @@ pub fn apply_engine_bindings<R: RecordingRuntime>(
         }
     }
 
-    // Old bindings needing a synthetic Released BEFORE the swap: ids that are
-    // gone, OR ids that persist with a changed action/trigger (e.g. `primary`
-    // flipping recording mode). Released with the OLD binding so it routes
-    // through the correct old hold/PTT handler; `dispatch_action(Released)`
-    // is idempotent.
-    let needs_release: Vec<EngineBinding> = match app_state.engine_bindings.lock() {
-        Ok(guard) => bindings_needing_release(&guard, &new_bindings),
-        Err(error) => {
-            log::error!("keytrigger: engine_bindings lock poisoned: {}", error);
-            Vec::new()
-        }
-    };
+    // Old bindings needing a synthetic Released: ids that are gone, OR ids
+    // that persist with a changed action/trigger/key (e.g. `primary` flipping
+    // recording mode). Released with the OLD binding so it routes through the
+    // correct old handler; `dispatch_action(Released)` is idempotent.
+    let needs_release = bindings_needing_release(&old_bindings, &new_bindings);
+    #[cfg(target_os = "macos")]
+    let recording_ids: Vec<String> = new_bindings
+        .iter()
+        .filter(|b| {
+            matches!(
+                b.action,
+                ShortcutAction::ToggleRecording | ShortcutAction::HoldToRecord
+            )
+        })
+        .map(|b| b.engine_id.clone())
+        .collect();
+    // Swap first: a press dispatched from the old map is admitted only while
+    // its binding is still installed, so once a hold is retired below no
+    // press can take it again.
+    match app_state.engine_bindings.lock() {
+        Ok(mut guard) => *guard = new_bindings,
+        Err(error) => log::error!("keytrigger: engine_bindings lock poisoned: {}", error),
+    }
+
+    // A hold whose binding changes mid-take ends without its key-up: that
+    // take stops with no post-roll. Other bindings, and a hold the onboarding
+    // try owns, release as before.
+    let onboarding_try =
+        R::native(app).is_some_and(crate::recording::onboarding_try::step_in_front);
+    let mut stop = None;
     for binding in &needs_release {
-        if let Some(app) = R::native(app) {
+        if binding.action == ShortcutAction::HoldToRecord
+            && binding.trigger == ShortcutTrigger::Hold
+            && !onboarding_try
+        {
+            stop = stop.or(
+                crate::recording::hotkeys::release_hold_binding_without_key_up(
+                    app_state.inner(),
+                    &binding.engine_id,
+                ),
+            );
+        } else if let Some(app) = R::native(app) {
             crate::recording::hotkeys::dispatch_action(
                 app,
                 app_state.inner(),
-                &binding.id,
+                &binding.engine_id,
                 binding.action,
                 binding.trigger,
                 KeyPhase::Released,
             );
         }
     }
-
-    match app_state.engine_bindings.lock() {
-        Ok(mut guard) => *guard = new_bindings,
-        Err(error) => log::error!("keytrigger: engine_bindings lock poisoned: {}", error),
+    if let (Some(generation), Some(app)) = (stop, R::native(app)) {
+        crate::recording::hotkeys::stop_take_without_post_roll(app, generation);
     }
 
     // Chord is an existing pass-through trigger, unlike SingleKey/ComboExact.
@@ -93,15 +127,7 @@ pub fn apply_engine_bindings<R: RecordingRuntime>(
     {
         let recording: Vec<_> = triggers
             .iter()
-            .filter(|(id, _)| {
-                bindings.iter().any(|b| {
-                    b.id == *id
-                        && matches!(
-                            b.action,
-                            ShortcutAction::ToggleRecording | ShortcutAction::HoldToRecord
-                        )
-                })
-            })
+            .filter(|(id, _)| recording_ids.contains(id))
             .cloned()
             .collect();
         if let Some(app) = R::native(app) {
@@ -109,6 +135,28 @@ pub fn apply_engine_bindings<R: RecordingRuntime>(
         }
     }
     app_state.trigger_engine.set_bindings(triggers);
+}
+
+/// The id the engine emits for `binding`. A hold binding keeps its engine id
+/// while it is unchanged and gets a new one when it changes, so a press the
+/// old matcher emitted can never be taken for the new binding's.
+fn engine_id(old: &[EngineBinding], binding: &ShortcutBinding, key: keytrigger::Trigger) -> String {
+    static HOLD_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if binding.action != ShortcutAction::HoldToRecord || binding.trigger != ShortcutTrigger::Hold {
+        return binding.id.clone();
+    }
+    old.iter()
+        .find(|b| {
+            b.id == binding.id
+                && b.action == binding.action
+                && b.trigger == binding.trigger
+                && b.key == key
+        })
+        .map(|b| b.engine_id.clone())
+        .unwrap_or_else(|| {
+            let revision = HOLD_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            format!("{}#{revision}", binding.id)
+        })
 }
 
 /// Old bindings that need a synthetic `Released` dispatched before the app-map
@@ -121,7 +169,11 @@ fn bindings_needing_release(old: &[EngineBinding], new: &[EngineBinding]) -> Vec
     old.iter()
         .filter(|old_b| match new.iter().find(|n| n.id == old_b.id) {
             None => true,
-            Some(new_b) => new_b.action != old_b.action || new_b.trigger != old_b.trigger,
+            Some(new_b) => {
+                new_b.action != old_b.action
+                    || new_b.trigger != old_b.trigger
+                    || new_b.key != old_b.key
+            }
         })
         .cloned()
         .collect()
@@ -450,6 +502,7 @@ fn engine_callbacks(
     let handle = app.clone();
     let status_handle = app.clone();
     let exit_handle = app.clone();
+    let lost_handle = app.clone();
     (
         move |ev| super::dispatch::on_engine_event(&handle, ev),
         keytrigger::EngineCallbacks {
@@ -461,6 +514,9 @@ fn engine_callbacks(
             }),
             on_source_exited: Box::new(move |epoch| {
                 super::health::source_exited(&exit_handle, epoch)
+            }),
+            on_key_ups_lost: Box::new(move || {
+                crate::recording::hotkeys::key_ups_lost(&lost_handle)
             }),
         },
     )
@@ -492,7 +548,7 @@ mod upgrade_tests;
 #[cfg(test)]
 mod tests {
     use super::{
-        bindings_needing_release, escape_cancel_eligible, plan_engine_bindings,
+        bindings_needing_release, engine_id, escape_cancel_eligible, plan_engine_bindings,
         stale_primary_candidate,
     };
     use crate::commands::shortcuts::{
@@ -584,9 +640,67 @@ mod tests {
     fn binding(id: &str, action: ShortcutAction, trigger: ShortcutTrigger) -> EngineBinding {
         EngineBinding {
             id: id.to_string(),
+            engine_id: id.to_string(),
             action,
             trigger,
+            key: f13(),
         }
+    }
+
+    fn f13() -> keytrigger::Trigger {
+        keytrigger::Trigger::SingleKey {
+            key: keytrigger::KeySpec::Named(keytrigger::NamedKey::F13),
+        }
+    }
+
+    #[test]
+    fn a_binding_moved_to_another_key_under_the_same_id_is_released() {
+        let old = vec![binding(
+            "hold",
+            ShortcutAction::HoldToRecord,
+            ShortcutTrigger::Hold,
+        )];
+        let moved = vec![EngineBinding {
+            engine_id: "hold#9".into(),
+            key: keytrigger::Trigger::SingleKey {
+                key: keytrigger::KeySpec::Named(keytrigger::NamedKey::F14),
+            },
+            ..old[0].clone()
+        }];
+        assert_eq!(bindings_needing_release(&old, &moved).len(), 1);
+        assert!(bindings_needing_release(&old, &old).is_empty());
+    }
+
+    #[test]
+    fn a_hold_binding_gets_a_new_engine_id_only_when_it_changes() {
+        let row = crate::commands::shortcuts::ShortcutBinding {
+            id: "hold".into(),
+            action: ShortcutAction::HoldToRecord,
+            shortcut: String::new(),
+            trigger: ShortcutTrigger::Hold,
+            enabled: true,
+            allow_risky_combo: false,
+            trigger_kind: crate::commands::shortcuts::TriggerKind::Combo,
+            modifier: None,
+        };
+        let first = engine_id(&[], &row, f13());
+        assert_ne!(first, "hold");
+        let old = vec![EngineBinding {
+            engine_id: first.clone(),
+            ..binding("hold", ShortcutAction::HoldToRecord, ShortcutTrigger::Hold)
+        }];
+        assert_eq!(engine_id(&old, &row, f13()), first);
+        let f14 = keytrigger::Trigger::SingleKey {
+            key: keytrigger::KeySpec::Named(keytrigger::NamedKey::F14),
+        };
+        assert_ne!(engine_id(&old, &row, f14), first);
+        let toggle = crate::commands::shortcuts::ShortcutBinding {
+            id: "open".into(),
+            action: ShortcutAction::OpenDashboard,
+            trigger: ShortcutTrigger::Pressed,
+            ..row
+        };
+        assert_eq!(engine_id(&old, &toggle, f13()), "open");
     }
 
     /// Fix E: a stable id (`primary`) that persists but flips its action/trigger

@@ -57,19 +57,36 @@ impl CaptureInterrupts {
 
 /// A start validating across a hotkey-route change must not open the mic later.
 #[derive(Clone, Copy)]
-pub(crate) struct StartPermit(keytrigger::SecureInputState);
+pub(crate) struct StartPermit {
+    input: keytrigger::SecureInputState,
+    /// The hold epoch a hold-key press was admitted at: ending that hold
+    /// without its key-up retires the start, even if another hold is held.
+    hold: Option<u64>,
+}
 impl StartPermit {
     pub(crate) fn capture<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Self {
         Self::capture_state(&app.state::<crate::AppState>())
     }
     pub(crate) fn capture_state(state: &crate::AppState) -> Self {
-        Self(state.trigger_engine.secure_input_state())
+        Self {
+            input: state.trigger_engine.secure_input_state(),
+            hold: None,
+        }
+    }
+    pub(crate) fn for_hold(self, epoch: Option<u64>) -> Self {
+        Self {
+            hold: epoch,
+            ..self
+        }
     }
     pub(crate) fn is_current<R: tauri::Runtime>(&self, app: &tauri::AppHandle<R>) -> bool {
         self.is_current_state(&app.state::<crate::AppState>())
     }
     pub(crate) fn is_current_state(&self, state: &crate::AppState) -> bool {
-        self.0 == state.trigger_engine.secure_input_state()
+        self.input == state.trigger_engine.secure_input_state()
+            && self.hold.is_none_or(|epoch| {
+                state.hold_epoch.load(std::sync::atomic::Ordering::SeqCst) == epoch
+            })
     }
 
     /// The final construction boundary, after asynchronous settings/remote work.

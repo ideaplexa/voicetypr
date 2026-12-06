@@ -50,6 +50,11 @@ pub struct AppState {
     pub ptt_key_held: Arc<AtomicBool>,
     pub toggle_key_held: Arc<AtomicBool>,
     pub active_custom_hold_bindings: Arc<Mutex<HashSet<String>>>,
+    /// The take a held key started, while that hold lasts.
+    pub(crate) hold_take: Mutex<Option<u64>>,
+    /// Bumped whenever holds end without their key-up, so a press admitted
+    /// before that can't go on to start a take nothing will release.
+    pub(crate) hold_epoch: std::sync::atomic::AtomicU64,
     pub active_custom_pressed_bindings: Arc<Mutex<HashSet<String>>>,
     pub trigger_engine: Arc<keytrigger::TriggerEngine>,
     /// The lease of a hotkey field holding every shortcut while it captures keys.
@@ -94,6 +99,8 @@ impl AppState {
             ptt_key_held: Arc::new(AtomicBool::new(false)),
             toggle_key_held: Arc::new(AtomicBool::new(false)),
             active_custom_hold_bindings: Arc::new(Mutex::new(HashSet::new())),
+            hold_take: Mutex::new(None),
+            hold_epoch: Default::default(),
             active_custom_pressed_bindings: Arc::new(Mutex::new(HashSet::new())),
             trigger_engine: Arc::new(keytrigger::TriggerEngine::new()),
             capture_hold: Default::default(),

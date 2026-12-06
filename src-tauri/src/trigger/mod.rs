@@ -22,6 +22,11 @@ use crate::commands::shortcuts::{ShortcutAction, ShortcutTrigger};
 #[derive(Debug, Clone)]
 pub struct EngineBinding {
     pub id: String,
+    /// The id the engine emits for it. A hold binding gets a new one whenever
+    /// it changes, so a key event from its retired version resolves to nothing.
+    pub engine_id: String,
     pub action: ShortcutAction,
     pub trigger: ShortcutTrigger,
+    /// The physical trigger installed for it.
+    pub key: keytrigger::Trigger,
 }
