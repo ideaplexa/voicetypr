@@ -1148,19 +1148,25 @@ fn rebuild_after_shortcut_save<R: crate::commands::recording_runtime::RecordingR
 ///
 /// [`end_hold_without_key_up`]: crate::recording::hotkeys::end_hold_without_key_up
 fn forget_uninstalled_shortcut_owners(app_state: &AppState) -> Option<u64> {
-    let installed: HashSet<String> = app_state
-        .engine_bindings
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .map(|binding| binding.engine_id.clone())
-        .collect();
+    let installed = |app_state: &AppState| -> HashSet<String> {
+        app_state
+            .engine_bindings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|binding| binding.engine_id.clone())
+            .collect()
+    };
+    let pressed = installed(app_state);
     app_state
         .active_custom_pressed_bindings
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .retain(|id| installed.contains(id));
+        .retain(|id| pressed.contains(id));
+    // Read the live map under the hold lock: a newer save's hold is never
+    // judged against this save's bindings.
     crate::recording::hotkeys::end_hold_without_key_up(app_state, |holds| {
+        let installed = installed(app_state);
         let was_held = !holds.is_empty();
         holds.retain(|id| installed.contains(id));
         was_held && holds.is_empty()
