@@ -3,6 +3,7 @@ import type { SourceFilter } from "@/components/sections/models/types";
 import type { HomeStatus } from "@/lib/home-readiness";
 import type { RecoveryKind } from "@/types/island-events";
 import type { LanguageNotice } from "@/lib/language-status";
+import type { ShortcutNotice } from "@/lib/shortcut-status";
 import type { SpeechModelEngine } from "@/types";
 
 /** A failed dictation whose audio is still kept, as reported by `list_kept_dictations`. */
@@ -30,7 +31,7 @@ export type NeedAction =
 
 export interface NeedRow {
   id: string;
-  icon: "retry" | "update" | "license" | "microphone" | "accessibility" | "source" | "setup" | "language";
+  icon: "retry" | "update" | "license" | "microphone" | "accessibility" | "source" | "setup" | "language" | "shortcut";
   title: string;
   description: string;
   button: string;
@@ -72,6 +73,11 @@ function keptFor(clip: KeptRecording): string {
   return clip.kind === "no_speech" && clip.remaining_ms <= 30_000 ? "Audio kept temporarily for 30 seconds." : `Audio kept for ${minutesLeft(clip.remaining_ms)}.`;
 }
 
+/** A stored shortcut that can't record: its reason and the one way to fix it. */
+export function shortcutNeed({ reason }: ShortcutNotice): NeedRow {
+  return { id: "shortcut", icon: "shortcut", title: "Your shortcut needs changing", description: reason, button: "Choose a shortcut", action: { kind: "screen", screen: "recording" } };
+}
+
 export function homeNeeds({
   kept,
   updateVersion,
@@ -80,7 +86,10 @@ export function homeNeeds({
   accessibilityMissing,
   setupLeftAt = null,
   language = null,
+  shortcut = null,
 }: {
+  /** A stored shortcut that can't record (shortcut-status.ts). */
+  shortcut?: ShortcutNotice | null;
   /** The selected source can't honour the spoken language (language-status.ts). */
   language?: LanguageNotice | null;
   kept: KeptRecording[];
@@ -132,6 +141,7 @@ export function homeNeeds({
           },
     );
   }
+  if (shortcut) rows.push(shortcutNeed(shortcut));
   // Setup left for later comes before what it would have set up.
   if (setupLeftAt) {
     rows.push({ id: "setup", icon: "setup", title: "Finish setting up", description: `Pick up where you left off: ${setupLeftAt}.`, button: "Continue setup", action: { kind: "setup" } });

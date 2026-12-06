@@ -24,6 +24,7 @@ import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Check, X } from "lucide-react";
 import { toast } from "sonner";
 import { useRecordingHotkey } from "./useRecordingHotkey";
+import { ShortcutStatusNotice } from "./ShortcutStatusNotice";
 
 const log = createLogger("recording-settings");
 
@@ -279,6 +280,7 @@ export function CaptureControlsCard() {
             </>
           )}
         </div>
+        {isEditingHotkey ? null : <ShortcutStatusNotice onChoose={startEditing} />}
         {savedRefusal && !isEditingHotkey ? (
           <div
             role="alert"

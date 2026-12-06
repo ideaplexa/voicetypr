@@ -14,7 +14,8 @@ pub(crate) enum StoredShortcut<'a> {
 }
 
 /// Why a stored shortcut cannot record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum Unusable {
     /// Empty, or a row whose kind, trigger, action or modifier don't fit together.
     Malformed,
@@ -22,6 +23,8 @@ pub(crate) enum Unusable {
     UnsupportedKey,
     /// Escape is kept for cancelling a recording.
     ReservedEscape,
+    /// A key this computer's key source never reports, so it never fires.
+    NeverFires,
 }
 
 impl Unusable {
@@ -30,6 +33,15 @@ impl Unusable {
             Self::Malformed => "malformed",
             Self::UnsupportedKey => "unsupported_key",
             Self::ReservedEscape => "reserved_escape",
+            Self::NeverFires => "never_fires",
+        }
+    }
+
+    /// Why saving a shortcut like this is refused, in the user's words.
+    pub(crate) fn refusal(self) -> &'static str {
+        match self {
+            Self::NeverFires => "This computer never sends that key to apps, so it can't start a recording. Choose another key.",
+            _ => "Invalid shortcut format",
         }
     }
 }
@@ -41,17 +53,14 @@ pub(crate) fn persisted_shortcut_status(shortcut: StoredShortcut<'_>) -> Result<
             if combo.trim().is_empty() {
                 return Err(Unusable::Malformed);
             }
-            crate::trigger::mapping::parse_combo(combo)
-                .map(|_| ())
-                .map_err(|_| Unusable::UnsupportedKey)
+            installable(combo)
         }
         StoredShortcut::Binding(binding) => {
             if binding.trigger_kind == TriggerKind::Combo {
                 if binding.id.trim().is_empty() {
                     return Err(Unusable::Malformed);
                 }
-                crate::trigger::mapping::parse_combo(&binding.shortcut)
-                    .map_err(|_| Unusable::UnsupportedKey)?;
+                installable(&binding.shortcut)?;
                 if normalize_shortcut_keys(&binding.shortcut) == "Escape" {
                     return Err(Unusable::ReservedEscape);
                 }
@@ -60,6 +69,23 @@ pub(crate) fn persisted_shortcut_status(shortcut: StoredShortcut<'_>) -> Result<
             crate::trigger::mapping::validate(binding).map_err(|_| Unusable::Malformed)
         }
     }
+}
+
+/// Whether the engine can install `combo` and this computer reports its key.
+fn installable(combo: &str) -> Result<(), Unusable> {
+    use keytrigger::Trigger;
+    let trigger =
+        crate::trigger::mapping::parse_combo(combo).map_err(|_| Unusable::UnsupportedKey)?;
+    let key = match trigger {
+        Trigger::Chord { key, .. }
+        | Trigger::ComboExact { key, .. }
+        | Trigger::SingleKey { key } => Some(key),
+        _ => None,
+    };
+    if key.is_some_and(|key| !keytrigger::backend::can_fire(key)) {
+        return Err(Unusable::NeverFires);
+    }
+    Ok(())
 }
 
 /// The stored recording shortcuts that cannot record, as the engine rebuild
@@ -99,9 +125,7 @@ impl StoredShortcutReport {
                 .iter()
                 .filter(|binding| binding.enabled)
                 .filter_map(|binding| {
-                    persisted_shortcut_status(StoredShortcut::Binding(binding))
-                        .err()
-                        .map(|unusable| (binding.id.clone(), unusable))
+                    row_lost(binding).map(|unusable| (binding.id.clone(), unusable))
                 })
                 .collect(),
             unreadable_rows,
@@ -113,37 +137,30 @@ impl StoredShortcutReport {
     }
 }
 
-static LAST_REPORT: std::sync::Mutex<Option<StoredShortcutReport>> = std::sync::Mutex::new(None);
 static REPORT_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Keeps the rebuild's latest report, and logs the first one that finds an
-/// unusable shortcut, once per run: counts and reasons only, never a shortcut.
-pub(crate) fn record(report: StoredShortcutReport) {
-    let summary = (!report.is_clean()
-        && !REPORT_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed))
-    .then(|| {
-        let label = |unusable: Option<Unusable>| unusable.map_or("none", Unusable::label);
-        format!(
-            "keytrigger: stored shortcuts not usable: primary={} push_to_talk={} rows={} unreadable_rows={}",
-            label(report.primary),
-            label(report.push_to_talk),
-            report.rows.len(),
-            report.unreadable_rows
-        )
-    });
-    *LAST_REPORT.lock().unwrap_or_else(|e| e.into_inner()) = Some(report);
-    if let Some(summary) = summary {
-        log::warn!("{summary}");
+/// Logs the first report that finds an unusable shortcut, once per run:
+/// counts and reasons only, never a shortcut.
+pub(crate) fn record(report: &StoredShortcutReport) {
+    if report.is_clean() || REPORT_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
     }
+    let label = |unusable: Option<Unusable>| unusable.map_or("none", Unusable::label);
+    log::warn!(
+        "keytrigger: stored shortcuts not usable: primary={} push_to_talk={} rows={} unreadable_rows={}",
+        label(report.primary),
+        label(report.push_to_talk),
+        report.rows.len(),
+        report.unreadable_rows
+    );
 }
 
-/// The last report the engine rebuild recorded.
-#[allow(dead_code)]
-pub(crate) fn last_report() -> Option<StoredShortcutReport> {
-    LAST_REPORT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
+/// Why an enabled row is lost: it can't record and nothing covers for it. A
+/// row on Escape is not lost, since Escape always cancels a recording.
+pub(crate) fn row_lost(binding: &ShortcutBinding) -> Option<Unusable> {
+    persisted_shortcut_status(StoredShortcut::Binding(binding))
+        .err()
+        .filter(|unusable| *unusable != Unusable::ReservedEscape)
 }
 
 /// Whether a stored row can record (an enabled row that passes the check).
@@ -199,6 +216,16 @@ mod tests {
         ];
         for (name, shortcut, expected) in cases {
             assert_eq!(persisted_shortcut_status(shortcut), expected, "{name}");
+        }
+        let never_fires = if cfg!(target_os = "macos") {
+            Some("F21")
+        } else if cfg!(target_os = "windows") {
+            Some("Shift+NumpadEnter")
+        } else {
+            None
+        };
+        if let Some(combo) = never_fires {
+            assert_eq!(persisted_shortcut_status(Combo(combo)), Err(NeverFires));
         }
         let rows = [
             (

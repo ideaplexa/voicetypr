@@ -65,6 +65,24 @@ impl ConsumedKeys {
     }
 }
 
+/// Whether this platform's key source ever reports `key`. A trigger on a key
+/// it never reports installs but can never fire.
+pub fn can_fire(key: crate::types::KeySpec) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos::can_fire(key)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::can_fire(key)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = key;
+        true
+    }
+}
+
 /// Construct the event source for the current platform.
 pub fn platform_source() -> Box<dyn KeyEventSource> {
     #[cfg(target_os = "macos")]

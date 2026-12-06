@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use keytrigger::KeyPhase;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -230,7 +230,7 @@ pub struct SetPrimaryRecordingShortcutRequest {
     pub mode: PrimaryShortcutMode,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EffectivePrimaryShortcut {
     pub hotkey: Option<String>,
     pub binding: Option<ShortcutBinding>,
@@ -341,6 +341,12 @@ fn replace_primary(
     if let Some(binding) = captured_index.and_then(|index| next.bindings.get_mut(index)) {
         binding.enabled = false;
     }
+    // Rows the notice reported as lost are turned off; it said so.
+    for binding in &mut next.bindings {
+        if binding.enabled && crate::trigger::validity::row_lost(binding).is_some() {
+            binding.enabled = false;
+        }
+    }
     // The mode is always the one requested: what the editor shows is what is saved.
     let mode = match request.mode {
         PrimaryShortcutMode::Hold => "push_to_talk",
@@ -356,7 +362,7 @@ fn replace_primary(
             crate::trigger::validity::persisted_shortcut_status(
                 crate::trigger::validity::StoredShortcut::Combo(&normalized),
             )
-            .map_err(|_| "Invalid shortcut format".to_string())?;
+            .map_err(|unusable| unusable.refusal().to_string())?;
             Ok((normalized, mode.to_string(), next))
         }
         PrimaryShortcutKind::BareModifier => {
@@ -441,25 +447,44 @@ pub(crate) fn sync_runtime_recording_mode(state: &AppState, mode: &str) {
     }
 }
 
+/// The recording keys after choosing `request` as the primary: the one fix for
+/// every stored shortcut that can't record. A separate push-to-talk key that
+/// can't record is turned off, since the new primary records in its place,
+/// and stored rows this version can't read are removed.
+pub(crate) fn next_primary_keys(
+    saved: &crate::trigger::policy::RecordingKeys,
+    request: &SetPrimaryRecordingShortcutRequest,
+) -> Result<crate::trigger::policy::RecordingKeys, String> {
+    let (hotkey, recording_mode, bindings) = replace_primary(
+        &saved.hotkey,
+        &ShortcutSettings {
+            bindings: saved.bindings.clone(),
+        },
+        request,
+    )?;
+    let ptt_records = saved.ptt_hotkey.as_deref().is_some_and(|ptt| {
+        crate::trigger::validity::persisted_shortcut_status(
+            crate::trigger::validity::StoredShortcut::Combo(ptt),
+        )
+        .is_ok()
+    });
+    Ok(crate::trigger::policy::RecordingKeys {
+        hotkey,
+        recording_mode,
+        use_different_ptt_key: saved.use_different_ptt_key && ptt_records,
+        bindings: bindings.bindings,
+        unreadable_rows: 0,
+        ..saved.clone()
+    })
+}
+
 #[tauri::command]
 pub async fn set_primary_recording_shortcut(
     app: AppHandle,
     request: SetPrimaryRecordingShortcutRequest,
 ) -> Result<EffectivePrimaryShortcut, String> {
     let written = crate::trigger::policy::write_recording_keys(&app, |saved| {
-        let (hotkey, mode, bindings) = replace_primary(
-            &saved.hotkey,
-            &ShortcutSettings {
-                bindings: saved.bindings.clone(),
-            },
-            &request,
-        )?;
-        Ok(crate::trigger::policy::RecordingKeys {
-            hotkey,
-            recording_mode: mode,
-            bindings: bindings.bindings,
-            ..saved.clone()
-        })
+        next_primary_keys(saved, &request)
     })?;
     let app_state = app.state::<AppState>();
     sync_runtime_recording_mode(&app_state, &written.recording_mode);
@@ -670,19 +695,33 @@ pub async fn toggle_ai_formatting(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 pub fn validate_shortcut_settings(
     settings: ShortcutSettings,
     existing: &ExistingShortcutStrings,
 ) -> Result<ShortcutSettings, String> {
-    prepare_shortcut_settings(settings, existing)
+    prepare_shortcut_settings(settings, existing, &[])
+        .map(|prepared| ShortcutSettings { bindings: prepared })
+}
+
+/// Like [`validate_shortcut_settings`], where `unchanged[i]` marks the i-th
+/// known-action row as saved exactly as before: two such rows on one key were
+/// both saved already, so they don't block saving something else.
+pub(crate) fn validate_shortcut_settings_keeping(
+    settings: ShortcutSettings,
+    existing: &ExistingShortcutStrings,
+    unchanged: &[bool],
+) -> Result<ShortcutSettings, String> {
+    prepare_shortcut_settings(settings, existing, unchanged)
         .map(|prepared| ShortcutSettings { bindings: prepared })
 }
 
 fn prepare_shortcut_settings(
     settings: ShortcutSettings,
     existing: &ExistingShortcutStrings,
+    unchanged: &[bool],
 ) -> Result<Vec<ShortcutBinding>, String> {
-    let mut seen_enabled = HashSet::new();
+    let mut seen_enabled = HashMap::new();
     let primary = existing
         .primary_hotkey
         .as_deref()
@@ -710,10 +749,18 @@ fn prepare_shortcut_settings(
     }
 
     let mut prepared = Vec::with_capacity(settings.bindings.len());
+    let mut stored_enabled = Vec::new();
     for binding in settings.bindings {
         if binding.action == ShortcutAction::Unknown {
             continue;
         }
+        let kept = unchanged.get(prepared.len()).copied().unwrap_or(false);
+        // Counted as it will be stored: a kept row keeps its original spelling.
+        let stored_shortcut = if kept {
+            binding.shortcut.clone()
+        } else {
+            binding.shortcut.trim().to_string()
+        };
 
         let sanitized = ShortcutBinding {
             id: binding.id.trim().to_string(),
@@ -724,20 +771,21 @@ fn prepare_shortcut_settings(
         if sanitized.enabled {
             prepare_enabled_shortcut(
                 &sanitized,
+                &stored_shortcut,
                 primary.as_deref(),
                 ptt.as_deref(),
                 &mut seen_enabled,
+                kept,
             )?;
+            stored_enabled.push(stored_shortcut);
         }
         prepared.push(sanitized);
     }
 
-    let single_key_count = prepared
+    let single_key_count = stored_enabled
         .iter()
-        .filter(|pb| {
-            pb.enabled
-                && !pb.shortcut.is_empty()
-                && is_single_key_shortcut(&normalize_shortcut_keys(&pb.shortcut))
+        .filter(|shortcut| {
+            !shortcut.is_empty() && is_single_key_shortcut(&normalize_shortcut_keys(shortcut))
         })
         .count();
     if single_key_count > MAX_SINGLE_KEY_BINDINGS {
@@ -764,21 +812,31 @@ fn trigger_dedup_key(normalized: &str) -> String {
     }
 }
 
+/// `stored_shortcut` is the spelling that will be stored, which a kept row keeps
+/// untrimmed; clashes are judged on it, since that is the key the engine installs.
 fn prepare_enabled_shortcut(
     binding: &ShortcutBinding,
+    stored_shortcut: &str,
     primary: Option<&str>,
     ptt: Option<&str>,
-    seen_enabled: &mut HashSet<String>,
+    seen_enabled: &mut HashMap<String, bool>,
+    kept: bool,
 ) -> Result<(), String> {
     if binding.trigger_kind != TriggerKind::Combo {
-        crate::trigger::mapping::validate(binding)?;
+        if !kept {
+            crate::trigger::mapping::validate(binding)?;
+        }
         return Ok(());
     }
 
-    validate_enabled_binding(binding)?;
-    crate::trigger::mapping::validate(binding)?;
+    // A row saved exactly as before keeps working as it does; only its clash
+    // with what changes now (the primary, push-to-talk or another row) counts.
+    if !kept {
+        validate_enabled_binding(binding)?;
+        crate::trigger::mapping::validate(binding)?;
+    }
 
-    let normalized = normalize_shortcut_keys(&binding.shortcut);
+    let normalized = normalize_shortcut_keys(stored_shortcut);
     // Dedup/collision on the RESOLVED trigger, not the raw string: on Windows
     // `CommandOrControl+A` and `Control+A` are distinct strings that parse_combo
     // collapses to one trigger, so a string compare would let both fire at once.
@@ -796,14 +854,17 @@ fn prepare_enabled_shortcut(
             binding.shortcut
         ));
     }
-    if !seen_enabled.insert(dedup_key) {
+    if let Some(seen_kept) = seen_enabled.insert(dedup_key, kept) {
+        if kept && seen_kept {
+            return Ok(());
+        }
         return Err(format!(
             "Duplicate enabled shortcut binding: {}",
             binding.shortcut
         ));
     }
 
-    if normalized == "Escape" {
+    if normalized == "Escape" && !kept {
         return Err("Escape is reserved for recording cancellation".to_string());
     }
 
@@ -915,8 +976,10 @@ pub(crate) fn decode_shortcut_settings_value(
                 })
                 .collect(),
         },
-        None => serde_json::from_value(raw)
-            .map_err(|e| format!("Failed to parse shortcut settings: {}", e))?,
+        None => serde_json::from_value(raw).unwrap_or_else(|_| {
+            unreadable_rows = 1;
+            ShortcutSettings::default()
+        }),
     };
     let original_len = settings.bindings.len();
     settings
@@ -940,13 +1003,20 @@ pub(crate) fn stored_shortcut_value(
 ) -> Result<serde_json::Value, String> {
     let mut value = serde_json::to_value(settings)
         .map_err(|e| format!("Failed to serialize shortcut settings: {e}"))?;
-    let rows = stored.and_then(|stored| {
-        if stored.is_array() {
-            stored.as_array()
-        } else {
-            stored.get("bindings").and_then(serde_json::Value::as_array)
-        }
-    });
+    let rows = match stored {
+        None => None,
+        Some(stored) => Some(
+            if stored.is_array() {
+                stored.as_array()
+            } else {
+                stored.get("bindings").and_then(serde_json::Value::as_array)
+            }
+            .ok_or_else(|| {
+                "Your saved shortcuts can't be read by this version. Choose a shortcut to replace them."
+                    .to_string()
+            })?,
+        ),
+    };
     let unreadable = rows.into_iter().flatten().filter(|row| {
         decode_shortcut_settings_value(serde_json::json!([row]))
             .is_ok_and(|loaded| loaded.unreadable_rows == 1)

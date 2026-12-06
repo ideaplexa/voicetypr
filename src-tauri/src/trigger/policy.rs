@@ -13,9 +13,8 @@ use crate::commands::key_normalizer::{
     validate_key_combination_allowing_safe_single_key,
 };
 use crate::commands::shortcuts::{
-    read_shortcut_settings, validate_shortcut_settings, ExistingShortcutStrings, ModifierKind,
-    ShortcutAction, ShortcutBinding, ShortcutSettings, SideKind, TriggerKind, FALLBACK_PRIMARY,
-    SHORTCUT_BINDINGS_KEY,
+    read_shortcut_settings, ExistingShortcutStrings, ModifierKind, ShortcutAction, ShortcutBinding,
+    ShortcutSettings, SideKind, TriggerKind, FALLBACK_PRIMARY, SHORTCUT_BINDINGS_KEY,
 };
 
 const WINDOWS_LONE_MODIFIER: &str =
@@ -185,15 +184,10 @@ pub fn recording_shortcut_verdict(binding: &RecordingShortcut, platform: Platfor
             };
         return refuse(reason, message);
     }
-    if crate::trigger::validity::persisted_shortcut_status(
+    if let Err(unusable) = crate::trigger::validity::persisted_shortcut_status(
         crate::trigger::validity::StoredShortcut::Combo(&normalized),
-    )
-    .is_err()
-    {
-        return refuse(
-            RefusalReason::Invalid,
-            "Invalid shortcut format".to_string(),
-        );
+    ) {
+        return refuse(RefusalReason::Invalid, unusable.refusal().to_string());
     }
     Verdict::Ok
 }
@@ -207,6 +201,9 @@ pub struct RecordingKeys {
     pub use_different_ptt_key: bool,
     pub ptt_hotkey: Option<String>,
     pub bindings: Vec<ShortcutBinding>,
+    /// Stored rows this version can't read. Writes keep them; only choosing a
+    /// new primary sets this to zero, which removes them.
+    pub unreadable_rows: usize,
 }
 
 impl RecordingKeys {
@@ -227,6 +224,7 @@ impl RecordingKeys {
                 .unwrap_or(false),
             ptt_hotkey: string("ptt_hotkey"),
             bindings: read_shortcut_settings(app)?.bindings,
+            unreadable_rows: crate::commands::shortcuts::stored_unreadable_rows(app),
         })
     }
 
@@ -243,7 +241,18 @@ impl RecordingKeys {
 
 /// Asks the rule about every recording key in `next` that changes or will record.
 /// A key saved and active exactly as before stays grandfathered.
+#[cfg(test)]
 pub fn check_recording_keys(
+    next: &RecordingKeys,
+    saved: &RecordingKeys,
+    platform: Platform,
+) -> Result<(), String> {
+    check_primary_keys(next, saved, platform)?;
+    check_recording_bindings(&next.bindings, &saved.bindings, platform)
+}
+
+/// The primary and push-to-talk part of [`check_recording_keys`].
+fn check_primary_keys(
     next: &RecordingKeys,
     saved: &RecordingKeys,
     platform: Platform,
@@ -260,7 +269,25 @@ pub fn check_recording_keys(
         check_changed_combo(ptt, kept, platform)
             .map_err(|e| format!("Invalid push-to-talk hotkey: {e}"))?;
     }
-    check_recording_bindings(&next.bindings, &saved.bindings, platform)
+    Ok(())
+}
+
+/// Which rows of `next` arrived exactly as saved. Each saved row vouches for at
+/// most one submitted row, and a row of an action this version drops never does.
+fn unchanged_rows(next: &[ShortcutBinding], saved: &[ShortcutBinding]) -> Vec<bool> {
+    let mut unclaimed: Vec<Option<&ShortcutBinding>> = saved.iter().map(Some).collect();
+    next.iter()
+        .map(|binding| {
+            binding.action != ShortcutAction::Unknown
+                && unclaimed
+                    .iter_mut()
+                    .find(|stored| {
+                        stored.is_some_and(|stored| stored.id == binding.id && stored == binding)
+                    })
+                    .and_then(Option::take)
+                    .is_some()
+        })
+        .collect()
 }
 
 /// Validates `next` against `saved` and returns what will be stored: each binding
@@ -271,19 +298,16 @@ fn settle_recording_keys(
     saved: &RecordingKeys,
     platform: Platform,
 ) -> Result<RecordingKeys, String> {
-    let kept: Vec<Option<ShortcutBinding>> = next
+    // Decided once on the input: a row that only cleans up into a saved row
+    // is still new.
+    let (kept, unchanged): (Vec<Option<ShortcutBinding>>, Vec<bool>) = next
         .bindings
         .iter()
-        .filter(|binding| binding.action != ShortcutAction::Unknown)
-        .map(|binding| {
-            saved
-                .bindings
-                .iter()
-                .find(|stored| stored.id == binding.id && *stored == binding)
-                .cloned()
-        })
-        .collect();
-    let prepared = validate_shortcut_settings(
+        .zip(unchanged_rows(&next.bindings, &saved.bindings))
+        .filter(|(binding, _)| binding.action != ShortcutAction::Unknown)
+        .map(|(binding, unchanged)| (unchanged.then(|| binding.clone()), unchanged))
+        .unzip();
+    let prepared = crate::commands::shortcuts::validate_shortcut_settings_keeping(
         ShortcutSettings {
             bindings: next.bindings.clone(),
         },
@@ -291,6 +315,7 @@ fn settle_recording_keys(
             primary_hotkey: Some(next.hotkey.clone()),
             ptt_hotkey: next.active_ptt().map(str::to_string),
         },
+        &unchanged,
     )?;
     let next = RecordingKeys {
         bindings: prepared
@@ -301,7 +326,8 @@ fn settle_recording_keys(
             .collect(),
         ..next
     };
-    check_recording_keys(&next, saved, platform)?;
+    check_primary_keys(&next, saved, platform)?;
+    check_claimed_recording_bindings(&next.bindings, &unchanged, platform)?;
     Ok(next)
 }
 
@@ -490,7 +516,7 @@ fn stage_locked<R: Runtime>(
     {
         store.set("ptt_hotkey", serde_json::json!(ptt));
     }
-    if next.bindings != saved.bindings {
+    if next.bindings != saved.bindings || next.unreadable_rows != saved.unreadable_rows {
         let stored = store.get(SHORTCUT_BINDINGS_KEY);
         store.set(
             SHORTCUT_BINDINGS_KEY,
@@ -498,7 +524,7 @@ fn stage_locked<R: Runtime>(
                 &ShortcutSettings {
                     bindings: next.bindings.clone(),
                 },
-                stored.as_ref(),
+                stored.as_ref().filter(|_| next.unreadable_rows > 0),
             )?,
         );
     }
@@ -532,20 +558,39 @@ pub fn check_recording_shortcut(shortcut: RecordingShortcut) -> Verdict {
 
 /// Refuses an enabled recording binding the rule rejects. A binding already saved
 /// exactly as it is passes, so it keeps working and is never changed silently.
+#[cfg(test)]
 pub fn check_recording_bindings(
     next: &[ShortcutBinding],
     saved: &[ShortcutBinding],
     platform: Platform,
 ) -> Result<(), String> {
+    check_claimed_recording_bindings(next, &unchanged_rows(next, saved), platform)
+}
+
+/// [`check_recording_bindings`] with each row's unchanged flag already decided.
+fn check_claimed_recording_bindings(
+    next: &[ShortcutBinding],
+    unchanged: &[bool],
+    platform: Platform,
+) -> Result<(), String> {
     next.iter()
-        .filter(|binding| {
-            binding.enabled
-                && !saved
-                    .iter()
-                    .any(|stored| stored.id == binding.id && stored == *binding)
+        .zip(unchanged)
+        .filter(|(binding, unchanged)| binding.enabled && !**unchanged)
+        .map(|(binding, _)| binding)
+        .try_for_each(|binding| {
+            if binding.trigger_kind == TriggerKind::Combo {
+                if let Err(unusable @ crate::trigger::validity::Unusable::NeverFires) =
+                    crate::trigger::validity::persisted_shortcut_status(
+                        crate::trigger::validity::StoredShortcut::Binding(binding),
+                    )
+                {
+                    return Err(unusable.refusal().to_string());
+                }
+            }
+            RecordingShortcut::from_binding(binding).map_or(Ok(()), |shortcut| {
+                recording_shortcut_verdict(&shortcut, platform).into_result()
+            })
         })
-        .filter_map(RecordingShortcut::from_binding)
-        .try_for_each(|shortcut| recording_shortcut_verdict(&shortcut, platform).into_result())
 }
 
 #[cfg(test)]
@@ -708,6 +753,28 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_of_a_saved_lone_modifier_row_is_checked_like_a_new_one() {
+        let row = lone_binding("my-hold", TriggerKind::ModifierHold);
+        let saved = RecordingKeys {
+            bindings: vec![row.clone()],
+            ..keys("Control+Space", "toggle", false, None)
+        };
+        let next = RecordingKeys {
+            bindings: vec![row.clone(), row],
+            ..saved.clone()
+        };
+        assert_eq!(
+            settle_recording_keys(next.clone(), &saved, Platform::Windows),
+            Err(WINDOWS_LONE_MODIFIER.to_string())
+        );
+        assert_eq!(
+            check_recording_bindings(&next.bindings, &saved.bindings, Platform::Windows),
+            Err(WINDOWS_LONE_MODIFIER.to_string())
+        );
+        assert!(settle_recording_keys(saved.clone(), &saved, Platform::Windows).is_ok());
+    }
+
+    #[test]
     fn saving_shortcuts_on_windows_keeps_an_already_saved_lone_modifier() {
         let saved = lone_binding("onboarding-primary-hold", TriggerKind::ModifierHold);
         assert_eq!(
@@ -739,6 +806,7 @@ mod tests {
             use_different_ptt_key: separate_ptt,
             ptt_hotkey: ptt.map(str::to_string),
             bindings: Vec::new(),
+            unreadable_rows: 0,
         }
     }
 

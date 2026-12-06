@@ -294,6 +294,11 @@ impl KeyEventSource for MacEventTap {
     }
 }
 
+/// Whether any macOS keycode maps to `key`.
+pub(super) fn can_fire(key: KeySpec) -> bool {
+    (0..=0x7F).any(|code: CGKeyCode| map_keycode(code).0 == key)
+}
+
 /// Map a macOS virtual keycode to a [`KeySpec`] and (for side modifiers) a
 /// [`Side`]. Unmapped keys fall back to [`KeySpec::Raw`].
 fn map_keycode(code: CGKeyCode) -> (KeySpec, Option<Side>) {
@@ -463,6 +468,17 @@ fn flags_to_modset(flags: CGEventFlags) -> ModSet {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn f21_to_f24_never_fire_and_the_numpad_enter_does() {
+        use super::{can_fire, KeySpec, NamedKey};
+        for key in [NamedKey::F21, NamedKey::F22, NamedKey::F23, NamedKey::F24] {
+            assert!(!can_fire(KeySpec::Named(key)), "{key:?}");
+        }
+        for key in [NamedKey::F20, NamedKey::NumpadEnter, NamedKey::Space] {
+            assert!(can_fire(KeySpec::Named(key)), "{key:?}");
+        }
+    }
+
     use super::map_keycode;
     use crate::types::Side;
     use core_graphics::event::KeyCode;
