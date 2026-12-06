@@ -185,7 +185,11 @@ pub fn recording_shortcut_verdict(binding: &RecordingShortcut, platform: Platfor
             };
         return refuse(reason, message);
     }
-    if crate::trigger::mapping::parse_combo(&normalized).is_err() {
+    if crate::trigger::validity::persisted_shortcut_status(
+        crate::trigger::validity::StoredShortcut::Combo(&normalized),
+    )
+    .is_err()
+    {
         return refuse(
             RefusalReason::Invalid,
             "Invalid shortcut format".to_string(),

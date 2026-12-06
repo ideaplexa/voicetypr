@@ -247,24 +247,19 @@ fn plan_engine_bindings(
             if !binding.enabled {
                 return false;
             }
-            if mapping::validate(binding).is_err() {
-                log::warn!(
-                    "keytrigger: skipping invalid persisted binding '{}' at rebuild: invalid trigger",
-                    binding.id
-                );
-                return false;
+            match crate::trigger::validity::persisted_shortcut_status(
+                crate::trigger::validity::StoredShortcut::Binding(binding),
+            ) {
+                Ok(()) => true,
+                Err(unusable) => {
+                    log::warn!(
+                        "keytrigger: skipping persisted binding '{}' at rebuild: {}",
+                        binding.id,
+                        unusable.label()
+                    );
+                    false
+                }
             }
-            if binding.trigger_kind == TriggerKind::Combo
-                && crate::commands::key_normalizer::normalize_shortcut_keys(&binding.shortcut)
-                    == "Escape"
-            {
-                log::warn!(
-                    "keytrigger: skipping persisted binding '{}' at rebuild: Escape is reserved",
-                    binding.id
-                );
-                return false;
-            }
-            true
         })
         .collect();
 

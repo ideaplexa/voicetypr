@@ -12,6 +12,7 @@ pub mod mapping;
 pub mod policy;
 #[cfg(target_os = "macos")]
 pub(crate) mod secure_input;
+pub(crate) mod validity;
 
 use crate::commands::shortcuts::{ShortcutAction, ShortcutTrigger};
 

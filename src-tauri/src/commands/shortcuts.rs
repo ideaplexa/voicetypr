@@ -353,8 +353,10 @@ fn replace_primary(
                 return Err("Invalid shortcut format".to_string());
             }
             validate_key_combination_allowing_safe_single_key(&normalized)?;
-            crate::trigger::mapping::parse_combo(&normalized)
-                .map_err(|_| "Invalid shortcut format".to_string())?;
+            crate::trigger::validity::persisted_shortcut_status(
+                crate::trigger::validity::StoredShortcut::Combo(&normalized),
+            )
+            .map_err(|_| "Invalid shortcut format".to_string())?;
             Ok((normalized, mode.to_string(), next))
         }
         PrimaryShortcutKind::BareModifier => {
