@@ -486,6 +486,8 @@ mod can_fire_tests {
         assert!(!can_fire(KeySpec::Named(NamedKey::NumpadEnter)));
         for key in [
             NamedKey::F21,
+            NamedKey::F22,
+            NamedKey::F23,
             NamedKey::F24,
             NamedKey::Enter,
             NamedKey::Space,

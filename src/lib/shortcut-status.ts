@@ -19,8 +19,26 @@ export type ShortcutStatus =
       using: { hotkey: string | null; binding: ShortcutBinding | null; mode: "hold" | "toggle" } | null;
     };
 
-/** The notice's reason in the user's words, or null when every stored shortcut records. */
-export function describeShortcutStatus(status: ShortcutStatus | null): string | null {
+/** The notice: its reason in the user's words, and where choosing a shortcut fixes it. */
+export interface ShortcutNotice {
+  reason: string;
+  /** The Recording page's shortcut editor, or the Shortcuts settings list. */
+  fix: "primary" | "list";
+}
+
+function usingNow(using: Extract<ShortcutStatus, { state: "unusable" }>["using"]): string | null {
+  const modifier = using?.binding?.modifier;
+  if (using?.binding && modifier) {
+    const gesture = using.binding.trigger_kind === "modifier_hold" ? "Hold" : "Tap";
+    return `${gesture} ${formatModifierLabel(modifier)} to record for now.`;
+  }
+  if (!using?.hotkey) return null;
+  const keys = formatSuggestedShortcut(using.hotkey);
+  return using.mode === "hold" ? `Hold ${keys} to record for now.` : `Using ${keys} for now.`;
+}
+
+/** The notice for a stored shortcut that can't record, or null when every stored shortcut records. */
+export function shortcutNotice(status: ShortcutStatus | null): ShortcutNotice | null {
   if (!status || status.state === "usable") return null;
   const which = status.key === "push_to_talk" ? "push-to-talk shortcut" : "shortcut";
   const problem =
@@ -31,16 +49,15 @@ export function describeShortcutStatus(status: ShortcutStatus | null): string | 
         : "isn't supported in this version";
   const reason =
     status.key === "unreadable"
-      ? "One of your saved shortcuts can't be read by this version."
+      ? "One of your saved shortcuts can't be read by this version. Saving your shortcuts removes it."
       : status.shortcut
         ? `Your ${which} ${formatSuggestedShortcut(status.shortcut)} ${problem}.`
         : `One of your saved shortcuts ${problem}.`;
-  const using = status.using?.binding?.modifier
-    ? formatModifierLabel(status.using.binding.modifier)
-    : status.using?.hotkey
-      ? formatSuggestedShortcut(status.using.hotkey)
-      : null;
-  return using ? `${reason} Using ${using} for now.` : reason;
+  const using = usingNow(status.using);
+  return {
+    reason: using ? `${reason} ${using}` : reason,
+    fix: status.key === "primary" || status.key === "push_to_talk" ? "primary" : "list",
+  };
 }
 
 /** The stored-shortcut status, kept current by `shortcut-status-changed`. */
@@ -48,17 +65,22 @@ export function useShortcutStatus(): ShortcutStatus | null {
   const [status, setStatus] = useState<ShortcutStatus | null>(null);
   useEffect(() => {
     let active = true;
-    const unlisten = listen<ShortcutStatus>("shortcut-status-changed", (event) => {
+    let stop: (() => void) | null = null;
+    // Listen first, so a change published while the snapshot is read is not lost.
+    listen<ShortcutStatus>("shortcut-status-changed", (event) => {
       if (active) setStatus(event.payload);
-    });
-    invoke<ShortcutStatus>("get_shortcut_status")
-      .then((value) => {
-        if (active) setStatus((current) => current ?? value);
+    })
+      .then((unlisten) => {
+        if (!active) return unlisten();
+        stop = unlisten;
+        return invoke<ShortcutStatus>("get_shortcut_status").then((value) => {
+          if (active) setStatus((current) => current ?? value);
+        });
       })
       .catch((error) => log.error("Failed to read shortcut status:", error));
     return () => {
       active = false;
-      void unlisten.then((stop) => stop());
+      stop?.();
     };
   }, []);
   return status;

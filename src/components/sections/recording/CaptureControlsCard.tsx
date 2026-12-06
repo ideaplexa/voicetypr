@@ -115,7 +115,7 @@ export function MicLevelMeter() {
   );
 }
 
-export function CaptureControlsCard() {
+export function CaptureControlsCard({ onOpenShortcuts }: { onOpenShortcuts?: () => void } = {}) {
   const { settings, refreshSettings } = useSettings();
   const canAutoInsert = useCanAutoInsert();
   const [recording, setRecording] = useState(false);
@@ -280,7 +280,7 @@ export function CaptureControlsCard() {
             </>
           )}
         </div>
-        {isEditingHotkey ? null : <ShortcutStatusNotice onChoose={startEditing} />}
+        {isEditingHotkey ? null : <ShortcutStatusNotice onChoosePrimary={startEditing} onOpenShortcuts={onOpenShortcuts} />}
         {savedRefusal && !isEditingHotkey ? (
           <div
             role="alert"

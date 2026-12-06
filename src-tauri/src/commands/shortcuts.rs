@@ -331,7 +331,7 @@ fn parse_modifier(value: &str) -> Result<ModifierSpec, String> {
     Ok(ModifierSpec { modifier, side })
 }
 
-pub(crate) fn replace_primary(
+fn replace_primary(
     hotkey: &str,
     settings: &ShortcutSettings,
     request: &SetPrimaryRecordingShortcutRequest,
@@ -340,6 +340,15 @@ pub(crate) fn replace_primary(
     let mut next = settings.clone();
     if let Some(binding) = captured_index.and_then(|index| next.bindings.get_mut(index)) {
         binding.enabled = false;
+    }
+    // An earlier primary row that can't record is replaced too.
+    for binding in &mut next.bindings {
+        if binding.enabled
+            && crate::trigger::mapping::is_onboarding_primary_id(&binding.id)
+            && !crate::trigger::validity::binding_is_usable(binding)
+        {
+            binding.enabled = false;
+        }
     }
     // The mode is always the one requested: what the editor shows is what is saved.
     let mode = match request.mode {
@@ -441,25 +450,42 @@ pub(crate) fn sync_runtime_recording_mode(state: &AppState, mode: &str) {
     }
 }
 
+/// The recording keys after choosing `request` as the primary. A separate
+/// push-to-talk key that can't record is turned off, since the new primary
+/// now records in its place.
+pub(crate) fn next_primary_keys(
+    saved: &crate::trigger::policy::RecordingKeys,
+    request: &SetPrimaryRecordingShortcutRequest,
+) -> Result<crate::trigger::policy::RecordingKeys, String> {
+    let (hotkey, recording_mode, bindings) = replace_primary(
+        &saved.hotkey,
+        &ShortcutSettings {
+            bindings: saved.bindings.clone(),
+        },
+        request,
+    )?;
+    let ptt_records = saved.ptt_hotkey.as_deref().is_some_and(|ptt| {
+        crate::trigger::validity::persisted_shortcut_status(
+            crate::trigger::validity::StoredShortcut::Combo(ptt),
+        )
+        .is_ok()
+    });
+    Ok(crate::trigger::policy::RecordingKeys {
+        hotkey,
+        recording_mode,
+        use_different_ptt_key: saved.use_different_ptt_key && ptt_records,
+        bindings: bindings.bindings,
+        ..saved.clone()
+    })
+}
+
 #[tauri::command]
 pub async fn set_primary_recording_shortcut(
     app: AppHandle,
     request: SetPrimaryRecordingShortcutRequest,
 ) -> Result<EffectivePrimaryShortcut, String> {
     let written = crate::trigger::policy::write_recording_keys(&app, |saved| {
-        let (hotkey, mode, bindings) = replace_primary(
-            &saved.hotkey,
-            &ShortcutSettings {
-                bindings: saved.bindings.clone(),
-            },
-            &request,
-        )?;
-        Ok(crate::trigger::policy::RecordingKeys {
-            hotkey,
-            recording_mode: mode,
-            bindings: bindings.bindings,
-            ..saved.clone()
-        })
+        next_primary_keys(saved, &request)
     })?;
     let app_state = app.state::<AppState>();
     sync_runtime_recording_mode(&app_state, &written.recording_mode);
@@ -495,6 +521,7 @@ pub fn update_shortcut_settings(
     let sanitized = ShortcutSettings {
         bindings: written.bindings,
     };
+    drop_unreadable_rows(&app)?;
 
     // Apply after the settings commit so runtime state reflects the durable source of truth.
     crate::trigger::engine_host::rebuild_engine_bindings(&app);
@@ -915,8 +942,10 @@ pub(crate) fn decode_shortcut_settings_value(
                 })
                 .collect(),
         },
-        None => serde_json::from_value(raw)
-            .map_err(|e| format!("Failed to parse shortcut settings: {}", e))?,
+        None => serde_json::from_value(raw).unwrap_or_else(|_| {
+            unreadable_rows = 1;
+            ShortcutSettings::default()
+        }),
     };
     let original_len = settings.bindings.len();
     settings
@@ -929,6 +958,27 @@ pub(crate) fn decode_shortcut_settings_value(
         migrated_tap_bindings,
         dropped_unknown_actions,
         unreadable_rows,
+    })
+}
+
+/// Removes the stored rows this version can't read. Only an explicit save of
+/// the shortcut list does this, after the notice said it would.
+pub(crate) fn drop_unreadable_rows<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    crate::trigger::policy::with_recording_keys_lock(|| {
+        let store = app.store("settings").map_err(|e| e.to_string())?;
+        let Some(value) = store.get(SHORTCUT_BINDINGS_KEY) else {
+            return Ok(());
+        };
+        let loaded = decode_shortcut_settings_value(value)?;
+        if loaded.unreadable_rows == 0 {
+            return Ok(());
+        }
+        store.set(
+            SHORTCUT_BINDINGS_KEY,
+            serde_json::to_value(&loaded.settings)
+                .map_err(|e| format!("Failed to serialize shortcut settings: {e}"))?,
+        );
+        store.save().map_err(|e| e.to_string())
     })
 }
 

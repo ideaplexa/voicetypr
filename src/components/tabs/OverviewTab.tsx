@@ -15,7 +15,7 @@ import { getModelDisplayName } from "@/lib/model-display";
 import { homeStatus } from "@/lib/home-readiness";
 import { homeNeeds, homeTips, type NeedRow, type TipRow } from "@/lib/home-needs";
 import { languageNotice, useLanguageStatus } from "@/lib/language-status";
-import { describeShortcutStatus, useShortcutStatus } from "@/lib/shortcut-status";
+import { shortcutNotice, useShortcutStatus } from "@/lib/shortcut-status";
 import { isMacOS } from "@/lib/platform";
 import { shortcutKeyCaps } from "@/lib/shortcut-key-caps";
 import { presetDisplayLabel, type EnhancementOptions } from "@/types/ai";
@@ -71,7 +71,7 @@ export function OverviewTab({ onNavigate, onNavigateSettingsPane, onSourceFilter
   // Home is on screen only once setup was left, even when saving that failed this session.
   // The row waits for settings, so Continue setup always has something to save.
   const setupStep = settings ? setupLeftForLater() : null;
-  const needs = homeNeeds({ kept, updateVersion: update.install === "restart_pending" ? update.restartVersion : (update.available?.version ?? null), updateInstall: update.install, status, accessibilityMissing: isMacOS && readiness.hasAccessibilityPermission === false, setupLeftAt: setupStep ? SETUP_STEPS[setupStep].label : null, language: languageNotice(languageStatus), shortcut: describeShortcutStatus(shortcutStatus) });
+  const needs = homeNeeds({ kept, updateVersion: update.install === "restart_pending" ? update.restartVersion : (update.available?.version ?? null), updateInstall: update.install, status, accessibilityMissing: isMacOS && readiness.hasAccessibilityPermission === false, setupLeftAt: setupStep ? SETUP_STEPS[setupStep].label : null, language: languageNotice(languageStatus), shortcut: shortcutNotice(shortcutStatus) });
   const dictionaryEmpty = writingLoaded ? writing.custom_words.length + writing.replacements.length + writing.snippets.length === 0 : null;
   const tips = homeTips({ polishOn: polish.on, dictionaryEmpty });
 

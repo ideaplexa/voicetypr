@@ -551,81 +551,200 @@ fn an_unreadable_row_survives_every_write_of_the_list() {
     assert_eq!(stored_unreadable_rows(app.handle()), 1);
 }
 
-#[test]
-fn saving_a_usable_shortcut_clears_the_status() {
+fn status(app: &tauri::App<tauri::test::MockRuntime>) -> ShortcutStatus {
+    get_shortcut_status(app.handle().clone())
+}
+
+/// Saves `value` as the primary the way the Recording page does, then rebuilds.
+fn save_primary(app: &tauri::App<tauri::test::MockRuntime>, value: &str) -> Result<(), String> {
     use crate::commands::shortcuts::{
-        replace_primary, PrimaryShortcutKind, PrimaryShortcutMode,
-        SetPrimaryRecordingShortcutRequest, ShortcutSettings,
+        next_primary_keys, PrimaryShortcutKind, PrimaryShortcutMode,
+        SetPrimaryRecordingShortcutRequest,
     };
+    let request = SetPrimaryRecordingShortcutRequest {
+        kind: PrimaryShortcutKind::Combo,
+        value: value.to_string(),
+        mode: PrimaryShortcutMode::Toggle,
+    };
+    let saved = crate::trigger::policy::write_recording_keys(app.handle(), |saved| {
+        next_primary_keys(saved, &request)
+    });
+    rebuild_engine_bindings(app.handle());
+    saved.map(|_| ())
+}
+
+#[test]
+fn choosing_a_usable_primary_clears_each_status_it_can_fix() {
+    let malformed_onboarding = {
+        let mut row = lone(
+            "onboarding-primary-hold",
+            "modifier_hold",
+            "hold_to_record",
+            "pressed",
+            "alt",
+            "right",
+        );
+        row["trigger"] = json!("pressed");
+        row
+    };
+    let cases = [
+        (
+            "unsupported primary combo",
+            "Alt+CapsLock",
+            None,
+            json!([]),
+            StoredKey::Primary,
+            Some("Alt+CapsLock"),
+        ),
+        (
+            "separate push-to-talk key that can't record",
+            "Alt+Space",
+            Some("Alt+CapsLock"),
+            json!([]),
+            StoredKey::PushToTalk,
+            Some("Alt+CapsLock"),
+        ),
+        (
+            "onboarding primary row that can't record",
+            "",
+            None,
+            json!([malformed_onboarding]),
+            StoredKey::Primary,
+            None,
+        ),
+    ];
+    for (name, hotkey, ptt, bindings, expected_key, expected_shortcut) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path());
+        let store = app.store("settings").unwrap();
+        store.set("hotkey", json!(hotkey));
+        store.set(
+            "recording_mode",
+            json!(if ptt.is_some() {
+                "push_to_talk"
+            } else {
+                "toggle"
+            }),
+        );
+        if let Some(ptt) = ptt {
+            store.set("ptt_hotkey", json!(ptt));
+            store.set("use_different_ptt_key", json!(true));
+        }
+        store.set(SHORTCUT_BINDINGS_KEY, bindings);
+        rebuild_engine_bindings(app.handle());
+        let ShortcutStatus::Unusable {
+            key,
+            shortcut,
+            using,
+            ..
+        } = status(&app)
+        else {
+            panic!("{name}: no status");
+        };
+        assert_eq!(key, expected_key, "{name}");
+        assert_eq!(shortcut.as_deref(), expected_shortcut, "{name}");
+        assert!(
+            using.is_some(),
+            "{name}: the notice names what records instead"
+        );
+
+        if cfg!(target_os = "macos") {
+            assert!(
+                save_primary(&app, "F21").is_err(),
+                "{name}: a key macOS never reports is refused"
+            );
+        }
+        if cfg!(target_os = "windows") {
+            assert!(
+                save_primary(&app, "Shift+NumpadEnter").is_err(),
+                "{name}: a key Windows never reports is refused"
+            );
+        }
+        assert_ne!(status(&app), ShortcutStatus::Usable, "{name}");
+
+        save_primary(&app, "Control+Shift+K").unwrap();
+        assert_eq!(status(&app), ShortcutStatus::Usable, "{name}");
+    }
+}
+
+#[test]
+fn saving_the_shortcut_list_clears_a_row_status_and_removes_unreadable_rows() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path());
     let store = app.store("settings").unwrap();
-    store.set("hotkey", json!("Alt+CapsLock"));
-    store.set("recording_mode", json!("toggle"));
+    store.set("hotkey", json!("Alt+Space"));
+    store.set(
+        SHORTCUT_BINDINGS_KEY,
+        json!([lone(
+            "from-a-newer-version",
+            "modifier_hold",
+            "hold_to_record",
+            "hold",
+            "fn",
+            "left"
+        )]),
+    );
     rebuild_engine_bindings(app.handle());
-    let ShortcutStatus::Unusable {
-        key,
-        reason,
-        shortcut,
-        using,
-    } = get_shortcut_status(app.handle().clone())
-    else {
-        panic!("an unsupported stored primary shows a status");
-    };
-    assert_eq!(
-        (key, reason, shortcut.as_deref()),
-        (
-            StoredKey::Primary,
-            Unusable::UnsupportedKey,
-            Some("Alt+CapsLock")
-        )
-    );
-    assert_eq!(
-        using.and_then(|using| using.hotkey).as_deref(),
-        Some(FALLBACK_PRIMARY)
-    );
-
-    let save = |value: &str| {
-        let request = SetPrimaryRecordingShortcutRequest {
-            kind: PrimaryShortcutKind::Combo,
-            value: value.to_string(),
-            mode: PrimaryShortcutMode::Toggle,
-        };
-        let saved = crate::trigger::policy::write_recording_keys(app.handle(), |saved| {
-            let (hotkey, recording_mode, settings) = replace_primary(
-                &saved.hotkey,
-                &ShortcutSettings {
-                    bindings: saved.bindings.clone(),
-                },
-                &request,
-            )?;
-            Ok(crate::trigger::policy::RecordingKeys {
-                hotkey,
-                recording_mode,
-                bindings: settings.bindings,
-                ..saved.clone()
-            })
-        });
-        rebuild_engine_bindings(app.handle());
-        saved
-    };
-    if cfg!(target_os = "macos") {
-        assert!(save("F21").is_err(), "a key macOS never reports is refused");
-    }
-    if cfg!(target_os = "windows") {
-        assert!(
-            save("Shift+NumpadEnter").is_err(),
-            "a key Windows never reports is refused"
-        );
-    }
-    assert!(!matches!(
-        get_shortcut_status(app.handle().clone()),
-        ShortcutStatus::Usable
+    assert!(matches!(
+        status(&app),
+        ShortcutStatus::Unusable {
+            key: StoredKey::Unreadable,
+            ..
+        }
     ));
 
-    save("Alt+Space").unwrap();
-    assert_eq!(
-        get_shortcut_status(app.handle().clone()),
-        ShortcutStatus::Usable
-    );
+    crate::commands::shortcuts::drop_unreadable_rows(app.handle()).unwrap();
+    rebuild_engine_bindings(app.handle());
+    assert_eq!(status(&app), ShortcutStatus::Usable);
+    assert_eq!(stored_unreadable_rows(app.handle()), 0);
+}
+
+#[test]
+fn a_shortcut_list_that_is_not_a_list_still_rebuilds_and_shows_the_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    let store = app.store("settings").unwrap();
+    store.set("hotkey", json!("Alt+Space"));
+    store.set(SHORTCUT_BINDINGS_KEY, json!("not a list"));
+    rebuild_engine_bindings(app.handle());
+    assert!(installed(&app).contains(&"primary".to_string()));
+    assert!(matches!(
+        status(&app),
+        ShortcutStatus::Unusable {
+            key: StoredKey::Unreadable,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn any_shortcut_row_on_a_key_that_never_fires_is_refused() {
+    let Some(combo) = (if cfg!(target_os = "macos") {
+        Some("Shift+F21")
+    } else if cfg!(target_os = "windows") {
+        Some("Shift+NumpadEnter")
+    } else {
+        None
+    }) else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    let row: crate::commands::shortcuts::ShortcutBinding = serde_json::from_value(json!({
+        "id": "open-home",
+        "action": "open_dashboard",
+        "shortcut": combo,
+        "trigger": "pressed",
+        "enabled": true,
+        "allow_risky_combo": false,
+        "trigger_kind": "combo",
+        "modifier": null,
+    }))
+    .unwrap();
+    let saved = crate::trigger::policy::write_recording_keys(app.handle(), |saved| {
+        let mut next = saved.clone();
+        next.bindings.push(row);
+        Ok(next)
+    });
+    assert!(saved.is_err());
 }

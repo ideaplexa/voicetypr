@@ -3,6 +3,7 @@ import type { SourceFilter } from "@/components/sections/models/types";
 import type { HomeStatus } from "@/lib/home-readiness";
 import type { RecoveryKind } from "@/types/island-events";
 import type { LanguageNotice } from "@/lib/language-status";
+import type { ShortcutNotice } from "@/lib/shortcut-status";
 import type { SpeechModelEngine } from "@/types";
 
 /** A failed dictation whose audio is still kept, as reported by `list_kept_dictations`. */
@@ -51,8 +52,8 @@ function minutesLeft(ms: number): string {
 }
 
 /** A stored shortcut that can't record: its reason and the one way to fix it. */
-export function shortcutNeed(reason: string): NeedRow {
-  return { id: "shortcut", icon: "shortcut", title: "Your shortcut needs changing", description: reason, button: "Choose a shortcut", action: { kind: "screen", screen: "recording" } };
+export function shortcutNeed({ reason, fix }: ShortcutNotice): NeedRow {
+  return { id: "shortcut", icon: "shortcut", title: "Your shortcut needs changing", description: reason, button: "Choose a shortcut", action: fix === "primary" ? { kind: "screen", screen: "recording" } : { kind: "pane", pane: "shortcuts" } };
 }
 
 export function homeNeeds({
@@ -65,8 +66,8 @@ export function homeNeeds({
   language = null,
   shortcut = null,
 }: {
-  /** Why a stored shortcut can't record (shortcut-status.ts). */
-  shortcut?: string | null;
+  /** A stored shortcut that can't record (shortcut-status.ts). */
+  shortcut?: ShortcutNotice | null;
   /** The selected source can't honour the spoken language (language-status.ts). */
   language?: LanguageNotice | null;
   kept: KeptRecording[];

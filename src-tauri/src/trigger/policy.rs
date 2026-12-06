@@ -539,8 +539,20 @@ pub fn check_recording_bindings(
                     .iter()
                     .any(|stored| stored.id == binding.id && stored == *binding)
         })
-        .filter_map(RecordingShortcut::from_binding)
-        .try_for_each(|shortcut| recording_shortcut_verdict(&shortcut, platform).into_result())
+        .try_for_each(|binding| {
+            if binding.trigger_kind == TriggerKind::Combo {
+                if let Err(unusable @ crate::trigger::validity::Unusable::NeverFires) =
+                    crate::trigger::validity::persisted_shortcut_status(
+                        crate::trigger::validity::StoredShortcut::Binding(binding),
+                    )
+                {
+                    return Err(unusable.refusal().to_string());
+                }
+            }
+            RecordingShortcut::from_binding(binding).map_or(Ok(()), |shortcut| {
+                recording_shortcut_verdict(&shortcut, platform).into_result()
+            })
+        })
 }
 
 #[cfg(test)]
