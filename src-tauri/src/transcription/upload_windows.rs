@@ -14,9 +14,9 @@ use crate::transcription::{
     TranscriptionJob, TranscriptionResult, TranscriptionSegment, TranscriptionWord,
 };
 
-/// Provisional: fixed only once the dictation handover has been measured on
-/// the Windows laptop (VOIC-13). Overridable with [`WINDOW_ENV`] for that run.
-pub(crate) const DEFAULT_UPLOAD_WINDOW_SECS: u32 = 30;
+/// From the Windows laptop measurement (VOIC-13, 6 Dec): at 15 s every
+/// dictation waited under 2 s and uploads took 7% longer.
+pub(crate) const DEFAULT_UPLOAD_WINDOW_SECS: u32 = 15;
 const WINDOW_ENV: &str = "VOICETYPR_UPLOAD_WINDOW_SECS";
 const WINDOW_SECS_RANGE: std::ops::RangeInclusive<u32> = 5..=120;
 
@@ -92,7 +92,7 @@ impl Windows {
         Self::open_with(path, window_secs() as usize * SAMPLE_RATE)
     }
 
-    fn open_with(path: &Path, window: usize) -> Result<Option<Self>, String> {
+    pub(crate) fn open_with(path: &Path, window: usize) -> Result<Option<Self>, String> {
         let reader = hound::WavReader::open(path).map_err(|error| error.to_string())?;
         let spec = reader.spec();
         if spec.sample_rate as usize != SAMPLE_RATE

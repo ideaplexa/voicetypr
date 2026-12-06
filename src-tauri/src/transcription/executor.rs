@@ -763,7 +763,7 @@ async fn route_local(
         let path = attempt_path.to_path_buf();
         tokio::task::spawn_blocking(move || upload_windows::Windows::open(&path)).await
     };
-    let mut windows = match opened {
+    let windows = match opened {
         Ok(Ok(Some(windows))) => windows,
         Ok(Ok(None)) => return single(EngineUse::UploadWindow).await,
         Ok(Err(_)) | Err(_) => {
@@ -771,15 +771,56 @@ async fn route_local(
             return single(EngineUse::UploadWindow).await;
         }
     };
-    let source = request.source;
+    let whisper = matches!(active, ActiveEngineSelection::Whisper { .. });
+    decode_windows(
+        windows,
+        job,
+        &request.cancellation,
+        request.source,
+        |path, previous| {
+            let mut window_request = request.clone();
+            if whisper {
+                window_request.initial_prompt =
+                    upload_windows::window_prompt(request.initial_prompt.as_deref(), &previous);
+            }
+            async move {
+                local_turn(
+                    app,
+                    active,
+                    job,
+                    &path,
+                    &window_request,
+                    EngineUse::UploadWindow,
+                )
+                .await
+            }
+        },
+    )
+    .await
+}
+
+/// Cuts the upload's windows one at a time and decodes each with `decode`
+/// (given the window's audio and the previous window's text), then joins the
+/// windows' results in order.
+async fn decode_windows<F, Fut>(
+    mut windows: upload_windows::Windows,
+    job: &TranscriptionJob,
+    cancellation: &CancellationToken,
+    source: TranscriptionSource,
+    mut decode: F,
+) -> Result<TranscriptionResult, TranscriptionError>
+where
+    F: FnMut(PathBuf, String) -> Fut,
+    Fut: std::future::Future<Output = Result<(TranscriptionResult, Duration), TranscriptionError>>,
+{
     let started = Instant::now();
     let mut parts = Vec::new();
     let mut previous_text = String::new();
     loop {
-        if request.cancellation.is_cancelled() {
+        if cancellation.is_cancelled() {
             return Err(cancelled(source));
         }
-        let cancel = request.cancellation.as_arc();
+        let cancel = cancellation.as_arc();
         let (rest, next) = tokio::task::spawn_blocking(move || {
             let next = windows.next_window(&cancel);
             (windows, next)
@@ -789,24 +830,12 @@ async fn route_local(
         windows = rest;
         let window = match next {
             Ok(Some(window)) => window,
-            Ok(None) if request.cancellation.is_cancelled() => return Err(cancelled(source)),
+            Ok(None) if cancellation.is_cancelled() => return Err(cancelled(source)),
             Ok(None) => break,
             Err(_) => return Err(window_error(source)),
         };
-        let mut window_request = request.clone();
-        if matches!(active, ActiveEngineSelection::Whisper { .. }) {
-            window_request.initial_prompt =
-                upload_windows::window_prompt(request.initial_prompt.as_deref(), &previous_text);
-        }
-        let (result, engine_time) = local_turn(
-            app,
-            active,
-            job,
-            window.audio.path(),
-            &window_request,
-            EngineUse::UploadWindow,
-        )
-        .await?;
+        let (result, engine_time) =
+            decode(window.audio.path().to_path_buf(), previous_text.clone()).await?;
         log::info!(
             "upload_window: decoded idx={} audio_s={:.1} engine_ms={}",
             parts.len(),
@@ -966,6 +995,7 @@ fn should_delete_input(policy: &CleanupPolicy, success: bool, retryable: bool) -
 
 #[cfg(test)]
 mod tests {
+    use super::decode_windows;
     use super::should_delete_input;
     use super::{
         cancelled, deferred_executor_route_error, effective_parakeet_audio_duration_ms,
@@ -1538,5 +1568,65 @@ mod tests {
             super::preparation_allowance(&parakeet, &TimeoutPolicy::Upload),
             std::time::Duration::ZERO
         );
+    }
+
+    #[tokio::test]
+    async fn a_windowed_upload_returns_every_windows_text_in_order() {
+        let window_secs = 5;
+        let samples = 16_000 * window_secs * 3 + 16_000;
+        let file = NamedTempFile::new().unwrap();
+        {
+            let spec = WavSpec {
+                channels: 1,
+                sample_rate: 16_000,
+                bits_per_sample: 16,
+                sample_format: SampleFormat::Int,
+            };
+            let mut writer = WavWriter::create(file.path(), spec).unwrap();
+            for at in 0..samples {
+                writer.write_sample(((at % 97) as i16 - 48) * 200).unwrap();
+            }
+            writer.finalize().unwrap();
+        }
+        let windows = crate::transcription::upload_windows::Windows::open_with(
+            file.path(),
+            16_000 * window_secs,
+        )
+        .unwrap()
+        .unwrap();
+        let job = TranscriptionJob {
+            source: TranscriptionSource::AudioFile,
+            engine: "whisper".into(),
+            model: "base".into(),
+            spoken_language: None,
+            task: TranscriptionTask::Transcribe,
+        };
+        let mut seen_previous = Vec::new();
+        let mut calls = 0;
+        let joined = decode_windows(
+            windows,
+            &job,
+            &CancellationToken::new(),
+            TranscriptionSource::AudioFile,
+            |path, previous| {
+                assert!(
+                    path.exists(),
+                    "the window's audio is there while it decodes"
+                );
+                seen_previous.push(previous);
+                let marker = format!("w{calls}");
+                calls += 1;
+                let result = TranscriptionResult::new(&job, marker);
+                async move { Ok((result, Duration::ZERO)) }
+            },
+        )
+        .await
+        .unwrap();
+        assert!(calls >= 3, "the upload is cut into at least three windows");
+        let expected = (0..calls).map(|n| format!("w{n}")).collect::<Vec<_>>();
+        assert_eq!(joined.raw_text, expected.join(" "));
+        let mut previous = vec![String::new()];
+        previous.extend(expected[..calls - 1].iter().cloned());
+        assert_eq!(seen_previous, previous, "each window sees the one before");
     }
 }
