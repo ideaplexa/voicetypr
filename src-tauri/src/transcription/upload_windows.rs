@@ -1,12 +1,17 @@
 //! A file upload on a local engine is decoded in windows cut at silence, one
 //! engine turn per window, so a dictation waits at most for the window in
-//! progress (see `engine_priority`).
+//! progress (see `engine_priority`). Windows are read and written one at a
+//! time, so an upload of any length holds one window in memory and on disk.
 
-use std::ops::Range;
+use std::fs::File;
+use std::io::BufReader;
 use std::path::Path;
 use std::sync::OnceLock;
 
 use crate::recording::file_jobs::TempAudio;
+use crate::transcription::{
+    TranscriptionJob, TranscriptionResult, TranscriptionSegment, TranscriptionWord,
+};
 
 /// Provisional: fixed only once the dictation handover has been measured on
 /// the Windows laptop (VOIC-13). Overridable with [`WINDOW_ENV`] for that run.
@@ -17,6 +22,9 @@ const WINDOW_SECS_RANGE: std::ops::RangeInclusive<u32> = 5..=120;
 const SAMPLE_RATE: usize = 16_000;
 /// The span whose loudness decides a cut: about one short pause.
 const HOP: usize = SAMPLE_RATE / 10;
+/// How many words of the previous window's text lead the next window's
+/// prompt, so a sentence that runs across a cut keeps its context.
+const CONTEXT_WORDS: usize = 24;
 
 /// The window size in effect, read once.
 pub(crate) fn window_secs() -> u32 {
@@ -36,33 +44,23 @@ fn window_secs_from(raw: Option<&str>) -> u32 {
         })
 }
 
-/// Splits `samples` into windows of at most `window` samples. Each cut falls
-/// at the quietest 100 ms in the second half of the window, so it lands in a
-/// pause rather than inside a word.
-fn cuts(samples: &[i16], window: usize) -> Vec<Range<usize>> {
-    let mut windows = Vec::new();
-    let mut start = 0;
-    while samples.len() - start > window {
-        let first_hop = start + window / 2;
-        let last_hop = start + window - HOP;
-        let loudness = |at: usize| -> u64 {
-            samples[at..at + HOP]
-                .iter()
-                .map(|sample| u64::from(sample.unsigned_abs()))
-                .sum()
-        };
-        let quietest = (first_hop..=last_hop)
-            .step_by(HOP / 4)
-            .min_by_key(|&at| loudness(at))
-            .unwrap_or(last_hop);
-        let cut = quietest + HOP / 2;
-        windows.push(start..cut);
-        start = cut;
-    }
-    if start < samples.len() || windows.is_empty() {
-        windows.push(start..samples.len());
-    }
-    windows
+/// Where to end a window that starts at `samples[0]` and fills all of it: at
+/// the quietest 100 ms in its second half, so the cut lands in a pause rather
+/// than inside a word.
+fn cut(samples: &[i16]) -> usize {
+    let window = samples.len();
+    let loudness = |at: usize| -> u64 {
+        samples[at..at + HOP]
+            .iter()
+            .map(|sample| u64::from(sample.unsigned_abs()))
+            .sum()
+    };
+    let last_hop = window - HOP;
+    let quietest = (window / 2..=last_hop)
+        .step_by(HOP / 4)
+        .min_by_key(|&at| loudness(at))
+        .unwrap_or(last_hop);
+    quietest + HOP / 2
 }
 
 /// One window of an upload, written as its own WAV (deleted on drop).
@@ -72,43 +70,174 @@ pub(crate) struct UploadWindow {
     pub(crate) audio_ms: u64,
 }
 
-/// Cuts a normalised 16 kHz mono WAV into windows of [`window_secs`]; `None`
-/// when it fits in one, so the caller decodes the file as it is.
-pub(crate) fn split(path: &Path) -> Result<Option<Vec<UploadWindow>>, String> {
-    let mut reader = hound::WavReader::open(path).map_err(|error| error.to_string())?;
-    let spec = reader.spec();
-    if spec.sample_rate as usize != SAMPLE_RATE || spec.channels != 1 {
-        return Err("upload windows need 16 kHz mono audio".into());
+/// Reads a normalised 16 kHz mono WAV one window at a time.
+pub(crate) struct Windows {
+    reader: hound::WavReader<BufReader<File>>,
+    spec: hound::WavSpec,
+    window: usize,
+    buffered: Vec<i16>,
+    start: usize,
+    unread: usize,
+}
+
+impl Windows {
+    /// `None` when the file fits in one window, so the caller decodes it as
+    /// it is.
+    pub(crate) fn open(path: &Path) -> Result<Option<Self>, String> {
+        Self::open_with(path, window_secs() as usize * SAMPLE_RATE)
     }
-    let window = window_secs() as usize * SAMPLE_RATE;
-    if reader.duration() as usize <= window {
-        return Ok(None);
+
+    fn open_with(path: &Path, window: usize) -> Result<Option<Self>, String> {
+        let reader = hound::WavReader::open(path).map_err(|error| error.to_string())?;
+        let spec = reader.spec();
+        if spec.sample_rate as usize != SAMPLE_RATE
+            || spec.channels != 1
+            || spec.bits_per_sample != 16
+            || spec.sample_format != hound::SampleFormat::Int
+        {
+            return Err("upload windows need 16 kHz mono 16-bit audio".into());
+        }
+        let unread = reader.len() as usize;
+        if unread <= window {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            reader,
+            spec,
+            window,
+            buffered: Vec::with_capacity(window),
+            start: 0,
+            unread,
+        }))
     }
-    let samples = reader
-        .samples::<i16>()
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| error.to_string())?;
-    let to_ms = |samples: usize| (samples as u64 * 1000) / SAMPLE_RATE as u64;
-    cuts(&samples, window)
-        .into_iter()
-        .map(|range| {
-            let audio = TempAudio::new().map_err(|error| error.to_string())?;
-            let mut writer =
-                hound::WavWriter::create(audio.path(), spec).map_err(|error| error.to_string())?;
-            for &sample in &samples[range.clone()] {
-                writer
-                    .write_sample(sample)
-                    .map_err(|error| error.to_string())?;
+
+    /// Cuts and writes the next window; `None` after the last one. Blocking.
+    pub(crate) fn next_window(&mut self) -> Result<Option<UploadWindow>, String> {
+        let wanted = self.window - self.buffered.len();
+        for sample in self.reader.samples::<i16>().take(wanted) {
+            self.buffered
+                .push(sample.map_err(|error| error.to_string())?);
+            self.unread -= 1;
+        }
+        if self.buffered.is_empty() {
+            return Ok(None);
+        }
+        let end = if self.unread == 0 {
+            self.buffered.len()
+        } else {
+            cut(&self.buffered)
+        };
+        let audio = TempAudio::new().map_err(|error| error.to_string())?;
+        let mut writer =
+            hound::WavWriter::create(audio.path(), self.spec).map_err(|error| error.to_string())?;
+        for &sample in &self.buffered[..end] {
+            writer
+                .write_sample(sample)
+                .map_err(|error| error.to_string())?;
+        }
+        writer.finalize().map_err(|error| error.to_string())?;
+        let to_ms = |samples: usize| (samples as u64 * 1000) / SAMPLE_RATE as u64;
+        let window = UploadWindow {
+            audio,
+            start_ms: to_ms(self.start),
+            audio_ms: to_ms(end),
+        };
+        self.buffered.drain(..end);
+        self.start += end;
+        Ok(Some(window))
+    }
+}
+
+/// The engine class for audio that cannot be cut into windows (not 16 kHz mono
+/// 16-bit): a long file still yields to dictations, decoded whole.
+pub(crate) fn class_of_unwindowed(path: &Path) -> crate::transcription::engine_priority::EngineUse {
+    use crate::transcription::engine_priority::EngineUse;
+    let long = hound::WavReader::open(path).is_ok_and(|reader| {
+        let spec = reader.spec();
+        u64::from(reader.duration()) > u64::from(window_secs()) * u64::from(spec.sample_rate)
+    });
+    if long {
+        EngineUse::UploadWindow
+    } else {
+        EngineUse::Dictation
+    }
+}
+
+/// The prompt for the window after one whose text was `previous`: the
+/// request's own prompt, then the end of `previous`.
+pub(crate) fn window_prompt(base: Option<&str>, previous: &str) -> Option<String> {
+    let words = previous.split_whitespace().collect::<Vec<_>>();
+    let tail = words[words.len().saturating_sub(CONTEXT_WORDS)..].join(" ");
+    match (base.filter(|base| !base.is_empty()), tail.is_empty()) {
+        (base, true) => base.map(str::to_owned),
+        (Some(base), false) => Some(format!("{base} {tail}")),
+        (None, false) => Some(tail),
+    }
+}
+
+/// The upload's result from its windows' results, in order: the texts joined,
+/// segment and word times moved to the file's timeline, and timings summed.
+pub(crate) fn join(
+    job: &TranscriptionJob,
+    parts: Vec<(u64, TranscriptionResult)>,
+) -> TranscriptionResult {
+    let text = parts
+        .iter()
+        .map(|(_, part)| part.raw_text.trim())
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut joined = TranscriptionResult::new(job, text);
+    let shift = |at: Option<u64>, by: u64| at.map(|ms| ms + by);
+    let sum = |total: Option<u64>, add: Option<u64>| match (total, add) {
+        (Some(total), Some(add)) => Some(total + add),
+        (total, add) => total.or(add),
+    };
+    let mut language = None;
+    for (start_ms, part) in parts {
+        joined.whisper_style_hint_sent |= part.whisper_style_hint_sent;
+        language = language.or(part.transcript_language);
+        if let Some(segments) = part.segments {
+            joined
+                .segments
+                .get_or_insert_with(Vec::new)
+                .extend(segments.into_iter().map(|segment| TranscriptionSegment {
+                    start_ms: shift(segment.start_ms, start_ms),
+                    end_ms: shift(segment.end_ms, start_ms),
+                    ..segment
+                }));
+        }
+        if let Some(words) = part.words {
+            joined
+                .words
+                .get_or_insert_with(Vec::new)
+                .extend(words.into_iter().map(|word| TranscriptionWord {
+                    start_ms: shift(word.start_ms, start_ms),
+                    end_ms: shift(word.end_ms, start_ms),
+                    ..word
+                }));
+        }
+        let timings = &mut joined.timings;
+        timings.audio_duration_ms = sum(timings.audio_duration_ms, part.timings.audio_duration_ms);
+        timings.processing_duration_ms = sum(
+            timings.processing_duration_ms,
+            part.timings.processing_duration_ms,
+        );
+        timings.spans_ms = match (timings.spans_ms.take(), part.timings.spans_ms) {
+            (Some(serde_json::Value::Object(mut total)), Some(serde_json::Value::Object(add))) => {
+                for (key, value) in add {
+                    let added = total
+                        .get(&key)
+                        .and_then(serde_json::Value::as_u64)
+                        .zip(value.as_u64());
+                    total.insert(key, added.map_or(value, |(a, b)| (a + b).into()));
+                }
+                Some(serde_json::Value::Object(total))
             }
-            writer.finalize().map_err(|error| error.to_string())?;
-            Ok(UploadWindow {
-                audio,
-                start_ms: to_ms(range.start),
-                audio_ms: to_ms(range.len()),
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()
-        .map(Some)
+            (total, add) => total.or(add),
+        };
+    }
+    joined.with_transcript_language(language)
 }
 
 #[cfg(test)]
@@ -142,17 +271,52 @@ mod tests {
             .collect()
     }
 
+    fn wav(samples: &[i16]) -> TempAudio {
+        let audio = TempAudio::new().unwrap();
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: SAMPLE_RATE as u32,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(audio.path(), spec).unwrap();
+        for &sample in samples {
+            writer.write_sample(sample).unwrap();
+        }
+        writer.finalize().unwrap();
+        audio
+    }
+
+    fn read(window: &UploadWindow) -> Vec<i16> {
+        hound::WavReader::open(window.audio.path())
+            .unwrap()
+            .samples::<i16>()
+            .map(Result::unwrap)
+            .collect()
+    }
+
     #[test]
     fn windows_cover_the_file_once_and_cut_in_the_pauses() {
         let window = 10 * SAMPLE_RATE;
         let pauses = [7 * SAMPLE_RATE, 15 * SAMPLE_RATE];
         let samples = speech_with_pauses(22 * SAMPLE_RATE, &pauses);
-        let windows = cuts(&samples, window);
-        assert_eq!(windows.first().map(|w| w.start), Some(0));
-        assert_eq!(windows.last().map(|w| w.end), Some(samples.len()));
-        assert!(windows.windows(2).all(|pair| pair[0].end == pair[1].start));
-        assert!(windows.iter().all(|w| !w.is_empty() && w.len() <= window));
-        for (cut, pause) in windows.iter().skip(1).map(|w| w.start).zip(pauses) {
+        let file = wav(&samples);
+        let mut windows = Windows::open_with(file.path(), window).unwrap().unwrap();
+        let mut rebuilt = Vec::new();
+        let mut starts = Vec::new();
+        while let Some(next) = windows.next_window().unwrap() {
+            let audio = read(&next);
+            assert!(!audio.is_empty() && audio.len() <= window);
+            assert_eq!(
+                next.start_ms,
+                rebuilt.len() as u64 * 1000 / SAMPLE_RATE as u64
+            );
+            starts.push(rebuilt.len());
+            rebuilt.extend(audio);
+        }
+        assert_eq!(rebuilt, samples, "every sample once, in order");
+        assert_eq!(starts.len(), 3);
+        for (cut, pause) in starts.iter().skip(1).zip(pauses) {
             assert!(
                 cut.abs_diff(pause) < HOP,
                 "a cut at {cut} misses the pause at {pause}"
@@ -161,9 +325,58 @@ mod tests {
     }
 
     #[test]
-    fn a_file_shorter_than_a_window_is_one_window() {
-        let samples = speech_with_pauses(3 * SAMPLE_RATE, &[]);
-        assert_eq!(cuts(&samples, 10 * SAMPLE_RATE), vec![0..samples.len()]);
+    fn a_file_that_fits_in_a_window_is_not_cut() {
+        let file = wav(&speech_with_pauses(3 * SAMPLE_RATE, &[]));
+        assert!(Windows::open_with(file.path(), 10 * SAMPLE_RATE)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn the_next_window_is_prompted_with_the_end_of_the_previous_one() {
+        let previous = (0..30).map(|n| n.to_string()).collect::<Vec<_>>().join(" ");
+        let tail = (6..30).map(|n| n.to_string()).collect::<Vec<_>>().join(" ");
+        assert_eq!(window_prompt(None, &previous), Some(tail.clone()));
+        assert_eq!(
+            window_prompt(Some("Hint."), &previous),
+            Some(format!("Hint. {tail}"))
+        );
+        assert_eq!(window_prompt(Some("Hint."), "  "), Some("Hint.".into()));
+        assert_eq!(window_prompt(None, ""), None);
+    }
+
+    #[test]
+    fn joined_windows_keep_their_place_on_the_file_timeline() {
+        let job = TranscriptionJob {
+            source: crate::transcription::TranscriptionSource::AudioFile,
+            engine: "whisper".into(),
+            model: "base".into(),
+            spoken_language: None,
+            task: crate::transcription::TranscriptionTask::Transcribe,
+        };
+        let part = |text: &str, start: u64, end: u64| {
+            TranscriptionResult::new(&job, text)
+                .with_segments(vec![TranscriptionSegment {
+                    text: text.into(),
+                    start_ms: Some(start),
+                    end_ms: Some(end),
+                    speaker_id: None,
+                }])
+                .with_audio_duration_ms(Some(end))
+        };
+        let joined = join(
+            &job,
+            vec![
+                (0, part("first part ", 0, 29_000)),
+                (29_000, part("", 0, 1_000)),
+                (30_000, part(" second part", 500, 20_000)),
+            ],
+        );
+        assert_eq!(joined.raw_text, "first part second part");
+        let segments = joined.segments.unwrap();
+        assert_eq!(segments[2].start_ms, Some(30_500));
+        assert_eq!(segments[2].end_ms, Some(50_000));
+        assert_eq!(joined.timings.audio_duration_ms, Some(50_000));
     }
 
     /// Word edits between two texts, ignoring case and punctuation.
@@ -195,7 +408,8 @@ mod tests {
         (row[b.len()], a.len())
     }
 
-    /// Measures windowed decoding against one call on real speech; prints
+    /// Measures windowed decoding against one call on real speech, next to
+    /// a control (the same file a quarter second later, in one call); prints
     /// numbers only. VOICETYPR_WINDOW_ACCURACY_WAVS lists 16 kHz mono WAVs
     /// separated by \`:\`.
     #[test]
@@ -205,27 +419,31 @@ mod tests {
         let clips = std::env::var("VOICETYPR_WINDOW_ACCURACY_WAVS").unwrap();
         let transcriber =
             crate::whisper::transcriber::Transcriber::new(Path::new(&model), false).unwrap();
-        let decode = |path: &Path| {
+        let decode = |path: &Path, prompt: Option<&str>| {
             transcriber
-                .transcribe_with_metadata_with_prompt(path, Some("en"), false, None, None, || false)
+                .transcribe_with_metadata_with_prompt(path, Some("en"), false, prompt, None, || {
+                    false
+                })
                 .unwrap()
                 .raw_text
         };
-        let (mut all_edits, mut all_shift_edits, mut all_words) = (0, 0, 0);
+        let (mut windowed_edits, mut bare_edits, mut shifted_edits, mut all_words) = (0, 0, 0, 0);
         for (index, clip) in clips.split(':').enumerate() {
             let clip = Path::new(clip);
-            let whole = decode(clip);
-            let windows = split(clip)
-                .unwrap()
-                .expect("the clip is longer than a window");
-            let windowed = windows
-                .iter()
-                .map(|window| decode(window.audio.path()).trim().to_string())
-                .filter(|text| !text.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ");
-            // The same file a quarter second later: how much one call's text
-            // moves when nothing but the audio's alignment changes.
+            let whole = decode(clip, None);
+            let mut windows = Windows::open(clip).unwrap().expect("longer than a window");
+            let (mut windowed, mut bare, mut count) = (Vec::new(), Vec::new(), 0);
+            while let Some(window) = windows.next_window().unwrap() {
+                let previous = windowed.last().map_or("", String::as_str);
+                let prompt = window_prompt(None, previous);
+                windowed.push(
+                    decode(window.audio.path(), prompt.as_deref())
+                        .trim()
+                        .to_string(),
+                );
+                bare.push(decode(window.audio.path(), None).trim().to_string());
+                count += 1;
+            }
             let shifted = TempAudio::new().unwrap();
             {
                 let mut reader = hound::WavReader::open(clip).unwrap();
@@ -238,23 +456,28 @@ mod tests {
                 }
                 writer.finalize().unwrap();
             }
-            let (shift_edits, _) = word_edits(&whole, &decode(shifted.path()));
-            let (edits, words) = word_edits(&whole, &windowed);
+            let (edits, words) = word_edits(&whole, &windowed.join(" "));
+            let (bare_clip_edits, _) = word_edits(&whole, &bare.join(" "));
+            let (shift_edits, _) = word_edits(&whole, &decode(shifted.path(), None));
             eprintln!(
-                "clip={index} windows={} words={words} edits={edits} wer_pct={:.2} shifted_edits={shift_edits} shifted_wer_pct={:.2}",
-                windows.len(),
-                100.0 * edits as f64 / words.max(1) as f64,
-                100.0 * shift_edits as f64 / words.max(1) as f64
+                "clip={index} windows={count} words={words} windowed_edits={edits} no_context_edits={bare_clip_edits} shifted_edits={shift_edits}"
             );
-            all_shift_edits += shift_edits;
-            all_edits += edits;
+            windowed_edits += edits;
+            bare_edits += bare_clip_edits;
+            shifted_edits += shift_edits;
             all_words += words;
         }
+        let pct = |edits: usize| 100.0 * edits as f64 / all_words.max(1) as f64;
         eprintln!(
-            "total words={all_words} edits={all_edits} wer_pct={:.2} shifted_edits={all_shift_edits} shifted_wer_pct={:.2} window_s={}",
-            100.0 * all_edits as f64 / all_words.max(1) as f64,
-            100.0 * all_shift_edits as f64 / all_words.max(1) as f64,
+            "total words={all_words} windowed_wer_pct={:.2} no_context_wer_pct={:.2} shifted_wer_pct={:.2} window_s={}",
+            pct(windowed_edits),
+            pct(bare_edits),
+            pct(shifted_edits),
             window_secs()
+        );
+        assert!(
+            pct(windowed_edits) <= pct(shifted_edits) + 2.0,
+            "windows move the text more than a quarter-second shift does"
         );
     }
 

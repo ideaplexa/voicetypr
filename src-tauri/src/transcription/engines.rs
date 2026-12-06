@@ -226,7 +226,9 @@ where
     let language = language.map(str::to_owned);
     let initial_prompt = initial_prompt.map(str::to_owned);
     let should_cancel_for_decode = should_cancel.clone();
+    let engine_turn = super::engine_priority::held();
     let result = tokio::task::spawn_blocking(move || {
+        let _engine_turn = engine_turn;
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         let _local_model_gate = local_model_gate;
         transcriber.transcribe_with_metadata_with_prompt(

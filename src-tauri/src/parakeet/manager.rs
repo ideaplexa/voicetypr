@@ -1170,6 +1170,14 @@ impl ParakeetManager {
         let command = ParakeetCommand::Diarize {
             audio_path: audio_path.to_string_lossy().to_string(),
         };
+        // Speaker labels for an upload: whole-file work, after any dictation
+        // waiting for the engine.
+        let _turn = crate::transcription::engine_priority::ENGINE
+            .acquire(
+                crate::transcription::engine_priority::EngineUse::UploadWindow,
+                || false,
+            )
+            .await;
 
         self.send_command(app, &command).await
     }

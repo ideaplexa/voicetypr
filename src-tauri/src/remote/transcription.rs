@@ -4,6 +4,9 @@
 
 use crate::recording::file_jobs::TempAudio;
 use std::path::{Path, PathBuf};
+
+use crate::transcription::engine_priority::{EngineUse, ENGINE};
+use crate::transcription::upload_windows;
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::Instant;
 use tauri::AppHandle;
@@ -357,46 +360,69 @@ impl RealTranscriptionContext {
 
         let temp_path = temp_file.path().to_path_buf();
 
-        // A LAN client's request takes the engine as a dictation does.
-        let engine_turn = crate::transcription::engine_priority::ENGINE
-            .acquire_blocking(crate::transcription::engine_priority::EngineUse::Dictation);
-        // Route to appropriate transcription engine
-        let result = match engine.as_str() {
-            "parakeet" => self.transcribe_with_parakeet(
-                &temp_path,
-                &model_name,
-                &job,
-                spoken_language.map(|language| {
-                    crate::commands::settings::normalize_speech_language_for_model(
-                        "parakeet",
-                        &model_name,
-                        language,
-                    )
-                }),
-                translate_to_english,
-            )?,
-            _ => {
-                let whisper_language = spoken_language.map(|language| {
-                    crate::commands::settings::normalize_speech_language_for_model(
-                        "whisper",
-                        &model_name,
-                        language,
-                    )
-                });
-                let output = self.transcribe_with_whisper(
-                    &temp_path,
-                    &model_path,
-                    whisper_language.as_deref(),
+        // A LAN client's request takes the engine as a dictation does; a long
+        // one (a file the client is transcribing) yields to dictations one
+        // window at a time, as a local upload does.
+        let decode = |path: &Path, context: Option<&str>| -> Result<TranscriptionResult, String> {
+            Ok(match engine.as_str() {
+                "parakeet" => self.transcribe_with_parakeet(
+                    path,
+                    &model_name,
+                    &job,
+                    spoken_language.map(|language| {
+                        crate::commands::settings::normalize_speech_language_for_model(
+                            "parakeet",
+                            &model_name,
+                            language,
+                        )
+                    }),
                     translate_to_english,
-                    context,
-                )?;
-                TranscriptionResult::new(&job, output.raw_text)
-                    .with_transcript_language(output.transcript_language)
-                    .with_segments(output.segments)
-                    .with_audio_duration_ms(Some(output.audio_duration_ms))
+                )?,
+                _ => {
+                    let whisper_language = spoken_language.map(|language| {
+                        crate::commands::settings::normalize_speech_language_for_model(
+                            "whisper",
+                            &model_name,
+                            language,
+                        )
+                    });
+                    let output = self.transcribe_with_whisper(
+                        path,
+                        &model_path,
+                        whisper_language.as_deref(),
+                        translate_to_english,
+                        context,
+                    )?;
+                    TranscriptionResult::new(&job, output.raw_text)
+                        .with_transcript_language(output.transcript_language)
+                        .with_segments(output.segments)
+                        .with_audio_duration_ms(Some(output.audio_duration_ms))
+                }
+            })
+        };
+        let result = match upload_windows::Windows::open(&temp_path) {
+            Ok(Some(mut windows)) => {
+                let mut parts = Vec::new();
+                let mut previous = String::new();
+                while let Some(window) = windows.next_window()? {
+                    let prompt = upload_windows::window_prompt(context, &previous);
+                    let _turn = ENGINE.acquire_blocking(EngineUse::UploadWindow);
+                    let part = decode(window.audio.path(), prompt.as_deref())?;
+                    previous.clone_from(&part.raw_text);
+                    parts.push((window.start_ms, part));
+                }
+                upload_windows::join(&job, parts)
+            }
+            Ok(None) => {
+                let _turn = ENGINE.acquire_blocking(EngineUse::Dictation);
+                decode(&temp_path, context)?
+            }
+            Err(_) => {
+                let _turn =
+                    ENGINE.acquire_blocking(upload_windows::class_of_unwindowed(&temp_path));
+                decode(&temp_path, context)?
             }
         };
-        drop(engine_turn);
 
         let duration_ms = start.elapsed().as_millis() as u64;
         let result = result.with_processing_duration_ms(Some(duration_ms));

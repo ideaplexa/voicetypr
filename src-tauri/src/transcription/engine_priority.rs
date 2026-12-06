@@ -6,7 +6,7 @@
 //! Lock order: this lock, then `LOCAL_MODEL_GATE` and the engines' own locks.
 //! The internal mutex is never held across an await, a log line or an event.
 
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// What holds or waits for the engine.
@@ -49,6 +49,26 @@ pub(crate) struct EnginePriority {
 pub(crate) static ENGINE: EnginePriority = EnginePriority::new();
 
 const CANCEL_POLL: Duration = Duration::from_millis(50);
+
+tokio::task_local! {
+    static HELD: Arc<EngineTurn<'static>>;
+}
+
+/// The turn the request on this task holds, for a blocking engine worker to
+/// keep: a worker that outlives a hard timeout keeps the engine held until its
+/// native decode really ends, so no other run is admitted beside it.
+pub(crate) fn held() -> Option<Arc<EngineTurn<'static>>> {
+    HELD.try_with(Clone::clone).ok()
+}
+
+/// Runs \`work\` holding \`turn\`; blocking workers it starts may keep the turn
+/// (see [\`held\`]) after \`work\` is dropped.
+pub(crate) async fn holding<F: std::future::Future>(
+    turn: EngineTurn<'static>,
+    work: F,
+) -> F::Output {
+    HELD.scope(Arc::new(turn), work).await
+}
 
 /// The engine is held until this drops.
 #[must_use]
@@ -279,5 +299,47 @@ mod tests {
         drop(first);
         waiter.join().unwrap();
         let _again = lock.acquire_blocking(EngineUse::UploadWindow);
+    }
+
+    #[tokio::test]
+    async fn a_worker_that_outlives_its_caller_keeps_the_engine() {
+        let turn = ENGINE
+            .acquire(EngineUse::UploadWindow, || false)
+            .await
+            .unwrap();
+        let finish = Arc::new(std::sync::Barrier::new(2));
+        let worker_finish = finish.clone();
+        let caller = holding(turn, async move {
+            let held = held();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _held = held;
+                worker_finish.wait();
+            })
+            .await;
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), caller)
+                .await
+                .is_err(),
+            "the caller's hard timeout fires"
+        );
+        let admitted = tokio::time::timeout(
+            Duration::from_millis(100),
+            ENGINE.acquire(EngineUse::Dictation, || false),
+        )
+        .await;
+        assert!(
+            admitted.is_err(),
+            "the engine stays held while the worker runs"
+        );
+        let release = tokio::task::spawn_blocking(move || finish.wait());
+        let admitted = tokio::time::timeout(
+            Duration::from_secs(1),
+            ENGINE.acquire(EngineUse::Dictation, || false),
+        )
+        .await
+        .expect("the engine is free once the worker exits");
+        assert!(admitted.is_some());
+        release.await.unwrap();
     }
 }
