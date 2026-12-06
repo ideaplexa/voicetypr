@@ -35,7 +35,7 @@
 //! NOTE: cfg(windows)-only; verified by CI compilation + manual smoke (this repo
 //! cannot run Windows runtime tests on macOS).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
@@ -48,7 +48,8 @@ use windows::Win32::System::Power::{
     DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS,
 };
 use windows::Win32::System::StationsAndDesktops::{
-    CloseDesktop, OpenInputDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS,
+    CloseDesktop, GetThreadDesktop, GetUserObjectInformationW, OpenInputDesktop,
+    DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, HDESK, UOI_NAME,
 };
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
@@ -88,7 +89,13 @@ const WM_SESSION_RESUME: u32 = WM_APP + 2;
 
 thread_local! {
     static HOOK_STATE: RefCell<Option<HookState>> = const { RefCell::new(None) };
+    /// The name of the desktop the pump thread (and so its hook) belongs to.
+    static HOOK_DESKTOP: Cell<Option<DesktopName>> = const { Cell::new(None) };
 }
+
+/// A desktop's name, NUL-padded. Names are unique within a window station, so
+/// equal names are the same desktop.
+type DesktopName = [u16; 256];
 
 pub struct WinKeyboardHook {
     /// Pump-thread id, set once the queue exists; 0 until ready / after stop.
@@ -118,6 +125,10 @@ impl KeyEventSource for WinKeyboardHook {
                 session: SessionWatch::default(),
             });
         });
+        let own_desktop = unsafe { GetThreadDesktop(GetCurrentThreadId()) }
+            .ok()
+            .and_then(desktop_name);
+        HOOK_DESKTOP.with(|d| d.set(own_desktop));
 
         // Force the thread message queue to exist before anyone posts to it.
         let mut msg = MSG::default();
@@ -208,6 +219,7 @@ impl KeyEventSource for WinKeyboardHook {
         }
         self.thread_id.store(0, Ordering::SeqCst);
         HOOK_STATE.with(|s| *s.borrow_mut() = None);
+        HOOK_DESKTOP.with(|d| d.set(None));
     }
 
     fn request_stop(&self) {
@@ -223,14 +235,33 @@ impl KeyEventSource for WinKeyboardHook {
     }
 }
 
-/// Whether this process can open the desktop that has input: false on the lock
-/// screen and secure desktops, where the hook sees no keys and
-/// `GetAsyncKeyState` reads every key as up.
+fn desktop_name(desktop: HDESK) -> Option<DesktopName> {
+    let mut name: DesktopName = [0; 256];
+    unsafe {
+        GetUserObjectInformationW(
+            HANDLE(desktop.0),
+            UOI_NAME,
+            Some(name.as_mut_ptr().cast()),
+            std::mem::size_of_val(&name) as u32,
+            None,
+        )
+    }
+    .ok()?;
+    Some(name)
+}
+
+/// Whether input is on the hook's own desktop. False on the lock screen, a
+/// secure desktop, or any other desktop (even one this process can open):
+/// there the hook sees no keys and `GetAsyncKeyState` reads every key as up.
 fn input_desktop_is_ours() -> bool {
+    let Some(own) = HOOK_DESKTOP.with(Cell::get) else {
+        return false;
+    };
     match unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) } {
-        Ok(desktop) => {
-            let _ = unsafe { CloseDesktop(desktop) };
-            true
+        Ok(input) => {
+            let name = desktop_name(input);
+            let _ = unsafe { CloseDesktop(input) };
+            name == Some(own)
         }
         Err(_) => false,
     }

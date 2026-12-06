@@ -6,8 +6,9 @@
 /// What the pump thread was told about the session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SessionSignal {
-    /// The input desktop switched. `ours`: this process can open the new one
-    /// (the user's desktop, not the lock screen or a secure desktop).
+    /// The input desktop switched. `ours`: input is on the hook's own desktop
+    /// when the notification is handled. Notifications arrive late, so one
+    /// with `ours` may stand for a whole trip away and back.
     DesktopSwitched { ours: bool },
     /// The machine is going to sleep.
     Suspending,
@@ -21,7 +22,7 @@ pub(crate) enum SessionAction {
     Nothing,
     /// Input left the user's desktop: any key-up from now on may be lost.
     KeyUpsLost,
-    /// Input is back on the user's desktop after being away: reinstall.
+    /// Input is on the hook's desktop after a switch or a wake: reinstall.
     Reinstall,
 }
 
@@ -43,15 +44,10 @@ impl SessionWatch {
                     SessionAction::KeyUpsLost
                 }
             }
-            SessionSignal::DesktopSwitched { ours: true } => {
-                if std::mem::replace(&mut self.away, false) {
-                    SessionAction::Reinstall
-                } else {
-                    SessionAction::Nothing
-                }
-            }
-            // A wake always reinstalls: the hook may not have survived it.
-            SessionSignal::Resumed { ours: true } => {
+            // Every switch is a gap in the key stream, even one whose way out
+            // was never seen as such; and a wake may not have kept the hook.
+            SessionSignal::DesktopSwitched { ours: true }
+            | SessionSignal::Resumed { ours: true } => {
                 self.away = false;
                 SessionAction::Reinstall
             }
@@ -69,15 +65,14 @@ mod tests {
     }
 
     #[test]
-    fn lock_then_unlock_loses_key_ups_once_and_reinstalls_once() {
+    fn lock_then_unlock_loses_key_ups_once_then_reinstalls() {
         assert_eq!(
             run(&[
                 DesktopSwitched { ours: false },
                 DesktopSwitched { ours: false },
                 DesktopSwitched { ours: true },
-                DesktopSwitched { ours: true },
             ]),
-            vec![KeyUpsLost, Nothing, Reinstall, Nothing]
+            vec![KeyUpsLost, Nothing, Reinstall]
         );
     }
 
@@ -103,7 +98,15 @@ mod tests {
     }
 
     #[test]
-    fn a_switch_between_desktops_the_user_can_see_changes_nothing() {
-        assert_eq!(run(&[DesktopSwitched { ours: true }]), vec![Nothing]);
+    fn a_trip_away_seen_only_after_input_came_back_still_reinstalls() {
+        // UAC opened and closed while the pump was busy: both late
+        // notifications find input on the hook's desktop.
+        assert_eq!(
+            run(&[
+                DesktopSwitched { ours: true },
+                DesktopSwitched { ours: true }
+            ]),
+            vec![Reinstall, Reinstall]
+        );
     }
 }
