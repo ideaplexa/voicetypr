@@ -51,6 +51,28 @@ function minutesLeft(ms: number): string {
   return `${minutes} more ${minutes === 1 ? "minute" : "minutes"}`;
 }
 
+/** Why a kept recording is on Home, decided by its kind alone; how long it stays is a separate clause. */
+function keptReason(clip: KeptRecording): string {
+  if (clip.retry_failed) return "Recording kept.";
+  const reasons: Record<RecoveryKind, string> = {
+    no_speech: "No speech heard.",
+    unknown: "Recovered after an interrupted save.",
+    engine_timed_out: `${clip.engine_short} ran out of time.`,
+    engine_failed: `${clip.engine_short} couldn't finish it.`,
+    cloud_failed: `${clip.engine_short} couldn't finish it.`,
+    network_offline: `${clip.engine_short} couldn't finish it.`,
+    model_missing: `${clip.engine_short} couldn't finish it.`,
+    remote_offline: `${clip.engine_short} couldn't finish it.`,
+    integrity: `${clip.engine_short} couldn't finish it.`,
+    mic_dropped_empty: `${clip.engine_short} couldn't finish it.`,
+  };
+  return reasons[clip.kind ?? "engine_failed"];
+}
+
+function keptFor(clip: KeptRecording): string {
+  return clip.kind === "no_speech" && clip.remaining_ms <= 30_000 ? "Audio kept temporarily for 30 seconds." : `Audio kept for ${minutesLeft(clip.remaining_ms)}.`;
+}
+
 /** A stored shortcut that can't record: its reason and the one way to fix it. */
 export function shortcutNeed({ reason }: ShortcutNotice): NeedRow {
   return { id: "shortcut", icon: "shortcut", title: "Your shortcut needs changing", description: reason, button: "Choose a shortcut", action: { kind: "screen", screen: "recording" } };
@@ -86,7 +108,7 @@ export function homeNeeds({
     id: `kept:${clip.id}`,
     icon: "retry",
     title: clip.retry_failed ? `${clip.engine_short} couldn't transcribe this` : "A recording was kept",
-    description: clip.kind === "no_speech" && clip.remaining_ms <= 30_000 ? "No speech heard. Audio kept temporarily for 30 seconds." : `${clip.retry_failed ? "Recording kept." : clip.kind === "unknown" ? "Recovered after an interrupted save." : clip.kind === "engine_timed_out" ? `${clip.engine_short} ran out of time.` : `${clip.engine_short} couldn't finish it.`} Audio kept for ${minutesLeft(clip.remaining_ms)}.`,
+    description: `${keptReason(clip)} ${keptFor(clip)}`,
     button: clip.busy ? "Retrying…" : clip.retry_ready === false ? "Finishing…" : clip.retry_failed ? "Retry again" : clip.kind === "no_speech" ? "Transcribe anyway" : "Retry",
     disabled: clip.busy || clip.retry_ready === false,
     // Null reuses the failed selection, or the current source if nothing was attempted.
