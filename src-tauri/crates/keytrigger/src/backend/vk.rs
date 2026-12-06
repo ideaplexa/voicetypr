@@ -173,18 +173,33 @@ pub(crate) enum OsKey {
     Unknown,
 }
 
+/// What the OS conditions for reading a key state were at one instant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReadConditions {
+    /// Input is on the hook's desktop and this process may hook and journal
+    /// on it.
+    pub(crate) readable_desktop: bool,
+    /// The foreground window and its process's integrity level.
+    pub(crate) foreground: Option<(usize, u32)>,
+}
+
 /// What a zero `GetAsyncKeyState` read means. The OS also returns zero when
 /// the call fails: input on another desktop, no hook or journal access to the
-/// input desktop (`readable_desktop` rules both out), or UIPI keeping this
-/// process from the foreground thread (a foreground process of higher
-/// integrity). It is a definite "up" only when every reason is ruled out.
+/// input desktop, or UIPI keeping this process from the foreground thread (a
+/// foreground process of higher integrity). The read is bracketed by two
+/// samples of those conditions; it is a definite "up" only when both samples
+/// are the same and rule every reason out.
 pub(crate) fn zero_key_state(
-    readable_desktop: bool,
-    foreground_integrity: Option<u32>,
+    before: ReadConditions,
+    after: ReadConditions,
     own_integrity: Option<u32>,
 ) -> OsKey {
-    match (foreground_integrity, own_integrity) {
-        (Some(foreground), Some(own)) if readable_desktop && foreground <= own => OsKey::Up,
+    match (before.foreground, own_integrity) {
+        (Some((_, foreground)), Some(own))
+            if before == after && before.readable_desktop && foreground <= own =>
+        {
+            OsKey::Up
+        }
         _ => OsKey::Unknown,
     }
 }
@@ -263,19 +278,34 @@ mod tests {
     fn a_zero_key_state_is_up_only_when_the_os_could_have_read_it() {
         const MEDIUM: u32 = 0x2000;
         const HIGH: u32 = 0x3000;
-        assert_eq!(zero_key_state(true, Some(MEDIUM), Some(MEDIUM)), OsKey::Up);
+        let at = |readable_desktop, foreground| ReadConditions {
+            readable_desktop,
+            foreground,
+        };
+        let normal = at(true, Some((1, MEDIUM)));
+        assert_eq!(zero_key_state(normal, normal, Some(MEDIUM)), OsKey::Up);
         // Same desktop, desktop rights granted, but an elevated window is in
         // front: UIPI makes the read fail with zero.
+        let elevated = at(true, Some((2, HIGH)));
         assert_eq!(
-            zero_key_state(true, Some(HIGH), Some(MEDIUM)),
+            zero_key_state(elevated, elevated, Some(MEDIUM)),
+            OsKey::Unknown
+        );
+        // Focus moved during the read: the samples can't say which held.
+        assert_eq!(
+            zero_key_state(elevated, normal, Some(MEDIUM)),
             OsKey::Unknown
         );
         assert_eq!(
-            zero_key_state(false, Some(MEDIUM), Some(MEDIUM)),
+            zero_key_state(normal, at(true, Some((3, MEDIUM))), Some(MEDIUM)),
             OsKey::Unknown
         );
-        assert_eq!(zero_key_state(true, None, Some(MEDIUM)), OsKey::Unknown);
-        assert_eq!(zero_key_state(true, Some(MEDIUM), None), OsKey::Unknown);
+        let away = at(false, Some((1, MEDIUM)));
+        assert_eq!(zero_key_state(away, away, Some(MEDIUM)), OsKey::Unknown);
+        assert_eq!(zero_key_state(normal, away, Some(MEDIUM)), OsKey::Unknown);
+        let none = at(true, None);
+        assert_eq!(zero_key_state(none, none, Some(MEDIUM)), OsKey::Unknown);
+        assert_eq!(zero_key_state(normal, normal, None), OsKey::Unknown);
     }
 
     /// The hook's down set for a sequence of `(vk, scan, flags, down)`

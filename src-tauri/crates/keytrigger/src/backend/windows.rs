@@ -73,7 +73,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::session::{SessionAction, SessionSignal, SessionWatch};
 use super::vk::{
     classify_key_down, map_modifier_vk, should_consume_keydown, tracked_vk, zero_key_state,
-    KeyBits, KeyDown, OsKey,
+    KeyBits, KeyDown, OsKey, ReadConditions,
 };
 use crate::engine::{ConsumeSet, Control, KeyEventSource, Msg, ReadySignal};
 use crate::types::{KeySpec, ModSet, Modifier, NamedKey, RawKeyEvent, Side};
@@ -292,23 +292,30 @@ fn input_desktop_is_ours_with(access: DESKTOP_ACCESS_FLAGS) -> bool {
     }
 }
 
-/// The OS's state of `vk` before the event being processed. A zero read is a
-/// definite "up" only where the OS documents it as one; anywhere else it is
+/// The OS's state of `vk` before the event being processed. A zero read is
+/// re-read between two samples of the conditions that make it trustworthy,
+/// and is a definite "up" only if both samples vouch for it; otherwise it is
 /// unknown, which keeps the press a repeat.
 fn os_key(vk: u32) -> OsKey {
     if unsafe { GetAsyncKeyState(vk as i32) } < 0 {
-        OsKey::Down
-    } else {
-        zero_key_state(
-            key_state_is_readable(),
-            foreground_integrity(),
-            OWN_INTEGRITY.with(Cell::get),
-        )
+        return OsKey::Down;
+    }
+    let before = read_conditions();
+    if unsafe { GetAsyncKeyState(vk as i32) } < 0 {
+        return OsKey::Down;
+    }
+    zero_key_state(before, read_conditions(), OWN_INTEGRITY.with(Cell::get))
+}
+
+fn read_conditions() -> ReadConditions {
+    ReadConditions {
+        readable_desktop: key_state_is_readable(),
+        foreground: foreground_integrity(),
     }
 }
 
-/// The integrity level of the process that owns the foreground window.
-fn foreground_integrity() -> Option<u32> {
+/// The foreground window, and the integrity level of the process that owns it.
+fn foreground_integrity() -> Option<(usize, u32)> {
     let window = unsafe { GetForegroundWindow() };
     if window.is_invalid() {
         return None;
@@ -318,13 +325,15 @@ fn foreground_integrity() -> Option<u32> {
     if pid == 0 {
         return None;
     }
-    if pid == unsafe { GetCurrentProcessId() } {
-        return OWN_INTEGRITY.with(Cell::get);
-    }
-    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
-    let level = integrity(process);
-    let _ = unsafe { CloseHandle(process) };
-    level
+    let level = if pid == unsafe { GetCurrentProcessId() } {
+        OWN_INTEGRITY.with(Cell::get)
+    } else {
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+        let level = integrity(process);
+        let _ = unsafe { CloseHandle(process) };
+        level
+    };
+    level.map(|level| (window.0 as usize, level))
 }
 
 /// The mandatory integrity level (RID) of `process`'s token.
