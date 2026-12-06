@@ -29,6 +29,11 @@ impl RecoveryKind {
             600_000
         }
     }
+    /// Whether "save failed recordings" keeps this kind on disk for days. A
+    /// take that heard nothing is not a failure, so it stays temporary.
+    pub fn saved_with_failed_recordings(self) -> bool {
+        !matches!(self, Self::NoSpeech | Self::MicDroppedEmpty)
+    }
 }
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]

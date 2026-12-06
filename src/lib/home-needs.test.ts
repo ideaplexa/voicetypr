@@ -44,6 +44,15 @@ describe("homeNeeds", () => {
     expect(pending).toMatchObject({ button: "Restart", action: { kind: "restart" } });
     expect(pending.disabled).toBeUndefined();
   });
+  it("says no speech was heard for a no-speech recording, however long it is kept", () => {
+    const saved = { id: "a", engine_short: "Whisper Base", alt_engine_short: null, alt_engine_id: null, remaining_ms: 7 * 24 * 60 * 60 * 1000, busy: false, kind: "no_speech" as const };
+    const [row] = homeNeeds({ ...none, kept: [saved] });
+    expect(row.description).toBe("No speech heard. Audio kept for 7 more days.");
+    expect(row.description).not.toContain("couldn't finish");
+    expect(row.button).toBe("Transcribe anyway");
+    const [temporary] = homeNeeds({ ...none, kept: [{ ...saved, remaining_ms: 20_000 }] });
+    expect(temporary.description).toBe("No speech heard. Audio kept temporarily for 30 seconds.");
+  });
   it("disables Retry while a retry is running", () => {
     const [row] = homeNeeds({ ...none, kept: [{ id: "a", engine_short: "X", alt_engine_short: null, alt_engine_id: null, remaining_ms: 1000, busy: true }] });
     expect(row.disabled).toBe(true);

@@ -842,7 +842,7 @@ async fn keep(
     let settings = crate::commands::settings::get_settings(app.clone()).await?;
     let durable = !settings.save_recordings
         && settings.save_failed_recordings
-        && kind != RecoveryKind::MicDroppedEmpty;
+        && kind.saved_with_failed_recordings();
     let dir = app
         .path()
         .app_data_dir()
@@ -1843,6 +1843,9 @@ mod tests {
         assert!(!path.exists());
         assert_eq!(RecoveryKind::NoSpeech.ttl_ms(), 30_000);
         assert_eq!(RecoveryKind::CloudFailed.ttl_ms(), 600_000);
+        assert!(!RecoveryKind::NoSpeech.saved_with_failed_recordings());
+        assert!(!RecoveryKind::MicDroppedEmpty.saved_with_failed_recordings());
+        assert!(RecoveryKind::CloudFailed.saved_with_failed_recordings());
         let first = clip(dir.path(), RecoveryKind::CloudFailed);
         let path = first.path.clone();
         store.insert(first).unwrap();
