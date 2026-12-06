@@ -38,6 +38,11 @@ pub enum Control {
     /// source-thread wrapper, not by backends): reset the matcher like
     /// `ReEnable`, then tell the host so it can restart the engine.
     SourceExited,
+    /// Sent by a backend right before its `run` returns on purpose so the
+    /// host reinstalls it (Windows: input came back to the user's desktop or
+    /// the machine woke, and the OS may have dropped the hook silently). The
+    /// exit that follows is reported as [`SourceExit::Reinstall`].
+    Reinstall,
     /// Swap the binding set.
     SetBindings(Vec<(TriggerId, Trigger)>),
     /// Hold every trigger (true) or give them back (false). While held, no key
@@ -292,14 +297,24 @@ impl HealthCell {
     }
 }
 
+/// Why an event source's `run` returned without a stop request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceExit {
+    /// It died: restart within the host's budget.
+    Unexpected,
+    /// It ended itself to be reinstalled ([`Control::Reinstall`]).
+    Reinstall,
+}
+
 /// Host callbacks, invoked on the dispatcher thread. They must return quickly
 /// and never call `start`/`stop`/`restart_after_exit` (those join the
 /// dispatcher); hand such work to another thread.
 pub struct EngineCallbacks {
     /// Secure Input changed (macOS).
     pub on_secure_input: Box<dyn Fn(crate::SecureInputState) + Send>,
-    /// The event source of the start with this epoch exited unexpectedly.
-    pub on_source_exited: Box<dyn Fn(u64) + Send>,
+    /// The event source of the start with this epoch exited without a stop
+    /// request, and why.
+    pub on_source_exited: Box<dyn Fn(u64, SourceExit) + Send>,
     /// Key-ups may be lost (the source died, the tap was re-enabled after a
     /// gap, or the engine is stopping). Called before the reset that
     /// synthesizes `Released` for every active trigger, so the host can end
@@ -311,7 +326,7 @@ impl Default for EngineCallbacks {
     fn default() -> Self {
         Self {
             on_secure_input: Box::new(|_| {}),
-            on_source_exited: Box::new(|_| {}),
+            on_source_exited: Box::new(|_, _| {}),
             on_key_ups_lost: Box::new(|| {}),
         }
     }
@@ -660,6 +675,7 @@ impl TriggerEngine {
                     );
                 }
                 let mut taken = HashSet::new();
+                let mut exit = SourceExit::Unexpected;
                 while let Ok(msg) = rx.recv() {
                     let mut filtered = |te: TriggerEvent| {
                         if passes_hold(held, &mut taken, &te) {
@@ -731,10 +747,11 @@ impl TriggerEngine {
                             on_key_ups_lost();
                             matcher.reset(&mut filtered);
                         }
+                        Msg::Control(Control::Reinstall) => exit = SourceExit::Reinstall,
                         Msg::Control(Control::SourceExited) => {
                             on_key_ups_lost();
                             matcher.reset(&mut filtered);
-                            on_source_exited(epoch);
+                            on_source_exited(epoch, exit);
                         }
                         Msg::Control(Control::ChordMatched) => {
                             log::debug!("keytrigger: configured chord matched at the hook");
@@ -1190,6 +1207,113 @@ mod tests {
         fn request_stop(&self) {}
     }
 
+    /// When told to, sends its last message and returns from `run`, as a
+    /// backend ending itself does.
+    struct EndsWith {
+        go: Mutex<Option<mpsc::Receiver<()>>>,
+        last: Mutex<Option<Msg>>,
+    }
+
+    impl KeyEventSource for EndsWith {
+        fn run(&self, tx: Sender<Msg>, ready: ReadySignal, _c: Arc<ArcSwap<ConsumeSet>>) {
+            ready.ok();
+            if let Some(go) = self.go.lock().take() {
+                let _ = go.recv();
+            }
+            if let Some(msg) = self.last.lock().take() {
+                let _ = tx.send(msg);
+            }
+        }
+        fn request_stop(&self) {}
+    }
+
+    fn exit_reason(last: Option<Msg>) -> SourceExit {
+        let engine = TriggerEngine::new();
+        let (tx, rx) = mpsc::channel();
+        let (go_tx, go_rx) = mpsc::channel();
+        engine
+            .start_locked_for_test(
+                Arc::new(EndsWith {
+                    go: Mutex::new(Some(go_rx)),
+                    last: Mutex::new(last),
+                }),
+                EngineCallbacks {
+                    on_source_exited: Box::new(move |_, exit| {
+                        let _ = tx.send(exit);
+                    }),
+                    ..EngineCallbacks::default()
+                },
+            )
+            .result
+            .expect("start");
+        go_tx.send(()).expect("end the source");
+        let exit = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("exit reported");
+        engine.stop();
+        exit
+    }
+
+    #[test]
+    fn a_source_that_ends_itself_to_be_reinstalled_says_so() {
+        assert_eq!(
+            exit_reason(Some(Msg::Control(Control::Reinstall))),
+            SourceExit::Reinstall
+        );
+        assert_eq!(exit_reason(None), SourceExit::Unexpected);
+    }
+
+    #[test]
+    fn a_gap_in_the_event_stream_reports_lost_key_ups_before_releasing() {
+        let engine = TriggerEngine::new();
+        engine.set_bindings(vec![(
+            "hold".into(),
+            Trigger::ModifierHold {
+                modifier: Modifier::Alt,
+                side: Side::Right,
+            },
+        )]);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (done_tx, done_rx) = mpsc::channel();
+        let on_event = {
+            let seen = Arc::clone(&seen);
+            move |event: TriggerEvent| {
+                seen.lock().push(format!("{:?}", event.phase));
+                if event.phase == KeyPhase::Released {
+                    let _ = done_tx.send(());
+                }
+            }
+        };
+        let lost = Arc::clone(&seen);
+        let outcome = {
+            let _lifecycle = engine.lifecycle.lock();
+            engine
+                .start_locked(
+                    &mut || true,
+                    Arc::new(MockSource::new(vec![
+                        (
+                            raw(NamedKey::AltRight, Some(Side::Right), true),
+                            Duration::ZERO,
+                        ),
+                        (Msg::Control(Control::ReEnable), Duration::ZERO),
+                    ])),
+                    on_event,
+                    EngineCallbacks {
+                        on_key_ups_lost: Box::new(move || lost.lock().push("lost".into())),
+                        ..EngineCallbacks::default()
+                    },
+                )
+                .expect("admitted")
+        };
+        outcome.result.expect("start");
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("released after the gap");
+        let seen = seen.lock().clone();
+        engine.stop();
+        assert_eq!(seen, vec!["Pressed", "lost", "Released"]);
+    }
+
     #[test]
     fn lost_key_ups_are_reported_before_held_triggers_are_released() {
         let engine = TriggerEngine::new();
@@ -1478,7 +1602,7 @@ mod tests {
                 exit: Mutex::new(Some(exit_rx)),
             }),
             EngineCallbacks {
-                on_source_exited: Box::new(move |epoch| {
+                on_source_exited: Box::new(move |epoch, _| {
                     let _ = report_tx.send(epoch);
                 }),
                 ..EngineCallbacks::default()
@@ -1689,7 +1813,7 @@ mod tests {
             Arc::new(ExitsSoon),
             |_| {},
             EngineCallbacks {
-                on_source_exited: Box::new(move |_| {
+                on_source_exited: Box::new(move |_, _| {
                     let _ = seen_tx.send(charged_at_exit.load(Ordering::SeqCst));
                 }),
                 ..EngineCallbacks::default()
