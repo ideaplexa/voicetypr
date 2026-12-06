@@ -24,4 +24,6 @@ pub struct EngineBinding {
     pub id: String,
     pub action: ShortcutAction,
     pub trigger: ShortcutTrigger,
+    /// The physical trigger installed for it.
+    pub key: keytrigger::Trigger,
 }

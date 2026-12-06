@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 pub const TRIGGER_HEALTH_CHANGED: &str = "trigger-health-changed";
 
@@ -115,18 +115,6 @@ pub(crate) fn admit_restart() -> bool {
 /// the engine's dispatcher thread, so the restart (which joins that thread)
 /// runs on its own thread after a short delay.
 pub(crate) fn source_exited(app: &AppHandle, epoch: u64) {
-    // The dead source never reports its key-ups: a hold ends here, its take
-    // stops with no post-roll, before the engine's reset releases its triggers.
-    // The onboarding try takes its release from that reset, as before.
-    if !crate::recording::onboarding_try::step_in_front(app) {
-        let app_state = app.state::<crate::AppState>();
-        let generation = crate::commands::audio::current_recording_generation();
-        if let Some(take) =
-            crate::recording::hotkeys::release_all_holds_without_key_up(&app_state, generation)
-        {
-            crate::recording::hotkeys::stop_take_without_post_roll(app, take);
-        }
-    }
     if !restart_allowed(supervisor().last_restart, Instant::now()) {
         log::warn!("keytrigger: event source exited again soon after a restart; not restarting");
         publish(

@@ -1133,10 +1133,9 @@ fn allows_single_key(binding: &ShortcutBinding) -> bool {
 fn rebuild_after_shortcut_save<R: crate::commands::recording_runtime::RecordingRuntime>(
     app: &AppHandle<R>,
 ) {
-    let generation = crate::commands::audio::current_recording_generation();
     crate::trigger::engine_host::rebuild_engine_bindings(app);
     let app_state = app.state::<AppState>();
-    if let Some(take) = forget_uninstalled_shortcut_owners(&app_state, generation) {
+    if let Some(take) = forget_uninstalled_shortcut_owners(&app_state) {
         if let Some(app) = R::native(app) {
             crate::recording::hotkeys::stop_take_without_post_roll(app, take);
         }
@@ -1148,7 +1147,7 @@ fn rebuild_after_shortcut_save<R: crate::commands::recording_runtime::RecordingR
 /// says and the take to stop is returned.
 ///
 /// [`end_hold_without_key_up`]: crate::recording::hotkeys::end_hold_without_key_up
-fn forget_uninstalled_shortcut_owners(app_state: &AppState, generation: u64) -> Option<u64> {
+fn forget_uninstalled_shortcut_owners(app_state: &AppState) -> Option<u64> {
     let installed: HashSet<String> = app_state
         .engine_bindings
         .lock()
@@ -1168,12 +1167,18 @@ fn forget_uninstalled_shortcut_owners(app_state: &AppState, generation: u64) -> 
             .unwrap_or_else(|e| e.into_inner());
         let was_held = !holds.is_empty();
         holds.retain(|id| installed.contains(id));
-        was_held && holds.is_empty()
+        let orphaned = was_held && holds.is_empty();
+        if orphaned {
+            app_state
+                .hold_epoch
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        orphaned
     };
     if !orphaned {
         return None;
     }
-    crate::recording::hotkeys::end_hold_without_key_up(app_state, generation)
+    crate::recording::hotkeys::end_hold_without_key_up(app_state)
 }
 
 fn shortcut_action_definitions() -> Vec<ShortcutActionDefinition> {

@@ -200,86 +200,122 @@ fn handle_hold_to_record_source(
     source_id: &str,
     event_state: KeyPhase,
 ) {
-    let transition = match app_state.active_custom_hold_bindings.lock() {
-        Ok(mut active_bindings) => {
-            hold_shortcut_transition(&mut active_bindings, source_id, event_state)
-        }
+    let (transition, epoch) = match app_state.active_custom_hold_bindings.lock() {
+        Ok(mut active_bindings) => (
+            hold_shortcut_transition(&mut active_bindings, source_id, event_state),
+            app_state.hold_epoch.load(Ordering::SeqCst),
+        ),
         Err(error) => {
             log::error!("Failed to lock active hold bindings: {}", error);
-            CustomHoldTransition::Noop
+            (CustomHoldTransition::Noop, 0)
         }
     };
 
     match transition {
         CustomHoldTransition::Start => {
             let current_state = get_recording_state(app);
-            handle_ptt_mode(app, app_state, current_state, KeyPhase::Pressed);
+            handle_ptt_mode(
+                app,
+                app_state,
+                current_state,
+                KeyPhase::Pressed,
+                Some(epoch),
+            );
         }
         CustomHoldTransition::Stop => {
             let current_state = get_recording_state(app);
-            handle_ptt_mode(app, app_state, current_state, KeyPhase::Released);
+            handle_ptt_mode(app, app_state, current_state, KeyPhase::Released, None);
         }
         CustomHoldTransition::Noop => {}
     }
 }
 
 /// A hold ended without the user's key-up: its binding changed or went away,
-/// or the key source died. That is not a user stop (invariant 2). A start still
-/// validating is abandoned; the take `generation`, which owned the hold, is
-/// interrupted so a start in flight aborts at its own guard and the capture
-/// keeps no post-roll. Returns the take the caller stops, off any lock, with
-/// [`stop_take_without_post_roll`]. A newer take is never touched.
-pub(crate) fn end_hold_without_key_up(app_state: &AppState, generation: u64) -> Option<u64> {
+/// or key-ups were lost (the key source died, the tap was re-enabled, the
+/// engine stopped). That is not a user stop (invariant 2). A start still
+/// validating is abandoned; the take the hold started, and only that take, is
+/// interrupted, so a start in flight aborts at its own guard and the capture
+/// keeps no post-roll. Returns that take if it is recording, for the caller to
+/// stop off any lock with [`stop_take_without_post_roll`].
+pub(crate) fn end_hold_without_key_up(app_state: &AppState) -> Option<u64> {
     if !app_state.ptt_key_held.swap(false, Ordering::SeqCst) {
         return None;
     }
     if app_state.pending_start.cancel_released_hold(app_state) {
         return None;
     }
-    if !app_state.capture_interrupts.interrupt(generation) {
+    let owned = app_state
+        .hold_take
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()?;
+    if !app_state.capture_interrupts.interrupt(owned) {
         return None;
     }
-    (app_state.get_current_state() == RecordingState::Recording).then_some(generation)
+    (app_state.get_current_state() == RecordingState::Recording).then_some(owned)
 }
 
 /// [`end_hold_without_key_up`] for one hold binding that is no longer
 /// installed as it was; other bindings still held keep the take.
-pub(crate) fn release_hold_binding_without_key_up(
-    app_state: &AppState,
-    id: &str,
-    generation: u64,
-) -> Option<u64> {
+pub(crate) fn release_hold_binding_without_key_up(app_state: &AppState, id: &str) -> Option<u64> {
     let last = {
         let mut holds = app_state
             .active_custom_hold_bindings
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        holds.remove(id) && holds.is_empty()
+        let last = holds.remove(id) && holds.is_empty();
+        if last {
+            app_state.hold_epoch.fetch_add(1, Ordering::SeqCst);
+        }
+        last
     };
     if !last {
         return None;
     }
-    end_hold_without_key_up(app_state, generation)
+    end_hold_without_key_up(app_state)
 }
 
-/// [`end_hold_without_key_up`] for every held key at once, when the key
-/// source that would have reported their key-ups died.
-pub(crate) fn release_all_holds_without_key_up(
-    app_state: &AppState,
-    generation: u64,
-) -> Option<u64> {
+/// [`end_hold_without_key_up`] for every held key at once.
+pub(crate) fn release_all_holds_without_key_up(app_state: &AppState) -> Option<u64> {
     app_state.toggle_key_held.store(false, Ordering::SeqCst);
-    app_state
-        .active_custom_hold_bindings
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
+    {
+        let mut holds = app_state
+            .active_custom_hold_bindings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        holds.clear();
+        app_state.hold_epoch.fetch_add(1, Ordering::SeqCst);
+    }
     app_state
         .active_custom_pressed_bindings
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clear();
-    end_hold_without_key_up(app_state, generation)
+    end_hold_without_key_up(app_state)
+}
+
+/// The engine is about to release every active trigger because key-ups may
+/// have been lost: end what was held first, so those releases find nothing
+/// held. The onboarding try takes its release from them, as before.
+pub(crate) fn key_ups_lost(app: &tauri::AppHandle) {
+    if super::onboarding_try::step_in_front(app) {
+        return;
+    }
+    if let Some(take) = release_all_holds_without_key_up(&app.state::<AppState>()) {
+        stop_take_without_post_roll(app, take);
+    }
+}
+
+/// Marks the hold of a press admitted at `epoch` as held. Refused, and left
+/// unheld, when holds ended without their key-up since the admission: the
+/// press's binding was retired before it could start anything.
+fn hold_press_admitted(app_state: &AppState, epoch: Option<u64>) -> bool {
+    app_state.ptt_key_held.store(true, Ordering::SeqCst);
+    if epoch.is_some_and(|epoch| app_state.hold_epoch.load(Ordering::SeqCst) != epoch) {
+        app_state.ptt_key_held.store(false, Ordering::SeqCst);
+        return false;
+    }
+    true
 }
 
 /// Stop take `generation` with no post-roll. Yields if a newer take is current.
@@ -307,6 +343,7 @@ fn handle_ptt_mode(
     app_state: &AppState,
     current_state: RecordingState,
     event_state: KeyPhase,
+    admitted_at: Option<u64>,
 ) {
     if super::onboarding_try::step_in_front(app) {
         if !matches!(event_state, KeyPhase::Pressed)
@@ -328,7 +365,10 @@ fn handle_ptt_mode(
     match event_state {
         KeyPhase::Pressed => {
             log::info!("PTT: Key pressed");
-            app_state.ptt_key_held.store(true, Ordering::Relaxed);
+            if !hold_press_admitted(app_state, admitted_at) {
+                log::info!("PTT: press ignored, its binding was retired");
+                return;
+            }
 
             if matches!(current_state, RecordingState::Idle | RecordingState::Error) {
                 crate::perf::hotkey_pressed();
@@ -376,6 +416,11 @@ fn handle_ptt_mode(
                 log::debug!("PTT: Ignoring duplicate key release");
                 return;
             }
+            app_state
+                .hold_take
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
 
             if app_state.pending_start.cancel_released_hold(app_state) {
                 return;

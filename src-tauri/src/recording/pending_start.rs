@@ -225,6 +225,9 @@ impl StartRequest<'_> {
                 .pointer_recording
                 .store(source.is_toggle(), std::sync::atomic::Ordering::SeqCst);
             let generation = audio::begin_recording_generation();
+            *state.hold_take.lock().unwrap_or_else(|e| e.into_inner()) = (source
+                == crate::recording::start_source::StartSource::HoldHotkey)
+                .then_some(generation);
             state.current_recording_path.begin(generation);
             state.capture_files.begin(generation);
             crate::perf::begin_take(generation);

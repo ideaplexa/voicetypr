@@ -40,6 +40,7 @@ pub fn apply_engine_bindings<R: RecordingRuntime>(
                     id: binding.id.clone(),
                     action: binding.action,
                     trigger: binding.trigger,
+                    key: trigger,
                 });
                 triggers.push((binding.id.clone(), trigger));
             }
@@ -71,7 +72,6 @@ pub fn apply_engine_bindings<R: RecordingRuntime>(
     // A hold whose binding changes mid-take ends without its key-up: that
     // take stops with no post-roll. Other bindings, and a hold the onboarding
     // try owns, release as before.
-    let generation = crate::commands::audio::current_recording_generation();
     let onboarding_try =
         R::native(app).is_some_and(crate::recording::onboarding_try::step_in_front);
     let mut stop = None;
@@ -84,7 +84,6 @@ pub fn apply_engine_bindings<R: RecordingRuntime>(
                 crate::recording::hotkeys::release_hold_binding_without_key_up(
                     app_state.inner(),
                     &binding.id,
-                    generation,
                 ),
             );
         } else if let Some(app) = R::native(app) {
@@ -142,7 +141,11 @@ fn bindings_needing_release(old: &[EngineBinding], new: &[EngineBinding]) -> Vec
     old.iter()
         .filter(|old_b| match new.iter().find(|n| n.id == old_b.id) {
             None => true,
-            Some(new_b) => new_b.action != old_b.action || new_b.trigger != old_b.trigger,
+            Some(new_b) => {
+                new_b.action != old_b.action
+                    || new_b.trigger != old_b.trigger
+                    || new_b.key != old_b.key
+            }
         })
         .cloned()
         .collect()
@@ -471,6 +474,7 @@ fn engine_callbacks(
     let handle = app.clone();
     let status_handle = app.clone();
     let exit_handle = app.clone();
+    let lost_handle = app.clone();
     (
         move |ev| super::dispatch::on_engine_event(&handle, ev),
         keytrigger::EngineCallbacks {
@@ -482,6 +486,9 @@ fn engine_callbacks(
             }),
             on_source_exited: Box::new(move |epoch| {
                 super::health::source_exited(&exit_handle, epoch)
+            }),
+            on_key_ups_lost: Box::new(move || {
+                crate::recording::hotkeys::key_ups_lost(&lost_handle)
             }),
         },
     )
@@ -607,7 +614,31 @@ mod tests {
             id: id.to_string(),
             action,
             trigger,
+            key: f13(),
         }
+    }
+
+    fn f13() -> keytrigger::Trigger {
+        keytrigger::Trigger::SingleKey {
+            key: keytrigger::KeySpec::Named(keytrigger::NamedKey::F13),
+        }
+    }
+
+    #[test]
+    fn a_binding_moved_to_another_key_under_the_same_id_is_released() {
+        let old = vec![binding(
+            "hold",
+            ShortcutAction::HoldToRecord,
+            ShortcutTrigger::Hold,
+        )];
+        let moved = vec![EngineBinding {
+            key: keytrigger::Trigger::SingleKey {
+                key: keytrigger::KeySpec::Named(keytrigger::NamedKey::F14),
+            },
+            ..old[0].clone()
+        }];
+        assert_eq!(bindings_needing_release(&old, &moved).len(), 1);
+        assert!(bindings_needing_release(&old, &old).is_empty());
     }
 
     /// Fix E: a stable id (`primary`) that persists but flips its action/trigger

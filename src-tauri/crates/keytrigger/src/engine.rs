@@ -35,9 +35,8 @@ pub enum Control {
     /// matcher, synthesizing `Released` for any active trigger.
     ReEnable,
     /// The event source returned without a stop request (sent by the engine's
-    /// source-thread wrapper, not by backends): tell the host, so it can end
-    /// holds the dead source can no longer release and restart the engine,
-    /// then reset the matcher like `ReEnable`.
+    /// source-thread wrapper, not by backends): reset the matcher like
+    /// `ReEnable`, then tell the host so it can restart the engine.
     SourceExited,
     /// Swap the binding set.
     SetBindings(Vec<(TriggerId, Trigger)>),
@@ -301,6 +300,11 @@ pub struct EngineCallbacks {
     pub on_secure_input: Box<dyn Fn(crate::SecureInputState) + Send>,
     /// The event source of the start with this epoch exited unexpectedly.
     pub on_source_exited: Box<dyn Fn(u64) + Send>,
+    /// Key-ups may be lost (the source died, the tap was re-enabled after a
+    /// gap, or the engine is stopping). Called before the reset that
+    /// synthesizes `Released` for every active trigger, so the host can end
+    /// what was held without taking those releases for the user's key-ups.
+    pub on_key_ups_lost: Box<dyn Fn() + Send>,
 }
 
 impl Default for EngineCallbacks {
@@ -308,6 +312,7 @@ impl Default for EngineCallbacks {
         Self {
             on_secure_input: Box::new(|_| {}),
             on_source_exited: Box::new(|_| {}),
+            on_key_ups_lost: Box::new(|| {}),
         }
     }
 }
@@ -617,6 +622,7 @@ impl TriggerEngine {
         let EngineCallbacks {
             on_secure_input,
             on_source_exited,
+            on_key_ups_lost,
         } = callbacks;
 
         let (tx, rx) = mpsc::channel::<Msg>();
@@ -721,12 +727,14 @@ impl TriggerEngine {
                                 );
                             }
                         }
-                        Msg::Control(Control::ReEnable) => matcher.reset(&mut filtered),
-                        // The host hears of the exit first, so it can end what
-                        // the dead source held before the reset releases it.
-                        Msg::Control(Control::SourceExited) => {
-                            on_source_exited(epoch);
+                        Msg::Control(Control::ReEnable) => {
+                            on_key_ups_lost();
                             matcher.reset(&mut filtered);
+                        }
+                        Msg::Control(Control::SourceExited) => {
+                            on_key_ups_lost();
+                            matcher.reset(&mut filtered);
+                            on_source_exited(epoch);
                         }
                         Msg::Control(Control::ChordMatched) => {
                             log::debug!("keytrigger: configured chord matched at the hook");
@@ -740,6 +748,7 @@ impl TriggerEngine {
                                 secure_input.store(gate.state.packed(), Ordering::SeqCst);
                                 on_secure_input(gate.state);
                             }
+                            on_key_ups_lost();
                             matcher.reset(&mut filtered);
                             gate.release_all(&mut filtered);
                             break;
@@ -1182,7 +1191,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dead_source_is_reported_before_its_held_triggers_are_released() {
+    fn lost_key_ups_are_reported_before_held_triggers_are_released() {
         let engine = TriggerEngine::new();
         engine.set_bindings(vec![(
             "hold".into(),
@@ -1214,7 +1223,7 @@ mod tests {
                     }),
                     on_event,
                     EngineCallbacks {
-                        on_source_exited: Box::new(move |_| exited.lock().push("exited".into())),
+                        on_key_ups_lost: Box::new(move || exited.lock().push("lost".into())),
                         ..EngineCallbacks::default()
                     },
                 )
@@ -1225,8 +1234,14 @@ mod tests {
         done_rx
             .recv_timeout(Duration::from_secs(2))
             .expect("released after the exit");
+        let before_stop = seen.lock().clone();
         engine.stop();
-        assert_eq!(*seen.lock(), vec!["Pressed", "exited", "Released"]);
+        assert_eq!(before_stop, vec!["Pressed", "lost", "Released"]);
+        assert_eq!(
+            seen.lock().last().map(String::as_str),
+            Some("lost"),
+            "stopping loses key-ups too"
+        );
     }
 
     #[test]
