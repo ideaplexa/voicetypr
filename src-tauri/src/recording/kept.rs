@@ -680,6 +680,12 @@ pub fn alternative_id(id: &str) -> Option<String> {
 }
 /// A fallback owner is installed before any fallible storage operation or await.
 /// Failed handoffs expire with the same bounded lifetime as ordinary recovery.
+/// A failed take goes to disk only when failed-only saving is on and its kind
+/// counts as a failure; everything else stays a temporary clip.
+fn saved_on_disk(save_recordings: bool, save_failed_recordings: bool, kind: RecoveryKind) -> bool {
+    !save_recordings && save_failed_recordings && kind.saved_with_failed_recordings()
+}
+
 pub async fn handoff(app: &AppHandle, generation: u64, path: &Path, kind: RecoveryKind) {
     handoff_with(app, generation, path, kind, None).await;
 }
@@ -840,9 +846,11 @@ async fn keep(
         return Err("Dictation discarded".into());
     }
     let settings = crate::commands::settings::get_settings(app.clone()).await?;
-    let durable = !settings.save_recordings
-        && settings.save_failed_recordings
-        && kind.saved_with_failed_recordings();
+    let durable = saved_on_disk(
+        settings.save_recordings,
+        settings.save_failed_recordings,
+        kind,
+    );
     let dir = app
         .path()
         .app_data_dir()
@@ -1843,9 +1851,11 @@ mod tests {
         assert!(!path.exists());
         assert_eq!(RecoveryKind::NoSpeech.ttl_ms(), 30_000);
         assert_eq!(RecoveryKind::CloudFailed.ttl_ms(), 600_000);
-        assert!(!RecoveryKind::NoSpeech.saved_with_failed_recordings());
-        assert!(!RecoveryKind::MicDroppedEmpty.saved_with_failed_recordings());
-        assert!(RecoveryKind::CloudFailed.saved_with_failed_recordings());
+        assert!(!saved_on_disk(false, true, RecoveryKind::NoSpeech));
+        assert!(!saved_on_disk(false, true, RecoveryKind::MicDroppedEmpty));
+        assert!(saved_on_disk(false, true, RecoveryKind::CloudFailed));
+        assert!(!saved_on_disk(true, true, RecoveryKind::CloudFailed));
+        assert!(!saved_on_disk(false, false, RecoveryKind::CloudFailed));
         let first = clip(dir.path(), RecoveryKind::CloudFailed);
         let path = first.path.clone();
         store.insert(first).unwrap();

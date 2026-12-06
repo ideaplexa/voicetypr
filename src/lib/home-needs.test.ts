@@ -52,6 +52,8 @@ describe("homeNeeds", () => {
     expect(row.button).toBe("Transcribe anyway");
     const [temporary] = homeNeeds({ ...none, kept: [{ ...saved, remaining_ms: 20_000 }] });
     expect(temporary.description).toBe("No speech heard. Audio kept temporarily for 30 seconds.");
+    const [failedRetry] = homeNeeds({ ...none, kept: [{ ...saved, remaining_ms: 20_000, retry_failed: true }] });
+    expect(failedRetry).toMatchObject({ title: "Whisper Base couldn't transcribe this", description: "Recording kept. Audio kept temporarily for 30 seconds.", button: "Retry again" });
   });
   it("disables Retry while a retry is running", () => {
     const [row] = homeNeeds({ ...none, kept: [{ id: "a", engine_short: "X", alt_engine_short: null, alt_engine_id: null, remaining_ms: 1000, busy: true }] });

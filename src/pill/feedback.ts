@@ -49,7 +49,7 @@ export function recoveryCard(e: DictationRecovery, now: number): FeedbackCard {
   const alternative: CardAction[] = e.alt_engine_short && e.alt_engine_id ? [{label:`Retry with ${e.alt_engine_short}`,call:{command:'retry_kept_dictation',id:e.id,engine:e.alt_engine_id}}] : [];
   // A timed-out or failed engine is worth a second try on the same model: a timeout is often a cold load.
   const actions: CardAction[] = e.retry_ready === false ? [] : e.kind === 'unknown' ? [retry] : e.kind === 'no_speech' ? [{label:'Transcribe anyway',call:{command:'transcribe_anyway',id:e.id}}] : e.kind === 'engine_timed_out' || e.kind === 'engine_failed' ? [retry, ...alternative] : alternative;
-  const sub = e.retry_ready === false ? 'Audio is still finishing…' : e.expires_in_ms > 600_000 ? 'Audio kept up to 7 days · Manage in Home' : e.kind === 'no_speech' ? 'Audio kept for 30 s' : 'Temporary audio · Manage in Home';
+  const sub = e.retry_ready === false ? 'Audio is still finishing…' : e.expires_in_ms > 600_000 ? 'Audio kept up to 7 days · Manage in Home' : e.kind === 'no_speech' && e.expires_in_ms <= 30_000 ? 'Audio kept for 30 s' : 'Temporary audio · Manage in Home';
   return {...card(`recovery:${e.id}`,e.kind==='no_speech' ? titles[e.kind] : `${titles[e.kind]} · Recording kept`,sub,null,e.kind === 'no_speech' ? 'neutral' : 'amber',actions),recoveryGeneration:e.generation,retryFailed:false,closeLabel:'Close, recording kept',glyph:e.kind==='no_speech' ? 'quiet' : 'bang',expiresAt:now+e.expires_in_ms};
 }
 /** Never surface native/provider errors: they may contain paths or other private data. */
