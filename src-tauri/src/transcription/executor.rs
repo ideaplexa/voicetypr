@@ -1572,28 +1572,35 @@ mod tests {
 
     #[tokio::test]
     async fn a_windowed_upload_returns_every_windows_text_in_order() {
-        let window_secs = 5;
-        let samples = 16_000 * window_secs * 3 + 16_000;
+        // Four 4.1 s spans of speech, each at its own constant level, with a
+        // 0.4 s pause after each: 5 s windows cut in the pauses, one span per
+        // window, and a window's level names the span it holds.
+        const RATE: usize = 16_000;
+        const SPANS: usize = 4;
+        let level = |span: usize| (span as i16 + 1) * 1_000;
         let file = NamedTempFile::new().unwrap();
         {
             let spec = WavSpec {
                 channels: 1,
-                sample_rate: 16_000,
+                sample_rate: RATE as u32,
                 bits_per_sample: 16,
                 sample_format: SampleFormat::Int,
             };
             let mut writer = WavWriter::create(file.path(), spec).unwrap();
-            for at in 0..samples {
-                writer.write_sample(((at % 97) as i16 - 48) * 200).unwrap();
+            for span in 0..SPANS {
+                for _ in 0..RATE * 41 / 10 {
+                    writer.write_sample(level(span)).unwrap();
+                }
+                for _ in 0..RATE * 4 / 10 {
+                    writer.write_sample(0i16).unwrap();
+                }
             }
             writer.finalize().unwrap();
         }
-        let windows = crate::transcription::upload_windows::Windows::open_with(
-            file.path(),
-            16_000 * window_secs,
-        )
-        .unwrap()
-        .unwrap();
+        let windows =
+            crate::transcription::upload_windows::Windows::open_with(file.path(), RATE * 5)
+                .unwrap()
+                .unwrap();
         let job = TranscriptionJob {
             source: TranscriptionSource::AudioFile,
             engine: "whisper".into(),
@@ -1601,32 +1608,42 @@ mod tests {
             spoken_language: None,
             task: TranscriptionTask::Transcribe,
         };
+        // The fake engine names the span whose audio it was given.
+        let heard = |path: &Path| -> String {
+            let loudest = hound::WavReader::open(path)
+                .unwrap()
+                .samples::<i16>()
+                .map(|sample| sample.unwrap())
+                .max()
+                .unwrap();
+            let spans = (0..SPANS)
+                .filter(|&span| level(span) == loudest)
+                .map(|span| format!("w{span}"))
+                .collect::<Vec<_>>();
+            assert_eq!(spans.len(), 1, "one span per window");
+            spans[0].clone()
+        };
         let mut seen_previous = Vec::new();
-        let mut calls = 0;
         let joined = decode_windows(
             windows,
             &job,
             &CancellationToken::new(),
             TranscriptionSource::AudioFile,
             |path, previous| {
-                assert!(
-                    path.exists(),
-                    "the window's audio is there while it decodes"
-                );
                 seen_previous.push(previous);
-                let marker = format!("w{calls}");
-                calls += 1;
-                let result = TranscriptionResult::new(&job, marker);
+                let result = TranscriptionResult::new(&job, heard(&path));
                 async move { Ok((result, Duration::ZERO)) }
             },
         )
         .await
         .unwrap();
-        assert!(calls >= 3, "the upload is cut into at least three windows");
-        let expected = (0..calls).map(|n| format!("w{n}")).collect::<Vec<_>>();
+        let expected = (0..SPANS)
+            .map(|span| format!("w{span}"))
+            .collect::<Vec<_>>();
+        assert_eq!(joined.raw_text, "w0 w1 w2 w3");
         assert_eq!(joined.raw_text, expected.join(" "));
         let mut previous = vec![String::new()];
-        previous.extend(expected[..calls - 1].iter().cloned());
+        previous.extend(expected[..SPANS - 1].iter().cloned());
         assert_eq!(seen_previous, previous, "each window sees the one before");
     }
 }
