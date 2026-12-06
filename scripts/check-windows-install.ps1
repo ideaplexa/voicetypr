@@ -122,6 +122,106 @@ function Invoke-Checked([string]$FilePath, [string]$Arguments, [int]$TimeoutSeco
     return $proc.ExitCode
 }
 
+# Windows Restart Manager names the processes that hold a file open; NSIS
+# Delete silently skips a file another process holds, so this is how a
+# leftover is explained instead of guessed at.
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class FileHolders {
+    [StructLayout(LayoutKind.Sequential)]
+    struct RM_UNIQUE_PROCESS {
+        public int dwProcessId;
+        public System.Runtime.InteropServices.ComTypes.FILETIME ProcessStartTime;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct RM_PROCESS_INFO {
+        public RM_UNIQUE_PROCESS Process;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string strAppName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string strServiceShortName;
+        public int ApplicationType;
+        public uint AppStatus;
+        public uint TSSessionId;
+        [MarshalAs(UnmanagedType.Bool)] public bool bRestartable;
+    }
+
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+    static extern int RmStartSession(out uint handle, int flags, StringBuilder key);
+    [DllImport("rstrtmgr.dll")]
+    static extern int RmEndSession(uint handle);
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+    static extern int RmRegisterResources(uint handle, uint nFiles, string[] files, uint nApps, RM_UNIQUE_PROCESS[] apps, uint nServices, string[] services);
+    [DllImport("rstrtmgr.dll")]
+    static extern int RmGetList(uint handle, out uint needed, ref uint count, [In, Out] RM_PROCESS_INFO[] info, ref uint reasons);
+
+    const int ERROR_MORE_DATA = 234;
+
+    public static string[] Of(string path) {
+        uint handle;
+        var key = new StringBuilder(33);
+        int rc = RmStartSession(out handle, 0, key);
+        if (rc != 0) throw new InvalidOperationException("RmStartSession failed: " + rc);
+        try {
+            rc = RmRegisterResources(handle, 1, new[] { path }, 0, null, 0, null);
+            if (rc != 0) throw new InvalidOperationException("RmRegisterResources failed: " + rc);
+            uint needed = 0, count = 0, reasons = 0;
+            RM_PROCESS_INFO[] info = null;
+            rc = RmGetList(handle, out needed, ref count, null, ref reasons);
+            while (rc == ERROR_MORE_DATA) {
+                info = new RM_PROCESS_INFO[needed];
+                count = needed;
+                rc = RmGetList(handle, out needed, ref count, info, ref reasons);
+            }
+            if (rc != 0) throw new InvalidOperationException("RmGetList failed: " + rc);
+            var holders = new List<string>();
+            for (int i = 0; i < count; i++) {
+                holders.Add(info[i].strAppName + " (PID " + info[i].Process.dwProcessId + ")");
+            }
+            return holders.ToArray();
+        } finally {
+            RmEndSession(handle);
+        }
+    }
+}
+'@
+
+# Processes running any executable from the install directory: the launch
+# check, anything it started, or the uninstaller's own helper launches.
+function Get-InstallDirProcesses {
+    $prefix = "$InstallDir\"
+    @(Get-CimInstance Win32_Process | Where-Object {
+        $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
+    })
+}
+
+# Wait on each such process by its handle, up to one shared deadline, and fail
+# naming whatever is still running. A process that exits on its own is fine; one
+# that outlives the deadline is a real leftover and must not be uninstalled over.
+function Wait-InstallDirProcesses([int]$TimeoutSeconds) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    foreach ($entry in (Get-InstallDirProcesses)) {
+        try { $proc = [System.Diagnostics.Process]::GetProcessById([int]$entry.ProcessId) } catch { continue }
+        $remaining = [int][Math]::Max(0, ($deadline - [DateTime]::UtcNow).TotalMilliseconds)
+        [void]$proc.WaitForExit($remaining)
+    }
+    $running = @(Get-InstallDirProcesses)
+    if ($running.Count -gt 0) {
+        $names = ($running | ForEach-Object { "$($_.Name) (PID $($_.ProcessId))" }) -join ', '
+        throw "Still running from the install directory after $TimeoutSeconds seconds: $names."
+    }
+}
+
+# Best effort: the leftover itself is the failure, the holder only explains it.
+function Format-Holders([string]$Path) {
+    try { $holders = @([FileHolders]::Of($Path)) } catch { return "holder unknown: $($_.Exception.Message)" }
+    if ($holders.Count -eq 0) { return 'no holder reported now' }
+    return "held by $($holders -join ', ')"
+}
+
 function Show-InstallDir {
     if (Test-Path -LiteralPath $InstallDir) {
         Write-Host "Contents of ${InstallDir}:"
@@ -205,6 +305,19 @@ try {
     }
     Write-Host 'voicetypr.exe --version exited 0.'
 
+    # Nothing from the install directory may still run, or the uninstaller's
+    # Delete skips its exe and leaves it behind. On a refusal the cleanup below
+    # does not run the uninstaller over it either. The holder lookup is only a
+    # diagnostic: a leftover file after the uninstall is what fails the check.
+    try {
+        Wait-InstallDirProcesses 60
+    }
+    catch {
+        $installed = $false
+        throw
+    }
+    Write-Host "voicetypr.exe before the uninstall: $(Format-Holders $mainExe)"
+
     # 4. Silent uninstall. _?= keeps the NSIS uninstaller in-process so Start-Process
     # waits for it (otherwise it relaunches from %TEMP% and returns immediately).
     Write-Host "`n==> Silent uninstall"
@@ -215,11 +328,13 @@ try {
     if ($code -ne 0) { throw "Uninstaller exited with code $code." }
 
     $leftovers = @()
-    foreach ($name in $staged) {
-        if (Test-Path -LiteralPath (Join-Path $InstallDir $name)) { $leftovers += $name }
+    foreach ($name in @($staged) + @('voicetypr.exe', 'voicetypr.pdb')) {
+        $path = Join-Path $InstallDir $name
+        if (Test-Path -LiteralPath $path) { $leftovers += "$name ($(Format-Holders $path))" }
     }
-    foreach ($name in @('voicetypr.exe', 'voicetypr.pdb')) {
-        if (Test-Path -LiteralPath (Join-Path $InstallDir $name)) { $leftovers += $name }
+    $running = @(Get-InstallDirProcesses)
+    if ($running.Count -gt 0) {
+        $leftovers += "running: $(($running | ForEach-Object { "$($_.Name) (PID $($_.ProcessId))" }) -join ', ')"
     }
     if ($leftovers.Count -gt 0) {
         throw "Uninstall left files behind: $($leftovers -join ', ')"

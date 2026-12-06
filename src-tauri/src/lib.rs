@@ -1327,6 +1327,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             download_parakeet_vocabulary_model,
             get_parakeet_vocabulary_status,
             transcribe_audio_file,
+            commands::file_transcription_cancel::cancel_file_transcription,
             diarize_audio_file,
             get_settings,
             save_settings,

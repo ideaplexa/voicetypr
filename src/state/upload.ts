@@ -1,10 +1,11 @@
 import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
 
-export type UploadStatus = "idle" | "processing" | "done" | "error";
+export type UploadStatus = "idle" | "processing" | "done" | "error" | "cancelled";
 export type UploadResult =
   | { outcome: "success"; text: string }
   | { outcome: "blank" }
+  | { outcome: "cancelled" }
   | { outcome: "error"; message: string };
 
 export type SelectedFile = { path: string; name: string };
@@ -26,6 +27,10 @@ type UploadTranscriptionResult = {
 type UploadState = {
   selectedFile: SelectedFile | null;
   status: UploadStatus;
+  /** Cancel was pressed; the backend stops the job at its next check. */
+  cancelling: boolean;
+  /** Saving to History: past this point Cancel is no longer offered. */
+  committing: boolean;
   resultText: string | null;
   error: string | null;
   speakerSegments: SpeakerSegment[];
@@ -38,12 +43,15 @@ type UploadState = {
     modelEngine: string | null,
     historyModelName?: string,
   ) => Promise<UploadResult | null>;
+  cancel: () => Promise<void>;
   reset: () => void;
 };
 
 export const useUploadStore = create<UploadState>((set, get) => ({
   selectedFile: null,
   status: "idle",
+  cancelling: false,
+  committing: false,
   resultText: null,
   error: null,
   speakerSegments: [],
@@ -74,8 +82,15 @@ export const useUploadStore = create<UploadState>((set, get) => ({
     const { selectedFile, status } = get();
     if (!selectedFile) return null;
     if (status === "processing") return null;
+    const cancelled = (): UploadResult | null => {
+      if (!get().cancelling) return null;
+      set({ status: "cancelled", cancelling: false });
+      return { outcome: "cancelled" };
+    };
     set({
       status: "processing",
+      cancelling: false,
+      committing: false,
       error: null,
       resultText: null,
       speakerSegments: [],
@@ -88,6 +103,8 @@ export const useUploadStore = create<UploadState>((set, get) => ({
         modelName,
         modelEngine,
       });
+      const cancelledResult = cancelled();
+      if (cancelledResult) return cancelledResult;
       if (!res.text || res.text.trim() === "" || res.text === "[BLANK_AUDIO]") {
         set({ status: "error", error: "No speech detected in the audio file" });
         return { outcome: "blank" };
@@ -99,7 +116,7 @@ export const useUploadStore = create<UploadState>((set, get) => ({
         (await invoke<{ models: { name: string; runtime?: string | null }[] }>("get_model_status")
           .catch(() => ({ models: [] })))
           .models.some((model) => model.name === modelName && model.runtime === "coreml");
-      if (parakeetUsesSidecar) {
+      if (parakeetUsesSidecar && !get().cancelling) {
         try {
           speakerSegments = await invoke<SpeakerSegment[]>("diarize_audio_file", {
             filePath: selectedFile.path,
@@ -109,6 +126,9 @@ export const useUploadStore = create<UploadState>((set, get) => ({
         }
       }
 
+      const cancelledBeforeSave = cancelled();
+      if (cancelledBeforeSave) return cancelledBeforeSave;
+      set({ committing: true });
       await invoke("save_transcription", {
         text: res.text,
         model: historyModelName || modelName,
@@ -116,6 +136,7 @@ export const useUploadStore = create<UploadState>((set, get) => ({
       });
       set({
         status: "done",
+        committing: false,
         resultText: res.text,
         speakerSegments,
         diarizationError,
@@ -123,10 +144,19 @@ export const useUploadStore = create<UploadState>((set, get) => ({
       });
       return { outcome: "success", text: res.text };
     } catch (e: any) {
+      const cancelledResult = cancelled();
+      if (cancelledResult) return cancelledResult;
       const message = String(e?.message || e);
-      set({ status: "error", error: message });
+      set({ status: "error", committing: false, error: message });
       return { outcome: "error", message };
     }
+  },
+
+  cancel: async () => {
+    if (get().status !== "processing" || get().cancelling || get().committing) return;
+    // The result is discarded even if the job had not registered yet.
+    set({ cancelling: true });
+    await invoke<boolean>("cancel_file_transcription").catch(() => false);
   },
 
   reset: () => {

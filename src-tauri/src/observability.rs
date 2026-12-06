@@ -165,6 +165,8 @@ pub const RECOVERY: &[&str] = &[
     "no_speech",
     "integrity",
     "mic_dropped_empty",
+    "engine_timed_out",
+    "engine_failed",
     "none",
 ];
 pub const SOURCE: &[&str] = &["island", "tray", "app"];
