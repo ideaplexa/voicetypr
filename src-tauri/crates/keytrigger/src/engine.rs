@@ -63,12 +63,19 @@ pub enum Control {
 /// does not race the OS hook/tap installation).
 pub struct ReadySignal {
     tx: Sender<Result<(), String>>,
+    /// Disconnected once the starter has decided the start's outcome.
+    decided: mpsc::Receiver<()>,
 }
 
 impl ReadySignal {
-    /// Signal that the backend loop is live and receiving events.
+    /// Signal that the backend loop is live and receiving events. Returns once
+    /// the start has been decided, so a source that ends right after (a
+    /// reinstall) ends a running engine and its exit is reported, not taken
+    /// for a failed start.
     pub fn ok(self) {
-        let _ = self.tx.send(Ok(()));
+        if self.tx.send(Ok(())).is_ok() {
+            let _ = self.decided.recv();
+        }
     }
     /// Signal that the backend failed to start; surfaced as `EngineError`.
     pub fn err(self, msg: impl Into<String>) {
@@ -781,7 +788,11 @@ impl TriggerEngine {
         let src_for_thread = Arc::clone(&source);
         let tx_for_source = tx.clone();
         let health_for_source = Arc::clone(&self.health);
-        let ready = ReadySignal { tx: ready_tx };
+        let (decided_tx, decided_rx) = mpsc::channel::<()>();
+        let ready = ReadySignal {
+            tx: ready_tx,
+            decided: decided_rx,
+        };
         let source_thread = match std::thread::Builder::new()
             .name("keytrigger-source".into())
             .spawn(move || {
@@ -809,6 +820,7 @@ impl TriggerEngine {
             Ok(Err(e)) => Some(e),
             Err(_) => Some("backend did not become ready".to_string()),
         };
+        drop(decided_tx);
         let inner = Inner {
             tx,
             source,
@@ -1252,6 +1264,33 @@ mod tests {
             .expect("exit reported");
         engine.stop();
         exit
+    }
+
+    #[test]
+    fn a_reinstall_right_after_ready_is_an_exit_of_a_running_engine() {
+        let engine = TriggerEngine::new();
+        let (tx, rx) = mpsc::channel();
+        engine
+            .start_locked_for_test(
+                Arc::new(EndsWith {
+                    go: Mutex::new(None),
+                    last: Mutex::new(Some(Msg::Control(Control::Reinstall))),
+                }),
+                EngineCallbacks {
+                    on_source_exited: Box::new(move |_, exit| {
+                        let _ = tx.send(exit);
+                    }),
+                    ..EngineCallbacks::default()
+                },
+            )
+            .result
+            .expect("the start holds even though the source ends at once");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2))
+                .expect("exit reported"),
+            SourceExit::Reinstall
+        );
+        engine.stop();
     }
 
     #[test]

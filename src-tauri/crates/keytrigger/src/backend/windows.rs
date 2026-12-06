@@ -49,7 +49,8 @@ use windows::Win32::System::Power::{
 };
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, GetThreadDesktop, GetUserObjectInformationW, OpenInputDesktop,
-    DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, HDESK, UOI_NAME,
+    DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, DESKTOP_HOOKCONTROL, DESKTOP_JOURNALRECORD,
+    DESKTOP_READOBJECTS, HDESK, UOI_NAME,
 };
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
@@ -254,10 +255,22 @@ fn desktop_name(desktop: HDESK) -> Option<DesktopName> {
 /// secure desktop, or any other desktop (even one this process can open):
 /// there the hook sees no keys and `GetAsyncKeyState` reads every key as up.
 fn input_desktop_is_ours() -> bool {
+    input_desktop_is_ours_with(DESKTOP_READOBJECTS)
+}
+
+/// [`input_desktop_is_ours`], and this process may hook and journal on it:
+/// `GetAsyncKeyState` also reads zero when the input desktop denies either.
+fn key_state_is_readable() -> bool {
+    input_desktop_is_ours_with(DESKTOP_ACCESS_FLAGS(
+        DESKTOP_READOBJECTS.0 | DESKTOP_HOOKCONTROL.0 | DESKTOP_JOURNALRECORD.0,
+    ))
+}
+
+fn input_desktop_is_ours_with(access: DESKTOP_ACCESS_FLAGS) -> bool {
     let Some(own) = HOOK_DESKTOP.with(Cell::get) else {
         return false;
     };
-    match unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) } {
+    match unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, access) } {
         Ok(input) => {
             let name = desktop_name(input);
             let _ = unsafe { CloseDesktop(input) };
@@ -267,11 +280,13 @@ fn input_desktop_is_ours() -> bool {
     }
 }
 
-/// The OS's state of `vk` before the event being processed.
+/// The OS's state of `vk` before the event being processed. A zero read is a
+/// definite "up" only where the OS documents it as one; anywhere else it is
+/// unknown, which keeps the press a repeat.
 fn os_key(vk: u32) -> OsKey {
     if unsafe { GetAsyncKeyState(vk as i32) } < 0 {
         OsKey::Down
-    } else if input_desktop_is_ours() {
+    } else if key_state_is_readable() {
         OsKey::Up
     } else {
         OsKey::Unknown
