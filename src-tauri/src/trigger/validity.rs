@@ -50,7 +50,8 @@ pub(crate) fn persisted_shortcut_status(shortcut: StoredShortcut<'_>) -> Result<
                 if binding.id.trim().is_empty() {
                     return Err(Unusable::Malformed);
                 }
-                persisted_shortcut_status(StoredShortcut::Combo(&binding.shortcut))?;
+                crate::trigger::mapping::parse_combo(&binding.shortcut)
+                    .map_err(|_| Unusable::UnsupportedKey)?;
                 if normalize_shortcut_keys(&binding.shortcut) == "Escape" {
                     return Err(Unusable::ReservedEscape);
                 }
@@ -113,17 +114,15 @@ impl StoredShortcutReport {
 }
 
 static LAST_REPORT: std::sync::Mutex<Option<StoredShortcutReport>> = std::sync::Mutex::new(None);
+static REPORT_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Keeps the rebuild's report and logs it once when it changes: counts and
-/// reasons only, never a shortcut.
+/// Keeps the rebuild's latest report, and logs the first one that finds an
+/// unusable shortcut, once per run: counts and reasons only, never a shortcut.
 pub(crate) fn record(report: StoredShortcutReport) {
-    let mut last = LAST_REPORT.lock().unwrap_or_else(|e| e.into_inner());
-    if last.as_ref() == Some(&report) {
-        return;
-    }
-    let changed_from_clean = last.as_ref().is_none_or(StoredShortcutReport::is_clean);
-    let label = |unusable: Option<Unusable>| unusable.map_or("none", Unusable::label);
-    let summary = (!report.is_clean() || !changed_from_clean).then(|| {
+    let summary = (!report.is_clean()
+        && !REPORT_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed))
+    .then(|| {
+        let label = |unusable: Option<Unusable>| unusable.map_or("none", Unusable::label);
         format!(
             "keytrigger: stored shortcuts not usable: primary={} push_to_talk={} rows={} unreadable_rows={}",
             label(report.primary),
@@ -132,8 +131,7 @@ pub(crate) fn record(report: StoredShortcutReport) {
             report.unreadable_rows
         )
     });
-    *last = Some(report);
-    drop(last);
+    *LAST_REPORT.lock().unwrap_or_else(|e| e.into_inner()) = Some(report);
     if let Some(summary) = summary {
         log::warn!("{summary}");
     }
@@ -252,6 +250,17 @@ mod tests {
                 row(
                     TriggerKind::Combo,
                     "Alt+K",
+                    ShortcutTrigger::Pressed,
+                    toggle,
+                    false,
+                ),
+                Ok(()),
+            ),
+            (
+                "combo row on a literal space",
+                row(
+                    TriggerKind::Combo,
+                    " ",
                     ShortcutTrigger::Pressed,
                     toggle,
                     false,

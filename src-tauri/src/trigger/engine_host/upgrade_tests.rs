@@ -7,6 +7,7 @@
 use super::rebuild_engine_bindings;
 use crate::commands::shortcuts::{
     effective_primary, load_shortcut_settings, stored_unreadable_rows, FALLBACK_PRIMARY,
+    SHORTCUT_BINDINGS_KEY,
 };
 use crate::trigger::validity::{StoredShortcutReport, Unusable};
 use crate::AppState;
@@ -442,4 +443,65 @@ fn every_stored_shortcut_shape_after_an_upgrade() {
             assert!(installed.contains(&id.to_string()), "{}: {id}", case.name);
         }
     }
+}
+
+#[test]
+fn an_unreadable_row_survives_every_write_of_the_list() {
+    let unknown = lone(
+        "from-a-newer-version",
+        "modifier_hold",
+        "hold_to_record",
+        "hold",
+        "fn",
+        "left",
+    );
+    let mut legacy = lone(
+        "legacy-tap",
+        "double_tap",
+        "toggle_recording",
+        "pressed",
+        "shift",
+        "right",
+    );
+    legacy["double_tap_ms"] = json!(300);
+    let extra = lone(
+        "my-extra",
+        "modifier_hold",
+        "hold_to_record",
+        "hold",
+        "shift",
+        "right",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    let store = app.store("settings").unwrap();
+    store.set("hotkey", json!("Alt+Space"));
+    store.set(
+        SHORTCUT_BINDINGS_KEY,
+        json!([unknown.clone(), legacy, extra]),
+    );
+
+    let migrated = load_shortcut_settings(app.handle()).unwrap();
+    assert_eq!(migrated.bindings.len(), 2);
+    let rows = |store: &tauri_plugin_store::Store<_>| {
+        store.get(SHORTCUT_BINDINGS_KEY).unwrap()["bindings"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    assert!(
+        rows(&store).contains(&unknown),
+        "the legacy migration kept it"
+    );
+
+    crate::trigger::policy::write_recording_keys(app.handle(), |saved| {
+        let mut next = saved.clone();
+        next.bindings.retain(|binding| binding.id != "my-extra");
+        Ok(next)
+    })
+    .unwrap();
+    let after_edit = rows(&store);
+    assert_eq!(after_edit.len(), 2);
+    assert!(after_edit.contains(&unknown), "editing another row kept it");
+    assert_eq!(stored_unreadable_rows(app.handle()), 1);
 }

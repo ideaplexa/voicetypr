@@ -491,12 +491,15 @@ fn stage_locked<R: Runtime>(
         store.set("ptt_hotkey", serde_json::json!(ptt));
     }
     if next.bindings != saved.bindings {
+        let stored = store.get(SHORTCUT_BINDINGS_KEY);
         store.set(
             SHORTCUT_BINDINGS_KEY,
-            serde_json::to_value(ShortcutSettings {
-                bindings: next.bindings.clone(),
-            })
-            .map_err(|e| format!("Failed to serialize shortcut settings: {e}"))?,
+            crate::commands::shortcuts::stored_shortcut_value(
+                &ShortcutSettings {
+                    bindings: next.bindings.clone(),
+                },
+                stored.as_ref(),
+            )?,
         );
     }
     Ok(next)
