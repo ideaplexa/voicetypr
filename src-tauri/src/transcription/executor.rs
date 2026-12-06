@@ -19,7 +19,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::recording::file_jobs::TempAudio;
 use tauri::{AppHandle, Manager};
@@ -33,6 +33,7 @@ use crate::parakeet::messages::ParakeetResponse;
 use crate::provider_capabilities::ProviderEngine;
 use crate::secure_store::secure_get;
 use crate::transcription::engine_clock::{EngineClock, FileTranscriptionMark};
+use crate::transcription::engine_priority::{self, EngineUse, ENGINE};
 use crate::transcription::engines::{
     parakeet_segments_to_transcription_segments, resolve_engine_for_model,
     transcribe_whisper_with_acceleration, transcription_watchdog_budget, ActiveEngineSelection,
@@ -44,6 +45,7 @@ use crate::transcription::request::{
     CancellationToken, CleanupPolicy, EngineSelection, QueueWait, TimeoutPolicy,
     TranscriptionAudio, TranscriptionRequest,
 };
+use crate::transcription::upload_windows;
 use crate::transcription::{
     TranscriptionJob, TranscriptionResult, TranscriptionSource, TranscriptionTask,
 };
@@ -458,13 +460,7 @@ async fn run_with_policy(
             // read) and would convert a genuine success into a Timeout.
             let result = if matches!(active, ActiveEngineSelection::Whisper { .. }) {
                 run_local_engine_with_hard_timeout(
-                    clock.scope(run_whisper_with_retry(
-                        app,
-                        active,
-                        job,
-                        attempt_path,
-                        request,
-                    )),
+                    clock.scope(route_local(app, active, job, attempt_path, request)),
                     budget,
                     LOCAL_ENGINE_TIMEOUT_GRACE,
                     request.cancellation.clone(),
@@ -475,7 +471,7 @@ async fn run_with_policy(
                 .await
             } else {
                 clock
-                    .scope(route_once(app, active, job, attempt_path, request))
+                    .scope(route_local(app, active, job, attempt_path, request))
                     .await
             };
 
@@ -745,6 +741,177 @@ where
     }
 }
 
+/// Runs a local engine with its priority lock held: one turn for a dictation
+/// or any other single run, one turn per window for an upload from the
+/// Transcribe-a-file dialog, so a dictation can go between windows.
+async fn route_local(
+    app: &AppHandle,
+    active: &ActiveEngineSelection,
+    job: &TranscriptionJob,
+    attempt_path: &Path,
+    request: &TranscriptionRequest,
+) -> Result<TranscriptionResult, TranscriptionError> {
+    let single = |kind| async move {
+        local_turn(app, active, job, attempt_path, request, kind)
+            .await
+            .map(|(result, _)| result)
+    };
+    if request.queue_wait != QueueWait::FileDialog {
+        return single(EngineUse::Dictation).await;
+    }
+    let opened = {
+        let path = attempt_path.to_path_buf();
+        tokio::task::spawn_blocking(move || upload_windows::Windows::open(&path)).await
+    };
+    let windows = match opened {
+        Ok(Ok(Some(windows))) => windows,
+        Ok(Ok(None)) => return single(EngineUse::UploadWindow).await,
+        Ok(Err(_)) | Err(_) => {
+            log::warn!("upload_window: could not cut the file into windows; decoding it whole");
+            return single(EngineUse::UploadWindow).await;
+        }
+    };
+    let whisper = matches!(active, ActiveEngineSelection::Whisper { .. });
+    decode_windows(
+        windows,
+        job,
+        &request.cancellation,
+        request.source,
+        |path, previous| {
+            let mut window_request = request.clone();
+            if whisper {
+                window_request.initial_prompt =
+                    upload_windows::window_prompt(request.initial_prompt.as_deref(), &previous);
+            }
+            async move {
+                local_turn(
+                    app,
+                    active,
+                    job,
+                    &path,
+                    &window_request,
+                    EngineUse::UploadWindow,
+                )
+                .await
+            }
+        },
+    )
+    .await
+}
+
+/// Cuts the upload's windows one at a time and decodes each with `decode`
+/// (given the window's audio and the previous window's text), then joins the
+/// windows' results in order.
+async fn decode_windows<F, Fut>(
+    mut windows: upload_windows::Windows,
+    job: &TranscriptionJob,
+    cancellation: &CancellationToken,
+    source: TranscriptionSource,
+    mut decode: F,
+) -> Result<TranscriptionResult, TranscriptionError>
+where
+    F: FnMut(PathBuf, String) -> Fut,
+    Fut: std::future::Future<Output = Result<(TranscriptionResult, Duration), TranscriptionError>>,
+{
+    let started = Instant::now();
+    let mut parts = Vec::new();
+    let mut previous_text = String::new();
+    loop {
+        if cancellation.is_cancelled() {
+            return Err(cancelled(source));
+        }
+        let cancel = cancellation.as_arc();
+        let (rest, next) = tokio::task::spawn_blocking(move || {
+            let next = windows.next_window(&cancel);
+            (windows, next)
+        })
+        .await
+        .map_err(|_| window_error(source))?;
+        windows = rest;
+        let window = match next {
+            Ok(Some(window)) => window,
+            Ok(None) if cancellation.is_cancelled() => return Err(cancelled(source)),
+            Ok(None) => break,
+            Err(_) => return Err(window_error(source)),
+        };
+        let (result, engine_time) =
+            decode(window.audio.path().to_path_buf(), previous_text.clone()).await?;
+        log::info!(
+            "upload_window: decoded idx={} audio_s={:.1} engine_ms={}",
+            parts.len(),
+            window.audio_ms as f64 / 1000.0,
+            engine_time.as_millis()
+        );
+        previous_text.clone_from(&result.raw_text);
+        parts.push((window.start_ms, result));
+    }
+    log::info!(
+        "upload_window: done windows={} total_ms={}",
+        parts.len(),
+        started.elapsed().as_millis()
+    );
+    Ok(upload_windows::join(job, parts))
+}
+
+/// One local engine run in a turn of the priority lock; also returns the time
+/// it held the engine. A blocking worker the run starts keeps the turn until it
+/// exits, even past a hard timeout.
+async fn local_turn(
+    app: &AppHandle,
+    active: &ActiveEngineSelection,
+    job: &TranscriptionJob,
+    attempt_path: &Path,
+    request: &TranscriptionRequest,
+    kind: EngineUse,
+) -> Result<(TranscriptionResult, Duration), TranscriptionError> {
+    let paused = kind == EngineUse::UploadWindow && ENGINE.dictation_pending();
+    if paused {
+        tell_file_dialog_paused(app, true);
+    }
+    let cancellation = request.cancellation.clone();
+    let turn = ENGINE
+        .acquire(kind, move || cancellation.is_cancelled())
+        .await;
+    if paused {
+        tell_file_dialog_paused(app, false);
+    }
+    let Some(turn) = turn else {
+        return Err(cancelled(request.source));
+    };
+    let started = Instant::now();
+    let run = async {
+        if matches!(active, ActiveEngineSelection::Whisper { .. }) {
+            run_whisper_with_retry(app, active, job, attempt_path, request).await
+        } else {
+            route_once(app, active, job, attempt_path, request).await
+        }
+    };
+    let result = engine_priority::holding(turn, run).await;
+    result.map(|result| (result, started.elapsed()))
+}
+
+fn window_error(source: TranscriptionSource) -> TranscriptionError {
+    TranscriptionError::new(
+        TranscriptionErrorCode::Internal,
+        source,
+        "Failed to read the audio file for transcription",
+    )
+    .with_detail("upload window could not be cut")
+}
+
+/// Tells the Transcribe-a-file dialog its upload waits for a dictation.
+fn tell_file_dialog_paused(app: &AppHandle, paused: bool) {
+    if paused {
+        log::info!("upload_window: paused for a dictation");
+    }
+    let _ = crate::state::app_state::emit_to_window(
+        app,
+        "main",
+        "file-transcription-paused",
+        serde_json::json!({ "paused": paused }),
+    );
+}
+
 /// Whisper desktop parity: retry the engine up to 3 times (500 ms apart),
 /// breaking immediately on cancellation. Normalization is NOT repeated — the
 /// attempt path is prepared once by the caller.
@@ -828,6 +995,7 @@ fn should_delete_input(policy: &CleanupPolicy, success: bool, retryable: bool) -
 
 #[cfg(test)]
 mod tests {
+    use super::decode_windows;
     use super::should_delete_input;
     use super::{
         cancelled, deferred_executor_route_error, effective_parakeet_audio_duration_ms,
@@ -1400,5 +1568,82 @@ mod tests {
             super::preparation_allowance(&parakeet, &TimeoutPolicy::Upload),
             std::time::Duration::ZERO
         );
+    }
+
+    #[tokio::test]
+    async fn a_windowed_upload_returns_every_windows_text_in_order() {
+        // Four 4.1 s spans of speech, each at its own constant level, with a
+        // 0.4 s pause after each: 5 s windows cut in the pauses, one span per
+        // window, and a window's level names the span it holds.
+        const RATE: usize = 16_000;
+        const SPANS: usize = 4;
+        let level = |span: usize| (span as i16 + 1) * 1_000;
+        let file = NamedTempFile::new().unwrap();
+        {
+            let spec = WavSpec {
+                channels: 1,
+                sample_rate: RATE as u32,
+                bits_per_sample: 16,
+                sample_format: SampleFormat::Int,
+            };
+            let mut writer = WavWriter::create(file.path(), spec).unwrap();
+            for span in 0..SPANS {
+                for _ in 0..RATE * 41 / 10 {
+                    writer.write_sample(level(span)).unwrap();
+                }
+                for _ in 0..RATE * 4 / 10 {
+                    writer.write_sample(0i16).unwrap();
+                }
+            }
+            writer.finalize().unwrap();
+        }
+        let windows =
+            crate::transcription::upload_windows::Windows::open_with(file.path(), RATE * 5)
+                .unwrap()
+                .unwrap();
+        let job = TranscriptionJob {
+            source: TranscriptionSource::AudioFile,
+            engine: "whisper".into(),
+            model: "base".into(),
+            spoken_language: None,
+            task: TranscriptionTask::Transcribe,
+        };
+        // The fake engine names the span whose audio it was given.
+        let heard = |path: &Path| -> String {
+            let loudest = hound::WavReader::open(path)
+                .unwrap()
+                .samples::<i16>()
+                .map(|sample| sample.unwrap())
+                .max()
+                .unwrap();
+            let spans = (0..SPANS)
+                .filter(|&span| level(span) == loudest)
+                .map(|span| format!("w{span}"))
+                .collect::<Vec<_>>();
+            assert_eq!(spans.len(), 1, "one span per window");
+            spans[0].clone()
+        };
+        let mut seen_previous = Vec::new();
+        let joined = decode_windows(
+            windows,
+            &job,
+            &CancellationToken::new(),
+            TranscriptionSource::AudioFile,
+            |path, previous| {
+                seen_previous.push(previous);
+                let result = TranscriptionResult::new(&job, heard(&path));
+                async move { Ok((result, Duration::ZERO)) }
+            },
+        )
+        .await
+        .unwrap();
+        let expected = (0..SPANS)
+            .map(|span| format!("w{span}"))
+            .collect::<Vec<_>>();
+        assert_eq!(joined.raw_text, "w0 w1 w2 w3");
+        assert_eq!(joined.raw_text, expected.join(" "));
+        let mut previous = vec![String::new()];
+        previous.extend(expected[..SPANS - 1].iter().cloned());
+        assert_eq!(seen_previous, previous, "each window sees the one before");
     }
 }

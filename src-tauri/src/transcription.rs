@@ -1,10 +1,12 @@
 pub mod capabilities;
 pub(crate) mod engine_clock;
+pub(crate) mod engine_priority;
 pub(crate) mod engines;
 pub mod error;
 pub mod executor;
 pub mod request;
 pub mod stream;
+pub(crate) mod upload_windows;
 
 use serde::{Deserialize, Serialize};
 

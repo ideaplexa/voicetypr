@@ -32,8 +32,10 @@ export function useAudioUploadSection() {
     cancel,
     cancelling,
     committing,
+    pausedForDictation,
     reset,
   } = useUploadStore();
+
   const isProcessing = status === "processing";
   const effectiveFileName = selectedFile?.name || null;
   const hasEffectiveSelection = !!selectedFile;
@@ -283,6 +285,7 @@ export function useAudioUploadSection() {
     handleTranscribe,
     handleCancel: () => void cancel(),
     isCancelling: cancelling,
+    isPausedForDictation: isProcessing && pausedForDictation,
     canCancel: !committing,
     handleCopy,
     handleSaveAs,

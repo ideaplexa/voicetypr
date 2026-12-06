@@ -8,6 +8,7 @@ export function AudioUploadFileList({
   onChangeFile,
   onTranscribe,
   isCancelling,
+  isPausedForDictation,
   canCancel,
   onCancel,
 }: {
@@ -17,6 +18,7 @@ export function AudioUploadFileList({
   onChangeFile: () => void;
   onTranscribe: () => void;
   isCancelling: boolean;
+  isPausedForDictation: boolean;
   canCancel: boolean;
   onCancel: () => void;
 }) {
@@ -38,7 +40,11 @@ export function AudioUploadFileList({
           {isProcessing ? (
             <>
               <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-              {isCancelling ? "Cancelling..." : "Processing..."}
+              {isCancelling
+                ? "Cancelling..."
+                : isPausedForDictation
+                  ? "Paused for your dictation..."
+                  : "Processing..."}
             </>
           ) : (
             <>

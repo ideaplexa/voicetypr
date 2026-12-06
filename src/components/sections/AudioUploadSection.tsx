@@ -37,6 +37,7 @@ export function AudioUploadSection() {
     handleTranscribe,
     handleCancel,
     isCancelling,
+    isPausedForDictation,
     canCancel,
     handleCopy,
     handleSaveAs,
@@ -116,6 +117,7 @@ export function AudioUploadSection() {
                       void handleTranscribe();
                     }}
                     isCancelling={isCancelling}
+                    isPausedForDictation={isPausedForDictation}
                     canCancel={canCancel}
                     onCancel={handleCancel}
                   />

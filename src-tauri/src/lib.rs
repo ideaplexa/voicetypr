@@ -661,6 +661,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             app.manage(commands::usage_stats::UsageStatsCache::default());
             let setup_start = Instant::now();
             log::info!("🚀 App setup START - version: {}", app_version);
+            transcription::upload_windows::log_window_in_effect();
             // Windows identity persistence must run after the single-instance
             // plugin has excluded secondary processes, before any secure reads.
             #[cfg(target_os = "windows")]
