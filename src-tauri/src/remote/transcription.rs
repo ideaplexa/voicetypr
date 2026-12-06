@@ -400,17 +400,13 @@ impl RealTranscriptionContext {
                 }
             })
         };
-        // Audio in another format is normalised first so a long file can be cut.
-        let mut opened = upload_windows::Windows::open(&temp_path);
-        let mut _normalized = None;
-        if opened.is_err() {
-            if let Ok(audio) = TempAudio::new() {
-                if crate::audio::decode::normalize_to_wav(&temp_path, audio.path()).is_ok() {
-                    opened = upload_windows::Windows::open(audio.path());
-                    _normalized = Some(audio);
-                }
-            }
-        }
+        let LanAudio {
+            windows: opened,
+            normalized,
+        } = LanAudio::prepare(&temp_path);
+        let decode_path = normalized
+            .as_ref()
+            .map_or(temp_path.as_path(), TempAudio::path);
         let never_cancelled = std::sync::atomic::AtomicBool::new(false);
         let result = match opened {
             Ok(Some(mut windows)) => {
@@ -427,12 +423,12 @@ impl RealTranscriptionContext {
             }
             Ok(None) => {
                 let _turn = ENGINE.acquire_blocking(EngineUse::Dictation);
-                decode(&temp_path, context)?
+                decode(decode_path, context)?
             }
             Err(_) => {
                 let _turn =
-                    ENGINE.acquire_blocking(upload_windows::class_of_unwindowed(&temp_path));
-                decode(&temp_path, context)?
+                    ENGINE.acquire_blocking(upload_windows::class_of_unwindowed(decode_path));
+                decode(decode_path, context)?
             }
         };
 
@@ -572,6 +568,42 @@ impl RealTranscriptionContext {
         });
 
         result
+    }
+}
+
+/// A LAN request's audio, ready to decode: cut into windows when it is long,
+/// normalised first when it is in another format.
+struct LanAudio {
+    windows: Result<Option<upload_windows::Windows>, String>,
+    /// The normalised copy every decode reads, when the input needed one.
+    normalized: Option<TempAudio>,
+}
+
+impl LanAudio {
+    fn prepare(path: &Path) -> Self {
+        let windows = upload_windows::Windows::open(path);
+        if windows.is_ok() {
+            return Self {
+                windows,
+                normalized: None,
+            };
+        }
+        let Ok(audio) = TempAudio::new() else {
+            return Self {
+                windows,
+                normalized: None,
+            };
+        };
+        if crate::audio::decode::normalize_to_wav(path, audio.path()).is_err() {
+            return Self {
+                windows,
+                normalized: None,
+            };
+        }
+        Self {
+            windows: upload_windows::Windows::open(audio.path()),
+            normalized: Some(audio),
+        }
     }
 }
 
@@ -715,5 +747,31 @@ mod tests {
         let (engine, model) = ctx.model_status_snapshot();
         assert_eq!(engine, "parakeet");
         assert_eq!(model, "nano");
+    }
+
+    #[test]
+    fn a_short_lan_file_in_another_format_decodes_from_its_normalised_copy() {
+        let input = TempAudio::new().unwrap();
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 44_100,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(input.path(), spec).unwrap();
+        for at in 0..44_100 * 2 {
+            writer.write_sample(((at % 200) as i16 - 100) * 50).unwrap();
+        }
+        writer.finalize().unwrap();
+
+        let prepared = LanAudio::prepare(input.path());
+        assert!(
+            matches!(prepared.windows, Ok(None)),
+            "one second fits in a window"
+        );
+        let normalized = prepared.normalized.expect("the input is normalised");
+        assert_ne!(normalized.path(), input.path());
+        let spec = hound::WavReader::open(normalized.path()).unwrap().spec();
+        assert_eq!((spec.sample_rate, spec.channels), (16_000, 1));
     }
 }
