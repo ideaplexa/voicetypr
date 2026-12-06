@@ -16,7 +16,7 @@ pub fn on_engine_event(app: &AppHandle, ev: TriggerEvent) {
     let app_state = app.state::<AppState>();
 
     let binding = match app_state.engine_bindings.lock() {
-        Ok(guard) => guard.iter().find(|b| b.id == ev.id).cloned(),
+        Ok(guard) => guard.iter().find(|b| b.engine_id == ev.id).cloned(),
         Err(error) => {
             log::error!("keytrigger: engine_bindings lock poisoned: {}", error);
             return;
@@ -50,7 +50,7 @@ pub fn on_engine_event(app: &AppHandle, ev: TriggerEvent) {
     crate::recording::hotkeys::dispatch_action(
         app,
         app_state.inner(),
-        &binding.id,
+        &binding.engine_id,
         binding.action,
         binding.trigger,
         ev.phase,

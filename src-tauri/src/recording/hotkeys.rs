@@ -224,7 +224,7 @@ fn hold_binding_installed(app_state: &AppState, id: &str) -> bool {
         .unwrap_or_else(|e| e.into_inner())
         .iter()
         .any(|binding| {
-            binding.id == id
+            binding.engine_id == id
                 && binding.action == ShortcutAction::HoldToRecord
                 && binding.trigger == ShortcutTrigger::Hold
         })
@@ -420,7 +420,7 @@ fn handle_ptt_mode(
                 crate::perf::hotkey_pressed();
                 log::info!("PTT: Starting recording");
                 let app_handle = app.clone();
-                let permit = super::secure_input::StartPermit::capture(app);
+                let permit = super::secure_input::StartPermit::capture(app).for_hold(admitted_at);
                 tauri::async_runtime::spawn(async move {
                     if !permit.is_current(&app_handle) {
                         return;

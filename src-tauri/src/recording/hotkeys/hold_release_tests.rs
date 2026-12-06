@@ -122,6 +122,7 @@ fn install(state: &AppState, id: &str) {
         .unwrap()
         .push(crate::trigger::EngineBinding {
             id: id.into(),
+            engine_id: id.into(),
             action: ShortcutAction::HoldToRecord,
             trigger: ShortcutTrigger::Hold,
             key: keytrigger::Trigger::SingleKey {
@@ -186,4 +187,67 @@ fn ending_one_hold_never_touches_a_hold_that_joins_afterwards() {
     assert!(state.ptt_key_held.load(Ordering::SeqCst));
     assert_eq!(*state.hold_take.lock().unwrap(), Some(8));
     assert!(state.capture_interrupts.is_active(8));
+}
+
+#[test]
+fn a_press_from_a_binding_moved_to_another_key_is_not_admitted() {
+    let state = AppState::new();
+    // The save moved the hold to another key: same id, new engine id. The
+    // old matcher's press arrives afterwards.
+    install(&state, "custom#2");
+    assert_eq!(
+        hold_transition(&state, "custom#1", KeyPhase::Pressed).0,
+        CustomHoldTransition::Noop
+    );
+    assert_eq!(
+        hold_transition(&state, "custom#2", KeyPhase::Pressed).0,
+        CustomHoldTransition::Start
+    );
+}
+
+#[test]
+fn a_queued_start_of_a_retired_hold_never_borrows_the_next_holds_latch() {
+    use crate::recording::{secure_input::StartPermit, start_source::StartSource};
+    let state = AppState::new();
+    install(&state, HOLD);
+    install(&state, "other-hold");
+    let (_, a) = hold_transition(&state, HOLD, KeyPhase::Pressed);
+    assert!(hold_press_admitted(&state, Some(a)));
+    let a_permit = StartPermit::capture_state(&state).for_hold(Some(a));
+    // A's start is queued; A is retired before it runs, then B is pressed.
+    assert_eq!(release_hold_binding_without_key_up(&state, HOLD), None);
+    let (_, b) = hold_transition(&state, "other-hold", KeyPhase::Pressed);
+    assert!(hold_press_admitted(&state, Some(b)));
+
+    assert!(state
+        .pending_start
+        .claim(&state, StartSource::HoldHotkey, a_permit)
+        .is_none());
+    let b_permit = StartPermit::capture_state(&state).for_hold(Some(b));
+    assert!(state
+        .pending_start
+        .claim(&state, StartSource::HoldHotkey, b_permit)
+        .is_some());
+}
+
+#[test]
+fn a_validating_start_of_a_retired_hold_is_cancelled_even_if_another_hold_is_held() {
+    use crate::recording::{secure_input::StartPermit, start_source::StartSource};
+    let state = AppState::new();
+    let epoch = state.hold_epoch.load(Ordering::SeqCst);
+    state.ptt_key_held.store(true, Ordering::SeqCst);
+    let request = state
+        .pending_start
+        .claim(
+            &state,
+            StartSource::HoldHotkey,
+            StartPermit::capture_state(&state).for_hold(Some(epoch)),
+        )
+        .unwrap();
+    // The hold is retired and another hold has re-latched before the
+    // retirement reaches the pending start.
+    state.hold_epoch.fetch_add(1, Ordering::SeqCst);
+    assert!(state.pending_start.cancel_released_hold(&state));
+    assert!(!state.pending_start.cancel_released_hold(&state));
+    drop(request);
 }

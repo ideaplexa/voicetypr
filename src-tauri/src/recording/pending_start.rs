@@ -64,8 +64,13 @@ impl StartRequests {
     }
 
     pub(crate) fn cancel_released_hold(&self, state: &AppState) -> bool {
-        self.cancel_if(|pending| ptt_key_released(state, pending.source), || ())
-            .is_some()
+        self.cancel_if(
+            |pending| {
+                ptt_key_released(state, pending.source) || !pending.permit.is_current_state(state)
+            },
+            || (),
+        )
+        .is_some()
     }
 
     #[cfg(any(target_os = "macos", test))]
@@ -224,10 +229,23 @@ impl StartRequest<'_> {
             state
                 .pointer_recording
                 .store(source.is_toggle(), std::sync::atomic::Ordering::SeqCst);
-            let generation = audio::begin_recording_generation();
-            *state.hold_take.lock().unwrap_or_else(|e| e.into_inner()) = (source
-                == crate::recording::start_source::StartSource::HoldHotkey)
-                .then_some(generation);
+            // The hold's take is recorded under the hold lock, so a hold ended
+            // without its key-up either retired this start or will stop its take.
+            let generation = {
+                let _holds = state
+                    .active_custom_hold_bindings
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if !self.pending.permit.is_current_state(&state) || ptt_key_released(&state, source)
+                {
+                    return Ok(None);
+                }
+                let generation = audio::begin_recording_generation();
+                *state.hold_take.lock().unwrap_or_else(|e| e.into_inner()) = (source
+                    == crate::recording::start_source::StartSource::HoldHotkey)
+                    .then_some(generation);
+                generation
+            };
             state.current_recording_path.begin(generation);
             state.capture_files.begin(generation);
             crate::perf::begin_take(generation);

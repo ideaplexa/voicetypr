@@ -1153,7 +1153,7 @@ fn forget_uninstalled_shortcut_owners(app_state: &AppState) -> Option<u64> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
-        .map(|binding| binding.id.clone())
+        .map(|binding| binding.engine_id.clone())
         .collect();
     app_state
         .active_custom_pressed_bindings

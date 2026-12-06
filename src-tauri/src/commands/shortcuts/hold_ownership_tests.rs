@@ -45,8 +45,17 @@ fn store_bindings(app: &tauri::App<tauri::test::MockRuntime>, bindings: Vec<Shor
 
 fn hold(app: &tauri::App<tauri::test::MockRuntime>, phase: KeyPhase) -> CustomHoldTransition {
     let state = app.state::<AppState>();
+    let engine_id = state
+        .engine_bindings
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|binding| binding.id == HOLD_ID)
+        .unwrap()
+        .engine_id
+        .clone();
     let mut active = state.active_custom_hold_bindings.lock().unwrap();
-    hold_shortcut_transition(&mut active, HOLD_ID, phase)
+    hold_shortcut_transition(&mut active, &engine_id, phase)
 }
 
 /// Both shortcut writers end a save with `rebuild_after_shortcut_save`: a
