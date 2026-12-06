@@ -341,9 +341,10 @@ fn replace_primary(
     if let Some(binding) = captured_index.and_then(|index| next.bindings.get_mut(index)) {
         binding.enabled = false;
     }
-    // Rows the notice reported as lost are turned off; it said so.
+    // Rows that can't record are turned off, as the notice said; one on Escape
+    // too, which never records and would refuse every save.
     for binding in &mut next.bindings {
-        if binding.enabled && crate::trigger::validity::row_lost(binding).is_some() {
+        if binding.enabled && !crate::trigger::validity::binding_is_usable(binding) {
             binding.enabled = false;
         }
     }
@@ -1280,7 +1281,7 @@ mod primary_replacement_tests {
                 ShortcutBinding {
                     id: "cancel".into(),
                     action: ShortcutAction::CancelRecording,
-                    shortcut: "Escape".into(),
+                    shortcut: "Control+Shift+Period".into(),
                     trigger: ShortcutTrigger::Pressed,
                     enabled: true,
                     allow_risky_combo: false,

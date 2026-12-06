@@ -800,3 +800,35 @@ fn any_shortcut_row_on_a_key_that_never_fires_is_refused() {
     });
     assert!(saved.is_err());
 }
+
+#[test]
+fn a_stored_row_on_escape_does_not_block_choosing_a_shortcut() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    let store = app.store("settings").unwrap();
+    store.set("hotkey", json!("Alt+CapsLock"));
+    store.set(
+        SHORTCUT_BINDINGS_KEY,
+        json!([{
+            "id": "cancel",
+            "action": "cancel_recording",
+            "shortcut": "Escape",
+            "trigger": "pressed",
+            "enabled": true,
+            "allow_risky_combo": false,
+            "trigger_kind": "combo",
+            "modifier": null,
+        }]),
+    );
+    rebuild_engine_bindings(app.handle());
+    let ShortcutStatus::Unusable { lost_rows, .. } = status(&app) else {
+        panic!("the unsupported primary shows a status");
+    };
+    assert_eq!(
+        lost_rows, 0,
+        "Escape still cancels, so the row isn't reported lost"
+    );
+
+    save_primary(&app, "Control+Shift+K").unwrap();
+    assert_eq!(status(&app), ShortcutStatus::Usable);
+}

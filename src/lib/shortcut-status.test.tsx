@@ -24,6 +24,8 @@ const fellBack: ShortcutStatus = {
   reason: "unsupported_key",
   shortcut: "Alt+CapsLock",
   using: { hotkey: "Control+Space", binding: null, mode: "toggle" },
+  lost_rows: 0,
+  unreadable_rows: 0,
 };
 const reason = "Your shortcut Alt + CapsLock isn't supported in this version. Using Ctrl + Space for now.";
 
@@ -45,12 +47,18 @@ describe("shortcutNotice", () => {
       reason: expect.stringMatching(/^Your push-to-talk shortcut .+ never reaches Voicetypr on this computer\. Hold Ctrl \+ Space to record for now\.$/),
     });
   });
-  it("says what choosing a shortcut does to a list row or an unreadable row", () => {
-    expect(shortcutNotice({ ...fellBack, key: "shortcut", shortcut: "Shift+F21", reason: "never_fires", using: null })?.reason).toBe(
+  it("says everything choosing a shortcut turns off or removes", () => {
+    expect(shortcutNotice({ ...fellBack, key: "shortcut", shortcut: "Shift+F21", reason: "never_fires", using: null, lost_rows: 1 })?.reason).toBe(
       "Your shortcut Shift + F21 never reaches Voicetypr on this computer. Choosing a shortcut turns it off.",
     );
-    expect(shortcutNotice({ ...fellBack, key: "unreadable", reason: "malformed", shortcut: null, using: null })?.reason).toBe(
+    expect(shortcutNotice({ ...fellBack, key: "unreadable", reason: "malformed", shortcut: null, using: null, unreadable_rows: 1 })?.reason).toBe(
       "One of your saved shortcuts can't be read by this version. Choosing a shortcut removes it.",
+    );
+    expect(shortcutNotice({ ...fellBack, lost_rows: 2, unreadable_rows: 1 })?.reason).toBe(
+      `${reason} Choosing a shortcut turns off 2 saved shortcuts that can't record and removes 1 saved shortcut this version can't read.`,
+    );
+    expect(shortcutNotice({ ...fellBack, key: "unreadable", reason: "malformed", shortcut: null, using: null, unreadable_rows: 3 })?.reason).toBe(
+      "3 of your saved shortcuts can't be read by this version. Choosing a shortcut removes them.",
     );
   });
 });

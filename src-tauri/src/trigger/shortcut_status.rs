@@ -41,6 +41,10 @@ pub enum ShortcutStatus {
         shortcut: Option<String>,
         /// What records in its place, when the stored primary isn't what records.
         using: Option<EffectivePrimaryShortcut>,
+        /// Rows that can't record, which choosing a shortcut turns off.
+        lost_rows: usize,
+        /// Rows this version can't read, which choosing a shortcut removes.
+        unreadable_rows: usize,
     },
 }
 
@@ -86,6 +90,8 @@ impl ShortcutStatus {
             reason,
             shortcut,
             using: (replaced && records).then_some(effective),
+            lost_rows: report.rows.len(),
+            unreadable_rows: report.unreadable_rows,
         }
     }
 }

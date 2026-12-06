@@ -17,6 +17,10 @@ export type ShortcutStatus =
       reason: "malformed" | "unsupported_key" | "reserved_escape" | "never_fires";
       shortcut: string | null;
       using: { hotkey: string | null; binding: ShortcutBinding | null; mode: "hold" | "toggle" } | null;
+      /** Rows that can't record, which choosing a shortcut turns off. */
+      lost_rows: number;
+      /** Rows this version can't read, which choosing a shortcut removes. */
+      unreadable_rows: number;
     };
 
 /** The notice's reason in the user's words. Its one fix is choosing a new shortcut on the Recording page. */
@@ -45,15 +49,23 @@ export function shortcutNotice(status: ShortcutStatus | null): ShortcutNotice | 
       : status.reason === "reserved_escape"
         ? "is kept for cancelling a recording"
         : "isn't supported in this version";
+  const unreadable = status.unreadable_rows;
   const reason =
     status.key === "unreadable"
-      ? "One of your saved shortcuts can't be read by this version. Choosing a shortcut removes it."
+      ? `${unreadable > 1 ? `${unreadable} of your saved shortcuts` : "One of your saved shortcuts"} can't be read by this version.`
       : status.shortcut
         ? `Your ${which} ${formatSuggestedShortcut(status.shortcut)} ${problem}.`
         : `One of your saved shortcuts ${problem}.`;
-  const turnedOff = status.key === "shortcut" ? " Choosing a shortcut turns it off." : "";
+  const rows = (count: number, what: string) => `${count === 1 ? "1 saved shortcut" : `${count} saved shortcuts`} ${what}`;
+  const effects = [
+    status.lost_rows > 0 &&
+      (status.key === "shortcut" && status.lost_rows === 1 ? "turns it off" : `turns off ${rows(status.lost_rows, "that can't record")}`),
+    unreadable > 0 &&
+      (status.key === "unreadable" ? `removes ${unreadable > 1 ? "them" : "it"}` : `removes ${rows(unreadable, "this version can't read")}`),
+  ].filter(Boolean);
+  const choosing = effects.length ? ` Choosing a shortcut ${effects.join(" and ")}.` : "";
   const using = usingNow(status.using);
-  return { reason: `${reason}${turnedOff}${using ? ` ${using}` : ""}` };
+  return { reason: `${reason}${using ? ` ${using}` : ""}${choosing}` };
 }
 
 /** The stored-shortcut status, kept current by `shortcut-status-changed`. */
