@@ -26,6 +26,9 @@ export class IslandMachine {
   frozenSeconds = 0;
   /** Starting is published but the mic is not open yet: the island is up, the take is not live. */
   pending = false;
+  private queuedBehind: { generation: number; reason: 'file_transcription' | 'model' } | null = null;
+  /** What this take's transcription is queued behind, while it waits for the engine. */
+  get waitingFor() { return this.state === 'transcribing' && this.queuedBehind?.generation === this.takeGeneration ? this.queuedBehind.reason : null; }
   get recording() { return this.state === 'start' || this.state === 'listening' || this.state === 'live'; }
   get processing() { return this.state === 'transcribing' || this.state === 'polishing'; }
   get terminal() { return this.state === 'pasted' || this.state === 'copied' || this.state === 'no_permission'; }
@@ -43,7 +46,7 @@ export class IslandMachine {
     }
   }
   /** Listening keeps this width when Stop and the secondary Cancel are revealed. */
-  get width() { return this.state === 'rest' ? 12 : this.state === 'start' || this.state === 'peek' || this.state === 'live' ? 300 : this.state === 'copied' || this.state === 'no_permission' ? 300 : 236; }
+  get width() { return this.state === 'rest' ? 12 : this.state === 'start' || this.state === 'peek' || this.state === 'live' || this.waitingFor ? 300 : this.state === 'copied' || this.state === 'no_permission' ? 300 : 236; }
   get height() { return this.state === 'rest' ? 12 : this.state === 'start' ? 85 : this.state === 'peek' ? 64 : this.state === 'copied' || this.state === 'no_permission' ? 70 : this.state === 'live' ? 64 : 34; }
   contextEvent(context: DictationContext) {
     if (context.generation <= this.generation || context.generation < this.observedGeneration) return false;
@@ -91,6 +94,13 @@ export class IslandMachine {
     this.startedAt = now; this.frozenSeconds = 0;
     this.state = (generation === undefined || this.context.generation === generation) && this.context.generation > this.consumedContext && this.context.show_start_card ? 'start' : 'listening';
     this.consumedContext = this.context.generation;
+    return true;
+  }
+  engineWait(generation: number, reason: 'file_transcription' | 'model' | null) {
+    if (generation !== this.takeGeneration) return false;
+    if (reason === null) { const was = this.waitingFor; this.queuedBehind = null; return was !== null; }
+    if (this.state !== 'transcribing') return false;
+    this.queuedBehind = { generation, reason };
     return true;
   }
   foldStart() { if (this.state === 'start') this.state = this.committed || this.tentative ? 'live' : 'listening'; }

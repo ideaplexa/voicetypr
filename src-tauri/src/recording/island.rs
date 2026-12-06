@@ -16,6 +16,10 @@ pub enum RecoveryKind {
     NoSpeech,
     Integrity,
     MicDroppedEmpty,
+    /// The local engine ran out of time (often a cold load); the same model can retry.
+    EngineTimedOut,
+    /// The local engine failed for another reason; the same model can retry.
+    EngineFailed,
 }
 impl RecoveryKind {
     pub fn ttl_ms(self) -> u64 {
@@ -270,8 +274,30 @@ pub fn recovery_for_failure(
             ..
         } => RecoveryKind::ModelMissing,
         _ if matches!(selection, ActiveEngineSelection::Cloud { .. }) => RecoveryKind::CloudFailed,
-        _ => RecoveryKind::Integrity,
+        TranscriptionFailure::Local {
+            code: Some(TranscriptionErrorCode::Timeout),
+            ..
+        } => RecoveryKind::EngineTimedOut,
+        _ => RecoveryKind::EngineFailed,
     })
+}
+
+/// The failure note for a local take. When its kept recording's card names
+/// the engine failure and offers Retry, a second note would only repeat or
+/// contradict it; any other card keeps the note and its History guidance.
+pub fn local_failure_note(
+    kept_card_offers_retry: bool,
+    retry_from_history: bool,
+) -> Option<crate::outcome::TranscribeFailed> {
+    (!kept_card_offers_retry).then_some(crate::outcome::TranscribeFailed { retry_from_history })
+}
+
+impl RecoveryKind {
+    /// A card that names a failed or timed-out local engine and always offers
+    /// Retry on the same model.
+    pub fn offers_same_model_retry(self) -> bool {
+        matches!(self, Self::EngineTimedOut | Self::EngineFailed)
+    }
 }
 
 pub async fn validate_recording_license(app: &AppHandle) -> Result<(), String> {
@@ -322,6 +348,35 @@ pub async fn validate_recording_license(app: &AppHandle) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_recovery_kind_is_in_the_observability_vocabulary() {
+        use super::RecoveryKind::*;
+        let all = [
+            Unknown,
+            CloudFailed,
+            NetworkOffline,
+            ModelMissing,
+            RemoteOffline,
+            NoSpeech,
+            Integrity,
+            MicDroppedEmpty,
+            EngineTimedOut,
+            EngineFailed,
+        ];
+        for kind in all {
+            // A new kind fails to compile here until it is listed above.
+            match kind {
+                Unknown | CloudFailed | NetworkOffline | ModelMissing | RemoteOffline
+                | NoSpeech | Integrity | MicDroppedEmpty | EngineTimedOut | EngineFailed => {}
+            }
+            let value = serde_json::to_value(kind).unwrap();
+            assert!(
+                crate::observability::RECOVERY.contains(&value.as_str().unwrap()),
+                "{value} missing from observability::RECOVERY"
+            );
+        }
+    }
+
     use super::*;
     #[test]
     fn dictation_paths_never_focus_the_dashboard() {

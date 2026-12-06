@@ -20,7 +20,7 @@ import { groupLeft, waveZone, ZONE } from '@/pill/zones';
 import { IslandMachine } from '@/pill/island';
 import { createPerfProbe, type PerfProbe, type PerfSink } from '@/pill/perf';
 import { copiedTitle, elapsed, contextMicName, shortCopy, styleName } from '@/pill/copy';
-import { islandShowsLiveWords, type DictationContext, type IslandActions, type PillPointer, type PillSettings } from '@/pill/contracts';
+import { islandShowsLiveWords, type DictationContext, type EngineWait, type IslandActions, type PillPointer, type PillSettings } from '@/pill/contracts';
 import type { PillAudioLevel } from '@/types';
 import type { PasteOutcomePayload } from '@/types/paste-outcome';
 import type { TranscriptionStreamEvent } from '@/types/streaming';
@@ -279,7 +279,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     if (machine.committed || machine.tentative || layers.entries.words.alpha === 0) words.update(machine.committed, machine.tentative, reduced);
     dom.canvas.dataset.state = state; dom.canvas.hidden = !!pick || state === 'peek' || machine.pending;
     if (pick) dom.badge.hidden = true;
-    const label = finishing && machine.processing ? 'Finishing…' : state === 'polishing' ? `Polishing${machine.context.polish.style ? ` · ${styleName(machine.context)}` : ''}` : 'Transcribing';
+    const label = finishing && machine.processing ? 'Finishing…' : state === 'polishing' ? `Polishing${machine.context.polish.style ? ` · ${styleName(machine.context)}` : ''}` : machine.waitingFor === 'file_transcription' ? 'Waiting for a file transcription' : machine.waitingFor === 'model' ? 'Waiting for the model' : 'Transcribing';
     if (machine.processing) layers.swapText(dom.get('.work-label'), label);
     else if (!machine.processing) text('.work-label', label);
     dom.get<HTMLButtonElement>('.skip').hidden = state !== 'polishing' || !deps.actions.skip;
@@ -676,6 +676,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
       if(hint && (hint.expiresAt ?? 0)>performance.now()) stack.push({...hint,title:'Press Esc again to discard'},undefined,false);
       sync();
     },
+    engineWait(value: EngineWait) { if (machine.engineWait(value.generation, value.waiting_for)) sync(); },
     /** A later take that pasted retires the sticky Copied and Accessibility cards, even when a newer recording hides its outcome. */
     retirePasted(generation?: number) {
       if (generation !== undefined && generation <= copiedGeneration) return;

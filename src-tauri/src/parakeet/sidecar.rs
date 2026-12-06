@@ -708,22 +708,30 @@ impl ParakeetClient {
         // The progress callback is shared across the (at most two) sequential
         // attempts; the two attempts never overlap, so the lock is uncontended.
         let progress = Arc::new(tokio::sync::Mutex::new(progress_callback));
-        // Admission: wait for the slot (bounded by the command's own budget,
-        // and given up on cancel) before any attempt's deadline starts, so an
-        // admitted command always gets its full execution budget.
+        // Admission: wait for the slot (given up on cancel) before any attempt's
+        // deadline starts, so an admitted command always gets its full execution
+        // budget. A cancellable transcription request waits as long as its user
+        // lets it: its pill says what it waits for. Any other wait is bounded by
+        // the command's own budget.
         let timeout_secs = command.request_timeout_secs();
-        let guard = match tokio::time::timeout(
-            Duration::from_secs(timeout_secs),
-            acquire_slot(self.inner.clone(), cancel_flag.as_ref()),
-        )
-        .await
+        let admission = crate::transcription::engine_clock::queue(acquire_slot(
+            self.inner.clone(),
+            cancel_flag.as_ref(),
+        ));
+        let guard = if cancel_flag.is_some()
+            && crate::transcription::engine_clock::current()
+                .is_some_and(|clock| clock.pauses_while_queued())
         {
-            Ok(guard) => guard?,
-            Err(_) => {
-                return Err(ParakeetError::Timeout {
-                    operation: command.operation_name().to_string(),
-                    timeout_secs,
-                })
+            admission.await?
+        } else {
+            match tokio::time::timeout(Duration::from_secs(timeout_secs), admission).await {
+                Ok(guard) => guard?,
+                Err(_) => {
+                    return Err(ParakeetError::Timeout {
+                        operation: command.operation_name().to_string(),
+                        timeout_secs,
+                    })
+                }
             }
         };
         let held = Arc::new(tokio::sync::Mutex::new(Some(HeldSlot {

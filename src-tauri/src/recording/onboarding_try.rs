@@ -461,6 +461,7 @@ async fn transcribe(app: &AppHandle, path: &Path) -> Result<String, String> {
         None,
         None,
         false,
+        None,
     )
     .await
     .map_err(|_| "Voicetypr could not transcribe that. Try again.".to_string())?;

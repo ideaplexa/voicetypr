@@ -70,19 +70,23 @@ export function homeNeeds({
   /** What setup still has to do when the user left it with Finish later. */
   setupLeftAt?: string | null;
 }): NeedRow[] {
-  const rows: NeedRow[] = kept.map((clip) => ({
+  const rows: NeedRow[] = kept.map((clip) => {
+    // A timed-out or failed engine retries on the same model first; another model is the alternative.
+    const sameModelFirst = clip.retry_failed || clip.kind === "engine_timed_out" || clip.kind === "engine_failed";
+    return {
     id: `kept:${clip.id}`,
     icon: "retry",
     title: clip.retry_failed ? `${clip.engine_short} couldn't transcribe this` : "A recording was kept",
-    description: clip.kind === "no_speech" && clip.remaining_ms <= 30_000 ? "No speech heard. Audio kept temporarily for 30 seconds." : `${clip.retry_failed ? "Recording kept." : clip.kind === "unknown" ? "Recovered after an interrupted save." : `${clip.engine_short} couldn't finish it.`} Audio kept for ${minutesLeft(clip.remaining_ms)}.`,
+    description: clip.kind === "no_speech" && clip.remaining_ms <= 30_000 ? "No speech heard. Audio kept temporarily for 30 seconds." : `${clip.retry_failed ? "Recording kept." : clip.kind === "unknown" ? "Recovered after an interrupted save." : clip.kind === "engine_timed_out" ? `${clip.engine_short} ran out of time.` : `${clip.engine_short} couldn't finish it.`} Audio kept for ${minutesLeft(clip.remaining_ms)}.`,
     button: clip.busy ? "Retrying…" : clip.retry_ready === false ? "Finishing…" : clip.retry_failed ? "Retry again" : clip.kind === "no_speech" ? "Transcribe anyway" : "Retry",
     disabled: clip.busy || clip.retry_ready === false,
     // Null reuses the failed selection, or the current source if nothing was attempted.
-    action: { kind: "retry", id: clip.id, engine: clip.retry_failed || clip.kind === "unknown" ? null : clip.alt_engine_id, ...(clip.kind === "no_speech" ? { anyway: true } : {}) },
+    action: { kind: "retry", id: clip.id, engine: sameModelFirst || clip.kind === "unknown" ? null : clip.alt_engine_id, ...(clip.kind === "no_speech" ? { anyway: true } : {}) },
     discard: { kind: "discard", id: clip.id },
     ...(clip.retry_failed ? { discardLabel: "Delete audio" as const } : {}),
-    ...(clip.retry_failed && clip.alt_engine_short && clip.alt_engine_id ? { alternative: { kind: "retry" as const, id: clip.id, engine: clip.alt_engine_id } } : {}),
-  }));
+    ...(sameModelFirst && clip.alt_engine_short && clip.alt_engine_id ? { alternative: { kind: "retry" as const, id: clip.id, engine: clip.alt_engine_id } } : {}),
+    };
+  });
   if (updateVersion) {
     const busy = updateInstall === "prompting" || updateInstall === "installing";
     rows.push(

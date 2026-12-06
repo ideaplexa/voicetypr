@@ -83,24 +83,27 @@ fn use_whisper_vulkan(mode: &str, audio_ctx: Option<i32>) -> bool {
 }
 
 #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
-async fn lock_local_model_gate<'a>(
+pub(crate) async fn lock_local_model_gate<'a>(
     gate: &'a tokio::sync::Mutex<()>,
     should_cancel: impl Fn() -> bool,
 ) -> Result<tokio::sync::MutexGuard<'a, ()>, String> {
-    loop {
-        if should_cancel() {
-            return Err("Transcription cancelled".into());
-        }
-        tokio::select! {
-            guard = gate.lock() => {
-                if should_cancel() {
-                    return Err("Transcription cancelled".into());
-                }
-                return Ok(guard);
+    super::engine_clock::queue(async {
+        loop {
+            if should_cancel() {
+                return Err("Transcription cancelled".into());
             }
-            () = tokio::time::sleep(Duration::from_millis(50)) => {}
+            tokio::select! {
+                guard = gate.lock() => {
+                    if should_cancel() {
+                        return Err("Transcription cancelled".into());
+                    }
+                    return Ok(guard);
+                }
+                () = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
         }
-    }
+    })
+    .await
 }
 
 // TODO(arch-review): collapse into a request struct when the whisper dispatch
