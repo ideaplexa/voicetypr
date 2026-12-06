@@ -57,11 +57,10 @@ pub fn apply_engine_bindings<R: RecordingRuntime>(
         }
     }
 
-    // Old bindings needing a synthetic Released BEFORE the swap: ids that are
-    // gone, OR ids that persist with a changed action/trigger (e.g. `primary`
-    // flipping recording mode). Released with the OLD binding so it routes
-    // through the correct old hold/PTT handler; `dispatch_action(Released)`
-    // is idempotent.
+    // Old bindings needing a synthetic Released: ids that are gone, OR ids
+    // that persist with a changed action/trigger/key (e.g. `primary` flipping
+    // recording mode). Released with the OLD binding so it routes through the
+    // correct old handler; `dispatch_action(Released)` is idempotent.
     let needs_release: Vec<EngineBinding> = match app_state.engine_bindings.lock() {
         Ok(guard) => bindings_needing_release(&guard, &new_bindings),
         Err(error) => {
@@ -69,6 +68,14 @@ pub fn apply_engine_bindings<R: RecordingRuntime>(
             Vec::new()
         }
     };
+    // Swap first: a press dispatched from the old map is admitted only while
+    // its binding is still installed, so once a hold is retired below no
+    // press can take it again.
+    match app_state.engine_bindings.lock() {
+        Ok(mut guard) => *guard = new_bindings,
+        Err(error) => log::error!("keytrigger: engine_bindings lock poisoned: {}", error),
+    }
+
     // A hold whose binding changes mid-take ends without its key-up: that
     // take stops with no post-roll. Other bindings, and a hold the onboarding
     // try owns, release as before.
@@ -99,11 +106,6 @@ pub fn apply_engine_bindings<R: RecordingRuntime>(
     }
     if let (Some(generation), Some(app)) = (stop, R::native(app)) {
         crate::recording::hotkeys::stop_take_without_post_roll(app, generation);
-    }
-
-    match app_state.engine_bindings.lock() {
-        Ok(mut guard) => *guard = new_bindings,
-        Err(error) => log::error!("keytrigger: engine_bindings lock poisoned: {}", error),
     }
 
     // Chord is an existing pass-through trigger, unlike SingleKey/ComboExact.

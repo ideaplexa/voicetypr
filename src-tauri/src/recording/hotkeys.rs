@@ -194,22 +194,49 @@ fn hotkey_stop_needs_dispatch(
         )
 }
 
+/// The hold transition of `source_id`'s key event, with the hold epoch it was
+/// admitted at. A press is admitted only while its binding is still installed,
+/// checked under the hold lock: a binding retired since the event was looked up
+/// can't take a hold nothing will release.
+fn hold_transition(
+    app_state: &AppState,
+    source_id: &str,
+    event_state: KeyPhase,
+) -> (CustomHoldTransition, u64) {
+    let mut holds = app_state
+        .active_custom_hold_bindings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if event_state == KeyPhase::Pressed && !hold_binding_installed(app_state, source_id) {
+        log::info!("PTT: press ignored, its binding was retired");
+        return (CustomHoldTransition::Noop, 0);
+    }
+    (
+        hold_shortcut_transition(&mut holds, source_id, event_state),
+        app_state.hold_epoch.load(Ordering::SeqCst),
+    )
+}
+
+fn hold_binding_installed(app_state: &AppState, id: &str) -> bool {
+    app_state
+        .engine_bindings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|binding| {
+            binding.id == id
+                && binding.action == ShortcutAction::HoldToRecord
+                && binding.trigger == ShortcutTrigger::Hold
+        })
+}
+
 fn handle_hold_to_record_source(
     app: &tauri::AppHandle,
     app_state: &AppState,
     source_id: &str,
     event_state: KeyPhase,
 ) {
-    let (transition, epoch) = match app_state.active_custom_hold_bindings.lock() {
-        Ok(mut active_bindings) => (
-            hold_shortcut_transition(&mut active_bindings, source_id, event_state),
-            app_state.hold_epoch.load(Ordering::SeqCst),
-        ),
-        Err(error) => {
-            log::error!("Failed to lock active hold bindings: {}", error);
-            (CustomHoldTransition::Noop, 0)
-        }
-    };
+    let (transition, epoch) = hold_transition(app_state, source_id, event_state);
 
     match transition {
         CustomHoldTransition::Start => {
@@ -232,23 +259,61 @@ fn handle_hold_to_record_source(
 
 /// A hold ended without the user's key-up: its binding changed or went away,
 /// or key-ups were lost (the key source died, the tap was re-enabled, the
-/// engine stopped). That is not a user stop (invariant 2). A start still
-/// validating is abandoned; the take the hold started, and only that take, is
-/// interrupted, so a start in flight aborts at its own guard and the capture
-/// keeps no post-roll. Returns that take if it is recording, for the caller to
-/// stop off any lock with [`stop_take_without_post_roll`].
-pub(crate) fn end_hold_without_key_up(app_state: &AppState) -> Option<u64> {
-    if !app_state.ptt_key_held.swap(false, Ordering::SeqCst) {
+/// engine stopped). That is not a user stop (invariant 2).
+///
+/// `retire` changes the held bindings under the hold lock and says whether
+/// that ended the hold. If so, the hold's latch and the take it started are
+/// captured under that same lock, so a hold that joins afterwards is never
+/// touched. Then a start still validating is abandoned, and the captured take,
+/// and only that take, is interrupted: a start in flight aborts at its own
+/// guard and the capture keeps no post-roll. Returns that take if it is
+/// recording, for the caller to stop off any lock with
+/// [`stop_take_without_post_roll`].
+pub(crate) fn end_hold_without_key_up(
+    app_state: &AppState,
+    retire: impl FnOnce(&mut std::collections::HashSet<String>) -> bool,
+) -> Option<u64> {
+    let ended = {
+        let mut holds = app_state
+            .active_custom_hold_bindings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !retire(&mut holds) {
+            return None;
+        }
+        end_hold_locked(app_state)
+    };
+    finish_ended_hold(app_state, ended)
+}
+
+/// A hold ended without its key-up, as captured under the hold lock.
+#[derive(Debug, PartialEq)]
+struct EndedHold {
+    held: bool,
+    take: Option<u64>,
+}
+
+/// Called with the hold lock held: ends the current hold session.
+fn end_hold_locked(app_state: &AppState) -> EndedHold {
+    app_state.hold_epoch.fetch_add(1, Ordering::SeqCst);
+    let held = app_state.ptt_key_held.swap(false, Ordering::SeqCst);
+    let take = if held {
+        app_state
+            .hold_take
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    } else {
+        None
+    };
+    EndedHold { held, take }
+}
+
+fn finish_ended_hold(app_state: &AppState, ended: EndedHold) -> Option<u64> {
+    if !ended.held || app_state.pending_start.cancel_released_hold(app_state) {
         return None;
     }
-    if app_state.pending_start.cancel_released_hold(app_state) {
-        return None;
-    }
-    let owned = app_state
-        .hold_take
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .take()?;
+    let owned = ended.take?;
     if !app_state.capture_interrupts.interrupt(owned) {
         return None;
     }
@@ -258,40 +323,21 @@ pub(crate) fn end_hold_without_key_up(app_state: &AppState) -> Option<u64> {
 /// [`end_hold_without_key_up`] for one hold binding that is no longer
 /// installed as it was; other bindings still held keep the take.
 pub(crate) fn release_hold_binding_without_key_up(app_state: &AppState, id: &str) -> Option<u64> {
-    let last = {
-        let mut holds = app_state
-            .active_custom_hold_bindings
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let last = holds.remove(id) && holds.is_empty();
-        if last {
-            app_state.hold_epoch.fetch_add(1, Ordering::SeqCst);
-        }
-        last
-    };
-    if !last {
-        return None;
-    }
-    end_hold_without_key_up(app_state)
+    end_hold_without_key_up(app_state, |holds| holds.remove(id) && holds.is_empty())
 }
 
 /// [`end_hold_without_key_up`] for every held key at once.
 pub(crate) fn release_all_holds_without_key_up(app_state: &AppState) -> Option<u64> {
     app_state.toggle_key_held.store(false, Ordering::SeqCst);
-    {
-        let mut holds = app_state
-            .active_custom_hold_bindings
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        holds.clear();
-        app_state.hold_epoch.fetch_add(1, Ordering::SeqCst);
-    }
     app_state
         .active_custom_pressed_bindings
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clear();
-    end_hold_without_key_up(app_state)
+    end_hold_without_key_up(app_state, |holds| {
+        holds.clear();
+        true
+    })
 }
 
 /// The engine is about to release every active trigger because key-ups may

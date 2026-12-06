@@ -1160,25 +1160,11 @@ fn forget_uninstalled_shortcut_owners(app_state: &AppState) -> Option<u64> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .retain(|id| installed.contains(id));
-    let orphaned = {
-        let mut holds = app_state
-            .active_custom_hold_bindings
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+    crate::recording::hotkeys::end_hold_without_key_up(app_state, |holds| {
         let was_held = !holds.is_empty();
         holds.retain(|id| installed.contains(id));
-        let orphaned = was_held && holds.is_empty();
-        if orphaned {
-            app_state
-                .hold_epoch
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        }
-        orphaned
-    };
-    if !orphaned {
-        return None;
-    }
-    crate::recording::hotkeys::end_hold_without_key_up(app_state)
+        was_held && holds.is_empty()
+    })
 }
 
 fn shortcut_action_definitions() -> Vec<ShortcutActionDefinition> {

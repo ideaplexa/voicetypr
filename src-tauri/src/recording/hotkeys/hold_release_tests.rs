@@ -115,21 +115,75 @@ fn a_hold_already_released_by_the_user_is_left_alone() {
     assert!(state.capture_interrupts.is_active(7));
 }
 
+fn install(state: &AppState, id: &str) {
+    state
+        .engine_bindings
+        .lock()
+        .unwrap()
+        .push(crate::trigger::EngineBinding {
+            id: id.into(),
+            action: ShortcutAction::HoldToRecord,
+            trigger: ShortcutTrigger::Hold,
+            key: keytrigger::Trigger::SingleKey {
+                key: keytrigger::KeySpec::Named(keytrigger::NamedKey::F13),
+            },
+        });
+}
+
 #[test]
 fn a_press_whose_binding_is_retired_before_it_is_marked_held_starts_nothing() {
     let state = AppState::new();
+    install(&state, HOLD);
     // The press is admitted under the hold lock...
-    let admitted = {
-        let mut holds = state.active_custom_hold_bindings.lock().unwrap();
-        hold_shortcut_transition(&mut holds, HOLD, KeyPhase::Pressed);
-        state.hold_epoch.load(Ordering::SeqCst)
-    };
+    let (transition, admitted) = hold_transition(&state, HOLD, KeyPhase::Pressed);
+    assert_eq!(transition, CustomHoldTransition::Start);
     // ...then a save retires its binding before it marks the key held.
     assert_eq!(release_hold_binding_without_key_up(&state, HOLD), None);
 
     assert!(!hold_press_admitted(&state, Some(admitted)));
     assert!(!state.ptt_key_held.load(Ordering::SeqCst));
-    // Without a retirement in between, the press holds.
-    let fresh = state.hold_epoch.load(Ordering::SeqCst);
+    // Without a retirement in between, a press holds.
+    let (_, fresh) = hold_transition(&state, HOLD, KeyPhase::Pressed);
     assert!(hold_press_admitted(&state, Some(fresh)));
+}
+
+#[test]
+fn a_press_looked_up_before_its_binding_was_removed_is_not_admitted() {
+    let state = AppState::new();
+    // The engine resolved the press from the old map; the save has since
+    // swapped the map without it.
+    assert_eq!(
+        hold_transition(&state, HOLD, KeyPhase::Pressed).0,
+        CustomHoldTransition::Noop
+    );
+    assert!(state.active_custom_hold_bindings.lock().unwrap().is_empty());
+}
+
+#[test]
+fn ending_one_hold_never_touches_a_hold_that_joins_afterwards() {
+    let state = take(7, true);
+    install(&state, "other-hold");
+    // Hold A's end is captured under the hold lock...
+    let ended = {
+        let mut holds = state.active_custom_hold_bindings.lock().unwrap();
+        holds.clear();
+        end_hold_locked(&state)
+    };
+    assert_eq!(
+        ended,
+        EndedHold {
+            held: true,
+            take: Some(7)
+        }
+    );
+    // ...then hold B is pressed and its own take is published.
+    let (_, epoch) = hold_transition(&state, "other-hold", KeyPhase::Pressed);
+    assert!(hold_press_admitted(&state, Some(epoch)));
+    let _ = state.capture_interrupts.begin(8);
+    *state.hold_take.lock().unwrap() = Some(8);
+
+    assert_eq!(finish_ended_hold(&state, ended), None);
+    assert!(state.ptt_key_held.load(Ordering::SeqCst));
+    assert_eq!(*state.hold_take.lock().unwrap(), Some(8));
+    assert!(state.capture_interrupts.is_active(8));
 }
