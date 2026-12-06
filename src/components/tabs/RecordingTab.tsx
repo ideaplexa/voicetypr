@@ -1,5 +1,5 @@
 import { RecordingSettings } from "../sections/RecordingSettings";
 
-export function RecordingTab({ onOpenShortcuts }: { onOpenShortcuts?: () => void } = {}) {
-  return <RecordingSettings onOpenShortcuts={onOpenShortcuts} />;
+export function RecordingTab() {
+  return <RecordingSettings />;
 }

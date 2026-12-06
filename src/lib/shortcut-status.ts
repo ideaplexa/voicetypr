@@ -19,11 +19,9 @@ export type ShortcutStatus =
       using: { hotkey: string | null; binding: ShortcutBinding | null; mode: "hold" | "toggle" } | null;
     };
 
-/** The notice: its reason in the user's words, and where choosing a shortcut fixes it. */
+/** The notice's reason in the user's words. Its one fix is choosing a new shortcut on the Recording page. */
 export interface ShortcutNotice {
   reason: string;
-  /** The Recording page's shortcut editor, or the Shortcuts settings list. */
-  fix: "primary" | "list";
 }
 
 function usingNow(using: Extract<ShortcutStatus, { state: "unusable" }>["using"]): string | null {
@@ -49,15 +47,13 @@ export function shortcutNotice(status: ShortcutStatus | null): ShortcutNotice | 
         : "isn't supported in this version";
   const reason =
     status.key === "unreadable"
-      ? "One of your saved shortcuts can't be read by this version. Saving your shortcuts removes it."
+      ? "One of your saved shortcuts can't be read by this version. Choosing a shortcut removes it."
       : status.shortcut
         ? `Your ${which} ${formatSuggestedShortcut(status.shortcut)} ${problem}.`
         : `One of your saved shortcuts ${problem}.`;
+  const turnedOff = status.key === "shortcut" ? " Choosing a shortcut turns it off." : "";
   const using = usingNow(status.using);
-  return {
-    reason: using ? `${reason} ${using}` : reason,
-    fix: status.key === "primary" || status.key === "push_to_talk" ? "primary" : "list",
-  };
+  return { reason: `${reason}${turnedOff}${using ? ` ${using}` : ""}` };
 }
 
 /** The stored-shortcut status, kept current by `shortcut-status-changed`. */

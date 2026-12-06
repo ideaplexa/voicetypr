@@ -22,10 +22,9 @@ pub const SHORTCUT_STATUS_CHANGED: &str = "shortcut-status-changed";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StoredKey {
-    /// The primary combo, or the primary row onboarding saved.
     Primary,
     PushToTalk,
-    /// Another row of the shortcut list.
+    /// A row of the shortcut list.
     Shortcut,
     /// A row this version can't read at all.
     Unreadable,
@@ -55,12 +54,7 @@ impl ShortcutStatus {
                 .iter()
                 .find(|binding| &binding.id == id && binding.trigger_kind == TriggerKind::Combo)
                 .map(|binding| binding.shortcut.clone());
-            let key = if crate::trigger::mapping::is_onboarding_primary_id(id) {
-                StoredKey::Primary
-            } else {
-                StoredKey::Shortcut
-            };
-            (key, *reason, shortcut)
+            (StoredKey::Shortcut, *reason, shortcut)
         });
         let problem = report
             .primary

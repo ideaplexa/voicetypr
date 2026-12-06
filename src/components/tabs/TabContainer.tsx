@@ -157,7 +157,7 @@ export function TabContainer({
       content = <DictionarySection />;
       break;
     case "recording":
-      content = <RecordingTab onOpenShortcuts={() => openPane("shortcuts")} />;
+      content = <RecordingTab />;
       break;
     case "help":
       content = <ReportProblemSection onNavigateSettingsPane={openPane} onOpenCapabilities={() => navigate("capabilities")} />;

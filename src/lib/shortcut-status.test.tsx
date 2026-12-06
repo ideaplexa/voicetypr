@@ -31,7 +31,7 @@ beforeEach(() => invoke.mockReset());
 
 describe("shortcutNotice", () => {
   it("names the stored shortcut and what records in its place", () => {
-    expect(shortcutNotice(fellBack)).toEqual({ reason, fix: "primary" });
+    expect(shortcutNotice(fellBack)).toEqual({ reason });
   });
   it("says nothing once every stored shortcut records", () => {
     expect(shortcutNotice({ state: "usable" })).toBeNull();
@@ -43,20 +43,20 @@ describe("shortcutNotice", () => {
     expect(shortcutNotice({ ...fellBack, using: { hotkey: null, binding: { ...binding, trigger_kind: "isolated_tap" }, mode: "toggle" } })?.reason).toMatch(/ Tap Right Alt to record for now\.$/);
     expect(shortcutNotice({ ...fellBack, key: "push_to_talk", reason: "never_fires", shortcut: "Shift+NumpadEnter", using: { hotkey: "Control+Space", binding: null, mode: "hold" } })).toEqual({
       reason: expect.stringMatching(/^Your push-to-talk shortcut .+ never reaches Voicetypr on this computer\. Hold Ctrl \+ Space to record for now\.$/),
-      fix: "primary",
     });
   });
-  it("sends list rows and unreadable rows to the shortcut list", () => {
-    expect(shortcutNotice({ ...fellBack, key: "shortcut", shortcut: "Shift+F21", reason: "never_fires", using: null })?.fix).toBe("list");
-    expect(shortcutNotice({ ...fellBack, key: "unreadable", reason: "malformed", shortcut: null, using: null })).toEqual({
-      reason: "One of your saved shortcuts can't be read by this version. Saving your shortcuts removes it.",
-      fix: "list",
-    });
+  it("says what choosing a shortcut does to a list row or an unreadable row", () => {
+    expect(shortcutNotice({ ...fellBack, key: "shortcut", shortcut: "Shift+F21", reason: "never_fires", using: null })?.reason).toBe(
+      "Your shortcut Shift + F21 never reaches Voicetypr on this computer. Choosing a shortcut turns it off.",
+    );
+    expect(shortcutNotice({ ...fellBack, key: "unreadable", reason: "malformed", shortcut: null, using: null })?.reason).toBe(
+      "One of your saved shortcuts can't be read by this version. Choosing a shortcut removes it.",
+    );
   });
 });
 
 it("shows the Home row with Choose a shortcut as its only action", async () => {
-  const rows = homeNeeds({ kept: [], updateVersion: null, status: { label: "Ready", ready: true }, accessibilityMissing: false, shortcut: { reason, fix: "primary" } });
+  const rows = homeNeeds({ kept: [], updateVersion: null, status: { label: "Ready", ready: true }, accessibilityMissing: false, shortcut: { reason } });
   const act = vi.fn();
   render(<NeedsYou rows={rows} onAct={act} />);
   expect(screen.getByText(reason)).toBeInTheDocument();
@@ -69,7 +69,7 @@ it("shows the Home row with Choose a shortcut as its only action", async () => {
 it("shows the Recording banner with one action until a usable shortcut is saved", async () => {
   invoke.mockResolvedValue(fellBack);
   const choose = vi.fn();
-  render(<ShortcutStatusNotice onChoosePrimary={choose} onOpenShortcuts={vi.fn()} />);
+  render(<ShortcutStatusNotice onChoose={choose} />);
   expect(await screen.findByRole("alert")).toHaveTextContent(reason);
   expect(screen.getAllByRole("button")).toHaveLength(1);
   expect(screen.queryByRole("link")).not.toBeInTheDocument();
@@ -84,7 +84,7 @@ it("reads the status only once it listens, so a change during registration is ke
   let register = () => {};
   registered = new Promise((resolve) => (register = resolve));
   invoke.mockResolvedValue(fellBack);
-  render(<ShortcutStatusNotice onChoosePrimary={vi.fn()} />);
+  render(<ShortcutStatusNotice onChoose={vi.fn()} />);
   await Promise.resolve();
   expect(invoke).not.toHaveBeenCalled();
   await act(async () => register());

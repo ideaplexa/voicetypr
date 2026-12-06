@@ -574,7 +574,7 @@ fn save_primary(app: &tauri::App<tauri::test::MockRuntime>, value: &str) -> Resu
 }
 
 #[test]
-fn choosing_a_usable_primary_clears_each_status_it_can_fix() {
+fn choosing_a_usable_primary_clears_every_status() {
     let malformed_onboarding = {
         let mut row = lone(
             "onboarding-primary-hold",
@@ -609,7 +609,7 @@ fn choosing_a_usable_primary_clears_each_status_it_can_fix() {
             "",
             None,
             json!([malformed_onboarding]),
-            StoredKey::Primary,
+            StoredKey::Shortcut,
             None,
         ),
     ];
@@ -668,39 +668,74 @@ fn choosing_a_usable_primary_clears_each_status_it_can_fix() {
 }
 
 #[test]
-fn saving_the_shortcut_list_clears_a_row_status_and_removes_unreadable_rows() {
+fn choosing_a_shortcut_turns_off_any_row_that_cannot_record_and_removes_unreadable_rows() {
+    let never_fires = if cfg!(target_os = "windows") {
+        "Shift+NumpadEnter"
+    } else {
+        "Shift+F21"
+    };
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path());
     let store = app.store("settings").unwrap();
     store.set("hotkey", json!("Alt+Space"));
     store.set(
         SHORTCUT_BINDINGS_KEY,
-        json!([lone(
-            "from-a-newer-version",
-            "modifier_hold",
-            "hold_to_record",
-            "hold",
-            "fn",
-            "left"
-        )]),
+        json!([
+            lone("from-a-newer-version", "modifier_hold", "hold_to_record", "hold", "fn", "left"),
+            {
+                "id": "my-extra",
+                "action": "hold_to_record",
+                "shortcut": never_fires,
+                "trigger": "hold",
+                "enabled": true,
+                "allow_risky_combo": false,
+                "trigger_kind": "combo",
+                "modifier": null,
+            },
+        ]),
     );
     rebuild_engine_bindings(app.handle());
-    assert!(matches!(
-        status(&app),
-        ShortcutStatus::Unusable {
-            key: StoredKey::Unreadable,
-            ..
-        }
-    ));
+    if cfg!(any(target_os = "macos", target_os = "windows")) {
+        assert!(matches!(
+            status(&app),
+            ShortcutStatus::Unusable {
+                key: StoredKey::Shortcut,
+                ..
+            }
+        ));
+    }
 
-    crate::commands::shortcuts::drop_unreadable_rows(app.handle()).unwrap();
-    rebuild_engine_bindings(app.handle());
+    crate::trigger::policy::write_recording_keys(app.handle(), |saved| {
+        let mut next = saved.clone();
+        next.recording_mode = "push_to_talk".to_string();
+        Ok(next)
+    })
+    .unwrap();
+    assert_eq!(
+        stored_unreadable_rows(app.handle()),
+        1,
+        "other saves keep it"
+    );
+
+    save_primary(&app, "Control+Shift+K").unwrap();
     assert_eq!(status(&app), ShortcutStatus::Usable);
     assert_eq!(stored_unreadable_rows(app.handle()), 0);
+    if cfg!(any(target_os = "macos", target_os = "windows")) {
+        let keys = crate::trigger::policy::read_recording_keys(app.handle()).unwrap();
+        let extra = keys
+            .bindings
+            .iter()
+            .find(|binding| binding.id == "my-extra")
+            .unwrap();
+        assert!(
+            !extra.enabled,
+            "the row that never fires is turned off, not deleted"
+        );
+    }
 }
 
 #[test]
-fn a_shortcut_list_that_is_not_a_list_still_rebuilds_and_shows_the_status() {
+fn a_shortcut_list_that_is_not_a_list_is_only_replaced_by_choosing_a_shortcut() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path());
     let store = app.store("settings").unwrap();
@@ -715,6 +750,23 @@ fn a_shortcut_list_that_is_not_a_list_still_rebuilds_and_shows_the_status() {
             ..
         }
     ));
+
+    let lone_primary = crate::commands::shortcuts::SetPrimaryRecordingShortcutRequest {
+        kind: crate::commands::shortcuts::PrimaryShortcutKind::BareModifier,
+        value: "alt:right".to_string(),
+        mode: crate::commands::shortcuts::PrimaryShortcutMode::Hold,
+    };
+    let added = crate::trigger::policy::write_recording_keys(app.handle(), |saved| {
+        let mut next = saved.clone();
+        next.bindings =
+            crate::commands::shortcuts::next_primary_keys(saved, &lone_primary)?.bindings;
+        Ok(next)
+    });
+    assert!(added.is_err(), "an ordinary write never overwrites it");
+    assert_eq!(store.get(SHORTCUT_BINDINGS_KEY), Some(json!("not a list")));
+
+    save_primary(&app, "Control+Shift+K").unwrap();
+    assert_eq!(status(&app), ShortcutStatus::Usable);
 }
 
 #[test]

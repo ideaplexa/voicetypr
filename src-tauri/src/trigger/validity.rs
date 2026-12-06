@@ -125,9 +125,7 @@ impl StoredShortcutReport {
                 .iter()
                 .filter(|binding| binding.enabled)
                 .filter_map(|binding| {
-                    persisted_shortcut_status(StoredShortcut::Binding(binding))
-                        .err()
-                        .map(|unusable| (binding.id.clone(), unusable))
+                    row_lost(binding).map(|unusable| (binding.id.clone(), unusable))
                 })
                 .collect(),
             unreadable_rows,
@@ -155,6 +153,14 @@ pub(crate) fn record(report: &StoredShortcutReport) {
         report.rows.len(),
         report.unreadable_rows
     );
+}
+
+/// Why an enabled row is lost: it can't record and nothing covers for it. A
+/// row on Escape is not lost, since Escape always cancels a recording.
+pub(crate) fn row_lost(binding: &ShortcutBinding) -> Option<Unusable> {
+    persisted_shortcut_status(StoredShortcut::Binding(binding))
+        .err()
+        .filter(|unusable| *unusable != Unusable::ReservedEscape)
 }
 
 /// Whether a stored row can record (an enabled row that passes the check).

@@ -4,7 +4,7 @@ import { shortcutNeed } from "@/lib/home-needs";
 import { shortcutNotice, useShortcutStatus } from "@/lib/shortcut-status";
 
 /** The Recording page's notice for a stored shortcut that can't record, with Home's one action. */
-export function ShortcutStatusNotice({ onChoosePrimary, onOpenShortcuts }: { onChoosePrimary: () => void; onOpenShortcuts?: () => void }) {
+export function ShortcutStatusNotice({ onChoose }: { onChoose: () => void }) {
   const notice = shortcutNotice(useShortcutStatus());
   if (!notice) return null;
   const need = shortcutNeed(notice);
@@ -14,7 +14,7 @@ export function ShortcutStatusNotice({ onChoosePrimary, onOpenShortcuts }: { onC
         <AlertCircle aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" />
         <p className="flex-1">{need.description}</p>
       </div>
-      <Button size="sm" variant="outline" className="mt-2" onClick={notice.fix === "primary" ? onChoosePrimary : onOpenShortcuts}>
+      <Button size="sm" variant="outline" className="mt-2" onClick={onChoose}>
         {need.button}
       </Button>
     </div>

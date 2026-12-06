@@ -202,6 +202,9 @@ pub struct RecordingKeys {
     pub use_different_ptt_key: bool,
     pub ptt_hotkey: Option<String>,
     pub bindings: Vec<ShortcutBinding>,
+    /// Stored rows this version can't read. Writes keep them; only choosing a
+    /// new primary sets this to zero, which removes them.
+    pub unreadable_rows: usize,
 }
 
 impl RecordingKeys {
@@ -222,6 +225,7 @@ impl RecordingKeys {
                 .unwrap_or(false),
             ptt_hotkey: string("ptt_hotkey"),
             bindings: read_shortcut_settings(app)?.bindings,
+            unreadable_rows: crate::commands::shortcuts::stored_unreadable_rows(app),
         })
     }
 
@@ -485,7 +489,7 @@ fn stage_locked<R: Runtime>(
     {
         store.set("ptt_hotkey", serde_json::json!(ptt));
     }
-    if next.bindings != saved.bindings {
+    if next.bindings != saved.bindings || next.unreadable_rows != saved.unreadable_rows {
         let stored = store.get(SHORTCUT_BINDINGS_KEY);
         store.set(
             SHORTCUT_BINDINGS_KEY,
@@ -493,7 +497,7 @@ fn stage_locked<R: Runtime>(
                 &ShortcutSettings {
                     bindings: next.bindings.clone(),
                 },
-                stored.as_ref(),
+                stored.as_ref().filter(|_| next.unreadable_rows > 0),
             )?,
         );
     }
@@ -746,6 +750,7 @@ mod tests {
             use_different_ptt_key: separate_ptt,
             ptt_hotkey: ptt.map(str::to_string),
             bindings: Vec::new(),
+            unreadable_rows: 0,
         }
     }
 

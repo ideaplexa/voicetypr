@@ -341,12 +341,9 @@ fn replace_primary(
     if let Some(binding) = captured_index.and_then(|index| next.bindings.get_mut(index)) {
         binding.enabled = false;
     }
-    // An earlier primary row that can't record is replaced too.
+    // Rows the notice reported as lost are turned off; it said so.
     for binding in &mut next.bindings {
-        if binding.enabled
-            && crate::trigger::mapping::is_onboarding_primary_id(&binding.id)
-            && !crate::trigger::validity::binding_is_usable(binding)
-        {
+        if binding.enabled && crate::trigger::validity::row_lost(binding).is_some() {
             binding.enabled = false;
         }
     }
@@ -450,9 +447,10 @@ pub(crate) fn sync_runtime_recording_mode(state: &AppState, mode: &str) {
     }
 }
 
-/// The recording keys after choosing `request` as the primary. A separate
-/// push-to-talk key that can't record is turned off, since the new primary
-/// now records in its place.
+/// The recording keys after choosing `request` as the primary: the one fix for
+/// every stored shortcut that can't record. A separate push-to-talk key that
+/// can't record is turned off, since the new primary records in its place,
+/// and stored rows this version can't read are removed.
 pub(crate) fn next_primary_keys(
     saved: &crate::trigger::policy::RecordingKeys,
     request: &SetPrimaryRecordingShortcutRequest,
@@ -475,6 +473,7 @@ pub(crate) fn next_primary_keys(
         recording_mode,
         use_different_ptt_key: saved.use_different_ptt_key && ptt_records,
         bindings: bindings.bindings,
+        unreadable_rows: 0,
         ..saved.clone()
     })
 }
@@ -521,7 +520,6 @@ pub fn update_shortcut_settings(
     let sanitized = ShortcutSettings {
         bindings: written.bindings,
     };
-    drop_unreadable_rows(&app)?;
 
     // Apply after the settings commit so runtime state reflects the durable source of truth.
     crate::trigger::engine_host::rebuild_engine_bindings(&app);
@@ -961,27 +959,6 @@ pub(crate) fn decode_shortcut_settings_value(
     })
 }
 
-/// Removes the stored rows this version can't read. Only an explicit save of
-/// the shortcut list does this, after the notice said it would.
-pub(crate) fn drop_unreadable_rows<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<(), String> {
-    crate::trigger::policy::with_recording_keys_lock(|| {
-        let store = app.store("settings").map_err(|e| e.to_string())?;
-        let Some(value) = store.get(SHORTCUT_BINDINGS_KEY) else {
-            return Ok(());
-        };
-        let loaded = decode_shortcut_settings_value(value)?;
-        if loaded.unreadable_rows == 0 {
-            return Ok(());
-        }
-        store.set(
-            SHORTCUT_BINDINGS_KEY,
-            serde_json::to_value(&loaded.settings)
-                .map_err(|e| format!("Failed to serialize shortcut settings: {e}"))?,
-        );
-        store.save().map_err(|e| e.to_string())
-    })
-}
-
 /// `settings` as stored, keeping every row of `stored` this version cannot
 /// read exactly as it was, so writing the list never deletes them.
 pub(crate) fn stored_shortcut_value(
@@ -990,13 +967,20 @@ pub(crate) fn stored_shortcut_value(
 ) -> Result<serde_json::Value, String> {
     let mut value = serde_json::to_value(settings)
         .map_err(|e| format!("Failed to serialize shortcut settings: {e}"))?;
-    let rows = stored.and_then(|stored| {
-        if stored.is_array() {
-            stored.as_array()
-        } else {
-            stored.get("bindings").and_then(serde_json::Value::as_array)
-        }
-    });
+    let rows = match stored {
+        None => None,
+        Some(stored) => Some(
+            if stored.is_array() {
+                stored.as_array()
+            } else {
+                stored.get("bindings").and_then(serde_json::Value::as_array)
+            }
+            .ok_or_else(|| {
+                "Your saved shortcuts can't be read by this version. Choose a shortcut to replace them."
+                    .to_string()
+            })?,
+        ),
+    };
     let unreadable = rows.into_iter().flatten().filter(|row| {
         decode_shortcut_settings_value(serde_json::json!([row]))
             .is_ok_and(|loaded| loaded.unreadable_rows == 1)

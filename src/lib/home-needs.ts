@@ -52,8 +52,8 @@ function minutesLeft(ms: number): string {
 }
 
 /** A stored shortcut that can't record: its reason and the one way to fix it. */
-export function shortcutNeed({ reason, fix }: ShortcutNotice): NeedRow {
-  return { id: "shortcut", icon: "shortcut", title: "Your shortcut needs changing", description: reason, button: "Choose a shortcut", action: fix === "primary" ? { kind: "screen", screen: "recording" } : { kind: "pane", pane: "shortcuts" } };
+export function shortcutNeed({ reason }: ShortcutNotice): NeedRow {
+  return { id: "shortcut", icon: "shortcut", title: "Your shortcut needs changing", description: reason, button: "Choose a shortcut", action: { kind: "screen", screen: "recording" } };
 }
 
 export function homeNeeds({
