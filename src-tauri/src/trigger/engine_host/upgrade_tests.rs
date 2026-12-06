@@ -1,0 +1,507 @@
+//! What a stored recording shortcut becomes when an older version's settings
+//! are opened by this one: each shape any 1.x, 2.0.x or 2.1 beta could write,
+//! loaded through the real startup path (rebuild from the store, then the
+//! shortcut screen's first read), what records afterwards, and what the
+//! rebuild reports as unusable.
+
+use super::rebuild_engine_bindings;
+use crate::commands::shortcuts::{
+    effective_primary, load_shortcut_settings, stored_unreadable_rows, FALLBACK_PRIMARY,
+    SHORTCUT_BINDINGS_KEY,
+};
+use crate::trigger::validity::{StoredShortcutReport, Unusable};
+use crate::AppState;
+use serde_json::{json, Value};
+use tauri::Manager;
+use tauri_plugin_store::StoreExt;
+
+/// What records after the upgrade.
+#[derive(Debug, PartialEq)]
+enum After {
+    /// The stored combo records, unchanged.
+    Combo(&'static str),
+    /// The stored lone-modifier row records.
+    LoneModifier(&'static str),
+    /// The stored shortcut is not installed; the default combo records instead.
+    Fallback,
+}
+
+struct Case {
+    name: &'static str,
+    hotkey: Option<&'static str>,
+    ptt_hotkey: Option<&'static str>,
+    recording_mode: &'static str,
+    bindings: Value,
+    after: After,
+    /// Ids of stored rows still installed besides the primary.
+    also_installed: &'static [&'static str],
+    /// What the rebuild reports: the primary combo's problem, unusable rows by
+    /// reason, and unreadable rows.
+    report: (Option<Unusable>, Option<Unusable>, Vec<Unusable>, usize),
+}
+
+fn app(dir: &std::path::Path) -> tauri::App<tauri::test::MockRuntime> {
+    let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+    context.config_mut().identifier = dir.to_str().unwrap().to_string();
+    let app = tauri::test::mock_builder()
+        .plugin(tauri_plugin_store::Builder::default().build())
+        .build(context)
+        .unwrap();
+    app.manage(AppState::new());
+    app
+}
+
+fn lone(id: &str, kind: &str, action: &str, trigger: &str, modifier: &str, side: &str) -> Value {
+    json!({
+        "id": id,
+        "action": action,
+        "shortcut": "",
+        "trigger": trigger,
+        "enabled": true,
+        "allow_risky_combo": false,
+        "trigger_kind": kind,
+        "modifier": { "modifier": modifier, "side": side },
+    })
+}
+
+fn installed(app: &tauri::App<tauri::test::MockRuntime>) -> Vec<String> {
+    app.state::<AppState>()
+        .engine_bindings
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|binding| binding.id.clone())
+        .collect()
+}
+
+#[test]
+fn every_stored_shortcut_shape_after_an_upgrade() {
+    const ONBOARDING: &str = "onboarding-primary-hold";
+    let cases = vec![
+        Case {
+            name: "1.x/2.0 combo",
+            ptt_hotkey: None,
+            hotkey: Some("CommandOrControl+Shift+Space"),
+            recording_mode: "toggle",
+            bindings: json!([]),
+            after: After::Combo("CommandOrControl+Shift+Space"),
+            also_installed: &[],
+            report: (None, None, vec![], 0),
+        },
+        Case {
+            name: "1.x combo in loose spelling",
+            ptt_hotkey: None,
+            hotkey: Some("cmd+shift+space"),
+            recording_mode: "push_to_talk",
+            bindings: json!([]),
+            after: After::Combo("cmd+shift+space"),
+            also_installed: &[],
+            report: (None, None, vec![], 0),
+        },
+        Case {
+            name: "2.0 safe single key",
+            ptt_hotkey: None,
+            hotkey: Some("F13"),
+            recording_mode: "toggle",
+            bindings: json!([]),
+            after: After::Combo("F13"),
+            also_installed: &[],
+            report: (None, None, vec![], 0),
+        },
+        Case {
+            name: "combo whose key the engine maps on one platform only",
+            ptt_hotkey: None,
+            hotkey: Some("Shift+NumpadEnter"),
+            recording_mode: "toggle",
+            bindings: json!([]),
+            after: After::Combo("Shift+NumpadEnter"),
+            also_installed: &[],
+            report: (None, None, vec![], 0),
+        },
+        Case {
+            name: "1.x/2.0.0-2.0.4 combo with a key the engine cannot install",
+            ptt_hotkey: None,
+            hotkey: Some("Alt+CapsLock"),
+            recording_mode: "toggle",
+            bindings: json!([]),
+            after: After::Fallback,
+            also_installed: &[],
+            report: (Some(Unusable::UnsupportedKey), None, vec![], 0),
+        },
+        Case {
+            name: "1.x combo with a system key",
+            ptt_hotkey: None,
+            hotkey: Some("Control+PrintScreen"),
+            recording_mode: "toggle",
+            bindings: json!([]),
+            after: After::Fallback,
+            also_installed: &[],
+            report: (Some(Unusable::UnsupportedKey), None, vec![], 0),
+        },
+        Case {
+            name: "1.x combo with a media key",
+            ptt_hotkey: None,
+            hotkey: Some("CommandOrControl+MediaPlayPause"),
+            recording_mode: "toggle",
+            bindings: json!([]),
+            after: After::Fallback,
+            also_installed: &[],
+            report: (Some(Unusable::UnsupportedKey), None, vec![], 0),
+        },
+        Case {
+            name: "modifier-only combo",
+            ptt_hotkey: None,
+            hotkey: Some("Control+Shift"),
+            recording_mode: "toggle",
+            bindings: json!([]),
+            after: After::Fallback,
+            also_installed: &[],
+            report: (Some(Unusable::UnsupportedKey), None, vec![], 0),
+        },
+        Case {
+            name: "2.0 onboarding hold a modifier (left Control)",
+            ptt_hotkey: None,
+            hotkey: Some(""),
+            recording_mode: "push_to_talk",
+            bindings: json!([lone(
+                ONBOARDING,
+                "modifier_hold",
+                "hold_to_record",
+                "hold",
+                "control",
+                "left"
+            )]),
+            after: After::LoneModifier(ONBOARDING),
+            also_installed: &[],
+            report: (None, None, vec![], 0),
+        },
+        Case {
+            name: "2.0 onboarding tap a modifier (right Alt)",
+            ptt_hotkey: None,
+            hotkey: Some(""),
+            recording_mode: "toggle",
+            bindings: json!([lone(
+                ONBOARDING,
+                "isolated_tap",
+                "toggle_recording",
+                "pressed",
+                "alt",
+                "right"
+            )]),
+            after: After::LoneModifier(ONBOARDING),
+            also_installed: &[],
+            report: (None, None, vec![], 0),
+        },
+        Case {
+            name: "2.0 onboarding hold Meta, either side",
+            ptt_hotkey: None,
+            hotkey: Some(""),
+            recording_mode: "push_to_talk",
+            bindings: json!([lone(
+                ONBOARDING,
+                "modifier_hold",
+                "hold_to_record",
+                "hold",
+                "meta",
+                "either"
+            )]),
+            after: After::LoneModifier(ONBOARDING),
+            also_installed: &[],
+            report: (None, None, vec![], 0),
+        },
+        Case {
+            name: "2.0.0 double tap, converted to a tap",
+            ptt_hotkey: None,
+            hotkey: Some(""),
+            recording_mode: "toggle",
+            bindings: json!([{
+                "id": ONBOARDING,
+                "action": "toggle_recording",
+                "shortcut": "",
+                "trigger": "pressed",
+                "enabled": true,
+                "allow_risky_combo": false,
+                "trigger_kind": "double_tap",
+                "double_tap_ms": 300,
+                "modifier": { "modifier": "shift", "side": "left" },
+            }]),
+            after: After::LoneModifier(ONBOARDING),
+            also_installed: &[],
+            report: (None, None, vec![], 0),
+        },
+        Case {
+            name: "hold a modifier stored with the press trigger",
+            ptt_hotkey: None,
+            hotkey: Some(""),
+            recording_mode: "push_to_talk",
+            bindings: json!([lone(
+                ONBOARDING,
+                "modifier_hold",
+                "hold_to_record",
+                "pressed",
+                "control",
+                "left"
+            )]),
+            after: After::Fallback,
+            also_installed: &[],
+            report: (None, None, vec![Unusable::Malformed], 0),
+        },
+        Case {
+            name: "hold a modifier stored as a toggle",
+            ptt_hotkey: None,
+            hotkey: Some(""),
+            recording_mode: "toggle",
+            bindings: json!([lone(
+                ONBOARDING,
+                "modifier_hold",
+                "toggle_recording",
+                "pressed",
+                "control",
+                "left"
+            )]),
+            after: After::Fallback,
+            also_installed: &[],
+            report: (None, None, vec![Unusable::Malformed], 0),
+        },
+        Case {
+            name: "lone-modifier row without its modifier",
+            ptt_hotkey: None,
+            hotkey: Some(""),
+            recording_mode: "push_to_talk",
+            bindings: json!([{
+                "id": ONBOARDING,
+                "action": "hold_to_record",
+                "shortcut": "",
+                "trigger": "hold",
+                "enabled": true,
+                "allow_risky_combo": false,
+                "trigger_kind": "modifier_hold",
+            }]),
+            after: After::Fallback,
+            also_installed: &[],
+            report: (None, None, vec![Unusable::Malformed], 0),
+        },
+        Case {
+            name: "a row naming a modifier this version does not know",
+            ptt_hotkey: None,
+            hotkey: Some(""),
+            recording_mode: "push_to_talk",
+            bindings: json!([
+                lone(
+                    ONBOARDING,
+                    "modifier_hold",
+                    "hold_to_record",
+                    "hold",
+                    "fn",
+                    "left"
+                ),
+                lone(
+                    "my-extra",
+                    "modifier_hold",
+                    "hold_to_record",
+                    "hold",
+                    "shift",
+                    "right"
+                ),
+            ]),
+            after: After::LoneModifier("my-extra"),
+            also_installed: &[],
+            report: (None, None, vec![], 1),
+        },
+        Case {
+            name: "combo and an enabled onboarding row both stored",
+            ptt_hotkey: None,
+            hotkey: Some("Alt+Space"),
+            recording_mode: "toggle",
+            bindings: json!([lone(
+                ONBOARDING,
+                "isolated_tap",
+                "toggle_recording",
+                "pressed",
+                "alt",
+                "right"
+            )]),
+            after: After::Combo("Alt+Space"),
+            also_installed: &[],
+            report: (None, None, vec![], 0),
+        },
+        Case {
+            name: "extra lone-modifier shortcut beside the combo",
+            ptt_hotkey: None,
+            hotkey: Some("Alt+Space"),
+            recording_mode: "toggle",
+            bindings: json!([lone(
+                "my-extra",
+                "modifier_hold",
+                "hold_to_record",
+                "hold",
+                "shift",
+                "right"
+            )]),
+            after: After::Combo("Alt+Space"),
+            also_installed: &["my-extra"],
+            report: (None, None, vec![], 0),
+        },
+        Case {
+            name: "separate push-to-talk key the engine cannot install",
+            ptt_hotkey: Some("Alt+CapsLock"),
+            hotkey: Some("Alt+Space"),
+            recording_mode: "push_to_talk",
+            bindings: json!([]),
+            after: After::Combo("Alt+Space"),
+            also_installed: &[],
+            report: (None, Some(Unusable::UnsupportedKey), vec![], 0),
+        },
+        Case {
+            name: "no hotkey ever stored",
+            ptt_hotkey: None,
+            hotkey: None,
+            recording_mode: "toggle",
+            bindings: json!([]),
+            after: After::Combo(FALLBACK_PRIMARY),
+            also_installed: &[],
+            report: (None, None, vec![], 0),
+        },
+    ];
+
+    for case in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path());
+        let store = app.store("settings").unwrap();
+        if let Some(hotkey) = case.hotkey {
+            store.set("hotkey", json!(hotkey));
+        }
+        store.set("recording_mode", json!(case.recording_mode));
+        if let Some(ptt) = case.ptt_hotkey {
+            store.set("ptt_hotkey", json!(ptt));
+            store.set("use_different_ptt_key", json!(true));
+        }
+        store.set("shortcut_bindings", case.bindings.clone());
+
+        rebuild_engine_bindings(app.handle());
+        let installed = installed(&app);
+        let keys = crate::trigger::policy::read_recording_keys(app.handle()).unwrap();
+        let report = StoredShortcutReport::of(&keys, stored_unreadable_rows(app.handle()));
+        let (primary, push_to_talk, rows, unreadable_rows) = case.report;
+        assert_eq!(report.primary, primary, "{}", case.name);
+        assert_eq!(report.push_to_talk, push_to_talk, "{}", case.name);
+        assert_eq!(
+            report
+                .rows
+                .iter()
+                .map(|(_, unusable)| *unusable)
+                .collect::<Vec<_>>(),
+            rows,
+            "{}",
+            case.name
+        );
+        assert_eq!(report.unreadable_rows, unreadable_rows, "{}", case.name);
+        let loaded = load_shortcut_settings(app.handle());
+        let hotkey = case.hotkey.unwrap_or(FALLBACK_PRIMARY);
+
+        match case.after {
+            After::Combo(shortcut) => {
+                let shown =
+                    effective_primary(hotkey, case.recording_mode, &loaded.unwrap().bindings);
+                assert_eq!(shown.hotkey.as_deref(), Some(shortcut), "{}", case.name);
+                assert!(installed.contains(&"primary".to_string()), "{}", case.name);
+            }
+            After::LoneModifier(id) => {
+                let shown =
+                    effective_primary(hotkey, case.recording_mode, &loaded.unwrap().bindings);
+                assert_eq!(
+                    shown.binding.map(|b| b.id).as_deref(),
+                    Some(id),
+                    "{}",
+                    case.name
+                );
+                assert!(installed.contains(&id.to_string()), "{}", case.name);
+                assert!(!installed.contains(&"primary".to_string()), "{}", case.name);
+            }
+            After::Fallback => {
+                let shown =
+                    effective_primary(hotkey, case.recording_mode, &loaded.unwrap().bindings);
+                assert_eq!(
+                    shown.hotkey.as_deref(),
+                    Some(FALLBACK_PRIMARY),
+                    "{}",
+                    case.name
+                );
+                assert!(shown.binding.is_none(), "{}", case.name);
+                assert!(installed.contains(&"primary".to_string()), "{}", case.name);
+                assert!(
+                    !installed.contains(&ONBOARDING.to_string()),
+                    "{}",
+                    case.name
+                );
+            }
+        }
+        if case.ptt_hotkey.is_some() {
+            assert!(!installed.contains(&"ptt".to_string()), "{}", case.name);
+        }
+        for id in case.also_installed {
+            assert!(installed.contains(&id.to_string()), "{}: {id}", case.name);
+        }
+    }
+}
+
+#[test]
+fn an_unreadable_row_survives_every_write_of_the_list() {
+    let unknown = lone(
+        "from-a-newer-version",
+        "modifier_hold",
+        "hold_to_record",
+        "hold",
+        "fn",
+        "left",
+    );
+    let mut legacy = lone(
+        "legacy-tap",
+        "double_tap",
+        "toggle_recording",
+        "pressed",
+        "shift",
+        "right",
+    );
+    legacy["double_tap_ms"] = json!(300);
+    let extra = lone(
+        "my-extra",
+        "modifier_hold",
+        "hold_to_record",
+        "hold",
+        "shift",
+        "right",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    let store = app.store("settings").unwrap();
+    store.set("hotkey", json!("Alt+Space"));
+    store.set(
+        SHORTCUT_BINDINGS_KEY,
+        json!([unknown.clone(), legacy, extra]),
+    );
+
+    let migrated = load_shortcut_settings(app.handle()).unwrap();
+    assert_eq!(migrated.bindings.len(), 2);
+    let rows = |store: &tauri_plugin_store::Store<_>| {
+        store.get(SHORTCUT_BINDINGS_KEY).unwrap()["bindings"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    assert!(
+        rows(&store).contains(&unknown),
+        "the legacy migration kept it"
+    );
+
+    crate::trigger::policy::write_recording_keys(app.handle(), |saved| {
+        let mut next = saved.clone();
+        next.bindings.retain(|binding| binding.id != "my-extra");
+        Ok(next)
+    })
+    .unwrap();
+    let after_edit = rows(&store);
+    assert_eq!(after_edit.len(), 2);
+    assert!(after_edit.contains(&unknown), "editing another row kept it");
+    assert_eq!(stored_unreadable_rows(app.handle()), 1);
+}

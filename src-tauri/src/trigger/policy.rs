@@ -185,7 +185,11 @@ pub fn recording_shortcut_verdict(binding: &RecordingShortcut, platform: Platfor
             };
         return refuse(reason, message);
     }
-    if crate::trigger::mapping::parse_combo(&normalized).is_err() {
+    if crate::trigger::validity::persisted_shortcut_status(
+        crate::trigger::validity::StoredShortcut::Combo(&normalized),
+    )
+    .is_err()
+    {
         return refuse(
             RefusalReason::Invalid,
             "Invalid shortcut format".to_string(),
@@ -487,12 +491,15 @@ fn stage_locked<R: Runtime>(
         store.set("ptt_hotkey", serde_json::json!(ptt));
     }
     if next.bindings != saved.bindings {
+        let stored = store.get(SHORTCUT_BINDINGS_KEY);
         store.set(
             SHORTCUT_BINDINGS_KEY,
-            serde_json::to_value(ShortcutSettings {
-                bindings: next.bindings.clone(),
-            })
-            .map_err(|e| format!("Failed to serialize shortcut settings: {e}"))?,
+            crate::commands::shortcuts::stored_shortcut_value(
+                &ShortcutSettings {
+                    bindings: next.bindings.clone(),
+                },
+                stored.as_ref(),
+            )?,
         );
     }
     Ok(next)

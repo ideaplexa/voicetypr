@@ -353,8 +353,10 @@ fn replace_primary(
                 return Err("Invalid shortcut format".to_string());
             }
             validate_key_combination_allowing_safe_single_key(&normalized)?;
-            crate::trigger::mapping::parse_combo(&normalized)
-                .map_err(|_| "Invalid shortcut format".to_string())?;
+            crate::trigger::validity::persisted_shortcut_status(
+                crate::trigger::validity::StoredShortcut::Combo(&normalized),
+            )
+            .map_err(|_| "Invalid shortcut format".to_string())?;
             Ok((normalized, mode.to_string(), next))
         }
         PrimaryShortcutKind::BareModifier => {
@@ -829,6 +831,15 @@ pub(crate) fn load_shortcut_settings<R: tauri::Runtime>(
     Ok(settings)
 }
 
+/// How many stored shortcut rows this version cannot read.
+pub(crate) fn stored_unreadable_rows<R: tauri::Runtime>(app: &AppHandle<R>) -> usize {
+    app.store("settings")
+        .ok()
+        .and_then(|store| store.get(SHORTCUT_BINDINGS_KEY))
+        .and_then(|value| decode_shortcut_settings_value(value).ok())
+        .map_or(0, |loaded| loaded.unreadable_rows)
+}
+
 /// Reads the bindings without writing anything, for callers that already hold
 /// the recording-keys writer lock.
 pub(crate) fn read_shortcut_settings<R: tauri::Runtime>(
@@ -856,10 +867,10 @@ fn migrate_stored_shortcut_settings<R: tauri::Runtime>(
             .unwrap_or(false);
 
     if loaded.migrated_tap_bindings || loaded.dropped_unknown_actions {
+        let stored = store.get(SHORTCUT_BINDINGS_KEY);
         store.set(
             SHORTCUT_BINDINGS_KEY,
-            serde_json::to_value(&loaded.settings)
-                .map_err(|e| format!("Failed to serialize shortcut settings: {}", e))?,
+            stored_shortcut_value(&loaded.settings, stored.as_ref())?,
         );
     }
     if should_notice {
@@ -879,19 +890,34 @@ pub(crate) struct LoadedShortcutSettings {
     pub settings: ShortcutSettings,
     pub migrated_tap_bindings: bool,
     pub dropped_unknown_actions: bool,
+    /// Stored rows this version cannot read; left out so the rest still record.
+    pub unreadable_rows: usize,
 }
 
 pub(crate) fn decode_shortcut_settings_value(
     mut raw: serde_json::Value,
 ) -> Result<LoadedShortcutSettings, String> {
     let migrated_tap_bindings = migrate_legacy_tap_bindings(&mut raw);
-    let settings_value = if raw.is_array() {
-        serde_json::json!({ "bindings": raw })
+    let rows = if raw.is_array() {
+        raw.as_array()
     } else {
-        raw
+        raw.get("bindings").and_then(serde_json::Value::as_array)
     };
-    let mut settings: ShortcutSettings = serde_json::from_value(settings_value)
-        .map_err(|e| format!("Failed to parse shortcut settings: {}", e))?;
+    let mut unreadable_rows = 0;
+    let mut settings = match rows {
+        Some(rows) => ShortcutSettings {
+            bindings: rows
+                .iter()
+                .filter_map(|row| {
+                    let binding = serde_json::from_value::<ShortcutBinding>(row.clone()).ok();
+                    unreadable_rows += usize::from(binding.is_none());
+                    binding
+                })
+                .collect(),
+        },
+        None => serde_json::from_value(raw)
+            .map_err(|e| format!("Failed to parse shortcut settings: {}", e))?,
+    };
     let original_len = settings.bindings.len();
     settings
         .bindings
@@ -902,7 +928,36 @@ pub(crate) fn decode_shortcut_settings_value(
         settings,
         migrated_tap_bindings,
         dropped_unknown_actions,
+        unreadable_rows,
     })
+}
+
+/// `settings` as stored, keeping every row of `stored` this version cannot
+/// read exactly as it was, so writing the list never deletes them.
+pub(crate) fn stored_shortcut_value(
+    settings: &ShortcutSettings,
+    stored: Option<&serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    let mut value = serde_json::to_value(settings)
+        .map_err(|e| format!("Failed to serialize shortcut settings: {e}"))?;
+    let rows = stored.and_then(|stored| {
+        if stored.is_array() {
+            stored.as_array()
+        } else {
+            stored.get("bindings").and_then(serde_json::Value::as_array)
+        }
+    });
+    let unreadable = rows.into_iter().flatten().filter(|row| {
+        decode_shortcut_settings_value(serde_json::json!([row]))
+            .is_ok_and(|loaded| loaded.unreadable_rows == 1)
+    });
+    if let Some(bindings) = value
+        .get_mut("bindings")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        bindings.extend(unreadable.cloned());
+    }
+    Ok(value)
 }
 
 /// The stored shortcut list with only `enabled` turned off on the row the decoder

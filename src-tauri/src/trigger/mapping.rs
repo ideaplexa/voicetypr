@@ -156,7 +156,10 @@ pub(crate) fn same_shortcut(a: &str, b: &str) -> bool {
 /// and the engine can install it. The engine planner and the Recording page's
 /// resolver both ask this, so they agree on which shortcut records.
 pub(crate) fn combo_is_authoritative(hotkey: &str) -> bool {
-    !hotkey.trim().is_empty() && parse_combo(hotkey).is_ok()
+    crate::trigger::validity::persisted_shortcut_status(
+        crate::trigger::validity::StoredShortcut::Combo(hotkey),
+    )
+    .is_ok()
 }
 
 /// Ids the primary-shortcut writer mints for its lone-modifier row:
@@ -183,7 +186,9 @@ pub(crate) fn fallback_primary_allowed(hotkey: &str, bindings: &[ShortcutBinding
     }
     let fallback = parse_combo(FALLBACK_PRIMARY).ok();
     !bindings.iter().any(|binding| {
-        binding.enabled && validate(binding).is_ok() && installed_trigger(binding) == fallback
+        binding.enabled
+            && crate::trigger::validity::binding_is_usable(binding)
+            && installed_trigger(binding) == fallback
     })
 }
 
@@ -199,7 +204,7 @@ pub(crate) fn records_as_lone_modifier(binding: &ShortcutBinding) -> bool {
             binding.trigger_kind,
             TriggerKind::ModifierHold | TriggerKind::IsolatedTap
         )
-        && validate(binding).is_ok()
+        && crate::trigger::validity::binding_is_usable(binding)
 }
 
 pub(crate) fn parse_combo(shortcut: &str) -> Result<Trigger, String> {
