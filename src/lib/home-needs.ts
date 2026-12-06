@@ -30,7 +30,7 @@ export type NeedAction =
 
 export interface NeedRow {
   id: string;
-  icon: "retry" | "update" | "license" | "microphone" | "accessibility" | "source" | "setup" | "language";
+  icon: "retry" | "update" | "license" | "microphone" | "accessibility" | "source" | "setup" | "language" | "shortcut";
   title: string;
   description: string;
   button: string;
@@ -50,6 +50,11 @@ function minutesLeft(ms: number): string {
   return `${minutes} more ${minutes === 1 ? "minute" : "minutes"}`;
 }
 
+/** A stored shortcut that can't record: its reason and the one way to fix it. */
+export function shortcutNeed(reason: string): NeedRow {
+  return { id: "shortcut", icon: "shortcut", title: "Your shortcut needs changing", description: reason, button: "Choose a shortcut", action: { kind: "screen", screen: "recording" } };
+}
+
 export function homeNeeds({
   kept,
   updateVersion,
@@ -58,7 +63,10 @@ export function homeNeeds({
   accessibilityMissing,
   setupLeftAt = null,
   language = null,
+  shortcut = null,
 }: {
+  /** Why a stored shortcut can't record (shortcut-status.ts). */
+  shortcut?: string | null;
   /** The selected source can't honour the spoken language (language-status.ts). */
   language?: LanguageNotice | null;
   kept: KeptRecording[];
@@ -110,6 +118,7 @@ export function homeNeeds({
           },
     );
   }
+  if (shortcut) rows.push(shortcutNeed(shortcut));
   // Setup left for later comes before what it would have set up.
   if (setupLeftAt) {
     rows.push({ id: "setup", icon: "setup", title: "Finish setting up", description: `Pick up where you left off: ${setupLeftAt}.`, button: "Continue setup", action: { kind: "setup" } });

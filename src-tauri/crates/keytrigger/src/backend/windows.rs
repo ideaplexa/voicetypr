@@ -267,6 +267,16 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
+/// Whether any virtual key, on either side and with or without the extended
+/// flag, maps to `key`.
+pub(super) fn can_fire(key: KeySpec) -> bool {
+    (0..=0xFF).any(|vk| {
+        [(0, 0), (0x36, 0), (0, 0x01), (0x36, 0x01)]
+            .into_iter()
+            .any(|(scan_code, flags)| map_vk(vk, scan_code, flags).0 == key)
+    })
+}
+
 /// Map a Windows virtual-key code to a [`KeySpec`] and (for side modifiers) a
 /// [`Side`]. Unmapped keys fall back to [`KeySpec::Raw`].
 fn map_vk(vk: u32, scan_code: u32, flags: u32) -> (KeySpec, Option<Side>) {
@@ -463,5 +473,24 @@ mod injection_filter_tests {
         // No injected flag => physical key => allowed regardless of extra_info.
         assert!(!is_own_injection(0, 0));
         assert!(!is_own_injection(0, crate::INJECTED_SIGNATURE));
+    }
+}
+
+#[cfg(test)]
+mod can_fire_tests {
+    use super::can_fire;
+    use crate::types::{KeySpec, NamedKey};
+
+    #[test]
+    fn the_numpad_enter_never_fires_and_f21_to_f24_do() {
+        assert!(!can_fire(KeySpec::Named(NamedKey::NumpadEnter)));
+        for key in [
+            NamedKey::F21,
+            NamedKey::F24,
+            NamedKey::Enter,
+            NamedKey::Space,
+        ] {
+            assert!(can_fire(KeySpec::Named(key)), "{key:?}");
+        }
     }
 }

@@ -1303,6 +1303,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             recording::kept::list_kept_dictations,
             recording::island::island_action,
             trigger::health::get_trigger_health,
+            trigger::shortcut_status::get_shortcut_status,
             menu::quick::island_quick_options,
             menu::quick::island_quick_set,
             start_recording,

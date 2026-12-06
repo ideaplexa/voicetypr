@@ -185,15 +185,10 @@ pub fn recording_shortcut_verdict(binding: &RecordingShortcut, platform: Platfor
             };
         return refuse(reason, message);
     }
-    if crate::trigger::validity::persisted_shortcut_status(
+    if let Err(unusable) = crate::trigger::validity::persisted_shortcut_status(
         crate::trigger::validity::StoredShortcut::Combo(&normalized),
-    )
-    .is_err()
-    {
-        return refuse(
-            RefusalReason::Invalid,
-            "Invalid shortcut format".to_string(),
-        );
+    ) {
+        return refuse(RefusalReason::Invalid, unusable.refusal().to_string());
     }
     Verdict::Ok
 }

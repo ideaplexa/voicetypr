@@ -168,10 +168,15 @@ fn rebuild_bindings<R: RecordingRuntime>(app: &AppHandle<R>, generation: Option<
         RecordingMode::Toggle
     };
     let escape_cancel_active = escape_cancel_eligible(crate::get_recording_state(app));
-    crate::trigger::validity::record(crate::trigger::validity::StoredShortcutReport::of(
+    let report = crate::trigger::validity::StoredShortcutReport::of(
         &keys,
         crate::commands::shortcuts::stored_unreadable_rows(app),
-    ));
+    );
+    crate::trigger::shortcut_status::publish(
+        app,
+        crate::trigger::shortcut_status::ShortcutStatus::of(&report, &keys),
+    );
+    crate::trigger::validity::record(&report);
 
     let (bindings, stale_index) = plan_engine_bindings(
         &keys.bindings,

@@ -230,7 +230,7 @@ pub struct SetPrimaryRecordingShortcutRequest {
     pub mode: PrimaryShortcutMode,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EffectivePrimaryShortcut {
     pub hotkey: Option<String>,
     pub binding: Option<ShortcutBinding>,
@@ -331,7 +331,7 @@ fn parse_modifier(value: &str) -> Result<ModifierSpec, String> {
     Ok(ModifierSpec { modifier, side })
 }
 
-fn replace_primary(
+pub(crate) fn replace_primary(
     hotkey: &str,
     settings: &ShortcutSettings,
     request: &SetPrimaryRecordingShortcutRequest,
@@ -356,7 +356,7 @@ fn replace_primary(
             crate::trigger::validity::persisted_shortcut_status(
                 crate::trigger::validity::StoredShortcut::Combo(&normalized),
             )
-            .map_err(|_| "Invalid shortcut format".to_string())?;
+            .map_err(|unusable| unusable.refusal().to_string())?;
             Ok((normalized, mode.to_string(), next))
         }
         PrimaryShortcutKind::BareModifier => {

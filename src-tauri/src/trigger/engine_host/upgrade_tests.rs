@@ -9,6 +9,7 @@ use crate::commands::shortcuts::{
     effective_primary, load_shortcut_settings, stored_unreadable_rows, FALLBACK_PRIMARY,
     SHORTCUT_BINDINGS_KEY,
 };
+use crate::trigger::shortcut_status::{get_shortcut_status, ShortcutStatus, StoredKey};
 use crate::trigger::validity::{StoredShortcutReport, Unusable};
 use crate::AppState;
 use serde_json::{json, Value};
@@ -109,14 +110,42 @@ fn every_stored_shortcut_shape_after_an_upgrade() {
             report: (None, None, vec![], 0),
         },
         Case {
-            name: "combo whose key the engine maps on one platform only",
+            name: "combo whose key Windows never reports",
             ptt_hotkey: None,
             hotkey: Some("Shift+NumpadEnter"),
             recording_mode: "toggle",
             bindings: json!([]),
-            after: After::Combo("Shift+NumpadEnter"),
+            after: if cfg!(target_os = "windows") {
+                After::Fallback
+            } else {
+                After::Combo("Shift+NumpadEnter")
+            },
             also_installed: &[],
-            report: (None, None, vec![], 0),
+            report: (
+                cfg!(target_os = "windows").then_some(Unusable::NeverFires),
+                None,
+                vec![],
+                0,
+            ),
+        },
+        Case {
+            name: "single key macOS never reports",
+            ptt_hotkey: None,
+            hotkey: Some("F21"),
+            recording_mode: "toggle",
+            bindings: json!([]),
+            after: if cfg!(target_os = "macos") {
+                After::Fallback
+            } else {
+                After::Combo("F21")
+            },
+            also_installed: &[],
+            report: (
+                cfg!(target_os = "macos").then_some(Unusable::NeverFires),
+                None,
+                vec![],
+                0,
+            ),
         },
         Case {
             name: "1.x/2.0.0-2.0.4 combo with a key the engine cannot install",
@@ -396,6 +425,22 @@ fn every_stored_shortcut_shape_after_an_upgrade() {
             case.name
         );
         assert_eq!(report.unreadable_rows, unreadable_rows, "{}", case.name);
+        let clean =
+            primary.is_none() && push_to_talk.is_none() && rows.is_empty() && unreadable_rows == 0;
+        match get_shortcut_status(app.handle().clone()) {
+            ShortcutStatus::Usable => assert!(clean, "{}: no status", case.name),
+            ShortcutStatus::Unusable { using, .. } => {
+                assert!(!clean, "{}: status without a problem", case.name);
+                if case.after == After::Fallback {
+                    assert_eq!(
+                        using.and_then(|using| using.hotkey).as_deref(),
+                        Some(FALLBACK_PRIMARY),
+                        "{}: the notice names the fallback",
+                        case.name
+                    );
+                }
+            }
+        }
         let loaded = load_shortcut_settings(app.handle());
         let hotkey = case.hotkey.unwrap_or(FALLBACK_PRIMARY);
 
@@ -504,4 +549,83 @@ fn an_unreadable_row_survives_every_write_of_the_list() {
     assert_eq!(after_edit.len(), 2);
     assert!(after_edit.contains(&unknown), "editing another row kept it");
     assert_eq!(stored_unreadable_rows(app.handle()), 1);
+}
+
+#[test]
+fn saving_a_usable_shortcut_clears_the_status() {
+    use crate::commands::shortcuts::{
+        replace_primary, PrimaryShortcutKind, PrimaryShortcutMode,
+        SetPrimaryRecordingShortcutRequest, ShortcutSettings,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    let store = app.store("settings").unwrap();
+    store.set("hotkey", json!("Alt+CapsLock"));
+    store.set("recording_mode", json!("toggle"));
+    rebuild_engine_bindings(app.handle());
+    let ShortcutStatus::Unusable {
+        key,
+        reason,
+        shortcut,
+        using,
+    } = get_shortcut_status(app.handle().clone())
+    else {
+        panic!("an unsupported stored primary shows a status");
+    };
+    assert_eq!(
+        (key, reason, shortcut.as_deref()),
+        (
+            StoredKey::Primary,
+            Unusable::UnsupportedKey,
+            Some("Alt+CapsLock")
+        )
+    );
+    assert_eq!(
+        using.and_then(|using| using.hotkey).as_deref(),
+        Some(FALLBACK_PRIMARY)
+    );
+
+    let save = |value: &str| {
+        let request = SetPrimaryRecordingShortcutRequest {
+            kind: PrimaryShortcutKind::Combo,
+            value: value.to_string(),
+            mode: PrimaryShortcutMode::Toggle,
+        };
+        let saved = crate::trigger::policy::write_recording_keys(app.handle(), |saved| {
+            let (hotkey, recording_mode, settings) = replace_primary(
+                &saved.hotkey,
+                &ShortcutSettings {
+                    bindings: saved.bindings.clone(),
+                },
+                &request,
+            )?;
+            Ok(crate::trigger::policy::RecordingKeys {
+                hotkey,
+                recording_mode,
+                bindings: settings.bindings,
+                ..saved.clone()
+            })
+        });
+        rebuild_engine_bindings(app.handle());
+        saved
+    };
+    if cfg!(target_os = "macos") {
+        assert!(save("F21").is_err(), "a key macOS never reports is refused");
+    }
+    if cfg!(target_os = "windows") {
+        assert!(
+            save("Shift+NumpadEnter").is_err(),
+            "a key Windows never reports is refused"
+        );
+    }
+    assert!(!matches!(
+        get_shortcut_status(app.handle().clone()),
+        ShortcutStatus::Usable
+    ));
+
+    save("Alt+Space").unwrap();
+    assert_eq!(
+        get_shortcut_status(app.handle().clone()),
+        ShortcutStatus::Usable
+    );
 }
