@@ -127,10 +127,14 @@ pub fn set_hotkey_capture(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
     use std::sync::Arc;
 
-    use keytrigger::engine::MockSource;
-    use keytrigger::{KeySpec, ModSet, Modifier, Msg, NamedKey, RawKeyEvent, Side};
+    use keytrigger::{
+        Control, KeyEventSource, KeySpec, ModSet, Modifier, Msg, NamedKey, RawKeyEvent,
+        ReadySignal, Side,
+    };
 
     use super::*;
     use crate::commands::shortcuts::{
@@ -197,19 +201,107 @@ mod tests {
         })
     }
 
-    /// One full press of `mods` + `main`, starting after `delay`.
-    fn chord(mods: &[NamedKey], main: NamedKey, delay: Duration) -> Vec<(Msg, Duration)> {
-        let step = Duration::from_millis(5);
-        let mut script = vec![(key(mods[0], Some(Side::Left), true), delay)];
-        for &modifier in &mods[1..] {
-            script.push((key(modifier, Some(Side::Left), true), step));
-        }
-        script.push((key(main, None, true), step));
-        script.push((key(main, None, false), step));
+    /// One full press of `mods` + `main`.
+    fn chord(mods: &[NamedKey], main: NamedKey) -> Vec<Msg> {
+        let mut script: Vec<Msg> = mods
+            .iter()
+            .map(|&modifier| key(modifier, Some(Side::Left), true))
+            .collect();
+        script.push(key(main, None, true));
+        script.push(key(main, None, false));
         for &modifier in mods.iter().rev() {
-            script.push((key(modifier, Some(Side::Left), false), step));
+            script.push(key(modifier, Some(Side::Left), false));
         }
         script
+    }
+
+    /// A source that sends only what the test feeds it.
+    struct FedSource {
+        feed: std::sync::Mutex<Option<mpsc::Receiver<Msg>>>,
+        stop: AtomicBool,
+    }
+
+    impl KeyEventSource for FedSource {
+        fn run(
+            &self,
+            tx: mpsc::Sender<Msg>,
+            ready: ReadySignal,
+            _consume: Arc<arc_swap::ArcSwap<keytrigger::ConsumeSet>>,
+        ) {
+            ready.ok();
+            let feed = self.feed.lock().unwrap().take().expect("fed once");
+            while !self.stop.load(Ordering::SeqCst) {
+                match feed.recv_timeout(Duration::from_millis(5)) {
+                    Ok(msg) => {
+                        if tx.send(msg).is_err() {
+                            return;
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        std::thread::sleep(Duration::from_millis(5))
+                    }
+                }
+            }
+        }
+        fn request_stop(&self) {
+            self.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// A running engine the test feeds keys to; nothing here waits on time.
+    struct Fed {
+        feed: mpsc::Sender<Msg>,
+        fences: mpsc::Receiver<Vec<String>>,
+    }
+
+    impl Fed {
+        fn start(engine: &TriggerEngine) -> Self {
+            let (feed, feed_rx) = mpsc::channel();
+            let (fence_tx, fences) = mpsc::channel();
+            let presses = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let sink = Arc::clone(&presses);
+            engine
+                .start_with_source_and_status(
+                    Arc::new(FedSource {
+                        feed: std::sync::Mutex::new(Some(feed_rx)),
+                        stop: AtomicBool::new(false),
+                    }),
+                    move |te| {
+                        if te.phase == keytrigger::KeyPhase::Pressed {
+                            sink.lock().unwrap().push(te.id);
+                        }
+                    },
+                    move |state| {
+                        if state.enabled {
+                            let _ = fence_tx.send(presses.lock().unwrap().clone());
+                        }
+                    },
+                )
+                .expect("start");
+            Self { feed, fences }
+        }
+
+        /// Feeds `keys`, then a fence, and returns every press that fired so
+        /// far once the dispatcher has handled them all (the channel keeps
+        /// their order). The fence turns Secure Input on and off again, which
+        /// resets the matcher, so feed it with no key held.
+        fn play(&self, keys: Vec<Msg>) -> Vec<String> {
+            for msg in keys {
+                self.feed.send(msg).expect("source running");
+            }
+            self.feed
+                .send(Msg::Control(Control::SecureInput(true)))
+                .expect("source running");
+            let fired = self
+                .fences
+                .recv_timeout(Duration::from_secs(30))
+                .expect("dispatcher reached the fence");
+            self.feed
+                .send(Msg::Control(Control::SecureInput(false)))
+                .expect("source running");
+            fired
+        }
     }
 
     fn engine_with(bindings: &[ShortcutBinding]) -> TriggerEngine {
@@ -223,30 +315,20 @@ mod tests {
         engine
     }
 
-    /// Start `engine` on `script` (which waits before its first key), hold
-    /// for a capturing field when `capturing`, and return the presses that
-    /// fired once the script has played.
+    /// Start `engine`, hold for a capturing field when `capturing`, then
+    /// press `keys` and return the presses that fired.
     fn fired(
         engine: &TriggerEngine,
         hold: &CaptureHold,
         capturing: bool,
-        script: Vec<(Msg, Duration)>,
-    ) -> Vec<String> {
-        let presses = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let sink = Arc::clone(&presses);
-        engine
-            .start_with_source(Arc::new(MockSource::new(script)), move |te| {
-                if te.phase == keytrigger::KeyPhase::Pressed {
-                    sink.lock().unwrap().push(te.id);
-                }
-            })
-            .expect("start");
+        keys: Vec<Msg>,
+    ) -> (Fed, Vec<String>) {
+        let fed = Fed::start(engine);
         if capturing {
             assert!(hold.request(engine, true, true, Instant::now()));
         }
-        std::thread::sleep(Duration::from_millis(600));
-        let fired = presses.lock().unwrap().clone();
-        fired
+        let fired = fed.play(keys);
+        (fed, fired)
     }
 
     #[test]
@@ -255,12 +337,11 @@ mod tests {
             chord(
                 &[command_or_control(), NamedKey::ShiftLeft],
                 NamedKey::Space,
-                Duration::from_millis(200),
             )
         };
         let idle = engine_with(&[primary()]);
         assert_eq!(
-            fired(&idle, &CaptureHold::default(), false, script()),
+            fired(&idle, &CaptureHold::default(), false, script()).1,
             ["primary"]
         );
         assert!(idle.consumes(KeySpec::Named(NamedKey::Space), primary_mods()));
@@ -268,7 +349,7 @@ mod tests {
 
         let engine = engine_with(&[primary()]);
         let hold = CaptureHold::default();
-        assert!(fired(&engine, &hold, true, script()).is_empty());
+        assert!(fired(&engine, &hold, true, script()).1.is_empty());
         assert!(!engine.consumes(KeySpec::Named(NamedKey::Space), primary_mods()));
         engine.stop();
     }
@@ -277,8 +358,8 @@ mod tests {
     fn copy_last_and_open_dashboard_fire_nothing_while_a_field_captures() {
         let script = || {
             let mods = [NamedKey::ControlLeft, NamedKey::AltLeft];
-            let mut script = chord(&mods, NamedKey::C, Duration::from_millis(200));
-            script.extend(chord(&mods, NamedKey::D, Duration::from_millis(20)));
+            let mut script = chord(&mods, NamedKey::C);
+            script.extend(chord(&mods, NamedKey::D));
             script
         };
         let control_alt = ModSet::empty().with(Modifier::Control).with(Modifier::Alt);
@@ -286,19 +367,20 @@ mod tests {
 
         let idle = engine_with(&bindings);
         assert_eq!(
-            fired(&idle, &CaptureHold::default(), false, script()),
+            fired(&idle, &CaptureHold::default(), false, script()).1,
             ["copy-last", "dashboard"]
         );
         idle.stop();
 
         let engine = engine_with(&bindings);
         let hold = CaptureHold::default();
-        assert!(fired(&engine, &hold, true, script()).is_empty());
+        let (fed, presses) = fired(&engine, &hold, true, script());
+        assert!(presses.is_empty());
         assert!(!engine.consumes(KeySpec::Named(NamedKey::C), control_alt));
         assert!(!engine.consumes(KeySpec::Named(NamedKey::D), control_alt));
 
         assert!(hold.release(&engine));
-        std::thread::sleep(Duration::from_millis(50));
+        fed.play(Vec::new());
         assert!(engine.consumes(KeySpec::Named(NamedKey::C), control_alt));
         assert!(engine.consumes(KeySpec::Named(NamedKey::D), control_alt));
         engine.stop();

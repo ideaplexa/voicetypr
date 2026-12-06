@@ -8490,6 +8490,7 @@ dependencies = [
  "active-win-pos-rs",
  "aes-gcm",
  "arboard",
+ "arc-swap",
  "audioadapter-buffers",
  "audiopus",
  "base64 0.22.1",

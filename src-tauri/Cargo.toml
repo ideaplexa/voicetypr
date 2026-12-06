@@ -146,6 +146,7 @@ mockall = "0.12"
 serial_test = "3.0"
 rand = "0.8"
 wiremock = "0.6"
+arc-swap = "1.7"
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-fs = "2"
 tauri-plugin-mic-recorder = "2"
