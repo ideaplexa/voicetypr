@@ -28,83 +28,85 @@ struct Meta {
     ttl: Option<u64>, // seconds
 }
 
-fn open_store<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-) -> Result<Arc<tauri_plugin_store::Store<R>>, String> {
-    app.store("cache").map_err(|e| e.to_string())
+/// The licence cache file ("cache"). Every read and write goes through one
+/// handle, opened where a licence check or change starts.
+pub struct LicenseCache<R: tauri::Runtime> {
+    app: tauri::AppHandle<R>,
 }
 
-pub fn get<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    key: &str,
-) -> Result<Option<Value>, String> {
-    let store = open_store(app)?;
-    if let Some(v) = store.get(key) {
-        // Try to interpret as envelope first
-        if let Ok(env) = serde_json::from_value::<CacheEnvelope>(v.clone()) {
-            if let Some(ttl) = env.__meta.ttl {
-                if let Some(cached_at) = env.__meta.cached_at {
-                    let age = Utc::now().signed_duration_since(cached_at).num_seconds();
-                    if age >= ttl as i64 {
-                        // Expired – delete and return None
-                        let store = open_store(app)?;
-                        store.delete(key);
-                        let _ = store.save();
-                        return Ok(None);
+impl<R: tauri::Runtime> LicenseCache<R> {
+    pub fn open(app: &tauri::AppHandle<R>) -> Self {
+        Self { app: app.clone() }
+    }
+
+    fn store(&self) -> Result<Arc<tauri_plugin_store::Store<R>>, String> {
+        self.app.store("cache").map_err(|e| e.to_string())
+    }
+
+    pub fn get(&self, key: &str) -> Result<Option<Value>, String> {
+        let store = self.store()?;
+        if let Some(v) = store.get(key) {
+            // Try to interpret as envelope first
+            if let Ok(env) = serde_json::from_value::<CacheEnvelope>(v.clone()) {
+                if let Some(ttl) = env.__meta.ttl {
+                    if let Some(cached_at) = env.__meta.cached_at {
+                        let age = Utc::now().signed_duration_since(cached_at).num_seconds();
+                        if age >= ttl as i64 {
+                            // Expired – delete and return None
+                            store.delete(key);
+                            let _ = store.save();
+                            return Ok(None);
+                        }
                     }
                 }
+                return Ok(Some(env.data));
             }
-            return Ok(Some(env.data));
+            // Fallback: legacy raw value
+            return Ok(Some(v));
         }
-        // Fallback: legacy raw value
-        return Ok(Some(v));
+        Ok(None)
     }
-    Ok(None)
-}
 
-pub fn set<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    key: &str,
-    value: Value,
-    options: Option<SetItemOptions>,
-) -> Result<(), String> {
-    let opts = options.unwrap_or_default();
-    let env = CacheEnvelope {
-        __meta: Meta {
-            cached_at: Some(Utc::now()),
-            ttl: opts.ttl,
-        },
-        data: value,
-    };
-    let store = open_store(app)?;
-    store.set(key, serde_json::to_value(env).unwrap_or(Value::Null));
-    store.save().map_err(|e| e.to_string())
-}
-
-/// Replaces an entry's data, keeping when it was cached and its TTL.
-pub fn replace_data<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    key: &str,
-    value: Value,
-) -> Result<(), String> {
-    let store = open_store(app)?;
-    let replaced = match store
-        .get(key)
-        .and_then(|v| serde_json::from_value::<CacheEnvelope>(v).ok())
-    {
-        Some(env) => serde_json::to_value(CacheEnvelope {
-            __meta: env.__meta,
+    pub fn set(
+        &self,
+        key: &str,
+        value: Value,
+        options: Option<SetItemOptions>,
+    ) -> Result<(), String> {
+        let opts = options.unwrap_or_default();
+        let env = CacheEnvelope {
+            __meta: Meta {
+                cached_at: Some(Utc::now()),
+                ttl: opts.ttl,
+            },
             data: value,
-        })
-        .unwrap_or(Value::Null),
-        None => value,
-    };
-    store.set(key, replaced);
-    store.save().map_err(|e| e.to_string())
-}
+        };
+        let store = self.store()?;
+        store.set(key, serde_json::to_value(env).unwrap_or(Value::Null));
+        store.save().map_err(|e| e.to_string())
+    }
 
-pub fn remove<R: tauri::Runtime>(app: &tauri::AppHandle<R>, key: &str) -> Result<(), String> {
-    let store = open_store(app)?;
-    store.delete(key);
-    store.save().map_err(|e| e.to_string())
+    /// Replaces an entry's data, keeping when it was cached and its TTL.
+    pub fn replace_data(&self, key: &str, value: Value) -> Result<(), String> {
+        let store = self.store()?;
+        let replaced = match store
+            .get(key)
+            .and_then(|v| serde_json::from_value::<CacheEnvelope>(v).ok())
+        {
+            Some(env) => serde_json::to_value(CacheEnvelope {
+                __meta: env.__meta,
+                data: value,
+            })
+            .unwrap_or(Value::Null),
+            None => value,
+        };
+        store.set(key, replaced);
+        store.save().map_err(|e| e.to_string())
+    }
+
+    pub fn remove(&self, key: &str) -> Result<(), String> {
+        let store = self.store()?;
+        store.delete(key);
+        store.save().map_err(|e| e.to_string())
+    }
 }
