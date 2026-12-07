@@ -1926,36 +1926,6 @@ fn remote_server_error_pill_message(can_retry_from_history: bool) -> &'static st
     }
 }
 
-/// Classification of a `TranscriptionFailure::Local` message for island
-/// dispatch.  Auth and model failures are not fixed by retrying; everything else
-/// is a transient fault where "try again" is appropriate.
-#[derive(Debug, PartialEq)]
-enum LocalFailureKind {
-    /// Cloud provider rejected the API key (401).
-    AuthInvalid,
-    /// Selected model or engine was unavailable at runtime.
-    ModelUnavailable,
-    /// Transient or unclassified fault — retrying may help.
-    Generic,
-}
-
-/// Classify a `TranscriptionFailure::Local` message so the island can give
-/// actionable guidance instead of a generic "try again" for auth/model faults.
-/// Matches are anchored to the `user_message_for_code` strings in
-/// `transcription::error`, which are the deterministic prefixes present in the
-/// failure string whether or not a raw detail was appended.
-fn classify_local_failure(e: &str) -> LocalFailureKind {
-    if e.starts_with("Authentication failed for the transcription service") {
-        LocalFailureKind::AuthInvalid
-    } else if e.starts_with("The selected transcription model is unavailable")
-        || e.starts_with("The selected transcription engine is unavailable")
-    {
-        LocalFailureKind::ModelUnavailable
-    } else {
-        LocalFailureKind::Generic
-    }
-}
-
 fn build_remote_server_error_payload(
     failure: &TranscriptionFailure,
     can_retry_from_history: bool,
@@ -2461,19 +2431,18 @@ mod tests {
         build_failed_transcription_row, build_remote_server_error_payload,
         build_remote_transcription_result, build_remote_upload_transcription_request,
         build_transcription_job, build_translation_failed_history_metadata,
-        build_writing_history_metadata, classify_local_failure, classify_polish_outcome,
-        consume_pending_stop_after_start, decide_start_readiness,
-        emit_recording_too_short_feedback, finalize_in_flight_audio, is_ai_auth_error,
-        is_non_speech_transcript, parakeet_preview_sink_eligible, parakeet_stream_engine_for_model,
-        persist_if_current, plan_desktop_writing_success, queue_stop_during_start,
-        recording_generation_is_stale, recording_license_state, recording_started_cue_eligible,
-        remote_server_error_pill_message, set_in_flight_transcription_audio,
-        should_hide_pill_when_idle, silence_event_runs_in_state, silence_timeout_disposition,
-        stop_should_reset_to_idle, sync_retranscription_failure_metadata,
-        take_in_flight_transcription_audio, transcript_ready_cue_eligible, LocalFailureKind,
-        NormalizedTempFile, RecordingConfig, RecordingLicenseState, SilenceDetectorEvent,
-        SilenceTimeoutDisposition, StartReadinessDecision, StopInFlightGuard, TranscriptionFailure,
-        TranscriptionStatus,
+        build_writing_history_metadata, classify_polish_outcome, consume_pending_stop_after_start,
+        decide_start_readiness, emit_recording_too_short_feedback, finalize_in_flight_audio,
+        is_ai_auth_error, is_non_speech_transcript, parakeet_preview_sink_eligible,
+        parakeet_stream_engine_for_model, persist_if_current, plan_desktop_writing_success,
+        queue_stop_during_start, recording_generation_is_stale, recording_license_state,
+        recording_started_cue_eligible, remote_server_error_pill_message,
+        set_in_flight_transcription_audio, should_hide_pill_when_idle, silence_event_runs_in_state,
+        silence_timeout_disposition, stop_should_reset_to_idle,
+        sync_retranscription_failure_metadata, take_in_flight_transcription_audio,
+        transcript_ready_cue_eligible, NormalizedTempFile, RecordingConfig, RecordingLicenseState,
+        SilenceDetectorEvent, SilenceTimeoutDisposition, StartReadinessDecision, StopInFlightGuard,
+        TranscriptionFailure, TranscriptionStatus,
     };
     use crate::audio::recorder::RecordingReadiness;
     use crate::cloud_stt::CloudProvider;
@@ -3856,56 +3825,6 @@ mod tests {
                 "should start with uppercase or apostrophe: {notice}"
             );
         }
-    }
-
-    #[test]
-    fn classify_local_failure_detects_auth_errors() {
-        // Exact user_message string (no detail appended)
-        assert_eq!(
-            classify_local_failure("Authentication failed for the transcription service."),
-            LocalFailureKind::AuthInvalid
-        );
-        // With raw detail appended by desktop_failure_from_transcription_error
-        assert_eq!(
-            classify_local_failure(
-                "Authentication failed for the transcription service.: 401 Unauthorized"
-            ),
-            LocalFailureKind::AuthInvalid
-        );
-    }
-
-    #[test]
-    fn classify_local_failure_detects_model_errors() {
-        assert_eq!(
-            classify_local_failure("The selected transcription model is unavailable."),
-            LocalFailureKind::ModelUnavailable
-        );
-        assert_eq!(
-            classify_local_failure("The selected transcription engine is unavailable."),
-            LocalFailureKind::ModelUnavailable
-        );
-    }
-
-    #[test]
-    fn classify_local_failure_treats_everything_else_as_generic() {
-        // Transient failures: retrying may help
-        assert_eq!(
-            classify_local_failure("Transcription timed out"),
-            LocalFailureKind::Generic
-        );
-        assert_eq!(
-            classify_local_failure("Transcription failed. Please try again.: Parakeet error"),
-            LocalFailureKind::Generic
-        );
-        // Raw internal strings that slip through
-        assert_eq!(
-            classify_local_failure("Unknown transcription engine: custom-engine"),
-            LocalFailureKind::Generic
-        );
-        assert_eq!(
-            classify_local_failure("Failed to read audio file: permission denied (os error 13)"),
-            LocalFailureKind::Generic
-        );
     }
 
     fn unique_side_effect_path(label: &str) -> std::path::PathBuf {
@@ -7744,27 +7663,13 @@ pub(crate) async fn stop_take(
                         // Log the full internal detail before any feedback so nothing is lost.
                         log::warn!("Local transcription failure: {}", e);
 
-                        if let Some(note) = crate::recording::island::local_failure_note(
-                            recovery_kind.is_some_and(RecoveryKind::offers_same_model_retry)
-                                && crate::recording::kept::has_generation(task_generation),
-                            can_retry_from_history,
-                        ) {
-                            if note.retry_from_history {
-                                crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: true }));
-                            } else {
-                                match classify_local_failure(e) {
-                                    LocalFailureKind::AuthInvalid => {
-                                        crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: false }));
-                                    }
-                                    LocalFailureKind::ModelUnavailable => {
-                                        crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: false }));
-                                    }
-                                    LocalFailureKind::Generic => {
-                                        crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: false }));
-                                    }
-                                }
-                            }
-                        }
+                        crate::outcome::present(
+                            &app_for_task,
+                            crate::outcome::Scope::take(task_generation),
+                            crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed {
+                                retry_from_history: can_retry_from_history,
+                            }),
+                        );
 
                         // Transition back to Idle after a delay so we don't get stuck.
                         let app_for_reset = app_for_task.clone();

@@ -14,6 +14,10 @@ pub(super) fn show<R: tauri::Runtime>(app: &AppHandle<R>, scope: Scope, outcome:
         log::debug!("Outcome not shown to the user: {reason:?}");
         return;
     }
+    if shown_by_kept_card(&outcome, take, crate::recording::kept::has_generation) {
+        log::debug!("Failure already shown by its kept recording");
+        return;
+    }
     let blocked = blocked_kind(&outcome);
     match &outcome {
         Outcome::StartFailed(StartFailure::Microphone(_)) => crate::telemetry::capture_error(
@@ -38,6 +42,17 @@ pub(super) fn show<R: tauri::Runtime>(app: &AppHandle<R>, scope: Scope, outcome:
     if let Some((event, payload)) = dashboard_event(&outcome) {
         let _ = emit_visible_main(app, event, payload);
     }
+}
+
+/// One failure, one card: when a failed take's recording was kept, its card
+/// names the reason and offers Retry, so a second failure notice would only
+/// repeat it.
+pub(super) fn shown_by_kept_card(
+    outcome: &Outcome,
+    take: Option<u64>,
+    kept: impl Fn(u64) -> bool,
+) -> bool {
+    matches!(outcome, Outcome::TranscribeFailed(_)) && take.is_some_and(kept)
 }
 
 fn show_fresh<R: tauri::Runtime>(
