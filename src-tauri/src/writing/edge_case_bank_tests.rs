@@ -96,9 +96,17 @@ fn report(cases: &[Value]) -> Value {
 
 fn matches_baseline(report: &Value, path: &Path) -> Result<(), String> {
     let pretty = serde_json::to_string_pretty(report).unwrap();
-    if std::env::var("VOICETYPR_UPDATE_BASELINE").as_deref() == Ok("1") || !path.exists() {
+    // CI never writes a baseline: a missing or regenerated pin would pass.
+    let in_ci = std::env::var_os("CI").is_some();
+    let update = std::env::var("VOICETYPR_UPDATE_BASELINE").as_deref() == Ok("1");
+    if !in_ci && (update || !path.exists()) {
         std::fs::write(path, pretty + "\n").unwrap();
         return Ok(());
+    }
+    if !path.exists() {
+        return Err(format!(
+            "baseline.json is missing; run this test locally and commit it. Results now:\n{pretty}"
+        ));
     }
     let baseline: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     if &baseline == report {
@@ -123,6 +131,10 @@ fn edge_case_bank_matches_the_pinned_baseline() {
         return;
     };
     let bank = PathBuf::from(bank);
+    assert!(
+        bank.join("cases.jsonl").is_file(),
+        "VOICETYPR_EDGE_BANK names a folder without cases.jsonl"
+    );
     let private = load(&bank.join("cases.jsonl"));
     let result = report(&private);
     eprintln!(

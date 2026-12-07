@@ -52,7 +52,9 @@ since it capitalises every noun); `polish` the golden primary tags;
 | golden, controls, fixes | invented for Voicetypr | yes | polish-eval | no: evaluation sets |
 | private | the speaker's consent | yes | yes | only with `consent.training: true` |
 
-Recording consent is not training consent (plan 084). Never customer history
+`bank:add` is for your own consented recordings only, never audio from a public
+evaluation set: consent cannot make an eval clip training data. Recording
+consent is not training consent (plan 084). Never customer history
 or analytics; only consented recordings and licensed public sets.
 
 ## Commands
@@ -68,6 +70,8 @@ pnpm bank:add --bank DIR --recording take.wav --language de --class names \
   --consent-recording yes --training-consent no
 pnpm bank:export --to golden   --out DIR/golden.jsonl     # for voicetypr polish-eval --golden
 pnpm bank:export --to manifest --out DIR [--fleurs DIR]   # a corpus for scripts/perf-harness.mjs
+# Give the harness an --out outside the repo too: its runs.jsonl holds transcripts.
+node scripts/perf-harness.mjs --corpus DIR --pairs engine:model --out OUTSIDE_DIR
 pnpm bank:export --to pairs    --out DIR/pairs.jsonl      # training pairs, consent-filtered
 ```
 

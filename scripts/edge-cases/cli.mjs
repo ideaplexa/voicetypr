@@ -4,8 +4,9 @@
 // printed.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
+  BankError,
   CLASSES,
   IMPORTED,
   REPO,
@@ -28,13 +29,14 @@ for (let i = 0; i < rest.length; i++) {
   if (next === undefined || next.startsWith("--")) args[key] = true;
   else args[key] = rest[++i];
 }
-const bank = typeof args.bank === "string" ? args.bank : process.env.VOICETYPR_EDGE_BANK || undefined;
+const bankArg = typeof args.bank === "string" ? args.bank : process.env.VOICETYPR_EDGE_BANK || undefined;
+const bank = bankArg ? resolve(bankArg) : undefined;
 
 function fail(message) {
   console.error("edge-cases: " + message);
   process.exit(1);
 }
-process.on("uncaughtException", (error) => fail(error.message));
+process.on("uncaughtException", (error) => fail(error instanceof BankError ? error.message : "failed (" + (error.code || error.name) + ")"));
 
 function loaded() {
   const result = loadBank({ bank });
@@ -54,7 +56,7 @@ switch (command) {
   case "import": {
     const text = toJsonl(importCases());
     if (args.check) {
-      if (!existsSync(IMPORTED) || readFileSync(IMPORTED, "utf8") !== text) fail("imported.jsonl is out of date; run pnpm bank:import");
+      if (!existsSync(IMPORTED) || readFileSync(IMPORTED, "utf8").replace(/\r\n/g, "\n") !== text) fail("imported.jsonl is out of date; run pnpm bank:import");
       console.log("imported.jsonl is current");
     } else {
       writeFileSync(IMPORTED, text);
@@ -85,7 +87,14 @@ switch (command) {
         maxBuffer: 1024 * 1024 * 64,
       });
       if (run.status !== 0) fail("the transcribe command failed with exit code " + run.status);
-      observed = JSON.parse(run.stdout).text ?? "";
+      let result;
+      try {
+        result = JSON.parse(run.stdout);
+      } catch {
+        fail("the transcribe command did not print JSON");
+      }
+      if (typeof result?.text !== "string" || result.error !== undefined) fail("the transcribe command returned no transcript");
+      observed = result.text;
     } else if (args.observed !== undefined) {
       observed = readText(args.observed, "observed");
     }
@@ -130,7 +139,12 @@ switch (command) {
     const env = { ...process.env };
     if (bank) env.VOICETYPR_EDGE_BANK = bank;
     else delete env.VOICETYPR_EDGE_BANK;
-    const run = spawnSync("cargo", ["test", "--lib", "--", "edge_case_bank"], { cwd: join(REPO, "src-tauri"), env, stdio: "inherit" });
+    // Windows test binaries need the Common-Controls manifest run-tests.ps1 adds.
+    const [program, testArgs] =
+      process.platform === "win32"
+        ? ["powershell", ["-ExecutionPolicy", "Bypass", "-File", "run-tests.ps1", "-TestFilter", "edge_case_bank"]]
+        : ["cargo", ["test", "--lib", "--", "edge_case_bank"]];
+    const run = spawnSync(program, testArgs, { cwd: join(REPO, "src-tauri"), env, stdio: "inherit" });
     process.exit(run.status ?? 1);
   }
   default:

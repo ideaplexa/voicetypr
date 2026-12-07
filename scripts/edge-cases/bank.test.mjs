@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { IMPORTED, addCase, caseErrors, classifyStt, goldenRows, importCases, loadBank, toJsonl, trainingPairs, writeScoreboardCorpus } from "./bank.mjs";
+import { IMPORTED, addCase, caseErrors, classifyStt, goldenRows, importCases, loadBank, refuseInsideGit, toJsonl, trainingPairs, writeScoreboardCorpus } from "./bank.mjs";
 
 const notGit = () => ({ status: 128, stdout: "", stderr: "" });
 
@@ -10,7 +10,7 @@ test("the committed bank is valid and imported.jsonl matches its sources", () =>
   const { cases, errors } = loadBank();
   expect(errors).toEqual([]);
   expect(cases.length).toBeGreaterThan(2000);
-  expect(readFileSync(IMPORTED, "utf8")).toBe(toJsonl(importCases()));
+  expect(readFileSync(IMPORTED, "utf8").replace(/\r\n/g, "\n")).toBe(toJsonl(importCases()));
 });
 
 test("a case that breaks the format is refused without echoing its text", () => {
@@ -42,7 +42,8 @@ test("public sources never become training pairs; consented private cases do", (
   const consented = { id: "private/a/e:m", stage: "stt", language: "de", class: "punctuation_casing", source: "private", audio: "private:" + "a".repeat(64) + ".wav", engine: "e:m", observed: "hallo welt", expected: "Hallo Welt.", consent: { recording: true, training: true } };
   const refused = { ...consented, id: "private/b/e:m", consent: { recording: true, training: false } };
   const misheard = { ...consented, id: "private/c/e:m", class: "misheard_words" };
-  expect(trainingPairs([consented, refused, misheard])).toEqual([{ id: "private/a/e:m", language: "de", class: "stt/punctuation_casing", input: "hallo welt", target: "Hallo Welt." }]);
+  const mislabelled = { ...consented, id: "private/d/e:m", observed: "hallo wald" };
+  expect(trainingPairs([consented, refused, misheard, mislabelled])).toEqual([{ id: "private/a/e:m", language: "de", class: "stt/punctuation_casing", input: "hallo welt", target: "Hallo Welt." }]);
 });
 
 test("polish cases export as a golden file polish-eval reads", () => {
@@ -68,7 +69,10 @@ test("a recording enters the private bank once, stored by its hash", () => {
   expect(JSON.parse(readFileSync(join(out, "corpus-meta.json"), "utf8")).licence).toMatch(/evaluation-only/);
 });
 
-test("the bank refuses a folder inside a Git worktree", () => {
+test("the bank refuses a folder or an existing file inside a Git worktree", () => {
+  expect(() => refuseInsideGit(IMPORTED, "--out")).toThrow(/outside every Git worktree/);
+  expect(() => refuseInsideGit(join(tmpdir(), "bank-out", "pairs.jsonl"), "--out")).not.toThrow();
+  expect(() => refuseInsideGit("/somewhere", "--out", () => ({ error: new Error("spawn git ENOENT") }))).toThrow(/Git is needed/);
   const inGit = () => ({ status: 0, stdout: "true\n", stderr: "" });
   expect(() => addCase({ bank: "/somewhere", recording: "x.wav", language: "en", className: "names", engine: "e:m", expected: "t", trainingConsent: false }, inGit)).toThrow(/outside every Git worktree/);
 });

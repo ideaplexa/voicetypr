@@ -8,7 +8,7 @@
 // counts only, never transcript text, audio or paths.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -16,6 +16,9 @@ export const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 export const PUBLIC_DIR = join(REPO, "perf-corpus/edge-cases");
 export const IMPORTED = join(PUBLIC_DIR, "imported.jsonl");
 export const PUBLIC_FILES = ["imported.jsonl", "fixes.jsonl"];
+
+// An error whose message is safe to print: it names no text, audio or path.
+export class BankError extends Error {}
 
 // What each source may be used for. These public sources are what Polish and
 // the engines are measured on, so they never become training pairs (plan 084:
@@ -51,6 +54,7 @@ export const CLASSES = {
 const ID = /^[A-Za-z0-9_.:/-]{1,160}$/;
 const LANGUAGE = /^[a-z]{2,3}$/;
 const PRIVATE_AUDIO = /^private:[0-9a-f]{64}\.(wav|flac|mp3|m4a|ogg)$/;
+const FLEURS_AUDIO = /^fleurs:[a-z]{2,3}\/[A-Za-z0-9_-]+\.wav$/;
 const FIELDS = new Set([
   "id",
   "stage",
@@ -109,7 +113,7 @@ export function caseErrors(item) {
   }
   if (item.stage !== "polish") need(item.expect === undefined && item.polish === undefined, "expect and polish are for polish cases");
   if (item.stage !== "polish_guard") need(item.candidate === undefined, "candidate is for polish_guard cases");
-  if (item.audio !== undefined) need(isText(item.audio) && /^(fleurs|private):/.test(item.audio), "audio is fleurs:<file> or private:<sha256>.<ext>");
+  if (item.audio !== undefined) need(isText(item.audio) && (FLEURS_AUDIO.test(item.audio) || PRIVATE_AUDIO.test(item.audio)), "audio is fleurs:<lang>/<file>.wav or private:<sha256>.<ext>");
   if (item.source === "private") {
     need(item.consent?.recording === true, "private cases need recording consent");
     need(typeof item.consent?.training === "boolean", "private cases state training consent");
@@ -142,11 +146,17 @@ export function parseCases(text, label) {
 
 export function loadBank({ bank } = {}) {
   const files = PUBLIC_FILES.map((name) => [name, join(PUBLIC_DIR, name)]);
-  if (bank) files.push(["bank", join(bank, "cases.jsonl")]);
+  if (bank) {
+    refuseInsideGit(bank, "--bank");
+    files.push(["bank", join(bank, "cases.jsonl")]);
+  }
   const all = [];
   const errors = [];
   for (const [label, path] of files) {
-    if (!existsSync(path)) continue;
+    if (!existsSync(path)) {
+      if (label === "bank") errors.push("the bank has no cases.jsonl");
+      continue;
+    }
     const parsed = parseCases(readFileSync(path, "utf8"), label);
     all.push(...parsed.cases);
     errors.push(...parsed.errors);
@@ -278,11 +288,21 @@ export function countTable(cases) {
   return lines.join("\n");
 }
 
+// Refuses a folder or file inside a Git worktree, following symlinks; for a
+// bank folder, also the cases file and audio folder it holds. Fails closed
+// when Git cannot be run.
 export function refuseInsideGit(path, what, spawn = spawnSync) {
-  let probe = resolve(path);
-  while (!existsSync(probe) && dirname(probe) !== probe) probe = dirname(probe);
-  const git = spawn("git", ["-C", probe, "rev-parse", "--is-inside-work-tree"], { encoding: "utf8" });
-  if (git.status === 0 && git.stdout.trim() === "true") throw new Error(what + " must be outside every Git worktree");
+  const targets = [resolve(path)];
+  for (const inner of ["cases.jsonl", "audio"]) if (existsSync(join(path, inner))) targets.push(join(path, inner));
+  for (const target of targets) {
+    let probe = target;
+    while (!existsSync(probe) && dirname(probe) !== probe) probe = dirname(probe);
+    probe = realpathSync(probe);
+    if (!statSync(probe).isDirectory()) probe = dirname(probe);
+    const git = spawn("git", ["-C", probe, "rev-parse", "--is-inside-work-tree"], { encoding: "utf8" });
+    if (git.error) throw new BankError("Git is needed to check that " + what + " is outside every Git worktree");
+    if (git.status === 0 && git.stdout.trim() === "true") throw new BankError(what + " must be outside every Git worktree");
+  }
 }
 
 export function trainingAllowed(item) {
@@ -298,7 +318,10 @@ export function trainingPairs(cases) {
   return cases
     .filter(trainingAllowed)
     .map((item) => {
-      if (item.stage === "stt") return item.class === "punctuation_casing" && item.observed !== undefined ? pair(item, item.observed, item.expected) : null;
+      if (item.stage === "stt") {
+        const formatOnly = item.class === "punctuation_casing" && item.observed !== undefined && classifyStt(item.expected, item.observed, item.language) === "punctuation_casing";
+        return formatOnly ? pair(item, item.observed, item.expected) : null;
+      }
       if (item.stage === "spoken_punctuation") return pair(item, item.input, item.expected);
       if (item.stage !== "polish") return null;
       if (item.expect.unchanged === true) return pair(item, item.input, item.input);
@@ -336,7 +359,14 @@ export function writeScoreboardCorpus(cases, { out, fleurs, bank }) {
     if (!from || !existsSync(from)) continue;
     const file = kind + "/" + ref;
     mkdirSync(dirname(join(out, file)), { recursive: true });
-    if (!existsSync(join(out, file))) symlinkSync(resolve(from), join(out, file));
+    if (!existsSync(join(out, file))) {
+      try {
+        symlinkSync(resolve(from), join(out, file));
+      } catch (error) {
+        if (error.code !== "EPERM") throw error;
+        copyFileSync(from, join(out, file));
+      }
+    }
     hasPrivate ||= kind === "private";
     manifest.set(file, { file, lang: item.language, bucket: "edge-cases", reference: item.expected, clip_id: item.id });
   }
@@ -365,13 +395,18 @@ export function addCase({ bank, recording, language, className, expected, observ
     consent: { recording: true, training: trainingConsent },
   };
   const errors = caseErrors(item);
-  if (errors.length) throw new Error(errors.join("; "));
+  if (errors.length) throw new BankError(errors.join("; "));
   const casesPath = join(bank, "cases.jsonl");
   const before = existsSync(casesPath) ? readFileSync(casesPath, "utf8") : "";
-  if (parseCases(before, "bank").cases.some((other) => other.id === item.id)) throw new Error("case " + item.id + " is already in the bank");
+  if (parseCases(before, "bank").cases.some((other) => other.id === item.id)) throw new BankError("case " + item.id + " is already in the bank");
   mkdirSync(join(bank, "audio"), { recursive: true });
   const stored = join(bank, "audio", hash + "." + ext);
-  if (!existsSync(stored)) copyFileSync(recording, stored);
-  writeFileSync(casesPath, before + (before && !before.endsWith("\n") ? "\n" : "") + JSON.stringify(item) + "\n");
+  const intact = existsSync(stored) && createHash("sha256").update(readFileSync(stored)).digest("hex") === hash;
+  if (!intact) {
+    copyFileSync(recording, stored + ".partial");
+    renameSync(stored + ".partial", stored);
+  }
+  writeFileSync(casesPath + ".partial", before + (before && !before.endsWith("\n") ? "\n" : "") + JSON.stringify(item) + "\n");
+  renameSync(casesPath + ".partial", casesPath);
   return item.id;
 }
