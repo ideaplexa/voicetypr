@@ -22,13 +22,14 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
         return;
     }
     let lease = Lease;
-    let enter_rules = crate::insertion::send::rules_now(app);
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _lease = lease;
         if crate::commands::audio::recording_generation_is_stale(generation) {
             return;
         }
+        // Off the capture path, but before the slower app lookup.
+        let enter_rules = crate::insertion::send::rules_now(&app);
         #[cfg(target_os = "macos")]
         let hint = hint_for_process(pid);
         #[cfg(not(target_os = "macos"))]

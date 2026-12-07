@@ -90,7 +90,7 @@ struct PinnedTake {
 static PINNED: Mutex<Vec<PinnedTake>> = Mutex::new(Vec::new());
 const PINNED_KEPT: usize = 16;
 
-/// The Enter rows now, read as the take starts, before the slower app lookup.
+/// The Enter rows now, read by the take's start worker before its app lookup.
 pub(crate) fn rules_now(app: &tauri::AppHandle) -> Vec<AppFormattingRule> {
     crate::writing::load_writing_settings(app)
         .map(|settings| settings.app_formatting_rules)

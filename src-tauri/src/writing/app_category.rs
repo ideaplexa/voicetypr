@@ -64,8 +64,6 @@ const TERMINAL: &[&str] = &[
     "terminal",
     "iterm",
     "iterm2",
-    "hyper",
-    "tabby",
     "warp",
     "alacritty",
     "kitty",
@@ -363,10 +361,8 @@ mod tests {
     }
 
     #[test]
-    fn classify_returns_terminal_for_iterm2_hyper_and_tabby() {
-        for name in ["iTerm2", "Hyper", "Tabby"] {
-            assert_eq!(classify(&hint(Some(name), None)), AppCategory::Terminal);
-        }
+    fn classify_returns_terminal_for_iterm2() {
+        assert_eq!(classify(&hint(Some("iTerm2"), None)), AppCategory::Terminal);
     }
 
     #[test]
