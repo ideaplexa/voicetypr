@@ -304,7 +304,9 @@ export function useShortcutsSection() {
   }, [draftBindings, editingCapture]);
 
   const saveEdit = useCallback(async () => {
-    if (!editingCapture) return;
+    // While another save runs this one could not start: keep the editor and
+    // its key so nothing typed is lost, and let Save be pressed again.
+    if (!editingCapture || savingBindingIdRef.current !== null) return;
 
     const originalBinding =
       settings.bindings.find((b) => b.id === editingCapture.bindingId) ??
