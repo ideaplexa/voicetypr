@@ -16,7 +16,6 @@ const log = createLogger("in-app-hotkey");
  * (e.g. WebView2/IME quirks) and the rare case where the OS-level hook also
  * fires for the same press.
  */
-const TOGGLE_DEBOUNCE_MS = 300;
 
 /**
  * True when focus is inside an editable element (text input / textarea /
@@ -48,7 +47,6 @@ function hasAltGraph(event: KeyboardEvent): boolean {
 export function useInAppRecordingHotkey(): void {
   const hotkey = useSetting("hotkey");
   const recording = useRecording();
-  const lastToggleRef = useRef(0);
 
   // The combo the engine installs, once it has answered: a malformed stored
   // hotkey resolves to the fallback default. Undefined while a load is pending.
@@ -103,13 +101,11 @@ export function useInAppRecordingHotkey(): void {
     // The backend routes the toggle like the native hotkey: it cancels a
     // pending start (still Idle here while the license loads) before reading
     // the state, so this must not pick start/stop from React state.
-    const performToggle = (reason: string): boolean => {
-      const now = Date.now();
-      if (now - lastToggleRef.current < TOGGLE_DEBOUNCE_MS) return false;
-      lastToggleRef.current = now;
+    // The backend owns the toggle window: it drops the hook's copy of this
+    // press and honours a real second press as a stop when the window ends.
+    const performToggle = (reason: string): void => {
       log.debug(`In-app ${reason} — toggling recording`);
       lastPress = Promise.resolve(latest.current.recording.toggleRecording()).catch(() => undefined);
-      return true;
     };
 
     // A combo press sent on Windows: the key that completed it, and the press
@@ -156,7 +152,8 @@ export function useInAppRecordingHotkey(): void {
       if (hasAltGraph(event)) return;
       if (!eventMatchesShortcut(event, currentHotkey)) return;
       event.preventDefault();
-      if (performToggle("hotkey") && !isMacOS) {
+      performToggle("hotkey");
+      if (!isMacOS) {
         combo = { code: event.code, ctrl: event.ctrlKey, meta: event.metaKey, shift: event.shiftKey, alt: event.altKey };
       }
     };
