@@ -4,6 +4,7 @@
 #qr{background:#fff;display:inline-block;padding:12px;border-radius:8px}#text{font-size:22px;margin:16px 0}
 pre{font-size:12px;opacity:.75;white-space:pre-wrap}a{color:#9fc0a6}</style></head><body>
 <h2>Phone as a microphone (spike)</h2>
+<button id="go">Start pairing</button>
 <div id="qr"></div><p><a id="link" target="_blank"></a></p>
 <div id="state">Waiting for the phone...</div>
 <div id="text"></div>
@@ -26,7 +27,7 @@ async function open(key, room, slot, text) {
 }
 async function put(origin, room, slot, body) { await fetch(origin + "/relay/" + room + "/" + slot, { method: "POST", body }); }
 async function take(origin, room, slot) {
-  for (;;) { const r = await fetch(origin + "/relay/" + room + "/" + slot); if (r.status === 200) return r.text(); }
+  for (;;) { const r = await fetch(origin + "/relay/" + room + "/" + slot); if (r.status === 200) return r.text(); if (r.status !== 204) await new Promise((ok) => setTimeout(ok, 1000)); }
 }
 function iceDone(pc) {
   return new Promise((ok) => { if (pc.iceGatheringState === "complete") return ok();
@@ -44,10 +45,13 @@ async function pathInfo(pc) {
 
 const $ = (id) => document.getElementById(id);
 const log = (m) => { $("log").textContent = new Date().toISOString().slice(11, 23) + " " + m + "\n" + $("log").textContent; };
-const PUBLIC = "__PUBLIC__" || location.origin;
+const PUBLIC = "__PUBLIC__";
 window.spike = { results: [], events: [], path: null, hello: null };
 
 async function main() {
+  const ctx = new AudioContext({ sampleRate: 16000 });
+  await ctx.resume();
+  $("go").remove();
   const room = b64u.enc(crypto.getRandomValues(new Uint8Array(16)));
   const raw = crypto.getRandomValues(new Uint8Array(32));
   const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
@@ -56,14 +60,13 @@ async function main() {
   const qr = qrcode(0, "M"); qr.addData(url); qr.make(); $("qr").innerHTML = qr.createSvgTag(5, 0);
   $("link").href = url; $("link").textContent = "phone link (same as the QR)";
 
-  const offer = await open(key, room, "offer", await take(location.origin, room, "offer"));
+  const offer = await open(key, room, "offer", await take(PUBLIC, room, "offer"));
   $("state").textContent = "Phone found, connecting...";
   const pc = new RTCPeerConnection({ iceServers: ICE });
   window.spike.pc = pc;
   pc.onconnectionstatechange = () => { log("pc " + pc.connectionState); $("state").textContent = "Connection: " + pc.connectionState; };
 
   // Audio: remote track -> 16 kHz AudioContext -> worklet -> Float32 chunks (in the app this goes to Rust)
-  const ctx = new AudioContext({ sampleRate: 16000 });
   await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([
     "class Tap extends AudioWorkletProcessor{process(i){const c=i[0]&&i[0][0];if(c)this.port.postMessage(c.slice(0));return true}};registerProcessor('tap',Tap)"], { type: "text/javascript" })));
   let chunks = null, startedAt = 0, firstAudioAt = 0, peak = 0;
@@ -71,7 +74,7 @@ async function main() {
     const el = new Audio(); el.muted = true; el.srcObject = e.streams[0] || new MediaStream([e.track]); el.play().catch(() => {});
     const src = ctx.createMediaStreamSource(new MediaStream([e.track]));
     const tap = new AudioWorkletNode(ctx, "tap");
-    tap.port.onmessage = (m) => { for (const v of m.data) peak = Math.max(peak, Math.abs(v)); if (chunks) { chunks.push(m.data); if (!firstAudioAt && m.data.some((v) => Math.abs(v) > 0.01)) firstAudioAt = performance.now(); } };
+    tap.port.onmessage = (m) => { for (const v of m.data) peak = Math.max(peak, Math.abs(v)); if (chunks && chunks.length < 15000) { chunks.push(m.data); if (!firstAudioAt && m.data.some((v) => Math.abs(v) > 0.01)) firstAudioAt = performance.now(); } };
     src.connect(tap); log("audio track received, context " + ctx.sampleRate + " Hz");
   };
   pc.ondatachannel = (e) => {
@@ -81,26 +84,28 @@ async function main() {
       if (m.t === "hello") { window.spike.hello = m; log("phone mic settings " + JSON.stringify(m.settings)); }
       else if (m.t === "path") { const d = await pathInfo(pc); window.spike.path = { phone: m, desk: d, peak }; $("state").textContent = "Connected: " + d.path + ", rtt " + m.rttMs + " ms, jitter buffer " + d.jitterBufferMs + " ms, " + d.codec; }
       else if (m.t === "event") { window.spike.events.push(m.what); log("phone " + m.what); }
-      else if (m.t === "start") { ctx.resume(); chunks = []; startedAt = performance.now(); firstAudioAt = 0; $("text").textContent = "Listening..."; }
+      else if (m.t === "start") { if (ctx.state !== "running") log("audio context " + ctx.state + ": click the page"); chunks = []; startedAt = performance.now(); firstAudioAt = 0; $("text").textContent = "Listening..."; }
       else if (m.t === "stop" && chunks) {
         const n = chunks.reduce((a, c) => a + c.length, 0); const pcm = new Float32Array(n); let o = 0;
         for (const c of chunks) { pcm.set(c, o); o += c.length; } chunks = null;
         const stopAt = performance.now();
         $("text").textContent = "Transcribing...";
-        const r = await (await fetch("/transcribe", { method: "POST", body: pcm.buffer })).json();
+        const resp = await fetch("/transcribe", { method: "POST", body: pcm.buffer });
+        const r = resp.ok ? await resp.json() : { error: "transcribe HTTP " + resp.status };
+        if (r.error) { $("text").textContent = "Error: " + r.error; dc.send(JSON.stringify({ t: "text", id: m.id, error: r.error })); return; }
         r.stopToTextMs = Math.round(performance.now() - stopAt);
         r.firstSpeechAfterStartMs = firstAudioAt ? Math.round(firstAudioAt - startedAt) : null;
         window.spike.results.push(r);
         $("text").textContent = r.text.trim() || "(no speech heard)";
         log("utterance " + r.seconds + " s, engine " + r.engine_ms + " ms, stop->text " + r.stopToTextMs + " ms");
-        dc.send(JSON.stringify({ t: "text", text: r.text.trim() }));
+        dc.send(JSON.stringify({ t: "text", id: m.id, text: r.text.trim() }));
       }
     };
   };
   await pc.setRemoteDescription(offer);
   await pc.setLocalDescription(await pc.createAnswer());
   await iceDone(pc);
-  await put(location.origin, room, "answer", await seal(key, room, "answer", pc.localDescription));
+  await put(PUBLIC, room, "answer", await seal(key, room, "answer", pc.localDescription));
 }
-main().catch((e) => { $("state").textContent = "Error: " + e.message; log(String(e && e.stack || e)); });
+$("go").onclick = () => main().catch((e) => { $("state").textContent = "Error: " + e.message; log(String(e && e.stack || e)); });
 </script></body></html>

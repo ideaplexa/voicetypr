@@ -11,5 +11,5 @@ TUNNEL=$!
 trap 'kill $TUNNEL 2>/dev/null; rm -f "$LOG"' EXIT INT TERM
 for i in {1..30}; do URL=$(grep -o 'https://[a-z0-9.-]*\.lhr\.life' "$LOG" | head -1); [[ -n $URL ]] && break; sleep 1; done
 [[ -n $URL ]] || { echo "tunnel did not start:"; cat "$LOG"; exit 1; }
-echo "Open http://localhost:8787/ in Chrome on this Mac and scan the QR code with your phone."
+echo "Open http://localhost:8788/ in Chrome on this Mac and scan the QR code with your phone."
 node server.mjs --public="$URL" "$@"

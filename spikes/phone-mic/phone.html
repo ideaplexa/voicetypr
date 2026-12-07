@@ -32,7 +32,7 @@ async function open(key, room, slot, text) {
 }
 async function put(origin, room, slot, body) { await fetch(origin + "/relay/" + room + "/" + slot, { method: "POST", body }); }
 async function take(origin, room, slot) {
-  for (;;) { const r = await fetch(origin + "/relay/" + room + "/" + slot); if (r.status === 200) return r.text(); }
+  for (;;) { const r = await fetch(origin + "/relay/" + room + "/" + slot); if (r.status === 200) return r.text(); if (r.status !== 204) await new Promise((ok) => setTimeout(ok, 1000)); }
 }
 function iceDone(pc) {
   return new Promise((ok) => { if (pc.iceGatheringState === "complete") return ok();
@@ -53,8 +53,9 @@ const log = (m) => { $("log").textContent = new Date().toISOString().slice(11, 2
 const status = (m) => ($("status").textContent = m);
 const params = new URLSearchParams(location.hash.slice(1));
 history.replaceState(null, "", location.pathname);
+const relay = location.origin;
 const room = params.get("r"), auto = Number(params.get("auto") || 0);
-let dc, track, pc, talking = false, wakeLock;
+let dc, track, pc, talking = false, wakeLock, stopTimer, stopFn, utterance = 0, releasedAt = {};
 
 function send(obj) { if (dc && dc.readyState === "open") dc.send(JSON.stringify(obj)); }
 
@@ -72,32 +73,42 @@ async function main() {
   pc = new RTCPeerConnection({ iceServers: ICE });
   pc.addTrack(track, stream);
   dc = pc.createDataChannel("ctl", { ordered: true });
-  dc.onmessage = (e) => { const m = JSON.parse(e.data); if (m.t === "text") $("last").textContent = m.text ? "On your computer: " + m.text : "(no speech heard)"; };
+  dc.onmessage = (e) => { const m = JSON.parse(e.data); if (m.t !== "text") return;
+    const ms = releasedAt[m.id] ? Math.round(performance.now() - releasedAt[m.id]) : null;
+    $("last").textContent = m.error ? "Error: " + m.error : (m.text ? "On your computer: " + m.text : "(no speech heard)") + (ms != null ? "  [" + ms + " ms after release]" : "");
+    send({ t: "event", what: "release-to-text-ms " + ms }); };
   dc.onopen = () => { send({ t: "hello", settings, ua: navigator.userAgent }); status("Connected"); $("talk").disabled = false; if (auto) autoRun(); };
   pc.onconnectionstatechange = () => { log("pc " + pc.connectionState); if (pc.connectionState !== "connected") status("Connection: " + pc.connectionState); };
   const offer = await pc.createOffer();
-  offer.sdp = offer.sdp.replace(/a=fmtp:111 ([^\r\n]*)/, (_, p) => "a=fmtp:111 " + p + ";stereo=0;maxaveragebitrate=64000;usedtx=0");
   await pc.setLocalDescription(offer);
   status("Connecting...");
   await iceDone(pc);
-  await put(location.origin, room, "offer", await seal(key, room, "offer", pc.localDescription));
-  const answer = await open(key, room, "answer", await take(location.origin, room, "answer"));
+  await put(relay, room, "offer", await seal(key, room, "offer", pc.localDescription));
+  const answer = await open(key, room, "answer", await take(relay, room, "answer"));
   await pc.setRemoteDescription(answer);
   setInterval(async () => { if (pc.connectionState === "connected") { const p = await pathInfo(pc); send({ t: "path", ...p }); } }, 2000);
 }
 
 async function start() {
-  if (talking || !track) return; talking = true;
+  if (talking || !track) return;
+  if (stopTimer) { clearTimeout(stopTimer); stopFn(); }
+  talking = true; utterance += 1;
   track.enabled = true; $("talk").classList.add("on"); $("talk").textContent = "Listening";
-  send({ t: "start", at: performance.now() });
+  send({ t: "start", id: utterance });
   try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
 }
 function stop() {
   if (!talking) return; talking = false;
+  const id = utterance; releasedAt[id] = performance.now();
   $("talk").classList.remove("on"); $("talk").textContent = $("toggle").checked ? "Tap to talk" : "Hold to talk";
-  setTimeout(() => { send({ t: "stop" }); track.enabled = false; }, 300);
+  stopFn = () => { stopTimer = null; send({ t: "stop", id }); if (!talking) track.enabled = false; wakeLock?.release().catch(() => {}); wakeLock = null; };
+  stopTimer = setTimeout(stopFn, 300);
 }
-async function autoRun() { await new Promise((r) => setTimeout(r, 500)); start(); setTimeout(stop, auto * 1000); }
+async function autoRun() {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  await wait(500);
+  for (let i = 0; i < Number(params.get("reps") || 1); i++) { await start(); await wait(auto * 1000); stop(); await wait(100); }
+}
 const talk = $("talk");
 talk.addEventListener("pointerdown", (e) => { e.preventDefault(); if ($("toggle").checked) (talking ? stop : start)(); else start(); });
 talk.addEventListener("pointerup", () => { if (!$("toggle").checked) stop(); });

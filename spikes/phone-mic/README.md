@@ -12,7 +12,7 @@ Not product code. Proves: phone browser mic -> WebRTC (DTLS-SRTP, Opus) -> this 
 ## Try it with a real phone (two minutes)
 
 1. `./run.sh` (needs Node, python3 with openai-whisper; first run downloads base.en, 140 MB).
-2. Open http://localhost:8787/ in Chrome on the Mac. Scan the QR code with the phone camera.
+2. Open http://localhost:8788/ in Chrome on the Mac, click Start pairing, scan the QR code with the phone camera.
 3. Allow the microphone on the phone, hold the round button, say a sentence, let go.
    The text appears on the Mac page and under the button on the phone.
 4. Try: phone on mobile data instead of Wi-Fi; lock the phone while connected and unlock; switch apps.
