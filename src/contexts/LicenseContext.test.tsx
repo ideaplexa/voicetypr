@@ -89,6 +89,29 @@ describe("LicenseContext", () => {
     expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "check_license_status")).toHaveLength(1);
   });
 
+  it("marks the shown licence as unchecked when a recheck fails", async () => {
+    vi.mocked(invoke).mockResolvedValue(licensedStatus);
+    function FailedProbe() {
+      const { checkFailed, revalidateLicense } = useLicense();
+      return (
+        <button type="button" onClick={revalidateLicense}>
+          {checkFailed ? "check failed" : "checked"}
+        </button>
+      );
+    }
+    render(
+      <LicenseProvider>
+        <FailedProbe />
+      </LicenseProvider>,
+    );
+    await screen.findByRole("button", { name: "checked" });
+    vi.mocked(invoke).mockRejectedValue("Voicetypr couldn't read its saved license details. Restart Voicetypr and try again.");
+
+    fireEvent.click(screen.getByRole("button", { name: "checked" }));
+
+    await screen.findByRole("button", { name: "check failed" });
+  });
+
   it("settles a recheck that a result from another process overtook", async () => {
     vi.mocked(invoke).mockResolvedValue(licensedStatus);
     render(

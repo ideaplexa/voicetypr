@@ -401,20 +401,23 @@ async fn revoke_paid_entitlement(app: &AppHandle, cache: &Cache) {
     clear_license_status_cache(app, cache).await;
 }
 
+/// Opens the licence cache for a status check. When it can't be opened the
+/// check has failed: recordings are admitted as after any failed check, not on
+/// the result of an earlier one.
+async fn open_for_check<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<LicenseCache<R>, String> {
+    let opened = LicenseCache::open(app).await;
+    if let Err(error) = &opened {
+        *app.state::<AppState>().license_cache.write().await =
+            RuntimeLicenseCache::from_check(&Err(error.clone()));
+    }
+    opened
+}
+
 #[tauri::command]
 pub async fn check_license_status(app: AppHandle) -> Result<LicenseStatus, String> {
     let validation_lock = app.state::<AppState>().license_validation_lock.clone();
     let _validation_guard = validation_lock.lock().await;
-    let cache = match LicenseCache::open(&app).await {
-        Ok(cache) => cache,
-        Err(error) => {
-            let failed = Err(error);
-            *app.state::<AppState>().license_cache.write().await =
-                RuntimeLicenseCache::from_check(&failed);
-            return failed;
-        }
-    };
-    let cache = &cache;
+    let cache = &open_for_check(&app).await?;
     perform_license_status_check(&app, cache).await
 }
 
@@ -1170,7 +1173,7 @@ async fn clear_license_status_cache(app: &AppHandle, cache: &Cache) {
 pub async fn revalidate_license(app: AppHandle) -> Result<LicenseStatus, String> {
     let validation_lock = app.state::<AppState>().license_validation_lock.clone();
     let _validation_guard = validation_lock.lock().await;
-    let cache = &LicenseCache::open(&app).await?;
+    let cache = &open_for_check(&app).await?;
     clear_license_status_cache(&app, cache).await;
     perform_license_status_check(&app, cache).await
 }
@@ -1451,6 +1454,41 @@ mod tests {
             .plugin(tauri_plugin_store::Builder::default().build())
             .build(context)
             .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_check_that_cannot_open_the_cache_replaces_an_earlier_result_with_a_failure() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let app = mock_app(dir.path());
+        app.manage(AppState::new());
+        let status = licensed_status(LicenseVerificationState::Verified, None, None);
+        cache_license_status(
+            &tauri::async_runtime::block_on(LicenseCache::open(app.handle())).unwrap(),
+            &status,
+        );
+        tauri::async_runtime::block_on(async {
+            *app.state::<AppState>().license_cache.write().await =
+                RuntimeLicenseCache::from_check(&Ok(status));
+        });
+        let file = dir.path().join("cache");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let opened = tauri::async_runtime::block_on(open_for_check(app.handle()));
+
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            opened.err().as_deref(),
+            Some(crate::simple_cache::UNREADABLE)
+        );
+        let runtime = tauri::async_runtime::block_on(async {
+            matches!(
+                *app.state::<AppState>().license_cache.read().await,
+                RuntimeLicenseCache::Failed
+            )
+        });
+        assert!(runtime);
     }
 
     fn cache_file(dir: &std::path::Path) -> serde_json::Value {

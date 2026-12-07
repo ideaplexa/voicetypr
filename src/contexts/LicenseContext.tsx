@@ -166,6 +166,7 @@ export function LicenseProvider({ children }: { children: ReactNode }) {
       }
     } catch (error: unknown) {
       if (checkId !== latestCheckStatusId.current) return;
+      setCheckFailed(true);
       const message = getErrorMessage(error, "Failed to revalidate license");
       log.error("Failed to revalidate license:", error);
       toast.error(message);
