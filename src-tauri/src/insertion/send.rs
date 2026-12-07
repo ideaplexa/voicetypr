@@ -3,30 +3,32 @@
 //!
 //! It is asked for per app ("Press Enter after pasting" in Per-app styles,
 //! off by default) and never inferred from the words. It belongs to the take:
-//! the app the take was started in decides, and Enter goes only into that app
-//! at the take's own delivery. Enter is pressed only after Voicetypr posted the
-//! paste itself, so never after a clipboard-only fallback, a refused paste or a
-//! cancelled take, and only while the window that took the paste is still in
-//! front with no key pressed since. A terminal gets Enter only through its own
-//! per-app setting, like any other app. When Enter was due after a good paste
-//! but not pressed, the pill says why.
+//! when the take starts, the app it was started in and the Enter settings of
+//! that moment are pinned; its own delivery uses them and nothing else. Enter
+//! is pressed only after Voicetypr posted the paste itself, so never after a
+//! clipboard-only fallback, a refused paste or a cancelled take, and only into
+//! the take's app, while the window that took the paste is still in front and
+//! no key was pressed since. Those are checked again immediately before the
+//! key. A terminal gets Enter only from a row naming it. When Enter was due
+//! after a good paste but not pressed, the pill says why.
 //!
-//! The "dictate and send" shortcut asks for Enter for the take it starts, in
-//! every app, with two exceptions it reports in the pill: a terminal without
-//! its own Enter setting, and a take whose start app is unknown.
+//! The "dictate and send" shortcut marks the take it starts: that take asks
+//! for Enter in its app whatever the rows say, with two exceptions the pill
+//! reports: a terminal without a row asking for Enter, and a take whose start
+//! app is unknown.
 
 use std::sync::Mutex;
 use std::time::Duration;
 
 use super::voice_keys::BeforePaste;
 use crate::commands::text::PasteOutcome;
-use crate::writing::{AppCategory, ContextHint, WritingSettings};
+use crate::writing::{AppCategory, AppFormattingRule, ContextHint, WritingSettings};
 
 /// Time for the app to take the paste before Enter arrives. Editors that
 /// insert pasted text asynchronously would otherwise send without it.
 pub(crate) const SETTLE: Duration = Duration::from_millis(150);
 
-/// Whether a take ends with Enter, decided from the app it was started in.
+/// Whether a take ends with Enter, decided from what was pinned at its start.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum SendRequest {
     Never,
@@ -34,7 +36,7 @@ pub(crate) enum SendRequest {
     Enter {
         app_name: String,
     },
-    /// Asked for, but refused before the paste for this reason.
+    /// Asked for with the shortcut, but refused before the paste for this reason.
     Refused(SendSkipped),
 }
 
@@ -44,29 +46,27 @@ pub(crate) enum SendRequest {
 pub enum SendSkipped {
     /// A key was pressed after the paste.
     TypedSince,
-    /// Another app or window came to the front.
+    /// Another app or window came to the front, or the paste went elsewhere.
     FocusChanged,
     /// The trigger engine is not watching keys, so typing cannot be ruled out.
     NotWatching,
     /// Secure Input, an open menu, a held modifier or the system refused the key.
     KeyFailed,
-    /// "Dictate and send" in a terminal that has no Enter setting of its own.
+    /// "Dictate and send" in a terminal without a row asking for Enter.
     Terminal,
     /// "Dictate and send" for a take whose start app is unknown.
     UnknownApp,
 }
 
-/// Takes started with the "dictate and send" shortcut, by recording generation.
-/// A few are kept so takes queued for delivery keep their mark.
+/// Takes the "dictate and send" shortcut started, by recording generation.
 static SEND_TAKES: Mutex<Vec<u64>> = Mutex::new(Vec::new());
-const SEND_TAKES_KEPT: usize = 16;
 
 /// Mark the take that the "dictate and send" shortcut started.
 pub(crate) fn mark_send_take(generation: u64) {
     let mut takes = SEND_TAKES.lock().unwrap_or_else(|e| e.into_inner());
     takes.retain(|take| *take != generation);
     takes.push(generation);
-    if takes.len() > SEND_TAKES_KEPT {
+    if takes.len() > PINNED_KEPT {
         takes.remove(0);
     }
 }
@@ -79,69 +79,114 @@ fn take_send_mark(generation: u64) -> bool {
     marked
 }
 
-/// Whether the app in front asks for Enter after pasting.
-pub(crate) fn app_wants_enter(settings: &WritingSettings, app: Option<&ContextHint>) -> bool {
-    crate::writing::matching_app_rule(
-        settings
-            .app_formatting_rules
-            .iter()
-            .filter(|rule| rule.press_enter),
-        app,
-    )
-    .is_some()
+/// What a take pinned at its start: its app and the Enter rows of that moment.
+struct PinnedTake {
+    generation: u64,
+    app: ContextHint,
+    rules: Vec<AppFormattingRule>,
 }
 
-/// What a take asks for: Enter when the app it was started in has it on, or
-/// when the "dictate and send" shortcut started it (`send_take`).
-pub(crate) fn for_take(
-    settings: &WritingSettings,
-    take_app: Option<&ContextHint>,
-    send_take: bool,
-) -> SendRequest {
-    let Some(app_name) = take_app.and_then(|app| app.app_name.as_deref()) else {
+/// A few pinned takes, so takes waiting for delivery keep theirs.
+static PINNED: Mutex<Vec<PinnedTake>> = Mutex::new(Vec::new());
+const PINNED_KEPT: usize = 16;
+
+/// Pin a take's start app and the Enter settings of that moment.
+pub(crate) fn pin_take(app: &tauri::AppHandle, generation: u64, take_app: &ContextHint) {
+    let rules = crate::writing::load_writing_settings(app)
+        .map(|settings| settings.app_formatting_rules)
+        .unwrap_or_default();
+    pin(PinnedTake {
+        generation,
+        app: take_app.clone(),
+        rules,
+    });
+}
+
+fn pin(take: PinnedTake) {
+    let mut pinned = PINNED.lock().unwrap_or_else(|e| e.into_inner());
+    pinned.retain(|other| other.generation != take.generation);
+    pinned.push(take);
+    if pinned.len() > PINNED_KEPT {
+        pinned.remove(0);
+    }
+}
+
+/// What the take asks for at its own delivery. The pin is used up.
+pub(crate) fn for_take(generation: u64) -> SendRequest {
+    let send_take = take_send_mark(generation);
+    let pinned = {
+        let mut pinned = PINNED.lock().unwrap_or_else(|e| e.into_inner());
+        let index = pinned.iter().position(|take| take.generation == generation);
+        index.map(|index| pinned.remove(index))
+    };
+    decide(pinned, send_take)
+}
+
+/// `send_take`: the "dictate and send" shortcut started the take.
+fn decide(pinned: Option<PinnedTake>, send_take: bool) -> SendRequest {
+    let Some(take) = pinned.filter(|take| take.app.app_name.is_some()) else {
         return if send_take {
             SendRequest::Refused(SendSkipped::UnknownApp)
         } else {
             SendRequest::Never
         };
     };
-    let enter = SendRequest::Enter {
-        app_name: app_name.to_string(),
+    let settings = WritingSettings {
+        app_formatting_rules: take.rules,
+        ..WritingSettings::default()
     };
-    if app_wants_enter(settings, take_app) {
+    let enter = SendRequest::Enter {
+        app_name: take.app.app_name.clone().unwrap_or_default(),
+    };
+    if app_wants_enter(&settings, Some(&take.app)) {
         return enter;
     }
     if !send_take {
         return SendRequest::Never;
     }
-    if take_app.map(crate::writing::classify) == Some(AppCategory::Terminal) {
+    if crate::writing::classify(&take.app) == AppCategory::Terminal {
         return SendRequest::Refused(SendSkipped::Terminal);
     }
     enter
 }
 
-/// `for_take` for a finished dictation, from the start app its writing
-/// metadata carries. No metadata or no settings means no Enter.
-pub(crate) fn for_dictation(
-    app: &tauri::AppHandle,
-    generation: u64,
-    writing_metadata: Option<&serde_json::Value>,
-) -> SendRequest {
-    let send_take = take_send_mark(generation);
-    let take_app = writing_metadata
-        .and_then(|metadata| metadata.get("context_hint"))
-        .and_then(|hint| serde_json::from_value::<ContextHint>(hint.clone()).ok());
-    match crate::writing::load_writing_settings(app) {
-        Ok(settings) => for_take(&settings, take_app.as_ref(), send_take),
-        Err(_) => SendRequest::Never,
+/// Whether the rows ask for Enter in this app. A row naming the app exactly
+/// decides, on or off. Otherwise any row whose name occurs in the app's name
+/// with Enter on, except that a terminal needs a row its name starts with.
+pub(crate) fn app_wants_enter(settings: &WritingSettings, app: Option<&ContextHint>) -> bool {
+    let Some(app) = app else {
+        return false;
+    };
+    let Some(app_name) = app
+        .app_name
+        .as_deref()
+        .map(|name| name.trim().to_lowercase())
+    else {
+        return false;
+    };
+    let rule_name = |rule: &AppFormattingRule| rule.app_name.trim().to_lowercase();
+    let rules = settings
+        .app_formatting_rules
+        .iter()
+        .filter(|rule| !rule_name(rule).is_empty());
+    if let Some(exact) = rules.clone().find(|rule| rule_name(rule) == app_name) {
+        return exact.press_enter;
     }
+    if crate::writing::classify(app) == AppCategory::Terminal {
+        return rules
+            .filter(|rule| rule.press_enter)
+            .any(|rule| app_name.starts_with(&rule_name(rule)));
+    }
+    crate::writing::matching_app_rule(rules.filter(|rule| rule.press_enter), Some(app)).is_some()
 }
 
-/// Whether the app in front is the one the take was started in.
-pub(crate) fn is_take_app(take_app: &str, front: Option<&ContextHint>) -> bool {
-    front
-        .and_then(|front| front.app_name.as_deref())
-        .is_some_and(|name| name.trim().to_lowercase() == take_app.trim().to_lowercase())
+/// Whether the window that will take the paste belongs to the take's app.
+pub(crate) fn is_take_app(take_app: &str, before: &BeforePaste) -> bool {
+    before.focus.is_some()
+        && before
+            .app_name
+            .as_deref()
+            .is_some_and(|name| name.trim().to_lowercase() == take_app.trim().to_lowercase())
 }
 
 /// Whether nothing happened between the paste and now.
@@ -169,19 +214,23 @@ pub(crate) struct Keys<'a> {
     pub(crate) wait: &'a mut dyn FnMut(Duration),
     /// The front window and key-down count now.
     pub(crate) observe: &'a dyn Fn() -> BeforePaste,
-    pub(crate) press_enter: &'a mut dyn FnMut() -> Result<(), String>,
+    /// Whether the trigger engine is counting keys now.
+    pub(crate) watching: &'a dyn Fn() -> bool,
+    /// Presses Enter, calling `ready` immediately before the key goes down
+    /// (after any menu or modifier wait), and not pressing when it fails.
+    pub(crate) press_enter:
+        &'a mut dyn FnMut(&dyn Fn() -> Result<(), String>) -> Result<(), String>,
 }
 
 /// Press Enter after a paste when `wanted`, the paste went into the take's
 /// own app and nothing happened since. `None`: Enter was not due (not wanted,
 /// not pasted, or the take was cancelled, which has its own feedback).
-/// `Some(Err)`: due but not pressed.
+/// `Some(Err)`: due but not pressed, or the key may not have gone through.
 pub(crate) fn after_paste(
     paste: PasteOutcome,
     wanted: bool,
     in_take_app: bool,
     before: &BeforePaste,
-    watching: bool,
     keys: Keys<'_>,
 ) -> Option<Result<(), SendSkipped>> {
     if !wanted || paste != PasteOutcome::Pasted {
@@ -191,14 +240,25 @@ pub(crate) fn after_paste(
         return Some(Err(SendSkipped::FocusChanged));
     }
     (keys.wait)(SETTLE);
-    (keys.current)().ok()?;
-    if let Err(reason) = unchanged_since(before, &(keys.observe)(), watching) {
+    let refused = std::cell::Cell::new(None);
+    let ready = || {
+        (keys.current)()?;
+        unchanged_since(before, &(keys.observe)(), (keys.watching)()).map_err(|reason| {
+            refused.set(Some(reason));
+            "Nothing may happen between the paste and Enter".to_string()
+        })
+    };
+    ready().ok();
+    if (keys.current)().is_err() {
+        return None;
+    }
+    if let Some(reason) = refused.get() {
         return Some(Err(reason));
     }
-    match (keys.press_enter)() {
+    match (keys.press_enter)(&ready) {
         Ok(()) => Some(Ok(())),
         Err(_) if (keys.current)().is_err() => None,
-        Err(_) => Some(Err(SendSkipped::KeyFailed)),
+        Err(_) => Some(Err(refused.get().unwrap_or(SendSkipped::KeyFailed))),
     }
 }
 
@@ -207,7 +267,6 @@ mod tests {
     use super::*;
     use crate::ai::prompts::EnhancementPreset;
     use crate::insertion::voice_keys::Focus;
-    use crate::writing::AppFormattingRule;
     use std::cell::Cell;
 
     fn moment(window: &str, key_downs: u64) -> BeforePaste {
@@ -216,6 +275,7 @@ mod tests {
                 process_id: 7,
                 window_id: window.into(),
             }),
+            app_name: Some("Claude".into()),
             key_downs,
         }
     }
@@ -236,166 +296,207 @@ mod tests {
         }
     }
 
-    /// Runs `after_paste` and counts the Enter presses it made.
-    fn run(
+    fn rules(rules: Vec<AppFormattingRule>) -> WritingSettings {
+        WritingSettings {
+            app_formatting_rules: rules,
+            ..WritingSettings::default()
+        }
+    }
+
+    /// One delivery as the insertion worker sees it. `timeline` is what each
+    /// successive look at the front window returns; `cancel_after` makes the
+    /// take stale once that many cancellation checks have passed.
+    struct World {
         paste: PasteOutcome,
         wanted: bool,
         in_take_app: bool,
         watching: bool,
-        cancelled: bool,
-        now: BeforePaste,
+        cancel_after: Option<u32>,
+        timeline: Vec<BeforePaste>,
         press: Result<(), String>,
-    ) -> (Option<Result<(), SendSkipped>>, u32) {
-        let presses = Cell::new(0);
-        let current = || {
-            if cancelled {
-                Err("Dictation discarded".to_string())
-            } else {
-                Ok(())
+    }
+
+    impl World {
+        fn good() -> Self {
+            Self {
+                paste: PasteOutcome::Pasted,
+                wanted: true,
+                in_take_app: true,
+                watching: true,
+                cancel_after: None,
+                timeline: vec![moment("1", 40)],
+                press: Ok(()),
             }
-        };
-        let mut wait = |_| {};
-        let observe = || now.clone();
-        let mut press_enter = || {
-            presses.set(presses.get() + 1);
-            press.clone()
-        };
-        let result = after_paste(
-            paste,
-            wanted,
-            in_take_app,
-            &moment("1", 40),
-            watching,
-            Keys {
-                current: &current,
-                wait: &mut wait,
-                observe: &observe,
-                press_enter: &mut press_enter,
-            },
-        );
-        (result, presses.get())
+        }
+
+        /// The result, and how many times Enter actually went down.
+        fn run(self) -> (Option<Result<(), SendSkipped>>, u32) {
+            let checks = Cell::new(0);
+            let looks = Cell::new(0);
+            let presses = Cell::new(0);
+            let current = || {
+                checks.set(checks.get() + 1);
+                match self.cancel_after {
+                    Some(limit) if checks.get() > limit => Err("Dictation discarded".to_string()),
+                    _ => Ok(()),
+                }
+            };
+            let observe = || {
+                let index = looks.get().min(self.timeline.len() - 1);
+                looks.set(looks.get() + 1);
+                self.timeline[index].clone()
+            };
+            let watching = || self.watching;
+            let press = self.press.clone();
+            let mut press_enter = |ready: &dyn Fn() -> Result<(), String>| {
+                ready()?;
+                press.clone()?;
+                presses.set(presses.get() + 1);
+                Ok(())
+            };
+            let result = after_paste(
+                self.paste,
+                self.wanted,
+                self.in_take_app,
+                &moment("1", 40),
+                Keys {
+                    current: &current,
+                    wait: &mut |_| {},
+                    observe: &observe,
+                    watching: &watching,
+                    press_enter: &mut press_enter,
+                },
+            );
+            (result, presses.get())
+        }
     }
 
     #[test]
-    fn enter_follows_a_posted_paste_in_an_app_that_asked_for_it() {
-        assert_eq!(
-            run(
-                PasteOutcome::Pasted,
-                true,
-                true,
-                true,
-                false,
-                moment("1", 40),
-                Ok(())
-            ),
-            (Some(Ok(())), 1)
-        );
+    fn enter_follows_a_posted_paste_in_the_take_app() {
+        assert_eq!(World::good().run(), (Some(Ok(())), 1));
     }
 
     #[test]
     fn enter_is_never_pressed_when_the_text_did_not_land_by_paste() {
         for paste in [PasteOutcome::LeftInClipboard, PasteOutcome::NoPermission] {
             assert_eq!(
-                run(paste, true, true, true, false, moment("1", 40), Ok(())),
+                World {
+                    paste,
+                    ..World::good()
+                }
+                .run(),
                 (None, 0)
             );
         }
     }
 
     #[test]
-    fn enter_is_never_pressed_when_the_app_did_not_ask_for_it() {
+    fn enter_is_never_pressed_when_the_take_did_not_ask_for_it() {
         assert_eq!(
-            run(
-                PasteOutcome::Pasted,
-                false,
-                true,
-                true,
-                false,
-                moment("1", 40),
-                Ok(())
-            ),
+            World {
+                wanted: false,
+                ..World::good()
+            }
+            .run(),
             (None, 0)
         );
     }
 
     #[test]
-    fn a_cancelled_take_never_presses_enter() {
-        assert_eq!(
-            run(
-                PasteOutcome::Pasted,
-                true,
-                true,
-                true,
-                true,
-                moment("1", 40),
-                Ok(())
-            ),
-            (None, 0)
-        );
+    fn a_take_cancelled_at_any_point_before_the_key_never_presses_enter() {
+        for cancel_after in 0..3 {
+            let (result, presses) = World {
+                cancel_after: Some(cancel_after),
+                ..World::good()
+            }
+            .run();
+            assert_eq!(presses, 0, "cancelled after {cancel_after} checks");
+            assert_eq!(result, None);
+        }
     }
 
     #[test]
-    fn enter_waits_for_nothing_to_have_happened_since_the_paste() {
+    fn a_paste_that_landed_in_another_app_than_the_take_started_in_is_not_sent() {
         assert_eq!(
-            run(
-                PasteOutcome::Pasted,
-                true,
-                true,
-                true,
-                false,
-                moment("1", 41),
-                Ok(())
-            ),
-            (Some(Err(SendSkipped::TypedSince)), 0)
-        );
-        assert_eq!(
-            run(
-                PasteOutcome::Pasted,
-                true,
-                true,
-                true,
-                false,
-                moment("2", 40),
-                Ok(())
-            ),
+            World {
+                in_take_app: false,
+                ..World::good()
+            }
+            .run(),
             (Some(Err(SendSkipped::FocusChanged)), 0)
         );
+    }
+
+    #[test]
+    fn typing_or_a_window_change_after_the_paste_stops_enter() {
+        for (now, reason) in [
+            (moment("1", 41), SendSkipped::TypedSince),
+            (moment("2", 40), SendSkipped::FocusChanged),
+        ] {
+            assert_eq!(
+                World {
+                    timeline: vec![now],
+                    ..World::good()
+                }
+                .run(),
+                (Some(Err(reason)), 0)
+            );
+        }
         assert_eq!(
-            run(
-                PasteOutcome::Pasted,
-                true,
-                true,
-                false,
-                false,
-                moment("1", 40),
-                Ok(())
-            ),
+            World {
+                watching: false,
+                ..World::good()
+            }
+            .run(),
             (Some(Err(SendSkipped::NotWatching)), 0)
+        );
+    }
+
+    #[test]
+    fn typing_during_the_wait_before_the_key_is_caught_right_before_it() {
+        // Clean after the settle, typed while a menu or modifier wait ran.
+        assert_eq!(
+            World {
+                timeline: vec![moment("1", 40), moment("1", 41)],
+                ..World::good()
+            }
+            .run(),
+            (Some(Err(SendSkipped::TypedSince)), 0)
         );
     }
 
     #[test]
     fn a_refused_key_is_reported_once_and_never_retried() {
         assert_eq!(
-            run(
-                PasteOutcome::Pasted,
-                true,
-                true,
-                true,
-                false,
-                moment("1", 40),
-                Err("Secure Input is on".into())
-            ),
-            (Some(Err(SendSkipped::KeyFailed)), 1)
+            World {
+                press: Err("Secure Input is on".into()),
+                ..World::good()
+            }
+            .run(),
+            (Some(Err(SendSkipped::KeyFailed)), 0)
         );
     }
 
     #[test]
+    fn the_take_app_is_judged_on_the_window_that_takes_the_paste() {
+        let before = moment("1", 40);
+        assert!(is_take_app("claude", &before));
+        assert!(!is_take_app("Slack", &before));
+        assert!(!is_take_app(
+            "Claude",
+            &BeforePaste {
+                focus: None,
+                ..before
+            }
+        ));
+    }
+
+    #[test]
     fn only_an_app_with_enter_turned_on_asks_for_it() {
-        let settings = WritingSettings {
-            app_formatting_rules: vec![rule("Slack", true, false), rule("claude", false, true)],
-            ..WritingSettings::default()
-        };
+        let settings = rules(vec![
+            rule("Slack", true, false),
+            rule("claude", false, true),
+        ]);
         assert!(app_wants_enter(&settings, Some(&app("Claude"))));
         assert!(!app_wants_enter(&settings, Some(&app("Slack"))));
         assert!(!app_wants_enter(&settings, Some(&app("Notes"))));
@@ -407,103 +508,91 @@ mod tests {
     }
 
     #[test]
-    fn a_terminal_gets_enter_only_from_its_own_setting() {
-        let settings = WritingSettings {
-            app_formatting_rules: vec![rule("Claude", true, true)],
-            ..WritingSettings::default()
-        };
-        assert!(!app_wants_enter(&settings, Some(&app("Terminal"))));
-        assert!(!app_wants_enter(&settings, Some(&app("Ghostty"))));
-        let settings = WritingSettings {
-            app_formatting_rules: vec![rule("Ghostty", true, true)],
-            ..WritingSettings::default()
-        };
-        assert!(app_wants_enter(&settings, Some(&app("Ghostty"))));
+    fn a_row_naming_the_app_exactly_decides_even_against_a_looser_row() {
+        let settings = rules(vec![rule("Code", true, true), rule("Xcode", true, false)]);
+        assert!(!app_wants_enter(&settings, Some(&app("Xcode"))));
+        assert!(app_wants_enter(&settings, Some(&app("Visual Studio Code"))));
     }
 
     #[test]
-    fn a_paste_that_landed_in_another_app_than_the_take_started_in_is_not_sent() {
-        let presses = Cell::new(0);
-        let mut press_enter = || {
-            presses.set(presses.get() + 1);
-            Ok(())
-        };
-        let result = after_paste(
-            PasteOutcome::Pasted,
-            true,
-            false,
-            &moment("1", 40),
-            true,
-            Keys {
-                current: &|| Ok(()),
-                wait: &mut |_| {},
-                observe: &|| moment("1", 40),
-                press_enter: &mut press_enter,
-            },
-        );
-        assert_eq!(
-            (result, presses.get()),
-            (Some(Err(SendSkipped::FocusChanged)), 0)
-        );
+    fn a_terminal_gets_enter_only_from_a_row_naming_it() {
+        let claude = rules(vec![rule("Claude", true, true)]);
+        assert!(!app_wants_enter(&claude, Some(&app("Terminal"))));
+        assert!(!app_wants_enter(&claude, Some(&app("Ghostty"))));
+        // "al" is meant for Alacritty and must not reach Terminal.
+        let al = rules(vec![rule("al", true, true)]);
+        assert!(!app_wants_enter(&al, Some(&app("Terminal"))));
+        assert!(app_wants_enter(&al, Some(&app("Alacritty"))));
+        let iterm = rules(vec![rule("iTerm", true, true)]);
+        assert!(app_wants_enter(&iterm, Some(&app("iTerm2"))));
+        let terminal_off = rules(vec![
+            rule("Term", true, true),
+            rule("Terminal", true, false),
+        ]);
+        assert!(!app_wants_enter(&terminal_off, Some(&app("Terminal"))));
     }
 
     #[test]
-    fn the_app_a_take_started_in_decides_whether_it_ends_with_enter() {
-        let settings = WritingSettings {
-            app_formatting_rules: vec![rule("Claude", true, true)],
-            ..WritingSettings::default()
-        };
+    fn a_take_uses_the_app_and_settings_pinned_at_its_start_once() {
+        pin(PinnedTake {
+            generation: 9_001,
+            app: app("Claude"),
+            rules: vec![rule("Claude", true, true)],
+        });
+        pin(PinnedTake {
+            generation: 9_002,
+            app: app("Slack"),
+            rules: vec![rule("Claude", true, true)],
+        });
+        assert_eq!(for_take(9_002), SendRequest::Never);
         assert_eq!(
-            for_take(&settings, Some(&app("Claude")), false),
+            for_take(9_001),
             SendRequest::Enter {
                 app_name: "Claude".into()
             }
         );
-        assert_eq!(
-            for_take(&settings, Some(&app("Slack")), false),
-            SendRequest::Never
-        );
-        assert_eq!(for_take(&settings, None, false), SendRequest::Never);
-        assert!(is_take_app("Claude", Some(&app("claude"))));
-        assert!(!is_take_app("Claude", Some(&app("Slack"))));
-        assert!(!is_take_app("Claude", None));
+        assert_eq!(for_take(9_001), SendRequest::Never);
+        assert_eq!(for_take(9_003), SendRequest::Never);
+    }
+
+    fn pinned(name: &str, rules: Vec<AppFormattingRule>) -> Option<PinnedTake> {
+        Some(PinnedTake {
+            generation: 1,
+            app: app(name),
+            rules,
+        })
     }
 
     #[test]
-    fn dictate_and_send_sends_in_any_app_but_a_terminal_without_its_own_setting() {
-        let none = WritingSettings::default();
+    fn dictate_and_send_sends_in_any_app_but_a_terminal_without_a_row_for_it() {
         let enter = |name: &str| SendRequest::Enter {
             app_name: name.into(),
         };
-        assert_eq!(for_take(&none, Some(&app("Slack")), true), enter("Slack"));
+        assert_eq!(decide(pinned("Slack", vec![]), true), enter("Slack"));
+        assert_eq!(decide(pinned("Slack", vec![]), false), SendRequest::Never);
+        for terminal in ["Terminal", "Ghostty"] {
+            assert_eq!(
+                decide(pinned(terminal, vec![]), true),
+                SendRequest::Refused(SendSkipped::Terminal)
+            );
+        }
         assert_eq!(
-            for_take(&none, Some(&app("Terminal")), true),
-            SendRequest::Refused(SendSkipped::Terminal)
-        );
-        assert_eq!(
-            for_take(&none, Some(&app("Ghostty")), true),
-            SendRequest::Refused(SendSkipped::Terminal)
-        );
-        assert_eq!(
-            for_take(&none, None, true),
-            SendRequest::Refused(SendSkipped::UnknownApp)
-        );
-        let ghostty_on = WritingSettings {
-            app_formatting_rules: vec![rule("Ghostty", true, true)],
-            ..WritingSettings::default()
-        };
-        assert_eq!(
-            for_take(&ghostty_on, Some(&app("Ghostty")), true),
+            decide(pinned("Ghostty", vec![rule("Ghostty", false, true)]), true),
             enter("Ghostty")
         );
+        assert_eq!(
+            decide(None, true),
+            SendRequest::Refused(SendSkipped::UnknownApp)
+        );
+        assert_eq!(decide(None, false), SendRequest::Never);
     }
 
     #[test]
     fn a_send_mark_belongs_to_its_own_take_and_is_used_once() {
-        mark_send_take(9_001);
-        assert!(!take_send_mark(9_002));
-        assert!(take_send_mark(9_001));
-        assert!(!take_send_mark(9_001));
+        mark_send_take(9_101);
+        assert!(!take_send_mark(9_102));
+        assert!(take_send_mark(9_101));
+        assert!(!take_send_mark(9_101));
     }
 
     #[test]

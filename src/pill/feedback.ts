@@ -81,7 +81,7 @@ const sendSkipped = {
   typed_since:'you typed since',
   focus_changed:'another window is in front',
   not_watching:"can't tell if you typed",
-  key_failed:'Enter was blocked',
+  key_failed:'Enter may not have gone through',
   terminal:'this terminal needs Enter turned on in Polish',
   unknown_app:"can't tell which app it went to",
 } satisfies Record<SendSkippedReason,string>;

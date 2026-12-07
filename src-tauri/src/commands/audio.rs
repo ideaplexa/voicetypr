@@ -7276,7 +7276,7 @@ pub(crate) async fn stop_take(
                                 final_text.clone(),
                                 task_generation,
                                 writing_metadata.as_ref().is_some_and(|m| m.get("original_text").is_some()),
-                                crate::insertion::send::for_dictation(&app_for_process, task_generation, writing_metadata.as_ref()),
+                                crate::insertion::send::for_take(task_generation),
                             )
                         });
                         let Some(insert_future) = insert_result else {
