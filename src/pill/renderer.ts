@@ -19,7 +19,9 @@ import { OutlineClock } from '@/pill/outline-clock';
 import { groupLeft, waveZone, ZONE } from '@/pill/zones';
 import { IslandMachine } from '@/pill/island';
 import { createPerfProbe, type PerfProbe, type PerfSink } from '@/pill/perf';
-import { copiedTitle, elapsed, contextMicName, shortCopy, styleName } from '@/pill/copy';
+import { copiedTitle, elapsed, contextMicName, queueCopy, shortCopy, styleName } from '@/pill/copy';
+import { TakeQueue, TakeRowsView, type TakeQueueEvent } from '@/pill/take-rows';
+import type { DictationHeld, QueueFull } from '@/types/island-events';
 import { islandShowsLiveWords, type DictationContext, type EngineWait, type IslandActions, type PillPointer, type PillSettings } from '@/pill/contracts';
 import type { PillAudioLevel } from '@/types';
 import type { PasteOutcomePayload } from '@/types/paste-outcome';
@@ -51,8 +53,11 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
   const stack = new StackView(dom.root, {
     wake: () => wake(), changed: () => sync(),
     call: c => deps.actions.card?.(c) ?? Promise.reject(new Error('Unavailable')),
-    announce: s => announce(s), setTimeout: deps.setTimeout, clearTimeout: deps.clearTimeout,
+    announce: s => announce(s), setTimeout: deps.setTimeout, clearTimeout: deps.clearTimeout, icon: deps.icon,
   });
+  const takes = new TakeQueue();
+  const rows = new TakeRowsView(dom.root, { cancel: generation => deps.actions.cancelTake?.(generation) ?? Promise.reject(new Error('Unavailable')), icon: deps.icon });
+  let rowTimer: number | undefined, queueFullAt: number | undefined, queueFace: number | undefined;
   const appIcon = new AppIcon(dom.icon);
   const farRow = (state: typeof machine.state) => state === 'start' || state === 'copied' || state === 'no_permission' || state === 'pasted' && !top;
   const words = new Words(dom.get('.pill-preview-line'), dom.committed, dom.tentative);
@@ -103,6 +108,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
       if (machine.state === 'rest') rects.push({ x: b.left - 4, y: b.top - 8, width: b.width + 8, height: 20 });
       else rects.push({ x: b.left, y: b.top, width: b.width, height: b.height });
     }
+    for (const rect of rows.rects()) rects.push(rect);
     for (const rect of stack.rects()) rects.push(rect);
     // Sub-pixel jitter is not worth an IPC while moving; the settled shape is always sent exactly.
     // Never measure DOM per animation/wave frame. Moving targets temporarily
@@ -225,7 +231,12 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     glyph.draw(waveSeconds, Math.max(0, GW.x), reduced);
     const landed = machine.state === 'rest' && W.x < 12.5 && H.x < 12.5;
     stack.tuck(mode === 'never' || !landed);
-    stack.setGeometry(machine.recording || machine.processing ? {...geometry,anchorY:geometry.anchorY+(top ? 1 : -1)*Math.max(0,H.x-12)} : geometry);
+    const beyondCapsule = {...geometry,anchorY:geometry.anchorY+(top ? 1 : -1)*Math.max(0,H.x-12)};
+    if (takes.advance(now)) followQueue(now);
+    rows.setGeometry(beyondCapsule);
+    rows.render(takes.layout(machine.recording ? machine.takeGeneration : undefined), now, mode !== 'never');
+    // Cards sit beyond the queue rows, by today's rule; with no rows nothing moves.
+    stack.setGeometry(rows.count ? {...beyondCapsule,anchorY:beyondCapsule.anchorY+(top ? 1 : -1)*rows.extent} : machine.recording || machine.processing ? beyondCapsule : geometry);
     const stackMoving = stack.step(dt,reduced,landed,mode !== "never");
     targetsMoving = stackMoving || targetsMoving; moving = stackMoving || moving;
     hit(!moving, targetsMoving);
@@ -442,6 +453,29 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     if (machine.state === 'start') foldStart(); sync();
     perf?.begin();
   };
+  /** With no take on the mic the capsule shows the oldest unfinished take; one take alone is today's capsule. */
+  const followQueue = (now: number) => {
+    const oldest = machine.recording ? undefined : takes.layout(undefined).capsule;
+    // The last take left after a queue keeps following its own phase until its events take over again.
+    if (oldest && machine.processing && (takes.unfinished > 1 || queueFace !== undefined)) {
+      const state = oldest.phase === 'polishing' ? 'polishing' : 'transcribing';
+      if (machine.state !== state) { machine.work(state, now); sync(); }
+    }
+    if (oldest && takes.unfinished > 1 && machine.processing) {
+      if (queueFace !== oldest.generation) { queueFace = oldest.generation; appIcon.set(oldest.app.name, oldest.app.icon_key, deps.icon); }
+    } else if (queueFace !== undefined) {
+      queueFace = undefined;
+      appIcon.set(machine.context.app.name, machine.context.app.icon_key, deps.icon);
+    }
+  };
+  /** Rows count their own time and retire after the Pasted beat without a recording driving frames. */
+  const scheduleRows = () => {
+    if (rowTimer !== undefined) deps.clearTimeout(rowTimer);
+    rowTimer = undefined;
+    const now = performance.now(), leave = takes.nextLeave, ticking = takes.layout(undefined).rows.length > 0 || takes.unfinished > 0;
+    if (!ticking && leave === null) return;
+    rowTimer = deps.setTimeout(() => { rowTimer = undefined; wake(); scheduleRows(); }, Math.max(1, Math.min(500, leave === null ? 500 : leave - now)));
+  };
   const context = (value: DictationContext) => {
     if (!machine.contextEvent(value)) return;
     contextText();
@@ -467,7 +501,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
       hoverTimer = deps.setTimeout(() => { hoverTimer = undefined; if (hovering && machine.state === 'rest' && !pick) { machine.state = 'peek'; sync(); } }, Math.max(0, 450 - (now - slowSince)));
     }
     else if ((machine.state === 'peek' || pick) && !inside) hoverTimer = deps.setTimeout(() => { hoverTimer = undefined; if (!hovering) { if (pick?.from === 'start') closePick(); else rest(); } }, 400);
-    stack.pointer(p.x,p.y);
+    stack.pointer(p.x,p.y); rows.pointer(p.x,p.y);
     if (machine.state === 'pasted') {
       if (feedbackTimer !== undefined) { deps.clearTimeout(feedbackTimer);feedbackTimer=undefined;pastedLeft=Math.max(0,pastedLeft-(now-pastedSince)); }
       if (!inside) { pastedSince=now;feedbackTimer=deps.setTimeout(rest,pastedLeft); }
@@ -684,6 +718,11 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     },
     outcome(value: PasteOutcomePayload) {
       if (value.outcome === 'pasted') this.retirePasted(value.generation);
+      // An older take that pasted while its row was showing keeps the row for the Pasted beat.
+      if (value.generation !== undefined) {
+        const now = performance.now(), capsule = machine.recording ? machine.takeGeneration : takes.layout(undefined).capsule?.generation;
+        if (value.outcome === 'pasted' && takes.pasted(value.generation, value.words, now, capsule)) { scheduleRows(); wake(); }
+      }
       if (machine.terminal && machine.state === value.outcome && machine.words === value.words) return;
       if (!machine.outcome(value)) return;
       if (value.outcome !== 'pasted') copiedGeneration = value.generation ?? machine.generation;
@@ -702,11 +741,29 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
       if (value.outcome === 'pasted' && !hovering) feedbackTimer = deps.setTimeout(() => { feedbackTimer = undefined; rest(); }, 2400);
       sync();
     },
+    /** Every unfinished take's phase, in start order (`take-queue`). */
+    takeQueue(value: TakeQueueEvent) {
+      const now = performance.now();
+      takes.update(value.takes ?? [], now);
+      // The limit card lasts until you close it or one take finishes.
+      if (queueFullAt !== undefined && takes.unfinished < queueFullAt) { queueFullAt = undefined; stack.remove('queue_full'); }
+      followQueue(now); scheduleRows(); wake();
+    },
+    queueFull(value: QueueFull) {
+      queueFullAt = value.unfinished;
+      this.feedback({key:'queue_full',title:queueCopy.fullTitle,sub:queueCopy.fullSub(value.unfinished),tone:'neutral',glyph:'clock',duration:null,actions:[]},false);
+    },
+    /** A take that would have pasted into a window that is gone or not in front: never pasted blind. */
+    held(value: DictationHeld) {
+      this.feedback({key:`held:${value.generation}`,title:queueCopy.heldTitle(value.app.name),sub:queueCopy.heldSub[value.reason],tone:'amber',duration:null,
+        actions:[{label:queueCopy.pasteHere,call:{command:'paste_held_dictation',generation:value.generation}}],
+        app:{name:value.app.name,iconKey:value.app.icon_key},dismiss:{command:'dismiss_held_dictation',generation:value.generation},closeLabel:queueCopy.heldClose,stays:true},false);
+    },
     escapeHint() {
       if (!machine.recording && !machine.processing) return;
       stack.push({key:`escape_hint:${machine.takeGeneration}`,title:`Press Esc again to ${machine.processing ? 'discard' : 'cancel'}`,sub:'',tone:'neutral',glyph:'back',duration:null,liveGeneration:machine.takeGeneration,expiresAt:performance.now()+2000,actions:[]});
       sync();
     },
-    destroy() { destroyed = true; perf?.destroy(); perf = undefined; window.removeEventListener('keydown', keydown); stack.destroy(); appIcon.destroy(); timers(); crossfade.clear(); if (frame !== undefined) cancelAnimationFrame(frame); media.removeEventListener('change', motionChanged); deps.hitRegions([], []); host.replaceChildren(); },
+    destroy() { destroyed = true; perf?.destroy(); perf = undefined; window.removeEventListener('keydown', keydown); stack.destroy(); rows.destroy(); if (rowTimer !== undefined) deps.clearTimeout(rowTimer); appIcon.destroy(); timers(); crossfade.clear(); if (frame !== undefined) cancelAnimationFrame(frame); media.removeEventListener('change', motionChanged); deps.hitRegions([], []); host.replaceChildren(); },
   };
 }
