@@ -152,6 +152,15 @@ fn notify_when_pill_is_off<R: tauri::Runtime>(
         .show()
     {
         log::warn!("Failure notification not shown: {error}");
+        if matches!(outcome, Outcome::Refused(Refusal::StillFinishing)) {
+            // Nothing was shown, so the next press for this take may try again.
+            let _ = FINISHING_NOTIFIED.compare_exchange(
+                generation,
+                0,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
+        }
     }
 }
 

@@ -44,10 +44,10 @@ fn handle_toggle_mode(app: &tauri::AppHandle, app_state: &AppState, event_state:
         if defer_window_stop(app, app_state) {
             return;
         }
-        log::info!("Toggle: Throttling hotkey press (too fast)");
+        log::info!("Toggle: Ignoring a repeat press inside the toggle window");
         crate::outcome::present_now(
             app,
-            crate::outcome::Outcome::Ignored(crate::outcome::Ignored::Throttled),
+            crate::outcome::Outcome::Ignored(window_repeat_ignored(app_state.get_current_state())),
         );
         return;
     }
@@ -127,6 +127,17 @@ fn handle_toggle_mode(app: &tauri::AppHandle, app_state: &AppState, event_state:
 }
 
 const TOGGLE_WINDOW: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// Why a repeat inside the toggle window with nothing to stop changed nothing:
+/// the last take is still finishing, or the press was simply too fast.
+pub(crate) fn window_repeat_ignored(state: RecordingState) -> crate::outcome::Ignored {
+    match state {
+        RecordingState::Stopping | RecordingState::Transcribing => {
+            crate::outcome::Ignored::StillFinishing
+        }
+        _ => crate::outcome::Ignored::Throttled,
+    }
+}
 
 /// A stop pressed inside the toggle window is honoured when the window ends,
 /// against the take it was pressed for and never a newer one.
@@ -821,6 +832,17 @@ mod tests {
                 super::claim_toggle_at(&mut last, at(120), first),
                 PressClaim::Repeat
             );
+        }
+    }
+
+    #[test]
+    fn a_repeat_while_the_last_take_finishes_says_so() {
+        use crate::outcome::Ignored;
+        for state in [RecordingState::Stopping, RecordingState::Transcribing] {
+            assert_eq!(super::window_repeat_ignored(state), Ignored::StillFinishing);
+        }
+        for state in [RecordingState::Idle, RecordingState::Error] {
+            assert_eq!(super::window_repeat_ignored(state), Ignored::Throttled);
         }
     }
 
