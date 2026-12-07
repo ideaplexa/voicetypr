@@ -63,6 +63,9 @@ const CODE: &[&str] = &[
 const TERMINAL: &[&str] = &[
     "terminal",
     "iterm",
+    "iterm2",
+    "hyper",
+    "tabby",
     "warp",
     "alacritty",
     "kitty",
@@ -357,6 +360,13 @@ mod tests {
             classify(&hint(Some("Ghostty"), Some("/Applications/Ghostty.app"))),
             AppCategory::Terminal
         );
+    }
+
+    #[test]
+    fn classify_returns_terminal_for_iterm2_hyper_and_tabby() {
+        for name in ["iTerm2", "Hyper", "Tabby"] {
+            assert_eq!(classify(&hint(Some(name), None)), AppCategory::Terminal);
+        }
     }
 
     #[test]
