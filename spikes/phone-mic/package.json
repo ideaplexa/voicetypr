@@ -1,0 +1,8 @@
+{
+  "name": "voic29-phone-mic-spike",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "qrcode-generator": "1.4.4"
+  }
+}

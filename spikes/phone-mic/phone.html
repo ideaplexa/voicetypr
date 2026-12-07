@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Voicetypr phone mic (spike)</title>
+<style>
+  body{margin:0;font:16px -apple-system,system-ui,sans-serif;background:#0c0c0c;color:#eee;display:flex;flex-direction:column;align-items:center;min-height:100vh;padding:24px;box-sizing:border-box;gap:18px}
+  #talk{width:220px;height:220px;border-radius:50%;border:0;background:#26302a;color:#fff;font-size:20px;touch-action:none;-webkit-user-select:none;user-select:none}
+  #talk.on{background:#7c9a82}
+  #status{min-height:1.4em;text-align:center}
+  #last{opacity:.8;text-align:center;max-width:32em}
+  pre{font-size:11px;opacity:.6;white-space:pre-wrap;max-width:100%}
+  label{opacity:.8}
+</style></head><body>
+<div id="status">Starting...</div>
+<button id="talk" disabled>Hold to talk</button>
+<label><input type="checkbox" id="toggle"> Tap to start / tap to stop</label>
+<div id="last"></div>
+<pre id="log"></pre>
+<script>
+
+const b64u = { enc: (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""),
+  dec: (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)) };
+const ICE = [{ urls: ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"] }];
+async function seal(key, room, slot, obj) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: new TextEncoder().encode(room + "/" + slot) }, key, new TextEncoder().encode(JSON.stringify(obj)));
+  return JSON.stringify({ iv: b64u.enc(iv), ct: b64u.enc(ct) });
+}
+async function open(key, room, slot, text) {
+  const { iv, ct } = JSON.parse(text);
+  const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64u.dec(iv), additionalData: new TextEncoder().encode(room + "/" + slot) }, key, b64u.dec(ct));
+  return JSON.parse(new TextDecoder().decode(pt));
+}
+async function put(origin, room, slot, body) { await fetch(origin + "/relay/" + room + "/" + slot, { method: "POST", body }); }
+async function take(origin, room, slot) {
+  for (;;) { const r = await fetch(origin + "/relay/" + room + "/" + slot); if (r.status === 200) return r.text(); }
+}
+function iceDone(pc) {
+  return new Promise((ok) => { if (pc.iceGatheringState === "complete") return ok();
+    pc.addEventListener("icegatheringstatechange", () => pc.iceGatheringState === "complete" && ok()); setTimeout(ok, 4000); });
+}
+async function pathInfo(pc) {
+  const s = await pc.getStats(); let pair, local, remote, inbound, outbound;
+  s.forEach((r) => { if (r.type === "candidate-pair" && r.nominated && r.state === "succeeded") pair = r; });
+  if (pair) { local = s.get(pair.localCandidateId); remote = s.get(pair.remoteCandidateId); }
+  let source; s.forEach((r) => { if (r.type === "media-source" && r.kind === "audio") source = r; }); s.forEach((r) => { if (r.type === "inbound-rtp" && r.kind === "audio") inbound = r; if (r.type === "outbound-rtp" && r.kind === "audio") outbound = r; });
+  return { path: local && remote ? local.candidateType + "<->" + remote.candidateType + " " + (local.protocol || "") : "?", rttMs: pair && pair.currentRoundTripTime != null ? Math.round(pair.currentRoundTripTime * 1000) : null,
+    jitterBufferMs: inbound && inbound.jitterBufferEmittedCount ? Math.round(1000 * inbound.jitterBufferDelay / inbound.jitterBufferEmittedCount) : null,
+    packetsLost: inbound ? inbound.packetsLost : null, audioLevel: inbound ? inbound.audioLevel : null, sourceLevel: source ? source.audioLevel : null, sentBytes: outbound ? outbound.bytesSent : null, codec: inbound && inbound.codecId && s.get(inbound.codecId) ? s.get(inbound.codecId).mimeType + "/" + s.get(inbound.codecId).clockRate : null };
+}
+
+const $ = (id) => document.getElementById(id);
+const log = (m) => { $("log").textContent = new Date().toISOString().slice(11, 23) + " " + m + "\n" + $("log").textContent; };
+const status = (m) => ($("status").textContent = m);
+const params = new URLSearchParams(location.hash.slice(1));
+history.replaceState(null, "", location.pathname);
+const room = params.get("r"), auto = Number(params.get("auto") || 0);
+let dc, track, pc, talking = false, wakeLock;
+
+function send(obj) { if (dc && dc.readyState === "open") dc.send(JSON.stringify(obj)); }
+
+async function main() {
+  if (!room || !params.get("k")) return status("Scan the QR code on your computer.");
+  const key = await crypto.subtle.importKey("raw", b64u.dec(params.get("k")), "AES-GCM", false, ["encrypt", "decrypt"]);
+  status("Allow the microphone...");
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } });
+  track = stream.getAudioTracks()[0];
+  track.enabled = false;
+  const settings = track.getSettings();
+  log("mic settings " + JSON.stringify(settings));
+  for (const ev of ["mute", "unmute", "ended"]) track.addEventListener(ev, () => { log("track " + ev); send({ t: "event", what: "track-" + ev }); });
+  document.addEventListener("visibilitychange", () => { log("visibility " + document.visibilityState); send({ t: "event", what: "visibility-" + document.visibilityState }); });
+  pc = new RTCPeerConnection({ iceServers: ICE });
+  pc.addTrack(track, stream);
+  dc = pc.createDataChannel("ctl", { ordered: true });
+  dc.onmessage = (e) => { const m = JSON.parse(e.data); if (m.t === "text") $("last").textContent = m.text ? "On your computer: " + m.text : "(no speech heard)"; };
+  dc.onopen = () => { send({ t: "hello", settings, ua: navigator.userAgent }); status("Connected"); $("talk").disabled = false; if (auto) autoRun(); };
+  pc.onconnectionstatechange = () => { log("pc " + pc.connectionState); if (pc.connectionState !== "connected") status("Connection: " + pc.connectionState); };
+  const offer = await pc.createOffer();
+  offer.sdp = offer.sdp.replace(/a=fmtp:111 ([^\r\n]*)/, (_, p) => "a=fmtp:111 " + p + ";stereo=0;maxaveragebitrate=64000;usedtx=0");
+  await pc.setLocalDescription(offer);
+  status("Connecting...");
+  await iceDone(pc);
+  await put(location.origin, room, "offer", await seal(key, room, "offer", pc.localDescription));
+  const answer = await open(key, room, "answer", await take(location.origin, room, "answer"));
+  await pc.setRemoteDescription(answer);
+  setInterval(async () => { if (pc.connectionState === "connected") { const p = await pathInfo(pc); send({ t: "path", ...p }); } }, 2000);
+}
+
+async function start() {
+  if (talking || !track) return; talking = true;
+  track.enabled = true; $("talk").classList.add("on"); $("talk").textContent = "Listening";
+  send({ t: "start", at: performance.now() });
+  try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
+}
+function stop() {
+  if (!talking) return; talking = false;
+  $("talk").classList.remove("on"); $("talk").textContent = $("toggle").checked ? "Tap to talk" : "Hold to talk";
+  setTimeout(() => { send({ t: "stop" }); track.enabled = false; }, 300);
+}
+async function autoRun() { await new Promise((r) => setTimeout(r, 500)); start(); setTimeout(stop, auto * 1000); }
+const talk = $("talk");
+talk.addEventListener("pointerdown", (e) => { e.preventDefault(); if ($("toggle").checked) (talking ? stop : start)(); else start(); });
+talk.addEventListener("pointerup", () => { if (!$("toggle").checked) stop(); });
+talk.addEventListener("pointercancel", () => { if (!$("toggle").checked) stop(); });
+$("toggle").addEventListener("change", () => (talk.textContent = $("toggle").checked ? "Tap to talk" : "Hold to talk"));
+main().catch((e) => { status("Error: " + e.message); log(String(e && e.stack || e)); });
+</script></body></html>

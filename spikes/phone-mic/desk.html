@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Voicetypr desktop end (spike)</title>
+<style>body{font:14px -apple-system,system-ui,sans-serif;background:#0c0c0c;color:#eee;padding:24px;max-width:760px}
+#qr{background:#fff;display:inline-block;padding:12px;border-radius:8px}#text{font-size:22px;margin:16px 0}
+pre{font-size:12px;opacity:.75;white-space:pre-wrap}a{color:#9fc0a6}</style></head><body>
+<h2>Phone as a microphone (spike)</h2>
+<div id="qr"></div><p><a id="link" target="_blank"></a></p>
+<div id="state">Waiting for the phone...</div>
+<div id="text"></div>
+<pre id="log"></pre>
+<script src="/vendor/qrcode.js"></script>
+<script>
+
+const b64u = { enc: (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""),
+  dec: (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)) };
+const ICE = [{ urls: ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"] }];
+async function seal(key, room, slot, obj) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: new TextEncoder().encode(room + "/" + slot) }, key, new TextEncoder().encode(JSON.stringify(obj)));
+  return JSON.stringify({ iv: b64u.enc(iv), ct: b64u.enc(ct) });
+}
+async function open(key, room, slot, text) {
+  const { iv, ct } = JSON.parse(text);
+  const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64u.dec(iv), additionalData: new TextEncoder().encode(room + "/" + slot) }, key, b64u.dec(ct));
+  return JSON.parse(new TextDecoder().decode(pt));
+}
+async function put(origin, room, slot, body) { await fetch(origin + "/relay/" + room + "/" + slot, { method: "POST", body }); }
+async function take(origin, room, slot) {
+  for (;;) { const r = await fetch(origin + "/relay/" + room + "/" + slot); if (r.status === 200) return r.text(); }
+}
+function iceDone(pc) {
+  return new Promise((ok) => { if (pc.iceGatheringState === "complete") return ok();
+    pc.addEventListener("icegatheringstatechange", () => pc.iceGatheringState === "complete" && ok()); setTimeout(ok, 4000); });
+}
+async function pathInfo(pc) {
+  const s = await pc.getStats(); let pair, local, remote, inbound, outbound;
+  s.forEach((r) => { if (r.type === "candidate-pair" && r.nominated && r.state === "succeeded") pair = r; });
+  if (pair) { local = s.get(pair.localCandidateId); remote = s.get(pair.remoteCandidateId); }
+  let source; s.forEach((r) => { if (r.type === "media-source" && r.kind === "audio") source = r; }); s.forEach((r) => { if (r.type === "inbound-rtp" && r.kind === "audio") inbound = r; if (r.type === "outbound-rtp" && r.kind === "audio") outbound = r; });
+  return { path: local && remote ? local.candidateType + "<->" + remote.candidateType + " " + (local.protocol || "") : "?", rttMs: pair && pair.currentRoundTripTime != null ? Math.round(pair.currentRoundTripTime * 1000) : null,
+    jitterBufferMs: inbound && inbound.jitterBufferEmittedCount ? Math.round(1000 * inbound.jitterBufferDelay / inbound.jitterBufferEmittedCount) : null,
+    packetsLost: inbound ? inbound.packetsLost : null, audioLevel: inbound ? inbound.audioLevel : null, sourceLevel: source ? source.audioLevel : null, sentBytes: outbound ? outbound.bytesSent : null, codec: inbound && inbound.codecId && s.get(inbound.codecId) ? s.get(inbound.codecId).mimeType + "/" + s.get(inbound.codecId).clockRate : null };
+}
+
+const $ = (id) => document.getElementById(id);
+const log = (m) => { $("log").textContent = new Date().toISOString().slice(11, 23) + " " + m + "\n" + $("log").textContent; };
+const PUBLIC = "__PUBLIC__" || location.origin;
+window.spike = { results: [], events: [], path: null, hello: null };
+
+async function main() {
+  const room = b64u.enc(crypto.getRandomValues(new Uint8Array(16)));
+  const raw = crypto.getRandomValues(new Uint8Array(32));
+  const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+  const url = PUBLIC + "/m#r=" + room + "&k=" + b64u.enc(raw);
+  window.spike.phoneUrl = url;
+  const qr = qrcode(0, "M"); qr.addData(url); qr.make(); $("qr").innerHTML = qr.createSvgTag(5, 0);
+  $("link").href = url; $("link").textContent = "phone link (same as the QR)";
+
+  const offer = await open(key, room, "offer", await take(location.origin, room, "offer"));
+  $("state").textContent = "Phone found, connecting...";
+  const pc = new RTCPeerConnection({ iceServers: ICE });
+  window.spike.pc = pc;
+  pc.onconnectionstatechange = () => { log("pc " + pc.connectionState); $("state").textContent = "Connection: " + pc.connectionState; };
+
+  // Audio: remote track -> 16 kHz AudioContext -> worklet -> Float32 chunks (in the app this goes to Rust)
+  const ctx = new AudioContext({ sampleRate: 16000 });
+  await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([
+    "class Tap extends AudioWorkletProcessor{process(i){const c=i[0]&&i[0][0];if(c)this.port.postMessage(c.slice(0));return true}};registerProcessor('tap',Tap)"], { type: "text/javascript" })));
+  let chunks = null, startedAt = 0, firstAudioAt = 0, peak = 0;
+  pc.ontrack = (e) => {
+    const el = new Audio(); el.muted = true; el.srcObject = e.streams[0] || new MediaStream([e.track]); el.play().catch(() => {});
+    const src = ctx.createMediaStreamSource(new MediaStream([e.track]));
+    const tap = new AudioWorkletNode(ctx, "tap");
+    tap.port.onmessage = (m) => { for (const v of m.data) peak = Math.max(peak, Math.abs(v)); if (chunks) { chunks.push(m.data); if (!firstAudioAt && m.data.some((v) => Math.abs(v) > 0.01)) firstAudioAt = performance.now(); } };
+    src.connect(tap); log("audio track received, context " + ctx.sampleRate + " Hz");
+  };
+  pc.ondatachannel = (e) => {
+    const dc = e.channel;
+    dc.onmessage = async (ev) => {
+      const m = JSON.parse(ev.data);
+      if (m.t === "hello") { window.spike.hello = m; log("phone mic settings " + JSON.stringify(m.settings)); }
+      else if (m.t === "path") { const d = await pathInfo(pc); window.spike.path = { phone: m, desk: d, peak }; $("state").textContent = "Connected: " + d.path + ", rtt " + m.rttMs + " ms, jitter buffer " + d.jitterBufferMs + " ms, " + d.codec; }
+      else if (m.t === "event") { window.spike.events.push(m.what); log("phone " + m.what); }
+      else if (m.t === "start") { ctx.resume(); chunks = []; startedAt = performance.now(); firstAudioAt = 0; $("text").textContent = "Listening..."; }
+      else if (m.t === "stop" && chunks) {
+        const n = chunks.reduce((a, c) => a + c.length, 0); const pcm = new Float32Array(n); let o = 0;
+        for (const c of chunks) { pcm.set(c, o); o += c.length; } chunks = null;
+        const stopAt = performance.now();
+        $("text").textContent = "Transcribing...";
+        const r = await (await fetch("/transcribe", { method: "POST", body: pcm.buffer })).json();
+        r.stopToTextMs = Math.round(performance.now() - stopAt);
+        r.firstSpeechAfterStartMs = firstAudioAt ? Math.round(firstAudioAt - startedAt) : null;
+        window.spike.results.push(r);
+        $("text").textContent = r.text.trim() || "(no speech heard)";
+        log("utterance " + r.seconds + " s, engine " + r.engine_ms + " ms, stop->text " + r.stopToTextMs + " ms");
+        dc.send(JSON.stringify({ t: "text", text: r.text.trim() }));
+      }
+    };
+  };
+  await pc.setRemoteDescription(offer);
+  await pc.setLocalDescription(await pc.createAnswer());
+  await iceDone(pc);
+  await put(location.origin, room, "answer", await seal(key, room, "answer", pc.localDescription));
+}
+main().catch((e) => { $("state").textContent = "Error: " + e.message; log(String(e && e.stack || e)); });
+</script></body></html>
