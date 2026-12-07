@@ -18,9 +18,10 @@ fn name(outcome: &Outcome) -> &'static str {
         Outcome::Changed(_) => "changed",
         Outcome::Live(_) => "live",
         Outcome::Unreported(_) => "unreported",
+        Outcome::Held(_) => "held",
     }
 }
-const VARIANTS: [&str; 12] = [
+const VARIANTS: [&str; 13] = [
     "ignored",
     "refused",
     "start_failed",
@@ -33,6 +34,7 @@ const VARIANTS: [&str; 12] = [
     "changed",
     "live",
     "unreported",
+    "held",
 ];
 
 fn recovery() -> crate::recording::kept::Recovery {
@@ -68,6 +70,23 @@ fn golden() -> Vec<(Outcome, Vec<(&'static str, Value)>)> {
         (
             Outcome::Ignored(Ignored::SecureInput),
             notice("secure_input"),
+        ),
+        (
+            Outcome::Ignored(Ignored::QueueFull { unfinished: 5 }),
+            vec![("queue-full", json!({ "unfinished": 5 }))],
+        ),
+        (
+            Outcome::Held(Held {
+                reason: crate::recording::queue::HeldReason::WindowClosed,
+            }),
+            vec![(
+                "dictation-held",
+                json!({
+                    "generation": 7,
+                    "reason": "window_closed",
+                    "app": { "name": "", "icon_key": null },
+                }),
+            )],
         ),
         (
             Outcome::Refused(Refusal::LicenseCheckFailed),
@@ -331,6 +350,8 @@ fn pill_payloads_carry_only_closed_keys() {
         "expires_in_ms",
         "retry_ready",
         "retry_failed",
+        "unfinished",
+        "app",
     ];
     for (outcome, _) in golden() {
         for (_, payload) in pill_events(Scope::take(7), &outcome) {

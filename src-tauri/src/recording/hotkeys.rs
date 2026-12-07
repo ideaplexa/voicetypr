@@ -60,33 +60,7 @@ fn handle_toggle_mode(app: &tauri::AppHandle, app_state: &AppState, event_state:
     // Starting and must receive the normal queued stop, not another start.
     let (generation, current_state) = app_state.pending_start.current_take(app_state);
     match current_state {
-        RecordingState::Idle | RecordingState::Error => {
-            crate::perf::hotkey_pressed();
-            log::info!("Toggle: Starting recording via hotkey");
-            let app_handle = app.clone();
-            let permit = super::secure_input::StartPermit::capture(app);
-            tauri::async_runtime::spawn(async move {
-                if !permit.is_current(&app_handle) {
-                    return;
-                }
-                let recorder_state = app_handle.state::<RecorderState>();
-                match start_recording_with_permit(app_handle.clone(), recorder_state, None, permit)
-                    .await
-                {
-                    Ok(_) => log::info!("Toggle: Recording started successfully"),
-                    Err(e) => {
-                        log::error!("Toggle: Error starting recording: {}", e);
-                        update_recording_state(&app_handle, RecordingState::Error, Some(e));
-                        crate::outcome::present_now(
-                            &app_handle,
-                            crate::outcome::Outcome::Unreported(
-                                crate::outcome::Unreported::StartError,
-                            ),
-                        );
-                    }
-                }
-            });
-        }
+        RecordingState::Idle | RecordingState::Error => spawn_toggle_start(app, false),
         RecordingState::Starting | RecordingState::Recording
             if hotkey_stop_needs_dispatch(
                 current_state,
@@ -117,13 +91,79 @@ fn handle_toggle_mode(app: &tauri::AppHandle, app_state: &AppState, event_state:
             log::info!("Toggle: stop requested while starting; will stop after start completes");
         }
         RecordingState::Stopping | RecordingState::Transcribing => {
-            crate::outcome::present_now(
-                app,
-                crate::outcome::Outcome::Ignored(crate::outcome::Ignored::StillFinishing),
-            );
+            if let Some(after_mic) = start_while_finishing(app, app_state) {
+                spawn_toggle_start(app, after_mic);
+            }
         }
         _ => log::debug!("Toggle: Ignoring hotkey in state {:?}", current_state),
     }
+}
+
+/// A start pressed while earlier takes finish: admitted into the dictation
+/// queue (after the mic frees when it is still stopping), or refused with the
+/// reason. Returns whether the start must wait for the mic.
+fn start_while_finishing(app: &tauri::AppHandle, app_state: &AppState) -> Option<bool> {
+    use crate::outcome::{Ignored, Outcome};
+    use crate::recording::queue::Press;
+    match crate::recording::queue::press_while_finishing(app_state) {
+        Press::Start => Some(false),
+        Press::StartWhenMicFree => Some(true),
+        Press::Full(unfinished) => {
+            crate::outcome::present_now(app, Outcome::Ignored(Ignored::QueueFull { unfinished }));
+            None
+        }
+        Press::StillFinishing => {
+            crate::outcome::present_now(app, Outcome::Ignored(Ignored::StillFinishing));
+            None
+        }
+    }
+}
+
+fn spawn_toggle_start(app: &tauri::AppHandle, after_mic: bool) {
+    crate::perf::hotkey_pressed();
+    log::info!("Toggle: Starting recording via hotkey");
+    let app_handle = app.clone();
+    let permit = super::secure_input::StartPermit::capture(app);
+    tauri::async_runtime::spawn(async move {
+        if after_mic && !mic_freed(&app_handle).await {
+            return;
+        }
+        if !permit.is_current(&app_handle) {
+            return;
+        }
+        let recorder_state = app_handle.state::<RecorderState>();
+        match start_recording_with_permit(app_handle.clone(), recorder_state, None, permit).await {
+            Ok(_) => log::info!("Toggle: Recording started successfully"),
+            Err(e) => {
+                log::error!("Toggle: Error starting recording: {}", e);
+                start_failed(&app_handle, e);
+            }
+        }
+    });
+}
+
+/// A press while the mic stops is deferred until its stream drops, never lost.
+async fn mic_freed(app: &tauri::AppHandle) -> bool {
+    if crate::recording::queue::wait_until_mic_free(app).await {
+        return true;
+    }
+    crate::outcome::present_now(
+        app,
+        crate::outcome::Outcome::Ignored(crate::outcome::Ignored::StillFinishing),
+    );
+    false
+}
+
+/// A start that failed before it began a take leaves an older take's
+/// transcribing state alone.
+fn start_failed(app: &tauri::AppHandle, error: String) {
+    if get_recording_state(app) != RecordingState::Transcribing {
+        update_recording_state(app, RecordingState::Error, Some(error));
+    }
+    crate::outcome::present_now(
+        app,
+        crate::outcome::Outcome::Unreported(crate::outcome::Unreported::StartError),
+    );
 }
 
 const TOGGLE_WINDOW: std::time::Duration = std::time::Duration::from_millis(300);
@@ -481,12 +521,22 @@ fn handle_ptt_mode(
                 return;
             }
 
-            if matches!(current_state, RecordingState::Idle | RecordingState::Error) {
+            let after_mic = match current_state {
+                RecordingState::Idle | RecordingState::Error => Some(false),
+                RecordingState::Stopping | RecordingState::Transcribing => {
+                    start_while_finishing(app, app_state)
+                }
+                _ => None,
+            };
+            if let Some(after_mic) = after_mic {
                 crate::perf::hotkey_pressed();
                 log::info!("PTT: Starting recording");
                 let app_handle = app.clone();
                 let permit = super::secure_input::StartPermit::capture(app).for_hold(admitted_at);
                 tauri::async_runtime::spawn(async move {
+                    if after_mic && !mic_freed(&app_handle).await {
+                        return;
+                    }
                     if !permit.is_current(&app_handle) {
                         return;
                     }
@@ -502,17 +552,13 @@ fn handle_ptt_mode(
                         Ok(_) => log::info!("PTT: Recording started successfully"),
                         Err(e) if e == PTT_START_ABORTED_AFTER_RELEASE => {
                             log::info!("PTT: Recording start cancelled after key release");
-                            update_recording_state(&app_handle, RecordingState::Idle, None);
+                            if get_recording_state(&app_handle) != RecordingState::Transcribing {
+                                update_recording_state(&app_handle, RecordingState::Idle, None);
+                            }
                         }
                         Err(e) => {
                             log::error!("PTT: Error starting recording: {}", e);
-                            update_recording_state(&app_handle, RecordingState::Error, Some(e));
-                            crate::outcome::present_now(
-                                &app_handle,
-                                crate::outcome::Outcome::Unreported(
-                                    crate::outcome::Unreported::StartError,
-                                ),
-                            );
+                            start_failed(&app_handle, e);
                         }
                     }
                 });

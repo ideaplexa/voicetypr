@@ -229,8 +229,9 @@ pub(crate) async fn copy_dictation_text_to_clipboard(
         let state = app.state::<crate::AppState>();
         let mut clipboard = Clipboard::new().map_err(|_| "Clipboard unavailable".to_string())?;
         let current = || {
+            // This take's own token: a newer take's cancel never discards it.
             if crate::commands::audio::delivery_aborted(
-                state.is_cancellation_requested(),
+                state.cancellation_for(generation).is_cancelled(),
                 generation,
             ) {
                 Err("Dictation discarded".to_string())
@@ -416,7 +417,9 @@ fn insert_via_clipboard(
     let current = || {
         if let (Some(app), Some(generation)) = (&check_app, dictation_generation) {
             if crate::commands::audio::delivery_aborted(
-                app.state::<crate::AppState>().is_cancellation_requested(),
+                app.state::<crate::AppState>()
+                    .cancellation_for(generation)
+                    .is_cancelled(),
                 generation,
             ) {
                 return Err("Dictation discarded".to_string());

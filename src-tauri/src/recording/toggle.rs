@@ -35,7 +35,18 @@ pub(crate) fn route(state: &AppState) -> ToggleRoute {
     match state.get_current_state() {
         RecordingState::Idle | RecordingState::Error => ToggleRoute::Start,
         RecordingState::Starting | RecordingState::Recording => ToggleRoute::Stop,
-        RecordingState::Stopping | RecordingState::Transcribing => ToggleRoute::Finishing,
+        // A take that is finishing leaves room for the next one while the
+        // dictation queue has some.
+        RecordingState::Stopping | RecordingState::Transcribing => {
+            match super::queue::press_while_finishing(state) {
+                super::queue::Press::Start | super::queue::Press::StartWhenMicFree => {
+                    ToggleRoute::Start
+                }
+                super::queue::Press::Full(_) | super::queue::Press::StillFinishing => {
+                    ToggleRoute::Finishing
+                }
+            }
+        }
     }
 }
 
@@ -46,6 +57,15 @@ pub(crate) async fn toggle_recording<R: RecordingRuntime>(
     let route = route(&app.state::<AppState>());
     match route {
         ToggleRoute::Start => {
+            if app.state::<AppState>().get_current_state() == RecordingState::Stopping
+                && !super::queue::wait_until_mic_free(&app).await
+            {
+                crate::outcome::present_now(
+                    &app,
+                    crate::outcome::Outcome::Ignored(crate::outcome::Ignored::StillFinishing),
+                );
+                return Ok(ToggleRoute::Finishing);
+            }
             let started = crate::commands::audio::start_recording(
                 app.clone(),
                 app.state::<crate::commands::audio::RecorderState>(),
@@ -64,10 +84,13 @@ pub(crate) async fn toggle_recording<R: RecordingRuntime>(
             .await?;
         }
         ToggleRoute::Finishing => {
-            crate::outcome::present_now(
-                &app,
-                crate::outcome::Outcome::Ignored(crate::outcome::Ignored::StillFinishing),
-            );
+            let ignored = match super::queue::press_while_finishing(&app.state::<AppState>()) {
+                super::queue::Press::Full(unfinished) => {
+                    crate::outcome::Ignored::QueueFull { unfinished }
+                }
+                _ => crate::outcome::Ignored::StillFinishing,
+            };
+            crate::outcome::present_now(&app, crate::outcome::Outcome::Ignored(ignored));
         }
         ToggleRoute::CancelledPendingStart | ToggleRoute::NoChange => {}
     }

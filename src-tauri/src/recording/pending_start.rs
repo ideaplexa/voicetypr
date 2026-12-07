@@ -206,6 +206,16 @@ impl StartRequests {
         )
     }
 
+    /// Runs `work` while this take's result is still wanted: it is in the
+    /// dictation queue or is the current take. Serialized with publication.
+    pub(crate) fn with_live<T>(&self, generation: u64, work: impl FnOnce() -> T) -> Option<T> {
+        let _requests = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if crate::recording::take::abandoned(generation) {
+            return None;
+        }
+        Some(work())
+    }
+
     pub(crate) fn with_current<T>(&self, generation: u64, work: impl FnOnce() -> T) -> Option<T> {
         let _requests = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if audio::recording_generation_is_stale(generation) {
@@ -272,12 +282,10 @@ impl StartRequest<'_> {
             }
             // A new start supersedes an in-flight kept retry, settling its phase.
             super::kept::cancel_active_retry_owned(app);
-            // Only a settled phase admits Starting; check before the take changes
-            // so a busy take is never made stale by a start that loses.
-            if !matches!(
-                state.get_current_state(),
-                RecordingState::Idle | RecordingState::Error
-            ) {
+            // Only a settled mic admits Starting, and only while the dictation
+            // queue has room; check before the take changes so a busy take is
+            // never made stale by a start that loses.
+            if !super::queue::admits_publication(&state) {
                 return Ok(None);
             }
             if state.get_current_state() == RecordingState::Error {
@@ -323,8 +331,10 @@ impl StartRequest<'_> {
                 "start_source",
                 serde_json::json!(source.telemetry_label()),
             );
-            // Only this owned request replaces the older take's cancellation.
+            // Only this owned request replaces the mic's cancellation; the
+            // take's record keeps its own token from here on.
             state.begin_take_cancellation(generation);
+            super::queue::claim(&state, generation, state.cancellation_for(generation));
             audio::clear_pending_stop_after_start(&state);
             let interrupt = state.capture_interrupts.begin(generation);
             // Native hint capture is dispatched after the early island is scheduled.

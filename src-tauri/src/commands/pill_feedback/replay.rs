@@ -12,6 +12,7 @@ pub(super) fn produces_ui(event: &str) -> bool {
             | "dictation-note-withdraw"
             | "kept-dictation-expired"
             | "paste-retire"
+            | "take-queue"
     )
 }
 
@@ -76,10 +77,14 @@ pub(super) fn revalidate(
             // Do not restart the original TTL when the renderer was slow to boot.
             payload = live.clone();
         } else {
-            if payload["generation"]
-                .as_u64()
-                .is_some_and(|queued_generation| queued_generation != generation)
-            {
+            if payload["generation"].as_u64().is_some_and(|queued_generation| {
+                queued_generation != generation
+                    // An older take still in the queue keeps its own events, and a
+                    // held take its Paste here card.
+                    && !crate::recording::queue::is_alive(queued_generation)
+                    && !(event == "dictation-held"
+                        && crate::recording::queue::held_app(queued_generation).is_some())
+            }) {
                 // A newer take owns the island, but a successful paste still
                 // retires an older Copied card without showing its own result.
                 if event == "paste-outcome" && payload["outcome"] == "pasted" {

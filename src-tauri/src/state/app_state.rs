@@ -44,7 +44,10 @@ pub struct AppState {
     pub(crate) current_recording_path: super::capture_slot::CaptureSlot<PathBuf>,
     pub(crate) capture_files:
         super::capture_slot::CaptureSlot<crate::recording::storage::CaptureFiles>,
-    pub transcription_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    /// Who owns the takes this state starts, in the dictation queue.
+    pub(crate) take_owner: u64,
+    /// How many takes may be unfinished before a start is refused.
+    pub(crate) take_limit: usize,
     pub recording_mode: Arc<Mutex<RecordingMode>>,
     pub pointer_recording: AtomicBool,
     pub ptt_key_held: Arc<AtomicBool>,
@@ -75,8 +78,6 @@ pub struct AppState {
     pub pill_event_queue: Arc<Mutex<Vec<QueuedPillEvent>>>,
     pub(crate) last_toggle_press: Arc<Mutex<crate::recording::hotkeys::LastTogglePress>>,
     pub last_escape_press: Arc<Mutex<Option<crate::recording::escape_handler::EscapePress>>>,
-    pub recording_app_context: Arc<Mutex<Option<ContextHint>>>,
-    recording_app_context_take: Mutex<Option<TakeId>>,
     pub recording_live_preview: AtomicBool,
 }
 
@@ -93,7 +94,8 @@ impl AppState {
             pending_start: Default::default(),
             current_recording_path: Default::default(),
             capture_files: Default::default(),
-            transcription_task: Arc::new(Mutex::new(None)),
+            take_owner: crate::recording::queue::next_owner(),
+            take_limit: crate::recording::queue::configured_limit(),
             recording_mode: Arc::new(Mutex::new(RecordingMode::Toggle)),
             pointer_recording: AtomicBool::new(false),
             ptt_key_held: Arc::new(AtomicBool::new(false)),
@@ -118,10 +120,15 @@ impl AppState {
             pill_event_queue: Arc::new(Mutex::new(Vec::new())),
             last_toggle_press: Arc::new(Mutex::new(None)),
             last_escape_press: Arc::new(Mutex::new(None)),
-            recording_app_context: Arc::new(Mutex::new(None)),
-            recording_app_context_take: Mutex::new(None),
             recording_live_preview: AtomicBool::new(false),
         }
+    }
+
+    /// A state whose queue admits `limit` unfinished takes.
+    #[cfg(test)]
+    pub(crate) fn with_take_limit(mut self, limit: usize) -> Self {
+        self.take_limit = limit;
+        self
     }
 
     pub fn set_window_manager(&self, manager: WindowManager) {
@@ -144,28 +151,17 @@ impl AppState {
     pub fn set_recording_app_context(&self, hint: ContextHint) {
         self.set_recording_app_context_for(crate::commands::audio::current_take(), hint);
     }
-    /// Lock order: context, then its owning take.
+    /// The start hint lives on its take's own record.
     pub(crate) fn set_recording_app_context_for(&self, take: TakeId, hint: ContextHint) {
-        if let Ok(mut guard) = self.recording_app_context.lock() {
-            *guard = Some(hint);
-            *self
-                .recording_app_context_take
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = Some(take);
-        }
+        crate::recording::queue::set_hint(take.generation(), hint);
     }
     /// Consume the hint only when `take` owns it; another take's hint stays.
     pub(crate) fn take_recording_app_context_for(&self, take: TakeId) -> Option<ContextHint> {
-        let mut guard = self.recording_app_context.lock().ok()?;
-        let mut owner = self
-            .recording_app_context_take
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if *owner != Some(take) {
-            return None;
-        }
-        *owner = None;
-        guard.take()
+        crate::recording::queue::take_hint(take.generation())
+    }
+    /// The hint the take holds, without consuming it.
+    pub(crate) fn recording_app_context_for(&self, take: TakeId) -> Option<ContextHint> {
+        crate::recording::queue::hint(take.generation())
     }
     pub fn capture_recording_app_context(&self, capture: impl FnOnce() -> Option<ContextHint>) {
         let _ = self.take_recording_app_context();
@@ -174,10 +170,7 @@ impl AppState {
         }
     }
     pub fn take_recording_app_context(&self) -> Option<ContextHint> {
-        self.recording_app_context
-            .lock()
-            .ok()
-            .and_then(|mut guard| guard.take())
+        self.take_recording_app_context_for(crate::commands::audio::current_take())
     }
 
     pub fn transition_recording_state(&self, new_state: RecordingState) -> Result<(), String> {
@@ -203,8 +196,15 @@ impl AppState {
     /// The token a take's engines and watchdog hold. A stale take gets an
     /// already-cancelled token of its own.
     pub(crate) fn cancellation_for(&self, generation: u64) -> CancellationToken {
+        // A take in the queue holds its own token; a newer take never replaces it.
+        if let Some(own) = crate::recording::queue::cancellation(self, generation) {
+            return own;
+        }
         let current = self.take_cancellation();
-        if current.0 != generation && crate::recording::take::abandoned(generation) {
+        if current.0 != generation
+            && !crate::recording::queue::owns_alive(self, generation)
+            && crate::commands::audio::recording_generation_is_stale(generation)
+        {
             let stale = CancellationToken::new();
             stale.cancel();
             return stale;

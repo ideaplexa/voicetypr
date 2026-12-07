@@ -1,0 +1,326 @@
+//! The dictation queue's rules, each as a user would see it fail.
+use super::*;
+use crate::commands::audio::begin_recording_generation;
+use crate::insertion::voice_keys::Focus;
+use std::time::Duration;
+use tauri::test::MockRuntime;
+
+type App = tauri::App<MockRuntime>;
+
+/// The pill's feedback path reads the settings store, so the app has one, in
+/// a folder of its own.
+fn app(limit: usize) -> App {
+    static ROOT: std::sync::LazyLock<tempfile::TempDir> =
+        std::sync::LazyLock::new(|| tempfile::tempdir().unwrap());
+    let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+    context.config_mut().identifier = ROOT.path().to_str().unwrap().into();
+    tauri::test::mock_builder()
+        .plugin(tauri_plugin_store::Builder::default().build())
+        .manage(AppState::new().with_take_limit(limit))
+        .build(context)
+        .unwrap()
+}
+
+/// A take started and stopped the way the hotkey does it: begun, claimed by
+/// this app's start, then off the mic and into the queue. Done under one lock,
+/// so another test's start cannot retire it in between.
+fn stopped_take(app: &App) -> (u64, Ticket) {
+    let generation = begin_recording_generation();
+    let state = app.state::<AppState>();
+    state.begin_take_cancellation(generation);
+    let token = state.cancellation_for(generation);
+    {
+        let mut queue = queue();
+        let record = queue.takes.entry(generation).or_default();
+        record.owner = state.take_owner;
+        record.cancellation = Some(token);
+        record.phase = Phase::Waiting;
+    }
+    let ticket = Ticket {
+        generation,
+        notify: Box::new(|| {}),
+    };
+    (generation, ticket)
+}
+
+async fn settles_within<F: std::future::Future>(future: F) -> Option<F::Output> {
+    tokio::time::timeout(Duration::from_millis(400), future).await.ok()
+}
+
+fn record(phase: Phase, owner: u64) -> Record {
+    Record {
+        owner,
+        phase,
+        ..Record::default()
+    }
+}
+
+#[tokio::test]
+async fn a_newer_take_that_transcribes_first_still_lands_after_the_older_one() {
+    let app = app(MAX_LIMIT);
+    let (older, older_ticket) = stopped_take(&app);
+    let (newer, _newer_ticket) = stopped_take(&app);
+    // The newer take is transcribed first (a cloud engine, say).
+    set_phase(app.handle(), newer, Phase::Transcribing);
+    let handle = app.handle().clone();
+    let landing = tokio::spawn(async move { wait_to_land(&handle, newer, Landing::Text).await });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(!landing.is_finished(), "the newer take landed before the older one");
+    assert!(is_alive(older));
+    drop(older_ticket); // The older take is delivered.
+    assert_eq!(settles_within(landing).await.map(Result::unwrap), Some(true));
+}
+
+#[tokio::test]
+async fn takes_transcribe_one_at_a_time_in_start_order() {
+    let app = app(MAX_LIMIT);
+    let (older, _older_ticket) = stopped_take(&app);
+    let (newer, _newer_ticket) = stopped_take(&app);
+    assert!(wait_to_transcribe(app.handle(), older).await);
+    let handle = app.handle().clone();
+    let second = tokio::spawn(async move { wait_to_transcribe(&handle, newer).await });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(!second.is_finished(), "two takes transcribed at once");
+    // Older text is ready (it now waits only to land): the newer take may go.
+    set_phase(app.handle(), older, Phase::Ready);
+    assert_eq!(settles_within(second).await.map(Result::unwrap), Some(true));
+}
+
+#[test]
+fn a_start_is_refused_once_five_takes_are_unfinished_and_says_how_many() {
+    let mut queue = Queue::default();
+    for generation in 1..=4 {
+        queue.takes.insert(generation, record(Phase::Waiting, 9));
+    }
+    assert_eq!(admission_at(&queue, 9, MAX_LIMIT), Admission::Open);
+    queue.takes.insert(5, record(Phase::Transcribing, 9));
+    assert_eq!(admission_at(&queue, 9, MAX_LIMIT), Admission::Full(5));
+    // Another app state's takes and a take on the mic never count.
+    queue.takes.insert(6, record(Phase::Waiting, 10));
+    queue.takes.insert(7, record(Phase::Recording, 9));
+    assert_eq!(admission_at(&queue, 9, MAX_LIMIT), Admission::Full(5));
+    // The outcome names the count for "N dictations still finishing".
+    let outcome = crate::outcome::Outcome::Ignored(crate::outcome::Ignored::QueueFull {
+        unfinished: 5,
+    });
+    assert!(matches!(
+        outcome,
+        crate::outcome::Outcome::Ignored(crate::outcome::Ignored::QueueFull { unfinished: 5 })
+    ));
+}
+
+#[test]
+fn the_shipped_limit_refuses_a_start_while_one_take_is_transcribing() {
+    assert_eq!(SHIPPED_LIMIT, 1);
+    assert_eq!(parse_limit(None), 1);
+    assert_eq!(parse_limit(Some("3")), 3);
+    assert_eq!(parse_limit(Some("9")), MAX_LIMIT);
+    assert_eq!(parse_limit(Some("0")), 1);
+    assert_eq!(parse_limit(Some("many")), 1);
+    let mut queue = Queue::default();
+    queue.takes.insert(1, record(Phase::Transcribing, 9));
+    assert_eq!(admission_at(&queue, 9, SHIPPED_LIMIT), Admission::Full(1));
+    assert_eq!(
+        press_at(&queue, 9, SHIPPED_LIMIT, RecordingState::Transcribing, 1),
+        Press::Full(1)
+    );
+    assert_eq!(
+        press_at(&queue, 9, MAX_LIMIT, RecordingState::Transcribing, 1),
+        Press::Start
+    );
+    assert_eq!(
+        press_at(&queue, 9, MAX_LIMIT, RecordingState::Stopping, 1),
+        Press::StartWhenMicFree
+    );
+    // Finishing work the queue does not own (a kept retry) is refused as before.
+    assert_eq!(
+        press_at(&Queue::default(), 9, MAX_LIMIT, RecordingState::Transcribing, 1),
+        Press::StillFinishing
+    );
+}
+
+#[test]
+fn cancelling_a_waiting_take_lets_the_takes_behind_it_go_on() {
+    let mut queue = Queue::default();
+    for generation in [1, 2, 3] {
+        queue.takes.insert(generation, record(Phase::Waiting, 9));
+    }
+    queue.set_phase(1, Phase::Transcribing);
+    assert!(queue.cancel(9, 2).is_some());
+    assert!(!queue.alive(2));
+    assert_eq!(queue.transcribe_turn(2), Turn::Gone);
+    // Take 3 waits only for take 1 now.
+    assert_eq!(queue.transcribe_turn(3), Turn::Wait);
+    queue.set_phase(1, Phase::Ready);
+    assert_eq!(queue.transcribe_turn(3), Turn::Go);
+    assert_eq!(queue.land_turn(3), Turn::Wait);
+    queue.settle(1, false);
+    assert_eq!(queue.land_turn(3), Turn::Go);
+    assert_eq!(queue.rows(9).iter().map(|r| r.generation).collect::<Vec<_>>(), [3]);
+    // A take already pasting cannot be cancelled into a half-delivered state.
+    queue.set_phase(3, Phase::Delivering);
+    assert!(queue.cancel(9, 3).is_none());
+}
+
+#[test]
+fn escape_cancels_the_take_on_the_mic_first_then_the_newest_waiting_take() {
+    let mut queue = Queue::default();
+    queue.takes.insert(1, record(Phase::Transcribing, 9));
+    queue.takes.insert(2, record(Phase::Waiting, 9));
+    queue.takes.insert(3, record(Phase::Recording, 9));
+    assert_eq!(
+        escape_target_at(&queue, 9, RecordingState::Recording, 3),
+        EscapeTarget::Current
+    );
+    // Take 3 was cancelled; nothing is on the mic.
+    queue.takes.remove(&3);
+    assert_eq!(
+        escape_target_at(&queue, 9, RecordingState::Idle, 3),
+        EscapeTarget::Queued(2)
+    );
+    // The newest take itself is transcribing: the ordinary cancel.
+    assert_eq!(
+        escape_target_at(&queue, 9, RecordingState::Transcribing, 2),
+        EscapeTarget::Current
+    );
+    queue.cancel(9, 2);
+    queue.cancel(9, 1);
+    assert_eq!(
+        escape_target_at(&queue, 9, RecordingState::Idle, 3),
+        EscapeTarget::Nothing
+    );
+}
+
+#[tokio::test]
+async fn every_way_a_take_ends_takes_it_out_of_the_queue() {
+    let app = app(MAX_LIMIT);
+    let state = app.state::<AppState>();
+    // An error: the task returns early, dropping its ticket.
+    let (failed, ticket) = stopped_take(&app);
+    let task = tokio::spawn(async move {
+        let _ticket = ticket;
+        Err::<(), &str>("engine failed")
+    });
+    let _ = task.await;
+    assert!(!is_alive(failed));
+    // Kept: the task hands its audio off and finishes normally.
+    let (kept, ticket) = stopped_take(&app);
+    tokio::spawn(async move { drop(ticket) }).await.unwrap();
+    assert!(!is_alive(kept));
+    // Cancel: a row's × aborts the take's tracked task mid-wait.
+    let (cancelled, ticket) = stopped_take(&app);
+    let task = tokio::spawn(async move {
+        let _ticket = ticket;
+        std::future::pending::<()>().await;
+    });
+    track_task(cancelled, task).unwrap();
+    assert!(cancel(app.handle(), cancelled));
+    assert!(state.is_take_cancelled(cancelled));
+    for _ in 0..50 {
+        if queue().takes.get(&cancelled).is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!is_alive(cancelled));
+    assert_eq!(admission(&state), Admission::Open);
+    assert!(!has_unfinished(&state));
+}
+
+#[tokio::test]
+async fn an_older_takes_cancellation_is_never_a_newer_takes() {
+    let app = app(MAX_LIMIT);
+    let state = app.state::<AppState>();
+    let (older, _older_ticket) = stopped_take(&app);
+    let newer = begin_recording_generation();
+    state.begin_take_cancellation(newer);
+    claim(&state, newer, state.cancellation_for(newer));
+    // The newer take on the mic is cancelled: the older take still lands.
+    state.request_cancellation();
+    assert!(state.is_take_cancelled(newer));
+    assert!(!state.is_take_cancelled(older));
+    assert!(!crate::recording::take::abandoned(older));
+    // The older take is cancelled from its row: the newer take is untouched.
+    let fresh = begin_recording_generation();
+    state.begin_take_cancellation(fresh);
+    claim(&state, fresh, state.cancellation_for(fresh));
+    assert!(cancel(app.handle(), older));
+    assert!(state.is_take_cancelled(older));
+    assert!(!state.is_take_cancelled(fresh));
+}
+
+#[test]
+fn the_newest_take_keeps_todays_delivery_wherever_focus_is() {
+    let started = Focus::new(7, "1");
+    let elsewhere = Focus::new(8, "2");
+    assert_eq!(
+        verdict(true, Some(&started), Some(&elsewhere), |_| false),
+        Verdict::Paste
+    );
+    assert_eq!(verdict(true, None, None, |_| false), Verdict::Paste);
+}
+
+#[test]
+fn an_older_take_pastes_only_into_the_window_it_started_in() {
+    let started = Focus::new(7, "1");
+    // Same app and window in front: paste as today.
+    assert_eq!(
+        verdict(false, Some(&started), Some(&Focus::new(7, "1")), |_| true),
+        Verdict::Paste
+    );
+    // Its window was closed.
+    assert_eq!(
+        verdict(false, Some(&started), Some(&Focus::new(8, "2")), |_| false),
+        Verdict::Hold(HeldReason::WindowClosed)
+    );
+    // Its window exists but another window of the same app is in front.
+    assert_eq!(
+        verdict(false, Some(&started), Some(&Focus::new(7, "3")), |_| true),
+        Verdict::Hold(HeldReason::NotInFront)
+    );
+    // Nothing known about where it started: never pasted on a guess.
+    assert_eq!(
+        verdict(false, None, Some(&Focus::new(7, "1")), |_| true),
+        Verdict::Hold(HeldReason::NotInFront)
+    );
+}
+
+#[test]
+fn a_held_take_keeps_its_text_until_it_is_pasted_or_closed() {
+    held().insert(
+        u64::MAX - 3,
+        HeldText {
+            text: "first".into(),
+            app_name: "Notes".into(),
+            icon_key: None,
+        },
+    );
+    held().insert(
+        u64::MAX - 2,
+        HeldText {
+            text: "second".into(),
+            app_name: "Mail".into(),
+            icon_key: None,
+        },
+    );
+    assert_eq!(held_app(u64::MAX - 3).map(|(name, _)| name), Some("Notes".into()));
+    // Two cards never fight over one clipboard: each keeps its own text.
+    assert_eq!(take_held(u64::MAX - 2).as_deref(), Some("second"));
+    assert_eq!(take_held(u64::MAX - 3).as_deref(), Some("first"));
+    assert_eq!(take_held(u64::MAX - 3), None);
+}
+
+#[tokio::test]
+async fn a_newer_take_that_begins_never_retires_an_older_take_still_finishing() {
+    let app = app(MAX_LIMIT);
+    let (older, _ticket) = stopped_take(&app);
+    let state = app.state::<AppState>();
+    let token = state.cancellation_for(older);
+    let newer = begin_recording_generation();
+    assert!(is_alive(older));
+    assert!(!crate::recording::take::abandoned(older));
+    assert!(!token.is_cancelled());
+    // A take that never reached a stop is retired by the next take, as before.
+    begin_recording_generation();
+    assert!(crate::recording::take::abandoned(newer));
+}

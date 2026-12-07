@@ -68,8 +68,9 @@ impl From<String> for CommandError {
     }
 }
 
+/// The front app and window: a process id and a window id, never a title.
 #[derive(Clone, PartialEq, Eq)]
-struct Focus {
+pub(crate) struct Focus {
     process_id: u64,
     window_id: String,
 }
@@ -82,13 +83,60 @@ struct LastInsertion {
 
 static LAST_INSERTION: Mutex<Option<LastInsertion>> = Mutex::new(None);
 
-fn frontmost() -> Option<Focus> {
+#[cfg(test)]
+impl Focus {
+    pub(crate) fn new(process_id: u64, window_id: &str) -> Self {
+        Self {
+            process_id,
+            window_id: window_id.into(),
+        }
+    }
+}
+
+pub(crate) fn frontmost() -> Option<Focus> {
     active_win_pos_rs::get_active_window()
         .ok()
         .map(|window| Focus {
             process_id: window.process_id,
             window_id: window.window_id,
         })
+}
+
+/// Whether the window `focus` names still exists (it may be behind others).
+/// Unknown platforms answer no, so nothing is pasted on a guess.
+#[cfg(target_os = "macos")]
+pub(crate) fn window_exists(focus: &Focus) -> bool {
+    use core_graphics::window::{copy_window_info, kCGWindowListOptionIncludingWindow};
+    let Ok(id) = focus.window_id.parse::<u32>() else {
+        return false;
+    };
+    copy_window_info(kCGWindowListOptionIncludingWindow, id).is_some_and(|list| list.len() > 0)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn window_exists(focus: &Focus) -> bool {
+    use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::IsWindow};
+    let Some(raw) = parse_hwnd(&focus.window_id) else {
+        return false;
+    };
+    // SAFETY: IsWindow only reads whether the handle names a live window.
+    unsafe { IsWindow(Some(HWND(raw as *mut core::ffi::c_void))) }.as_bool()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub(crate) fn window_exists(_focus: &Focus) -> bool {
+    false
+}
+
+/// active-win-pos-rs writes a window handle as `HWND(<number>)`.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn parse_hwnd(window_id: &str) -> Option<isize> {
+    window_id
+        .strip_prefix("HWND(")?
+        .strip_suffix(')')?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// The front window and key-down count right before a paste.
@@ -376,6 +424,13 @@ mod tests {
             check_record(Some(&last), false, 40, soon, same),
             Err(SkipReason::NotWatching)
         );
+    }
+
+    #[test]
+    fn a_window_handle_is_read_back_from_its_debug_text() {
+        assert_eq!(parse_hwnd("HWND(132456)"), Some(132456));
+        assert_eq!(parse_hwnd("HWND(-7)"), Some(-7));
+        assert_eq!(parse_hwnd("1234"), None);
     }
 
     #[test]
