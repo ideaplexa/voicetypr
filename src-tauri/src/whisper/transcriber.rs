@@ -223,6 +223,17 @@ impl Transcriber {
             format!("Failed to load model: {}", e)
         })?;
 
+        #[cfg(target_os = "windows")]
+        {
+            static SYSTEM_INFO: std::sync::Once = std::sync::Once::new();
+            SYSTEM_INFO.call_once(|| {
+                eprintln!(
+                    "[MOI-1322] whisper system_info: {}",
+                    whisper_rs::print_system_info()
+                );
+            });
+        }
+
         let backend_type = "CPU";
 
         let cpu_time = cpu_start.elapsed().as_millis();
@@ -646,6 +657,13 @@ impl Transcriber {
             log::info!("[PERFORMANCE] Using {} threads for transcription", t);
             t
         };
+
+        let threads = std::env::var("VOICETYPR_WHISPER_THREADS")
+            .ok()
+            .and_then(|value| value.trim().parse::<i32>().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(threads);
+        eprintln!("[MOI-1322] whisper n_threads={threads} logical={hw}");
 
         params.set_n_threads(threads);
 

@@ -10,7 +10,16 @@ name: Windows measure build
 # Runs from the Actions tab ("Run workflow") and on pull requests that change it.
 
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: "MOI-1322 build variant"
+        type: choice
+        default: baseline
+        options:
+          - baseline
+          - no-openmp
+          - msvc-opt
   pull_request:
     paths:
       - .github/workflows/windows-measure.yml
@@ -19,7 +28,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-measure-${{ github.ref }}
+  group: windows-measure-${{ github.ref }}-${{ inputs.variant || 'baseline' }}
   cancel-in-progress: true
 
 jobs:
@@ -30,6 +39,7 @@ jobs:
       CARGO_TARGET_DIR: D:\b\app
       VULKAN_RUNTIME_VERSION: 1.3.296.0
       MEASURE_ID: com.ideaplexa.voicetypr.measure
+      VARIANT: ${{ inputs.variant || 'baseline' }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -37,6 +47,27 @@ jobs:
 
       - name: Set GGML CPU baseline
         uses: ./.github/actions/ggml-cpu-baseline
+
+      # MOI-1322 msvc-opt: cmake-rs replaces CMAKE_<LANG>_FLAGS_RELEASE under the Visual
+      # Studio generator without /O2; whisper-rs-sys forwards CMAKE_* env as -D defines.
+      - name: Restore MSVC Release optimisation for whisper.cpp (msvc-opt)
+        if: env.VARIANT == 'msvc-opt'
+        shell: bash
+        run: |
+          cat <<'OPT_ENV' >> "$GITHUB_ENV"
+          CMAKE_C_FLAGS_RELEASE=-nologo -MT -Z7 /O2 /Ob2 /DNDEBUG
+          CMAKE_CXX_FLAGS_RELEASE=-nologo -MT -Z7 /utf-8 /O2 /Ob2 /DNDEBUG
+          OPT_ENV
+
+      - name: Drop the whisper-rs openmp feature (no-openmp)
+        if: env.VARIANT == 'no-openmp'
+        shell: pwsh
+        run: |
+          $path = "src-tauri/Cargo.toml"
+          $before = Get-Content $path -Raw
+          $after = $before.Replace('whisper-rs = { version = "0.16.0", features = ["openmp"] }', 'whisper-rs = { version = "0.16.0" }')
+          if ($after -eq $before) { throw "openmp feature line not found" }
+          Set-Content -Path $path -Value $after -NoNewline -Encoding utf8NoBOM
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -58,6 +89,7 @@ jobs:
         uses: dtolnay/rust-toolchain@67b7c9de7d66c881487796e401478f3cb00704b0  # 1.91.1
 
       - name: Rust cache
+        if: env.VARIANT != 'msvc-opt'
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
           env-vars: GGML
@@ -114,6 +146,26 @@ jobs:
           pnpm tauri build --no-bundle --ci --config src-tauri/tauri.windows.conf.json --config measure.conf.json
           if ($LASTEXITCODE -ne 0) { throw "Tauri build failed: $LASTEXITCODE" }
 
+      - name: Show how whisper.cpp was compiled (MOI-1322)
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($root in "D:/b/app/release/build", "D:/b/vulkan/release/build") {
+            Write-Host "=== $root"
+            Get-ChildItem "$root/whisper-rs-sys-*/output" -ErrorAction SilentlyContinue | ForEach-Object {
+              Write-Host "--- $($_.FullName) $($_.LastWriteTimeUtc.ToString('o'))"
+              Select-String -Path $_.FullName -Pattern '^running: .*cmake' | ForEach-Object { $_.Line }
+            }
+            Get-ChildItem "$root/whisper-rs-sys-*/out/build/CMakeCache.txt" -ErrorAction SilentlyContinue | ForEach-Object {
+              Write-Host "--- $($_.FullName)"
+              Select-String -Path $_.FullName -Pattern '^(CMAKE_BUILD_TYPE|CMAKE_GENERATOR|CMAKE_C_COMPILER|CMAKE_CXX_COMPILER|CMAKE_C_FLAGS|CMAKE_CXX_FLAGS|CMAKE_C_FLAGS_RELEASE|CMAKE_CXX_FLAGS_RELEASE|CMAKE_C_FLAGS_RELWITHDEBINFO|GGML_[A-Z0-9_]+|OpenMP_C_FLAGS|OpenMP_CXX_FLAGS|OpenMP_C_LIB_NAMES|GGML_OPENMP_ENABLED)[:=]' | ForEach-Object { $_.Line }
+            }
+            Get-ChildItem "$root/whisper-rs-sys-*/out/build" -Recurse -Include ggml-cpu.vcxproj, whisper.vcxproj -ErrorAction SilentlyContinue | ForEach-Object {
+              Write-Host "--- $($_.FullName)"
+              Select-String -Path $_.FullName -Pattern 'ItemDefinitionGroup Condition|<Optimization>|<InlineFunctionExpansion>|<EnableEnhancedInstructionSet>|<OpenMPSupport>|<RuntimeLibrary>|<AdditionalOptions>|<PreprocessorDefinitions>' | ForEach-Object { $_.Line.Trim() }
+            }
+          }
+
       - name: Assemble the portable folder
         shell: pwsh
         run: |
@@ -146,7 +198,7 @@ jobs:
       - name: Upload the measure folder
         uses: actions/upload-artifact@v6
         with:
-          name: voicetypr-measure-windows-x64
+          name: voicetypr-measure-windows-x64-${{ env.VARIANT }}
           path: D:\voicetypr-measure
           if-no-files-found: error
           retention-days: 30
