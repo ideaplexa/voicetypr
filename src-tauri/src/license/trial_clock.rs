@@ -129,7 +129,7 @@ pub(crate) fn observe_at<R: Runtime>(app: &AppHandle<R>, now: i64) {
         return;
     }
     let mut read = None;
-    let saved = crate::secure_store::secure_update(app, KEY, |current| {
+    let saved = crate::secure_store::secure_update_checked(app, KEY, |current| {
         let latest = current
             .as_deref()
             .and_then(|value| value.parse::<i64>().ok());
@@ -145,11 +145,9 @@ pub(crate) fn observe_at<R: Runtime>(app: &AppHandle<R>, now: i64) {
                 }
             }
         }
-        (None, Err(error)) if error != crate::secure_store::BUSY => {
-            match crate::secure_store::secure_read(app, KEY) {
-                Err(ReadFailure::Damaged) => UNREADABLE.store(true, Ordering::SeqCst),
-                _ => READ_FAILED.store(true, Ordering::SeqCst),
-            }
+        (None, Err((Some(ReadFailure::Damaged), _))) => UNREADABLE.store(true, Ordering::SeqCst),
+        (None, Err((_, error))) if error != crate::secure_store::BUSY => {
+            READ_FAILED.store(true, Ordering::SeqCst);
         }
         (None, _) => {}
     }

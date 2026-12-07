@@ -39,6 +39,7 @@ fn secure_set_optional(
     key: &str,
     value: Option<&str>,
 ) -> Result<Option<String>, String> {
+    forget_legacy_password(key);
     match value {
         Some(value) if !value.is_empty() => {
             crate::secure_store::secure_set(app, key, value)?;
@@ -74,7 +75,9 @@ fn get_connection_password(app: &AppHandle, server_id: &str) -> Result<Option<St
 }
 
 fn delete_connection_password(app: &AppHandle, server_id: &str) -> Result<(), String> {
-    crate::secure_store::secure_delete(app, &remote_connection_password_key(server_id))
+    let key = remote_connection_password_key(server_id);
+    forget_legacy_password(&key);
+    crate::secure_store::secure_delete(app, &key)
 }
 
 fn ensure_sharing_engine_supported(engine: &str) -> Result<(), String> {
@@ -1674,47 +1677,61 @@ pub(crate) fn connection_status_for_remote_error(error: &RemoteClientError) -> C
     }
 }
 
-/// Plaintext passwords from an older settings format are still only in the
-/// settings file: they couldn't be moved to secure storage at startup.
-static LEGACY_PASSWORDS_PENDING: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+/// Plaintext passwords from an older settings format that startup couldn't
+/// move to secure storage, by secure storage key. They live only in the
+/// settings record until moved.
+static UNMOVED_LEGACY_PASSWORDS: std::sync::Mutex<Vec<(String, String)>> =
+    std::sync::Mutex::new(Vec::new());
 
-/// Moves passwords not yet in secure storage there, keeping any saved one.
-fn secure_legacy_passwords(app: &AppHandle, settings: &RemoteSettings) -> Result<(), String> {
-    if let Some(password) = settings
-        .server_config
-        .password
-        .as_deref()
-        .filter(|p| !p.is_empty())
-    {
-        migrate_password(app, SHARING_PASSWORD_KEY, password)?;
-    }
-    for connection in &settings.saved_connections {
-        if let Some(password) = connection.password.as_deref().filter(|p| !p.is_empty()) {
-            migrate_password(
-                app,
-                &remote_connection_password_key(&connection.id),
-                password,
-            )?;
-        }
-    }
-    Ok(())
+fn unmoved_legacy_passwords() -> std::sync::MutexGuard<'static, Vec<(String, String)>> {
+    UNMOVED_LEGACY_PASSWORDS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Save remote settings to the store. The file keeps only whether a password
-/// is set, so passwords startup couldn't move to secure storage are moved
-/// first, and nothing is saved until they are.
-pub fn save_remote_settings(app: &AppHandle, settings: &RemoteSettings) -> Result<(), String> {
-    if LEGACY_PASSWORDS_PENDING.load(std::sync::atomic::Ordering::SeqCst) {
-        secure_legacy_passwords(app, settings)?;
-        LEGACY_PASSWORDS_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+/// The user set or removed this password, so its legacy copy is no longer
+/// one to keep or move.
+fn forget_legacy_password(key: &str) {
+    unmoved_legacy_passwords().retain(|(pending, _)| pending != key);
+}
+
+/// Moves what it can of the legacy passwords to secure storage and writes the
+/// rest back into the record being saved, which otherwise keeps only whether
+/// a password is set.
+fn keep_unmoved_legacy_passwords(app: &AppHandle, record: &mut serde_json::Value) {
+    let mut unmoved = unmoved_legacy_passwords();
+    unmoved.retain(|(key, password)| migrate_password(app, key, password).is_err());
+    for (key, password) in unmoved.iter() {
+        let holder = if key == SHARING_PASSWORD_KEY {
+            record.get_mut("server_config")
+        } else {
+            record
+                .get_mut("saved_connections")
+                .and_then(|connections| connections.as_array_mut())
+                .and_then(|connections| {
+                    connections.iter_mut().find(|connection| {
+                        connection
+                            .get("id")
+                            .and_then(|id| id.as_str())
+                            .is_some_and(|id| remote_connection_password_key(id) == *key)
+                    })
+                })
+        };
+        if let Some(holder) = holder.and_then(|holder| holder.as_object_mut()) {
+            holder.insert("password".to_string(), password.clone().into());
+        }
     }
+}
+
+/// Save remote settings to the store
+pub fn save_remote_settings(app: &AppHandle, settings: &RemoteSettings) -> Result<(), String> {
     let store = app
         .store("voicetypr-store.json")
         .map_err(|e| format!("Failed to access store: {}", e))?;
 
-    let settings_json = serde_json::to_value(settings)
+    let mut settings_json = serde_json::to_value(settings)
         .map_err(|e| format!("Failed to serialize settings: {}", e))?;
+    keep_unmoved_legacy_passwords(app, &mut settings_json);
 
     store.set("remote_settings", settings_json);
     store
@@ -1773,7 +1790,8 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
     let mut migrated_legacy_secret = false;
     // Saving the settings drops plaintext passwords from them, so it waits
     // until every one of them is in secure storage.
-    let mut migration_failed = false;
+    unmoved_legacy_passwords().clear();
+    let mut unmoved = Vec::new();
 
     match secure_get_optional(app, SHARING_PASSWORD_KEY) {
         Ok(Some(stored_password)) => {
@@ -1793,7 +1811,7 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
                     migrated_legacy_secret = true;
                 }
                 Err(error) => {
-                    migration_failed = true;
+                    unmoved.push((SHARING_PASSWORD_KEY.to_string(), legacy));
                     log::warn!(
                         "🔧 [REMOTE] Failed to migrate sharing password to secure store: {}",
                         error
@@ -1812,11 +1830,14 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
         }
         Ok(None) => {}
         Err(error) => {
-            migration_failed |= settings
+            if let Some(legacy) = settings
                 .server_config
                 .password
-                .as_ref()
-                .is_some_and(|p| !p.is_empty());
+                .clone()
+                .filter(|p| !p.is_empty())
+            {
+                unmoved.push((SHARING_PASSWORD_KEY.to_string(), legacy));
+            }
             log::warn!(
                 "🔧 [REMOTE] Failed to read sharing password from secure store: {}",
                 error
@@ -1879,7 +1900,7 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
                         migrated_legacy_secret = true;
                     }
                     Err(error) => {
-                        migration_failed = true;
+                        unmoved.push((remote_connection_password_key(&connection.id), legacy));
                         log::warn!(
                             "🔧 [REMOTE] Failed to migrate password for saved connection '{}': {}",
                             connection.id,
@@ -1897,7 +1918,9 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
             }
             Ok(None) => {}
             Err(error) => {
-                migration_failed |= connection.password.as_ref().is_some_and(|p| !p.is_empty());
+                if let Some(legacy) = connection.password.clone().filter(|p| !p.is_empty()) {
+                    unmoved.push((remote_connection_password_key(&connection.id), legacy));
+                }
                 log::warn!(
                     "🔧 [REMOTE] Failed to read password for saved connection '{}': {}",
                     connection.id,
@@ -1908,9 +1931,8 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
     }
 
     normalize_loaded_active_remote_status(&mut settings);
-    if migration_failed {
-        LEGACY_PASSWORDS_PENDING.store(true, std::sync::atomic::Ordering::SeqCst);
-    } else if migrated_legacy_secret {
+    *unmoved_legacy_passwords() = unmoved;
+    if migrated_legacy_secret {
         let _ = save_remote_settings(app, &settings);
     }
 

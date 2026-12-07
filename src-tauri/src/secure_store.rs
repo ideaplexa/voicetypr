@@ -184,23 +184,32 @@ fn change<R: Runtime, T>(
     app: &AppHandle<R>,
     apply: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<T, String>,
 ) -> Result<T, String> {
-    change_within(app, LOCK_WAIT, apply)
+    change_within(app, LOCK_WAIT, apply).map_err(|(_, error)| error)
 }
 
+/// [`change`] that waits up to `wait`, telling a damaged file from other
+/// failures.
 fn change_within<R: Runtime, T>(
     app: &AppHandle<R>,
     wait: std::time::Duration,
     apply: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<T, String>,
-) -> Result<T, String> {
-    let path = store_path(app)?;
+) -> Result<T, (Option<ReadFailure>, String)> {
+    let path = store_path(app).map_err(|error| (None, error))?;
     off_the_runtime(|| {
-        let _lock = crate::store_lock::acquire_blocking(&path, wait, BUSY)?;
-        let mut entries = read_store_file(&path)?.unwrap_or_default();
-        let applied = apply(&mut entries)?;
-        let bytes = serde_json::to_vec_pretty(&entries)
-            .map_err(|_| "Failed to save store: the entries could not be written".to_string())?;
+        let _lock = crate::store_lock::acquire_blocking(&path, wait, BUSY)
+            .map_err(|error| (None, error))?;
+        let mut entries = read_store(&path)
+            .map_err(|(failure, error)| (Some(failure), error))?
+            .unwrap_or_default();
+        let applied = apply(&mut entries).map_err(|error| (None, error))?;
+        let bytes = serde_json::to_vec_pretty(&entries).map_err(|_| {
+            (
+                None,
+                "Failed to save store: the entries could not be written".to_string(),
+            )
+        })?;
         tauri_plugin_store::write_atomic(&path, &bytes)
-            .map_err(|e| format!("Failed to save store: {}", e))?;
+            .map_err(|e| (None, format!("Failed to save store: {}", e)))?;
         Ok(applied)
     })
 }
@@ -218,22 +227,25 @@ pub(crate) fn off_the_runtime<T>(work: impl FnOnce() -> T) -> T {
 /// process's change lands between reading it and writing it. `None` from
 /// `next` removes the key. A current value that can't be read fails the
 /// change and leaves the file as it is. Returns what was saved.
-pub fn secure_update<R: Runtime>(
+///
+/// A damaged file or value is told apart from other failures, [`BUSY`]
+/// included.
+pub(crate) fn secure_update_checked<R: Runtime>(
     app: &AppHandle<R>,
     key: &str,
     next: impl FnOnce(Option<String>) -> Option<String>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, (Option<ReadFailure>, String)> {
     update_within(app, key, LOCK_WAIT, next)
 }
 
-/// [`secure_update`] that fails as [`BUSY`] at once instead of waiting while
+/// [`secure_update_checked`] that fails as [`BUSY`] at once instead of waiting while
 /// another process is changing the file, for work on the main thread.
 pub(crate) fn secure_update_without_waiting<R: Runtime>(
     app: &AppHandle<R>,
     key: &str,
     next: impl FnOnce(Option<String>) -> Option<String>,
 ) -> Result<Option<String>, String> {
-    update_within(app, key, std::time::Duration::ZERO, next)
+    update_within(app, key, std::time::Duration::ZERO, next).map_err(|(_, error)| error)
 }
 
 fn update_within<R: Runtime>(
@@ -241,11 +253,12 @@ fn update_within<R: Runtime>(
     key: &str,
     wait: std::time::Duration,
     next: impl FnOnce(Option<String>) -> Option<String>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, (Option<ReadFailure>, String)> {
     #[cfg(target_os = "windows")]
-    windows_identity::ensure_persisted(key)?;
-    change_within(app, wait, |entries| {
-        let current = decrypt_raw_entry(key, entries.get(key))?;
+    windows_identity::ensure_persisted(key).map_err(|error| (None, error))?;
+    let mut damaged = false;
+    let updated = change_within(app, wait, |entries| {
+        let current = decrypt_raw_entry(key, entries.get(key)).inspect_err(|_| damaged = true)?;
         let saved = next(current);
         match &saved {
             Some(value) => {
@@ -259,11 +272,13 @@ fn update_within<R: Runtime>(
             }
         }
         Ok(saved)
-    })
+    });
+    updated.map_err(|(failure, error)| (failure.or(damaged.then_some(ReadFailure::Damaged)), error))
 }
 
 /// Reads the store file. A missing file is a fresh installation (`Ok(None)`);
 /// anything present but unreadable is a distinct error.
+#[cfg(any(test, target_os = "windows"))]
 fn read_store_file(
     path: &Path,
 ) -> Result<Option<serde_json::Map<String, serde_json::Value>>, String> {
@@ -604,7 +619,7 @@ mod tests {
                 fs::write(dir.join("ready"), b"").unwrap();
                 wait_for(&dir.join("go"));
                 for _ in 0..20 {
-                    secure_update(app.handle(), "count", |n| {
+                    secure_update_checked(app.handle(), "count", |n| {
                         Some((n.map_or(0, |n| n.parse::<u32>().unwrap()) + 1).to_string())
                     })
                     .unwrap();
@@ -672,7 +687,7 @@ mod tests {
         wait_for(&dir.path().join("ready"));
         fs::write(dir.path().join("go"), b"").unwrap();
         for _ in 0..20 {
-            secure_update(gui.handle(), "count", |n| {
+            secure_update_checked(gui.handle(), "count", |n| {
                 Some((n.map_or(0, |n| n.parse::<u32>().unwrap()) + 1).to_string())
             })
             .unwrap();
@@ -784,6 +799,26 @@ mod tests {
     }
 
     #[test]
+    fn an_update_says_when_the_value_or_the_file_is_damaged() {
+        initialize_encryption_key().unwrap();
+        let dir = TempDir::new().unwrap();
+        let path = write_store_file(
+            &dir,
+            &serde_json::json!({"trial_clock_latest": "not encrypted"}),
+        );
+        let (gui, _gui_plugin) = mock_store_app(&dir);
+        let damaged = |gui: &tauri::App<MockRuntime>| {
+            secure_update_checked(gui.handle(), "trial_clock_latest", |_| Some("1".into()))
+                .unwrap_err()
+                .0
+        };
+
+        assert_eq!(damaged(&gui), Some(ReadFailure::Damaged));
+        fs::write(&path, b"{ not json").unwrap();
+        assert_eq!(damaged(&gui), Some(ReadFailure::Damaged));
+    }
+
+    #[test]
     fn an_update_that_cannot_read_the_current_value_changes_nothing() {
         initialize_encryption_key().unwrap();
         let dir = TempDir::new().unwrap();
@@ -794,7 +829,10 @@ mod tests {
         let (gui, _gui_plugin) = mock_store_app(&dir);
         let before = read_back(&path);
 
-        assert!(secure_update(gui.handle(), "trial_clock_latest", |_| Some("1".into())).is_err());
+        assert!(
+            secure_update_checked(gui.handle(), "trial_clock_latest", |_| Some("1".into()))
+                .is_err()
+        );
         assert_eq!(read_back(&path), before);
     }
 
