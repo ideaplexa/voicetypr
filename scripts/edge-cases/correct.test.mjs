@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
@@ -45,5 +45,17 @@ test("the correction page serves each queued clip once and records the seconds s
     expect(next.index).toBe(0);
   } finally {
     await second.close();
+  }
+  await expect(startCorrectionServer({ queue, out: dir })).rejects.toThrow(/must be a file/);
+  const locked = join(dir, "locked.jsonl");
+  writeFileSync(locked, "");
+  chmodSync(locked, 0o444);
+  const broken = await startCorrectionServer({ queue, out: locked, who: "moinul" });
+  try {
+    const save = await fetch(broken.url.split("/?")[0] + "/api/save?t=" + broken.token, { method: "POST", body: JSON.stringify({ index: 0, seconds: 1, text: "x" }) });
+    expect(save.status).toBe(500);
+    expect((await fetch(broken.url.split("/?")[0] + "/api/next?t=" + broken.token)).status).toBe(200);
+  } finally {
+    await broken.close();
   }
 });

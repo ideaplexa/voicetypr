@@ -148,16 +148,19 @@ switch (command) {
     let missing = 0;
     // Only a training or dev split with a stated licence; never an evaluation
     // set, and never a sentence of the pinned FLEURS test sample.
+    const TRAINING_LICENCES = ["CC-BY-4.0", "CC0-1.0"];
+    const sentenceKey = (text) => text.normalize("NFC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    const evalSentences = new Set(jsonl(join(REPO, "perf-corpus/real-speech/fleurs-replay.jsonl")).map((row) => sentenceKey(row.reference)));
     const fleursTest = new Set(Object.values(JSON.parse(readFileSync(join(REPO, "scripts/real-speech/fleurs-clips.json"), "utf8")).clips).flatMap((rows) => rows.map((row) => row.sentence_id)));
     corpora.forEach((corpus, i) => {
       const meta = JSON.parse(readFileSync(join(corpus, "corpus-meta.json"), "utf8"));
-      if (!["train", "dev"].includes(meta.split) || typeof meta.licence !== "string" || /evaluation/i.test(meta.licence) || typeof meta.source !== "string")
-        fail("corpus " + (i + 1) + " is not a training or dev split with a licence in corpus-meta.json");
+      if (!["train", "dev"].includes(meta.split) || !TRAINING_LICENCES.includes(meta.licence) || typeof meta.source !== "string")
+        fail("corpus " + (i + 1) + " is not a train or dev split under " + TRAINING_LICENCES.join(" or ") + " in corpus-meta.json");
       const fleurs = /fleurs/i.test(meta.source);
       const runs = new Map(jsonl(runFiles[i]).filter((row) => row.engine === engine && row.model === model && row.status === "OK").map((row) => [row.file, row.text]));
       for (const clip of jsonl(join(corpus, "manifest.jsonl"))) {
         if (typeof clip.sentence_id !== "string" || typeof clip.reference !== "string") fail("corpus " + (i + 1) + " has a clip without sentence_id or reference");
-        if (fleurs && fleursTest.has(clip.sentence_id)) fail("corpus " + (i + 1) + " holds a sentence of the FLEURS test sample");
+        if ((fleurs && fleursTest.has(clip.sentence_id)) || evalSentences.has(sentenceKey(clip.reference))) fail("corpus " + (i + 1) + " holds a sentence of an evaluation set");
         if (!runs.has(clip.file)) missing++;
         else clips.push({ ...clip, file: meta.source + "/" + clip.file, audio_path: resolve(corpus, clip.file), source: meta.source, text: runs.get(clip.file) });
       }
@@ -197,7 +200,8 @@ switch (command) {
       break;
     }
     const task = typeof args.task === "string" ? args.task : "target";
-    const who = typeof args.who === "string" ? args.who : "someone";
+    if (typeof args.who !== "string") fail("--who <your name> is required, so each person's time is kept apart");
+    const who = args.who;
     const server = await startCorrectionServer({ queue: args.queue, out: args.out, task, who, port: Number(args.port) || 0 });
     console.log(server.size + " clips queued. Open " + server.url + " in your browser; Ctrl-C stops.");
     break;

@@ -32,12 +32,13 @@ const SENTENCE_END = /[.!?…]/;
 // "real life" are the same words.
 function layout(text) {
   const words = [];
-  const ends = new Set();
+  const ends = new Map();
   const re = /[\p{L}\p{M}\p{N}]+/gu;
   let match;
   let last = 0;
   while ((match = re.exec(text))) {
-    if (words.length && SENTENCE_END.test(text.slice(last, match.index))) ends.add(words.length - 1);
+    const mark = text.slice(last, match.index).match(SENTENCE_END)?.[0];
+    if (words.length && mark) ends.set(words.length - 1, mark);
     words.push(match[0]);
     last = match.index + match[0].length;
   }
@@ -53,7 +54,7 @@ const upper = (word) => /^\p{Lu}/u.test(word);
 // are style, so they never count; an empty list means the engine's text is as
 // good. Numbers written differently ("1.000" and "1,000") are not the same
 // words, so that clip goes to a person (null).
-const writtenNumbers = (text) => (text.match(/\d(?:[\d.,]*\d)?/g) || []).join(" ");
+const writtenNumbers = (text) => (text.match(/[-−]?\d(?:[\d.,]*\d)?/g) || []).join(" ");
 export function measurablyWorse(engine, reference) {
   const e = layout(engine.normalize("NFC"));
   const r = layout(reference.normalize("NFC"));
@@ -62,7 +63,12 @@ export function measurablyWorse(engine, reference) {
   const reasons = new Set();
   if (r.tail && !e.tail) reasons.add("final_punctuation");
   else if (r.tail && e.tail !== r.tail && (r.tail === "?" || e.tail === "?" || r.tail === "!" || e.tail === "!")) reasons.add("final_mark");
-  for (const i of r.ends) if (i < r.words.length - 1 && !e.ends.has(i)) reasons.add("run_on");
+  const strong = (mark) => mark === "?" || mark === "!";
+  for (const [i, mark] of r.ends) {
+    if (i === r.words.length - 1) continue;
+    if (!e.ends.has(i)) reasons.add("run_on");
+    else if (e.ends.get(i) !== mark && (strong(mark) || strong(e.ends.get(i)))) reasons.add("final_mark");
+  }
   r.words.forEach((word, i) => {
     if (upper(word) && !upper(e.words[i])) reasons.add(i === 0 || r.ends.has(i - 1) ? "sentence_case" : "name_case");
   });

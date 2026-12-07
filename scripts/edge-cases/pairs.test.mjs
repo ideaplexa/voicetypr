@@ -10,6 +10,8 @@ test("a real-speech pair is kept only where the engine's text is measurably wors
   expect(measurablyWorse("We ate well, the beer was cold.", "We ate well. The beer was cold.")).toEqual(["run_on", "sentence_case"]);
   expect(measurablyWorse("Are you ready.", "Are you ready?")).toEqual(["final_mark"]);
   expect(measurablyWorse("It costs $1.000", "It costs $1,000.")).toBeNull();
+  expect(measurablyWorse("The balance is -1,000", "The balance is 1,000.")).toBeNull();
+  expect(measurablyWorse("Are you ready. Yes.", "Are you ready? Yes.")).toEqual(["final_mark"]);
   expect(measurablyWorse("We ate well.", "We ate fine.")).toBeNull();
 });
 

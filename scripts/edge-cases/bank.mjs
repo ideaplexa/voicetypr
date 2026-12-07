@@ -8,7 +8,7 @@
 // counts only, never transcript text, audio or paths.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -296,6 +296,9 @@ export function refuseInsideGit(path, what, spawn = spawnSync) {
   for (const inner of ["cases.jsonl", "audio"]) if (existsSync(join(path, inner))) targets.push(join(path, inner));
   for (const target of targets) {
     let probe = target;
+    // A symlink, even one whose target does not exist yet, is judged by where
+    // it points: writing through it would create that file.
+    for (let hops = 0; hops < 40 && lstatSync(probe, { throwIfNoEntry: false })?.isSymbolicLink(); hops++) probe = resolve(dirname(probe), readlinkSync(probe));
     while (!existsSync(probe) && dirname(probe) !== probe) probe = dirname(probe);
     probe = realpathSync(probe);
     if (!statSync(probe).isDirectory()) probe = dirname(probe);

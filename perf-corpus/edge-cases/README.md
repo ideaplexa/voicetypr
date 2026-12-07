@@ -81,8 +81,8 @@ pnpm bank:pairs --corpus C1,C2 --runs C1-runs.jsonl,C2-runs.jsonl --pair parakee
 pnpm bank:correct --queue DIR/human-queue.jsonl --out DIR/corrections.jsonl --who NAME [--task target|reference] [--report]
 ```
 
-`bank:pairs` takes only a train or dev split with a licence in its corpus-meta.json
-(never an evaluation set or a FLEURS test-sample sentence), splits train and dev by
+`bank:pairs` takes only a train or dev split licensed CC-BY-4.0 or CC0-1.0 in its
+corpus-meta.json (never an evaluation set or a sentence of the FLEURS replay), splits train and dev by
 the sentence itself, and keeps a pair from real speech only where the engine's text is
 measurably worse than the reference (no final mark, sentences run together, a
 sentence or name not capitalised) and otherwise pairs the engine's text with
@@ -90,7 +90,8 @@ itself; clips whose words differ go to `human-queue.jsonl`. Every pair passes
 the app's own Polish guard (`tools/output-guard-cli`: `cargo build --release`
 there). Hard context cases have no source yet, so that slice stays empty and
 the report says so. `bank:correct` records the seconds a person spends per
-clip, counted only while the page is visible and in use.
+clip and person (`--who`), by the clock while the page is visible, from the
+first action on a clip until 30 seconds after the last or while audio plays.
 
 Text is read from a file or stdin (`-`), never from the command line. Every
 output folder must be outside every Git worktree. The commands print case ids

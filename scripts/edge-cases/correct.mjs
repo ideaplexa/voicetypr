@@ -45,9 +45,10 @@ export function correctionStats(rows) {
 
 // One person's pass over one task: a clip counts as done for that pair only,
 // so two people, or the reference and the target task, time it separately.
-export function startCorrectionServer({ queue, out, task = "target", who = "someone", port = 0 }) {
+export async function startCorrectionServer({ queue, out, task = "target", who = "someone", port = 0 }) {
   if (!TASKS[task]) throw new Error("task is target or reference");
   mkdirSync(dirname(out), { recursive: true });
+  if (existsSync(out) && !statSync(out).isFile()) throw new Error("--out must be a file");
   const items = readJsonl(queue).filter((item) => item.audio_path);
   const token = randomBytes(18).toString("hex");
   const mine = () => readJsonl(out).filter((row) => row.task === task && row.who === who);
@@ -102,7 +103,11 @@ export function startCorrectionServer({ queue, out, task = "target", who = "some
         if (done().has(keyOf(item))) return json(res, 409, { error: "already saved" });
         const row = { file: item.file, language: item.language, class: item.class, task, who, input: item.input, seconds: Math.round(input.seconds * 10) / 10, plays: Number(input.plays) || 0, skipped: input.skipped === true };
         if (!row.skipped) Object.assign(row, { corrected: input.text.trim(), audio_only: input.audio_only === true });
-        appendFileSync(out, JSON.stringify(row) + "\n");
+        try {
+          appendFileSync(out, JSON.stringify(row) + "\n");
+        } catch (error) {
+          return json(res, 500, { error: "could not write the corrections file (" + (error.code || "error") + ")" });
+        }
         return json(res, 200, { saved: true });
       });
       return;
@@ -118,9 +123,9 @@ export function startCorrectionServer({ queue, out, task = "target", who = "some
   });
 }
 
-// Seconds count only while the page is visible and someone acted (typed,
-// clicked, or audio played) in the last 30 seconds, by the clock, not by
-// timer ticks.
+// Seconds count by the clock while the page is visible, from the first action
+// on a clip (typing, a click, playing the audio) until 30 seconds after the
+// last one or while the audio plays.
 const PAGE = String.raw`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Corrections</title>
 <style>
@@ -139,7 +144,7 @@ button.primary{background:#1d1d1f;color:#fff;border-color:#1d1d1f}.meta{font-siz
 <script>
 const t = new URLSearchParams(location.search).get("t");
 document.getElementById("task").textContent = __TASK__;
-let current = null, seconds = 0, plays = 0, last = Date.now(), tick = Date.now();
+let current = null, seconds = 0, plays = 0, last = 0, tick = Date.now();
 const act = () => { last = Date.now(); };
 ["keydown", "pointerdown", "input"].forEach((e) => addEventListener(e, act));
 const audio = document.getElementById("audio");
@@ -150,7 +155,7 @@ async function next() {
   const s = r.stats;
   document.getElementById("meta").textContent = s.corrected ? s.corrected + " done, median " + s.median_seconds + " s, " + s.minutes_per_100_clips + " min per 100 clips" : "";
   if (r.finished) { current = null; document.getElementById("clip").hidden = true; document.getElementById("title").textContent = "All " + r.total + " clips done"; return; }
-  current = r; seconds = 0; plays = 0; act();
+  current = r; seconds = 0; plays = 0; last = 0;
   document.getElementById("title").textContent = "Clip " + (r.total - r.left + 1) + " of " + r.total + " (" + r.language + ", " + r.class + ")";
   document.getElementById("text").value = r.text;
   document.getElementById("audioOnly").checked = false;
