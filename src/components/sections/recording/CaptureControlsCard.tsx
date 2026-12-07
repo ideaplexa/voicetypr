@@ -25,6 +25,8 @@ import { AlertCircle, Check, X } from "lucide-react";
 import { toast } from "sonner";
 import { useRecordingHotkey } from "./useRecordingHotkey";
 import { ShortcutStatusNotice } from "./ShortcutStatusNotice";
+import { ShortcutSaveProblemNotice } from "./ShortcutSaveProblemNotice";
+import { useShortcutSaveProblem } from "@/lib/shortcut-save-problem";
 
 const log = createLogger("recording-settings");
 
@@ -157,6 +159,7 @@ export function CaptureControlsCard() {
     handleSaveHotkey,
     changeRecordingMode,
   } = useRecordingHotkey();
+  const saveProblem = useShortcutSaveProblem();
   const pendingVerdict = useRecordingShortcutVerdict(
     !isEditingHotkey
       ? null
@@ -280,6 +283,7 @@ export function CaptureControlsCard() {
             </>
           )}
         </div>
+        <ShortcutSaveProblemNotice problem={saveProblem} />
         {isEditingHotkey ? null : <ShortcutStatusNotice onChoose={startEditing} />}
         {savedRefusal && !isEditingHotkey ? (
           <div
