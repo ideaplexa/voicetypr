@@ -79,6 +79,7 @@ fn parse() -> Args {
             _ => panic!("unknown arg {k}"),
         }
     }
+    assert!(a.gate == "speaker" || a.gate == "vad", "--gate must be speaker or vad");
     a
 }
 
@@ -129,7 +130,8 @@ fn mic_callback(tx: &mut rtrb::Producer<f32>, data: &[f32], dropped: &AtomicU64)
 }
 
 // ---------------------------------------------------------------------------
-// The listener (normal thread). Holds at most pre-roll + the current take in memory.
+// The listener (normal thread). Keeps the pre-roll, at most pre-roll + check window (+ lookback) while
+// checking, and the current take. (The simulation feeder reads each input WAV whole; a real mic does not.)
 enum State {
     Armed,
     // Voice present, owner not confirmed yet. buf is bounded: the last pre-roll + check window only.
@@ -271,13 +273,17 @@ impl Listener {
                         for s in &buf { wr.write_sample((s.clamp(-1.0, 1.0) * 32767.0) as i16).unwrap(); }
                         wr.finalize().unwrap();
                     }
-                    State::Armed
+                    if speech {
+                        // others still talking: keep checking for the owner instead of waiting for silence
+                        let keep: VecDeque<f32> = buf[buf.len().saturating_sub(preroll_cap + win)..].iter().copied().collect();
+                        State::Listening { buf: keep, since_check: 0, checks: 1, onset: self.pos }
+                    } else { State::Armed }
                 } else { State::Take { start, buf, silent, since_check, last_owner } }
             }
         };
 
         // Pre-roll: a fixed-size in-memory ring, overwritten; never written anywhere.
-        for &s in w { if self.preroll.len() == preroll_cap { self.preroll.pop_front(); } self.preroll.push_back(s); }
+        if preroll_cap > 0 { for &s in w { if self.preroll.len() == preroll_cap { self.preroll.pop_front(); } self.preroll.push_back(s); } }
     }
 }
 
@@ -364,6 +370,9 @@ fn run(a: Arc<Args>) {
         }
     }
     feeder.join().unwrap();
+    if let State::Take { start, buf, .. } = &l.state {
+        emit(format!(r#"{{"ev":"take_end","t":{:.3},"audio_from":{:.3},"secs":{:.2},"why":"eof"}}"#, l.t(l.pos), l.t(*start), buf.len() as f64 / SR as f64));
+    }
     let audio_secs = l.pos as f64 / SR as f64;
     let cpu = cpu_secs() - cpu0;
     emit(format!(r#"{{"ev":"summary","audio_secs":{:.1},"cpu_secs":{:.2},"cpu_pct_of_one_core_at_realtime":{:.2},"wall_secs":{:.1},"dropped_chunks":{},"embedding_ms_total":{:.0},"checks":{}}}"#,

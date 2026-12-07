@@ -55,7 +55,7 @@ out["libri_other_voices_false_starts_per_hour"] = A
 # B) AMI owners, real runs
 meta = json.load(open(f"{H}/work/ami/meta.json"))
 B = {}
-for th in (() if ONLY_CD else ("0.5", "0.55")):
+for th in (("0.5", "0.55") if os.environ.get("WITH_AMI") or not ONLY_CD else ()):
     r = {"owners": 0, "hours": 0.0, "false": 0, "takes": 0, "turns": 0, "started": 0, "first_word": 0, "lat": [], "take_secs": 0.0, "others_only_secs": 0.0}
     for f in sorted(glob.glob(f"{O}/ami_*_?_{th}.jsonl")):
         mt, s = os.path.basename(f).split("_")[1:3]
