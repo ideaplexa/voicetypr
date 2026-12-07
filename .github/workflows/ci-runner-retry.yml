@@ -1,0 +1,37 @@
+name: CI runner retry
+
+# Started by CI's runner-capacity job when every failed job of a run never got
+# a GitHub-hosted runner. Waits for that run to finish, then re-runs its failed
+# jobs once.
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'CI run whose failed jobs never got a runner'
+        required: true
+        type: string
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: ci-runner-retry-${{ inputs.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  rerun:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Re-run the failed jobs once
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: node .github/scripts/runner-capacity.mjs rerun "$RUN_ID"
