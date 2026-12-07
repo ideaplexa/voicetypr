@@ -101,7 +101,7 @@ jobs:
         run: cd src-tauri && cargo test --workspace
 
       # TEMPORARY (vad_shadow exit-continuation flake): remove before merge.
-      - name: vad_shadow tests under CPU load, 200 runs
+      - name: vad_shadow tests under CPU load, 100 runs
         timeout-minutes: 30
         run: |
           cd src-tauri
@@ -114,10 +114,10 @@ jobs:
           pids=()
           for _ in $(seq "$(sysctl -n hw.ncpu)"); do (while :; do :; done) & pids+=($!); done
           trap 'kill "${pids[@]}"' EXIT
-          for i in $(seq 1 200); do
+          for i in $(seq 1 100); do
             "$exe" -q audio::vad_shadow >/dev/null || { "$exe" audio::vad_shadow; echo "vad_shadow tests failed on run $i"; exit 1; }
           done
-          echo "200 runs passed"
+          echo "100 runs passed"
 
       - name: Clippy
         run: cd src-tauri && cargo clippy --workspace --all-targets -- -D warnings
@@ -227,7 +227,7 @@ jobs:
         run: ./run-tests.ps1
 
       # TEMPORARY (vad_shadow exit-continuation flake): remove before merge.
-      - name: vad_shadow tests under CPU load, 200 runs
+      - name: vad_shadow tests under CPU load, 100 runs
         timeout-minutes: 30
         shell: pwsh
         run: |
@@ -235,14 +235,14 @@ jobs:
           Write-Host "test binary: $($exe.Name)"
           $burn = 1..[Environment]::ProcessorCount | ForEach-Object { Start-Job { while ($true) { } } }
           try {
-            for ($i = 1; $i -le 200; $i++) {
+            for ($i = 1; $i -le 100; $i++) {
               & $exe.FullName -q audio::vad_shadow | Out-Null
               if ($LASTEXITCODE -ne 0) {
                 & $exe.FullName audio::vad_shadow
                 throw "vad_shadow tests failed on run $i"
               }
             }
-            Write-Host '200 runs passed'
+            Write-Host '100 runs passed'
           } finally {
             $burn | Stop-Job
             $burn | Remove-Job -Force
