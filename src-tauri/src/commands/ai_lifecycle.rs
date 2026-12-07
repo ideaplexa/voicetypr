@@ -34,6 +34,7 @@ fn with_lifecycle<T>(generation: u64, work: impl FnOnce(&mut PolishLifecycle) ->
 }
 tokio::task_local! {
     static POLISH_GENERATION: (u64, u64);
+    static FILE_POLISH: CancellationToken;
 }
 
 /// The take begins with its own lifecycle. Takes that never stopped leave the
@@ -93,7 +94,18 @@ pub(crate) async fn recording_polish<F: Future>(generation: u64, future: F) -> F
         .await
 }
 
+/// Polish for a Transcribe-a-file job: `cancellation` stops its request.
+pub(crate) async fn file_polish<F: Future>(
+    cancellation: CancellationToken,
+    future: F,
+) -> F::Output {
+    FILE_POLISH.scope(cancellation, future).await
+}
+
 pub(crate) fn polish_cancellation() -> CancellationToken {
+    if let Ok(file_job) = FILE_POLISH.try_with(CancellationToken::clone) {
+        return file_job;
+    }
     let Ok(generation) = POLISH_GENERATION.try_with(|scope| scope.0) else {
         return CancellationToken::new();
     };

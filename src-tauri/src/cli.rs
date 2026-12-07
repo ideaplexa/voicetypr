@@ -122,6 +122,11 @@ struct TranscribeArgs {
     /// Path to the audio file to transcribe (wav, mp3, m4a, flac, ...).
     #[arg(long)]
     file: PathBuf,
+    /// More files to transcribe after --file in the same run, so the model loads once.
+    /// Repeat it per file. With --json, each result prints as one line with its "file"
+    /// and "elapsed_ms", the time from handing over the file to having its text.
+    #[arg(long = "also-file", value_name = "FILE")]
+    also_file: Vec<PathBuf>,
     /// Model to use (e.g. "base", "large-v3-turbo"); defaults to the app's selected model. Run `voicetypr models` to list installed models.
     #[arg(long)]
     model: Option<String>,
@@ -339,6 +344,9 @@ pub fn maybe_run_from_env_with_context(
     if let CliCommand::Transcribe(args) = &command {
         // Before app setup, license checks and our own startup expiry sweep.
         crate::recording::file_jobs::refresh_retry(&args.file);
+        for file in &args.also_file {
+            crate::recording::file_jobs::refresh_retry(file);
+        }
     }
     let result = tauri::async_runtime::block_on(async move {
         let app = build_cli_app(context).await?;
@@ -605,35 +613,98 @@ async fn run_transcribe(
     app: &tauri::AppHandle,
     args: TranscribeArgs,
 ) -> Result<(), Box<dyn Error>> {
-    if !args.file.exists() {
-        return Err(format!("Audio file not found: {}", args.file.display()).into());
+    let files: Vec<&PathBuf> = std::iter::once(&args.file).chain(&args.also_file).collect();
+    if let Some(missing) = files.iter().find(|file| !file.exists()) {
+        return Err(format!("Audio file not found: {}", missing.display()).into());
     }
-    let payload = if let Some(server) = args.server.as_deref() {
-        let password = resolve_password(args.password.clone(), args.password_stdin)?;
-        transcribe_via_remote(app, &args.file, server, password).await?
-    } else {
-        let settings = get_settings(app.clone()).await?;
-        let (model, engine) =
-            resolve_cli_model_selection(args.model.as_deref(), args.engine.as_deref(), &settings)?;
-        let t = transcribe_audio_file_for_cli(
-            app.clone(),
-            args.file.to_string_lossy().to_string(),
-            model.clone(),
-            engine.clone(),
-            args.language.clone(),
-            args.audio_ctx,
-            args.speed_mode,
-        )
-        .await?;
-        json!({ "text": t.text, "words": t.words, "metadata": t.metadata, "model": model, "engine": engine })
+    let target = match args.server.as_deref() {
+        Some(server) => CliTarget::Remote {
+            server,
+            password: resolve_password(args.password.clone(), args.password_stdin)?,
+        },
+        None => {
+            let settings = get_settings(app.clone()).await?;
+            let (model, engine) = resolve_cli_model_selection(
+                args.model.as_deref(),
+                args.engine.as_deref(),
+                &settings,
+            )?;
+            CliTarget::Local { model, engine }
+        }
     };
 
-    if args.json {
-        println!("{}", serde_json::to_string_pretty(&payload)?);
-    } else {
-        println!("{}", payload["text"].as_str().unwrap_or_default());
+    if args.also_file.is_empty() {
+        let payload = transcribe_one(app, &args, &target, &args.file).await?;
+        if args.json {
+            println!("{}", serde_json::to_string_pretty(&payload)?);
+        } else {
+            println!("{}", payload["text"].as_str().unwrap_or_default());
+        }
+        return Ok(());
+    }
+
+    // One process for every file keeps the model loaded between them.
+    let mut failed = 0;
+    for file in &files {
+        let started = std::time::Instant::now();
+        match transcribe_one(app, &args, &target, file).await {
+            Ok(mut payload) if args.json => {
+                payload["file"] = json!(file);
+                payload["elapsed_ms"] = json!(started.elapsed().as_millis() as u64);
+                println!("{}", serde_json::to_string(&payload)?);
+            }
+            Ok(payload) => println!("{}", payload["text"].as_str().unwrap_or_default()),
+            Err(error) if args.json => {
+                failed += 1;
+                println!("{}", json!({ "file": file, "error": error.to_string() }));
+            }
+            Err(error) => {
+                failed += 1;
+                eprintln!("{}: {error}", file.display());
+            }
+        }
+    }
+    if failed > 0 {
+        return Err(format!("{failed} of {} files failed", files.len()).into());
     }
     Ok(())
+}
+
+enum CliTarget<'a> {
+    Remote {
+        server: &'a str,
+        password: Option<String>,
+    },
+    Local {
+        model: String,
+        engine: Option<String>,
+    },
+}
+
+async fn transcribe_one(
+    app: &tauri::AppHandle,
+    args: &TranscribeArgs,
+    target: &CliTarget<'_>,
+    file: &Path,
+) -> Result<serde_json::Value, Box<dyn Error>> {
+    Ok(match target {
+        CliTarget::Remote { server, password } => {
+            transcribe_via_remote(app, file, server, password.clone()).await?
+        }
+        CliTarget::Local { model, engine } => {
+            let t = transcribe_audio_file_for_cli(
+                app.clone(),
+                file.to_string_lossy().to_string(),
+                model.clone(),
+                engine.clone(),
+                args.language.clone(),
+                args.audio_ctx,
+                args.speed_mode,
+            )
+            .await?;
+            json!({ "text": t.text, "words": t.words, "metadata": t.metadata, "model": model, "engine": engine })
+        }
+    })
 }
 
 /// Every command that turns audio into text needs this device's license or

@@ -9,42 +9,73 @@
 //! - The C hook callback cannot capture Rust state, so per-thread state (the
 //!   event `Sender` and the down-key set for repeat detection) lives in a
 //!   `thread_local` set on the pump thread.
+//! - Keys are tracked under their side's virtual key (`vk::tracked_vk`), so a
+//!   generic `VK_CONTROL`/`VK_MENU`/`VK_SHIFT` event never merges left and
+//!   right.
 //! - A key-up can be lost (lock screen, UAC, secure desktop). When a key-down
 //!   arrives for a key the hook still has as down, it asks `GetAsyncKeyState`
-//!   about that one key; if the OS had it up, the hook reports the missed
-//!   key-up and treats the press as fresh (`vk::classify_key_down`). Known
-//!   gaps: a lost key-up of a held key that is never pressed again leaves its
-//!   hold active until the next event on that key; a lost key-up of a key whose
-//!   press the hook swallowed is not checked (the OS never saw it down), so the
-//!   first later press counts as a repeat; and `GetAsyncKeyState` also reads
-//!   "up" when it cannot see the key (another desktop, UIPI), which would turn
-//!   a real repeat into a missed key-up plus a new press.
+//!   about that one key; if the OS definitely had it up, the hook reports the
+//!   missed key-up and treats the press as fresh (`vk::classify_key_down`).
+//!   `GetAsyncKeyState` reads "up" for every key while this process can't open
+//!   the input desktop; that state is unknown and never invents a key-up. A
+//!   lost key-up of a key whose press the hook swallowed is not checked (the
+//!   OS never saw it down), so the first later press counts as a repeat.
+//! - When input leaves the user's desktop (lock, secure desktop, sleep) the
+//!   hook reports the gap (`Control::ReEnable`): the host ends what was held
+//!   without taking it for a key-up. Windows can drop the hook across that
+//!   stretch without telling us, so when input comes back (or the machine
+//!   wakes) the pump ends itself with `Control::Reinstall` and the host
+//!   restarts it through the same path as a dead pump, outside its crash
+//!   budget (`session::SessionWatch` decides when).
 //! - There is NO timeout-disabled notification on Windows (unlike macOS);
-//!   keep the callback tiny to stay under `LowLevelHooksTimeout`. A silently
-//!   removed hook is not detected. If the pump itself ends, `run` returns, the
-//!   engine reports the source as exited, and the host restarts it once.
+//!   keep the callback tiny to stay under `LowLevelHooksTimeout`. If the pump
+//!   itself ends, `run` returns, the engine reports the source as exited, and
+//!   the host restarts it once.
 //!
 //! NOTE: cfg(windows)-only; verified by CI compilation + manual smoke (this repo
 //! cannot run Windows runtime tests on macOS).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 
-use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+};
+use windows::Win32::System::Power::{
+    RegisterSuspendResumeNotification, UnregisterSuspendResumeNotification,
+    DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS,
+};
+use windows::Win32::System::StationsAndDesktops::{
+    CloseDesktop, GetThreadDesktop, GetUserObjectInformationW, OpenInputDesktop,
+    DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, DESKTOP_HOOKCONTROL, DESKTOP_JOURNALRECORD,
+    DESKTOP_READOBJECTS, HDESK, UOI_NAME,
+};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, OpenProcess, OpenProcessToken,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
-    UnhookWindowsHookEx, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PM_NOREMOVE,
-    WH_KEYBOARD_LL, WM_KEYDOWN, WM_QUIT, WM_SYSKEYDOWN,
+    CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, PeekMessageW,
+    PostQuitMessage, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
+    DEVICE_NOTIFY_CALLBACK, EVENT_SYSTEM_DESKTOPSWITCH, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+    MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, PM_NOREMOVE, WH_KEYBOARD_LL,
+    WINEVENT_OUTOFCONTEXT, WM_APP, WM_KEYDOWN, WM_QUIT, WM_SYSKEYDOWN,
 };
 
-use super::vk::{classify_key_down, map_modifier_vk, should_consume_keydown, KeyBits, KeyDown};
-use crate::engine::{ConsumeSet, KeyEventSource, Msg, ReadySignal};
+use super::session::{SessionAction, SessionSignal, SessionWatch};
+use super::vk::{
+    classify_key_down, map_modifier_vk, should_consume_keydown, tracked_vk, zero_key_state,
+    KeyBits, KeyDown, OsKey, ReadConditions,
+};
+use crate::engine::{ConsumeSet, Control, KeyEventSource, Msg, ReadySignal};
 use crate::types::{KeySpec, ModSet, Modifier, NamedKey, RawKeyEvent, Side};
 
 struct HookState {
@@ -58,11 +89,25 @@ struct HookState {
     /// Lock-free consume set shared with the matcher's binding set; the hook
     /// consults it (no lock) to decide whether to swallow a key-down.
     consume: Arc<ArcSwap<ConsumeSet>>,
+    /// Whether input is away from the user's desktop.
+    session: SessionWatch,
 }
+
+/// Posted to the pump thread by the power callback, which runs elsewhere.
+const WM_SESSION_SUSPEND: u32 = WM_APP + 1;
+const WM_SESSION_RESUME: u32 = WM_APP + 2;
 
 thread_local! {
     static HOOK_STATE: RefCell<Option<HookState>> = const { RefCell::new(None) };
+    /// The name of the desktop the pump thread (and so its hook) belongs to.
+    static HOOK_DESKTOP: Cell<Option<DesktopName>> = const { Cell::new(None) };
+    /// This process's integrity level.
+    static OWN_INTEGRITY: Cell<Option<u32>> = const { Cell::new(None) };
 }
+
+/// A desktop's name, NUL-padded. Names are unique within a window station, so
+/// equal names are the same desktop.
+type DesktopName = [u16; 256];
 
 pub struct WinKeyboardHook {
     /// Pump-thread id, set once the queue exists; 0 until ready / after stop.
@@ -89,8 +134,14 @@ impl KeyEventSource for WinKeyboardHook {
                 down: KeyBits::default(),
                 swallowed: KeyBits::default(),
                 consume: consume_for_hook,
+                session: SessionWatch::default(),
             });
         });
+        let own_desktop = unsafe { GetThreadDesktop(GetCurrentThreadId()) }
+            .ok()
+            .and_then(desktop_name);
+        HOOK_DESKTOP.with(|d| d.set(own_desktop));
+        OWN_INTEGRITY.with(|i| i.set(integrity(unsafe { GetCurrentProcess() })));
 
         // Force the thread message queue to exist before anyone posts to it.
         let mut msg = MSG::default();
@@ -118,10 +169,41 @@ impl KeyEventSource for WinKeyboardHook {
                 }
             };
 
+        // Desktop switches (lock, unlock, UAC, Ctrl+Alt+Del) arrive on this
+        // thread's message loop; sleep and wake are posted to it.
+        let desktop_hook = unsafe {
+            SetWinEventHook(
+                EVENT_SYSTEM_DESKTOPSWITCH,
+                EVENT_SYSTEM_DESKTOPSWITCH,
+                None,
+                Some(desktop_switched),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            )
+        };
+        if desktop_hook.0.is_null() {
+            log::warn!("keytrigger: desktop switches will not be seen");
+        }
+        let mut power_params = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+            Callback: Some(power_changed),
+            Context: self.thread_id.load(Ordering::SeqCst) as usize as *mut core::ffi::c_void,
+        };
+        let power = unsafe {
+            RegisterSuspendResumeNotification(
+                HANDLE(&mut power_params as *mut _ as *mut core::ffi::c_void),
+                DEVICE_NOTIFY_CALLBACK,
+            )
+        };
+        if power.is_err() {
+            log::warn!("keytrigger: sleep and wake will not be seen");
+        }
+
         ready.ok();
 
-        // Pump until WM_QUIT (posted by request_stop). The LL hook fires as a
-        // side effect of message processing on this thread.
+        // Pump until WM_QUIT (posted by request_stop, or by a reinstall). The
+        // LL hook and the desktop-switch hook fire as a side effect of message
+        // processing on this thread.
         loop {
             let result = unsafe { GetMessageW(&mut msg, None, 0, 0) };
             if result.0 <= 0 {
@@ -130,13 +212,27 @@ impl KeyEventSource for WinKeyboardHook {
                 }
                 break; // 0 = WM_QUIT, -1 = error
             }
+            match msg.message {
+                WM_SESSION_SUSPEND => on_session(SessionSignal::Suspending),
+                WM_SESSION_RESUME => on_session(SessionSignal::Resumed {
+                    ours: input_desktop_is_ours(),
+                }),
+                _ => {}
+            }
         }
 
         unsafe {
+            if let Ok(power) = power {
+                let _ = UnregisterSuspendResumeNotification(power);
+            }
+            if !desktop_hook.0.is_null() {
+                let _ = UnhookWinEvent(desktop_hook);
+            }
             let _ = UnhookWindowsHookEx(hook);
         }
         self.thread_id.store(0, Ordering::SeqCst);
         HOOK_STATE.with(|s| *s.borrow_mut() = None);
+        HOOK_DESKTOP.with(|d| d.set(None));
     }
 
     fn request_stop(&self) {
@@ -150,6 +246,176 @@ impl KeyEventSource for WinKeyboardHook {
             }
         }
     }
+}
+
+fn desktop_name(desktop: HDESK) -> Option<DesktopName> {
+    let mut name: DesktopName = [0; 256];
+    unsafe {
+        GetUserObjectInformationW(
+            HANDLE(desktop.0),
+            UOI_NAME,
+            Some(name.as_mut_ptr().cast()),
+            std::mem::size_of_val(&name) as u32,
+            None,
+        )
+    }
+    .ok()?;
+    Some(name)
+}
+
+/// Whether input is on the hook's own desktop. False on the lock screen, a
+/// secure desktop, or any other desktop (even one this process can open):
+/// there the hook sees no keys and `GetAsyncKeyState` reads every key as up.
+fn input_desktop_is_ours() -> bool {
+    input_desktop_is_ours_with(DESKTOP_READOBJECTS)
+}
+
+/// [`input_desktop_is_ours`], and this process may hook and journal on it:
+/// `GetAsyncKeyState` also reads zero when the input desktop denies either.
+fn key_state_is_readable() -> bool {
+    input_desktop_is_ours_with(DESKTOP_ACCESS_FLAGS(
+        DESKTOP_READOBJECTS.0 | DESKTOP_HOOKCONTROL.0 | DESKTOP_JOURNALRECORD.0,
+    ))
+}
+
+fn input_desktop_is_ours_with(access: DESKTOP_ACCESS_FLAGS) -> bool {
+    let Some(own) = HOOK_DESKTOP.with(Cell::get) else {
+        return false;
+    };
+    match unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, access) } {
+        Ok(input) => {
+            let name = desktop_name(input);
+            let _ = unsafe { CloseDesktop(input) };
+            name == Some(own)
+        }
+        Err(_) => false,
+    }
+}
+
+/// The OS's state of `vk` before the event being processed. A zero read is
+/// re-read between two samples of the conditions that make it trustworthy,
+/// and is a definite "up" only if both samples vouch for it; otherwise it is
+/// unknown, which keeps the press a repeat.
+fn os_key(vk: u32) -> OsKey {
+    if unsafe { GetAsyncKeyState(vk as i32) } < 0 {
+        return OsKey::Down;
+    }
+    let before = read_conditions();
+    if unsafe { GetAsyncKeyState(vk as i32) } < 0 {
+        return OsKey::Down;
+    }
+    zero_key_state(before, read_conditions(), OWN_INTEGRITY.with(Cell::get))
+}
+
+fn read_conditions() -> ReadConditions {
+    ReadConditions {
+        readable_desktop: key_state_is_readable(),
+        foreground: foreground_integrity(),
+    }
+}
+
+/// The foreground window, and the integrity level of the process that owns it.
+fn foreground_integrity() -> Option<(usize, u32)> {
+    let window = unsafe { GetForegroundWindow() };
+    if window.is_invalid() {
+        return None;
+    }
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+    if pid == 0 {
+        return None;
+    }
+    let level = if pid == unsafe { GetCurrentProcessId() } {
+        OWN_INTEGRITY.with(Cell::get)
+    } else {
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+        let level = integrity(process);
+        let _ = unsafe { CloseHandle(process) };
+        level
+    };
+    level.map(|level| (window.0 as usize, level))
+}
+
+/// The mandatory integrity level (RID) of `process`'s token.
+fn integrity(process: HANDLE) -> Option<u32> {
+    let mut token = HANDLE::default();
+    unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }.ok()?;
+    let mut buffer = [0u64; 16];
+    let mut needed = 0;
+    let read = unsafe {
+        GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            Some(buffer.as_mut_ptr().cast()),
+            std::mem::size_of_val(&buffer) as u32,
+            &mut needed,
+        )
+    };
+    let level = read.ok().and_then(|()| {
+        let label = unsafe { &*(buffer.as_ptr() as *const TOKEN_MANDATORY_LABEL) };
+        let sid = label.Label.Sid;
+        let count = unsafe { *GetSidSubAuthorityCount(sid) };
+        (count > 0).then(|| unsafe { *GetSidSubAuthority(sid, u32::from(count) - 1) })
+    });
+    let _ = unsafe { CloseHandle(token) };
+    level
+}
+
+/// Act on a session signal, on the pump thread.
+fn on_session(signal: SessionSignal) {
+    HOOK_STATE.with(|s| {
+        let Ok(mut state) = s.try_borrow_mut() else {
+            return;
+        };
+        let Some(state) = state.as_mut() else {
+            return;
+        };
+        match state.session.on(signal) {
+            SessionAction::Nothing => {}
+            SessionAction::KeyUpsLost => {
+                let _ = state.tx.send(Msg::Control(Control::ReEnable));
+            }
+            SessionAction::Reinstall => {
+                log::info!("keytrigger: input is back; reinstalling the keyboard hook");
+                let _ = state.tx.send(Msg::Control(Control::Reinstall));
+                unsafe { PostQuitMessage(0) };
+            }
+        }
+    });
+}
+
+unsafe extern "system" fn desktop_switched(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    _hwnd: HWND,
+    _object: i32,
+    _child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if event == EVENT_SYSTEM_DESKTOPSWITCH {
+        let _ = std::panic::catch_unwind(|| {
+            on_session(SessionSignal::DesktopSwitched {
+                ours: input_desktop_is_ours(),
+            })
+        });
+    }
+}
+
+/// Runs on a system thread: forwards sleep and wake to the pump thread whose
+/// id is `context`.
+unsafe extern "system" fn power_changed(
+    context: *const core::ffi::c_void,
+    kind: u32,
+    _setting: *const core::ffi::c_void,
+) -> u32 {
+    let message = match kind {
+        PBT_APMSUSPEND => WM_SESSION_SUSPEND,
+        PBT_APMRESUMEAUTOMATIC => WM_SESSION_RESUME,
+        _ => return 0,
+    };
+    let _ = unsafe { PostThreadMessageW(context as usize as u32, message, WPARAM(0), LPARAM(0)) };
+    0
 }
 
 /// Whether a hook event is one of Voicetypr's OWN synthetic keystrokes: injected
@@ -185,23 +451,22 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
             let message = wparam.0 as u32;
             let down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
             let vk = kb.vkCode;
+            let tracked = tracked_vk(vk, kb.scanCode, kb.flags.0);
             HOOK_STATE.with(|s| {
                 if let Some(state) = s.borrow_mut().as_mut() {
                     let (key, side) = map_vk(vk, kb.scanCode, kb.flags.0);
                     let is_repeat = if down {
-                        let held = state.down.contains(vk);
-                        let swallowed = state.swallowed.contains(vk);
-                        match classify_key_down(held, swallowed, || unsafe {
-                            GetAsyncKeyState(vk as i32) < 0
-                        }) {
+                        let held = state.down.contains(tracked);
+                        let swallowed = state.swallowed.contains(tracked);
+                        match classify_key_down(held, swallowed, || os_key(tracked)) {
                             KeyDown::Fresh => {
-                                state.down.insert(vk);
+                                state.down.insert(tracked);
                                 false
                             }
                             KeyDown::Repeat => {
                                 // Repeats are never swallowed: from here the
                                 // OS tracks this key too.
-                                state.swallowed.remove(vk);
+                                state.swallowed.remove(tracked);
                                 true
                             }
                             KeyDown::MissedUp => {
@@ -215,8 +480,8 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
                             }
                         }
                     } else {
-                        state.down.remove(vk);
-                        state.swallowed.remove(vk);
+                        state.down.remove(tracked);
+                        state.swallowed.remove(tracked);
                         false
                     };
                     let _ = state.tx.send(Msg::Raw(RawKeyEvent {
@@ -246,7 +511,7 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
                         crate::note_text_key_down();
                     }
                     if consumed {
-                        state.swallowed.insert(vk);
+                        state.swallowed.insert(tracked);
                         let _ = state
                             .tx
                             .send(Msg::Control(crate::engine::Control::ChordMatched));

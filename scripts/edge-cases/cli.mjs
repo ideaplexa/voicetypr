@@ -1,0 +1,152 @@
+#!/usr/bin/env node
+// The edge-case bank's commands. Usage: perf-corpus/edge-cases/README.md.
+// Output is case ids and counts; transcript text, audio and paths are never
+// printed.
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import {
+  BankError,
+  CLASSES,
+  IMPORTED,
+  REPO,
+  addCase,
+  countTable,
+  goldenRows,
+  importCases,
+  loadBank,
+  refuseInsideGit,
+  toJsonl,
+  trainingPairs,
+  writeScoreboardCorpus,
+} from "./bank.mjs";
+
+const [command, ...rest] = process.argv.slice(2);
+const args = {};
+for (let i = 0; i < rest.length; i++) {
+  const key = rest[i].replace(/^--/, "");
+  const next = rest[i + 1];
+  if (next === undefined || next.startsWith("--")) args[key] = true;
+  else args[key] = rest[++i];
+}
+const bankArg = typeof args.bank === "string" ? args.bank : process.env.VOICETYPR_EDGE_BANK || undefined;
+const bank = bankArg ? resolve(bankArg) : undefined;
+
+function fail(message) {
+  console.error("edge-cases: " + message);
+  process.exit(1);
+}
+process.on("uncaughtException", (error) => fail(error instanceof BankError ? error.message : "failed (" + (error.code || error.name) + ")"));
+
+function loaded() {
+  const result = loadBank({ bank });
+  if (result.errors.length) fail("invalid cases:\n" + result.errors.join("\n"));
+  return result.cases;
+}
+
+// Text comes from a file or stdin, never from the command line, so it never
+// shows in a process list or shell history.
+function readText(source, what) {
+  if (source === undefined) fail("--" + what + " is required (a file, or - for stdin)");
+  const text = readFileSync(source === "-" ? 0 : source, "utf8");
+  return text.replace(/\r?\n$/, "");
+}
+
+switch (command) {
+  case "import": {
+    const text = toJsonl(importCases());
+    if (args.check) {
+      if (!existsSync(IMPORTED) || readFileSync(IMPORTED, "utf8").replace(/\r\n/g, "\n") !== text) fail("imported.jsonl is out of date; run pnpm bank:import");
+      console.log("imported.jsonl is current");
+    } else {
+      writeFileSync(IMPORTED, text);
+      console.log("wrote " + text.trim().split("\n").length + " cases");
+    }
+    break;
+  }
+  case "validate": {
+    console.log(loaded().length + " cases valid");
+    break;
+  }
+  case "counts": {
+    console.log(countTable(loaded()));
+    break;
+  }
+  case "add": {
+    if (!bank) fail("--bank <folder> (or VOICETYPR_EDGE_BANK) is required");
+    if (typeof args.recording !== "string" || !existsSync(args.recording)) fail("--recording must name a recording on this machine");
+    if (args["consent-recording"] !== "yes") fail("--consent-recording yes is required: only consented recordings enter the bank");
+    if (!["yes", "no"].includes(args["training-consent"])) fail("--training-consent yes|no is required");
+    if (typeof args.engine !== "string" || !args.engine.includes(":")) fail("--engine engine:model is required, for example whisper:large-v3");
+    if (!CLASSES.stt.includes(args.class)) fail("--class must be one of " + CLASSES.stt.join(", "));
+    let observed;
+    if (typeof args["transcribe-with"] === "string") {
+      const [engine, model] = [args.engine.slice(0, args.engine.indexOf(":")), args.engine.slice(args.engine.indexOf(":") + 1)];
+      const run = spawnSync(args["transcribe-with"], ["transcribe", "--file", args.recording, "--engine", engine, "--model", model, "--language", args.language, "--json"], {
+        encoding: "utf8",
+        maxBuffer: 1024 * 1024 * 64,
+      });
+      if (run.status !== 0) fail("the transcribe command failed with exit code " + run.status);
+      let result;
+      try {
+        result = JSON.parse(run.stdout);
+      } catch {
+        fail("the transcribe command did not print JSON");
+      }
+      if (typeof result?.text !== "string" || result.error !== undefined) fail("the transcribe command returned no transcript");
+      observed = result.text;
+    } else if (args.observed !== undefined) {
+      observed = readText(args.observed, "observed");
+    }
+    const id = addCase({
+      bank,
+      recording: args.recording,
+      language: args.language,
+      className: args.class,
+      engine: args.engine,
+      expected: readText(args.expected, "expected"),
+      observed,
+      trainingConsent: args["training-consent"] === "yes",
+    });
+    console.log("added " + id);
+    break;
+  }
+  case "export": {
+    if (typeof args.out !== "string") fail("--out is required");
+    refuseInsideGit(args.out, "--out");
+    const cases = loaded();
+    if (args.to === "golden") {
+      mkdirSync(dirname(args.out), { recursive: true });
+      const rows = goldenRows(cases);
+      writeFileSync(args.out, toJsonl(rows));
+      console.log("wrote " + rows.length + " polish cases");
+    } else if (args.to === "pairs") {
+      mkdirSync(dirname(args.out), { recursive: true });
+      const pairs = trainingPairs(cases);
+      writeFileSync(args.out, pairs.length ? toJsonl(pairs) : "");
+      console.log("wrote " + pairs.length + " training pairs");
+    } else if (args.to === "manifest") {
+      mkdirSync(args.out, { recursive: true });
+      const fleurs = typeof args.fleurs === "string" ? args.fleurs : undefined;
+      console.log("wrote " + writeScoreboardCorpus(cases, { out: args.out, fleurs, bank }) + " recordings");
+    } else {
+      fail("--to golden|manifest|pairs");
+    }
+    break;
+  }
+  case "test": {
+    loaded();
+    const env = { ...process.env };
+    if (bank) env.VOICETYPR_EDGE_BANK = bank;
+    else delete env.VOICETYPR_EDGE_BANK;
+    // Windows test binaries need the Common-Controls manifest run-tests.ps1 adds.
+    const [program, testArgs] =
+      process.platform === "win32"
+        ? ["powershell", ["-ExecutionPolicy", "Bypass", "-File", "run-tests.ps1", "-TestFilter", "edge_case_bank"]]
+        : ["cargo", ["test", "--lib", "--", "edge_case_bank"]];
+    const run = spawnSync(program, testArgs, { cwd: join(REPO, "src-tauri"), env, stdio: "inherit" });
+    process.exit(run.status ?? 1);
+  }
+  default:
+    fail("commands: import [--check] | validate | counts | add | export --to golden|manifest|pairs | test  (each takes --bank <folder>)");
+}

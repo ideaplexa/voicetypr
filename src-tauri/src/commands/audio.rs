@@ -2034,7 +2034,7 @@ pub(crate) fn desktop_failure_from_transcription_error(
     }
 }
 
-fn is_non_speech_transcript(raw: &str) -> bool {
+pub(crate) fn is_non_speech_transcript(raw: &str) -> bool {
     matches!(
         raw.trim().to_ascii_lowercase().as_str(),
         "" | "[blank_audio]"
@@ -8138,8 +8138,9 @@ pub async fn transcribe_audio_file(
     file_path: String,
     model_name: String,
     model_engine: Option<String>,
+    job_id: Option<String>,
 ) -> Result<UploadTranscription, String> {
-    let job = super::file_transcription_cancel::FILE_TRANSCRIPTION.begin();
+    let job = super::file_transcription_cancel::FILE_TRANSCRIPTION.begin_for(job_id.as_deref());
     let result = transcribe_audio_file_impl(
         app,
         file_path,
@@ -8197,18 +8198,27 @@ async fn maybe_return_diarized_cloud_upload(
     audio_path: &Path,
     language: &str,
     transcription_job: &TranscriptionJob,
+    cancellation: &CancellationToken,
 ) -> Result<Option<TranscriptionResult>, String> {
     if !cloud_provider_supports_diarized_words(provider) {
         return Ok(None);
     }
 
     let budget = watchdog_budget_for(audio_path, &TimeoutPolicy::Upload);
-    let transcribe = provider.transcribe_diarized(app, model_name, audio_path, Some(language));
-    let cloud_transcript = match budget {
-        Some(deadline) => tokio::time::timeout(deadline, transcribe)
-            .await
-            .map_err(|_| "Transcription timed out".to_string())?,
-        None => transcribe.await,
+    let transcribe = async {
+        let transcribe = provider.transcribe_diarized(app, model_name, audio_path, Some(language));
+        match budget {
+            Some(deadline) => tokio::time::timeout(deadline, transcribe)
+                .await
+                .map_err(|_| "Transcription timed out".to_string())?,
+            None => transcribe.await,
+        }
+    };
+    // Network IO: dropping the request on Cancel is safe.
+    let cloud_transcript = tokio::select! {
+        biased;
+        () = cancellation.cancelled() => return Err(FILE_TRANSCRIPTION_CANCELLED.into()),
+        transcript = transcribe => transcript,
     }?;
 
     let result = if cloud_transcript.words.is_empty() {
@@ -8465,6 +8475,7 @@ pub(crate) async fn transcribe_upload_audio(
                         normalized_file.path(),
                         &language,
                         &transcription_job,
+                        &cancellation,
                     )
                     .await?;
                 }
@@ -8565,7 +8576,7 @@ pub(crate) async fn transcribe_audio_file_impl(
     )
     .await?;
     // Cancelled while the engine finished: stop before Polish can start a paid request.
-    if file_cancellation.is_some_and(|token| {
+    if file_cancellation.as_ref().is_some_and(|token| {
         token.cause() == Some(crate::transcription::request::CancelCause::UserDiscard)
     }) {
         return Err(FILE_TRANSCRIPTION_CANCELLED.into());
@@ -8580,17 +8591,25 @@ pub(crate) async fn transcribe_audio_file_impl(
     }
     // Only a kept retry is a take; a plain upload never reads a take's pinned app.
     let upload_take = retry_generation.map(TakeId::new);
-    let writing = if diarized_upload {
-        process_diarized_upload(&app, &transcription_result, upload_generation, upload_take).await
-    } else {
-        crate::writing::process_upload_transcription_at(
-            app.clone(),
-            transcription_result.clone(),
-            upload_generation,
-            upload_take,
-        )
-        .await
-    };
+    let writing = super::file_transcription_cancel::writing_until_cancelled(
+        file_cancellation.as_ref(),
+        async {
+            if diarized_upload {
+                process_diarized_upload(&app, &transcription_result, upload_generation, upload_take)
+                    .await
+            } else {
+                crate::writing::process_upload_transcription_at(
+                    app.clone(),
+                    transcription_result.clone(),
+                    upload_generation,
+                    upload_take,
+                )
+                .await
+            }
+        },
+    )
+    .await
+    .map_err(|_| FILE_TRANSCRIPTION_CANCELLED.to_string())?;
     let writing_result = match writing {
         Ok(result) => result,
         Err(crate::writing::WritingError::TranslationFailed {
@@ -8655,19 +8674,28 @@ pub(crate) async fn transcribe_audio_file_impl(
 pub async fn diarize_audio_file(
     app: AppHandle,
     file_path: String,
+    job_id: Option<String>,
 ) -> Result<Vec<UploadDiarizationSegment>, String> {
+    // Cancellable from the dialog like the transcription before it, from
+    // before its first wait.
+    let job = super::file_transcription_cancel::FILE_TRANSCRIPTION.begin_for(job_id.as_deref());
     validate_recording_requirements(&app).await?;
+    if job.cancelled_by_user() {
+        return Err(FILE_TRANSCRIPTION_CANCELLED.into());
+    }
 
     let audio_path = std::path::PathBuf::from(&file_path);
     if !audio_path.exists() {
         return Err(format!("Audio file not found: {}", file_path));
     }
     let parakeet_manager = app.state::<ParakeetManager>();
-    match parakeet_manager
-        .diarize(&app, audio_path)
-        .await
-        .map_err(|err| format!("Parakeet diarization failed: {}", err))?
-    {
+    let diarized = parakeet_manager
+        .diarize(&app, audio_path, job.token().as_arc())
+        .await;
+    if job.cancelled_by_user() {
+        return Err(FILE_TRANSCRIPTION_CANCELLED.into());
+    }
+    match diarized.map_err(|err| format!("Parakeet diarization failed: {}", err))? {
         ParakeetResponse::Diarization { segments } => Ok(segments
             .into_iter()
             .map(|segment| UploadDiarizationSegment {

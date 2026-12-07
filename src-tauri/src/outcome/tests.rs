@@ -153,6 +153,10 @@ fn golden() -> Vec<(Outcome, Vec<(&'static str, Value)>)> {
             blocked("accessibility_off", "open_accessibility"),
         ),
         (
+            Outcome::Refused(Refusal::StillFinishing),
+            notice("finishing"),
+        ),
+        (
             Outcome::StartFailed(StartFailure::Microphone(MicFailure::PermissionDenied)),
             blocked("mic_permission_denied", "open_mic_settings"),
         ),
@@ -497,4 +501,24 @@ fn a_failure_whose_recording_was_kept_has_no_second_notice() {
         Some(7),
         |_| true
     ));
+}
+
+#[test]
+fn a_press_while_finishing_is_quiet_with_the_pill_on_and_refused_with_it_off() {
+    let quiet = super::wire::finishing_press(Outcome::Ignored(Ignored::StillFinishing), || false);
+    assert!(matches!(quiet, Outcome::Ignored(Ignored::StillFinishing)));
+    let refused = super::wire::finishing_press(Outcome::Ignored(Ignored::StillFinishing), || true);
+    assert!(matches!(refused, Outcome::Refused(Refusal::StillFinishing)));
+    let other = super::wire::finishing_press(Outcome::Ignored(Ignored::Throttled), || {
+        panic!("only a still-finishing press reads the pill mode")
+    });
+    assert!(matches!(other, Outcome::Ignored(Ignored::Throttled)));
+}
+
+#[test]
+fn a_still_finishing_refusal_notifies_once_per_take() {
+    let last = std::sync::atomic::AtomicU64::new(0);
+    assert!(super::wire::first_for_take(&last, 4));
+    assert!(!super::wire::first_for_take(&last, 4));
+    assert!(super::wire::first_for_take(&last, 5));
 }

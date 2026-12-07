@@ -25,7 +25,7 @@ pub use secure_input::SecureInputState;
 
 pub use engine::{
     ConsumeSet, Control, EngineCallbacks, EngineHealth, KeyEventSource, Msg, ReadySignal,
-    RestartOutcome, StartOutcome, TriggerEngine,
+    RestartOutcome, SourceExit, StartOutcome, TriggerEngine,
 };
 pub use matcher::Matcher;
 pub use types::{

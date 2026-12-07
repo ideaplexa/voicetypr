@@ -1,0 +1,27 @@
+{
+  "failing": [
+    "controls/en-word-04",
+    "controls/en-word-06",
+    "controls/fr-word-06",
+    "controls/pl-word-05",
+    "fixes/spoken-punctuation/commas-de-04"
+  ],
+  "not_run": {
+    "polish": 212,
+    "stt": 2450
+  },
+  "per_stage": {
+    "no_speech": {
+      "passed": 10,
+      "run": 10
+    },
+    "polish_guard": {
+      "passed": 37,
+      "run": 37
+    },
+    "spoken_punctuation": {
+      "passed": 112,
+      "run": 117
+    }
+  }
+}

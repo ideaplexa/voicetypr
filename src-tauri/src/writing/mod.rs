@@ -1,6 +1,8 @@
 mod app_category;
 pub(crate) mod clipboard_transaction;
 mod corrections;
+#[cfg(test)]
+mod edge_case_bank_tests;
 mod format;
 mod library_rules;
 #[cfg(test)]

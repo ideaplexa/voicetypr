@@ -10,6 +10,14 @@ pub const STABLE_UPDATE_ENDPOINT: &str =
 pub const BETA_UPDATE_ENDPOINT: &str =
     "https://github.com/ideaplexa/voicetypr/releases/download/beta/latest.json";
 
+/// Only the shipped app updates itself. A build with another identifier (dev,
+/// the Windows measure build) would otherwise install the shipped app.
+const SHIPPED_IDENTIFIER: &str = "com.ideaplexa.voicetypr";
+
+fn updates_itself(identifier: &str) -> bool {
+    identifier == SHIPPED_IDENTIFIER
+}
+
 static UPDATE_OPERATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 pub const UPDATE_CHANNEL_EXPLICIT_KEY: &str = "update_channel_explicit";
 
@@ -114,7 +122,7 @@ fn updater_for_channel(app: &AppHandle, channel: UpdateChannel) -> Result<Update
 
 #[tauri::command]
 pub async fn check_for_app_update(app: AppHandle) -> Result<Option<AppUpdateInfo>, String> {
-    if distribution::is_store_install() {
+    if distribution::is_store_install() || !updates_itself(&app.config().identifier) {
         return Ok(None);
     }
 
@@ -137,6 +145,9 @@ pub async fn check_for_app_update(app: AppHandle) -> Result<Option<AppUpdateInfo
 pub async fn install_app_update(app: AppHandle, expected_version: String) -> Result<(), String> {
     if distribution::is_store_install() {
         return Err("Updates are managed by Microsoft Store".to_string());
+    }
+    if !updates_itself(&app.config().identifier) {
+        return Err("This build does not update itself".to_string());
     }
 
     let _operation = UPDATE_OPERATION.lock().await;
@@ -164,8 +175,18 @@ pub async fn install_app_update(app: AppHandle, expected_version: String) -> Res
 #[cfg(test)]
 mod tests {
     use super::{
-        UpdateChannel, BETA_UPDATE_ENDPOINT, STABLE_UPDATE_ENDPOINT, UPDATE_CHANNEL_EXPLICIT_KEY,
+        updates_itself, UpdateChannel, BETA_UPDATE_ENDPOINT, STABLE_UPDATE_ENDPOINT,
+        UPDATE_CHANNEL_EXPLICIT_KEY,
     };
+
+    #[test]
+    fn only_the_shipped_app_updates_itself() {
+        let shipped: serde_json::Value =
+            serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+        assert!(updates_itself(shipped["identifier"].as_str().unwrap()));
+        assert!(!updates_itself("com.ideaplexa.voicetypr.dev"));
+        assert!(!updates_itself("com.ideaplexa.voicetypr.measure"));
+    }
 
     #[test]
     fn missing_channel_uses_installed_build_channel() {
