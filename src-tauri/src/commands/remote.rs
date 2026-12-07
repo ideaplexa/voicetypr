@@ -1806,9 +1806,11 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
     unmoved_legacy_passwords().clear();
     let mut unmoved = Vec::new();
 
+    let mut sharing_password_secured = false;
     match secure_get_optional(app, SHARING_PASSWORD_KEY) {
         Ok(Some(stored_password)) => {
             settings.server_config.password = Some(stored_password);
+            sharing_password_secured = true;
         }
         Ok(None)
             if settings
@@ -1885,6 +1887,7 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
                             "🔧 [REMOTE] Failed to migrate legacy sharing password to secure store: {}; disabling auto-start to fail closed",
                             error
                         );
+                            unmoved.push((SHARING_PASSWORD_KEY.to_string(), legacy_password));
                             settings.server_config.password = None;
                             settings.server_config.enabled = false;
                             settings.sharing_was_active = false;
@@ -1892,6 +1895,15 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // A legacy copy left behind when its move finished on a later save.
+    if sharing_password_secured {
+        if let Ok(settings_store) = app.store("settings") {
+            if settings_store.delete("sharing_password") {
+                let _ = settings_store.save();
             }
         }
     }
