@@ -301,13 +301,13 @@ async fn cleanup_stored_records_inner(
         }
         Ok(Ok(DeleteOutcome::SkippedProcessing)) => {
             log::info!(
-                "Soniox cleanup: transcription {tid} still processing; file {file_id} stays until the job finishes"
+                "Soniox cleanup: a transcription is still processing; its file stays until the job finishes"
             );
         }
         Ok(Err(e)) => log::warn!(
-            "Soniox cleanup: delete transcription {tid} failed: {e}; file {file_id} left for backlog cleanup"
+            "Soniox cleanup: a transcription delete failed: {e}; its file is left for backlog cleanup"
         ),
-        Err(_) => log::warn!("Soniox cleanup: delete transcription timed out ({url})"),
+        Err(_) => log::warn!("Soniox cleanup: a transcription delete timed out"),
     }
 }
 
@@ -373,13 +373,13 @@ async fn delete_file_best_effort(client: &reqwest::Client, key: &str, file_id: &
     match delete_file_if_unreferenced(client, key, file_id, true).await {
         Ok(Some(DeleteOutcome::Deleted)) => bump_auto_cleanup_progress(key),
         Ok(Some(DeleteOutcome::AlreadyGone)) => {}
-        Ok(None) => log::info!(
-            "Soniox cleanup: file {file_id} retained because references or protection remain"
-        ),
-        Ok(Some(DeleteOutcome::SkippedProcessing)) => {
-            log::warn!("Soniox cleanup: unexpected 409 deleting file {file_id}")
+        Ok(None) => {
+            log::info!("Soniox cleanup: a file is retained because references or protection remain")
         }
-        Err(err) => log::warn!("Soniox cleanup: file {file_id} retained: {err}"),
+        Ok(Some(DeleteOutcome::SkippedProcessing)) => {
+            log::warn!("Soniox cleanup: unexpected 409 deleting a file")
+        }
+        Err(err) => log::warn!("Soniox cleanup: a file is retained: {err}"),
     }
 }
 
@@ -634,7 +634,7 @@ async fn delete_one_with_timeout(
             .bearer_auth(key)
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.without_url().to_string())?;
         let status = resp.status();
         if status.is_success() {
             forget_deleted(key, url);
