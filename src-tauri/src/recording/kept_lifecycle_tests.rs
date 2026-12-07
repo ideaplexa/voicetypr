@@ -537,3 +537,45 @@ fn late_cancel_after_retry_failure_keeps_the_new_failed_card_and_audio() {
             });
         });
 }
+
+#[test]
+fn a_failure_whose_recording_was_kept_shows_only_the_kept_card() {
+    if !child("a_failure_whose_recording_was_kept_shows_only_the_kept_card") {
+        return;
+    }
+    use crate::outcome::{present, Outcome, Scope, TranscribeFailed};
+    let fixture = Fixture::new();
+    let notices = || {
+        crate::commands::pill_feedback::with_queue_for_test(|queued| {
+            std::mem::take(queued)
+                .into_iter()
+                .filter(|(event, _)| *event == "island-notice")
+                .map(|(_, payload)| payload)
+                .collect::<Vec<_>>()
+        })
+    };
+    let kept = audio::current_recording_generation();
+    notices();
+
+    present(
+        fixture.app.handle(),
+        Scope::take(kept),
+        Outcome::TranscribeFailed(TranscribeFailed {
+            retry_from_history: true,
+        }),
+    );
+    assert!(notices().is_empty());
+
+    let nothing_kept = audio::begin_recording_generation();
+    present(
+        fixture.app.handle(),
+        Scope::take(nothing_kept),
+        Outcome::TranscribeFailed(TranscribeFailed {
+            retry_from_history: false,
+        }),
+    );
+    assert_eq!(
+        notices(),
+        vec![serde_json::json!({ "kind": "transcription_failed" })]
+    );
+}

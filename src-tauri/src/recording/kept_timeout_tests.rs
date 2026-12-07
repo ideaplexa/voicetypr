@@ -38,12 +38,6 @@ fn a_timed_out_take_is_kept_and_offered_for_retry_on_home_the_pill_and_history()
     assert_eq!(live[0]["generation"], 7);
     assert!(live[0]["expires_in_ms"].as_u64().unwrap() > 0);
 
-    // The card is the take's message; no second failure note contradicts it.
-    assert_eq!(
-        crate::recording::island::local_failure_note(true, false),
-        None
-    );
-
     // With recordings kept, History also gets a failed row with Retry.
     let row = build_failed_transcription_row(&failure, "base", "recordings/take.wav");
     assert_eq!(row["status"], "failed");

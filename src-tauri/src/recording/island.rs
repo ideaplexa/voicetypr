@@ -287,24 +287,6 @@ pub fn recovery_for_failure(
     })
 }
 
-/// The failure note for a local take. When its kept recording's card names
-/// the engine failure and offers Retry, a second note would only repeat or
-/// contradict it; any other card keeps the note and its History guidance.
-pub fn local_failure_note(
-    kept_card_offers_retry: bool,
-    retry_from_history: bool,
-) -> Option<crate::outcome::TranscribeFailed> {
-    (!kept_card_offers_retry).then_some(crate::outcome::TranscribeFailed { retry_from_history })
-}
-
-impl RecoveryKind {
-    /// A card that names a failed or timed-out local engine and always offers
-    /// Retry on the same model.
-    pub fn offers_same_model_retry(self) -> bool {
-        matches!(self, Self::EngineTimedOut | Self::EngineFailed)
-    }
-}
-
 pub async fn validate_recording_license(app: &AppHandle) -> Result<(), String> {
     use crate::outcome::{present_now, Outcome, Refusal};
     // Wait only while startup is checking. Never bypass invalid/expired licenses.
