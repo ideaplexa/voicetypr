@@ -219,7 +219,8 @@ impl Drop for ActiveJobGuard {
 /// registered the file first, so the entry exists. The returned transcription
 /// ID proves record ownership independently; it does not prove file ownership.
 fn attach_transcription(file_id: &str, transcription_id: &str, key: &str) {
-    remember_owned(key, "transcriptions", transcription_id);
+    // Protected before it is owned, so a drain never sees it owned but not
+    // yet active.
     if let Some(slot) = cleanup_coordinator(key)
         .active_jobs
         .lock()
@@ -228,6 +229,7 @@ fn attach_transcription(file_id: &str, transcription_id: &str, key: &str) {
     {
         *slot = Some(transcription_id.to_string());
     }
+    remember_owned(key, "transcriptions", transcription_id);
 }
 
 /// Snapshot of files owned by in-flight flows. The lock is never held across
