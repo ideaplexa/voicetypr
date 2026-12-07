@@ -946,7 +946,7 @@ async fn keep(
         clip.recovery.set_alternative(alternative);
         clip.announced = true;
         clip.recovery.expires_in_ms = clip.remaining_ms(Instant::now());
-        if !audio::recording_generation_is_stale(generation) {
+        if !crate::recording::take::abandoned(generation) {
             publication = Some(clip.recovery.clone());
         }
     }
