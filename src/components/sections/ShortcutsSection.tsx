@@ -4,6 +4,7 @@ import { AlertTriangle } from "lucide-react";
 import { ShortcutSectionGroup } from "@/components/sections/shortcuts/ShortcutSectionGroup";
 import { MAX_SINGLE_KEY_BINDINGS } from "@/components/sections/shortcuts/shortcutUtils";
 import { useShortcutsSection } from "@/components/sections/shortcuts/useShortcutsSection";
+import { ShortcutSaveProblemNotice } from "@/components/sections/recording/ShortcutSaveProblemNotice";
 
 /** `pane` is the Settings → App shortcuts view; the dictation shortcut lives on Recording. */
 export function ShortcutsSection({ pane = false }: { pane?: boolean } = {}) {
@@ -24,6 +25,7 @@ export function ShortcutsSection({ pane = false }: { pane?: boolean } = {}) {
     cancelEdit,
     deleteBinding,
     setEditingCapture,
+    saveProblem,
   } = useShortcutsSection();
 
   return (
@@ -74,6 +76,8 @@ export function ShortcutsSection({ pane = false }: { pane?: boolean } = {}) {
           before editing; controls are read-only to avoid overwriting existing shortcuts.
         </div>
       )}
+
+      <ShortcutSaveProblemNotice problem={saveProblem} />
 
       {loading ? (
         <div className="flex items-center gap-2 rounded-2xl border border-border bg-card p-4 text-sm text-muted-foreground">

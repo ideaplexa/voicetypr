@@ -143,6 +143,9 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         try {
           await invoke("save_settings", {
             settings: snapshot,
+            // Recording keys are written only when this action changed them, so
+            // a snapshot older than a shortcut save never puts the old one back.
+            changedKeys: keys,
             ...(Object.prototype.hasOwnProperty.call(updates, "update_channel")
               ? { updateChannelExplicit: true }
               : {}),

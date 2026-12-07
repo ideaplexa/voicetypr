@@ -199,14 +199,41 @@ describe("ShortcutsSection", () => {
     await user.keyboard("{Alt>}c{/Alt}");
     await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
 
-    await waitFor(() => {
-      expect(toast.error).toHaveBeenCalledWith("Shortcut already assigned", {
-        description: "Alt+C is already assigned to Copy Last Transcription.",
-      });
-    });
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent("Alt+C is already assigned to Copy Last Transcription.");
+    expect(within(notice).getByRole("button", { name: "Choose another key" })).toBeInTheDocument();
     expect(
       vi.mocked(invoke).mock.calls.filter(([command]) => command === "update_shortcut_settings"),
     ).toHaveLength(0);
+  });
+
+  it("keeps a save that couldn't be written on screen with its reason until it's tried again", async () => {
+    const user = userEvent.setup();
+    let failing = true;
+    arrangeInvoke({ bindings: [] }, (submitted) => {
+      if (failing) throw "Voicetypr couldn't save your shortcut to disk, so nothing changed.";
+      return submitted;
+    });
+
+    render(<ShortcutsSection />);
+
+    const pasteRow = await screen.findByRole("group", { name: "Paste Last Transcription" });
+    await user.click(within(pasteRow).getByRole("button", { name: "Set shortcut" }));
+    await user.keyboard("{Alt>}v{/Alt}");
+    await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
+
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent(
+      "Voicetypr couldn't save your shortcut to disk, so nothing changed.",
+    );
+    expect(toast.error).not.toHaveBeenCalled();
+
+    failing = false;
+    await user.click(within(notice).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(
+      vi.mocked(invoke).mock.calls.filter(([command]) => command === "update_shortcut_settings"),
+    ).toHaveLength(2);
   });
 
   it("allows reusing a shortcut from a disabled binding", async () => {
@@ -248,7 +275,7 @@ describe("ShortcutsSection", () => {
         },
       });
     });
-    expect(toast.error).not.toHaveBeenCalledWith("Shortcut already assigned", expect.anything());
+    expect(screen.queryByText(/already assigned/)).not.toBeInTheDocument();
   });
 
   it("uses the shortcut settings returned by the backend after saving", async () => {

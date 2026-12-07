@@ -2,6 +2,7 @@ import type { BareModifierSpec } from "@/components/HotkeyInput";
 import { useSettings } from "@/contexts/SettingsContext";
 import { createLogger } from "@/lib/logger";
 import { loadEffectivePrimaryShortcut, type EffectivePrimaryShortcut } from "@/lib/primary-shortcut";
+import { shortcutSaveProblem, shortcutSaveReason } from "@/lib/shortcut-save-problem";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState } from "react";
@@ -49,6 +50,7 @@ export function useRecordingHotkey() {
     setIsEditingHotkey(true);
   };
   const handleCancelHotkey = () => {
+    shortcutSaveProblem.clear();
     setIsEditingHotkey(false);
     setPendingHotkey("");
     setPendingBareModifier(null);
@@ -62,6 +64,7 @@ export function useRecordingHotkey() {
   };
   const changeRecordingMode = async (mode: "toggle" | "push_to_talk") => {
     if (!settings) return;
+    shortcutSaveProblem.clear();
     try {
       const current = effective ?? await refreshPrimary();
       const modifier = current.binding?.modifier;
@@ -71,12 +74,13 @@ export function useRecordingHotkey() {
         await setPrimary("combo", current.hotkey, mode === "push_to_talk" ? "hold" : "toggle");
       }
     } catch (error) {
-      log.error("Failed to update recording mode:", error);
-      toast.error("Failed to update recording mode.");
+      log.error("Failed to update recording mode");
+      shortcutSaveProblem.report({ reason: shortcutSaveReason(error), retry: () => void changeRecordingMode(mode) });
     }
   };
   const handleSaveHotkey = async () => {
     if (!settings || (!pendingHotkey && !pendingBareModifier)) return;
+    shortcutSaveProblem.clear();
     try {
       if (pendingBareModifier) {
         const current = effective ?? await refreshPrimary();
@@ -91,8 +95,8 @@ export function useRecordingHotkey() {
       setPendingBareModifier(null);
       toast.success("Hotkey updated successfully!");
     } catch (error) {
-      log.error("Failed to update hotkey:", error);
-      toast.error(error instanceof Error ? error.message : String(error));
+      log.error("Failed to update hotkey");
+      shortcutSaveProblem.report({ reason: shortcutSaveReason(error), retry: () => void handleSaveHotkey() });
     }
   };
 

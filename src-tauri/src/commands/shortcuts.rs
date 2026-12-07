@@ -502,8 +502,6 @@ pub(crate) fn save_primary_recording_shortcut<
     let written = crate::trigger::policy::write_recording_keys(app, |saved| {
         next_primary_keys(saved, request)
     })?;
-    let app_state = app.state::<AppState>();
-    sync_runtime_recording_mode(&app_state, &written.recording_mode);
     rebuild_after_shortcut_save(app);
     Ok(effective_primary(
         &written.hotkey,
@@ -1256,6 +1254,9 @@ fn shortcut_action_definitions() -> Vec<ShortcutActionDefinition> {
 
 #[cfg(test)]
 mod hold_ownership_tests;
+
+#[cfg(test)]
+mod save_outcome_tests;
 
 #[cfg(test)]
 mod primary_replacement_tests {

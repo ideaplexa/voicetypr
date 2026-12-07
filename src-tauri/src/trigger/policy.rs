@@ -458,9 +458,10 @@ pub fn write_recording_keys<R: Runtime>(
                 return Err(error);
             }
         };
-        if let Err(error) = store.save() {
+        if store.save().is_err() {
             restore();
-            return Err(format!("Failed to save settings: {error}"));
+            log::warn!("Recording keys: the settings file could not be written; nothing changed");
+            return Err(NOT_SAVED.to_string());
         }
         Ok(written)
     })
@@ -478,6 +479,9 @@ pub fn check_recording_keys_now<R: Runtime>(
         settle_recording_keys(next(&saved)?, &saved, Platform::current()).map(|_| ())
     })
 }
+
+/// The reason a recording-key save that could not be written gives the user.
+pub const NOT_SAVED: &str = "Voicetypr couldn't save your shortcut to disk, so nothing changed.";
 
 /// Every store key that holds recording state; a failed write restores exactly
 /// these, deleting the ones that were absent.
