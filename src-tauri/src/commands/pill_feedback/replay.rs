@@ -82,6 +82,14 @@ pub(super) fn revalidate(
             // Do not restart the original TTL when the renderer was slow to boot.
             payload = live.clone();
         } else {
+            // A Paste here card lives exactly as long as its held text.
+            if event == "dictation-held"
+                && payload["generation"]
+                    .as_u64()
+                    .is_none_or(|held| crate::recording::queue::held_app(held).is_none())
+            {
+                continue;
+            }
             if payload["generation"]
                 .as_u64()
                 .is_some_and(|queued_generation| {

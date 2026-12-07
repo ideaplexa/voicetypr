@@ -711,6 +711,18 @@ fn restore_held(generation: u64, entry: HeldText) {
     held().insert(generation, entry);
 }
 
+#[cfg(test)]
+pub(crate) fn test_hold(generation: u64) {
+    restore_held(
+        generation,
+        HeldText {
+            text: String::new(),
+            app_name: "App".into(),
+            icon_key: None,
+        },
+    );
+}
+
 /// The pill icon of the app this take started in, once its context is shown.
 pub(crate) fn set_icon(generation: u64, icon_key: Option<String>) {
     with_record(generation, |r| r.destination.icon_key = icon_key);
