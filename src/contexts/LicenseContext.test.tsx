@@ -112,7 +112,7 @@ describe("LicenseContext", () => {
     await screen.findByRole("button", { name: "check failed" });
   });
 
-  it("settles a recheck that a result from another process overtook", async () => {
+  it("keeps a recheck that finishes after a pushed result as the newest", async () => {
     vi.mocked(invoke).mockResolvedValue(licensedStatus);
     render(
       <LicenseProvider>
@@ -125,7 +125,7 @@ describe("LicenseContext", () => {
     fireEvent.click(screen.getByRole("button", { name: "Revalidate" }));
     await waitFor(() => expect(screen.getByTestId("license-loading")).toHaveTextContent("true"));
 
-    await emit("license-status-changed", licensedStatus);
+    await emit("license-status-changed", null);
     pending.resolve(licensedStatus);
 
     await waitFor(() => expect(screen.getByTestId("license-loading")).toHaveTextContent("false"));

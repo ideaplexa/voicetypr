@@ -125,8 +125,8 @@ fn remember<R: tauri::Runtime>(app: &tauri::AppHandle<R>, revision: u64) {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(revision);
 }
 
-/// Whether another process wrote the file since this app last held it.
-/// False until this app has held it once.
+/// Whether the file changed since the app last set its runtime licence state
+/// from it ([`LicenseCache::acknowledge`]). False until it first has.
 pub fn changed_elsewhere<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
     let (Some(seen), Ok(path)) = (
         app.try_state::<Seen>(),
@@ -189,7 +189,6 @@ impl<R: tauri::Runtime> LicenseCache<R> {
                 None => {}
             }
         }
-        remember(app, revision);
         Ok(Self {
             app: app.clone(),
             path,
@@ -197,6 +196,17 @@ impl<R: tauri::Runtime> LicenseCache<R> {
             on_disk: std::sync::atomic::AtomicU64::new(revision),
             _lock: lock,
         })
+    }
+
+    /// Records that the app now admits recordings by what the file holds, so
+    /// the follower stops treating it as another process's change. Call once
+    /// the runtime licence state has been set from this transaction; a
+    /// transaction that fails before that leaves the change to the follower.
+    pub fn acknowledge(&self) {
+        remember(
+            &self.app,
+            self.on_disk.load(std::sync::atomic::Ordering::SeqCst),
+        );
     }
 
     fn entries(&self) -> std::sync::MutexGuard<'_, Map<String, Value>> {
@@ -226,7 +236,6 @@ impl<R: tauri::Runtime> LicenseCache<R> {
         match written {
             Ok(()) => {
                 self.on_disk.store(on_disk + 1, Ordering::SeqCst);
-                remember(&self.app, on_disk + 1);
                 *pending = None;
             }
             Err(_) => *pending = Some((on_disk, entries.clone())),
@@ -418,13 +427,16 @@ mod tests {
     }
 
     #[test]
-    fn the_app_notices_only_changes_another_process_made() {
+    fn the_app_follows_a_change_until_its_licence_state_is_set_from_it() {
         let dir = tempfile::tempdir().unwrap();
         let (gui, cli) = (process(dir.path()), process(dir.path()));
         assert!(!changed_elsewhere(gui.handle()));
-        open(&gui)
+        let cache = open(&gui);
+        cache
             .set("license_status", json!({"status": "trial"}), None)
             .unwrap();
+        cache.acknowledge();
+        drop(cache);
         assert!(!changed_elsewhere(gui.handle()));
 
         open(&cli)
@@ -432,10 +444,15 @@ mod tests {
             .unwrap();
         assert!(changed_elsewhere(gui.handle()));
 
+        // A transaction that reads the change but fails before setting the
+        // app's licence state (a rejected activation) leaves it to follow.
         assert_eq!(
             open(&gui).get("license_status").unwrap(),
             Some(json!({"status": "licensed"}))
         );
+        assert!(changed_elsewhere(gui.handle()));
+
+        open(&gui).acknowledge();
         assert!(!changed_elsewhere(gui.handle()));
     }
 

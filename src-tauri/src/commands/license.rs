@@ -233,10 +233,11 @@ fn verification_state_for_failures(failures: u32) -> LicenseVerificationState {
 /// Check the current license status
 /// This checks license first (if stored), then falls back to trial
 /// Forces fresh check on app start, then uses cache during session
-async fn seed_runtime_license_cache(app: &AppHandle, status: &LicenseStatus) {
+async fn seed_runtime_license_cache(app: &AppHandle, cache: &Cache, status: &LicenseStatus) {
     let app_state = app.state::<AppState>();
     let mut perf_cache = app_state.license_cache.write().await;
     *perf_cache = RuntimeLicenseCache::Ready(CachedLicense::new(status.clone()));
+    cache.acknowledge();
 }
 
 fn cache_license_status<R: tauri::Runtime>(cache: &LicenseCache<R>, status: &LicenseStatus) {
@@ -458,6 +459,7 @@ async fn perform_license_status_check(
     log::info!("Checking license status");
     let result = check_license_status_impl(app.clone(), cache).await;
     *app.state::<AppState>().license_cache.write().await = RuntimeLicenseCache::from_check(&result);
+    cache.acknowledge();
     result
 }
 
@@ -901,7 +903,7 @@ pub async fn restore_license(app: AppHandle) -> Result<LicenseStatus, String> {
                     None,
                     Some(verification_expires_at),
                 );
-                seed_runtime_license_cache(&app, &status).await;
+                seed_runtime_license_cache(&app, cache, &status).await;
                 Ok(status)
             } else {
                 let message = response.message.as_deref().unwrap_or_default();
@@ -930,7 +932,7 @@ pub async fn restore_license(app: AppHandle) -> Result<LicenseStatus, String> {
         Err(_) => {
             log::warn!("License restore verification unavailable; preserving offline access");
             let status = preserve_paid_entitlement(cache)?;
-            seed_runtime_license_cache(&app, &status).await;
+            seed_runtime_license_cache(&app, cache, &status).await;
             let app_state = app.state::<AppState>();
             settle_recording_state(&app_state, "after offline license restore");
             Ok(status)
@@ -1027,7 +1029,7 @@ async fn activate_license_internal(
                     None,
                     Some(verification_expires_at),
                 );
-                seed_runtime_license_cache(&app, &status).await;
+                seed_runtime_license_cache(&app, cache, &status).await;
                 Ok(status)
             } else {
                 // Return the actual error message from the API

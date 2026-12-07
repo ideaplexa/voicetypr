@@ -240,9 +240,8 @@ export function LicenseProvider({ children }: { children: ReactNode }) {
   // The CLI shares the licence cache. When it changes it the backend checks
   // again and sends the result here; null means that check failed.
   useTauriEvent<LicenseStatus | null>("license-status-changed", (next) => {
-    // This result supersedes any check still running, which settles loading.
-    latestCheckStatusId.current += 1;
-    setIsLoading(false);
+    // A command still running finishes after this check (they queue on one
+    // backend lock), so its result, applied later, stays the newest.
     if (next) {
       setStatus(next);
       setCheckFailed(false);
