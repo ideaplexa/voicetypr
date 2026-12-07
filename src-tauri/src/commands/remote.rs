@@ -57,6 +57,10 @@ fn secure_set_optional(
     })
 }
 
+/// Held for the whole of a change to a saved password, from reading the one
+/// it replaces to its rollback, so this app's changes never interleave.
+static PASSWORD_CHANGE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Puts back the password a failed change replaced, unless another change
 /// has saved a newer one since: only while `saved`, what this change wrote,
 /// is still the stored value.
@@ -241,6 +245,7 @@ pub async fn start_sharing(
     whisper_manager: State<'_, AsyncRwLock<WhisperManager>>,
     remote_settings: State<'_, AsyncMutex<RemoteSettings>>,
 ) -> Result<(), String> {
+    let _password_change = PASSWORD_CHANGE.lock().await;
     let port = port.unwrap_or(DEFAULT_PORT);
     let preserve_password = preserve_password.unwrap_or(false);
 
@@ -589,6 +594,7 @@ pub async fn remove_remote_server(
     remote_settings: State<'_, AsyncMutex<RemoteSettings>>,
     server_manager: State<'_, AsyncMutex<RemoteServerManager>>,
 ) -> Result<(), String> {
+    let _password_change = PASSWORD_CHANGE.lock().await;
     let was_active = {
         let mut settings = remote_settings.lock().await;
         if settings.get_connection(&server_id).is_none() {
@@ -693,6 +699,7 @@ pub async fn update_remote_server(
     name: Option<String>,
     remote_settings: State<'_, AsyncMutex<RemoteSettings>>,
 ) -> Result<SavedConnection, String> {
+    let _password_change = PASSWORD_CHANGE.lock().await;
     let existing = {
         let settings = remote_settings.lock().await;
         settings
