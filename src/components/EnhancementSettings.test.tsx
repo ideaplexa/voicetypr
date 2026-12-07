@@ -2,7 +2,8 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { EnhancementSettings } from "@/components/EnhancementSettings";
-import { DEFAULT_AGENT_NOTE_LINE, defaultWritingSettings, mergeWritingSettings } from "@/types/writing";
+import { useState } from "react";
+import { DEFAULT_AGENT_NOTE_LINE, defaultWritingSettings, mergeWritingSettings, type WritingSettings } from "@/types/writing";
 
 const rules = [
   { app_name: "Slack", preset: "Message", enabled: true, press_enter: false },
@@ -85,12 +86,33 @@ it("shows the note for AI apps off, with the exact line it would add", () => {
   expect(screen.getByRole("textbox", { name: "Line for AI apps" })).toHaveValue(DEFAULT_AGENT_NOTE_LINE);
 });
 
-it("turns the note for AI apps on and saves an edited line", async () => {
-  const change = renderStyles();
+function NoteSettings({ onSave }: { onSave: (settings: WritingSettings) => void }) {
+  const [settings, setSettings] = useState<WritingSettings>(defaultWritingSettings);
+  return <EnhancementSettings preset="CleanDictation" finalTextLanguage="same_as_transcript" writingSettings={settings}
+    aiFormattingEnabled providerContent={<p>Provider</p>} onPresetChange={vi.fn()} onFinalTextLanguageChange={vi.fn()}
+    onWritingSettingsChange={(patch) => { const next = { ...settings, ...patch }; setSettings(next); onSave(next); }} />;
+}
+
+it("turns the note for AI apps on and keeps it on while the line is edited", async () => {
+  const save = vi.fn();
+  render(<NoteSettings onSave={save} />);
   await userEvent.setup().click(screen.getByRole("switch", { name: "Note for AI apps" }));
-  expect(change).toHaveBeenLastCalledWith({ agent_note: { enabled: true, line: DEFAULT_AGENT_NOTE_LINE } });
   fireEvent.change(screen.getByRole("textbox", { name: "Line for AI apps" }), { target: { value: "Voice dictated, ask if unclear" } });
-  expect(change).toHaveBeenLastCalledWith({ agent_note: { enabled: false, line: "Voice dictated, ask if unclear" } });
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ agent_note: { enabled: true, line: "Voice dictated, ask if unclear" } }));
+  expect(screen.getByRole("switch", { name: "Note for AI apps" })).toHaveAttribute("aria-checked", "true");
+});
+
+it("shows the exact line that will be added once the field is left", () => {
+  const save = vi.fn();
+  render(<NoteSettings onSave={save} />);
+  const field = screen.getByRole("textbox", { name: "Line for AI apps" });
+  fireEvent.change(field, { target: { value: "  " } });
+  fireEvent.blur(field);
+  expect(field).toHaveValue(DEFAULT_AGENT_NOTE_LINE);
+  fireEvent.change(field, { target: { value: " Dictated,\n  please   ask " } });
+  fireEvent.blur(field);
+  expect(field).toHaveValue("Dictated, please ask");
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ agent_note: { enabled: false, line: "Dictated, please ask" } }));
 });
 
 it("keeps the note off for settings saved before it existed", () => {

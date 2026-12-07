@@ -4,7 +4,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/settings/SettingsSwitch";
 import { Segmented, SettingRow, SettingsCard } from "@/components/settings/settings-ui";
 import { presetRequiresAiFormatting, type EnhancementPreset } from "@/types/ai";
-import type { AppFormattingRule, WritingSettings } from "@/types/writing";
+import { agentNoteLine, type AppFormattingRule, type WritingSettings } from "@/types/writing";
 import { ArrowRight, Plus, Trash2 } from "lucide-react";
 import type { ReactNode } from "react";
 
@@ -131,6 +131,10 @@ export function EnhancementSettings({
           onCheckedChange={(enabled) => onWritingSettingsChange({ agent_note: { ...agentNote, enabled } })} />} />
       <input aria-label="Line for AI apps" value={agentNote.line} maxLength={200} disabled={writingSettingsDisabled}
         onChange={(event) => onWritingSettingsChange({ agent_note: { ...agentNote, line: event.target.value } })}
+        onBlur={() => {
+          const line = agentNoteLine(agentNote.line);
+          if (line !== agentNote.line) onWritingSettingsChange({ agent_note: { ...agentNote, line } });
+        }}
         className="mt-2 w-full rounded-[8px] bg-muted px-2.5 py-2 text-[13px] text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60" />
     </SettingsCard>
   </div>;

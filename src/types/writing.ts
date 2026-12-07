@@ -50,6 +50,10 @@ export interface AgentNote {
 export const DEFAULT_AGENT_NOTE_LINE =
   "Dictated by voice, so a few words may be mis-heard. If something looks off, ask me.";
 
+/** The line exactly as it will be added: one line, at most 200 characters, never empty. */
+export const agentNoteLine = (line: string): string =>
+  line.split(/\s+/).filter(Boolean).join(" ").slice(0, 200) || DEFAULT_AGENT_NOTE_LINE;
+
 export type SpokenPunctuationTrigger =
   | "always"
   | "not_between_digits"

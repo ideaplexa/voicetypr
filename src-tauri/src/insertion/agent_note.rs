@@ -118,20 +118,50 @@ fn first_of_session(sessions: &[(String, Instant)], app: &str, now: Instant) -> 
         .is_none_or(|(_, last)| now.saturating_duration_since(*last) >= SESSION_GAP)
 }
 
-/// The text to paste: the dictation, after the line when it opens a session.
-pub(crate) fn text_for(plan: &NotePlan, text: &str, now: Instant) -> Option<String> {
+/// Whether the app in front right before the paste is the AI app the take
+/// started in. The line never goes into another app.
+pub(crate) fn in_app(plan: &NotePlan) -> bool {
+    let NotePlan::Add { app, .. } = plan else {
+        return false;
+    };
+    active_win_pos_rs::get_active_window()
+        .ok()
+        .is_some_and(|window| same_app(&window.app_name, app))
+}
+
+fn same_app(front: &str, take_app: &str) -> bool {
+    front.trim().to_lowercase() == take_app
+}
+
+/// The text to paste: the dictation, after the line when it opens a session
+/// in the app the take started in.
+pub(crate) fn text_for(plan: &NotePlan, in_app: bool, text: &str, now: Instant) -> Option<String> {
     let NotePlan::Add { app, line } = plan else {
         return None;
     };
     let sessions = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
-    first_of_session(&sessions, app, now).then(|| format!("{line}\n\n{text}"))
+    (in_app && first_of_session(&sessions, app, now)).then(|| format!("{line}\n\n{text}"))
 }
 
 /// After a good paste: keep the app's session going, or offer the note once.
-pub(crate) fn pasted(app: &AppHandle, generation: u64, plan: &NotePlan, now: Instant) {
+pub(crate) fn pasted(
+    app: &AppHandle,
+    generation: u64,
+    plan: &NotePlan,
+    in_app: bool,
+    now: Instant,
+) {
     match plan {
         NotePlan::Nothing => {}
-        NotePlan::Add { app, .. } => record_paste(app, now),
+        NotePlan::Add { app: take_app, .. } => {
+            if in_app {
+                record_paste(take_app, now);
+            }
+            // Someone who turned it on before it was offered is never offered it later.
+            if !offered(app) {
+                mark_offered(app);
+            }
+        }
         NotePlan::Offer => {
             if offered(app) {
                 return;
@@ -263,14 +293,23 @@ mod tests {
             line: "Dictated by voice.".into(),
         };
         let now = Instant::now();
+        assert_eq!(text_for(&plan, false, "Into another app", now), None);
         assert_eq!(
-            text_for(&plan, "Fix the login bug", now).as_deref(),
+            text_for(&plan, true, "Fix the login bug", now).as_deref(),
             Some("Dictated by voice.\n\nFix the login bug")
         );
         record_paste("note-test-app", now);
-        assert_eq!(text_for(&plan, "And the tests", now), None);
-        assert_eq!(text_for(&NotePlan::Offer, "words", now), None);
-        assert_eq!(text_for(&NotePlan::Nothing, "words", now), None);
+        assert_eq!(text_for(&plan, true, "And the tests", now), None);
+        assert_eq!(text_for(&NotePlan::Offer, true, "words", now), None);
+        assert_eq!(text_for(&NotePlan::Nothing, true, "words", now), None);
+    }
+
+    #[test]
+    fn the_line_goes_only_into_the_app_the_take_started_in() {
+        assert!(same_app(" Claude ", "claude"));
+        assert!(!same_app("TextEdit", "claude"));
+        assert!(!in_app(&NotePlan::Offer));
+        assert!(!in_app(&NotePlan::Nothing));
     }
 
     #[test]
