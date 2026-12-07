@@ -30,6 +30,8 @@ type UploadState = {
   status: UploadStatus;
   /** Cancel was pressed; the backend stops the job at its next check. */
   cancelling: boolean;
+  /** The running upload's id, for cancelling whichever of its stages runs. */
+  jobId: string | null;
   /** Saving to History: past this point Cancel is no longer offered. */
   committing: boolean;
   /** The upload waits between windows while a dictation uses the engine. */
@@ -54,6 +56,7 @@ export const useUploadStore = create<UploadState>((set, get) => ({
   selectedFile: null,
   status: "idle",
   cancelling: false,
+  jobId: null,
   committing: false,
   pausedForDictation: false,
   resultText: null,
@@ -91,7 +94,10 @@ export const useUploadStore = create<UploadState>((set, get) => ({
       set({ status: "cancelled", cancelling: false });
       return { outcome: "cancelled" };
     };
+    // Names this upload's stages so a Cancel between them still reaches the next.
+    const jobId = crypto.randomUUID();
     set({
+      jobId,
       status: "processing",
       cancelling: false,
       committing: false,
@@ -111,6 +117,7 @@ export const useUploadStore = create<UploadState>((set, get) => ({
         filePath: selectedFile.path,
         modelName,
         modelEngine,
+        jobId,
       }).finally(() => {
         stopListening?.();
         set({ pausedForDictation: false });
@@ -132,6 +139,7 @@ export const useUploadStore = create<UploadState>((set, get) => ({
         try {
           speakerSegments = await invoke<SpeakerSegment[]>("diarize_audio_file", {
             filePath: selectedFile.path,
+            jobId,
           });
         } catch (error) {
           diarizationError = String(error);
@@ -168,7 +176,9 @@ export const useUploadStore = create<UploadState>((set, get) => ({
     if (get().status !== "processing" || get().cancelling || get().committing) return;
     // The result is discarded even if the job had not registered yet.
     set({ cancelling: true });
-    await invoke<boolean>("cancel_file_transcription").catch(() => false);
+    await invoke<boolean>("cancel_file_transcription", { jobId: get().jobId }).catch(
+      () => false,
+    );
   },
 
   reset: () => {

@@ -130,6 +130,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
         filePath: "/audio/meeting.mp3",
         modelName: "base.en",
         modelEngine: "whisper",
+        jobId: expect.any(String),
       });
 
       // Success is reflected by rendering the result text
@@ -162,7 +163,9 @@ describe("AudioUploadSection - Essential User Flows", () => {
       await user.click(await screen.findByRole("button", { name: "Cancel" }));
 
       expect(await screen.findByText(/Transcription cancelled/)).toBeInTheDocument();
-      expect(invoke).toHaveBeenCalledWith("cancel_file_transcription");
+      expect(invoke).toHaveBeenCalledWith("cancel_file_transcription", {
+        jobId: expect.any(String),
+      });
       expect(invoke).not.toHaveBeenCalledWith("save_transcription", expect.anything());
       expect(toast.error).not.toHaveBeenCalled();
       expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
@@ -193,6 +196,58 @@ describe("AudioUploadSection - Essential User Flows", () => {
 
       expect(await screen.findByText(/Transcription cancelled/)).toBeInTheDocument();
       expect(screen.queryByText(/Finished just as Cancel landed/)).not.toBeInTheDocument();
+      expect(invoke).not.toHaveBeenCalledWith("save_transcription", expect.anything());
+    });
+
+    it("user can cancel while speakers are being labelled and nothing is saved", async () => {
+      const user = userEvent.setup();
+      mockSettings.current_model = "parakeet-tdt-0.6b-v3";
+      mockSettings.current_model_engine = "parakeet";
+      let stopDiarization: (error: Error) => void = () => {};
+      vi.mocked(open).mockResolvedValue("/audio/interview.wav");
+      vi.mocked(invoke).mockImplementation(async (cmd) => {
+        if (cmd === "get_model_status") {
+          return {
+            models: [
+              {
+                ...readyLocalModel,
+                name: "parakeet-tdt-0.6b-v3",
+                display_name: "Parakeet V3",
+                engine: "parakeet",
+                runtime: "coreml",
+              },
+            ],
+          };
+        }
+        if (cmd === "get_recognition_availability_snapshot") {
+          return { parakeet_available: true, remote_available: false };
+        }
+        if (cmd === "transcribe_audio_file") return { text: "Speaker transcript", words: null };
+        if (cmd === "diarize_audio_file") {
+          return new Promise((_, reject) => {
+            stopDiarization = reject;
+          });
+        }
+        if (cmd === "cancel_file_transcription") {
+          stopDiarization(new Error("File transcription cancelled"));
+          return true;
+        }
+        return null;
+      });
+
+      render(<AudioUploadSection />);
+      await user.click(await screen.findByRole("button", { name: /select file/i }));
+      await user.click(await screen.findByRole("button", { name: /transcribe/i }));
+      await waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith("diarize_audio_file", {
+          filePath: "/audio/interview.wav",
+          jobId: expect.any(String),
+        }),
+      );
+      await user.click(await screen.findByRole("button", { name: "Cancel" }));
+
+      expect(await screen.findByText(/Transcription cancelled/)).toBeInTheDocument();
+      expect(screen.queryByText("Speaker transcript")).not.toBeInTheDocument();
       expect(invoke).not.toHaveBeenCalledWith("save_transcription", expect.anything());
     });
 
@@ -249,6 +304,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
 
       expect(invoke).toHaveBeenCalledWith("diarize_audio_file", {
         filePath: "/audio/interview.wav",
+        jobId: expect.any(String),
       });
       expect(screen.getByText("Speaker timeline")).toBeInTheDocument();
       expect(screen.getByText("0:00–0:02")).toBeInTheDocument();
@@ -429,6 +485,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
         filePath: "/audio/remote-file.mp3",
         modelName: "",
         modelEngine: null,
+        jobId: expect.any(String),
       });
     });
 
