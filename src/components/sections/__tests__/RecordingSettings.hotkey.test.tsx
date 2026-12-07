@@ -103,4 +103,26 @@ describe("a primary save that doesn't happen", () => {
     expect(hotkey).toBe("CommandOrControl+Shift+Space");
     expect(invoke.mock.calls.filter(([command]) => command === "set_primary_recording_shortcut")).toHaveLength(2);
   });
+
+  it("saves the key typed since the failure when Try again is pressed", async () => {
+    const { shortcutSaveProblem } = await import("@/lib/shortcut-save-problem");
+    shortcutSaveProblem.clear();
+    const fallback = invoke.getMockImplementation();
+    let failing = true;
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "set_primary_recording_shortcut" && failing) {
+        throw "Voicetypr couldn't save your shortcut to disk, so nothing changed.";
+      }
+      return fallback?.(command, args);
+    });
+
+    await saveCombo();
+    const notice = await screen.findByText("Voicetypr couldn't save your shortcut to disk, so nothing changed.");
+    act(() => input.onChange?.("CommandOrControl+Shift+K"));
+    failing = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    await waitFor(() => expect(notice).not.toBeInTheDocument());
+    expect(hotkey).toBe("CommandOrControl+Shift+K");
+  });
 });

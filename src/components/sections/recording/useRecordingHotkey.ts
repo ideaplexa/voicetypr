@@ -5,7 +5,7 @@ import { loadEffectivePrimaryShortcut, type EffectivePrimaryShortcut } from "@/l
 import { shortcutSaveProblem, shortcutSaveReason } from "@/lib/shortcut-save-problem";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 const log = createLogger("recording-settings");
@@ -96,9 +96,14 @@ export function useRecordingHotkey() {
       toast.success("Hotkey updated successfully!");
     } catch (error) {
       log.error("Failed to update hotkey");
-      shortcutSaveProblem.report({ reason: shortcutSaveReason(error), retry: () => void handleSaveHotkey() });
+      // Try again saves what the editor holds then, which may be a key typed since.
+      shortcutSaveProblem.report({ reason: shortcutSaveReason(error), retry: () => void latestSave.current() });
     }
   };
+  const latestSave = useRef(handleSaveHotkey);
+  useEffect(() => {
+    latestSave.current = handleSaveHotkey;
+  });
 
   return {
     effective,
