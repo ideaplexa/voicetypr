@@ -80,7 +80,12 @@ export async function classifyAttempt(request, runId, attempt) {
   }
   const classified = [];
   for (const job of failedJobs(jobs)) {
-    const annotations = await request('GET', `/check-runs/${job.id}/annotations?per_page=100`);
+    const annotations = [];
+    for (let page = 1; ; page += 1) {
+      const result = await request('GET', `/check-runs/${job.id}/annotations?per_page=100&page=${page}`);
+      annotations.push(...result);
+      if (result.length < 100) break;
+    }
     classified.push({
       name: job.name,
       conclusion: job.conclusion,
@@ -115,6 +120,17 @@ async function summarize() {
   writeSummary(lines);
 }
 
+// CI's push, dispatch and pull request runs of one branch can replace each other, so any newer run wins.
+async function whyNotRetry(request, run) {
+  if (run.status !== 'completed' || run.run_attempt !== 1 || run.conclusion !== 'failure') {
+    return `Run ${run.id} is on attempt ${run.run_attempt} (${run.status}, ${run.conclusion}); nothing to retry.`;
+  }
+  const query = new URLSearchParams({ branch: run.head_branch, per_page: '1' });
+  const latest = await request('GET', `/actions/workflows/ci.yml/runs?${query}`);
+  if (latest.workflow_runs[0]?.id !== run.id) return `A newer CI run replaced run ${run.id}; it is not re-run.`;
+  return null;
+}
+
 async function rerun(runId) {
   if (!/^\d+$/.test(runId ?? '')) throw new Error('rerun needs a numeric run id');
   const request = api();
@@ -124,19 +140,20 @@ async function rerun(runId) {
     await new Promise((resolve) => setTimeout(resolve, 60_000));
     run = await request('GET', `/actions/runs/${runId}`);
   }
-  if (run.run_attempt !== 1 || run.conclusion !== 'failure') {
-    writeSummary([`Run ${runId} is on attempt ${run.run_attempt} with conclusion ${run.conclusion}; nothing to retry.`]);
-    return;
-  }
-  const query = new URLSearchParams({ branch: run.head_branch, event: run.event, per_page: '1' });
-  const latest = await request('GET', `/actions/workflows/ci.yml/runs?${query}`);
-  if (latest.workflow_runs[0]?.id !== run.id) {
-    writeSummary([`A newer CI run replaced run ${runId}; it is not re-run.`]);
+  const reason = await whyNotRetry(request, run);
+  if (reason) {
+    writeSummary([reason]);
     return;
   }
   const plan = retryPlan(1, await classifyAttempt(request, runId, 1));
   if (plan.action !== 'retry') {
     writeSummary(summaryLines(plan));
+    return;
+  }
+  // Read again just before the re-run: a person may have re-run it, or a newer run started.
+  const again = await whyNotRetry(request, await request('GET', `/actions/runs/${runId}`));
+  if (again) {
+    writeSummary([again]);
     return;
   }
   await request('POST', `/actions/runs/${runId}/rerun-failed-jobs`, {});
