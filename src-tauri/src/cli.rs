@@ -59,6 +59,10 @@ enum CliCommand {
     Polish(crate::ai::polish_cli::PolishArgs),
     #[command(hide = true, name = "polish-eval")]
     PolishEval(crate::ai::polish_eval::EvalArgs),
+    /// Start, stop or toggle dictation in the running Voicetypr app, as the shortcut does.
+    /// Prints one line; exits 0 when something changed, 3 when the app is not running,
+    /// 4 when it did not answer, and 1 when nothing happened.
+    Dictate(crate::dictate_cli::DictateArgs),
     /// Show version, the selected model/engine, language, and which engines are available.
     Status(StatusArgs),
     /// List speech models and whether each one is downloaded.
@@ -93,6 +97,7 @@ impl CliCommand {
             CliCommand::Context(a) => a.wants_json(),
             CliCommand::Polish(a) => a.json,
             CliCommand::PolishEval(_) => false,
+            CliCommand::Dictate(a) => a.json,
             CliCommand::Status(a) => a.json,
             CliCommand::Models(a) => a.json,
             CliCommand::Transcribe(a) => a.json,
@@ -221,6 +226,7 @@ pub fn maybe_run_from_env_with_context(
         && !matches!(
             first_arg,
             "status"
+                | "dictate"
                 | "hotkey"
                 | "models"
                 | "transcribe"
@@ -301,6 +307,13 @@ pub fn maybe_run_from_env_with_context(
             }
         }
     }
+    // Talks to the running app only; it never sets one up here.
+    if let CliCommand::Dictate(args) = &command {
+        std::process::exit(crate::dictate_cli::client::run(
+            &context.config().identifier,
+            args,
+        ));
+    }
     if let CliCommand::Clipboard(args) = &command {
         if let Err(error) = crate::writing::clipboard_transaction::cli::run(args) {
             eprintln!("{}", format_cli_error(error, args.wants_json()));
@@ -369,6 +382,7 @@ pub fn maybe_run_from_env_with_context(
                     unreachable!("headless hotkey route returned before setup")
                 }
                 CliCommand::Vad(_) => unreachable!("VAD runs before desktop initialization"),
+                CliCommand::Dictate(_) => unreachable!("dictate forwards before setup"),
                 CliCommand::Clipboard(_) => {
                     unreachable!("clipboard verification runs before setup")
                 }

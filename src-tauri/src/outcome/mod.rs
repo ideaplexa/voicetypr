@@ -201,8 +201,32 @@ impl Scope {
     }
 }
 
+tokio::task_local! {
+    static CAPTURED: std::sync::Mutex<Vec<Outcome>>;
+}
+
+/// Run `work` and hand back, besides its output, every outcome it presented on
+/// this task, so a caller in another process hears what the user was shown.
+pub(crate) async fn capture<F: std::future::Future>(work: F) -> (F::Output, Vec<Outcome>) {
+    CAPTURED
+        .scope(std::sync::Mutex::new(Vec::new()), async move {
+            let output = work.await;
+            let shown = CAPTURED.with(|shown| {
+                std::mem::take(&mut *shown.lock().unwrap_or_else(|e| e.into_inner()))
+            });
+            (output, shown)
+        })
+        .await
+}
+
 /// The only way dictation feedback reaches the user.
 pub fn present<R: tauri::Runtime>(app: &AppHandle<R>, scope: Scope, outcome: Outcome) {
+    let _ = CAPTURED.try_with(|shown| {
+        shown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(outcome.clone())
+    });
     wire::show(app, scope, outcome);
 }
 

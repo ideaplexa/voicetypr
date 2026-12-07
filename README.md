@@ -51,6 +51,8 @@ voicetypr record --until-silence --json
 
 Human-readable output is the default. Add `--json` for structured automation output. Audio stays on the machine unless the command explicitly selects a remote Voicetypr server.
 
+`voicetypr dictate start|stop|toggle` presses the dictation shortcut in the running app instead, under the same license rules, so the take uses the app's selected engine and Polish settings, cloud ones included. It never opens Voicetypr itself and exits 0 when something changed, 1 when nothing did (the line says why), 3 when Voicetypr is not running and 4 when it did not answer.
+
 ### Local agents for AI formatting
 
 The Polish provider picker also supports installed, signed-in coding CLIs.
