@@ -39,6 +39,7 @@ mod secure_store;
 mod simple_cache;
 mod state;
 mod state_machine;
+mod store_lock;
 mod telemetry;
 #[cfg(target_os = "macos")]
 mod titlebar;

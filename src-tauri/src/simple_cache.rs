@@ -40,7 +40,7 @@ pub struct LicenseCache<R: tauri::Runtime> {
     entries: std::sync::Mutex<Map<String, Value>>,
     /// The file's revision as this handle last read or wrote it.
     on_disk: std::sync::atomic::AtomicU64,
-    _lock: std::fs::File,
+    _lock: crate::store_lock::FileLock,
 }
 
 /// Changes this app made that the file doesn't hold (its write failed), with
@@ -156,30 +156,13 @@ pub fn changed_elsewhere<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
 impl<R: tauri::Runtime> LicenseCache<R> {
     pub async fn open(app: &tauri::AppHandle<R>) -> Result<Self, String> {
         let path = tauri_plugin_store::resolve_store_path(app, STORE).map_err(|e| e.to_string())?;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
-        let lock = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(path.with_file_name("cache.lock"))
-            .map_err(|e| e.to_string())?;
-        let started = std::time::Instant::now();
-        loop {
-            match lock.try_lock() {
-                Ok(()) => break,
-                Err(std::fs::TryLockError::WouldBlock) if started.elapsed() < LOCK_WAIT => {
-                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-                }
-                Err(std::fs::TryLockError::WouldBlock) => {
+        let lock = crate::store_lock::acquire(&path, LOCK_WAIT, BUSY)
+            .await
+            .inspect_err(|error| {
+                if error == BUSY {
                     log::warn!("Licence cache: another process held it too long");
-                    return Err(BUSY.to_string());
                 }
-                Err(std::fs::TryLockError::Error(error)) => return Err(error.to_string()),
-            }
-        }
+            })?;
         let mut entries = read_entries(&path)?;
         let revision = revision_of(&entries);
         {
