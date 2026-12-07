@@ -10,12 +10,17 @@
 //! front with no key pressed since. A terminal gets Enter only through its own
 //! per-app setting, like any other app. When Enter was due after a good paste
 //! but not pressed, the pill says why.
+//!
+//! The "dictate and send" shortcut asks for Enter for the take it starts, in
+//! every app, with two exceptions it reports in the pill: a terminal without
+//! its own Enter setting, and a take whose start app is unknown.
 
+use std::sync::Mutex;
 use std::time::Duration;
 
 use super::voice_keys::BeforePaste;
 use crate::commands::text::PasteOutcome;
-use crate::writing::{ContextHint, WritingSettings};
+use crate::writing::{AppCategory, ContextHint, WritingSettings};
 
 /// Time for the app to take the paste before Enter arrives. Editors that
 /// insert pasted text asynchronously would otherwise send without it.
@@ -29,6 +34,8 @@ pub(crate) enum SendRequest {
     Enter {
         app_name: String,
     },
+    /// Asked for, but refused before the paste for this reason.
+    Refused(SendSkipped),
 }
 
 /// Why Enter was not pressed after a paste that asked for it. Shown in the pill.
@@ -43,6 +50,33 @@ pub enum SendSkipped {
     NotWatching,
     /// Secure Input, an open menu, a held modifier or the system refused the key.
     KeyFailed,
+    /// "Dictate and send" in a terminal that has no Enter setting of its own.
+    Terminal,
+    /// "Dictate and send" for a take whose start app is unknown.
+    UnknownApp,
+}
+
+/// Takes started with the "dictate and send" shortcut, by recording generation.
+/// A few are kept so takes queued for delivery keep their mark.
+static SEND_TAKES: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+const SEND_TAKES_KEPT: usize = 16;
+
+/// Mark the take that the "dictate and send" shortcut started.
+pub(crate) fn mark_send_take(generation: u64) {
+    let mut takes = SEND_TAKES.lock().unwrap_or_else(|e| e.into_inner());
+    takes.retain(|take| *take != generation);
+    takes.push(generation);
+    if takes.len() > SEND_TAKES_KEPT {
+        takes.remove(0);
+    }
+}
+
+/// Whether the shortcut started this take; the mark is used up.
+fn take_send_mark(generation: u64) -> bool {
+    let mut takes = SEND_TAKES.lock().unwrap_or_else(|e| e.into_inner());
+    let marked = takes.contains(&generation);
+    takes.retain(|take| *take != generation);
+    marked
 }
 
 /// Whether the app in front asks for Enter after pasting.
@@ -57,28 +91,50 @@ pub(crate) fn app_wants_enter(settings: &WritingSettings, app: Option<&ContextHi
     .is_some()
 }
 
-/// What a take asks for: Enter when the app it was started in has it on.
-pub(crate) fn for_take(settings: &WritingSettings, take_app: Option<&ContextHint>) -> SendRequest {
-    match take_app.and_then(|app| app.app_name.as_deref()) {
-        Some(app_name) if app_wants_enter(settings, take_app) => SendRequest::Enter {
-            app_name: app_name.to_string(),
-        },
-        _ => SendRequest::Never,
+/// What a take asks for: Enter when the app it was started in has it on, or
+/// when the "dictate and send" shortcut started it (`send_take`).
+pub(crate) fn for_take(
+    settings: &WritingSettings,
+    take_app: Option<&ContextHint>,
+    send_take: bool,
+) -> SendRequest {
+    let Some(app_name) = take_app.and_then(|app| app.app_name.as_deref()) else {
+        return if send_take {
+            SendRequest::Refused(SendSkipped::UnknownApp)
+        } else {
+            SendRequest::Never
+        };
+    };
+    let enter = SendRequest::Enter {
+        app_name: app_name.to_string(),
+    };
+    if app_wants_enter(settings, take_app) {
+        return enter;
     }
+    if !send_take {
+        return SendRequest::Never;
+    }
+    if take_app.map(crate::writing::classify) == Some(AppCategory::Terminal) {
+        return SendRequest::Refused(SendSkipped::Terminal);
+    }
+    enter
 }
 
 /// `for_take` for a finished dictation, from the start app its writing
 /// metadata carries. No metadata or no settings means no Enter.
 pub(crate) fn for_dictation(
     app: &tauri::AppHandle,
+    generation: u64,
     writing_metadata: Option<&serde_json::Value>,
 ) -> SendRequest {
+    let send_take = take_send_mark(generation);
     let take_app = writing_metadata
         .and_then(|metadata| metadata.get("context_hint"))
         .and_then(|hint| serde_json::from_value::<ContextHint>(hint.clone()).ok());
-    crate::writing::load_writing_settings(app)
-        .map(|settings| for_take(&settings, take_app.as_ref()))
-        .unwrap_or(SendRequest::Never)
+    match crate::writing::load_writing_settings(app) {
+        Ok(settings) => for_take(&settings, take_app.as_ref(), send_take),
+        Err(_) => SendRequest::Never,
+    }
 }
 
 /// Whether the app in front is the one the take was started in.
@@ -398,16 +454,56 @@ mod tests {
             ..WritingSettings::default()
         };
         assert_eq!(
-            for_take(&settings, Some(&app("Claude"))),
+            for_take(&settings, Some(&app("Claude")), false),
             SendRequest::Enter {
                 app_name: "Claude".into()
             }
         );
-        assert_eq!(for_take(&settings, Some(&app("Slack"))), SendRequest::Never);
-        assert_eq!(for_take(&settings, None), SendRequest::Never);
+        assert_eq!(
+            for_take(&settings, Some(&app("Slack")), false),
+            SendRequest::Never
+        );
+        assert_eq!(for_take(&settings, None, false), SendRequest::Never);
         assert!(is_take_app("Claude", Some(&app("claude"))));
         assert!(!is_take_app("Claude", Some(&app("Slack"))));
         assert!(!is_take_app("Claude", None));
+    }
+
+    #[test]
+    fn dictate_and_send_sends_in_any_app_but_a_terminal_without_its_own_setting() {
+        let none = WritingSettings::default();
+        let enter = |name: &str| SendRequest::Enter {
+            app_name: name.into(),
+        };
+        assert_eq!(for_take(&none, Some(&app("Slack")), true), enter("Slack"));
+        assert_eq!(
+            for_take(&none, Some(&app("Terminal")), true),
+            SendRequest::Refused(SendSkipped::Terminal)
+        );
+        assert_eq!(
+            for_take(&none, Some(&app("Ghostty")), true),
+            SendRequest::Refused(SendSkipped::Terminal)
+        );
+        assert_eq!(
+            for_take(&none, None, true),
+            SendRequest::Refused(SendSkipped::UnknownApp)
+        );
+        let ghostty_on = WritingSettings {
+            app_formatting_rules: vec![rule("Ghostty", true, true)],
+            ..WritingSettings::default()
+        };
+        assert_eq!(
+            for_take(&ghostty_on, Some(&app("Ghostty")), true),
+            enter("Ghostty")
+        );
+    }
+
+    #[test]
+    fn a_send_mark_belongs_to_its_own_take_and_is_used_once() {
+        mark_send_take(9_001);
+        assert!(!take_send_mark(9_002));
+        assert!(take_send_mark(9_001));
+        assert!(!take_send_mark(9_001));
     }
 
     #[test]

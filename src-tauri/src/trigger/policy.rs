@@ -68,7 +68,9 @@ impl RecordingShortcut {
     pub fn from_binding(binding: &ShortcutBinding) -> Option<Self> {
         if !matches!(
             binding.action,
-            ShortcutAction::HoldToRecord | ShortcutAction::ToggleRecording
+            ShortcutAction::HoldToRecord
+                | ShortcutAction::ToggleRecording
+                | ShortcutAction::DictateAndSend
         ) {
             return None;
         }

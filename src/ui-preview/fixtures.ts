@@ -195,6 +195,14 @@ const shortcutActions: ShortcutActionDefinition[] = [
     allows_single_key: false,
   },
   {
+    action: "dictate_and_send",
+    label: "Dictate and send",
+    description: "Start or stop a dictation that presses Enter after pasting.",
+    section: "Recording",
+    recommended_trigger: "pressed",
+    allows_single_key: true,
+  },
+  {
     action: "cancel_recording",
     label: "Cancel dictation",
     description: "Discard the current recording.",

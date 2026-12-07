@@ -21,6 +21,8 @@ pub const MAX_SINGLE_KEY_BINDINGS: usize = 5;
 pub enum ShortcutAction {
     ToggleRecording,
     HoldToRecord,
+    /// Toggle recording; the take ends with Enter after its paste.
+    DictateAndSend,
     CancelRecording,
     CopyLastTranscription,
     PasteLastTranscription,
@@ -34,6 +36,7 @@ impl ShortcutAction {
         match action {
             "toggle_recording" => Self::ToggleRecording,
             "hold_to_record" => Self::HoldToRecord,
+            "dictate_and_send" => Self::DictateAndSend,
             "cancel_recording" => Self::CancelRecording,
             "copy_last_transcription" => Self::CopyLastTranscription,
             "paste_last_transcription" => Self::PasteLastTranscription,
@@ -47,6 +50,7 @@ impl ShortcutAction {
         match self {
             Self::ToggleRecording => "toggle_recording",
             Self::HoldToRecord => "hold_to_record",
+            Self::DictateAndSend => "dictate_and_send",
             Self::CancelRecording => "cancel_recording",
             Self::CopyLastTranscription => "copy_last_transcription",
             Self::PasteLastTranscription => "paste_last_transcription",
@@ -1218,6 +1222,14 @@ fn shortcut_action_definitions() -> Vec<ShortcutActionDefinition> {
             description: "Record while the shortcut is held.",
             section: "Recording",
             recommended_trigger: ShortcutTrigger::Hold,
+            allows_single_key: true,
+        },
+        ShortcutActionDefinition {
+            action: ShortcutAction::DictateAndSend,
+            label: "Dictate and send",
+            description: "Start or stop a dictation that presses Enter after pasting.",
+            section: "Recording",
+            recommended_trigger: ShortcutTrigger::Pressed,
             allows_single_key: true,
         },
         ShortcutActionDefinition {
