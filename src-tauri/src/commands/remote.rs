@@ -39,17 +39,18 @@ fn secure_set_optional(
     key: &str,
     value: Option<&str>,
 ) -> Result<Option<String>, String> {
-    forget_legacy_password(key);
-    match value {
+    let saved = match value {
         Some(value) if !value.is_empty() => {
             crate::secure_store::secure_set(app, key, value)?;
-            Ok(Some(value.to_string()))
+            Some(value.to_string())
         }
         _ => {
             crate::secure_store::secure_delete(app, key)?;
-            Ok(None)
+            None
         }
-    }
+    };
+    forget_legacy_password(key);
+    Ok(saved)
 }
 
 /// Saves a password found in an older settings format only if none is saved
@@ -76,8 +77,9 @@ fn get_connection_password(app: &AppHandle, server_id: &str) -> Result<Option<St
 
 fn delete_connection_password(app: &AppHandle, server_id: &str) -> Result<(), String> {
     let key = remote_connection_password_key(server_id);
+    crate::secure_store::secure_delete(app, &key)?;
     forget_legacy_password(&key);
-    crate::secure_store::secure_delete(app, &key)
+    Ok(())
 }
 
 fn ensure_sharing_engine_supported(engine: &str) -> Result<(), String> {
@@ -225,7 +227,8 @@ pub async fn start_sharing(
         model_control::set_model_control_enabled(settings.server_config.allow_model_control);
     }
 
-    let previous_password = secure_get_optional(&app, SHARING_PASSWORD_KEY)?;
+    let previous_password = secure_get_optional(&app, SHARING_PASSWORD_KEY)?
+        .or_else(|| unmoved_legacy_password(SHARING_PASSWORD_KEY));
     let password = if preserve_password {
         previous_password.clone()
     } else {
@@ -677,6 +680,7 @@ pub async fn update_remote_server(
         None
     } else {
         get_connection_password(&app, &server_id)?
+            .or_else(|| unmoved_legacy_password(&remote_connection_password_key(&server_id)))
     };
     let resolved_password = if preserve_password {
         get_connection_password(&app, &server_id)?.or(existing.password.clone())
@@ -1687,6 +1691,15 @@ fn unmoved_legacy_passwords() -> std::sync::MutexGuard<'static, Vec<(String, Str
     UNMOVED_LEGACY_PASSWORDS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The legacy password still waiting to be moved for `key`: until it is, it
+/// is the password in effect.
+fn unmoved_legacy_password(key: &str) -> Option<String> {
+    unmoved_legacy_passwords()
+        .iter()
+        .find(|(pending, _)| pending == key)
+        .map(|(_, password)| password.clone())
 }
 
 /// The user set or removed this password, so its legacy copy is no longer
