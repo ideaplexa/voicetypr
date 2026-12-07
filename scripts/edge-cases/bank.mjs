@@ -163,7 +163,7 @@ export function loadBank({ bank } = {}) {
   }
   const seen = new Set();
   for (const item of all) {
-    if (seen.has(item.id)) errors.push("duplicate id " + item.id);
+    if (seen.has(item.id)) errors.push("duplicate id " + (ID.test(item.id) ? item.id : "(malformed)"));
     seen.add(item.id);
   }
   return { cases: all, errors };
@@ -290,7 +290,7 @@ export function countTable(cases) {
 
 // Refuses a folder or file inside a Git worktree, following symlinks; for a
 // bank folder, also the cases file and audio folder it holds. Fails closed
-// when Git cannot be run.
+// unless Git says the folder is not in a repository.
 export function refuseInsideGit(path, what, spawn = spawnSync) {
   const targets = [resolve(path)];
   for (const inner of ["cases.jsonl", "audio"]) if (existsSync(join(path, inner))) targets.push(join(path, inner));
@@ -299,9 +299,12 @@ export function refuseInsideGit(path, what, spawn = spawnSync) {
     while (!existsSync(probe) && dirname(probe) !== probe) probe = dirname(probe);
     probe = realpathSync(probe);
     if (!statSync(probe).isDirectory()) probe = dirname(probe);
-    const git = spawn("git", ["-C", probe, "rev-parse", "--is-inside-work-tree"], { encoding: "utf8" });
-    if (git.error) throw new BankError("Git is needed to check that " + what + " is outside every Git worktree");
-    if (git.status === 0 && git.stdout.trim() === "true") throw new BankError(what + " must be outside every Git worktree");
+    const env = { ...process.env, LC_ALL: "C" };
+    for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES"]) delete env[name];
+    const git = spawn("git", ["-C", probe, "rev-parse", "--is-inside-work-tree"], { encoding: "utf8", env });
+    const outside = git.status !== 0 && /not a git repository/i.test(git.stderr || "");
+    if (git.error || (git.status !== 0 && !outside)) throw new BankError("Git could not check that " + what + " is outside every Git worktree");
+    if (!outside && git.stdout.trim() === "true") throw new BankError(what + " must be outside every Git worktree");
   }
 }
 

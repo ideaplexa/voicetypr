@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, test } from "vitest";
 import { IMPORTED, addCase, caseErrors, classifyStt, goldenRows, importCases, loadBank, refuseInsideGit, toJsonl, trainingPairs, writeScoreboardCorpus } from "./bank.mjs";
 
-const notGit = () => ({ status: 128, stdout: "", stderr: "" });
+const notGit = () => ({ status: 128, stdout: "", stderr: "fatal: not a git repository (or any of the parent directories): .git\n" });
 
 test("the committed bank is valid and imported.jsonl matches its sources", () => {
   const { cases, errors } = loadBank();
@@ -72,7 +72,8 @@ test("a recording enters the private bank once, stored by its hash", () => {
 test("the bank refuses a folder or an existing file inside a Git worktree", () => {
   expect(() => refuseInsideGit(IMPORTED, "--out")).toThrow(/outside every Git worktree/);
   expect(() => refuseInsideGit(join(tmpdir(), "bank-out", "pairs.jsonl"), "--out")).not.toThrow();
-  expect(() => refuseInsideGit("/somewhere", "--out", () => ({ error: new Error("spawn git ENOENT") }))).toThrow(/Git is needed/);
+  expect(() => refuseInsideGit("/somewhere", "--out", () => ({ error: new Error("spawn git ENOENT") }))).toThrow(/Git could not check/);
+  expect(() => refuseInsideGit("/somewhere", "--out", () => ({ status: 128, stdout: "", stderr: "fatal: detected dubious ownership" }))).toThrow(/Git could not check/);
   const inGit = () => ({ status: 0, stdout: "true\n", stderr: "" });
   expect(() => addCase({ bank: "/somewhere", recording: "x.wav", language: "en", className: "names", engine: "e:m", expected: "t", trainingConsent: false }, inGit)).toThrow(/outside every Git worktree/);
 });
