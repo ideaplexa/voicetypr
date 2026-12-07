@@ -49,6 +49,9 @@ impl Recovery {
     pub(crate) fn retry_failed(&self) -> bool {
         self.retry_failed
     }
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
     fn set_alternative(&mut self, alternative: Option<(String, String)>) {
         self.alt_engine_short = alternative
             .as_ref()
