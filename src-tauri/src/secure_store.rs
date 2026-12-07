@@ -11,9 +11,8 @@ use pbkdf2::pbkdf2_hmac;
 use rand::Rng;
 use sha2::Sha256;
 use std::path::Path;
-use std::sync::Arc;
 use tauri::{AppHandle, Runtime};
-use tauri_plugin_store::{resolve_store_path, Store, StoreExt};
+use tauri_plugin_store::resolve_store_path;
 
 #[cfg(any(target_os = "windows", test))]
 pub(crate) mod windows_identity;
@@ -153,23 +152,46 @@ pub fn secure_set<R: Runtime>(app: &AppHandle<R>, key: &str, value: &str) -> Res
     #[cfg(target_os = "windows")]
     windows_identity::ensure_persisted(key)?;
     let encrypted = encrypt_value(value)?;
-
-    let store = writable_store(app)?;
-
-    store.set(key, encrypted);
-    store
-        .save()
-        .map_err(|e| format!("Failed to save store: {}", e))?;
-
-    Ok(())
+    change(app, |entries| {
+        entries.insert(key.to_string(), serde_json::Value::String(encrypted));
+    })
 }
 
-/// Read-only inspection of the store FILE on disk.
-///
-/// Unlike `Store::reload` this never touches the shared in-memory store
-/// cache, so it cannot clobber a concurrent `secure_set` whose save has not
-/// landed yet. A missing file is a fresh installation (`Ok(None)`); anything
-/// present but unreadable is a distinct error.
+/// How long a change waits for another process's; each holds the lock only
+/// to read, change and write the file.
+#[cfg(not(test))]
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+#[cfg(test)]
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+const BUSY: &str = "Secure storage is in use by another Voicetypr process. Try again.";
+
+fn store_path<R: Runtime>(app: &AppHandle<R>) -> Result<std::path::PathBuf, String> {
+    resolve_store_path(app, SECURE_STORE_FILE)
+        .map_err(|e| format!("Secure store is unavailable: {}", e))
+}
+
+/// One change to `secure.dat`, shared by the app and every CLI run: with the
+/// file locked across processes, read it as it is now, change it and write it
+/// back atomically. No process keeps a copy (the file is never a plugin store),
+/// so a later save, the plugin's save on exit included, can't put back a key
+/// another process removed or drop one it added. A file that can't be read is
+/// left as it is and the change fails.
+fn change<R: Runtime>(
+    app: &AppHandle<R>,
+    apply: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
+) -> Result<(), String> {
+    let path = store_path(app)?;
+    let _lock = crate::store_lock::acquire_blocking(&path, LOCK_WAIT, BUSY)?;
+    let mut entries = read_store_file(&path)?.unwrap_or_default();
+    apply(&mut entries);
+    let bytes = serde_json::to_vec_pretty(&entries)
+        .map_err(|_| "Failed to save store: the entries could not be written".to_string())?;
+    tauri_plugin_store::write_atomic(&path, &bytes)
+        .map_err(|e| format!("Failed to save store: {}", e))
+}
+
+/// Reads the store file. A missing file is a fresh installation (`Ok(None)`);
+/// anything present but unreadable is a distinct error.
 fn read_store_file(
     path: &Path,
 ) -> Result<Option<serde_json::Map<String, serde_json::Value>>, String> {
@@ -190,21 +212,6 @@ fn read_store_file(
         );
         "Secure store file could not be read (it may be corrupted)".to_string()
     })
-}
-
-/// Validate unopened stores before registering them: the plugin ignores initial
-/// load errors and saves registered stores on exit, which could replace an
-/// unreadable file with an empty cache even if the requested write later fails.
-fn writable_store<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<Store<R>>, String> {
-    if let Some(store) = app.get_store(SECURE_STORE_FILE) {
-        return Ok(store);
-    }
-
-    let path = resolve_store_path(app, SECURE_STORE_FILE)
-        .map_err(|e| format!("Secure store is unavailable: {}", e))?;
-    read_store_file(&path)?;
-    app.store(SECURE_STORE_FILE)
-        .map_err(|e| format!("Failed to access store: {}", e))
 }
 
 /// Decrypt a raw stored entry. Read failures never mutate anything: the saved
@@ -244,24 +251,11 @@ fn decrypt_raw_entry(key: &str, raw: Option<&serde_json::Value>) -> Result<Optio
 /// an undecryptable value, an entry with an unexpected type, or an unreadable
 /// store file return an error while the saved record stays untouched on disk.
 ///
-/// Once the store is open, its cache is authoritative: a miss there is a real
-/// absence (e.g. a just-completed delete) and is never backfilled from disk,
-/// so an in-flight `secure_delete` cannot briefly resurrect the old value.
+/// Every read is of the file as it is now, so a key another process saved or
+/// removed is seen at once. Writes replace the file atomically, so a read sees
+/// it before or after a change, never part of one.
 pub fn secure_get<R: Runtime>(app: &AppHandle<R>, key: &str) -> Result<Option<String>, String> {
-    // Already-open store: serve from its cache. `get_store` has no side
-    // effects (unlike `app.store()`, which registers the store). No disk
-    // fallback on miss — see the cache-authoritative note above.
-    if let Some(store) = app.get_store(SECURE_STORE_FILE) {
-        return decrypt_raw_entry(key, store.get(key).as_ref());
-    }
-
-    // Store not open: inspect the store FILE directly — read-only. Do NOT
-    // call `app.store()` here: building a store registers it, and the plugin
-    // saves every registered store on app exit, so registering against an
-    // unreadable file would let exit overwrite the on-disk bytes with an
-    // empty cache.
-    let path = resolve_store_path(app, SECURE_STORE_FILE)
-        .map_err(|e| format!("Secure store is unavailable: {}", e))?;
+    let path = store_path(app)?;
     match read_store_file(&path)? {
         // No file yet: fresh installation, nothing stored.
         None => Ok(None),
@@ -271,14 +265,9 @@ pub fn secure_get<R: Runtime>(app: &AppHandle<R>, key: &str) -> Result<Option<St
 
 /// Delete a value from the secure store
 pub fn secure_delete<R: Runtime>(app: &AppHandle<R>, key: &str) -> Result<(), String> {
-    let store = writable_store(app)?;
-
-    store.delete(key);
-    store
-        .save()
-        .map_err(|e| format!("Failed to save store: {}", e))?;
-
-    Ok(())
+    change(app, |entries| {
+        entries.remove(key);
+    })
 }
 
 /// Check if a key exists in the secure store AND is readable (decryptable).
@@ -295,6 +284,7 @@ mod tests {
     use std::fs;
     use tauri::plugin::{Plugin, TauriPlugin};
     use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
+    use tauri_plugin_store::StoreExt;
     use tempfile::TempDir;
 
     fn mock_store_app(dir: &TempDir) -> (tauri::App<MockRuntime>, TauriPlugin<MockRuntime>) {
@@ -388,28 +378,103 @@ mod tests {
         );
     }
 
+    // Two mock apps on one data folder stand in for the app and a CLI run:
+    // each has its own plugin and stores, as two processes do.
+
     #[test]
-    fn registered_cache_remains_authoritative_for_reads_and_writes() {
+    fn a_key_one_process_saved_survives_the_other_processes_later_writes_and_exit() {
         initialize_encryption_key().unwrap();
         let dir = TempDir::new().unwrap();
-        let encrypted = encrypt_value("old-license").unwrap();
-        let path = write_store_file(&dir, &serde_json::json!({"license": encrypted}));
-        let (app, mut plugin) = mock_store_app(&dir);
-        let store = app
-            .store_builder(SECURE_STORE_FILE)
-            .disable_auto_save()
-            .build()
-            .unwrap();
-        store.delete("license"); // Deleted in cache; the old value is still on disk.
+        let (gui, _gui_plugin) = mock_store_app(&dir);
+        let (cli, mut cli_plugin) = mock_store_app(&dir);
+        secure_set(cli.handle(), "trial_clock_latest", "1").unwrap();
 
-        assert_eq!(secure_get(app.handle(), "license").unwrap(), None);
-        secure_set(app.handle(), "api_key", "secret").unwrap();
-        assert_eq!(secure_get(app.handle(), "license").unwrap(), None);
-        plugin.on_event(app.handle(), &tauri::RunEvent::Exit);
-        assert!(!read_store_file(&path)
+        secure_set(gui.handle(), "license", "VT-NEW").unwrap();
+        secure_set(cli.handle(), "trial_clock_latest", "2").unwrap();
+        cli_plugin.on_event(cli.handle(), &tauri::RunEvent::Exit);
+
+        assert_eq!(
+            secure_get(gui.handle(), "license").unwrap().as_deref(),
+            Some("VT-NEW")
+        );
+        assert_eq!(
+            secure_get(cli.handle(), "license").unwrap().as_deref(),
+            Some("VT-NEW")
+        );
+        assert_eq!(
+            secure_get(gui.handle(), "trial_clock_latest")
+                .unwrap()
+                .as_deref(),
+            Some("2")
+        );
+    }
+
+    #[test]
+    fn a_key_one_process_removed_is_gone_for_the_other_and_never_put_back() {
+        initialize_encryption_key().unwrap();
+        let dir = TempDir::new().unwrap();
+        let (gui, mut gui_plugin) = mock_store_app(&dir);
+        let (cli, _cli_plugin) = mock_store_app(&dir);
+        secure_set(gui.handle(), "license", "VT-OLD").unwrap();
+        secure_set(gui.handle(), "openai_api_key", "sk-1").unwrap();
+
+        secure_delete(cli.handle(), "license").unwrap();
+
+        assert_eq!(secure_get(gui.handle(), "license").unwrap(), None);
+        secure_set(gui.handle(), "openai_api_key", "sk-2").unwrap();
+        gui_plugin.on_event(gui.handle(), &tauri::RunEvent::Exit);
+        let file = read_store_file(&dir.path().join(SECURE_STORE_FILE))
             .unwrap()
+            .unwrap();
+        assert!(!file.contains_key("license"));
+        assert_eq!(
+            secure_get(cli.handle(), "openai_api_key")
+                .unwrap()
+                .as_deref(),
+            Some("sk-2")
+        );
+    }
+
+    #[test]
+    fn two_processes_saving_at_once_lose_nothing() {
+        initialize_encryption_key().unwrap();
+        let dir = TempDir::new().unwrap();
+        let (gui, _gui_plugin) = mock_store_app(&dir);
+        let (cli, _cli_plugin) = mock_store_app(&dir);
+        let writers: Vec<_> = [("gui", gui.handle().clone()), ("cli", cli.handle().clone())]
+            .into_iter()
+            .map(|(name, app)| {
+                std::thread::spawn(move || {
+                    for i in 0..20 {
+                        secure_set(&app, &format!("{name}_{i}"), "v").unwrap();
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+
+        let file = read_store_file(&dir.path().join(SECURE_STORE_FILE))
             .unwrap()
-            .contains_key("license"));
+            .unwrap();
+        assert_eq!(file.len(), 40);
+    }
+
+    #[test]
+    fn a_change_while_another_process_holds_the_file_too_long_fails_and_changes_nothing() {
+        initialize_encryption_key().unwrap();
+        let dir = TempDir::new().unwrap();
+        let (gui, _gui_plugin) = mock_store_app(&dir);
+        secure_set(gui.handle(), "license", "VT-KEPT").unwrap();
+        let path = dir.path().join(SECURE_STORE_FILE);
+        let _held = crate::store_lock::acquire_blocking(&path, LOCK_WAIT, BUSY).unwrap();
+        let before = read_back(&path);
+
+        let refusal = secure_delete(gui.handle(), "license").unwrap_err();
+
+        assert_eq!(refusal, BUSY);
+        assert_eq!(read_back(&path), before);
     }
 
     #[test]

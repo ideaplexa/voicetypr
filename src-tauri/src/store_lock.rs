@@ -51,3 +51,17 @@ pub async fn acquire(store: &Path, wait: Duration, busy: &str) -> Result<FileLoc
     }
     Ok(FileLock { _file: file })
 }
+
+/// [`acquire`] for synchronous callers; only for changes that hold the lock
+/// for a moment (no network inside).
+pub fn acquire_blocking(store: &Path, wait: Duration, busy: &str) -> Result<FileLock, String> {
+    let file = open(store)?;
+    let started = Instant::now();
+    while !try_lock(&file)? {
+        if started.elapsed() >= wait {
+            return Err(busy.to_string());
+        }
+        std::thread::sleep(RETRY_EVERY);
+    }
+    Ok(FileLock { _file: file })
+}
