@@ -1170,16 +1170,7 @@ impl ParakeetManager {
         let command = ParakeetCommand::Diarize {
             audio_path: audio_path.to_string_lossy().to_string(),
         };
-        // Speaker labels for an upload: whole-file work, after any dictation
-        // waiting for the engine.
-        let _turn = crate::transcription::engine_priority::ENGINE
-            .acquire(
-                crate::transcription::engine_priority::EngineUse::UploadWindow,
-                || false,
-            )
-            .await;
-
-        self.send_command(app, &command).await
+        diarize_in_turn(|| false, || self.send_command(app, &command)).await
     }
 
     /// Check if the Parakeet sidecar is healthy and can respond to commands
@@ -1267,6 +1258,25 @@ impl ParakeetManager {
             Err(err) => Err(err),
         }
     }
+}
+
+/// Speaker labels for an upload: whole-file work, run in the engine's turn
+/// after any dictation waiting for it.
+async fn diarize_in_turn<F, Fut>(
+    should_cancel: impl Fn() -> bool,
+    request: F,
+) -> Result<ParakeetResponse, ParakeetError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<ParakeetResponse, ParakeetError>>,
+{
+    let _turn = crate::transcription::engine_priority::ENGINE
+        .acquire(
+            crate::transcription::engine_priority::EngineUse::UploadWindow,
+            should_cancel,
+        )
+        .await;
+    request().await
 }
 
 #[cfg(test)]
