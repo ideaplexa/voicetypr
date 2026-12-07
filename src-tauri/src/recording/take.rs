@@ -16,11 +16,13 @@ impl TakeId {
     }
 }
 
-/// The take's result is no longer wanted, so nothing of it is delivered,
-/// saved or shown. Today a newer take abandons every older one; the dictation
-/// queue (MOI-1284) keeps waiting takes. Whether a take still owns the
-/// microphone, the pill's live surfaces and the recording state is
-/// `recording_generation_is_stale`.
+/// True once nothing more of this take's result should be delivered, saved
+/// or shown. Today that is once a newer take has begun, the same answer as
+/// `recording_generation_is_stale`. Sites asking about the take's result call
+/// this; sites asking whether the take is still the newest one, which the
+/// microphone, the live pill and the recording state follow, call
+/// `recording_generation_is_stale`. The dictation queue (MOI-1284) changes
+/// this answer for waiting takes.
 pub(crate) fn abandoned(generation: u64) -> bool {
     crate::commands::audio::recording_generation_is_stale(generation)
 }
