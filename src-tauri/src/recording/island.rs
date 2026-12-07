@@ -20,6 +20,8 @@ pub enum RecoveryKind {
     EngineTimedOut,
     /// The local engine failed for another reason; the same model can retry.
     EngineFailed,
+    /// The cloud provider rejected the API key; fixing the key lets it retry.
+    KeyRejected,
 }
 impl RecoveryKind {
     pub fn ttl_ms(self) -> u64 {
@@ -278,6 +280,10 @@ pub fn recovery_for_failure(
                 ),
             ..
         } => RecoveryKind::ModelMissing,
+        TranscriptionFailure::Local {
+            code: Some(TranscriptionErrorCode::Unauthorized),
+            ..
+        } => RecoveryKind::KeyRejected,
         _ if matches!(selection, ActiveEngineSelection::Cloud { .. }) => RecoveryKind::CloudFailed,
         TranscriptionFailure::Local {
             code: Some(TranscriptionErrorCode::Timeout),
@@ -349,12 +355,14 @@ mod tests {
             MicDroppedEmpty,
             EngineTimedOut,
             EngineFailed,
+            KeyRejected,
         ];
         for kind in all {
             // A new kind fails to compile here until it is listed above.
             match kind {
                 Unknown | CloudFailed | NetworkOffline | ModelMissing | RemoteOffline
-                | NoSpeech | Integrity | MicDroppedEmpty | EngineTimedOut | EngineFailed => {}
+                | NoSpeech | Integrity | MicDroppedEmpty | EngineTimedOut | EngineFailed
+                | KeyRejected => {}
             }
             let value = serde_json::to_value(kind).unwrap();
             assert!(

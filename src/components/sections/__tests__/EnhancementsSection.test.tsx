@@ -1357,6 +1357,7 @@ describe("EnhancementsSection", () => {
         settings: expect.objectContaining({
           final_text_language: "same_as_transcript",
         }),
+        changedKeys: expect.arrayContaining(["final_text_language"]),
       });
       expect(toast.success).toHaveBeenCalledWith("Polish off");
     });
@@ -1435,6 +1436,7 @@ describe("EnhancementsSection", () => {
           final_text_language: "en",
           transcription_task: "translate_to_english",
         }),
+        changedKeys: expect.arrayContaining(["final_text_language"]),
       });
     });
   });
@@ -1453,6 +1455,7 @@ describe("EnhancementsSection", () => {
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("save_settings", {
         settings: expect.objectContaining({ polish_context_enabled: false }),
+        changedKeys: ["polish_context_enabled"],
       });
       expect(toggle.getAttribute("aria-checked")).toBe("false");
     });
@@ -1460,6 +1463,7 @@ describe("EnhancementsSection", () => {
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("save_settings", {
         settings: expect.objectContaining({ polish_context_enabled: true }),
+        changedKeys: ["polish_context_enabled"],
       });
       expect(toggle.getAttribute("aria-checked")).toBe("true");
     });

@@ -625,7 +625,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
       // Retained clips outlive their take. Their id/lease, not the active-take watermark, owns the action.
       if (!value.id || !(value.expires_in_ms > 0)) return;
       const latest = Math.max(machine.takeGeneration,machine.latestRecordingGeneration);
-      if (value.kind === 'mic_dropped_empty' && value.generation < latest) return;
+      if ((value.kind === 'mic_dropped_empty' || value.kind === 'no_speech' && !value.retry_failed) && value.generation < latest) return;
       if (value.retry_failed) stack.remove("retry-error");
       this.feedback(recoveryCard(value,performance.now()),value.generation >= latest);
     },

@@ -224,7 +224,7 @@ async fn run_inner(app: AppHandle, id: &str, source: &str) -> Result<(), String>
     }
     let mut settings = get_settings(app.clone()).await?;
     if apply_quick_setting(&mut settings, id) {
-        save_settings(app, settings, None).await?;
+        save_settings(app, settings, None, None).await?;
     }
     Ok(())
 }

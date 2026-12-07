@@ -2,12 +2,48 @@ import type { BareModifierSpec } from "@/components/HotkeyInput";
 import { useSettings } from "@/contexts/SettingsContext";
 import { createLogger } from "@/lib/logger";
 import { loadEffectivePrimaryShortcut, type EffectivePrimaryShortcut } from "@/lib/primary-shortcut";
+import { shortcutSaveProblem, shortcutSaveReason, type ShortcutSaveProblem } from "@/lib/shortcut-save-problem";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 const log = createLogger("recording-settings");
+
+type RecordingMode = "toggle" | "push_to_talk";
+
+/** Puts the primary shortcut as it is now (from the backend, not a screen's copy) in `mode`. */
+async function saveRecordingMode(mode: RecordingMode, current: EffectivePrimaryShortcut) {
+  const modifier = current.binding?.modifier;
+  const request = modifier
+    ? { kind: "bare_modifier", value: `${modifier.modifier}:${modifier.side}` }
+    : current.hotkey
+      ? { kind: "combo", value: current.hotkey }
+      : null;
+  if (!request) return null;
+  return invoke<EffectivePrimaryShortcut>("set_primary_recording_shortcut", {
+    request: { ...request, mode: mode === "push_to_talk" ? "hold" : "toggle" },
+  });
+}
+
+/**
+ * Reports a failed mode change. Its Try again outlives the screen that made
+ * it (Home's first-week card opens Recording), so it reads the primary again
+ * when pressed rather than reusing the one the failed attempt saw.
+ */
+function reportModeProblem(mode: RecordingMode, error: unknown, refreshSettings: () => Promise<void>) {
+  const retry = async () => {
+    shortcutSaveProblem.clear();
+    try {
+      await saveRecordingMode(mode, await loadEffectivePrimaryShortcut());
+      await refreshSettings();
+    } catch (next) {
+      log.error("Failed to update recording mode");
+      reportModeProblem(mode, next, refreshSettings);
+    }
+  };
+  shortcutSaveProblem.report({ reason: shortcutSaveReason(error), retry: () => void retry() });
+}
 
 export function useRecordingHotkey() {
   const { settings, refreshSettings } = useSettings();
@@ -49,6 +85,7 @@ export function useRecordingHotkey() {
     setIsEditingHotkey(true);
   };
   const handleCancelHotkey = () => {
+    shortcutSaveProblem.clear();
     setIsEditingHotkey(false);
     setPendingHotkey("");
     setPendingBareModifier(null);
@@ -60,23 +97,34 @@ export function useRecordingHotkey() {
     setEffective(result);
     await refreshSettings();
   };
-  const changeRecordingMode = async (mode: "toggle" | "push_to_talk") => {
+  const changeRecordingMode = async (mode: RecordingMode) => {
     if (!settings) return;
+    shortcutSaveProblem.clear();
     try {
-      const current = effective ?? await refreshPrimary();
-      const modifier = current.binding?.modifier;
-      if (modifier) {
-        await setPrimary("bare_modifier", `${modifier.modifier}:${modifier.side}`, mode === "push_to_talk" ? "hold" : "toggle");
-      } else if (current.hotkey) {
-        await setPrimary("combo", current.hotkey, mode === "push_to_talk" ? "hold" : "toggle");
+      const result = await saveRecordingMode(mode, effective ?? await refreshPrimary());
+      if (result) {
+        setEffective(result);
+        await refreshSettings();
       }
     } catch (error) {
-      log.error("Failed to update recording mode:", error);
-      toast.error("Failed to update recording mode.");
+      log.error("Failed to update recording mode");
+      reportModeProblem(mode, error, refreshSettings);
     }
   };
+  const editorProblem = useRef<ShortcutSaveProblem | null>(null);
+  const mounted = useRef(true);
+  // A failed key save belongs to this editor: when it goes, so does its notice,
+  // so Try again never saves a key from an editor that is no longer open.
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (editorProblem.current && shortcutSaveProblem.get() === editorProblem.current) shortcutSaveProblem.clear();
+    };
+  }, []);
   const handleSaveHotkey = async () => {
     if (!settings || (!pendingHotkey && !pendingBareModifier)) return;
+    shortcutSaveProblem.clear();
     try {
       if (pendingBareModifier) {
         const current = effective ?? await refreshPrimary();
@@ -91,10 +139,24 @@ export function useRecordingHotkey() {
       setPendingBareModifier(null);
       toast.success("Hotkey updated successfully!");
     } catch (error) {
-      log.error("Failed to update hotkey:", error);
-      toast.error(error instanceof Error ? error.message : String(error));
+      log.error("Failed to update hotkey");
+      const reason = shortcutSaveReason(error);
+      if (!mounted.current) {
+        // The editor closed while this save ran: say it didn't happen, with
+        // nothing that could save the closed editor's key later.
+        shortcutSaveProblem.report({ reason, action: "Got it", retry: () => shortcutSaveProblem.clear() });
+        return;
+      }
+      // Try again saves what the editor holds then, which may be a key typed since.
+      const problem = { reason, retry: () => void latestSave.current() };
+      editorProblem.current = problem;
+      shortcutSaveProblem.report(problem);
     }
   };
+  const latestSave = useRef(handleSaveHotkey);
+  useEffect(() => {
+    latestSave.current = handleSaveHotkey;
+  });
 
   return {
     effective,
