@@ -30,7 +30,12 @@
     "test:all": "pnpm test:backend && pnpm test:frontend && pnpm test:scripts",
     "benchmark": "node scripts/perf-harness.mjs",
     "macos:sign": "./scripts/macos-sign-app.sh",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "bank:import": "node scripts/edge-cases/cli.mjs import",
+    "bank:counts": "node scripts/edge-cases/cli.mjs counts",
+    "bank:add": "node scripts/edge-cases/cli.mjs add",
+    "bank:export": "node scripts/edge-cases/cli.mjs export",
+    "bank:test": "node scripts/edge-cases/cli.mjs test"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",
