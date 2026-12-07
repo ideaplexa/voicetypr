@@ -44,7 +44,9 @@ fn stopped_take(app: &App) -> (u64, Ticket) {
 }
 
 async fn settles_within<F: std::future::Future>(future: F) -> Option<F::Output> {
-    tokio::time::timeout(Duration::from_millis(400), future).await.ok()
+    tokio::time::timeout(Duration::from_millis(400), future)
+        .await
+        .ok()
 }
 
 fn record(phase: Phase, owner: u64) -> Record {
@@ -65,10 +67,16 @@ async fn a_newer_take_that_transcribes_first_still_lands_after_the_older_one() {
     let handle = app.handle().clone();
     let landing = tokio::spawn(async move { wait_to_land(&handle, newer, Landing::Text).await });
     tokio::time::sleep(Duration::from_millis(150)).await;
-    assert!(!landing.is_finished(), "the newer take landed before the older one");
+    assert!(
+        !landing.is_finished(),
+        "the newer take landed before the older one"
+    );
     assert!(is_alive(older));
     drop(older_ticket); // The older take is delivered.
-    assert_eq!(settles_within(landing).await.map(Result::unwrap), Some(true));
+    assert_eq!(
+        settles_within(landing).await.map(Result::unwrap),
+        Some(true)
+    );
 }
 
 #[tokio::test]
@@ -100,9 +108,8 @@ fn a_start_is_refused_once_five_takes_are_unfinished_and_says_how_many() {
     queue.takes.insert(7, record(Phase::Recording, 9));
     assert_eq!(admission_at(&queue, 9, MAX_LIMIT), Admission::Full(5));
     // The outcome names the count for "N dictations still finishing".
-    let outcome = crate::outcome::Outcome::Ignored(crate::outcome::Ignored::QueueFull {
-        unfinished: 5,
-    });
+    let outcome =
+        crate::outcome::Outcome::Ignored(crate::outcome::Ignored::QueueFull { unfinished: 5 });
     assert!(matches!(
         outcome,
         crate::outcome::Outcome::Ignored(crate::outcome::Ignored::QueueFull { unfinished: 5 })
@@ -134,7 +141,13 @@ fn the_shipped_limit_refuses_a_start_while_one_take_is_transcribing() {
     );
     // Finishing work the queue does not own (a kept retry) is refused as before.
     assert_eq!(
-        press_at(&Queue::default(), 9, MAX_LIMIT, RecordingState::Transcribing, 1),
+        press_at(
+            &Queue::default(),
+            9,
+            MAX_LIMIT,
+            RecordingState::Transcribing,
+            1
+        ),
         Press::StillFinishing
     );
 }
@@ -156,7 +169,14 @@ fn cancelling_a_waiting_take_lets_the_takes_behind_it_go_on() {
     assert_eq!(queue.land_turn(3), Turn::Wait);
     queue.settle(1, false);
     assert_eq!(queue.land_turn(3), Turn::Go);
-    assert_eq!(queue.rows(9).iter().map(|r| r.generation).collect::<Vec<_>>(), [3]);
+    assert_eq!(
+        queue
+            .rows(9)
+            .iter()
+            .map(|r| r.generation)
+            .collect::<Vec<_>>(),
+        [3]
+    );
     // A take already pasting cannot be cancelled into a half-delivered state.
     queue.set_phase(3, Phase::Delivering);
     assert!(queue.cancel(9, 3).is_none());
@@ -303,7 +323,10 @@ fn a_held_take_keeps_its_text_until_it_is_pasted_or_closed() {
             icon_key: None,
         },
     );
-    assert_eq!(held_app(u64::MAX - 3).map(|(name, _)| name), Some("Notes".into()));
+    assert_eq!(
+        held_app(u64::MAX - 3).map(|(name, _)| name),
+        Some("Notes".into())
+    );
     // Two cards never fight over one clipboard: each keeps its own text.
     assert_eq!(take_held(u64::MAX - 2).as_deref(), Some("second"));
     assert_eq!(take_held(u64::MAX - 3).as_deref(), Some("first"));
@@ -323,4 +346,22 @@ async fn a_newer_take_that_begins_never_retires_an_older_take_still_finishing() 
     // A take that never reached a stop is retired by the next take, as before.
     begin_recording_generation();
     assert!(crate::recording::take::abandoned(newer));
+}
+
+#[test]
+fn an_older_take_that_landed_keeps_its_last_events_and_a_cancelled_one_does_not() {
+    let mut queue = Queue::default();
+    queue.takes.insert(1, record(Phase::Delivering, 9));
+    queue.takes.insert(2, record(Phase::Waiting, 9));
+    queue.settle(1, false);
+    assert!(
+        queue.landed.contains(&1),
+        "its paste result must still reach the pill"
+    );
+    assert!(queue.cancel(9, 2).is_some());
+    queue.settle(2, false);
+    assert!(
+        !queue.landed.contains(&2),
+        "a cancelled take shows nothing more"
+    );
 }

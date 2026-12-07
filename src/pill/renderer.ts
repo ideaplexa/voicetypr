@@ -751,7 +751,8 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     },
     queueFull(value: QueueFull) {
       queueFullAt = value.unfinished;
-      this.feedback({key:'queue_full',title:queueCopy.fullTitle,sub:queueCopy.fullSub(value.unfinished),tone:'neutral',glyph:'clock',duration:null,actions:[]},false);
+      // Shown while the take finishes, when today's cards are tucked behind the capsule.
+      this.feedback({key:'queue_full',title:queueCopy.fullTitle,sub:queueCopy.fullSub(value.unfinished),tone:'neutral',glyph:'clock',duration:null,actions:[],stays:true},false);
     },
     /** A take that would have pasted into a window that is gone or not in front: never pasted blind. */
     held(value: DictationHeld) {

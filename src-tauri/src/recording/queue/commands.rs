@@ -7,20 +7,27 @@ pub async fn cancel_dictation_take(app: AppHandle, generation: u64) -> Result<()
     if !crate::commands::audio::recording_generation_is_stale(generation) {
         return crate::commands::audio::cancel_recording(app).await;
     }
-    super::cancel(&app, generation);
-    Ok(())
+    if super::cancel(&app, generation) {
+        Ok(())
+    } else {
+        Err("This dictation is already landing".into())
+    }
 }
 
 /// Paste here: a held take's text goes to whatever is focused now, through the
-/// ordinary insertion path. Kept for another try if the insertion fails.
+/// ordinary insertion path. Kept, with its card, unless the paste was posted.
 #[tauri::command]
 pub async fn paste_held_dictation(app: AppHandle, generation: u64) -> Result<(), String> {
     let Some(held) = super::take_held_entry(generation) else {
         return Err("Nothing to paste".into());
     };
     let text = held.text.clone();
-    match crate::commands::text::insert_text(app, text).await {
-        Ok(()) => Ok(()),
+    match crate::commands::text::insert_text_posted(app, text).await {
+        Ok(true) => Ok(()),
+        Ok(false) => {
+            super::restore_held(generation, held);
+            Err("Not pasted; the text is on the clipboard".into())
+        }
         Err(error) => {
             super::restore_held(generation, held);
             Err(error)

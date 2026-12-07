@@ -108,6 +108,14 @@ pub async fn insert_text(app: tauri::AppHandle, text: String) -> Result<(), Stri
         .map(|_| ())
 }
 
+/// True when the paste was posted, false when the text was left on the clipboard.
+pub(crate) async fn insert_text_posted(
+    app: tauri::AppHandle,
+    text: String,
+) -> Result<bool, String> {
+    insert_text_with_generation(app, text, None, false).await
+}
+
 /// True when the paste was posted, false when the text was left on the
 /// clipboard (the Copied card).
 pub(crate) async fn insert_dictation_text(

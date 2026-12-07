@@ -82,7 +82,9 @@ pub(crate) async fn recording_polish<F: Future>(generation: u64, future: F) -> F
     }
     // Once formatting starts, initial warmup must not compete with polish or
     // delivery. A spare already installed remains available for consumption.
-    with_lifecycle(generation, |recording| recording.prefetch_cancellation.cancel());
+    with_lifecycle(generation, |recording| {
+        recording.prefetch_cancellation.cancel()
+    });
     POLISH_GENERATION
         .scope(
             (generation, hot_spare_generation()),

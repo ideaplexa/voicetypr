@@ -133,6 +133,9 @@ enum Turn {
 #[derive(Default)]
 pub(crate) struct Queue {
     takes: BTreeMap<u64, Record>,
+    /// Older takes that settled without being cancelled: their last events
+    /// (a paste, a note) still reach the pill after they leave the order.
+    landed: std::collections::VecDeque<u64>,
 }
 
 impl Queue {
@@ -163,7 +166,9 @@ impl Queue {
     fn stop(&mut self, generation: u64, owner: u64) -> bool {
         match self.takes.get_mut(&generation) {
             Some(record)
-                if record.owner == owner && record.phase == Phase::Recording && !record.cancelled =>
+                if record.owner == owner
+                    && record.phase == Phase::Recording
+                    && !record.cancelled =>
             {
                 record.phase = Phase::Waiting;
                 true
@@ -193,7 +198,14 @@ impl Queue {
             }
             return None;
         }
-        self.takes.remove(&generation)
+        let record = self.takes.remove(&generation)?;
+        if !record.cancelled {
+            if self.landed.len() >= 2 * MAX_LIMIT {
+                self.landed.pop_front();
+            }
+            self.landed.push_back(generation);
+        }
+        Some(record)
     }
 
     fn alive(&self, generation: u64) -> bool {
@@ -320,7 +332,9 @@ fn queue() -> MutexGuard<'static, Queue> {
 }
 
 fn changed() {
-    TAKES.changed.send_modify(|version| *version = version.wrapping_add(1));
+    TAKES
+        .changed
+        .send_modify(|version| *version = version.wrapping_add(1));
 }
 
 fn newest(generation: u64) -> bool {
@@ -347,6 +361,13 @@ pub(crate) fn with_record<T>(generation: u64, work: impl FnOnce(&mut Record) -> 
 /// The take is in the order: stopped, not cancelled and not settled.
 pub(crate) fn is_alive(generation: u64) -> bool {
     queue().alive(generation)
+}
+
+/// An older take's own events still belong on the pill: it is in the order,
+/// or it left it by landing rather than by a cancel.
+pub(crate) fn speaks_for(generation: u64) -> bool {
+    let queue = queue();
+    queue.alive(generation) || queue.landed.contains(&generation)
 }
 
 /// This app state's token for a take it owns, if the take has a record.
@@ -506,7 +527,10 @@ async fn wait_for(mut turn: impl FnMut() -> Turn) -> bool {
 
 /// Waits for every older take to finish transcribing, then marks this take
 /// Transcribing. False when the take was cancelled while it waited.
-pub(crate) async fn wait_to_transcribe<R: RecordingRuntime>(app: &AppHandle<R>, generation: u64) -> bool {
+pub(crate) async fn wait_to_transcribe<R: RecordingRuntime>(
+    app: &AppHandle<R>,
+    generation: u64,
+) -> bool {
     if !is_alive(generation) {
         return true; // A take outside the queue (no record) runs as it always did.
     }
@@ -613,15 +637,27 @@ pub(crate) fn verdict(
     }
 }
 
-/// Judge this take's destination now, right before it lands.
+/// Judge this take's destination now, right before it lands. The newest
+/// take reads no focus at all, exactly as before the queue.
 pub(crate) fn destination_verdict(generation: u64) -> Verdict {
+    if newest(generation) {
+        return Verdict::Paste;
+    }
     let started = with_record(generation, |r| r.destination.focus.clone()).flatten();
     verdict(
-        newest(generation),
+        false,
         started.as_ref(),
         crate::insertion::voice_keys::frontmost().as_ref(),
         crate::insertion::voice_keys::window_exists,
     )
+}
+
+/// Why this take's text must be held instead of pasted, if it must.
+pub(crate) fn held_reason(generation: u64, pasting: bool) -> Option<HeldReason> {
+    match destination_verdict(generation) {
+        Verdict::Hold(reason) if pasting => Some(reason),
+        _ => None,
+    }
 }
 
 pub(crate) struct HeldText {
@@ -829,6 +865,9 @@ pub(crate) fn publish<R: RecordingRuntime>(app: &AppHandle<R>) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
+    // Snapshot and send under one lock, so an older snapshot never lands last.
+    static PUBLISH: Mutex<()> = Mutex::new(());
+    let _order = PUBLISH.lock().unwrap_or_else(|e| e.into_inner());
     let rows = queue().rows(state.take_owner);
     crate::outcome::show_queue(app, &rows);
 }

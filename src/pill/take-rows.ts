@@ -113,8 +113,8 @@ export class TakeRowsView {
     const label = view.el.querySelector<HTMLElement>('.lbl')!;
     label.textContent = row.phase === 'waiting' ? queueCopy.waiting : look === 'wait' ? queueCopy.ready : queueCopy[row.phase as 'transcribing' | 'polishing' | 'pasted'];
     if (row.phase === 'pasted') { const words = document.createElement('span'); words.textContent = queueCopy.words(row.words); label.append(words); }
-    // A take that already pasted cannot be cancelled.
-    view.x.hidden = row.phase === 'pasted';
+    // A take that is landing or has landed can no longer be cancelled.
+    view.x.hidden = row.phase === 'pasted' || row.phase === 'delivering';
     view.el.querySelector('.drain')?.remove();
     if (row.phase === 'pasted') view.el.insertAdjacentHTML('beforeend', `<svg class="drain" viewBox="0 0 236 30" aria-hidden="true"><rect x="1" y="1" width="234" height="28" rx="14" pathLength="1" style="animation-duration:${PASTED_BEAT_MS}ms"/></svg>`);
   }

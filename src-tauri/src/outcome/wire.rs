@@ -437,6 +437,9 @@ fn emit_visible_main<R: tauri::Runtime>(
 }
 
 /// The queue's live rows: take ids and phases only, never content.
-pub(super) fn show_queue<R: tauri::Runtime>(app: &AppHandle<R>, rows: &[crate::recording::queue::Row]) {
+pub(super) fn show_queue<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    rows: &[crate::recording::queue::Row],
+) {
     pill_feedback::send(app, "take-queue", json!({ "takes": rows }));
 }

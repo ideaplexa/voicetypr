@@ -215,7 +215,10 @@ pub fn present<R: tauri::Runtime>(app: &AppHandle<R>, scope: Scope, outcome: Out
 
 /// Every unfinished take's phase for the pill, in start order. Live state, not
 /// an outcome: it carries take ids and phases only.
-pub(crate) fn show_queue<R: tauri::Runtime>(app: &AppHandle<R>, rows: &[crate::recording::queue::Row]) {
+pub(crate) fn show_queue<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    rows: &[crate::recording::queue::Row],
+) {
     wire::show_queue(app, rows);
 }
 

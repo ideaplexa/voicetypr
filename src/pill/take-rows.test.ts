@@ -105,6 +105,14 @@ it('keeps a row that pasted for the Pasted beat, then lets it leave', async () =
   expect(offset(row(2))).toBe(0);
 });
 
+it('offers no × once a take is landing', async () => {
+  h = pillHarness(); await h.settle(0);
+  await recording(3);
+  h.emit('take-queue', { takes: [take(1, 'delivering'), take(2, 'waiting')] }); await h.settle(50);
+  expect(row(1)?.querySelector('.take-cancel')?.hasAttribute('hidden')).toBe(true);
+  expect(row(2)?.querySelector('.take-cancel')?.hasAttribute('hidden')).toBe(false);
+});
+
 it("cancels only that take from its row's ×", async () => {
   h = pillHarness(); await h.settle(0);
   await recording(3);
@@ -132,6 +140,8 @@ it('says the queue is full until a take finishes', async () => {
   h.emit('take-queue', { takes: [take(1, 'transcribing')] });
   h.emit('queue-full', { unfinished: 1 }); await h.settle(400);
   const card = h.get('[data-key="queue_full"]');
+  expect(h.get('.pill-root').dataset.state).toBe('transcribing');
+  expect(card.hidden).toBe(false);
   expect(card.querySelector('.card-title')?.textContent).toBe('Wait for one to finish');
   expect(card.textContent).toContain('1 dictation still finishing');
   h.emit('take-queue', { takes: [] }); await h.settle(400);

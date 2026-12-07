@@ -1110,11 +1110,16 @@ pub(crate) fn set_in_flight_transcription_audio(generation: u64, path: PathBuf) 
 
 /// Remove and return the currently tracked in-flight transcription path. Used
 /// by `cancel_recording`, which always cancels the current recording attempt.
+/// Never an older take's audio while it is still in the queue: cancelling the
+/// take on the mic must not delete the audio of the take before it.
 pub(crate) fn take_in_flight_transcription_audio() -> Option<PathBuf> {
-    IN_FLIGHT_TRANSCRIPTION_AUDIO
-        .lock()
-        .ok()
-        .and_then(|mut guard| guard.take().map(|(_, path)| path))
+    let mut guard = IN_FLIGHT_TRANSCRIPTION_AUDIO.lock().ok()?;
+    let (generation, _) = guard.as_ref()?;
+    if recording_generation_is_stale(*generation) && crate::recording::queue::is_alive(*generation)
+    {
+        return None;
+    }
+    guard.take().map(|(_, path)| path)
 }
 
 pub(crate) fn clear_in_flight_transcription_audio_for_generation(generation: u64) {
@@ -7258,10 +7263,7 @@ pub(crate) async fn stop_take(
                         }
                     };
                     // Nothing is pasted into a place this take did not start in.
-                    let held = match crate::recording::queue::destination_verdict(task_generation) {
-                        crate::recording::queue::Verdict::Hold(reason) if auto_paste && should_deliver => Some(reason),
-                        _ => None,
-                    };
+                    let held = crate::recording::queue::held_reason(task_generation, auto_paste && should_deliver);
 
                     // Preserve focus-safe insertion ordering unless the native
                     // pill is proven non-activating. Never show it for feedback.
@@ -7326,7 +7328,8 @@ pub(crate) async fn stop_take(
                         }
                     }
 
-                    if let Some(reason) = held {
+                    // Focus, or a newer take, may have moved during the hide and the pause above.
+                    if let Some(reason) = held.or_else(|| crate::recording::queue::held_reason(task_generation, auto_paste)) {
                         // Its window is gone or not in front: keep the text for Paste here.
                         let held_now = persist_if_current(&app_state, task_generation, || {
                             crate::recording::queue::hold(&app_for_process, task_generation, final_text.clone());
@@ -7709,7 +7712,9 @@ pub(crate) async fn stop_take(
     // The task lives on its take's own record, so a cancel reaches only this take.
     if let Err(retired) = crate::recording::queue::track_task(task_generation, task_handle) {
         // A cancelled or replaced take's task never runs on.
-        if crate::recording::take::abandoned(task_generation) || app.state::<AppState>().is_take_cancelled(task_generation) {
+        if crate::recording::take::abandoned(task_generation)
+            || app.state::<AppState>().is_take_cancelled(task_generation)
+        {
             retired.abort();
         }
     }
