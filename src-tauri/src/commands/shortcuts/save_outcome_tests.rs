@@ -262,25 +262,25 @@ fn the_recording_mode_ends_on_the_last_save_whatever_order_the_rebuilds_run() {
 }
 
 /// The shortcut list is written whole. One made from a list read before a
-/// primary save would undo it (re-enable the old primary row), so it is refused.
+/// newer save would undo that save (drop the row it added), so it is refused.
 #[test]
 fn a_shortcut_list_save_from_a_list_read_before_a_newer_save_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path());
-    save_primary_recording_shortcut(
-        app.handle(),
-        &SetPrimaryRecordingShortcutRequest {
-            kind: PrimaryShortcutKind::BareModifier,
-            value: "meta:right".to_string(),
-            mode: PrimaryShortcutMode::Hold,
-        },
-    )
-    .unwrap();
     let read_by_the_list = stored(&app).bindings;
-    // Another window replaces the primary with a combo: the modifier row is turned off.
-    save_primary_recording_shortcut(
+    // Another window adds a row first.
+    let mut newer = read_by_the_list.clone();
+    newer.push(combo(
+        "copy",
+        ShortcutAction::CopyLastTranscription,
+        "CommandOrControl+Shift+C",
+    ));
+    save_shortcut_settings(
         app.handle(),
-        &primary("CommandOrControl+Shift+K", PrimaryShortcutMode::Hold),
+        ShortcutSettings { bindings: newer },
+        Some(ShortcutSettings {
+            bindings: read_by_the_list.clone(),
+        }),
     )
     .unwrap();
     let keys_before = stored(&app);
