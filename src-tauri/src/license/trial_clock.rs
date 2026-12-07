@@ -88,35 +88,53 @@ pub(crate) fn rebase_from_server<R: Runtime>(app: &AppHandle<R>, expires_at: &st
     }
 }
 
-/// Records the current time as seen, loading and saving the latest time in
+/// Records the current time as seen, reading and saving the latest time in
 /// secure storage. Call before every license admission decision.
+///
+/// The app and CLI runs share the saved time, so it is read every time: a
+/// later time another process saw counts here too. Saving keeps the later of
+/// the saved time and now in one change, so no process writes an earlier time
+/// over a later one another process saved.
 pub(crate) fn observe<R: Runtime>(app: &AppHandle<R>) {
+    observe_at(app, Utc::now().timestamp());
+}
+
+pub(crate) fn observe_at<R: Runtime>(app: &AppHandle<R>, now: i64) {
     let Ok(_update) = UPDATE.lock() else {
         return;
     };
-    if !LOADED.load(Ordering::SeqCst) {
-        match crate::secure_store::secure_get(app, KEY) {
-            Ok(None) => {}
-            Ok(Some(saved)) => match saved.parse::<i64>() {
-                Ok(saved) => {
-                    LATEST.fetch_max(saved, Ordering::SeqCst);
-                    PERSISTED.fetch_max(saved, Ordering::SeqCst);
-                }
-                Err(_) => UNREADABLE.store(true, Ordering::SeqCst),
-            },
+    let first = !LOADED.swap(true, Ordering::SeqCst);
+    match crate::secure_store::secure_get(app, KEY) {
+        Ok(None) => {}
+        Ok(Some(saved)) => match saved.parse::<i64>() {
+            Ok(saved) => {
+                LATEST.fetch_max(saved, Ordering::SeqCst);
+                PERSISTED.fetch_max(saved, Ordering::SeqCst);
+            }
             Err(_) => UNREADABLE.store(true, Ordering::SeqCst),
-        }
-        LOADED.store(true, Ordering::SeqCst);
+        },
+        // Later failures keep what was read before; only an unreadable
+        // first read leaves the clock untrusted.
+        Err(_) if first => UNREADABLE.store(true, Ordering::SeqCst),
+        Err(_) => {}
     }
-    let now = Utc::now().timestamp();
     LATEST.fetch_max(now, Ordering::SeqCst);
     if now
-        > PERSISTED
+        <= PERSISTED
             .load(Ordering::SeqCst)
             .saturating_add(PERSIST_EVERY_SECS)
-        && crate::secure_store::secure_set(app, KEY, &now.to_string()).is_ok()
     {
-        PERSISTED.fetch_max(now, Ordering::SeqCst);
+        return;
+    }
+    let saved = crate::secure_store::secure_update(app, KEY, |current| {
+        let current = current.and_then(|value| value.parse::<i64>().ok());
+        Some(current.map_or(now, |current| current.max(now)).to_string())
+    });
+    if let Ok(Some(saved)) = saved {
+        if let Ok(saved) = saved.parse::<i64>() {
+            LATEST.fetch_max(saved, Ordering::SeqCst);
+            PERSISTED.fetch_max(saved, Ordering::SeqCst);
+        }
     }
 }
 

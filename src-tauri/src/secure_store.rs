@@ -154,6 +154,7 @@ pub fn secure_set<R: Runtime>(app: &AppHandle<R>, key: &str, value: &str) -> Res
     let encrypted = encrypt_value(value)?;
     change(app, |entries| {
         entries.insert(key.to_string(), serde_json::Value::String(encrypted));
+        Ok(())
     })
 }
 
@@ -162,7 +163,7 @@ pub fn secure_set<R: Runtime>(app: &AppHandle<R>, key: &str, value: &str) -> Res
 #[cfg(not(test))]
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 #[cfg(test)]
-const LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 const BUSY: &str = "Secure storage is in use by another Voicetypr process. Try again.";
 
 fn store_path<R: Runtime>(app: &AppHandle<R>) -> Result<std::path::PathBuf, String> {
@@ -176,18 +177,62 @@ fn store_path<R: Runtime>(app: &AppHandle<R>) -> Result<std::path::PathBuf, Stri
 /// so a later save, the plugin's save on exit included, can't put back a key
 /// another process removed or drop one it added. A file that can't be read is
 /// left as it is and the change fails.
-fn change<R: Runtime>(
+///
+/// On an async worker the wait and the file work run as blocking work, so the
+/// runtime moves its other tasks elsewhere meanwhile.
+fn change<R: Runtime, T>(
     app: &AppHandle<R>,
-    apply: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
-) -> Result<(), String> {
+    apply: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<T, String>,
+) -> Result<T, String> {
     let path = store_path(app)?;
-    let _lock = crate::store_lock::acquire_blocking(&path, LOCK_WAIT, BUSY)?;
-    let mut entries = read_store_file(&path)?.unwrap_or_default();
-    apply(&mut entries);
-    let bytes = serde_json::to_vec_pretty(&entries)
-        .map_err(|_| "Failed to save store: the entries could not be written".to_string())?;
-    tauri_plugin_store::write_atomic(&path, &bytes)
-        .map_err(|e| format!("Failed to save store: {}", e))
+    off_the_runtime(|| {
+        let _lock = crate::store_lock::acquire_blocking(&path, LOCK_WAIT, BUSY)?;
+        let mut entries = read_store_file(&path)?.unwrap_or_default();
+        let applied = apply(&mut entries)?;
+        let bytes = serde_json::to_vec_pretty(&entries)
+            .map_err(|_| "Failed to save store: the entries could not be written".to_string())?;
+        tauri_plugin_store::write_atomic(&path, &bytes)
+            .map_err(|e| format!("Failed to save store: {}", e))?;
+        Ok(applied)
+    })
+}
+
+fn off_the_runtime<T>(work: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(work)
+        }
+        _ => work(),
+    }
+}
+
+/// Replaces `key`'s value with `next(current)` in one change, so no other
+/// process's change lands between reading it and writing it. `None` from
+/// `next` removes the key. A current value that can't be read fails the
+/// change and leaves the file as it is. Returns what was saved.
+pub fn secure_update<R: Runtime>(
+    app: &AppHandle<R>,
+    key: &str,
+    next: impl FnOnce(Option<String>) -> Option<String>,
+) -> Result<Option<String>, String> {
+    #[cfg(target_os = "windows")]
+    windows_identity::ensure_persisted(key)?;
+    change(app, |entries| {
+        let current = decrypt_raw_entry(key, entries.get(key))?;
+        let saved = next(current);
+        match &saved {
+            Some(value) => {
+                entries.insert(
+                    key.to_string(),
+                    serde_json::Value::String(encrypt_value(value)?),
+                );
+            }
+            None => {
+                entries.remove(key);
+            }
+        }
+        Ok(saved)
+    })
 }
 
 /// Reads the store file. A missing file is a fresh installation (`Ok(None)`);
@@ -267,6 +312,7 @@ pub fn secure_get<R: Runtime>(app: &AppHandle<R>, key: &str) -> Result<Option<St
 pub fn secure_delete<R: Runtime>(app: &AppHandle<R>, key: &str) -> Result<(), String> {
     change(app, |entries| {
         entries.remove(key);
+        Ok(())
     })
 }
 
@@ -288,11 +334,17 @@ mod tests {
     use tempfile::TempDir;
 
     fn mock_store_app(dir: &TempDir) -> (tauri::App<MockRuntime>, TauriPlugin<MockRuntime>) {
+        mock_store_app_at(dir.path())
+    }
+
+    fn mock_store_app_at(
+        dir: &std::path::Path,
+    ) -> (tauri::App<MockRuntime>, TauriPlugin<MockRuntime>) {
         let mut context = mock_context(noop_assets());
         // The path resolver joins the identifier to the platform data directory.
         // An absolute temporary identifier isolates each test without changing
         // process-wide environment variables or touching the user's app data.
-        context.config_mut().identifier = dir.path().to_str().unwrap().to_string();
+        context.config_mut().identifier = dir.to_str().unwrap().to_string();
         let app = mock_builder().build(context).unwrap();
         let mut plugin = tauri_plugin_store::Builder::default().build();
         plugin
@@ -300,7 +352,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             resolve_store_path(app.handle(), SECURE_STORE_FILE).unwrap(),
-            dir.path().join(SECURE_STORE_FILE)
+            dir.join(SECURE_STORE_FILE)
         );
         (app, plugin)
     }
@@ -435,30 +487,148 @@ mod tests {
         );
     }
 
+    // A real second process: this test binary run again for one test, which
+    // does its part when these variables name a folder and a role.
+    const CHILD_DIR: &str = "VOICETYPR_SECURE_STORE_CHILD_DIR";
+    const CHILD_ROLE: &str = "VOICETYPR_SECURE_STORE_CHILD_ROLE";
+    const CHILD_CLOCK: &str = "VOICETYPR_SECURE_STORE_CHILD_CLOCK";
+
+    fn spawn_child(dir: &std::path::Path, role: &str) -> std::process::Child {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "secure_store::tests::second_process",
+                "--exact",
+                "--test-threads=1",
+            ])
+            .env(CHILD_DIR, dir)
+            .env(CHILD_ROLE, role)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    fn wait_for(path: &std::path::Path) {
+        let started = std::time::Instant::now();
+        while !path.exists() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(30));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn second_process() {
+        let (Ok(dir), Ok(role)) = (std::env::var(CHILD_DIR), std::env::var(CHILD_ROLE)) else {
+            return;
+        };
+        initialize_encryption_key().unwrap();
+        let dir = std::path::PathBuf::from(dir);
+        let (app, _plugin) = mock_store_app_at(&dir);
+        match role.as_str() {
+            "write" => {
+                fs::write(dir.join("ready"), b"").unwrap();
+                wait_for(&dir.join("go"));
+                for i in 0..20 {
+                    secure_set(app.handle(), &format!("cli_{i}"), "v").unwrap();
+                }
+            }
+            "count" => {
+                fs::write(dir.join("ready"), b"").unwrap();
+                wait_for(&dir.join("go"));
+                for _ in 0..20 {
+                    secure_update(app.handle(), "count", |n| {
+                        Some((n.map_or(0, |n| n.parse::<u32>().unwrap()) + 1).to_string())
+                    })
+                    .unwrap();
+                }
+            }
+            "clock" => {
+                let saved: i64 = std::env::var(CHILD_CLOCK).unwrap().parse().unwrap();
+                crate::license::trial_clock::observe_at(app.handle(), saved);
+            }
+            "held" => {
+                assert_eq!(secure_delete(app.handle(), "license").unwrap_err(), BUSY);
+                assert_eq!(
+                    secure_set(app.handle(), "license", "VT-OTHER").unwrap_err(),
+                    BUSY
+                );
+            }
+            other => panic!("unknown role {other}"),
+        }
+    }
+
     #[test]
     fn two_processes_saving_at_once_lose_nothing() {
         initialize_encryption_key().unwrap();
         let dir = TempDir::new().unwrap();
         let (gui, _gui_plugin) = mock_store_app(&dir);
-        let (cli, _cli_plugin) = mock_store_app(&dir);
-        let writers: Vec<_> = [("gui", gui.handle().clone()), ("cli", cli.handle().clone())]
-            .into_iter()
-            .map(|(name, app)| {
-                std::thread::spawn(move || {
-                    for i in 0..20 {
-                        secure_set(&app, &format!("{name}_{i}"), "v").unwrap();
-                    }
-                })
-            })
-            .collect();
-        for writer in writers {
-            writer.join().unwrap();
+        let mut cli = spawn_child(dir.path(), "write");
+        wait_for(&dir.path().join("ready"));
+        fs::write(dir.path().join("go"), b"").unwrap();
+        for i in 0..20 {
+            secure_set(gui.handle(), &format!("gui_{i}"), "v").unwrap();
         }
+        assert!(cli.wait().unwrap().success());
 
         let file = read_store_file(&dir.path().join(SECURE_STORE_FILE))
             .unwrap()
             .unwrap();
         assert_eq!(file.len(), 40);
+    }
+
+    #[test]
+    fn an_update_in_two_processes_at_once_counts_every_change() {
+        initialize_encryption_key().unwrap();
+        let dir = TempDir::new().unwrap();
+        let (gui, _gui_plugin) = mock_store_app(&dir);
+        let mut cli = spawn_child(dir.path(), "count");
+        wait_for(&dir.path().join("ready"));
+        fs::write(dir.path().join("go"), b"").unwrap();
+        for _ in 0..20 {
+            secure_update(gui.handle(), "count", |n| {
+                Some((n.map_or(0, |n| n.parse::<u32>().unwrap()) + 1).to_string())
+            })
+            .unwrap();
+        }
+        assert!(cli.wait().unwrap().success());
+
+        assert_eq!(
+            secure_get(gui.handle(), "count").unwrap().as_deref(),
+            Some("40")
+        );
+    }
+
+    #[test]
+    fn a_later_trial_time_another_process_saved_is_never_written_back() {
+        initialize_encryption_key().unwrap();
+        let dir = TempDir::new().unwrap();
+        let (gui, _gui_plugin) = mock_store_app(&dir);
+        let day = 86_400;
+        let now = chrono::Utc::now().timestamp();
+        crate::license::trial_clock::observe_at(gui.handle(), now - 10 * day);
+
+        let cli_saw = now - day;
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "secure_store::tests::second_process",
+                "--exact",
+                "--test-threads=1",
+            ])
+            .env(CHILD_DIR, dir.path())
+            .env(CHILD_ROLE, "clock")
+            .env(CHILD_CLOCK, cli_saw.to_string())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        crate::license::trial_clock::observe_at(gui.handle(), now - 5 * day);
+
+        assert_eq!(
+            secure_get(gui.handle(), "trial_clock_latest").unwrap(),
+            Some(cli_saw.to_string())
+        );
     }
 
     #[test]
@@ -468,12 +638,29 @@ mod tests {
         let (gui, _gui_plugin) = mock_store_app(&dir);
         secure_set(gui.handle(), "license", "VT-KEPT").unwrap();
         let path = dir.path().join(SECURE_STORE_FILE);
-        let _held = crate::store_lock::acquire_blocking(&path, LOCK_WAIT, BUSY).unwrap();
+        let held = crate::store_lock::acquire_blocking(&path, LOCK_WAIT, BUSY).unwrap();
         let before = read_back(&path);
 
-        let refusal = secure_delete(gui.handle(), "license").unwrap_err();
+        assert!(spawn_child(dir.path(), "held").wait().unwrap().success());
 
-        assert_eq!(refusal, BUSY);
+        assert_eq!(read_back(&path), before);
+        drop(held);
+        secure_delete(gui.handle(), "license").unwrap();
+        assert_eq!(secure_get(gui.handle(), "license").unwrap(), None);
+    }
+
+    #[test]
+    fn an_update_that_cannot_read_the_current_value_changes_nothing() {
+        initialize_encryption_key().unwrap();
+        let dir = TempDir::new().unwrap();
+        let path = write_store_file(
+            &dir,
+            &serde_json::json!({"trial_clock_latest": "not encrypted"}),
+        );
+        let (gui, _gui_plugin) = mock_store_app(&dir);
+        let before = read_back(&path);
+
+        assert!(secure_update(gui.handle(), "trial_clock_latest", |_| Some("1".into())).is_err());
         assert_eq!(read_back(&path), before);
     }
 
