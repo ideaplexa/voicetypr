@@ -673,7 +673,8 @@ fn group_kill_is_settled(result: &std::io::Result<()>, pgid: Option<u32>) -> boo
             pgid.and_then(|pgid| libc::pid_t::try_from(pgid).ok())
                 .is_some_and(|pgid| {
                     // SAFETY: signal 0 only checks whether the group exists.
-                    unsafe { libc::killpg(pgid, 0) } == -1
+                    let probe = unsafe { libc::killpg(pgid, 0) };
+                    probe == -1
                         && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
                 })
         }
@@ -3733,14 +3734,7 @@ not a json line\n";
         let exited = tokio::task::spawn_blocking(move || {
             let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
             // SAFETY: WNOWAIT observes the exit without reaping the child.
-            unsafe {
-                libc::waitid(
-                    libc::P_PID,
-                    pid,
-                    &mut info,
-                    libc::WEXITED | libc::WNOWAIT,
-                )
-            }
+            unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) }
         })
         .await
         .expect("waitid task");
