@@ -2,7 +2,9 @@
 //! the tray status line, and dashboard events only while the window is visible.
 use super::*;
 use crate::commands::pill_feedback;
+use crate::recording::island::RecoveryKind;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{Emitter, Manager};
 
 pub use crate::commands::island_notice::NoticeKind;
@@ -14,10 +16,16 @@ pub(super) fn show<R: tauri::Runtime>(app: &AppHandle<R>, scope: Scope, outcome:
         log::debug!("Outcome not shown to the user: {reason:?}");
         return;
     }
-    if shown_by_kept_card(&outcome, take, crate::recording::kept::has_generation) {
-        log::debug!("Failure already shown by its kept recording");
+    if already_shown(
+        &outcome,
+        take,
+        crate::recording::kept::has_generation,
+        BLOCKED_TAKE.load(Ordering::SeqCst),
+    ) {
+        log::debug!("Failure already shown by this take's card");
         return;
     }
+    notify_when_pill_is_off(app, &outcome);
     let blocked = blocked_kind(&outcome);
     match &outcome {
         Outcome::StartFailed(StartFailure::Microphone(_)) => crate::telemetry::capture_error(
@@ -44,15 +52,64 @@ pub(super) fn show<R: tauri::Runtime>(app: &AppHandle<R>, scope: Scope, outcome:
     }
 }
 
-/// One failure, one card: when a failed take's recording was kept, its card
-/// names the reason and offers Retry, so a second failure notice would only
-/// repeat it.
-pub(super) fn shown_by_kept_card(
+/// The last take that showed a blocker; its blocker is that take's one card.
+static BLOCKED_TAKE: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// One failure, one card. A take's blocker (a rejected key) already names the
+/// reason and its fix, so the take's kept recording stays on Home without a
+/// second pill card. A kept recording's card names the failure and offers
+/// Retry, so no failure notice repeats it. A retry that fails again is new
+/// news and always shows.
+pub(super) fn already_shown(
     outcome: &Outcome,
     take: Option<u64>,
     kept: impl Fn(u64) -> bool,
+    blocked_take: u64,
 ) -> bool {
-    matches!(outcome, Outcome::TranscribeFailed(_)) && take.is_some_and(kept)
+    let Some(take) = take else {
+        return false;
+    };
+    match outcome {
+        Outcome::TranscribeFailed(_) => blocked_take == take || kept(take),
+        Outcome::Kept(recovery) => blocked_take == take && !recovery.retry_failed(),
+        _ => false,
+    }
+}
+
+/// With the pill turned off nothing on screen would say a take failed, so the
+/// failure becomes a system notification instead.
+fn notify_when_pill_is_off<R: tauri::Runtime>(app: &AppHandle<R>, outcome: &Outcome) {
+    let body = match outcome {
+        Outcome::Kept(recovery)
+            if !matches!(
+                recovery.kind(),
+                RecoveryKind::NoSpeech | RecoveryKind::MicDroppedEmpty
+            ) =>
+        {
+            "Your recording is kept. Open Voicetypr to retry it."
+        }
+        Outcome::TranscribeFailed(TranscribeFailed {
+            retry_from_history: true,
+        }) => "Open History in Voicetypr to retry it.",
+        Outcome::TranscribeFailed(_) => "Please try again.",
+        _ => return,
+    };
+    let Some(native) = native(app) else {
+        return;
+    };
+    if pill_feedback::pill_mode(native) != "never" {
+        return;
+    }
+    use tauri_plugin_notification::NotificationExt;
+    if let Err(error) = native
+        .notification()
+        .builder()
+        .title("Transcription failed")
+        .body(body)
+        .show()
+    {
+        log::warn!("Failure notification not shown: {error}");
+    }
 }
 
 fn show_fresh<R: tauri::Runtime>(
@@ -64,6 +121,9 @@ fn show_fresh<R: tauri::Runtime>(
 ) {
     let take = scope.generation();
     if let Some((kind, action)) = blocked {
+        if let Some(take) = take {
+            BLOCKED_TAKE.store(take, Ordering::SeqCst);
+        }
         crate::observability::emit(
             "dictation_blocked",
             vec![("kind", serde_json::to_value(kind).unwrap())],

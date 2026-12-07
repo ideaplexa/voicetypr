@@ -461,3 +461,28 @@ fn only_the_outcome_module_sends_pill_feedback() {
         "send feedback through outcome::present: {offenders:?}"
     );
 }
+
+#[test]
+fn each_take_failure_shows_one_card() {
+    use super::wire::already_shown;
+    let failed = Outcome::TranscribeFailed(TranscribeFailed {
+        retry_from_history: true,
+    });
+    let kept = |take: u64| take == 7;
+    let nothing_kept = |_: u64| false;
+    let no_blocker = u64::MAX;
+
+    assert!(already_shown(&failed, Some(7), kept, no_blocker));
+    assert!(already_shown(&failed, Some(7), nothing_kept, 7));
+    assert!(!already_shown(&failed, Some(7), nothing_kept, no_blocker));
+    assert!(!already_shown(&failed, Some(7), nothing_kept, 6));
+
+    let card = Outcome::Kept(Box::new(recovery()));
+    assert!(already_shown(&card, Some(7), kept, 7));
+    assert!(!already_shown(&card, Some(7), kept, no_blocker));
+
+    let mut retried = serde_json::to_value(recovery()).unwrap();
+    retried["retry_failed"] = json!(true);
+    let retried = Outcome::Kept(Box::new(serde_json::from_value(retried).unwrap()));
+    assert!(!already_shown(&retried, Some(7), kept, 7));
+}
