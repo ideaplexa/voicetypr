@@ -763,6 +763,8 @@ pub async fn save_settings(
     }
     let _save_guard = SETTINGS_SAVE_LOCK.lock().await;
     let store = app.store("settings").map_err(|e| e.to_string())?;
+    // Polish switched off by a later action while this save waits stays off.
+    let builtin_polish_at_start = store.get(crate::ai::builtin::SETTING_KEY);
 
     // Check if model, recording mode, onboarding, and pill indicator mode changed
     let old_model = store
@@ -828,20 +830,19 @@ pub async fn save_settings(
 
     // The sharing settings live in another file, saved first so a failure
     // there leaves every setting as it was.
-    let mut remote_port_before = None;
+    let mut remote_port_change = None;
     if let Some(remote_state) = app.try_state::<AsyncMutex<RemoteSettings>>() {
         let mut remote_settings = remote_state.lock().await;
         let previous = remote_settings.server_config.port;
         if let Some(port) = settings.sharing_port {
             remote_settings.server_config.port = port;
         }
-        // Leave nothing half-applied in memory, such as the built-in Polish switch.
-        if let Err(error) = save_remote_settings(&app, &remote_settings) {
+        if save_remote_settings(&app, &remote_settings).is_err() {
             remote_settings.server_config.port = previous;
-            crate::trigger::policy::reload_settings_store(&store);
-            return Err(error);
+            log::warn!("Settings: the sharing settings could not be written; nothing changed");
+            return Err(SETTINGS_NOT_SAVED.to_string());
         }
-        remote_port_before = Some(previous);
+        remote_port_change = Some((previous, remote_settings.server_config.port));
     }
 
     // Every setting, recording keys included, is staged and written in one
@@ -957,7 +958,10 @@ pub async fn save_settings(
             store.set("polish_keep_words", json!(settings.polish_keep_words));
             settings_store::save_polish_context(store, settings.polish_context_enabled);
             if let Some(enabled) = settings.builtin_polish_enabled {
-                store.set(crate::ai::builtin::SETTING_KEY, json!(enabled));
+                if !enabled || store.get(crate::ai::builtin::SETTING_KEY) == builtin_polish_at_start
+                {
+                    store.set(crate::ai::builtin::SETTING_KEY, json!(enabled));
+                }
             }
             store.set("whisper_speed_mode", json!(settings.whisper_speed_mode));
             store.set("transcription_mode", json!(&normalized_transcription_mode));
@@ -1012,13 +1016,13 @@ pub async fn save_settings(
     );
     drop(consent_guard);
     if let Err(error) = committed {
-        crate::trigger::policy::reload_settings_store(&store);
-        if let (Some(previous), Some(remote_state)) = (
-            remote_port_before,
+        // Put back the port this save wrote, unless a later change replaced it.
+        if let (Some((previous, written)), Some(remote_state)) = (
+            remote_port_change,
             app.try_state::<AsyncMutex<RemoteSettings>>(),
         ) {
             let mut remote_settings = remote_state.lock().await;
-            if remote_settings.server_config.port != previous {
+            if written != previous && remote_settings.server_config.port == written {
                 remote_settings.server_config.port = previous;
                 if save_remote_settings(&app, &remote_settings).is_err() {
                     log::warn!("Sharing port could not be put back after a failed settings save");

@@ -37,7 +37,10 @@ describe('O1 review integration contracts', () => {
     expect(transaction).toContain('CONSENT_MUTATION_LOCK');
     expect(transaction.indexOf('CONSENT_MUTATION_LOCK')).toBeLessThan(transaction.indexOf('migrated_consent'));
     expect(transaction).toContain('store.save()');
-    expect(section(source, 'pub async fn save_settings(', 'pub async fn set_global_shortcut(')).toContain('persist_generic_settings(&store).await?');
+    const save = section(source, 'pub async fn save_settings(', 'pub async fn set_global_shortcut(');
+    expect(save).toContain('CONSENT_MUTATION_LOCK');
+    expect(save.indexOf('CONSENT_MUTATION_LOCK')).toBeLessThan(save.indexOf('stage_generic_migrations(store)'));
+    expect(save.indexOf('stage_generic_migrations(store)')).toBeLessThan(save.indexOf('drop(consent_guard)'));
     expect(rust('commands/telemetry')).toContain('CONSENT_MUTATION_LOCK.lock().await');
   });
   it('revokes the epoch before synchronously draining the SDK queue', () => {

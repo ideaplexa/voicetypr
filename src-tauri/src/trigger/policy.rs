@@ -406,6 +406,7 @@ static RECORDING_KEYS_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// there. The file can be ahead of that after a failed save another save had
 /// already written, so reading them back would install nothing yet claim a
 /// shortcut. Setting them again also schedules the save that repairs the file.
+#[cfg(test)]
 pub fn reload_settings_store<R: Runtime>(store: &tauri_plugin_store::Store<R>) {
     with_recording_keys_lock(|| {
         let held = RECORDING_STORE_KEYS.map(|key| (key, store.get(key)));
