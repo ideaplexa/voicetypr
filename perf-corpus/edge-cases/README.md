@@ -40,7 +40,8 @@ One JSON object per line. Unknown fields are refused.
 Classes: `stt` punctuation_casing, numbers, names, dropped_words, misheard_words
 (a mechanical first guess from the words that differ; German skips names,
 since it capitalises every noun); `polish` the golden primary tags;
-`polish_guard` changed_number, changed_negation, changed_language, good_edit;
+`polish_guard` changed_number, changed_negation, changed_language, dropped_words
+(Polish left content out), good_edit;
 `spoken_punctuation` mark_name_as_word, dictated_command, recognizer_commas;
 `no_speech` non_speech_token, speech.
 
@@ -73,7 +74,21 @@ pnpm bank:export --to manifest --out DIR [--fleurs DIR]   # a corpus for scripts
 # Give the harness an --out outside the repo too: its runs.jsonl holds transcripts.
 node scripts/perf-harness.mjs --corpus DIR --pairs engine:model --out OUTSIDE_DIR
 pnpm bank:export --to pairs    --out DIR/pairs.jsonl      # training pairs, consent-filtered
+# Polish pairs from licensed speech run through our engines (plan 084), to the plan's mix:
+pnpm bank:pairs --corpus C1,C2 --runs C1-runs.jsonl,C2-runs.jsonl --pair parakeet:parakeet-tdt-0.6b-v3 \
+  --guard path/to/output-guard-cli --out DIR [--total N]
+# The hand-correction page for the clips pairs queued for a person (loopback, token in the URL):
+pnpm bank:correct --queue DIR/human-queue.jsonl --out DIR/corrections.jsonl [--task target|reference] [--report]
 ```
+
+`bank:pairs` keeps a pair from real speech only where the engine's text is
+measurably worse than the reference (no final mark, sentences run together, a
+sentence or name not capitalised) and otherwise pairs the engine's text with
+itself; clips whose words differ go to `human-queue.jsonl`. Every pair passes
+the app's own Polish guard (`tools/output-guard-cli`: `cargo build --release`
+there). Hard context cases have no source yet, so that slice stays empty and
+the report says so. `bank:correct` records the seconds a person spends per
+clip, counted only while the page is visible and in use.
 
 Text is read from a file or stdin (`-`), never from the command line. Every
 output folder must be outside every Git worktree. The commands print case ids
