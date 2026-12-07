@@ -146,7 +146,10 @@ pub(crate) fn observe_at<R: Runtime>(app: &AppHandle<R>, now: i64) {
             }
         }
         (None, Err(error)) if error != crate::secure_store::BUSY => {
-            READ_FAILED.store(true, Ordering::SeqCst);
+            match crate::secure_store::secure_read(app, KEY) {
+                Err(ReadFailure::Damaged) => UNREADABLE.store(true, Ordering::SeqCst),
+                _ => READ_FAILED.store(true, Ordering::SeqCst),
+            }
         }
         (None, _) => {}
     }

@@ -1674,8 +1674,41 @@ pub(crate) fn connection_status_for_remote_error(error: &RemoteClientError) -> C
     }
 }
 
-/// Save remote settings to the store
+/// Plaintext passwords from an older settings format are still only in the
+/// settings file: they couldn't be moved to secure storage at startup.
+static LEGACY_PASSWORDS_PENDING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Moves passwords not yet in secure storage there, keeping any saved one.
+fn secure_legacy_passwords(app: &AppHandle, settings: &RemoteSettings) -> Result<(), String> {
+    if let Some(password) = settings
+        .server_config
+        .password
+        .as_deref()
+        .filter(|p| !p.is_empty())
+    {
+        migrate_password(app, SHARING_PASSWORD_KEY, password)?;
+    }
+    for connection in &settings.saved_connections {
+        if let Some(password) = connection.password.as_deref().filter(|p| !p.is_empty()) {
+            migrate_password(
+                app,
+                &remote_connection_password_key(&connection.id),
+                password,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Save remote settings to the store. The file keeps only whether a password
+/// is set, so passwords startup couldn't move to secure storage are moved
+/// first, and nothing is saved until they are.
 pub fn save_remote_settings(app: &AppHandle, settings: &RemoteSettings) -> Result<(), String> {
+    if LEGACY_PASSWORDS_PENDING.load(std::sync::atomic::Ordering::SeqCst) {
+        secure_legacy_passwords(app, settings)?;
+        LEGACY_PASSWORDS_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
     let store = app
         .store("voicetypr-store.json")
         .map_err(|e| format!("Failed to access store: {}", e))?;
@@ -1875,7 +1908,9 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
     }
 
     normalize_loaded_active_remote_status(&mut settings);
-    if migrated_legacy_secret && !migration_failed {
+    if migration_failed {
+        LEGACY_PASSWORDS_PENDING.store(true, std::sync::atomic::Ordering::SeqCst);
+    } else if migrated_legacy_secret {
         let _ = save_remote_settings(app, &settings);
     }
 
