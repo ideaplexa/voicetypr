@@ -289,17 +289,19 @@ pub async fn start_sharing(
 
     // Get model path based on engine
     let (current_model, model_path, engine) = {
-        let manager = whisper_manager.read().await;
-
         // If no model explicitly selected, find first downloaded model (whisper only for auto-select)
         let model_name = if stored_model.is_empty() {
-            manager
+            whisper_manager
+                .read()
+                .await
                 .get_first_downloaded_model()
                 .ok_or("No model downloaded. Please download a model first.")?
         } else {
             stored_model
         };
 
+        // The read guard above is gone: taking a second one while a writer
+        // waits would deadlock.
         let (path, engine) =
             resolve_shareable_model_config(&app, &model_name, &stored_engine).await?;
 
