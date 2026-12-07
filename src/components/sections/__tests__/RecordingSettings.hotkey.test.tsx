@@ -145,6 +145,32 @@ describe("a primary save that doesn't happen", () => {
     expect(shortcutSaveProblem.get()).toBeNull();
   });
 
+  it("says a key save that fails after its editor closed didn't happen, with no way to replay it", async () => {
+    const { shortcutSaveProblem } = await import("@/lib/shortcut-save-problem");
+    shortcutSaveProblem.clear();
+    const fallback = invoke.getMockImplementation();
+    let fail: (() => void) | null = null;
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "set_primary_recording_shortcut") {
+        return new Promise((_, reject) => {
+          fail = () => reject("Voicetypr couldn't save your shortcut to disk, so nothing changed.");
+        });
+      }
+      return fallback?.(command, args);
+    });
+
+    await saveCombo();
+    cleanup();
+    await act(async () => fail!());
+
+    const problem = shortcutSaveProblem.get();
+    expect(problem?.reason).toBe("Voicetypr couldn't save your shortcut to disk, so nothing changed.");
+    expect(problem?.action).toBe("Got it");
+    problem?.retry();
+    expect(shortcutSaveProblem.get()).toBeNull();
+    expect(invoke.mock.calls.filter(([command]) => command === "set_primary_recording_shortcut")).toHaveLength(1);
+  });
+
   it("changes the mode of the primary saved since when a failed mode change is tried again", async () => {
     const { shortcutSaveProblem } = await import("@/lib/shortcut-save-problem");
     shortcutSaveProblem.clear();

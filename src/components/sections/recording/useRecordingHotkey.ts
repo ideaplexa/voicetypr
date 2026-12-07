@@ -111,6 +111,17 @@ export function useRecordingHotkey() {
       reportModeProblem(mode, error, refreshSettings);
     }
   };
+  const editorProblem = useRef<ShortcutSaveProblem | null>(null);
+  const mounted = useRef(true);
+  // A failed key save belongs to this editor: when it goes, so does its notice,
+  // so Try again never saves a key from an editor that is no longer open.
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (editorProblem.current && shortcutSaveProblem.get() === editorProblem.current) shortcutSaveProblem.clear();
+    };
+  }, []);
   const handleSaveHotkey = async () => {
     if (!settings || (!pendingHotkey && !pendingBareModifier)) return;
     shortcutSaveProblem.clear();
@@ -129,22 +140,23 @@ export function useRecordingHotkey() {
       toast.success("Hotkey updated successfully!");
     } catch (error) {
       log.error("Failed to update hotkey");
+      const reason = shortcutSaveReason(error);
+      if (!mounted.current) {
+        // The editor closed while this save ran: say it didn't happen, with
+        // nothing that could save the closed editor's key later.
+        shortcutSaveProblem.report({ reason, action: "Got it", retry: () => shortcutSaveProblem.clear() });
+        return;
+      }
       // Try again saves what the editor holds then, which may be a key typed since.
-      const problem = { reason: shortcutSaveReason(error), retry: () => void latestSave.current() };
+      const problem = { reason, retry: () => void latestSave.current() };
       editorProblem.current = problem;
       shortcutSaveProblem.report(problem);
     }
   };
   const latestSave = useRef(handleSaveHotkey);
-  const editorProblem = useRef<ShortcutSaveProblem | null>(null);
   useEffect(() => {
     latestSave.current = handleSaveHotkey;
   });
-  // A failed key save belongs to this editor: when it goes, so does its notice,
-  // so Try again never saves a key from an editor that is no longer open.
-  useEffect(() => () => {
-    if (editorProblem.current && shortcutSaveProblem.get() === editorProblem.current) shortcutSaveProblem.clear();
-  }, []);
 
   return {
     effective,
