@@ -207,6 +207,10 @@ fn unchanged_since(
     Ok(())
 }
 
+/// Presses Enter, calling its argument immediately before the key goes down.
+pub(crate) type PressEnter<'a> =
+    dyn FnMut(&dyn Fn() -> Result<(), String>) -> Result<(), String> + 'a;
+
 /// The world as seen from the insertion worker, a seam for tests.
 pub(crate) struct Keys<'a> {
     /// Fails when the take was cancelled or replaced.
@@ -218,8 +222,7 @@ pub(crate) struct Keys<'a> {
     pub(crate) watching: &'a dyn Fn() -> bool,
     /// Presses Enter, calling `ready` immediately before the key goes down
     /// (after any menu or modifier wait), and not pressing when it fails.
-    pub(crate) press_enter:
-        &'a mut dyn FnMut(&dyn Fn() -> Result<(), String>) -> Result<(), String>,
+    pub(crate) press_enter: &'a mut PressEnter<'a>,
 }
 
 /// Press Enter after a paste when `wanted`, the paste went into the take's
