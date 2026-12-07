@@ -43,7 +43,7 @@ fn validate_key(key: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn keyring_set(app: AppHandle, key: String, value: String) -> Result<(), String> {
+pub async fn keyring_set(app: AppHandle, key: String, value: String) -> Result<(), String> {
     // Validate key first
     validate_key(&key)?;
 
@@ -52,8 +52,14 @@ pub fn keyring_set(app: AppHandle, key: String, value: String) -> Result<(), Str
         return Err("Value too large (max 10MB)".to_string());
     }
 
-    // Save to secure store
-    secure_store::secure_set(&app, &key, &value)?;
+    // Save to secure store, off the main thread: another process may hold it
+    let saving = app.clone();
+    let saving_key = key.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        secure_store::secure_set(&saving, &saving_key, &value)
+    })
+    .await
+    .map_err(|_| "Failed to save to secure storage".to_string())??;
     if key.starts_with("stt_api_key_") {
         crate::menu::runtime::refresh(&app);
     }
@@ -71,12 +77,18 @@ pub fn keyring_get(app: AppHandle, key: String) -> Result<Option<String>, String
 }
 
 #[tauri::command]
-pub fn keyring_delete(app: AppHandle, key: String) -> Result<(), String> {
+pub async fn keyring_delete(app: AppHandle, key: String) -> Result<(), String> {
     // Validate key first
     validate_key(&key)?;
 
-    // Delete from secure store
-    secure_store::secure_delete(&app, &key)?;
+    // Delete from secure store, off the main thread: another process may hold it
+    let deleting = app.clone();
+    let deleting_key = key.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        secure_store::secure_delete(&deleting, &deleting_key)
+    })
+    .await
+    .map_err(|_| "Failed to delete from secure storage".to_string())??;
     if key.starts_with("stt_api_key_") {
         crate::menu::runtime::refresh(&app);
     }

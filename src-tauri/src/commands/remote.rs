@@ -51,6 +51,15 @@ fn secure_set_optional(
     }
 }
 
+/// Saves a password found in an older settings format only if none is saved
+/// yet, so a password another process saved meanwhile is kept. Returns the
+/// password now saved.
+fn migrate_password(app: &AppHandle, key: &str, legacy: &str) -> Result<Option<String>, String> {
+    crate::secure_store::secure_update(app, key, |current| {
+        current.or_else(|| (!legacy.is_empty()).then(|| legacy.to_string()))
+    })
+}
+
 fn set_connection_password(
     app: &AppHandle,
     server_id: &str,
@@ -1740,12 +1749,12 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
                 .as_ref()
                 .is_some_and(|p| !p.is_empty()) =>
         {
-            match secure_set_optional(
-                app,
-                SHARING_PASSWORD_KEY,
-                settings.server_config.password.as_deref(),
-            ) {
-                Ok(_) => migrated_legacy_secret = true,
+            let legacy = settings.server_config.password.clone().unwrap_or_default();
+            match migrate_password(app, SHARING_PASSWORD_KEY, &legacy) {
+                Ok(saved) => {
+                    settings.server_config.password = saved;
+                    migrated_legacy_secret = true;
+                }
                 Err(error) => {
                     log::warn!(
                         "🔧 [REMOTE] Failed to migrate sharing password to secure store: {}",
@@ -1782,7 +1791,7 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
                 .get("sharing_password")
                 .and_then(|v| v.as_str().map(|s| s.to_string()))
             {
-                match secure_set_optional(app, SHARING_PASSWORD_KEY, Some(&legacy_password)) {
+                match migrate_password(app, SHARING_PASSWORD_KEY, &legacy_password) {
                     Ok(migrated) => {
                         settings.server_config.password = migrated;
                         settings_store.delete("sharing_password");
@@ -1810,8 +1819,16 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
                 connection.password = Some(stored_password);
             }
             Ok(None) if connection.password.as_ref().is_some_and(|p| !p.is_empty()) => {
-                match set_connection_password(app, &connection.id, connection.password.as_deref()) {
-                    Ok(_) => migrated_legacy_secret = true,
+                let legacy = connection.password.clone().unwrap_or_default();
+                match migrate_password(
+                    app,
+                    &remote_connection_password_key(&connection.id),
+                    &legacy,
+                ) {
+                    Ok(saved) => {
+                        connection.password = saved;
+                        migrated_legacy_secret = true;
+                    }
                     Err(error) => {
                         log::warn!(
                             "🔧 [REMOTE] Failed to migrate password for saved connection '{}': {}",

@@ -74,6 +74,10 @@ pub(crate) fn rebase_from_server<R: Runtime>(app: &AppHandle<R>, expires_at: &st
     let Some(deadline) = deadline(expires_at) else {
         return;
     };
+    crate::secure_store::off_the_runtime(|| rebase_to(app, deadline, days_left));
+}
+
+fn rebase_to<R: Runtime>(app: &AppHandle<R>, deadline: i64, days_left: i32) {
     let Ok(_update) = UPDATE.lock() else {
         return;
     };
@@ -96,14 +100,14 @@ pub(crate) fn rebase_from_server<R: Runtime>(app: &AppHandle<R>, expires_at: &st
 /// the saved time and now in one change, so no process writes an earlier time
 /// over a later one another process saved.
 pub(crate) fn observe<R: Runtime>(app: &AppHandle<R>) {
-    observe_at(app, Utc::now().timestamp());
+    crate::secure_store::off_the_runtime(|| observe_at(app, Utc::now().timestamp()));
 }
 
 pub(crate) fn observe_at<R: Runtime>(app: &AppHandle<R>, now: i64) {
     let Ok(_update) = UPDATE.lock() else {
         return;
     };
-    let first = !LOADED.swap(true, Ordering::SeqCst);
+    LOADED.store(true, Ordering::SeqCst);
     match crate::secure_store::secure_get(app, KEY) {
         Ok(None) => {}
         Ok(Some(saved)) => match saved.parse::<i64>() {
@@ -113,10 +117,8 @@ pub(crate) fn observe_at<R: Runtime>(app: &AppHandle<R>, now: i64) {
             }
             Err(_) => UNREADABLE.store(true, Ordering::SeqCst),
         },
-        // Later failures keep what was read before; only an unreadable
-        // first read leaves the clock untrusted.
-        Err(_) if first => UNREADABLE.store(true, Ordering::SeqCst),
-        Err(_) => {}
+        // Another process may have saved a later time this one can't see.
+        Err(_) => UNREADABLE.store(true, Ordering::SeqCst),
     }
     LATEST.fetch_max(now, Ordering::SeqCst);
     if now
