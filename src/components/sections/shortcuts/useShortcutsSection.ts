@@ -183,9 +183,13 @@ export function useShortcutsSection() {
           reason: `${nextBinding.shortcut.trim()} is already assigned to ${actionLabels.get(duplicateBinding.action) ?? duplicateBinding.action}.`,
           action: "Choose another key",
           retry: () => {
-            // Another row's edit is open: leave it and this notice until it ends.
+            // An open edit keeps what was typed in it. On this row the key is
+            // already being chosen again; on another row, this notice waits.
             const open = activeCapture.current;
-            if (open && open.bindingId !== nextBinding.id) return;
+            if (open) {
+              if (open.bindingId === nextBinding.id) setSaveProblem(null);
+              return;
+            }
             setSaveProblem(null);
             // The row may have gone since this notice appeared (removed,
             // cancelled, reloaded away): bring it back as a draft to edit.

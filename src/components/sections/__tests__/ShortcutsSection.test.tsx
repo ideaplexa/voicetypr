@@ -575,6 +575,49 @@ describe("ShortcutsSection", () => {
     );
   });
 
+  it("keeps a key typed again in the same row when its taken-key notice is acted on", async () => {
+    const user = userEvent.setup();
+    arrangeInvoke(
+      {
+        bindings: [
+          {
+            id: "copy-binding",
+            action: "copy_last_transcription",
+            shortcut: "Alt+C",
+            trigger: "pressed",
+            enabled: true,
+            allow_risky_combo: false,
+          },
+        ],
+      },
+      (submitted) => submitted,
+    );
+
+    render(<ShortcutsSection />);
+    const pasteRow = await screen.findByRole("group", { name: "Paste Last Transcription" });
+    await user.click(within(pasteRow).getByRole("button", { name: "Set shortcut" }));
+    await user.keyboard("{Alt>}c{/Alt}");
+    await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
+    const notice = await screen.findByRole("alert");
+    await user.click(within(pasteRow).getByRole("button", { name: "Edit" }));
+    await user.keyboard("{Alt>}y{/Alt}");
+
+    await user.click(within(notice).getByRole("button", { name: "Choose another key" }));
+    await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("update_shortcut_settings", {
+        expected: expect.anything(),
+        settings: {
+          bindings: [
+            expect.objectContaining({ id: "copy-binding" }),
+            expect.objectContaining({ action: "paste_last_transcription", shortcut: "Alt+Y" }),
+          ],
+        },
+      }),
+    );
+  });
+
   it("keeps a save that couldn't be written on screen with its reason until it's tried again", async () => {
     const user = userEvent.setup();
     let failing = true;
