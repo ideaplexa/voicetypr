@@ -80,6 +80,9 @@ pub enum Refusal {
     CloudKeyRejected,
     SonioxStorageFull,
     AccessibilityOff,
+    /// The last take is still transcribing and the pill is off, so nothing on
+    /// screen says so. Presented from [`Ignored::StillFinishing`] in that mode.
+    StillFinishing,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
