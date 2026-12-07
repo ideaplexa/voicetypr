@@ -71,6 +71,47 @@ impl Drop for FileJob<'_> {
     }
 }
 
+/// How long a cancelled file job's Polish gets to stop its request before
+/// it is dropped.
+const POLISH_STOP_GRACE: std::time::Duration = std::time::Duration::from_millis(750);
+
+/// The file job was cancelled by the user; its result must not be used.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Cancelled;
+
+/// Runs a file job's writing so Cancel stops it within about a second: its
+/// Polish sees the cancel and stops its request, and a writing step that
+/// doesn't stop in [`POLISH_STOP_GRACE`] is dropped. Whatever it produced
+/// after a Cancel is discarded. An engine timeout on the token is not a
+/// cancel. Without a token (a retry or the CLI) it just runs.
+pub(crate) async fn writing_until_cancelled<F: std::future::Future>(
+    token: Option<&CancellationToken>,
+    work: F,
+) -> Result<F::Output, Cancelled> {
+    let Some(token) = token else {
+        return Ok(work.await);
+    };
+    let user_cancelled =
+        || token.cause() == Some(crate::transcription::request::CancelCause::UserDiscard);
+    let polish = tokio_util::sync::CancellationToken::new();
+    let work = crate::commands::ai_lifecycle::file_polish(polish.clone(), work);
+    tokio::pin!(work);
+    tokio::select! {
+        biased;
+        output = &mut work => {
+            return if user_cancelled() { Err(Cancelled) } else { Ok(output) };
+        }
+        () = token.cancelled() => {}
+    }
+    if !user_cancelled() {
+        // An engine timeout set the token; the writing goes on.
+        return Ok(work.await);
+    }
+    polish.cancel();
+    let _ = tokio::time::timeout(POLISH_STOP_GRACE, work).await;
+    Err(Cancelled)
+}
+
 /// The dialog's Cancel while a file is Processing. Local engines stop at
 /// their next check; the GPU sidecar is stopped only if it is serving this
 /// job, never a dictation.
@@ -143,5 +184,79 @@ mod tests {
         assert!(second.token().is_cancelled());
         drop(second);
         assert!(jobs.cancel().is_none());
+    }
+
+    /// A stand-in Polish: waits on a gate that never opens, and stops at
+    /// once when its cancellation fires, as the real executors do.
+    async fn gated_polish(stopped: std::sync::Arc<std::sync::atomic::AtomicBool>) -> &'static str {
+        let cancellation = crate::commands::ai_lifecycle::polish_cancellation();
+        tokio::select! {
+            () = std::future::pending::<()>() => "polished",
+            () = cancellation.cancelled() => {
+                stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+                "stopped"
+            }
+        }
+    }
+
+    fn cancel_soon(token: &CancellationToken) {
+        let token = token.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            token.cancel();
+        });
+    }
+
+    #[tokio::test]
+    async fn cancel_stops_a_running_polish_within_a_second_and_keeps_nothing() {
+        let token = CancellationToken::new();
+        let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        cancel_soon(&token);
+
+        let started = std::time::Instant::now();
+        let result = writing_until_cancelled(Some(&token), gated_polish(stopped.clone())).await;
+
+        assert_eq!(result, Err(Cancelled));
+        assert!(stopped.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn a_polish_that_ignores_cancel_is_dropped_after_its_grace() {
+        let token = CancellationToken::new();
+        cancel_soon(&token);
+
+        let started = std::time::Instant::now();
+        let result = writing_until_cancelled(Some(&token), std::future::pending::<()>()).await;
+
+        assert_eq!(result, Err(Cancelled));
+        assert!(started.elapsed() < std::time::Duration::from_millis(1500));
+    }
+
+    #[tokio::test]
+    async fn an_engine_timeout_on_the_token_lets_the_writing_finish() {
+        let token = CancellationToken::new();
+        token.time_out();
+
+        let result = writing_until_cancelled(Some(&token), async { "written" }).await;
+
+        assert_eq!(result, Ok("written"));
+    }
+
+    #[tokio::test]
+    async fn dictation_polish_still_runs_after_a_cancelled_file_job() {
+        let token = CancellationToken::new();
+        cancel_soon(&token);
+        let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _ = writing_until_cancelled(Some(&token), gated_polish(stopped)).await;
+
+        crate::commands::ai_lifecycle::begin_recording(41);
+        let dictation = crate::commands::ai_lifecycle::recording_polish(41, async {
+            crate::commands::ai_lifecycle::polish_cancellation()
+        })
+        .await;
+
+        assert!(!dictation.is_cancelled());
+        crate::commands::ai_lifecycle::cancel_recording();
     }
 }
