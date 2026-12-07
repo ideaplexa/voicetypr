@@ -1,3 +1,4 @@
+use super::pending_start::{ResolvedStop, StopTarget};
 use crate::commands::audio::{
     queue_stop_during_start, start_recording_with_permit, stop_recording, RecorderState,
     PTT_START_ABORTED_AFTER_RELEASE,
@@ -127,22 +128,10 @@ fn handle_toggle_mode(app: &tauri::AppHandle, app_state: &AppState, event_state:
 
 const TOGGLE_WINDOW: std::time::Duration = std::time::Duration::from_millis(300);
 
-/// The take a second press inside the toggle window means to stop: the one the
-/// window's first press began, including a start still validating.
-fn window_stop_target(generation: u64, state: RecordingState, start_pending: bool) -> Option<u64> {
-    match state {
-        RecordingState::Starting | RecordingState::Recording => Some(generation),
-        RecordingState::Idle | RecordingState::Error if start_pending => Some(generation + 1),
-        _ => None,
-    }
-}
-
 /// A stop pressed inside the toggle window is honoured when the window ends,
 /// against the take it was pressed for and never a newer one.
 pub(crate) fn defer_window_stop(app: &tauri::AppHandle, app_state: &AppState) -> bool {
-    let (generation, state) = app_state.pending_start.current_take(app_state);
-    let Some(target) = window_stop_target(generation, state, app_state.pending_start.is_pending())
-    else {
+    let Some(target) = app_state.pending_start.stop_target(app_state) else {
         return false;
     };
     let window_left = app_state
@@ -157,19 +146,21 @@ pub(crate) fn defer_window_stop(app: &tauri::AppHandle, app_state: &AppState) ->
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(window_left).await;
-        stop_window_take(&app, target);
+        stop_window_take(&app, &target);
     });
     true
 }
 
-fn stop_window_take(app: &tauri::AppHandle, target: u64) {
+fn stop_window_take(app: &tauri::AppHandle, target: &StopTarget) {
     let app_state = app.state::<AppState>();
-    if crate::commands::audio::current_recording_generation() < target
-        && app_state.pending_start.cancel()
-    {
-        log::info!("Toggle: Cancelled a start that was still validating");
-        return;
-    }
+    let target = match app_state.pending_start.resolve_stop(target) {
+        ResolvedStop::Take(generation) => generation,
+        ResolvedStop::Cancelled => {
+            log::info!("Toggle: Cancelled a start that was still validating");
+            return;
+        }
+        ResolvedStop::Gone => return,
+    };
     let (generation, state) = app_state.pending_start.current_take(&app_state);
     if generation != target
         || !hotkey_stop_needs_dispatch(state, &app_state.pending_stop_requested, generation, || {
@@ -831,29 +822,6 @@ mod tests {
                 PressClaim::Repeat
             );
         }
-    }
-
-    #[test]
-    fn a_stop_pressed_inside_the_window_targets_the_take_the_first_press_began() {
-        use super::window_stop_target;
-        assert_eq!(
-            window_stop_target(4, RecordingState::Starting, false),
-            Some(4)
-        );
-        assert_eq!(
-            window_stop_target(4, RecordingState::Recording, false),
-            Some(4)
-        );
-        // The first press's start is still validating: its take is the next one.
-        assert_eq!(window_stop_target(4, RecordingState::Idle, true), Some(5));
-        assert_eq!(window_stop_target(4, RecordingState::Error, true), Some(5));
-        // Nothing of this window's to stop: the press stays a throttled repeat.
-        assert_eq!(window_stop_target(4, RecordingState::Idle, false), None);
-        assert_eq!(window_stop_target(4, RecordingState::Stopping, false), None);
-        assert_eq!(
-            window_stop_target(4, RecordingState::Transcribing, true),
-            None
-        );
     }
 
     #[test]

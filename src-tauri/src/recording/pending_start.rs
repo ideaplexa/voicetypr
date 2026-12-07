@@ -9,7 +9,7 @@ use crate::audio::recorder::CaptureInterrupt;
 use crate::{commands::audio, AppState, RecordingState};
 use std::{
     future::Future,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 use tauri::{AppHandle, Manager};
 use tokio_util::sync::CancellationToken;
@@ -17,10 +17,27 @@ use tokio_util::sync::CancellationToken;
 #[derive(Default)]
 pub(crate) struct StartRequests(Mutex<Option<Arc<Pending>>>);
 
-struct Pending {
+pub(crate) struct Pending {
     source: StartSource,
     permit: StartPermit,
     cancellation: CancellationToken,
+    /// The take this request began, set where publication begins it.
+    published: OnceLock<u64>,
+}
+
+pub(crate) enum StopTarget {
+    Take(u64),
+    Validating(Arc<Pending>),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ResolvedStop {
+    /// The start was still validating and is now cancelled.
+    Cancelled,
+    /// Stop this take, and only this one.
+    Take(u64),
+    /// The request was cancelled or lost before it began a take.
+    Gone,
 }
 
 pub(crate) struct StartRequest<'a> {
@@ -49,6 +66,7 @@ impl StartRequests {
             source,
             permit,
             cancellation: CancellationToken::new(),
+            published: OnceLock::new(),
         });
         *requests = Some(pending.clone());
         Some(StartRequest {
@@ -57,9 +75,43 @@ impl StartRequests {
         })
     }
 
-    /// A start is still validating: it has not begun its take yet.
-    pub(crate) fn is_pending(&self) -> bool {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    /// The take a toggle press means to stop, read in the publication lock: a
+    /// start still validating is named by its request, not a guessed generation.
+    pub(crate) fn stop_target(&self, state: &AppState) -> Option<StopTarget> {
+        let requests = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match (requests.as_ref(), state.get_current_state()) {
+            (Some(pending), RecordingState::Idle | RecordingState::Error) => {
+                Some(StopTarget::Validating(pending.clone()))
+            }
+            (_, RecordingState::Starting | RecordingState::Recording) => {
+                Some(StopTarget::Take(audio::current_recording_generation()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Resolve a [`StopTarget`] in the publication lock: cancel its request if
+    /// it is still validating, else name the take it began, if any.
+    pub(crate) fn resolve_stop(&self, target: &StopTarget) -> ResolvedStop {
+        let mut requests = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let pending = match target {
+            StopTarget::Take(generation) => return ResolvedStop::Take(*generation),
+            StopTarget::Validating(pending) => pending,
+        };
+        if requests
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, pending))
+        {
+            *requests = None;
+            pending.cancellation.cancel();
+            return ResolvedStop::Cancelled;
+        }
+        pending
+            .published
+            .get()
+            .map_or(ResolvedStop::Gone, |generation| {
+                ResolvedStop::Take(*generation)
+            })
     }
 
     /// Serialized with commit. Either validation loses its request, or Starting
@@ -246,6 +298,7 @@ impl StartRequest<'_> {
                     return Ok(None);
                 }
                 let generation = audio::begin_recording_generation();
+                let _ = self.pending.published.set(generation);
                 *state.hold_take.lock().unwrap_or_else(|e| e.into_inner()) = (source
                     == crate::recording::start_source::StartSource::HoldHotkey)
                     .then_some(generation);
