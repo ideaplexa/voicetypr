@@ -455,9 +455,39 @@ pub fn write_recording_keys<R: Runtime>(
     app: &AppHandle<R>,
     next: impl FnOnce(&RecordingKeys) -> Result<RecordingKeys, String>,
 ) -> Result<RecordingKeys, String> {
+    write_recording_keys_with(app, next, |_| Ok(()), NOT_SAVED)
+}
+
+/// [`write_recording_keys`] that also stages the other settings `stage` sets,
+/// in the same save: on any failure every key either changed is restored
+/// exactly, and the save fails with `not_saved`.
+pub fn write_recording_keys_with<R: Runtime>(
+    app: &AppHandle<R>,
+    next: impl FnOnce(&RecordingKeys) -> Result<RecordingKeys, String>,
+    stage: impl FnOnce(&tauri_plugin_store::Store<R>) -> Result<(), String>,
+    not_saved: &'static str,
+) -> Result<RecordingKeys, String> {
     with_recording_keys_lock(|| {
         let store = app.store("settings").map_err(|e| e.to_string())?;
         let before = RECORDING_STORE_KEYS.map(|key| (key, store.get(key)));
+        let entries_before: std::collections::HashMap<String, serde_json::Value> =
+            store.entries().into_iter().collect();
+        let staged = stage(&store);
+        let mut others: Vec<(String, Option<serde_json::Value>)> = store
+            .entries()
+            .into_iter()
+            .filter(|(key, value)| entries_before.get(key) != Some(value))
+            .map(|(key, _)| {
+                let previous = entries_before.get(&key).cloned();
+                (key, previous)
+            })
+            .collect();
+        others.extend(
+            entries_before
+                .iter()
+                .filter(|(key, _)| !store.has(key.as_str()))
+                .map(|(key, value)| (key.clone(), Some(value.clone()))),
+        );
         let restore = || {
             for (key, value) in &before {
                 match value {
@@ -467,7 +497,19 @@ pub fn write_recording_keys<R: Runtime>(
                     }
                 }
             }
+            for (key, value) in &others {
+                match value {
+                    Some(value) => store.set(key.as_str(), value.clone()),
+                    None => {
+                        store.delete(key.as_str());
+                    }
+                }
+            }
         };
+        if let Err(error) = staged {
+            restore();
+            return Err(error);
+        }
         let written = match stage_locked(app, next) {
             Ok(written) => written,
             Err(error) => {
@@ -486,8 +528,8 @@ pub fn write_recording_keys<R: Runtime>(
             if commit_save(&store).is_err() {
                 restore();
             }
-            log::warn!("Recording keys: the settings file could not be written; nothing changed");
-            return Err(NOT_SAVED.to_string());
+            log::warn!("Settings: the settings file could not be written; nothing changed");
+            return Err(not_saved.to_string());
         }
         Ok(written)
     })
@@ -1066,6 +1108,105 @@ mod tests {
             .unwrap()
             .get(key)
             .cloned()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_save_that_fails_to_write_leaves_every_setting_as_it_was() {
+        let (app, root) = mock_app();
+        let store = app.store("settings").unwrap();
+        store.set("hotkey", serde_json::json!("Alt+Space"));
+        store.set("theme", serde_json::json!("light"));
+        store.set("sharing_password", serde_json::json!("legacy"));
+        store.save().unwrap();
+        let file_before = std::fs::read(root.path().join("settings")).unwrap();
+
+        fail_saves(root.path(), true);
+        let result = write_recording_keys_with(
+            app.handle(),
+            |saved| {
+                Ok(RecordingKeys {
+                    recording_mode: "push_to_talk".to_string(),
+                    ..saved.clone()
+                })
+            },
+            |store| {
+                store.set("theme", serde_json::json!("dark"));
+                store.set("launch_at_startup", serde_json::json!(true));
+                store.delete("sharing_password");
+                Ok(())
+            },
+            "not saved",
+        );
+        fail_saves(root.path(), false);
+
+        assert_eq!(result.unwrap_err(), "not saved");
+        assert_eq!(
+            std::fs::read(root.path().join("settings")).unwrap(),
+            file_before
+        );
+        assert_eq!(store.get("theme"), Some(serde_json::json!("light")));
+        assert_eq!(store.get("launch_at_startup"), None);
+        assert_eq!(
+            store.get("sharing_password"),
+            Some(serde_json::json!("legacy"))
+        );
+        assert_eq!(store.get("recording_mode"), None);
+    }
+
+    #[test]
+    fn a_settings_save_that_fails_part_way_through_staging_writes_nothing() {
+        let (app, root) = mock_app();
+        let store = app.store("settings").unwrap();
+        store.set("theme", serde_json::json!("light"));
+        store.save().unwrap();
+        let file_before = std::fs::read(root.path().join("settings")).unwrap();
+
+        let result = write_recording_keys_with(
+            app.handle(),
+            |saved| Ok(saved.clone()),
+            |store| {
+                store.set("theme", serde_json::json!("dark"));
+                Err("staging failed".to_string())
+            },
+            "not saved",
+        );
+
+        assert_eq!(result.unwrap_err(), "staging failed");
+        assert_eq!(store.get("theme"), Some(serde_json::json!("light")));
+        assert_eq!(
+            std::fs::read(root.path().join("settings")).unwrap(),
+            file_before
+        );
+    }
+
+    #[test]
+    fn a_settings_save_writes_its_settings_and_recording_keys_together() {
+        let (app, root) = mock_app();
+        let store = app.store("settings").unwrap();
+        store.set("hotkey", serde_json::json!("Alt+Space"));
+        store.save().unwrap();
+
+        write_recording_keys_with(
+            app.handle(),
+            |saved| {
+                Ok(RecordingKeys {
+                    recording_mode: "push_to_talk".to_string(),
+                    ..saved.clone()
+                })
+            },
+            |store| {
+                store.set("theme", serde_json::json!("dark"));
+                Ok(())
+            },
+            "not saved",
+        )
+        .unwrap();
+
+        let text = std::fs::read_to_string(root.path().join("settings")).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(saved["theme"], serde_json::json!("dark"));
+        assert_eq!(saved["recording_mode"], serde_json::json!("push_to_talk"));
     }
 
     #[cfg(unix)]
