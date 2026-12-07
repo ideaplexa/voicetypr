@@ -117,8 +117,9 @@ fn handle_toggle_mode(app: &tauri::AppHandle, app_state: &AppState, event_state:
             log::info!("Toggle: stop requested while starting; will stop after start completes");
         }
         RecordingState::Stopping | RecordingState::Transcribing => {
-            crate::outcome::present_now(
+            crate::outcome::present(
                 app,
+                crate::outcome::Scope::take(generation),
                 crate::outcome::Outcome::Ignored(crate::outcome::Ignored::StillFinishing),
             );
         }
@@ -535,11 +536,17 @@ fn handle_ptt_mode(
                     }
                 });
             } else if still_finishing(current_state) {
-                log::info!("PTT: press ignored, the last take is still finishing");
-                crate::outcome::present_now(
-                    app,
-                    crate::outcome::Outcome::Ignored(crate::outcome::Ignored::StillFinishing),
-                );
+                // Nothing started, so this hold's key-up has nothing to stop.
+                app_state.ptt_key_held.store(false, Ordering::SeqCst);
+                let (generation, state) = app_state.pending_start.current_take(app_state);
+                if still_finishing(state) {
+                    log::info!("PTT: press ignored, the last take is still finishing");
+                    crate::outcome::present(
+                        app,
+                        crate::outcome::Scope::take(generation),
+                        crate::outcome::Outcome::Ignored(crate::outcome::Ignored::StillFinishing),
+                    );
+                }
             }
         }
         KeyPhase::Released => {
