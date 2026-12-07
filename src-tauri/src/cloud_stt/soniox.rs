@@ -148,6 +148,10 @@ fn forget_deleted(key: &str, url: &str) {
 struct ActiveJobGuard {
     file_id: String,
     coordinator: std::sync::Arc<CleanupCoordinator>,
+    /// A dictation flow's own upload: dropping the guard deletes the flow's
+    /// records however the flow ended — a result, an error, a cancel, or the
+    /// outer deadline dropping it mid-request.
+    flow: Option<(reqwest::Client, String)>,
 }
 
 impl ActiveJobGuard {
@@ -162,12 +166,46 @@ impl ActiveJobGuard {
         Self {
             file_id: file_id.to_string(),
             coordinator,
+            flow: None,
         }
+    }
+
+    /// [`register`](Self::register) for a flow's upload, cleaned up on drop.
+    fn register_flow(file_id: &str, key: &str, client: &reqwest::Client) -> Self {
+        let mut guard = Self::register(file_id, key);
+        guard.flow = Some((client.clone(), key.to_string()));
+        guard
     }
 }
 
 impl Drop for ActiveJobGuard {
     fn drop(&mut self) {
+        if let Some((client, key)) = self.flow.take() {
+            // The cleanup runs in a task of its own, not tied to the dropped
+            // flow, and keeps the upload protected until it finishes.
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                let transcription_id = self
+                    .coordinator
+                    .active_jobs
+                    .lock()
+                    .expect("active-jobs registry poisoned")
+                    .get(&self.file_id)
+                    .cloned()
+                    .flatten();
+                let protection = ActiveJobGuard {
+                    file_id: self.file_id.clone(),
+                    coordinator: self.coordinator.clone(),
+                    flow: None,
+                };
+                runtime.spawn(async move {
+                    let file_id = protection.file_id.clone();
+                    cleanup_stored_records(&client, &key, transcription_id.as_deref(), &file_id)
+                        .await;
+                    drop(protection);
+                });
+                return;
+            }
+        }
         self.coordinator
             .active_jobs
             .lock()
@@ -223,12 +261,19 @@ fn active_transcription_ids(key: &str) -> std::collections::HashSet<String> {
 ///     or the record is already gone (404 — e.g. a backlog drain raced us
 ///     and owns the file too), check fresh references before deleting its file.
 ///     Unknown, shared, or incomplete references retain the file for later cleanup.
-///   * 409 → the job is still processing (poll-timeout path). The file is
-///     still referenced by that live job — deleting it now would fail the
-///     job with `file_not_found` — so BOTH records linger for a later
-///     drain. A processing 409 is never permission to delete the file.
+///   * 409 → the job is still processing (a poll timeout, or a flow the outer
+///     deadline or a cancel dropped mid-job). The file is still referenced by
+///     that live job — deleting it now would fail the job with
+///     `file_not_found` — so the delete is asked again until the job
+///     finishes or the cleanup deadline passes, when BOTH records linger for
+///     a later drain. A processing 409 is never permission to delete the file.
 ///   * no transcription (creation never succeeded) → the file is a pure
 ///     orphan and is deleted directly.
+///   * no transcription because the create's answer never came (an error or
+///     a dropped flow) → the create may still have started a job. Jobs are
+///     looked up by this flow's own file, which only this flow's create can
+///     reference; once every such job is deleted the file goes too. If none
+///     shows up, the file is kept, as an uncertain upload always was.
 ///
 /// A 404 on the file delete itself is success: the goal state is "file
 /// gone", whoever deleted it. ANY failed transcription delete — 409, 5xx,
@@ -278,37 +323,27 @@ async fn cleanup_stored_records_inner(
     transcription_id: Option<&str>,
     file_id: &str,
 ) {
-    let Some(tid) = transcription_id else {
-        if is_ambiguous_upload(key, file_id) {
+    let uncertain = transcription_id.is_none() && is_ambiguous_upload(key, file_id);
+    let jobs = match transcription_id {
+        Some(id) => vec![id.to_string()],
+        None if uncertain => match jobs_started_from(client, key, file_id).await {
+            Some(jobs) => jobs,
+            None => {
+                log::info!("Soniox cleanup: an uncertain upload is kept for later cleanup");
+                return;
+            }
+        },
+        None => Vec::new(),
+    };
+    for job in &jobs {
+        if !delete_transcription_when_done(client, key, job).await {
             return;
         }
-        delete_file_best_effort(client, key, file_id).await;
-        return;
-    };
-    let url = format!("{}/transcriptions/{tid}", base_url());
-    let attempt = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        delete_one(client, key, &url),
-    )
-    .await;
-    match attempt {
-        Ok(Ok(DeleteOutcome::Deleted)) => {
-            bump_record_freed_progress(key);
-            delete_file_best_effort(client, key, file_id).await;
-        }
-        Ok(Ok(DeleteOutcome::AlreadyGone)) => {
-            delete_file_best_effort(client, key, file_id).await;
-        }
-        Ok(Ok(DeleteOutcome::SkippedProcessing)) => {
-            log::info!(
-                "Soniox cleanup: a transcription is still processing; its file stays until the job finishes"
-            );
-        }
-        Ok(Err(e)) => log::warn!(
-            "Soniox cleanup: a transcription delete failed: {e}; its file is left for backlog cleanup"
-        ),
-        Err(_) => log::warn!("Soniox cleanup: a transcription delete timed out"),
     }
+    if uncertain {
+        restore_unambiguous_upload(key, file_id, true);
+    }
+    delete_file_best_effort(client, key, file_id).await;
 }
 
 /// Every file DELETE needs a fresh reference check immediately before it.
@@ -348,21 +383,68 @@ async fn delete_file_if_unreferenced(
         .map(Some)
 }
 
-/// Deliver the transcript without waiting for provider maintenance. The task
-/// retains active protection until cleanup finishes, including slow DELETEs.
-fn spawn_terminal_cleanup(
+/// How long a flow cleanup waits before asking again to delete a job that is
+/// still processing, and before each look for the job an uncertain create
+/// may have started.
+#[cfg(not(test))]
+const PROCESSING_RETRY: std::time::Duration = std::time::Duration::from_secs(3);
+#[cfg(test)]
+const PROCESSING_RETRY: std::time::Duration = std::time::Duration::from_millis(50);
+const UNCERTAIN_CREATE_LOOKS: usize = 3;
+
+/// The jobs whose records reference this flow's own upload, once any shows
+/// up. Only this flow's create can have started one. `None` when none shows
+/// up or the listing can't be trusted.
+async fn jobs_started_from(
     client: &reqwest::Client,
     key: &str,
-    transcription_id: Option<String>,
-    file_id: String,
-    guard: ActiveJobGuard,
-) {
-    let client = client.clone();
-    let key = key.to_string();
-    tokio::spawn(async move {
-        let _guard = guard;
-        cleanup_stored_records(&client, &key, transcription_id.as_deref(), &file_id).await;
-    });
+    file_id: &str,
+) -> Option<Vec<String>> {
+    for _ in 0..UNCERTAIN_CREATE_LOOKS {
+        tokio::time::sleep(PROCESSING_RETRY).await;
+        let (records, skipped) = list_pages::<ListedTranscription>(client, key, "transcriptions")
+            .await
+            .ok()?;
+        if skipped > 0 {
+            return None;
+        }
+        let jobs: Vec<String> = records
+            .into_iter()
+            .filter(|record| record.known_file() == Some(file_id))
+            .map(|record| record.id)
+            .collect();
+        if !jobs.is_empty() {
+            return Some(jobs);
+        }
+    }
+    None
+}
+
+/// Deletes a flow's transcription, asking again while it is still
+/// processing. `true` once it is gone.
+async fn delete_transcription_when_done(client: &reqwest::Client, key: &str, id: &str) -> bool {
+    let url = format!("{}/transcriptions/{id}", base_url());
+    loop {
+        match tokio::time::timeout(MANAGEMENT_REQUEST_TIMEOUT, delete_one(client, key, &url)).await
+        {
+            Ok(Ok(DeleteOutcome::Deleted)) => {
+                bump_record_freed_progress(key);
+                return true;
+            }
+            Ok(Ok(DeleteOutcome::AlreadyGone)) => return true,
+            Ok(Ok(DeleteOutcome::SkippedProcessing)) => {
+                tokio::time::sleep(PROCESSING_RETRY).await;
+            }
+            Ok(Err(e)) => {
+                log::warn!("Soniox cleanup: a transcription delete failed: {e}; its file is left for backlog cleanup");
+                return false;
+            }
+            Err(_) => {
+                log::warn!("Soniox cleanup: a transcription delete timed out; its file is left for backlog cleanup");
+                return false;
+            }
+        }
+    }
 }
 
 /// Deletes a flow-owned uploaded file. 404 counts as success (idempotent
@@ -1334,18 +1416,18 @@ async fn attempt_typed_once(
     // Own the upload for the rest of this attempt: drains must never see
     // it as unreferenced backlog. Dropped on return or cancellation, so
     // protection cannot leak; proven session-owned leftovers remain drainable.
-    let _active_file = ActiveJobGuard::register(&file_id, key);
-    drop(_upload_gate);
-
-    let (transcription_id, result) =
-        run_typed_transcription(client, key, model, &file_id, language, soniox_context).await;
-
+    //
     // Soniox stores every uploaded file + transcription record against the
     // org's caps (1k files / 2k transcriptions). Delete-after-extract on
-    // ALL exits — success included (plan 060). The transcription delete
-    // does NOT cascade to the file server-side, so terminal exits delete
-    // the file explicitly; a processing job keeps both records.
-    spawn_terminal_cleanup(client, key, transcription_id, file_id, _active_file);
+    // ALL exits — success included (plan 060) — when this guard drops, so a
+    // flow dropped mid-request by the outer deadline or a cancel cleans up
+    // too. The transcription delete does NOT cascade to the file
+    // server-side, so the file is deleted explicitly.
+    let _active_file = ActiveJobGuard::register_flow(&file_id, key, client);
+    drop(_upload_gate);
+
+    let (_, result) =
+        run_typed_transcription(client, key, model, &file_id, language, soniox_context).await;
     result
 }
 
@@ -1670,13 +1752,11 @@ async fn attempt_diarized_once(
     // Own the upload for the rest of this attempt (mirrors the typed flow):
     // drains must never see it as unreferenced backlog, and dropping the
     // guard on return/cancellation cannot leak the protection.
-    let _active_file = ActiveJobGuard::register(&file_id, key);
+    let _active_file = ActiveJobGuard::register_flow(&file_id, key, client);
     drop(_upload_gate);
 
-    let (transcription_id, result) =
+    let (_, result) =
         run_diarized_transcription(client, key, model, &file_id, language, soniox_context).await;
-
-    spawn_terminal_cleanup(client, key, transcription_id, file_id, _active_file);
     result
 }
 
@@ -3391,6 +3471,200 @@ mod tests {
             }
         }
 
+        /// One whole flow against the mock: upload `f-x`, job `t-x` whose
+        /// status polls answer `status`, and one delete each expected.
+        async fn mount_flow(server: &MockServer, status: &'static str) {
+            Mock::given(method("POST"))
+                .and(path("/v1/files"))
+                .respond_with(
+                    ResponseTemplate::new(201).set_body_json(serde_json::json!({"id":"f-x"})),
+                )
+                .mount(server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/v1/transcriptions"))
+                .respond_with(
+                    ResponseTemplate::new(201).set_body_json(serde_json::json!({"id":"t-x"})),
+                )
+                .expect(1)
+                .mount(server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/v1/transcriptions/t-x"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({"status":status})),
+                )
+                .mount(server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/v1/transcriptions/t-x/transcript"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({"text":"hello"})),
+                )
+                .mount(server)
+                .await;
+            Mock::given(method("DELETE"))
+                .and(path("/v1/files/f-x"))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(1)
+                .mount(server)
+                .await;
+        }
+
+        async fn mount_job_delete(server: &MockServer) {
+            Mock::given(method("DELETE"))
+                .and(path("/v1/transcriptions/t-x"))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(1)
+                .mount(server)
+                .await;
+        }
+
+        async fn run_flow(
+            client: reqwest::Client,
+            diarized: bool,
+        ) -> Result<String, common::SttError> {
+            let wav = Path::new("audio.wav");
+            if diarized {
+                attempt_diarized_once(&client, "k", "stt-async-v6", wav, b"audio", None, None)
+                    .await
+                    .map(|transcript| transcript.text)
+            } else {
+                attempt_typed_once(&client, "k", "stt-async-v6", wav, b"audio", None, None).await
+            }
+        }
+
+        #[tokio::test]
+        async fn a_finished_or_failed_flow_deletes_its_job_and_file_exactly_once() {
+            for diarized in [false, true] {
+                for status in ["completed", "error"] {
+                    let server = MockServer::start().await;
+                    let _guard = BaseOverrideGuard::install(&server).await;
+                    mount_empty_reference_listing(&server).await;
+                    mount_flow(&server, status).await;
+                    mount_job_delete(&server).await;
+
+                    let result = run_flow(common::http_client(), diarized).await;
+                    assert_eq!(result.is_ok(), status == "completed");
+
+                    wait_for_cleanup().await;
+                    server.verify().await;
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_flow_the_outer_deadline_drops_mid_job_deletes_its_job_and_file() {
+            for diarized in [false, true] {
+                let server = MockServer::start().await;
+                let _guard = BaseOverrideGuard::install(&server).await;
+                mount_empty_reference_listing(&server).await;
+                mount_flow(&server, "processing").await;
+                mount_job_delete(&server).await;
+
+                let dropped = tokio::time::timeout(
+                    std::time::Duration::from_millis(300),
+                    run_flow(common::http_client(), diarized),
+                )
+                .await;
+                assert!(dropped.is_err());
+
+                wait_for_cleanup().await;
+                server.verify().await;
+            }
+        }
+
+        #[tokio::test]
+        async fn a_cancelled_flow_deletes_its_job_and_file() {
+            for diarized in [false, true] {
+                let server = MockServer::start().await;
+                let _guard = BaseOverrideGuard::install(&server).await;
+                mount_empty_reference_listing(&server).await;
+                mount_flow(&server, "processing").await;
+                mount_job_delete(&server).await;
+
+                let flow = tokio::spawn(run_flow(common::http_client(), diarized));
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                flow.abort();
+                assert!(flow.await.unwrap_err().is_cancelled());
+
+                wait_for_cleanup().await;
+                server.verify().await;
+            }
+        }
+
+        #[tokio::test]
+        async fn a_job_still_processing_when_its_flow_is_dropped_is_deleted_once_it_finishes() {
+            let server = MockServer::start().await;
+            let _guard = BaseOverrideGuard::install(&server).await;
+            mount_empty_reference_listing(&server).await;
+            mount_flow(&server, "processing").await;
+            let asks = std::sync::atomic::AtomicUsize::new(0);
+            Mock::given(method("DELETE"))
+                .and(path("/v1/transcriptions/t-x"))
+                .respond_with(move |_: &wiremock::Request| {
+                    if asks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 {
+                        ResponseTemplate::new(409)
+                    } else {
+                        ResponseTemplate::new(204)
+                    }
+                })
+                .expect(3)
+                .mount(&server)
+                .await;
+
+            let dropped = tokio::time::timeout(
+                std::time::Duration::from_millis(300),
+                run_flow(common::http_client(), false),
+            )
+            .await;
+            assert!(dropped.is_err());
+
+            wait_for_cleanup().await;
+            server.verify().await;
+        }
+
+        #[tokio::test]
+        async fn a_job_from_a_create_dropped_before_its_answer_is_found_and_deleted_with_its_file()
+        {
+            let server = MockServer::start().await;
+            let _guard = BaseOverrideGuard::install(&server).await;
+            Mock::given(method("POST"))
+                .and(path("/v1/files"))
+                .respond_with(
+                    ResponseTemplate::new(201).set_body_json(serde_json::json!({"id":"f-x"})),
+                )
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/v1/transcriptions"))
+                .respond_with(
+                    ResponseTemplate::new(201)
+                        .set_body_json(serde_json::json!({"id":"late-job"}))
+                        .set_delay(std::time::Duration::from_secs(2)),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            mount_terminal_backlog(&server, "late-job", "f-x").await;
+            Mock::given(method("DELETE"))
+                .and(path("/v1/files/f-x"))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(1)
+                .mount(&server)
+                .await;
+
+            let dropped = tokio::time::timeout(
+                std::time::Duration::from_millis(250),
+                run_flow(common::http_client(), false),
+            )
+            .await;
+            assert!(dropped.is_err());
+
+            wait_for_cleanup().await;
+            server.verify().await;
+        }
+
         #[tokio::test]
         async fn typed_flow_deletes_transcription_and_file_after_success() {
             let server = MockServer::start().await;
@@ -3820,11 +4094,21 @@ mod tests {
             Mock::given(method("DELETE"))
                 .and(path("/v1/transcriptions/t1"))
                 .respond_with(ResponseTemplate::new(409))
-                .expect(1)
+                .expect(2..)
                 .mount(&server)
                 .await;
 
-            cleanup_stored_records(&client, "k", Some("t1"), "f1").await;
+            // The delete is asked again while the job processes, until the
+            // cleanup deadline.
+            let finished = cleanup_stored_records_with_deadline(
+                &client,
+                "k",
+                Some("t1"),
+                "f1",
+                std::time::Duration::from_millis(300),
+            )
+            .await;
+            assert!(finished.is_err());
 
             let deletes: Vec<String> = server
                 .received_requests()
@@ -3834,9 +4118,8 @@ mod tests {
                 .filter(|r| r.method.as_str() == "DELETE")
                 .map(|r| r.url.path().to_string())
                 .collect();
-            assert_eq!(
-                deletes,
-                vec!["/v1/transcriptions/t1"],
+            assert!(
+                deletes.iter().all(|path| path == "/v1/transcriptions/t1"),
                 "file delete must not be attempted while the job is processing"
             );
             server.verify().await;
