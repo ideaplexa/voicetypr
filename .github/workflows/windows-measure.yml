@@ -92,6 +92,7 @@ jobs:
         shell: pwsh
         run: |
           pwsh scripts/stage-windows-vc-runtime.ps1 -OutDir src-tauri/windows/resources/vcredist
+          if ($LASTEXITCODE -ne 0) { throw "Visual C++ runtime staging failed: $LASTEXITCODE" }
           node scripts/stage-windows-ort.cjs
           if ($LASTEXITCODE -ne 0) { throw "ONNX Runtime staging failed: $LASTEXITCODE" }
 
@@ -123,6 +124,10 @@ jobs:
           Copy-Item "src-tauri/windows/resources/vcredist/*.dll" $out
           New-Item -ItemType Directory -Force -Path "$out/notices" | Out-Null
           Copy-Item "src-tauri/models/onnxruntime/*" "$out/notices"
+          Copy-Item "src-tauri/models/silero/LICENSE" "$out/notices/silero-LICENSE"
+          foreach ($dll in "onnxruntime.dll", "vcruntime140.dll", "vcomp140.dll") {
+            if (-not (Test-Path "$out/$dll")) { throw "$dll is missing from the measure folder" }
+          }
           Get-ChildItem $out -Recurse | Select-Object Name, Length | Format-Table -AutoSize
 
       - name: Check the folder runs under its own identifier only

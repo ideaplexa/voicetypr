@@ -123,7 +123,8 @@ struct TranscribeArgs {
     #[arg(long)]
     file: PathBuf,
     /// More files to transcribe after --file in the same run, so the model loads once.
-    /// Repeat it per file. With --json, each result prints as one line with its "file".
+    /// Repeat it per file. With --json, each result prints as one line with its "file"
+    /// and "elapsed_ms", the time from handing over the file to having its text.
     #[arg(long = "also-file", value_name = "FILE")]
     also_file: Vec<PathBuf>,
     /// Model to use (e.g. "base", "large-v3-turbo"); defaults to the app's selected model. Run `voicetypr models` to list installed models.
@@ -645,9 +646,11 @@ async fn run_transcribe(
     // One process for every file keeps the model loaded between them.
     let mut failed = 0;
     for file in &files {
+        let started = std::time::Instant::now();
         match transcribe_one(app, &args, &target, file).await {
             Ok(mut payload) if args.json => {
                 payload["file"] = json!(file);
+                payload["elapsed_ms"] = json!(started.elapsed().as_millis() as u64);
                 println!("{}", serde_json::to_string(&payload)?);
             }
             Ok(payload) => println!("{}", payload["text"].as_str().unwrap_or_default()),
