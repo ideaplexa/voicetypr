@@ -13,6 +13,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use keytrigger::SourceExit;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
@@ -61,6 +62,20 @@ fn supervisor() -> std::sync::MutexGuard<'static, Supervisor> {
 
 fn restart_allowed(last_restart: Option<Instant>, now: Instant) -> bool {
     last_restart.is_none_or(|at| now.duration_since(at) >= RESTART_WINDOW)
+}
+
+/// When to restart a source that exited, or `None` to give up. A reinstall
+/// the source asked for is not a failure: it restarts at once and is never
+/// charged to, or refused by, the crash budget.
+fn restart_delay(
+    exit: SourceExit,
+    last_restart: Option<Instant>,
+    now: Instant,
+) -> Option<Duration> {
+    match exit {
+        SourceExit::Reinstall => Some(Duration::ZERO),
+        SourceExit::Unexpected => restart_allowed(last_restart, now).then_some(RESTART_DELAY),
+    }
 }
 
 /// Whether an update about `epoch` may replace the current state. Within one
@@ -113,9 +128,10 @@ pub(crate) fn admit_restart() -> bool {
 
 /// The event source of engine `epoch` exited without a stop request. Runs on
 /// the engine's dispatcher thread, so the restart (which joins that thread)
-/// runs on its own thread after a short delay.
-pub(crate) fn source_exited(app: &AppHandle, epoch: u64) {
-    if !restart_allowed(supervisor().last_restart, Instant::now()) {
+/// runs on its own thread, after a short delay unless it is a reinstall.
+pub(crate) fn source_exited(app: &AppHandle, epoch: u64, exit: SourceExit) {
+    let last_restart = supervisor().last_restart;
+    let Some(delay) = restart_delay(exit, last_restart, Instant::now()) else {
         log::warn!("keytrigger: event source exited again soon after a restart; not restarting");
         publish(
             app,
@@ -123,14 +139,16 @@ pub(crate) fn source_exited(app: &AppHandle, epoch: u64) {
             TriggerHealth::Failed(TriggerFailure::SourceExited),
         );
         return;
-    }
+    };
     publish(app, epoch, TriggerHealth::Restarting);
     let app_for_restart = app.clone();
     let spawned = std::thread::Builder::new()
         .name("keytrigger-restart".into())
         .spawn(move || {
-            std::thread::sleep(RESTART_DELAY);
-            super::engine_host::restart_engine(&app_for_restart, epoch);
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
+            }
+            super::engine_host::restart_engine(&app_for_restart, epoch, exit);
         });
     if spawned.is_err() {
         publish(
@@ -153,6 +171,24 @@ mod tests {
         assert!(restart_allowed(None, now));
         assert!(!restart_allowed(Some(now), now + Duration::from_secs(5)));
         assert!(restart_allowed(Some(now), now + RESTART_WINDOW));
+    }
+
+    #[test]
+    fn a_reinstall_restarts_at_once_and_never_spends_or_hits_the_budget() {
+        let now = Instant::now();
+        let just_restarted = Some(now);
+        assert_eq!(
+            restart_delay(SourceExit::Reinstall, just_restarted, now),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(
+            restart_delay(SourceExit::Unexpected, just_restarted, now),
+            None
+        );
+        assert_eq!(
+            restart_delay(SourceExit::Unexpected, None, now),
+            Some(RESTART_DELAY)
+        );
     }
 
     #[test]

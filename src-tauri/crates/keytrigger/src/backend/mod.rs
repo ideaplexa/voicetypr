@@ -18,6 +18,10 @@ pub fn secure_input_enabled() -> bool {
         false
     }
 }
+/// When the Windows hook assumes lost key-ups or reinstalls itself; pure,
+/// compiled like `vk`.
+#[cfg(any(target_os = "windows", test))]
+mod session;
 /// Pure, platform-neutral Windows virtual-key + consume-decision helpers.
 /// Compiled on Windows (the `cfg(windows)` hook, its sole non-test caller) and
 /// under `cfg(test)` on every target, so the consume logic unit-tests on macOS
