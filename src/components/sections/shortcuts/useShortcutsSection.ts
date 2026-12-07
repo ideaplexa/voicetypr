@@ -43,6 +43,7 @@ export function useShortcutsSection() {
     remove: (bindingId: string) => Promise<void>;
   } | null>(null);
   const savedBindings = useRef<ShortcutBinding[]>([]);
+  const activeCapture = useRef<EditingCapture | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -182,6 +183,9 @@ export function useShortcutsSection() {
           reason: `${nextBinding.shortcut.trim()} is already assigned to ${actionLabels.get(duplicateBinding.action) ?? duplicateBinding.action}.`,
           action: "Choose another key",
           retry: () => {
+            // Another row's edit is open: leave it and this notice until it ends.
+            const open = activeCapture.current;
+            if (open && open.bindingId !== nextBinding.id) return;
             setSaveProblem(null);
             // The row may have gone since this notice appeared (removed,
             // cancelled, reloaded away): bring it back as a draft to edit.
@@ -275,7 +279,8 @@ export function useShortcutsSection() {
 
   useEffect(() => {
     savedBindings.current = settings.bindings;
-  }, [settings.bindings]);
+    activeCapture.current = editingCapture;
+  }, [settings.bindings, editingCapture]);
 
   useEffect(() => {
     retry.current = { update: updateBinding, remove: deleteBinding };
