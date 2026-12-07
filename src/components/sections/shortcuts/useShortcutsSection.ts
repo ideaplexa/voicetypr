@@ -226,6 +226,8 @@ export function useShortcutsSection() {
 
       if (draftBindings.some((binding) => binding.id === bindingId)) {
         setDraftBindings((bindings) => bindings.filter((binding) => binding.id !== bindingId));
+        // A notice about this draft has nothing left to act on.
+        setSaveProblem(null);
         return;
       }
 

@@ -362,6 +362,34 @@ describe("ShortcutsSection", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
+  it("drops a taken-key notice once its unsaved row is removed, leaving every control usable", async () => {
+    const user = userEvent.setup();
+    arrangeInvoke({
+      bindings: [
+        {
+          id: "copy-binding",
+          action: "copy_last_transcription",
+          shortcut: "Alt+C",
+          trigger: "pressed",
+          enabled: true,
+          allow_risky_combo: false,
+        },
+      ],
+    });
+
+    render(<ShortcutsSection />);
+    const pasteRow = await screen.findByRole("group", { name: "Paste Last Transcription" });
+    await user.click(within(pasteRow).getByRole("button", { name: "Set shortcut" }));
+    await user.keyboard("{Alt>}c{/Alt}");
+    await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
+    await screen.findByRole("alert");
+
+    await user.click(within(pasteRow).getByRole("button", { name: "Remove" }));
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(within(pasteRow).getByRole("button", { name: "Set shortcut" })).toBeEnabled();
+  });
+
   it("keeps a save that couldn't be written on screen with its reason until it's tried again", async () => {
     const user = userEvent.setup();
     let failing = true;
