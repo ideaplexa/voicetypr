@@ -57,6 +57,11 @@ impl StartRequests {
         })
     }
 
+    /// A start is still validating: it has not begun its take yet.
+    pub(crate) fn is_pending(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
     /// Serialized with commit. Either validation loses its request, or Starting
     /// is already published and the caller must use the existing stop/cancel path.
     pub(crate) fn cancel(&self) -> bool {
