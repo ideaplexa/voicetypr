@@ -227,7 +227,8 @@ pub fn route(facts: &Facts) -> Route {
             (Reason::CoversAllYourLanguages, Evidence::OnlyOption)
         } else if let Some((_, _, reason, source)) = measured {
             (*reason, Evidence::Measured(source))
-        } else if (engine, model) == ("whisper", TURBO) {
+        } else if facts.machine == Machine::MacAppleSilicon && (engine, model) == ("whisper", TURBO)
+        {
             // Large v3 also speaks it but is over the speed limit (VOIC-25 MOI-929).
             (Reason::OnlyOption, Evidence::OnlyOption)
         } else {
@@ -273,14 +274,20 @@ pub fn route(facts: &Facts) -> Route {
         });
     let others: Vec<Choice> = local_others.chain(cloud).collect();
 
-    let usable = |c: &Choice| {
-        !matches!(c.engine, "parakeet" | "whisper") || facts.downloaded.contains(c.model)
+    // Only a downloaded local model runs now: cloud is never the default, and the
+    // long-take rule holds for what runs as it does for `best`.
+    let runnable = |c: &&Choice| {
+        matches!(c.engine, "parakeet" | "whisper")
+            && facts.downloaded.contains(c.model)
+            && (only_english || !english_only(c.engine, c.model))
     };
     let ready = match best {
-        Some(b) if usable(&b) => Some(b),
+        Some(b) if runnable(&&b) => Some(b),
         _ => others
             .iter()
-            .find(|c| usable(c) && (only_english || !english_only(c.engine, c.model)))
+            .filter(runnable)
+            .find(|c| !LONG_TAKE_LOSS.contains(&c.engine))
+            .or_else(|| others.iter().find(runnable))
             .map(|c| Choice {
                 reason: Reason::AlreadyDownloaded,
                 ..*c
@@ -442,8 +449,11 @@ mod tests {
         let ready = r.ready.unwrap();
         assert_eq!(
             (ready.model, ready.reason),
-            (TURBO, Reason::AlreadyDownloaded)
+            (V3, Reason::AlreadyDownloaded),
+            "the long-take rule holds for what runs now"
         );
+        let turbo_only = route_for(Machine::MacAppleSilicon, "en", &[TURBO], &[]);
+        assert_eq!(turbo_only.ready.unwrap().model, TURBO);
         assert!(route_for(Machine::MacAppleSilicon, "en", &[], &[])
             .ready
             .is_none());
@@ -465,7 +475,10 @@ mod tests {
             .map(|c| c.engine)
             .collect();
         assert_eq!(cloud, ["soniox", "deepgram"]);
-        assert_eq!(r.ready.unwrap().engine, "soniox");
+        assert!(
+            r.ready.is_none(),
+            "a cloud key alone never runs as the default"
+        );
 
         let downloaded = BTreeSet::new();
         let not_allowed = route(&Facts {
@@ -488,7 +501,7 @@ mod tests {
         };
         assert_eq!(
             best(gpu, "de"),
-            (TURBO, Reason::OnlyOption, Evidence::OnlyOption)
+            (TURBO, Reason::TodaysChoice, Evidence::Unproven)
         );
         let cpu_parakeet = Machine::WindowsX64 {
             gpu: Gpu::None,
