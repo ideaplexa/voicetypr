@@ -35,13 +35,14 @@ export function useShortcutsSection() {
   const [settingsLoadError, setSettingsLoadError] = useState<string | null>(null);
   const [savingBindingId, setSavingBindingId] = useState<string | null>(null);
   const savingBindingIdRef = useRef<string | null>(null);
-  const [editingCapture, setEditingCapture] = useState<EditingCapture | null>(null);
+  const [capture, setEditingCapture] = useState<EditingCapture | null>(null);
   const [saveProblem, setSaveProblem] = useState<ShortcutSaveProblem | null>(null);
   // A failed save's Try again repeats it through the latest callbacks.
   const retry = useRef<{
     update: (binding: ShortcutBinding, addAgain?: boolean) => Promise<void>;
     remove: (bindingId: string) => Promise<void>;
   } | null>(null);
+  const savedBindings = useRef<ShortcutBinding[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -106,6 +107,15 @@ export function useShortcutsSection() {
 
   const isMutating = savingBindingId !== null;
   const editingDisabled = isMutating || settingsLoadError !== null;
+  // A capture is only ever for a row on screen: one whose row was removed or
+  // reloaded away (another window, a retried removal) ends with it, so the
+  // section never waits on an editor nobody can see.
+  const editingCapture =
+    capture &&
+    (settings.bindings.some((binding) => binding.id === capture.bindingId) ||
+      draftBindings.some((binding) => binding.id === capture.bindingId))
+      ? capture
+      : null;
   const isCapturing = editingCapture !== null;
 
   const beginMutation = useCallback(
@@ -173,10 +183,14 @@ export function useShortcutsSection() {
           action: "Choose another key",
           retry: () => {
             setSaveProblem(null);
-            // A row being added again has no row to edit until it is a draft.
-            if (!isDraft && !isSaved) {
-              setDraftBindings((bindings) => [...bindings, nextBinding]);
-            }
+            // The row may have gone since this notice appeared (removed,
+            // cancelled, reloaded away): bring it back as a draft to edit.
+            setDraftBindings((bindings) =>
+              bindings.some((binding) => binding.id === nextBinding.id) ||
+              savedBindings.current.some((binding) => binding.id === nextBinding.id)
+                ? bindings
+                : [...bindings, nextBinding],
+            );
             setEditingCapture({
               bindingId: nextBinding.id,
               combo: "",
@@ -258,6 +272,10 @@ export function useShortcutsSection() {
       settings.bindings,
     ],
   );
+
+  useEffect(() => {
+    savedBindings.current = settings.bindings;
+  }, [settings.bindings]);
 
   useEffect(() => {
     retry.current = { update: updateBinding, remove: deleteBinding };

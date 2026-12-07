@@ -390,6 +390,89 @@ describe("ShortcutsSection", () => {
     expect(within(pasteRow).getByRole("button", { name: "Set shortcut" })).toBeEnabled();
   });
 
+  it("brings back a cancelled row when its taken-key notice is acted on", async () => {
+    const user = userEvent.setup();
+    arrangeInvoke(
+      {
+        bindings: [
+          {
+            id: "copy-binding",
+            action: "copy_last_transcription",
+            shortcut: "Alt+C",
+            trigger: "pressed",
+            enabled: true,
+            allow_risky_combo: false,
+          },
+        ],
+      },
+      (submitted) => submitted,
+    );
+
+    render(<ShortcutsSection />);
+    const pasteRow = await screen.findByRole("group", { name: "Paste Last Transcription" });
+    await user.click(within(pasteRow).getByRole("button", { name: "Set shortcut" }));
+    await user.keyboard("{Alt>}c{/Alt}");
+    await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
+    const notice = await screen.findByRole("alert");
+    await user.click(within(pasteRow).getByRole("button", { name: "Edit" }));
+    await user.click(within(pasteRow).getByRole("button", { name: "Cancel" }));
+
+    await user.click(within(notice).getByRole("button", { name: "Choose another key" }));
+    await user.keyboard("{Alt>}x{/Alt}");
+    await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("update_shortcut_settings", {
+        expected: expect.anything(),
+        settings: {
+          bindings: [
+            expect.objectContaining({ id: "copy-binding" }),
+            expect.objectContaining({ action: "paste_last_transcription", shortcut: "Alt+X" }),
+          ],
+        },
+      }),
+    );
+  });
+
+  it("ends an edit whose row a retried removal takes away, leaving every control usable", async () => {
+    const user = userEvent.setup();
+    let failNext = true;
+    arrangeInvoke(
+      {
+        bindings: [
+          {
+            id: "copy-binding",
+            action: "copy_last_transcription",
+            shortcut: "Alt+C",
+            trigger: "pressed",
+            enabled: true,
+            allow_risky_combo: false,
+          },
+        ],
+      },
+      (submitted) => submitted,
+    );
+    const base = vi.mocked(invoke).getMockImplementation();
+    vi.mocked(invoke).mockImplementation((command: string, args?: InvokeArgs) => {
+      if (command === "update_shortcut_settings" && failNext) {
+        failNext = false;
+        return Promise.reject("Voicetypr couldn't save your shortcut to disk, so nothing changed.");
+      }
+      return base?.(command, args) ?? Promise.resolve(undefined);
+    });
+
+    render(<ShortcutsSection />);
+    const copyRow = await screen.findByRole("group", { name: "Copy Last Transcription" });
+    await user.click(within(copyRow).getByRole("button", { name: "Remove" }));
+    const notice = await screen.findByRole("alert");
+    await user.click(within(copyRow).getByRole("button", { name: "Edit" }));
+    await user.click(within(notice).getByRole("button", { name: "Try again" }));
+
+    await waitFor(() =>
+      expect(within(copyRow).getByRole("button", { name: "Set shortcut" })).toBeEnabled(),
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("keeps a save that couldn't be written on screen with its reason until it's tried again", async () => {
     const user = userEvent.setup();
     let failing = true;
