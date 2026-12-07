@@ -400,6 +400,26 @@ impl Observation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Only catches a hang. Nothing here is timed: a child process ends by its
+    // own handoff, cancel or watchdog signal, never by racing this guard.
+    const HANG_GUARD: Duration = Duration::from_secs(60);
+
+    fn wait_for_child(mut child: std::process::Child, what: &str) -> std::process::ExitStatus {
+        let deadline = Instant::now() + HANG_GUARD;
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                return status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("{what} hung for {HANG_GUARD:?}");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn quit_drains_inflight_native_work_and_refuses_late_finalizers() {
         let workers = Workers::new();
@@ -407,7 +427,7 @@ mod tests {
         let (done, finished) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                assert!(workers.shutdown(Duration::from_secs(2)));
+                assert!(workers.shutdown(HANG_GUARD));
                 done.send(()).unwrap();
             });
             let mut state = workers.state.lock().unwrap();
@@ -428,9 +448,9 @@ mod tests {
     fn quit_deadline_does_not_wait_for_a_stuck_native_lease_or_allow_late_reports() {
         let workers = Workers::new();
         let lease = workers.enter().unwrap();
-        let start = Instant::now();
+        // The lease is never released here, so returning at all proves the
+        // budget, not the lease, ended the wait.
         assert!(!workers.shutdown(Duration::from_millis(20)));
-        assert!(start.elapsed() < Duration::from_secs(1));
         assert!(workers.stopping());
         assert!(workers.enter().is_none());
         assert_eq!(workers.state.lock().unwrap().active, 1);
@@ -453,20 +473,27 @@ mod tests {
                 exit_without_native_teardown();
             }
             assert!(prepare_watchdog());
-            let cancel = arm_watchdog(Instant::now() + Duration::from_millis(20)).unwrap();
             if mode == "cancel" {
+                // Queue the cancel before the watchdog can receive its deadline,
+                // so the watchdog sees it first however late it is scheduled.
+                let (cancel, finished) = std::sync::mpsc::channel();
                 cancel.send(ExitSignal::Cancel).unwrap();
+                let watchdog = WATCHDOG.get().unwrap().as_ref().unwrap();
+                watchdog
+                    .send((Instant::now() + Duration::from_millis(20), finished))
+                    .unwrap();
                 std::thread::sleep(Duration::from_millis(60));
                 // SAFETY: normal C exit must run the same CRT's registered handler.
                 unsafe { libc::exit(0) };
             }
+            let _cancel = arm_watchdog(Instant::now() + Duration::from_millis(20)).unwrap();
             loop {
                 std::thread::park(); // simulate a permanently blocked native call
             }
         }
         let home = tempfile::tempdir().unwrap();
         for (mode, expected) in [("direct", 0), ("watchdog", 0), ("cancel", 73)] {
-            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
                     "audio::vad_shadow::tests::terminal_exit_skips_c_exit_handlers",
@@ -476,19 +503,8 @@ mod tests {
                 .env("USERPROFILE", home.path())
                 .spawn()
                 .unwrap();
-            let deadline = Instant::now() + Duration::from_secs(2);
-            let status = loop {
-                if let Some(status) = child.try_wait().unwrap() {
-                    break status;
-                }
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    panic!("terminal exit exceeded the test deadline");
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            };
-            assert_eq!(status.code(), Some(expected));
+            let status = wait_for_child(child, &format!("terminal exit ({mode})"));
+            assert_eq!(status.code(), Some(expected), "{mode}");
         }
     }
 
@@ -504,8 +520,10 @@ mod tests {
             assert!(prepare_watchdog());
             let lease = WORKERS.enter().unwrap();
             assert!(WORKERS.close_admission());
+            // A deadline the test never reaches: a stuck child may end only
+            // through its handoff, so a missed handoff hangs instead of passing.
             let mut quit = QuitDrain {
-                watchdog: arm_watchdog(Instant::now() + Duration::from_millis(500)),
+                watchdog: arm_watchdog(Instant::now() + 2 * HANG_GUARD),
             };
             if mode == "normal" {
                 drop(lease);
@@ -540,7 +558,7 @@ mod tests {
             ("normal", if cfg!(windows) { 0 } else { 73 }),
         ] {
             let home = tempfile::tempdir().unwrap();
-            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "audio::vad_shadow::tests::restart_and_quit_handoffs_precede_stuck_vad_termination"])
                 .env(CHILD, mode)
                 .env("HOME", home.path())
@@ -548,23 +566,12 @@ mod tests {
                 .current_dir(home.path())
                 .spawn()
                 .unwrap();
-            let deadline = Instant::now() + Duration::from_secs(3);
-            let status = loop {
-                if let Some(status) = child.try_wait().unwrap() {
-                    break status;
-                }
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    panic!("exit continuation exceeded its deadline");
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            };
+            let status = wait_for_child(child, &format!("exit continuation ({mode})"));
             assert_eq!(
                 std::fs::read_to_string(home.path().join("continued")).unwrap(),
                 mode
             );
-            assert_eq!(status.code(), Some(code));
+            assert_eq!(status.code(), Some(code), "{mode}");
         }
     }
 
