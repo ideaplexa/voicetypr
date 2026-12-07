@@ -341,7 +341,7 @@ async fn cleanup_stored_records_inner(
         // both are this flow's, and a backlog drain may reap whatever this
         // cleanup can't finish.
         for job in &jobs {
-            remember_owned(key, "transcriptions", job);
+            attach_transcription(file_id, job, key);
         }
         restore_unambiguous_upload(key, file_id, true);
     }
@@ -398,6 +398,26 @@ const PROCESSING_RETRY: std::time::Duration = std::time::Duration::from_secs(3);
 #[cfg(test)]
 const PROCESSING_RETRY: std::time::Duration = std::time::Duration::from_millis(50);
 const UNCERTAIN_CREATE_LOOKS: usize = 3;
+
+/// A job an uncertain create started that showed up only after its flow's
+/// cleanup gave up: it carries this process's create mark and references an
+/// uncertain upload no flow holds, so it and the upload are this process's
+/// to reap. Called under the drain's write gate.
+fn adopt_jobs_of_uncertain_creates(key: &str, transcriptions: &[ListedTranscription]) {
+    let active_files = active_file_ids(key);
+    for item in transcriptions {
+        let Some(file_id) = item.known_file() else {
+            continue;
+        };
+        if item.client_reference_id.as_deref() == Some(CREATE_REFERENCE.as_str())
+            && is_ambiguous_upload(key, file_id)
+            && !active_files.contains(file_id)
+        {
+            remember_owned(key, "transcriptions", &item.id);
+            restore_unambiguous_upload(key, file_id, true);
+        }
+    }
+}
 
 /// The jobs this process's create started on this flow's upload, once any
 /// shows up: they reference the file and carry this process's create mark.
@@ -864,6 +884,7 @@ async fn drain_stored_records_inner(
             list_pages::<ListedTranscription>(client, key, "transcriptions")
                 .await
                 .map_err(cleanup_management_error)?;
+        adopt_jobs_of_uncertain_creates(key, &transcriptions);
         let active_tids = active_transcription_ids(key);
         let mut protected_files = std::collections::HashSet::new();
         let mut ref_counts: std::collections::HashMap<String, u64> =
@@ -1480,7 +1501,7 @@ async fn create_transcription(
         if !status.is_success() {
             // These statuses explicitly reject the request. A timeout,
             // connection loss, 5xx, or other status cannot prove rejection.
-            let rejected = matches!(status.as_u16(), 400 | 401 | 403 | 404 | 422 | 429);
+            let rejected = matches!(status.as_u16(), 400 | 401 | 402 | 403 | 404 | 422 | 429);
             if rejected {
                 restore_unambiguous_upload(key, file_id, owned_upload);
             }
@@ -3761,6 +3782,95 @@ mod tests {
             wait_for_cleanup().await;
             assert!(is_owned("k", "transcriptions", "late-job"));
             assert!(is_owned("k", "files", "f-x"));
+            assert!(!is_ambiguous_upload("k", "f-x"));
+            server.verify().await;
+        }
+
+        #[tokio::test]
+        async fn a_backlog_drain_reaps_a_dropped_creates_job_that_showed_up_late() {
+            let server = MockServer::start().await;
+            let _guard = BaseOverrideGuard::install(&server).await;
+            preserve_ambiguous_upload("k", "f-late");
+            let deleted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let listed = deleted.clone();
+            Mock::given(method("GET"))
+                .and(path("/v1/transcriptions"))
+                .respond_with(move |_: &wiremock::Request| {
+                    let records = if listed.load(std::sync::atomic::Ordering::SeqCst) {
+                        serde_json::json!([])
+                    } else {
+                        serde_json::json!([{
+                            "id": "late-job",
+                            "file_id": "f-late",
+                            "client_reference_id": CREATE_REFERENCE.as_str(),
+                        }])
+                    };
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"transcriptions":records}))
+                })
+                .mount(&server)
+                .await;
+            Mock::given(method("DELETE"))
+                .and(path("/v1/transcriptions/late-job"))
+                .respond_with(move |_: &wiremock::Request| {
+                    deleted.store(true, std::sync::atomic::Ordering::SeqCst);
+                    ResponseTemplate::new(204)
+                })
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/v1/files"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"files":[{"id":"f-late"}]})),
+                )
+                .mount(&server)
+                .await;
+            Mock::given(method("DELETE"))
+                .and(path("/v1/files/f-late"))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(1)
+                .mount(&server)
+                .await;
+
+            let result = drain_stored_records(&common::http_client(), "k", None)
+                .await
+                .unwrap();
+
+            assert_eq!(result.deleted_transcriptions, 1);
+            assert_eq!(result.deleted_files, 1);
+            server.verify().await;
+        }
+
+        #[tokio::test]
+        async fn a_create_refused_for_an_exhausted_balance_deletes_its_upload() {
+            let server = MockServer::start().await;
+            let _guard = BaseOverrideGuard::install(&server).await;
+            mount_empty_reference_listing(&server).await;
+            Mock::given(method("POST"))
+                .and(path("/v1/files"))
+                .respond_with(
+                    ResponseTemplate::new(201).set_body_json(serde_json::json!({"id":"f-x"})),
+                )
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/v1/transcriptions"))
+                .respond_with(ResponseTemplate::new(402))
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("DELETE"))
+                .and(path("/v1/files/f-x"))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(1)
+                .mount(&server)
+                .await;
+
+            assert!(run_flow(common::http_client(), false).await.is_err());
+
+            wait_for_cleanup().await;
             assert!(!is_ambiguous_upload("k", "f-x"));
             server.verify().await;
         }
