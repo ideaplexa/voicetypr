@@ -100,6 +100,18 @@ jobs:
       - name: Rust tests
         run: cd src-tauri && cargo test --workspace
 
+      # TEMPORARY (vad_shadow exit-continuation flake): remove before merge.
+      - name: vad_shadow tests under CPU load, 50 runs
+        timeout-minutes: 20
+        run: |
+          cd src-tauri
+          pids=()
+          for _ in $(seq "$(sysctl -n hw.ncpu)"); do (while :; do :; done) & pids+=($!); done
+          trap 'kill "${pids[@]}"' EXIT
+          for i in $(seq 1 50); do
+            cargo test -q -p voicetypr --lib audio::vad_shadow || { echo "vad_shadow tests failed on run $i"; exit 1; }
+          done
+
       - name: Clippy
         run: cd src-tauri && cargo clippy --workspace --all-targets -- -D warnings
 
@@ -206,6 +218,23 @@ jobs:
         shell: pwsh
         working-directory: src-tauri
         run: ./run-tests.ps1
+
+      # TEMPORARY (vad_shadow exit-continuation flake): remove before merge.
+      - name: vad_shadow tests under CPU load, 50 runs
+        timeout-minutes: 25
+        shell: pwsh
+        working-directory: src-tauri
+        run: |
+          $burn = 1..[Environment]::ProcessorCount | ForEach-Object { Start-Job { while ($true) { } } }
+          try {
+            for ($i = 1; $i -le 50; $i++) {
+              ./run-tests.ps1 -TestFilter audio::vad_shadow
+              if ($LASTEXITCODE -ne 0) { throw "vad_shadow tests failed on run $i" }
+            }
+          } finally {
+            $burn | Stop-Job
+            $burn | Remove-Job -Force
+          }
 
       # Build the real NSIS installer with the same flags as release.yml (static CRT,
       # relative PDB path) so the install check below tests what ships.
