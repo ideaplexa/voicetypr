@@ -2027,7 +2027,7 @@ pub(crate) fn desktop_failure_from_transcription_error(
     }
 }
 
-fn is_non_speech_transcript(raw: &str) -> bool {
+pub(crate) fn is_non_speech_transcript(raw: &str) -> bool {
     matches!(
         raw.trim().to_ascii_lowercase().as_str(),
         "" | "[blank_audio]"
