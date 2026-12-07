@@ -228,16 +228,6 @@ vi.mock("@/hooks/useEventCoordinator", () => ({
   }),
 }));
 
-const getRemoteServerErrorHandler = async () => {
-  await waitFor(() => {
-    expect((window as any).__testEventCallbacks?.["remote-server-error"]).toBeInstanceOf(Function);
-  });
-
-  return (window as any).__testEventCallbacks["remote-server-error"] as (
-    payload: any,
-  ) => Promise<void>;
-};
-
 describe("AppContainer", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -657,91 +647,6 @@ describe("AppContainer", () => {
     expect(checkAccessibilityPermissionMock).not.toHaveBeenCalled();
     expect(checkMicrophonePermissionMock).not.toHaveBeenCalled();
     expect(requestNotificationPermissionServiceMock).not.toHaveBeenCalled();
-  });
-
-  it("shows History guidance for retryable remote errors", async () => {
-    isPermissionGrantedMock.mockResolvedValue(false);
-    requestPermissionMock.mockResolvedValue("granted");
-
-    render(<AppContainer />);
-
-    const handler = await getRemoteServerErrorHandler();
-    await handler({
-      title: "Remote recording failed",
-      message: "The remote server could not complete this recording.",
-      error_kind: "recording_failed",
-      can_retry_from_history: true,
-    });
-
-    await waitFor(() => {
-      expect(toastErrorMock).toHaveBeenCalledWith(
-        "Remote recording failed",
-        expect.objectContaining({
-          description: expect.stringContaining("History"),
-        }),
-      );
-      expect(requestPermissionMock).toHaveBeenCalled();
-      expect(sendNotificationMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          title: "Remote recording failed",
-          body: expect.stringContaining("History"),
-        }),
-      );
-    });
-  });
-
-  it("does not mention History for non-retryable remote errors", async () => {
-    isPermissionGrantedMock.mockResolvedValue(true);
-
-    render(<AppContainer />);
-
-    const handler = await getRemoteServerErrorHandler();
-    await handler({
-      title: "Remote recording failed",
-      message: "The remote server could not complete this recording.",
-      error_kind: "recording_failed",
-      can_retry_from_history: false,
-    });
-
-    await waitFor(() => {
-      expect(toastErrorMock).toHaveBeenCalled();
-      expect(sendNotificationMock).toHaveBeenCalled();
-    });
-
-    const [toastTitle, toastOptions] = toastErrorMock.mock.calls[0];
-    const [notificationPayload] = sendNotificationMock.mock.calls[0];
-
-    expect(toastTitle).toBe("Remote recording failed");
-    expect(toastOptions.description).toBe("The remote server could not complete this recording.");
-    expect(toastOptions.description).not.toContain("History");
-    expect(notificationPayload.body).toBe("The remote server could not complete this recording.");
-    expect(notificationPayload.body).not.toContain("History");
-  });
-
-  it("falls back conservatively for legacy remote errors without retryability", async () => {
-    isPermissionGrantedMock.mockResolvedValue(true);
-
-    render(<AppContainer />);
-
-    const handler = await getRemoteServerErrorHandler();
-    await handler({
-      title: "Remote recording failed",
-      message: "The remote server could not complete this recording.",
-    });
-
-    await waitFor(() => {
-      expect(toastErrorMock).toHaveBeenCalled();
-      expect(sendNotificationMock).toHaveBeenCalled();
-    });
-
-    const [toastTitle, toastOptions] = toastErrorMock.mock.calls[0];
-    const [notificationPayload] = sendNotificationMock.mock.calls[0];
-
-    expect(toastTitle).toBe("Remote recording failed");
-    expect(toastOptions.description).toBe("The remote server could not complete this recording.");
-    expect(toastOptions.description).not.toContain("History");
-    expect(notificationPayload.body).toBe("The remote server could not complete this recording.");
-    expect(notificationPayload.body).not.toContain("History");
   });
 
   it("allows navigation between sections", async () => {

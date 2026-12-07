@@ -2,7 +2,9 @@
 //! the tray status line, and dashboard events only while the window is visible.
 use super::*;
 use crate::commands::pill_feedback;
+use crate::recording::island::RecoveryKind;
 use serde_json::{json, Value};
+use std::sync::Mutex;
 use tauri::{Emitter, Manager};
 
 pub use crate::commands::island_notice::NoticeKind;
@@ -14,10 +16,11 @@ pub(super) fn show<R: tauri::Runtime>(app: &AppHandle<R>, scope: Scope, outcome:
         log::debug!("Outcome not shown to the user: {reason:?}");
         return;
     }
-    if shown_by_kept_card(&outcome, take, crate::recording::kept::has_generation) {
+    if already_shown(&outcome, take, crate::recording::kept::has_generation) {
         log::debug!("Failure already shown by its kept recording");
         return;
     }
+    notify_when_pill_is_off(app, &outcome);
     let blocked = blocked_kind(&outcome);
     match &outcome {
         Outcome::StartFailed(StartFailure::Microphone(_)) => crate::telemetry::capture_error(
@@ -45,14 +48,65 @@ pub(super) fn show<R: tauri::Runtime>(app: &AppHandle<R>, scope: Scope, outcome:
 }
 
 /// One failure, one card: when a failed take's recording was kept, its card
-/// names the reason and offers Retry, so a second failure notice would only
-/// repeat it.
-pub(super) fn shown_by_kept_card(
+/// names the failure and offers Retry, so no failure notice repeats it.
+pub(super) fn already_shown(
     outcome: &Outcome,
     take: Option<u64>,
     kept: impl Fn(u64) -> bool,
 ) -> bool {
     matches!(outcome, Outcome::TranscribeFailed(_)) && take.is_some_and(kept)
+}
+
+/// The last kept recording a notification was sent for, with whether it was a
+/// failed retry: a kept card is republished when its audio finishes or a
+/// cancel restores it, and that is not a new failure.
+static NOTIFIED: Mutex<Option<(String, bool)>> = Mutex::new(None);
+
+/// With the pill turned off nothing on screen would say a take failed, so the
+/// failure becomes a system notification instead, once per failure.
+fn notify_when_pill_is_off<R: tauri::Runtime>(app: &AppHandle<R>, outcome: &Outcome) {
+    let (body, recovery) = match outcome {
+        Outcome::Kept(recovery)
+            if recovery.retry_failed()
+                || !matches!(
+                    recovery.kind(),
+                    RecoveryKind::NoSpeech | RecoveryKind::MicDroppedEmpty
+                ) =>
+        {
+            (
+                "Your recording is kept. Open Voicetypr to retry it.",
+                Some((recovery.id().to_owned(), recovery.retry_failed())),
+            )
+        }
+        Outcome::TranscribeFailed(TranscribeFailed {
+            retry_from_history: true,
+        }) => ("Open History in Voicetypr to retry it.", None),
+        Outcome::TranscribeFailed(_) => ("Please try again.", None),
+        _ => return,
+    };
+    let Some(native) = native(app) else {
+        return;
+    };
+    if pill_feedback::pill_mode(native) != "never" {
+        return;
+    }
+    if let Some(failure) = recovery {
+        let mut notified = NOTIFIED.lock().unwrap_or_else(|e| e.into_inner());
+        if notified.as_ref() == Some(&failure) {
+            return;
+        }
+        *notified = Some(failure);
+    }
+    use tauri_plugin_notification::NotificationExt;
+    if let Err(error) = native
+        .notification()
+        .builder()
+        .title("Transcription failed")
+        .body(body)
+        .show()
+    {
+        log::warn!("Failure notification not shown: {error}");
+    }
 }
 
 fn show_fresh<R: tauri::Runtime>(
