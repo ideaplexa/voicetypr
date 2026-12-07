@@ -439,10 +439,17 @@ const FOLLOW_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 /// app admits recordings the way the file now says, and send the window that
 /// result (none when the check failed) rather than have it check again.
 pub(crate) fn follow_other_processes(app: AppHandle) {
+    crate::simple_cache::follow(&app);
     tauri::async_runtime::spawn(async move {
         loop {
             tokio::time::sleep(FOLLOW_EVERY).await;
-            if !crate::simple_cache::changed_elsewhere(&app) {
+            // A check already running settles the state; look again after it.
+            let busy = app
+                .state::<AppState>()
+                .license_validation_lock
+                .try_lock()
+                .is_err();
+            if busy || !crate::simple_cache::changed_elsewhere(&app) {
                 continue;
             }
             log::info!("Licence cache changed in another process; checking again");

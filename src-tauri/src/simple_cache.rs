@@ -118,15 +118,24 @@ fn revision_of(entries: &Map<String, Value>) -> u64 {
 struct Seen(std::sync::Mutex<Option<u64>>);
 
 fn remember<R: tauri::Runtime>(app: &tauri::AppHandle<R>, revision: u64) {
+    if let Some(seen) = app.try_state::<Seen>() {
+        *seen
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(revision);
+    }
+}
+
+/// Starts tracking which revision the app's licence state was set from. Until
+/// a check sets it, any readable file counts as not yet followed, so a running
+/// app whose first checks failed still picks up another process's result.
+pub fn follow<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     app.manage(Seen::default());
-    *app.state::<Seen>()
-        .0
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(revision);
 }
 
 /// Whether the file changed since the app last set its runtime licence state
-/// from it ([`LicenseCache::acknowledge`]). False until it first has.
+/// from it ([`LicenseCache::acknowledge`]). Always false unless [`follow`] was
+/// called (the CLI never follows).
 pub fn changed_elsewhere<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
     let (Some(seen), Ok(path)) = (
         app.try_state::<Seen>(),
@@ -139,7 +148,7 @@ pub fn changed_elsewhere<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     match read_entries_unlocked(&path) {
-        Some(entries) => seen.is_some_and(|seen| seen != revision_of(&entries)),
+        Some(entries) => seen != Some(revision_of(&entries)),
         None => false,
     }
 }
@@ -431,6 +440,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (gui, cli) = (process(dir.path()), process(dir.path()));
         assert!(!changed_elsewhere(gui.handle()));
+        follow(gui.handle());
+        // Nothing has set the app's licence state yet: there is something to follow.
+        assert!(changed_elsewhere(gui.handle()));
         let cache = open(&gui);
         cache
             .set("license_status", json!({"status": "trial"}), None)
