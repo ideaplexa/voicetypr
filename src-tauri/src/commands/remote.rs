@@ -57,6 +57,22 @@ fn secure_set_optional(
     })
 }
 
+/// Puts back the password a failed change replaced, unless another change
+/// has saved a newer one since: only while `saved`, what this change wrote,
+/// is still the stored value.
+fn roll_back_password(
+    app: &AppHandle,
+    key: &str,
+    saved: Option<&str>,
+    previous: Option<&str>,
+) -> Result<(), String> {
+    let previous = previous.filter(|value| !value.is_empty());
+    if !crate::secure_store::secure_compare_and_set(app, key, saved, previous)? {
+        log::info!("Kept a newer password instead of rolling back a failed change");
+    }
+    Ok(())
+}
+
 /// Saves a password found in an older settings format only if none is saved
 /// yet, so a password another process saved meanwhile is kept. Returns the
 /// password now saved. Runs on the main thread at startup, so it doesn't wait
@@ -299,12 +315,17 @@ pub async fn start_sharing(
         )
         .await?;
 
-    if !preserve_password {
-        if let Err(error) = secure_set_optional(&app, SHARING_PASSWORD_KEY, password.as_deref()) {
-            manager.stop().await;
-            return Err(error);
+    let saved_password = if preserve_password {
+        None
+    } else {
+        match secure_set_optional(&app, SHARING_PASSWORD_KEY, password.as_deref()) {
+            Ok(saved) => saved,
+            Err(error) => {
+                manager.stop().await;
+                return Err(error);
+            }
         }
-    }
+    };
 
     // Persist the sharing enabled state so it auto-starts on next launch
     let save_result = {
@@ -335,9 +356,12 @@ pub async fn start_sharing(
 
     if let Err(error) = save_result {
         if !preserve_password {
-            if let Err(rollback_error) =
-                secure_set_optional(&app, SHARING_PASSWORD_KEY, previous_password.as_deref())
-            {
+            if let Err(rollback_error) = roll_back_password(
+                &app,
+                SHARING_PASSWORD_KEY,
+                saved_password.as_deref(),
+                previous_password.as_deref(),
+            ) {
                 log::warn!(
                     "🌐 [SHARING] Failed to roll back sharing password after save failure: {}",
                     rollback_error
@@ -709,6 +733,9 @@ pub async fn update_remote_server(
     // Snapshot in-memory state so a failed save restores it symmetrically with
     // the keychain rollback below.
     let settings_snapshot = settings.clone();
+    let saved_password = (!preserve_password)
+        .then(|| resolved_password.clone())
+        .flatten();
     let connection = apply_server_update(
         &mut settings,
         &server_id,
@@ -728,9 +755,10 @@ pub async fn update_remote_server(
             // half-applied update.
             *settings = settings_snapshot;
             if !preserve_password {
-                if let Err(rollback_error) = secure_set_optional(
+                if let Err(rollback_error) = roll_back_password(
                     &app,
                     &remote_connection_password_key(&server_id),
+                    saved_password.as_deref(),
                     previous_password.as_deref(),
                 ) {
                     log::warn!(
