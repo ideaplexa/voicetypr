@@ -79,7 +79,7 @@ const commandSkipped = {
 } satisfies Record<CommandSkippedReason,string>;
 // A key that may have gone down is never called "Not sent": resending could send twice.
 const sendSkipped = {
-  typed_since:'Not sent · you typed since',
+  typed_since:'Not sent · you typed after the paste',
   focus_changed:'Not sent · another window is in front',
   not_watching:"Not sent · can't tell if you typed",
   key_failed:'Enter may not have gone through',
