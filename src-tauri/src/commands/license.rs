@@ -443,12 +443,11 @@ pub(crate) fn follow_other_processes(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         loop {
             tokio::time::sleep(FOLLOW_EVERY).await;
-            // A check already running settles the state; look again after it.
+            // Before setup has registered the app state, or while a check is
+            // running (it settles the state), look again on the next tick.
             let busy = app
-                .state::<AppState>()
-                .license_validation_lock
-                .try_lock()
-                .is_err();
+                .try_state::<AppState>()
+                .is_none_or(|state| state.license_validation_lock.try_lock().is_err());
             if busy || !crate::simple_cache::changed_elsewhere(&app) {
                 continue;
             }
