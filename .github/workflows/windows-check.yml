@@ -46,8 +46,8 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
-          # whisper-rs-sys does not track GGML_* as Cargo rerun triggers.
-          env-vars: GGML
+          # whisper-rs-sys does not track GGML_* or CMAKE_* as Cargo rerun triggers.
+          env-vars: GGML CMAKE
           workspaces: src-tauri
 
       - name: Assert Parakeet ONNX dependency is absent on Windows ARM64
@@ -108,6 +108,10 @@ jobs:
       - name: Check CPU baseline (no AVX-512 code)
         shell: bash
         run: bash scripts/check-cpu-baseline.sh D:/cargo-target/release/voicetypr.exe
+
+      - name: Check whisper.cpp was built optimised (/O2, NDEBUG)
+        shell: bash
+        run: bash scripts/check-whisper-release-flags.sh D:/cargo-target/release/build
 
       - name: Assert ONNX Runtime is lazy-loaded, not imported or statically linked
         shell: pwsh
