@@ -77,10 +77,11 @@ const commandSkipped = {
   too_late:'it was over a minute ago',
   not_watching:"can't tell if you typed since",
 } satisfies Record<CommandSkippedReason,string>;
+// A key that may have gone down is never called "Not sent": resending could send twice.
 const sendSkipped = {
-  typed_since:'you typed since',
-  focus_changed:'another window is in front',
-  not_watching:"can't tell if you typed",
+  typed_since:'Not sent · you typed since',
+  focus_changed:'Not sent · another window is in front',
+  not_watching:"Not sent · can't tell if you typed",
   key_failed:'Enter may not have gone through',
 } satisfies Record<SendSkippedReason,string>;
 export function noteCard(e: DictationNote): FeedbackCard {
@@ -95,7 +96,7 @@ export function noteCard(e: DictationNote): FeedbackCard {
     case 'gpu_fallback': return card(e.kind,'GPU unavailable · using the CPU');
     case 'polish_skipped': return card(e.kind,reasons[e.reason]);
     case 'command_skipped': return card(e.kind,`Didn't delete · ${commandSkipped[e.reason]}`);
-    case 'send_skipped': return card(e.kind,`Not sent · ${sendSkipped[e.reason]}`);
+    case 'send_skipped': return card(e.kind,sendSkipped[e.reason]);
     case 'parakeet_preparing': return {...card(`${e.kind}:${e.generation}`,'Preparing Parakeet','One-time setup after a macOS update. About a minute. Your recording is safe.',null),liveGeneration:e.generation};
   }
 }

@@ -58,11 +58,15 @@ struct PinnedTake {
 static PINNED: Mutex<Vec<PinnedTake>> = Mutex::new(Vec::new());
 const PINNED_KEPT: usize = 16;
 
-/// Pin a take's start app and the Enter settings of that moment.
-pub(crate) fn pin_take(app: &tauri::AppHandle, generation: u64, take_app: &ContextHint) {
-    let rules = crate::writing::load_writing_settings(app)
+/// The Enter rows now, read as the take starts, before the slower app lookup.
+pub(crate) fn rules_now(app: &tauri::AppHandle) -> Vec<AppFormattingRule> {
+    crate::writing::load_writing_settings(app)
         .map(|settings| settings.app_formatting_rules)
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// Pin a take's start app and the Enter rows read at its start.
+pub(crate) fn pin_take(generation: u64, take_app: &ContextHint, rules: Vec<AppFormattingRule>) {
     pin(PinnedTake {
         generation,
         app: take_app.clone(),
@@ -101,9 +105,10 @@ pub(crate) fn for_take(generation: u64) -> SendRequest {
     }
 }
 
-/// Whether the rows ask for Enter in this app. A row naming the app exactly
-/// decides, on or off. Otherwise any row whose name occurs in the app's name
-/// with Enter on, except that a terminal needs a row its name starts with.
+/// Whether the rows ask for Enter in this app. The most specific row decides,
+/// on or off: the longest row name that occurs in the app's name, so a row
+/// naming the app exactly always wins. A terminal counts only a row naming it
+/// exactly, so a row meant for another app never runs a command.
 pub(crate) fn app_wants_enter(settings: &WritingSettings, app: Option<&ContextHint>) -> bool {
     let Some(app) = app else {
         return false;
@@ -120,15 +125,24 @@ pub(crate) fn app_wants_enter(settings: &WritingSettings, app: Option<&ContextHi
         .app_formatting_rules
         .iter()
         .filter(|rule| !rule_name(rule).is_empty());
-    if let Some(exact) = rules.clone().find(|rule| rule_name(rule) == app_name) {
-        return exact.press_enter;
-    }
-    if crate::writing::classify(app) == AppCategory::Terminal {
-        return rules
-            .filter(|rule| rule.press_enter)
-            .any(|rule| app_name.starts_with(&rule_name(rule)));
-    }
-    crate::writing::matching_app_rule(rules.filter(|rule| rule.press_enter), Some(app)).is_some()
+    let terminal = crate::writing::classify(app) == AppCategory::Terminal;
+    let matching: Vec<_> = rules
+        .filter(|rule| {
+            let name = rule_name(rule);
+            if terminal {
+                name == app_name
+            } else {
+                app_name.contains(&name)
+            }
+        })
+        .collect();
+    let Some(longest) = matching.iter().map(|rule| rule_name(rule).len()).max() else {
+        return false;
+    };
+    matching
+        .iter()
+        .filter(|rule| rule_name(rule).len() == longest)
+        .all(|rule| rule.press_enter)
 }
 
 /// Whether the window that will take the paste belongs to the take's app.
@@ -469,21 +483,32 @@ mod tests {
     }
 
     #[test]
-    fn a_terminal_gets_enter_only_from_a_row_naming_it() {
+    fn a_terminal_gets_enter_only_from_a_row_naming_it_exactly() {
         let claude = rules(vec![rule("Claude", true, true)]);
         assert!(!app_wants_enter(&claude, Some(&app("Terminal"))));
         assert!(!app_wants_enter(&claude, Some(&app("Ghostty"))));
-        // "al" is meant for Alacritty and must not reach Terminal.
-        let al = rules(vec![rule("al", true, true)]);
-        assert!(!app_wants_enter(&al, Some(&app("Terminal"))));
-        assert!(app_wants_enter(&al, Some(&app("Alacritty"))));
+        // Rows meant for Alacritty and Telegram must not reach Terminal.
+        let loose = rules(vec![rule("al", true, true), rule("Te", true, true)]);
+        assert!(!app_wants_enter(&loose, Some(&app("Terminal"))));
+        assert!(app_wants_enter(&loose, Some(&app("Telegram"))));
         let iterm = rules(vec![rule("iTerm", true, true)]);
-        assert!(app_wants_enter(&iterm, Some(&app("iTerm2"))));
+        assert!(!app_wants_enter(&iterm, Some(&app("iTerm2"))));
+        let iterm2 = rules(vec![rule("iterm2", true, true)]);
+        assert!(app_wants_enter(&iterm2, Some(&app("iTerm2"))));
         let terminal_off = rules(vec![
             rule("Term", true, true),
             rule("Terminal", true, false),
         ]);
         assert!(!app_wants_enter(&terminal_off, Some(&app("Terminal"))));
+    }
+
+    #[test]
+    fn the_most_specific_row_decides_on_or_off() {
+        let settings = rules(vec![rule("i", true, true), rule("Slack", true, false)]);
+        assert!(!app_wants_enter(&settings, Some(&app("Slack Insiders"))));
+        assert!(app_wants_enter(&settings, Some(&app("Discord"))));
+        let tied = rules(vec![rule("Sla", true, true), rule("ack", true, false)]);
+        assert!(!app_wants_enter(&tied, Some(&app("Slack"))));
     }
 
     #[test]
