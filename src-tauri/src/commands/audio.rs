@@ -1917,27 +1917,6 @@ fn remote_client_error_kind(error: &RemoteClientError) -> &'static str {
     }
 }
 
-#[cfg(test)]
-fn remote_server_error_pill_message(can_retry_from_history: bool) -> &'static str {
-    if can_retry_from_history {
-        "Remote transcription failed. Go to History to re-transcribe, or select a different model."
-    } else {
-        "Remote transcription failed. Check the remote server and try again."
-    }
-}
-
-fn build_remote_server_error_payload(
-    failure: &TranscriptionFailure,
-    can_retry_from_history: bool,
-) -> serde_json::Value {
-    serde_json::json!({
-        "title": "Remote Transcription Failed",
-        "message": failure.message(),
-        "error_kind": failure.error_kind(),
-        "can_retry_from_history": can_retry_from_history,
-    })
-}
-
 pub(crate) fn build_failed_transcription_row(
     failure: &TranscriptionFailure,
     model: &str,
@@ -2428,15 +2407,14 @@ fn classify_polish_outcome(
 mod tests {
     use super::{
         ai_failure_category, ai_failure_notice, ai_failure_payload, begin_recording_generation,
-        build_failed_transcription_row, build_remote_server_error_payload,
-        build_remote_transcription_result, build_remote_upload_transcription_request,
-        build_transcription_job, build_translation_failed_history_metadata,
-        build_writing_history_metadata, classify_polish_outcome, consume_pending_stop_after_start,
-        decide_start_readiness, emit_recording_too_short_feedback, finalize_in_flight_audio,
-        is_ai_auth_error, is_non_speech_transcript, parakeet_preview_sink_eligible,
-        parakeet_stream_engine_for_model, persist_if_current, plan_desktop_writing_success,
-        queue_stop_during_start, recording_generation_is_stale, recording_license_state,
-        recording_started_cue_eligible, remote_server_error_pill_message,
+        build_failed_transcription_row, build_remote_transcription_result,
+        build_remote_upload_transcription_request, build_transcription_job,
+        build_translation_failed_history_metadata, build_writing_history_metadata,
+        classify_polish_outcome, consume_pending_stop_after_start, decide_start_readiness,
+        emit_recording_too_short_feedback, finalize_in_flight_audio, is_ai_auth_error,
+        is_non_speech_transcript, parakeet_preview_sink_eligible, parakeet_stream_engine_for_model,
+        persist_if_current, plan_desktop_writing_success, queue_stop_during_start,
+        recording_generation_is_stale, recording_license_state, recording_started_cue_eligible,
         set_in_flight_transcription_audio, should_hide_pill_when_idle, silence_event_runs_in_state,
         silence_timeout_disposition, stop_should_reset_to_idle,
         sync_retranscription_failure_metadata, take_in_flight_transcription_audio,
@@ -3486,49 +3464,6 @@ mod tests {
         }
 
         assert!(!path.exists());
-    }
-
-    #[test]
-    fn retryable_preserved_remote_failure_emits_history_capable_payload_and_copy() {
-        let failure = TranscriptionFailure::Remote(RemoteClientError::Timeout {
-            endpoint: RemoteEndpoint::Transcribe,
-            timeout_ms: 120_000,
-            detail: "timed out while waiting for response".to_string(),
-        });
-        let payload = build_remote_server_error_payload(&failure, true);
-
-        assert_eq!(
-            payload["title"].as_str().unwrap(),
-            "Remote Transcription Failed"
-        );
-        assert!(payload["message"].as_str().unwrap().contains("timed out"));
-        assert_eq!(payload["error_kind"].as_str().unwrap(), "remote_timeout");
-        assert!(payload["can_retry_from_history"].as_bool().unwrap());
-        assert!(remote_server_error_pill_message(true).contains("History"));
-    }
-
-    #[test]
-    fn non_retryable_no_recording_remote_failure_omits_history_guidance() {
-        let failure = TranscriptionFailure::Remote(RemoteClientError::ConnectFailed {
-            endpoint: RemoteEndpoint::Transcribe,
-            detail: "connection refused".to_string(),
-        });
-        let payload = build_remote_server_error_payload(&failure, false);
-
-        assert_eq!(
-            payload["title"].as_str().unwrap(),
-            "Remote Transcription Failed"
-        );
-        assert!(payload["message"]
-            .as_str()
-            .unwrap()
-            .contains("connection refused"));
-        assert_eq!(
-            payload["error_kind"].as_str().unwrap(),
-            "remote_connect_failed"
-        );
-        assert!(!payload["can_retry_from_history"].as_bool().unwrap());
-        assert!(!remote_server_error_pill_message(false).contains("History"));
     }
 
     #[test]
@@ -6937,9 +6872,6 @@ pub(crate) async fn stop_take(
             Err(failure) => recovery_for_failure(failure, &engine_selection_for_task),
             _ => None,
         };
-        if matches!(&transcription_result, Err(TranscriptionFailure::Local { code: Some(TranscriptionErrorCode::Unauthorized), .. })) {
-            crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::Refused(crate::outcome::Refusal::CloudKeyRejected));
-        }
         if let Some(kind) = recovery_kind.filter(|_| !delivery_aborted(app_state.is_take_cancelled(task_generation), task_generation)) {
             match (kind, &engine_selection_for_task) {
                 (
@@ -7592,12 +7524,6 @@ pub(crate) async fn stop_take(
                                 false
                             };
 
-                        // Emit event for frontend to show system notification with guidance
-                        let _ = app_for_task.emit(
-                            "remote-server-error",
-                            build_remote_server_error_payload(&failure, can_retry_from_history),
-                        );
-
                         // Update pill message to guide user to History only when retry is durable
                         crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: can_retry_from_history }));
 
@@ -7624,7 +7550,7 @@ pub(crate) async fn stop_take(
                             update_recording_state_for(&app_for_reset, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                         });
                     }
-                    TranscriptionFailure::Local { message: e, .. } => {
+                    TranscriptionFailure::Local { message: e, code } => {
                         // Genuine local/cloud failure. If the recording was preserved
                         // (save_recordings on), write a retryable failed row so the user
                         // can re-transcribe from History instead of losing the dictation.
@@ -7663,12 +7589,20 @@ pub(crate) async fn stop_take(
                         // Log the full internal detail before any feedback so nothing is lost.
                         log::warn!("Local transcription failure: {}", e);
 
+                        // A rejected key's kept card names the key; with nothing kept,
+                        // the key blocker is the take's one message.
                         crate::outcome::present(
                             &app_for_task,
                             crate::outcome::Scope::take(task_generation),
-                            crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed {
-                                retry_from_history: can_retry_from_history,
-                            }),
+                            if *code == Some(TranscriptionErrorCode::Unauthorized)
+                                && !crate::recording::kept::has_generation(task_generation)
+                            {
+                                crate::outcome::Outcome::Refused(crate::outcome::Refusal::CloudKeyRejected)
+                            } else {
+                                crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed {
+                                    retry_from_history: can_retry_from_history,
+                                })
+                            },
                         );
 
                         // Transition back to Idle after a delay so we don't get stuck.

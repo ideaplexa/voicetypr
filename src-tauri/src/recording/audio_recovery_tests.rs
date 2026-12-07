@@ -38,6 +38,10 @@ fn failures_map_to_content_free_recovery_kinds() {
             TranscriptionErrorCode::Timeout,
             Some(RecoveryKind::CloudFailed),
         ),
+        (
+            TranscriptionErrorCode::Unauthorized,
+            Some(RecoveryKind::KeyRejected),
+        ),
         (TranscriptionErrorCode::Cancelled, None),
     ] {
         let failure = TranscriptionFailure::Local {

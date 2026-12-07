@@ -398,9 +398,24 @@ static RECORDING_KEYS_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// writer lock. A rollback that ran outside the lock could land between another
 /// write's validation and its staging, leaving that write's checks stale; every
 /// reload of the settings store goes through here.
+///
+/// Recording keys are kept as they are in memory: only
+/// [`write_recording_keys`] changes them, and the engine runs on what it left
+/// there. The file can be ahead of that after a failed save another save had
+/// already written, so reading them back would install nothing yet claim a
+/// shortcut. Setting them again also schedules the save that repairs the file.
 pub fn reload_settings_store<R: Runtime>(store: &tauri_plugin_store::Store<R>) {
     with_recording_keys_lock(|| {
+        let held = RECORDING_STORE_KEYS.map(|key| (key, store.get(key)));
         let _ = store.reload();
+        for (key, value) in held {
+            match value {
+                Some(value) => store.set(key, value),
+                None => {
+                    store.delete(key);
+                }
+            }
+        }
     });
 }
 
@@ -458,12 +473,44 @@ pub fn write_recording_keys<R: Runtime>(
                 return Err(error);
             }
         };
-        if let Err(error) = store.save() {
+        if commit_save(&store).is_err() {
             restore();
-            return Err(format!("Failed to save settings: {error}"));
+            // Another save of this store may have written the staged keys
+            // before this one failed: write the rolled-back state now, so the
+            // file holds what the engine runs on as soon as writes work. A
+            // save cancels the pending autosave even when it fails, so a
+            // failed one sets the keys again to schedule another; the store
+            // also saves on exit.
+            if commit_save(&store).is_err() {
+                restore();
+            }
+            log::warn!("Recording keys: the settings file could not be written; nothing changed");
+            return Err(NOT_SAVED.to_string());
         }
         Ok(written)
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs between staging and the commit save of the next recording-key write.
+    pub(crate) static BEFORE_COMMIT_SAVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
+    /// Commit saves still to fail, after [`BEFORE_COMMIT_SAVE`] has run.
+    pub(crate) static FAILING_COMMIT_SAVES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn commit_save<R: Runtime>(store: &tauri_plugin_store::Store<R>) -> Result<(), ()> {
+    #[cfg(test)]
+    {
+        if let Some(hook) = BEFORE_COMMIT_SAVE.with(|hook| hook.borrow_mut().take()) {
+            hook();
+        }
+        if FAILING_COMMIT_SAVES.with(|left| left.replace(left.get().saturating_sub(1))) > 0 {
+            return Err(());
+        }
+    }
+    store.save().map_err(|_| ())
 }
 
 /// Checks recording keys against the saved state under the lock, without
@@ -478,6 +525,14 @@ pub fn check_recording_keys_now<R: Runtime>(
         settle_recording_keys(next(&saved)?, &saved, Platform::current()).map(|_| ())
     })
 }
+
+/// The reason a recording-key save that could not be written gives the user.
+pub const NOT_SAVED: &str = "Voicetypr couldn't save your shortcut to disk, so nothing changed.";
+
+/// The reason a shortcut-list save made from a list that changed since it was
+/// read gives the user.
+pub const SHORTCUTS_CHANGED: &str =
+    "Your shortcuts changed since this list was loaded, so this change wasn't saved.";
 
 /// Every store key that holds recording state; a failed write restores exactly
 /// these, deleting the ones that were absent.

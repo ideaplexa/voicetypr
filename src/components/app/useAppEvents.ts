@@ -6,11 +6,6 @@ import {
   type SetStateAction,
 } from "react";
 import { toast } from "sonner";
-import {
-  sendNotification,
-  isPermissionGranted,
-  requestPermission,
-} from "@tauri-apps/plugin-notification";
 import type { ScreenId, SettingsPane } from "@/components/navigation";
 import {
   islandDestination,
@@ -167,56 +162,6 @@ export function useAppEvents({
             description,
             duration: 8000,
           });
-        });
-
-        const getRemoteServerErrorCopy = (data: {
-          title?: string;
-          message?: string;
-          can_retry_from_history?: boolean;
-        }) => {
-          const title = data.title?.trim() || "Remote Server Unreachable";
-          const message =
-            data.message?.trim() || "The remote server could not complete this recording.";
-          const historyGuidance = data.can_retry_from_history
-            ? "Go to History to re-transcribe this recording, or select a different model."
-            : "";
-
-          return {
-            title,
-            message: historyGuidance ? `${message} ${historyGuidance}` : message,
-          };
-        };
-
-        await register<{
-          title?: string;
-          message?: string;
-          can_retry_from_history?: boolean;
-        }>("remote-server-error", async (data) => {
-          log.error("Remote server error:", data);
-
-          // Show toast with backend-owned error details and clear action
-          const { title, message } = getRemoteServerErrorCopy(data);
-          toast.error(title, {
-            description: message,
-            duration: 8000,
-          });
-
-          // Also show system notification so user sees it even if app is not focused
-          try {
-            let permitted = await isPermissionGranted();
-            if (!permitted) {
-              const permission = await requestPermission();
-              permitted = permission === "granted";
-            }
-            if (permitted) {
-              sendNotification({
-                title,
-                body: message,
-              });
-            }
-          } catch (err) {
-            log.error("Failed to send system notification:", err);
-          }
         });
 
         await register<{ title: string; message: string; action?: string; kind?: string }>(

@@ -7,6 +7,7 @@ import type {
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { SHORTCUTS_CHANGED, shortcutSaveReason, type ShortcutSaveProblem } from "@/lib/shortcut-save-problem";
 import {
   bindingFromEditingCapture,
   countEnabledSingleKeyBindings,
@@ -22,6 +23,9 @@ import {
 
 const log = createLogger("shortcuts");
 
+const SHORTCUT_REMOVED_ELSEWHERE =
+  "This shortcut was removed in another window, so this change wasn't saved.";
+
 export function useShortcutsSection() {
   const [actions, setActions] = useState<ShortcutActionDefinition[]>([]);
   const [settings, setSettings] = useState<ShortcutSettings>(emptySettings);
@@ -31,7 +35,15 @@ export function useShortcutsSection() {
   const [settingsLoadError, setSettingsLoadError] = useState<string | null>(null);
   const [savingBindingId, setSavingBindingId] = useState<string | null>(null);
   const savingBindingIdRef = useRef<string | null>(null);
-  const [editingCapture, setEditingCapture] = useState<EditingCapture | null>(null);
+  const [capture, setEditingCapture] = useState<EditingCapture | null>(null);
+  const [saveProblem, setSaveProblem] = useState<ShortcutSaveProblem | null>(null);
+  // A failed save's Try again repeats it through the latest callbacks.
+  const retry = useRef<{
+    update: (binding: ShortcutBinding, addAgain?: boolean) => Promise<void>;
+    remove: (bindingId: string) => Promise<void>;
+  } | null>(null);
+  const savedBindings = useRef<ShortcutBinding[]>([]);
+  const activeCapture = useRef<EditingCapture | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -96,6 +108,15 @@ export function useShortcutsSection() {
 
   const isMutating = savingBindingId !== null;
   const editingDisabled = isMutating || settingsLoadError !== null;
+  // A capture is only ever for a row on screen: one whose row was removed or
+  // reloaded away (another window, a retried removal) ends with it, so the
+  // section never waits on an editor nobody can see.
+  const editingCapture =
+    capture &&
+    (settings.bindings.some((binding) => binding.id === capture.bindingId) ||
+      draftBindings.some((binding) => binding.id === capture.bindingId))
+      ? capture
+      : null;
   const isCapturing = editingCapture !== null;
 
   const beginMutation = useCallback(
@@ -116,27 +137,75 @@ export function useShortcutsSection() {
     setSavingBindingId(null);
   }, []);
 
+  // The list is written whole: the backend refuses it if the saved list is no
+  // longer the one this change was made to, and the latest list is loaded so
+  // Try again applies the change to it.
   const persistSettings = useCallback(
-    async (nextSettings: ShortcutSettings, successMessage: string) => {
-      const savedSettings = await invoke<ShortcutSettings>("update_shortcut_settings", {
-        settings: nextSettings,
-      });
-      setSettings(normalizeSettings(savedSettings));
-      toast.success(successMessage);
+    async (nextSettings: ShortcutSettings, expected: ShortcutSettings, successMessage: string) => {
+      try {
+        const savedSettings = await invoke<ShortcutSettings>("update_shortcut_settings", {
+          settings: nextSettings,
+          expected,
+        });
+        setSettings(normalizeSettings(savedSettings));
+        toast.success(successMessage);
+      } catch (error) {
+        if (shortcutSaveReason(error) === SHORTCUTS_CHANGED) {
+          const latest = await invoke<ShortcutSettings>("get_shortcut_settings").catch(() => null);
+          if (latest) setSettings(normalizeSettings(latest));
+        }
+        throw error;
+      }
     },
     [],
   );
 
   const updateBinding = useCallback(
-    async (nextBinding: ShortcutBinding) => {
+    async (nextBinding: ShortcutBinding, addAgain = false) => {
+      const isDraft = draftBindings.some((binding) => binding.id === nextBinding.id);
+      const isSaved = settings.bindings.some((binding) => binding.id === nextBinding.id);
+      if (!isDraft && !isSaved && !addAgain) {
+        setSaveProblem({
+          reason: SHORTCUT_REMOVED_ELSEWHERE,
+          action: "Add it again",
+          retry: () => void retry.current?.update(nextBinding, true),
+        });
+        return;
+      }
+
       const duplicateBinding = findConflictingBinding(
         nextBinding,
         settings.bindings,
         draftBindings,
       );
       if (duplicateBinding) {
-        toast.error("Shortcut already assigned", {
-          description: `${nextBinding.shortcut.trim()} is already assigned to ${actionLabels.get(duplicateBinding.action) ?? duplicateBinding.action}.`,
+        setSaveProblem({
+          reason: `${nextBinding.shortcut.trim()} is already assigned to ${actionLabels.get(duplicateBinding.action) ?? duplicateBinding.action}.`,
+          action: "Choose another key",
+          retry: () => {
+            // An open edit keeps what was typed in it. On this row the key is
+            // already being chosen again; on another row, this notice waits.
+            const open = activeCapture.current;
+            if (open) {
+              if (open.bindingId === nextBinding.id) setSaveProblem(null);
+              return;
+            }
+            setSaveProblem(null);
+            // The row may have gone since this notice appeared (removed,
+            // cancelled, reloaded away): bring it back as a draft to edit.
+            setDraftBindings((bindings) =>
+              bindings.some((binding) => binding.id === nextBinding.id) ||
+              savedBindings.current.some((binding) => binding.id === nextBinding.id)
+                ? bindings
+                : [...bindings, nextBinding],
+            );
+            setEditingCapture({
+              bindingId: nextBinding.id,
+              combo: "",
+              bareModifier: null,
+              allowRiskyCombo: nextBinding.allow_risky_combo,
+            });
+          },
         });
         return;
       }
@@ -144,10 +213,10 @@ export function useShortcutsSection() {
       if (!beginMutation(nextBinding.id)) {
         return;
       }
+      setSaveProblem(null);
 
-      const isDraft = draftBindings.some((binding) => binding.id === nextBinding.id);
       const nextSettings = {
-        bindings: isDraft
+        bindings: isDraft || !isSaved
           ? [...settings.bindings, nextBinding]
           : settings.bindings.map((binding) =>
               binding.id === nextBinding.id ? nextBinding : binding,
@@ -155,17 +224,15 @@ export function useShortcutsSection() {
       };
 
       try {
-        await persistSettings(nextSettings, "Shortcut saved.");
+        await persistSettings(nextSettings, { bindings: settings.bindings }, "Shortcut saved.");
         if (isDraft) {
           setDraftBindings((bindings) =>
             bindings.filter((binding) => binding.id !== nextBinding.id),
           );
         }
       } catch (error) {
-        log.error("Failed to save shortcut:", error);
-        toast.error("Could not save shortcut", {
-          description: formatError(error),
-        });
+        log.error("Failed to save shortcut");
+        setSaveProblem({ reason: shortcutSaveReason(error), retry: () => void retry.current?.update(nextBinding, addAgain) });
       } finally {
         endMutation();
       }
@@ -181,22 +248,25 @@ export function useShortcutsSection() {
 
       if (draftBindings.some((binding) => binding.id === bindingId)) {
         setDraftBindings((bindings) => bindings.filter((binding) => binding.id !== bindingId));
+        // A notice about this draft has nothing left to act on.
+        setSaveProblem(null);
         return;
       }
 
       if (!beginMutation(bindingId)) {
         return;
       }
+      setSaveProblem(null);
 
       const nextSettings = {
         bindings: settings.bindings.filter((binding) => binding.id !== bindingId),
       };
 
       try {
-        await persistSettings(nextSettings, "Shortcut removed.");
+        await persistSettings(nextSettings, { bindings: settings.bindings }, "Shortcut removed.");
       } catch (error) {
-        log.error("Failed to remove shortcut:", error);
-        toast.error("Could not remove shortcut", { description: formatError(error) });
+        log.error("Failed to remove shortcut");
+        setSaveProblem({ reason: shortcutSaveReason(error), retry: () => void retry.current?.remove(bindingId) });
       } finally {
         endMutation();
       }
@@ -210,6 +280,15 @@ export function useShortcutsSection() {
       settings.bindings,
     ],
   );
+
+  useEffect(() => {
+    savedBindings.current = settings.bindings;
+    activeCapture.current = editingCapture;
+  }, [settings.bindings, editingCapture]);
+
+  useEffect(() => {
+    retry.current = { update: updateBinding, remove: deleteBinding };
+  }, [updateBinding, deleteBinding]);
 
   const startEditing = useCallback(
     (binding: ShortcutBinding) => {
@@ -234,7 +313,9 @@ export function useShortcutsSection() {
   }, [draftBindings, editingCapture]);
 
   const saveEdit = useCallback(async () => {
-    if (!editingCapture) return;
+    // While another save runs this one could not start: keep the editor and
+    // its key so nothing typed is lost, and let Save be pressed again.
+    if (!editingCapture || savingBindingIdRef.current !== null) return;
 
     const originalBinding =
       settings.bindings.find((b) => b.id === editingCapture.bindingId) ??
@@ -286,5 +367,6 @@ export function useShortcutsSection() {
     cancelEdit,
     deleteBinding,
     setEditingCapture,
+    saveProblem,
   };
 }

@@ -732,6 +732,7 @@ pub async fn save_settings(
     app: AppHandle,
     settings: Settings,
     update_channel_explicit: Option<bool>,
+    changed_keys: Option<Vec<String>>,
 ) -> Result<(), String> {
     // Switching built-in Polish off takes effect before any other save or check
     // runs, so a dictation that ends meanwhile sends nothing.
@@ -785,20 +786,17 @@ pub async fn save_settings(
         normalize_transcription_mode(Some(&settings.transcription_mode));
     let normalized_update_channel = UpdateChannel::from_stored(Some(&settings.update_channel));
 
-    let app_state = app.state::<crate::AppState>();
     // Checked now, written only at the commit point below, so a save that fails
     // before then never leaves recording keys staged in the shared store.
+    // The settings carry every key as the caller last read it; a recording key
+    // is written only when this action changed it, so a save made from an
+    // older copy never puts back a shortcut saved since.
     let next_recording_keys = |saved: &crate::trigger::policy::RecordingKeys| {
-        Ok(crate::trigger::policy::RecordingKeys {
-            hotkey: settings.hotkey.clone(),
-            recording_mode: settings.recording_mode.clone(),
-            use_different_ptt_key: settings.use_different_ptt_key,
-            ptt_hotkey: settings
-                .ptt_hotkey
-                .clone()
-                .or_else(|| saved.ptt_hotkey.clone()),
-            ..saved.clone()
-        })
+        Ok(recording_keys_changed_by(
+            &settings,
+            changed_keys.as_deref().unwrap_or_default(),
+            saved,
+        ))
     };
     crate::trigger::policy::check_recording_keys_now(&app, next_recording_keys)?;
     store.set("current_model", json!(settings.current_model));
@@ -972,8 +970,6 @@ pub async fn save_settings(
 
     persist_generic_settings(&store).await?;
     crate::trigger::policy::write_recording_keys(&app, next_recording_keys)?;
-
-    crate::commands::shortcuts::sync_runtime_recording_mode(&app_state, &settings.recording_mode);
 
     crate::trigger::engine_host::rebuild_engine_bindings(&app);
 
@@ -1153,6 +1149,42 @@ pub async fn save_settings(
     }
 
     Ok(())
+}
+
+/// The recording keys after a settings save that changed `changed` (settings
+/// field names): each recording key the action did not change stays as saved.
+pub(crate) fn recording_keys_changed_by(
+    settings: &Settings,
+    changed: &[String],
+    saved: &crate::trigger::policy::RecordingKeys,
+) -> crate::trigger::policy::RecordingKeys {
+    let changed = |key: &str| changed.iter().any(|name| name == key);
+    crate::trigger::policy::RecordingKeys {
+        hotkey: if changed("hotkey") {
+            settings.hotkey.clone()
+        } else {
+            saved.hotkey.clone()
+        },
+        recording_mode: if changed("recording_mode") {
+            settings.recording_mode.clone()
+        } else {
+            saved.recording_mode.clone()
+        },
+        use_different_ptt_key: if changed("use_different_ptt_key") {
+            settings.use_different_ptt_key
+        } else {
+            saved.use_different_ptt_key
+        },
+        ptt_hotkey: if changed("ptt_hotkey") {
+            settings
+                .ptt_hotkey
+                .clone()
+                .or_else(|| saved.ptt_hotkey.clone())
+        } else {
+            saved.ptt_hotkey.clone()
+        },
+        ..saved.clone()
+    }
 }
 
 #[tauri::command]
@@ -1399,7 +1431,7 @@ pub async fn set_model_from_tray(app: AppHandle, model_name: String) -> Result<(
     settings.current_model = model_name.clone();
     settings.current_model_engine = engine.clone();
     // Save settings (this will also preload the model)
-    save_settings(app.clone(), settings, None).await?;
+    save_settings(app.clone(), settings, None, None).await?;
 
     // Keep a running sharing server truthful after the selected model changes
     sync_running_sharing_server_to_model(&app, &model_name, &engine).await?;
@@ -1557,7 +1589,7 @@ pub async fn set_audio_device(app: AppHandle, device_name: Option<String>) -> Re
     settings.selected_microphone = device_name.clone();
 
     // Save the updated settings
-    save_settings(app.clone(), settings, None).await?;
+    save_settings(app.clone(), settings, None, None).await?;
 
     // Update tray menu to reflect the change
     update_tray_menu(app.clone()).await?;

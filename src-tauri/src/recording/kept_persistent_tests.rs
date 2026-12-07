@@ -939,3 +939,33 @@ fn a_failed_engine_take_is_pinned_in_its_first_persisted_entry() {
     assert_eq!(selection.model, "base.en");
     assert_eq!(selection.engine.as_deref(), Some("whisper"));
 }
+
+#[test]
+fn a_rejected_key_is_stored_in_a_shape_older_builds_still_read() {
+    let data = tempfile::tempdir().unwrap();
+    let source = data.path().join("take.wav");
+    super::super::availability_tests::writer(&source)
+        .finalize()
+        .unwrap();
+    let dir = data.path().join(DIRECTORY);
+    let mut store = Store::default();
+    store
+        .retain(&dir, &source, 7, RecoveryKind::KeyRejected)
+        .unwrap();
+    let index = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .expect("the durable clip has an index");
+    let bytes = std::fs::read(index).unwrap();
+
+    let stored: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(stored["recovery"]["kind"], "cloud_failed");
+    assert!(stored.get("engine_failure").is_none());
+    assert_eq!(stored["newer_kind"], "key_rejected");
+    assert_eq!(
+        Entry::read(&bytes).unwrap().recovery.kind,
+        RecoveryKind::KeyRejected
+    );
+    store.clear();
+}
