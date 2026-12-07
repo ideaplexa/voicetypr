@@ -65,7 +65,7 @@ static NOTIFIED: Mutex<Option<(String, bool)>> = Mutex::new(None);
 /// With the pill turned off nothing on screen would say a take failed, so the
 /// failure becomes a system notification instead, once per failure.
 fn notify_when_pill_is_off<R: tauri::Runtime>(app: &AppHandle<R>, outcome: &Outcome) {
-    let (body, recovery) = match outcome {
+    let (title, body, recovery) = match outcome {
         Outcome::Kept(recovery)
             if recovery.retry_failed()
                 || !matches!(
@@ -74,14 +74,24 @@ fn notify_when_pill_is_off<R: tauri::Runtime>(app: &AppHandle<R>, outcome: &Outc
                 ) =>
         {
             (
+                "Transcription failed",
                 "Your recording is kept. Open Voicetypr to retry it.",
                 Some((recovery.id().to_owned(), recovery.retry_failed())),
             )
         }
         Outcome::TranscribeFailed(TranscribeFailed {
             retry_from_history: true,
-        }) => ("Open History in Voicetypr to retry it.", None),
-        Outcome::TranscribeFailed(_) => ("Please try again.", None),
+        }) => (
+            "Transcription failed",
+            "Open History in Voicetypr to retry it.",
+            None,
+        ),
+        Outcome::TranscribeFailed(_) => ("Transcription failed", "Please try again.", None),
+        Outcome::Refused(Refusal::CloudKeyRejected) => (
+            "Cloud key rejected",
+            "Your cloud key was rejected. Update it in Voicetypr's Settings.",
+            None,
+        ),
         _ => return,
     };
     let Some(native) = native(app) else {
@@ -101,7 +111,7 @@ fn notify_when_pill_is_off<R: tauri::Runtime>(app: &AppHandle<R>, outcome: &Outc
     if let Err(error) = native
         .notification()
         .builder()
-        .title("Transcription failed")
+        .title(title)
         .body(body)
         .show()
     {
@@ -132,6 +142,15 @@ fn show_fresh<R: tauri::Runtime>(
         crate::observability::emit("island_state", vec![("state", state)], Some(generation));
     }
     if let Outcome::Kept(recovery) = outcome {
+        if recovery.kind() == RecoveryKind::KeyRejected {
+            if let Some(native) = native(app) {
+                crate::menu::runtime::blocked(
+                    native,
+                    BlockedKind::CloudKeyRejected,
+                    IslandAction::OpenCloudKeys,
+                );
+            }
+        }
         crate::observability::update(
             recovery.generation(),
             "recovery_kind",

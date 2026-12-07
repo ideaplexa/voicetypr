@@ -6872,9 +6872,6 @@ pub(crate) async fn stop_take(
             Err(failure) => recovery_for_failure(failure, &engine_selection_for_task),
             _ => None,
         };
-        if matches!(&transcription_result, Err(TranscriptionFailure::Local { code: Some(TranscriptionErrorCode::Unauthorized), .. })) {
-            crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::Refused(crate::outcome::Refusal::CloudKeyRejected));
-        }
         if let Some(kind) = recovery_kind.filter(|_| !delivery_aborted(app_state.is_take_cancelled(task_generation), task_generation)) {
             match (kind, &engine_selection_for_task) {
                 (
@@ -7553,7 +7550,7 @@ pub(crate) async fn stop_take(
                             update_recording_state_for(&app_for_reset, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                         });
                     }
-                    TranscriptionFailure::Local { message: e, .. } => {
+                    TranscriptionFailure::Local { message: e, code } => {
                         // Genuine local/cloud failure. If the recording was preserved
                         // (save_recordings on), write a retryable failed row so the user
                         // can re-transcribe from History instead of losing the dictation.
@@ -7592,12 +7589,20 @@ pub(crate) async fn stop_take(
                         // Log the full internal detail before any feedback so nothing is lost.
                         log::warn!("Local transcription failure: {}", e);
 
+                        // A rejected key's kept card names the key; with nothing kept,
+                        // the key blocker is the take's one message.
                         crate::outcome::present(
                             &app_for_task,
                             crate::outcome::Scope::take(task_generation),
-                            crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed {
-                                retry_from_history: can_retry_from_history,
-                            }),
+                            if *code == Some(TranscriptionErrorCode::Unauthorized)
+                                && !crate::recording::kept::has_generation(task_generation)
+                            {
+                                crate::outcome::Outcome::Refused(crate::outcome::Refusal::CloudKeyRejected)
+                            } else {
+                                crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed {
+                                    retry_from_history: can_retry_from_history,
+                                })
+                            },
                         );
 
                         // Transition back to Idle after a delay so we don't get stuck.

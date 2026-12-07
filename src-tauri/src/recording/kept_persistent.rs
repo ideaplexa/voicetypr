@@ -47,6 +47,11 @@ struct Entry {
     /// expiry and deletions survive; the timeout label and same-model card do not).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     engine_failure: Option<RecoveryKind>,
+    /// A kind even builds that read `engine_failure` cannot parse (a rejected
+    /// key). `recovery.kind` then holds CloudFailed, and those builds ignore
+    /// this field, so a downgrade keeps the clip, its selection and expiry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    newer_kind: Option<RecoveryKind>,
 }
 
 impl Entry {
@@ -62,6 +67,8 @@ impl Entry {
             RecoveryKind::EngineTimedOut | RecoveryKind::EngineFailed
         )
         .then(|| std::mem::replace(&mut recovery.kind, RecoveryKind::Integrity));
+        let newer_kind = (recovery.kind == RecoveryKind::KeyRejected)
+            .then(|| std::mem::replace(&mut recovery.kind, RecoveryKind::CloudFailed));
         Self {
             version: 1,
             expires_at_ms,
@@ -69,12 +76,13 @@ impl Entry {
             selection,
             capture_id,
             engine_failure,
+            newer_kind,
         }
     }
 
     fn read(bytes: &[u8]) -> Option<Self> {
         let mut entry = serde_json::from_slice::<Self>(bytes).ok()?;
-        if let Some(kind) = entry.engine_failure.take() {
+        if let Some(kind) = entry.engine_failure.take().or(entry.newer_kind.take()) {
             entry.recovery.kind = kind;
         }
         Some(entry)
@@ -441,6 +449,7 @@ fn recover_orphan(path: &Path, id: &str, now: u64) -> Option<Entry> {
         selection: None,
         capture_id: None,
         engine_failure: None,
+        newer_kind: None,
         recovery: Recovery {
             generation: u64::MAX,
             id: id.into(),

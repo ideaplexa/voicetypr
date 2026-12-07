@@ -42,13 +42,13 @@ export function recoveryCard(e: DictationRecovery, now: number): FeedbackCard {
     cloud_failed: `${e.engine_short} unreachable`, network_offline: 'Network offline',
     model_missing: `${e.engine_short} isn't downloaded`, remote_offline: `${e.engine_short} is offline`,
     unknown: 'Recording recovered', integrity: 'Recording interrupted', no_speech: 'No speech heard',
-    engine_timed_out: 'Transcription timed out', engine_failed: 'Transcription failed',
+    engine_timed_out: 'Transcription timed out', engine_failed: 'Transcription failed', key_rejected: `${e.engine_short} rejected the key`,
   };
   // A null engine retries with the model that failed.
   const retry: CardAction = {label:'Retry',call:{command:'retry_kept_dictation',id:e.id,engine:null}};
   const alternative: CardAction[] = e.alt_engine_short && e.alt_engine_id ? [{label:`Retry with ${e.alt_engine_short}`,call:{command:'retry_kept_dictation',id:e.id,engine:e.alt_engine_id}}] : [];
   // A failed take's card is its only failure message, so with no other model ready it offers Retry on the source that failed.
-  const actions: CardAction[] = e.retry_ready === false ? [] : e.kind === 'unknown' ? [retry] : e.kind === 'no_speech' ? [{label:'Transcribe anyway',call:{command:'transcribe_anyway',id:e.id}}] : e.kind === 'engine_timed_out' || e.kind === 'engine_failed' || !alternative.length ? [retry, ...alternative] : alternative;
+  const actions: CardAction[] = e.retry_ready === false ? [] : e.kind === 'unknown' ? [retry] : e.kind === 'no_speech' ? [{label:'Transcribe anyway',call:{command:'transcribe_anyway',id:e.id}}] : e.kind === 'key_rejected' ? [action('Fix key','open_cloud_keys'), retry] : e.kind === 'engine_timed_out' || e.kind === 'engine_failed' || !alternative.length ? [retry, ...alternative] : alternative;
   const sub = e.retry_ready === false ? 'Audio is still finishing…' : e.expires_in_ms > 600_000 ? 'Audio kept up to 7 days · Manage in Home' : e.kind === 'no_speech' && e.expires_in_ms <= 30_000 ? 'Audio kept for 30 s' : 'Temporary audio · Manage in Home';
   return {...card(`recovery:${e.id}`,e.kind==='no_speech' ? titles[e.kind] : `${titles[e.kind]} · Recording kept`,sub,null,e.kind === 'no_speech' ? 'neutral' : 'amber',actions),recoveryGeneration:e.generation,retryFailed:false,closeLabel:'Close, recording kept',glyph:e.kind==='no_speech' ? 'quiet' : 'bang',expiresAt:now+e.expires_in_ms};
 }

@@ -59,6 +59,7 @@ function keptReason(clip: KeptRecording): string {
     unknown: "Recovered after an interrupted save.",
     engine_timed_out: `${clip.engine_short} ran out of time.`,
     engine_failed: `${clip.engine_short} couldn't finish it.`,
+    key_rejected: `${clip.engine_short} rejected the key. Update it in Settings, then retry.`,
     cloud_failed: `${clip.engine_short} couldn't finish it.`,
     network_offline: `${clip.engine_short} couldn't finish it.`,
     model_missing: `${clip.engine_short} couldn't finish it.`,
