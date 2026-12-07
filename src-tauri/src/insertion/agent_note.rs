@@ -34,8 +34,20 @@ pub(crate) enum NotePlan {
         app: String,
         line: String,
     },
-    /// The note is off and was never offered: offer it after a good paste.
-    Offer,
+    /// The note is off and was never offered: offer it after a good paste
+    /// into `app`.
+    Offer {
+        app: String,
+    },
+}
+
+impl NotePlan {
+    fn app(&self) -> Option<&str> {
+        match self {
+            Self::Add { app, .. } | Self::Offer { app } => Some(app),
+            Self::Nothing => None,
+        }
+    }
 }
 
 struct Pinned {
@@ -68,7 +80,9 @@ fn plan(note: &AgentNote, offered: bool, take_app: &ContextHint) -> NotePlan {
     if offered {
         NotePlan::Nothing
     } else {
-        NotePlan::Offer
+        NotePlan::Offer {
+            app: app.to_lowercase(),
+        }
     }
 }
 
@@ -121,7 +135,7 @@ fn first_of_session(sessions: &[(String, Instant)], app: &str, now: Instant) -> 
 /// Whether the app in front right before the paste is the AI app the take
 /// started in. The line never goes into another app.
 pub(crate) fn in_app(plan: &NotePlan) -> bool {
-    let NotePlan::Add { app, .. } = plan else {
+    let Some(app) = plan.app() else {
         return false;
     };
     active_win_pos_rs::get_active_window()
@@ -162,8 +176,8 @@ pub(crate) fn pasted(
                 mark_offered(app);
             }
         }
-        NotePlan::Offer => {
-            if offered(app) {
+        NotePlan::Offer { .. } => {
+            if !in_app || offered(app) {
                 return;
             }
             mark_offered(app);
@@ -224,7 +238,12 @@ mod tests {
     fn the_note_is_off_until_turned_on_and_offered_only_once() {
         let off = AgentNote::default();
         assert!(!off.enabled);
-        assert_eq!(plan(&off, false, &app("Claude")), NotePlan::Offer);
+        assert_eq!(
+            plan(&off, false, &app("Claude")),
+            NotePlan::Offer {
+                app: "claude".into()
+            }
+        );
         assert_eq!(plan(&off, true, &app("Claude")), NotePlan::Nothing);
     }
 
@@ -300,7 +319,10 @@ mod tests {
         );
         record_paste("note-test-app", now);
         assert_eq!(text_for(&plan, true, "And the tests", now), None);
-        assert_eq!(text_for(&NotePlan::Offer, true, "words", now), None);
+        let offer = NotePlan::Offer {
+            app: "note-test-app".into(),
+        };
+        assert_eq!(text_for(&offer, true, "words", now), None);
         assert_eq!(text_for(&NotePlan::Nothing, true, "words", now), None);
     }
 
@@ -308,7 +330,6 @@ mod tests {
     fn the_line_goes_only_into_the_app_the_take_started_in() {
         assert!(same_app(" Claude ", "claude"));
         assert!(!same_app("TextEdit", "claude"));
-        assert!(!in_app(&NotePlan::Offer));
         assert!(!in_app(&NotePlan::Nothing));
     }
 
