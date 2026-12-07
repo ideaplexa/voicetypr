@@ -537,3 +537,60 @@ fn late_cancel_after_retry_failure_keeps_the_new_failed_card_and_audio() {
             });
         });
 }
+
+#[test]
+fn a_failure_whose_recording_was_kept_shows_only_the_kept_card() {
+    if !child("a_failure_whose_recording_was_kept_shows_only_the_kept_card") {
+        return;
+    }
+    use crate::outcome::{present, Outcome, Scope, TranscribeFailed};
+    let fixture = Fixture::new();
+    let kept = audio::current_recording_generation();
+    let recovery = STORE
+        .lock()
+        .unwrap()
+        .clips
+        .iter()
+        .find(|clip| clip.recovery.id == fixture.id)
+        .unwrap()
+        .recovery
+        .clone();
+    crate::commands::pill_feedback::with_queue_for_test(|queued| queued.clear());
+
+    present(
+        fixture.app.handle(),
+        Scope::take(kept),
+        Outcome::Kept(Box::new(recovery)),
+    );
+    present(
+        fixture.app.handle(),
+        Scope::take(kept),
+        Outcome::TranscribeFailed(TranscribeFailed {
+            retry_from_history: true,
+        }),
+    );
+    let shown = crate::commands::pill_feedback::with_queue_for_test(std::mem::take);
+    assert_eq!(
+        shown
+            .iter()
+            .map(|(event, payload)| (*event, payload["generation"].as_u64()))
+            .collect::<Vec<_>>(),
+        vec![("dictation-recovery", Some(kept))]
+    );
+
+    let nothing_kept = audio::begin_recording_generation();
+    present(
+        fixture.app.handle(),
+        Scope::take(nothing_kept),
+        Outcome::TranscribeFailed(TranscribeFailed {
+            retry_from_history: false,
+        }),
+    );
+    assert_eq!(
+        crate::commands::pill_feedback::with_queue_for_test(std::mem::take),
+        vec![(
+            "island-notice",
+            serde_json::json!({ "kind": "transcription_failed" })
+        )]
+    );
+}

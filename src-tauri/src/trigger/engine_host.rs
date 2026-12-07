@@ -214,6 +214,13 @@ fn rebuild_bindings<R: RecordingRuntime>(app: &AppHandle<R>, generation: Option<
             return;
         }
     };
+    // The recording guard follows the store from the same snapshot the
+    // bindings are planned from, so the last rebuild, which reads the last
+    // save, decides it; never a save's own late copy.
+    crate::commands::shortcuts::sync_runtime_recording_mode(
+        &app.state::<AppState>(),
+        &keys.recording_mode,
+    );
     let recording_mode = if keys.recording_mode == "push_to_talk" {
         RecordingMode::PushToTalk
     } else {

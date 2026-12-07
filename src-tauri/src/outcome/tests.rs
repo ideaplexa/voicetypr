@@ -461,3 +461,19 @@ fn only_the_outcome_module_sends_pill_feedback() {
         "send feedback through outcome::present: {offenders:?}"
     );
 }
+
+#[test]
+fn a_failure_whose_recording_was_kept_has_no_second_notice() {
+    use super::wire::already_shown;
+    let failed = Outcome::TranscribeFailed(TranscribeFailed {
+        retry_from_history: true,
+    });
+    assert!(already_shown(&failed, Some(7), |take| take == 7));
+    assert!(!already_shown(&failed, Some(8), |take| take == 7));
+    assert!(!already_shown(&failed, None, |_| true));
+    assert!(!already_shown(
+        &Outcome::Kept(Box::new(recovery())),
+        Some(7),
+        |_| true
+    ));
+}

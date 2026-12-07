@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, type InvokeArgs } from "@tauri-apps/api/core";
 import { ShortcutsSection } from "../ShortcutsSection";
 import type { ShortcutActionDefinition, ShortcutSettings } from "@/types/shortcuts";
 import { toast } from "sonner";
@@ -162,6 +162,7 @@ describe("ShortcutsSection", () => {
 
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("update_shortcut_settings", {
+        expected: expect.anything(),
         settings: {
           bindings: [
             expect.objectContaining({
@@ -199,14 +200,451 @@ describe("ShortcutsSection", () => {
     await user.keyboard("{Alt>}c{/Alt}");
     await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
 
-    await waitFor(() => {
-      expect(toast.error).toHaveBeenCalledWith("Shortcut already assigned", {
-        description: "Alt+C is already assigned to Copy Last Transcription.",
-      });
-    });
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent("Alt+C is already assigned to Copy Last Transcription.");
+    expect(within(notice).getByRole("button", { name: "Choose another key" })).toBeInTheDocument();
     expect(
       vi.mocked(invoke).mock.calls.filter(([command]) => command === "update_shortcut_settings"),
     ).toHaveLength(0);
+  });
+
+  it("refuses a change made to a list that changed elsewhere, loads the latest and applies it there on Try again", async () => {
+    const user = userEvent.setup();
+    const elsewhere = {
+      id: "copy-binding",
+      action: "copy_last_transcription",
+      shortcut: "Alt+C",
+      trigger: "pressed",
+      enabled: true,
+      allow_risky_combo: false,
+    } as const;
+    let stored: ShortcutSettings = { bindings: [] };
+    arrangeInvoke(stored, (submitted) => submitted);
+    const base = vi.mocked(invoke).getMockImplementation();
+    vi.mocked(invoke).mockImplementation((command: string, args?: InvokeArgs) => {
+      if (command === "get_shortcut_settings") return Promise.resolve(stored);
+      if (command === "update_shortcut_settings") {
+        const { settings, expected } = args as unknown as { settings: ShortcutSettings; expected: ShortcutSettings };
+        if (JSON.stringify(expected.bindings) !== JSON.stringify(stored.bindings)) {
+          return Promise.reject("Your shortcuts changed since this list was loaded, so this change wasn't saved.");
+        }
+        stored = settings;
+        return Promise.resolve(stored);
+      }
+      return base?.(command, args) ?? Promise.resolve(undefined);
+    });
+
+    render(<ShortcutsSection />);
+    const pasteRow = await screen.findByRole("group", { name: "Paste Last Transcription" });
+    // Another window saves a row after this list was loaded.
+    stored = { bindings: [elsewhere] };
+    await user.click(within(pasteRow).getByRole("button", { name: "Set shortcut" }));
+    await user.keyboard("{Alt>}v{/Alt}");
+    await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
+
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent("Your shortcuts changed since this list was loaded");
+    expect(stored.bindings).toEqual([elsewhere]);
+
+    await user.click(within(notice).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(stored.bindings).toEqual([
+      elsewhere,
+      expect.objectContaining({ action: "paste_last_transcription", shortcut: "Alt+V" }),
+    ]);
+  });
+
+  it("says an edited row was removed elsewhere instead of reporting it saved, and adds it again on request", async () => {
+    const user = userEvent.setup();
+    const copy = {
+      id: "copy-binding",
+      action: "copy_last_transcription",
+      shortcut: "Alt+C",
+      trigger: "pressed",
+      enabled: true,
+      allow_risky_combo: false,
+    } as const;
+    let stored: ShortcutSettings = { bindings: [copy] };
+    arrangeInvoke(stored, (submitted) => submitted);
+    const base = vi.mocked(invoke).getMockImplementation();
+    vi.mocked(invoke).mockImplementation((command: string, args?: InvokeArgs) => {
+      if (command === "get_shortcut_settings") return Promise.resolve(stored);
+      if (command === "update_shortcut_settings") {
+        const { settings, expected } = args as unknown as { settings: ShortcutSettings; expected: ShortcutSettings };
+        if (JSON.stringify(expected.bindings) !== JSON.stringify(stored.bindings)) {
+          return Promise.reject("Your shortcuts changed since this list was loaded, so this change wasn't saved.");
+        }
+        stored = settings;
+        return Promise.resolve(stored);
+      }
+      return base?.(command, args) ?? Promise.resolve(undefined);
+    });
+
+    render(<ShortcutsSection />);
+    const copyRow = await screen.findByRole("group", { name: "Copy Last Transcription" });
+    // Another window removes the row while it is being edited.
+    stored = { bindings: [] };
+    await user.click(within(copyRow).getByRole("button", { name: "Edit" }));
+    await user.keyboard("{Alt>}{Shift>}c{/Shift}{/Alt}");
+    await user.click(within(copyRow).getByRole("button", { name: "Save" }));
+    const changed = await screen.findByRole("alert");
+    expect(changed).toHaveTextContent("Your shortcuts changed since this list was loaded");
+
+    await user.click(within(changed).getByRole("button", { name: "Try again" }));
+    const removed = await screen.findByText("This shortcut was removed in another window, so this change wasn't saved.");
+    expect(stored.bindings).toEqual([]);
+    expect(toast.success).not.toHaveBeenCalled();
+
+    await user.click(within(screen.getByRole("alert")).getByRole("button", { name: "Add it again" }));
+    await waitFor(() => expect(removed).not.toBeInTheDocument());
+    expect(stored.bindings).toEqual([
+      expect.objectContaining({ action: "copy_last_transcription", shortcut: "Alt+Shift+C" }),
+    ]);
+  });
+
+  it("lets a removed row whose key was taken elsewhere be added again with another key", async () => {
+    const user = userEvent.setup();
+    const copy = {
+      id: "copy-binding",
+      action: "copy_last_transcription",
+      shortcut: "Alt+C",
+      trigger: "pressed",
+      enabled: true,
+      allow_risky_combo: false,
+    } as const;
+    const paste = {
+      id: "paste-binding",
+      action: "paste_last_transcription",
+      shortcut: "Alt+Shift+C",
+      trigger: "pressed",
+      enabled: true,
+      allow_risky_combo: false,
+    } as const;
+    let stored: ShortcutSettings = { bindings: [copy] };
+    arrangeInvoke(stored, (submitted) => submitted);
+    const base = vi.mocked(invoke).getMockImplementation();
+    vi.mocked(invoke).mockImplementation((command: string, args?: InvokeArgs) => {
+      if (command === "get_shortcut_settings") return Promise.resolve(stored);
+      if (command === "update_shortcut_settings") {
+        const { settings, expected } = args as unknown as { settings: ShortcutSettings; expected: ShortcutSettings };
+        if (JSON.stringify(expected.bindings) !== JSON.stringify(stored.bindings)) {
+          return Promise.reject("Your shortcuts changed since this list was loaded, so this change wasn't saved.");
+        }
+        stored = settings;
+        return Promise.resolve(stored);
+      }
+      return base?.(command, args) ?? Promise.resolve(undefined);
+    });
+
+    render(<ShortcutsSection />);
+    const copyRow = await screen.findByRole("group", { name: "Copy Last Transcription" });
+    // Another window removes the row and gives its new key to another action.
+    stored = { bindings: [paste] };
+    await user.click(within(copyRow).getByRole("button", { name: "Edit" }));
+    await user.keyboard("{Alt>}{Shift>}c{/Shift}{/Alt}");
+    await user.click(within(copyRow).getByRole("button", { name: "Save" }));
+    await user.click(within(await screen.findByRole("alert")).getByRole("button", { name: "Try again" }));
+    await user.click(
+      within(await screen.findByRole("alert")).getByRole("button", { name: "Add it again" }),
+    );
+    const taken = await screen.findByRole("alert");
+    expect(taken).toHaveTextContent("Alt+Shift+C is already assigned to Paste Last Transcription.");
+
+    await user.click(within(taken).getByRole("button", { name: "Choose another key" }));
+    await user.keyboard("{Alt>}x{/Alt}");
+    await user.click(within(copyRow).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(stored.bindings).toEqual([
+        paste,
+        expect.objectContaining({ action: "copy_last_transcription", shortcut: "Alt+X" }),
+      ]),
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("drops a taken-key notice once its unsaved row is removed, leaving every control usable", async () => {
+    const user = userEvent.setup();
+    arrangeInvoke({
+      bindings: [
+        {
+          id: "copy-binding",
+          action: "copy_last_transcription",
+          shortcut: "Alt+C",
+          trigger: "pressed",
+          enabled: true,
+          allow_risky_combo: false,
+        },
+      ],
+    });
+
+    render(<ShortcutsSection />);
+    const pasteRow = await screen.findByRole("group", { name: "Paste Last Transcription" });
+    await user.click(within(pasteRow).getByRole("button", { name: "Set shortcut" }));
+    await user.keyboard("{Alt>}c{/Alt}");
+    await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
+    await screen.findByRole("alert");
+
+    await user.click(within(pasteRow).getByRole("button", { name: "Remove" }));
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(within(pasteRow).getByRole("button", { name: "Set shortcut" })).toBeEnabled();
+  });
+
+  it("brings back a cancelled row when its taken-key notice is acted on", async () => {
+    const user = userEvent.setup();
+    arrangeInvoke(
+      {
+        bindings: [
+          {
+            id: "copy-binding",
+            action: "copy_last_transcription",
+            shortcut: "Alt+C",
+            trigger: "pressed",
+            enabled: true,
+            allow_risky_combo: false,
+          },
+        ],
+      },
+      (submitted) => submitted,
+    );
+
+    render(<ShortcutsSection />);
+    const pasteRow = await screen.findByRole("group", { name: "Paste Last Transcription" });
+    await user.click(within(pasteRow).getByRole("button", { name: "Set shortcut" }));
+    await user.keyboard("{Alt>}c{/Alt}");
+    await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
+    const notice = await screen.findByRole("alert");
+    await user.click(within(pasteRow).getByRole("button", { name: "Edit" }));
+    await user.click(within(pasteRow).getByRole("button", { name: "Cancel" }));
+
+    await user.click(within(notice).getByRole("button", { name: "Choose another key" }));
+    await user.keyboard("{Alt>}x{/Alt}");
+    await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("update_shortcut_settings", {
+        expected: expect.anything(),
+        settings: {
+          bindings: [
+            expect.objectContaining({ id: "copy-binding" }),
+            expect.objectContaining({ action: "paste_last_transcription", shortcut: "Alt+X" }),
+          ],
+        },
+      }),
+    );
+  });
+
+  it("ends an edit whose row a retried removal takes away, leaving every control usable", async () => {
+    const user = userEvent.setup();
+    let failNext = true;
+    arrangeInvoke(
+      {
+        bindings: [
+          {
+            id: "copy-binding",
+            action: "copy_last_transcription",
+            shortcut: "Alt+C",
+            trigger: "pressed",
+            enabled: true,
+            allow_risky_combo: false,
+          },
+        ],
+      },
+      (submitted) => submitted,
+    );
+    const base = vi.mocked(invoke).getMockImplementation();
+    vi.mocked(invoke).mockImplementation((command: string, args?: InvokeArgs) => {
+      if (command === "update_shortcut_settings" && failNext) {
+        failNext = false;
+        return Promise.reject("Voicetypr couldn't save your shortcut to disk, so nothing changed.");
+      }
+      return base?.(command, args) ?? Promise.resolve(undefined);
+    });
+
+    render(<ShortcutsSection />);
+    const copyRow = await screen.findByRole("group", { name: "Copy Last Transcription" });
+    await user.click(within(copyRow).getByRole("button", { name: "Remove" }));
+    const notice = await screen.findByRole("alert");
+    await user.click(within(copyRow).getByRole("button", { name: "Edit" }));
+    await user.click(within(notice).getByRole("button", { name: "Try again" }));
+
+    await waitFor(() =>
+      expect(within(copyRow).getByRole("button", { name: "Set shortcut" })).toBeEnabled(),
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("keeps an edit and its key when Save is pressed while another row's save is still running", async () => {
+    const user = userEvent.setup();
+    arrangeInvoke(
+      {
+        bindings: [
+          {
+            id: "copy-binding",
+            action: "copy_last_transcription",
+            shortcut: "Alt+C",
+            trigger: "pressed",
+            enabled: true,
+            allow_risky_combo: false,
+          },
+        ],
+      },
+      (submitted) => submitted,
+    );
+    const base = vi.mocked(invoke).getMockImplementation();
+    let removals = 0;
+    let finishRemoval: (() => void) | null = null;
+    vi.mocked(invoke).mockImplementation((command: string, args?: InvokeArgs) => {
+      if (command === "update_shortcut_settings" && removals < 2) {
+        removals += 1;
+        if (removals === 1) {
+          return Promise.reject("Voicetypr couldn't save your shortcut to disk, so nothing changed.");
+        }
+        return new Promise((resolve) => {
+          finishRemoval = () => resolve((args as unknown as { settings: ShortcutSettings }).settings);
+        });
+      }
+      return base?.(command, args) ?? Promise.resolve(undefined);
+    });
+
+    render(<ShortcutsSection />);
+    const pasteRow = await screen.findByRole("group", { name: "Paste Last Transcription" });
+    const copyRow = screen.getByRole("group", { name: "Copy Last Transcription" });
+    await user.click(within(copyRow).getByRole("button", { name: "Remove" }));
+    const notice = await screen.findByRole("alert");
+    await user.click(within(pasteRow).getByRole("button", { name: "Set shortcut" }));
+    await user.keyboard("{Alt>}x{/Alt}");
+    await user.click(within(notice).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(finishRemoval).not.toBeNull());
+    await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
+
+    expect(within(pasteRow).getByRole("button", { name: "Save" })).toBeInTheDocument();
+    finishRemoval!();
+    await waitFor(() =>
+      expect(within(copyRow).getByRole("button", { name: "Set shortcut" })).toBeInTheDocument(),
+    );
+    await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("update_shortcut_settings", {
+        expected: { bindings: [] },
+        settings: {
+          bindings: [expect.objectContaining({ action: "paste_last_transcription", shortcut: "Alt+X" })],
+        },
+      }),
+    );
+  });
+
+  it("leaves another row's open edit alone when a taken-key notice is acted on", async () => {
+    const user = userEvent.setup();
+    arrangeInvoke(
+      {
+        bindings: [
+          {
+            id: "copy-binding",
+            action: "copy_last_transcription",
+            shortcut: "Alt+C",
+            trigger: "pressed",
+            enabled: true,
+            allow_risky_combo: false,
+          },
+        ],
+      },
+      (submitted) => submitted,
+    );
+
+    render(<ShortcutsSection />);
+    const pasteRow = await screen.findByRole("group", { name: "Paste Last Transcription" });
+    const copyRow = screen.getByRole("group", { name: "Copy Last Transcription" });
+    await user.click(within(pasteRow).getByRole("button", { name: "Set shortcut" }));
+    await user.keyboard("{Alt>}c{/Alt}");
+    await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
+    const notice = await screen.findByRole("alert");
+    await user.click(within(copyRow).getByRole("button", { name: "Edit" }));
+    await user.keyboard("{Alt>}y{/Alt}");
+
+    await user.click(within(notice).getByRole("button", { name: "Choose another key" }));
+
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    await user.click(within(copyRow).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("update_shortcut_settings", {
+        expected: expect.anything(),
+        settings: {
+          bindings: [expect.objectContaining({ id: "copy-binding", shortcut: "Alt+Y" })],
+        },
+      }),
+    );
+  });
+
+  it("keeps a key typed again in the same row when its taken-key notice is acted on", async () => {
+    const user = userEvent.setup();
+    arrangeInvoke(
+      {
+        bindings: [
+          {
+            id: "copy-binding",
+            action: "copy_last_transcription",
+            shortcut: "Alt+C",
+            trigger: "pressed",
+            enabled: true,
+            allow_risky_combo: false,
+          },
+        ],
+      },
+      (submitted) => submitted,
+    );
+
+    render(<ShortcutsSection />);
+    const pasteRow = await screen.findByRole("group", { name: "Paste Last Transcription" });
+    await user.click(within(pasteRow).getByRole("button", { name: "Set shortcut" }));
+    await user.keyboard("{Alt>}c{/Alt}");
+    await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
+    const notice = await screen.findByRole("alert");
+    await user.click(within(pasteRow).getByRole("button", { name: "Edit" }));
+    await user.keyboard("{Alt>}y{/Alt}");
+
+    await user.click(within(notice).getByRole("button", { name: "Choose another key" }));
+    await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("update_shortcut_settings", {
+        expected: expect.anything(),
+        settings: {
+          bindings: [
+            expect.objectContaining({ id: "copy-binding" }),
+            expect.objectContaining({ action: "paste_last_transcription", shortcut: "Alt+Y" }),
+          ],
+        },
+      }),
+    );
+  });
+
+  it("keeps a save that couldn't be written on screen with its reason until it's tried again", async () => {
+    const user = userEvent.setup();
+    let failing = true;
+    arrangeInvoke({ bindings: [] }, (submitted) => {
+      if (failing) throw "Voicetypr couldn't save your shortcut to disk, so nothing changed.";
+      return submitted;
+    });
+
+    render(<ShortcutsSection />);
+
+    const pasteRow = await screen.findByRole("group", { name: "Paste Last Transcription" });
+    await user.click(within(pasteRow).getByRole("button", { name: "Set shortcut" }));
+    await user.keyboard("{Alt>}v{/Alt}");
+    await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
+
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent(
+      "Voicetypr couldn't save your shortcut to disk, so nothing changed.",
+    );
+    expect(toast.error).not.toHaveBeenCalled();
+
+    failing = false;
+    await user.click(within(notice).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(
+      vi.mocked(invoke).mock.calls.filter(([command]) => command === "update_shortcut_settings"),
+    ).toHaveLength(2);
   });
 
   it("allows reusing a shortcut from a disabled binding", async () => {
@@ -233,6 +671,7 @@ describe("ShortcutsSection", () => {
 
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("update_shortcut_settings", {
+        expected: expect.anything(),
         settings: {
           bindings: [
             expect.objectContaining({
@@ -248,7 +687,7 @@ describe("ShortcutsSection", () => {
         },
       });
     });
-    expect(toast.error).not.toHaveBeenCalledWith("Shortcut already assigned", expect.anything());
+    expect(screen.queryByText(/already assigned/)).not.toBeInTheDocument();
   });
 
   it("uses the shortcut settings returned by the backend after saving", async () => {
@@ -306,6 +745,7 @@ describe("ShortcutsSection", () => {
 
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("update_shortcut_settings", {
+        expected: expect.anything(),
         settings: {
           bindings: [
             expect.objectContaining({
@@ -343,6 +783,7 @@ describe("ShortcutsSection", () => {
 
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("update_shortcut_settings", {
+        expected: expect.anything(),
         settings: { bindings: [] },
       });
     });

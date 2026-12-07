@@ -20,6 +20,8 @@ pub enum RecoveryKind {
     EngineTimedOut,
     /// The local engine failed for another reason; the same model can retry.
     EngineFailed,
+    /// The cloud provider rejected the API key; fixing the key lets it retry.
+    KeyRejected,
 }
 impl RecoveryKind {
     pub fn ttl_ms(self) -> u64 {
@@ -278,6 +280,10 @@ pub fn recovery_for_failure(
                 ),
             ..
         } => RecoveryKind::ModelMissing,
+        TranscriptionFailure::Local {
+            code: Some(TranscriptionErrorCode::Unauthorized),
+            ..
+        } => RecoveryKind::KeyRejected,
         _ if matches!(selection, ActiveEngineSelection::Cloud { .. }) => RecoveryKind::CloudFailed,
         TranscriptionFailure::Local {
             code: Some(TranscriptionErrorCode::Timeout),
@@ -285,24 +291,6 @@ pub fn recovery_for_failure(
         } => RecoveryKind::EngineTimedOut,
         _ => RecoveryKind::EngineFailed,
     })
-}
-
-/// The failure note for a local take. When its kept recording's card names
-/// the engine failure and offers Retry, a second note would only repeat or
-/// contradict it; any other card keeps the note and its History guidance.
-pub fn local_failure_note(
-    kept_card_offers_retry: bool,
-    retry_from_history: bool,
-) -> Option<crate::outcome::TranscribeFailed> {
-    (!kept_card_offers_retry).then_some(crate::outcome::TranscribeFailed { retry_from_history })
-}
-
-impl RecoveryKind {
-    /// A card that names a failed or timed-out local engine and always offers
-    /// Retry on the same model.
-    pub fn offers_same_model_retry(self) -> bool {
-        matches!(self, Self::EngineTimedOut | Self::EngineFailed)
-    }
 }
 
 pub async fn validate_recording_license(app: &AppHandle) -> Result<(), String> {
@@ -367,12 +355,14 @@ mod tests {
             MicDroppedEmpty,
             EngineTimedOut,
             EngineFailed,
+            KeyRejected,
         ];
         for kind in all {
             // A new kind fails to compile here until it is listed above.
             match kind {
                 Unknown | CloudFailed | NetworkOffline | ModelMissing | RemoteOffline
-                | NoSpeech | Integrity | MicDroppedEmpty | EngineTimedOut | EngineFailed => {}
+                | NoSpeech | Integrity | MicDroppedEmpty | EngineTimedOut | EngineFailed
+                | KeyRejected => {}
             }
             let value = serde_json::to_value(kind).unwrap();
             assert!(

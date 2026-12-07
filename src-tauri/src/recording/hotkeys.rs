@@ -1,3 +1,4 @@
+use super::pending_start::{ResolvedStop, StopTarget};
 use crate::commands::audio::{
     queue_stop_during_start, start_recording_with_permit, stop_recording, RecorderState,
     PTT_START_ABORTED_AFTER_RELEASE,
@@ -40,6 +41,9 @@ fn handle_toggle_mode(app: &tauri::AppHandle, app_state: &AppState, event_state:
         return;
     }
     if claim == PressClaim::Repeat {
+        if defer_window_stop(app, app_state) {
+            return;
+        }
         log::info!("Toggle: Throttling hotkey press (too fast)");
         crate::outcome::present_now(
             app,
@@ -123,6 +127,67 @@ fn handle_toggle_mode(app: &tauri::AppHandle, app_state: &AppState, event_state:
 }
 
 const TOGGLE_WINDOW: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// A stop pressed inside the toggle window is honoured when the window ends,
+/// against the take it was pressed for and never a newer one.
+pub(crate) fn defer_window_stop(app: &tauri::AppHandle, app_state: &AppState) -> bool {
+    let Some(target) = app_state.pending_start.stop_target(app_state) else {
+        return false;
+    };
+    let window_left = app_state
+        .last_toggle_press
+        .lock()
+        .ok()
+        .and_then(|last| *last)
+        .map_or(std::time::Duration::ZERO, |(at, _)| {
+            TOGGLE_WINDOW.saturating_sub(at.elapsed())
+        });
+    log::info!("Toggle: stop pressed inside the toggle window; stopping when it ends");
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(window_left).await;
+        stop_window_take(&app, &target);
+    });
+    true
+}
+
+fn stop_window_take(app: &tauri::AppHandle, target: &StopTarget) {
+    let app_state = app.state::<AppState>();
+    let target = match app_state.pending_start.resolve_stop(target) {
+        ResolvedStop::Take(generation) => generation,
+        ResolvedStop::Cancelled => {
+            log::info!("Toggle: Cancelled a start that was still validating");
+            return;
+        }
+        ResolvedStop::Gone => return,
+    };
+    let (generation, state) = app_state.pending_start.current_take(&app_state);
+    if generation != target
+        || !hotkey_stop_needs_dispatch(state, &app_state.pending_stop_requested, generation, || {
+            app_state.get_current_state()
+        })
+    {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let recorder_state = app.state::<RecorderState>();
+        if let Err(e) = crate::commands::audio::stop_recording_with_mode(
+            app.clone(),
+            recorder_state,
+            crate::audio::recorder::STOP_POST_ROLL,
+            Some(generation),
+        )
+        .await
+        {
+            log::error!("Toggle: Error stopping recording: {}", e);
+            crate::outcome::present_now(
+                &app,
+                crate::outcome::Outcome::Unreported(crate::outcome::Unreported::StopError),
+            );
+        }
+    });
+}
 
 /// Which route heard a press: the native hook, or the main window's in-app fallback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -757,6 +822,27 @@ mod tests {
                 PressClaim::Repeat
             );
         }
+    }
+
+    #[test]
+    fn a_window_stop_while_starting_is_queued_for_its_own_take_only() {
+        let requested = std::sync::Mutex::new(None);
+        assert!(!hotkey_stop_needs_dispatch(
+            RecordingState::Starting,
+            &requested,
+            7,
+            || RecordingState::Starting,
+        ));
+        assert_eq!(requested.lock().unwrap().map(|(owner, _)| owner), Some(7));
+        // Once start has published Recording, the stop dispatches now instead.
+        let requested = std::sync::Mutex::new(None);
+        assert!(hotkey_stop_needs_dispatch(
+            RecordingState::Recording,
+            &requested,
+            7,
+            || RecordingState::Recording,
+        ));
+        assert!(requested.lock().unwrap().is_none());
     }
 
     use super::{

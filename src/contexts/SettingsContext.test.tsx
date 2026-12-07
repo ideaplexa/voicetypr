@@ -72,12 +72,16 @@ describe("SettingsContext update channel persistence", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
     const unrelatedArgs = vi.mocked(invoke).mock.calls[0]?.[1] as Record<string, unknown>;
     expect(unrelatedArgs).not.toHaveProperty("updateChannelExplicit");
+    // MOI-1257: the snapshot carries the shortcut as last read; only the keys
+    // this action changed may be written over a newer shortcut save.
+    expect(unrelatedArgs.changedKeys).toEqual(["theme"]);
 
     vi.mocked(invoke).mockClear();
     fireEvent.click(screen.getByRole("button", { name: "Choose beta" }));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("save_settings", {
         settings: expect.objectContaining({ update_channel: "beta" }),
+        changedKeys: ["update_channel"],
         updateChannelExplicit: true,
       }),
     );

@@ -1917,57 +1917,6 @@ fn remote_client_error_kind(error: &RemoteClientError) -> &'static str {
     }
 }
 
-#[cfg(test)]
-fn remote_server_error_pill_message(can_retry_from_history: bool) -> &'static str {
-    if can_retry_from_history {
-        "Remote transcription failed. Go to History to re-transcribe, or select a different model."
-    } else {
-        "Remote transcription failed. Check the remote server and try again."
-    }
-}
-
-/// Classification of a `TranscriptionFailure::Local` message for island
-/// dispatch.  Auth and model failures are not fixed by retrying; everything else
-/// is a transient fault where "try again" is appropriate.
-#[derive(Debug, PartialEq)]
-enum LocalFailureKind {
-    /// Cloud provider rejected the API key (401).
-    AuthInvalid,
-    /// Selected model or engine was unavailable at runtime.
-    ModelUnavailable,
-    /// Transient or unclassified fault — retrying may help.
-    Generic,
-}
-
-/// Classify a `TranscriptionFailure::Local` message so the island can give
-/// actionable guidance instead of a generic "try again" for auth/model faults.
-/// Matches are anchored to the `user_message_for_code` strings in
-/// `transcription::error`, which are the deterministic prefixes present in the
-/// failure string whether or not a raw detail was appended.
-fn classify_local_failure(e: &str) -> LocalFailureKind {
-    if e.starts_with("Authentication failed for the transcription service") {
-        LocalFailureKind::AuthInvalid
-    } else if e.starts_with("The selected transcription model is unavailable")
-        || e.starts_with("The selected transcription engine is unavailable")
-    {
-        LocalFailureKind::ModelUnavailable
-    } else {
-        LocalFailureKind::Generic
-    }
-}
-
-fn build_remote_server_error_payload(
-    failure: &TranscriptionFailure,
-    can_retry_from_history: bool,
-) -> serde_json::Value {
-    serde_json::json!({
-        "title": "Remote Transcription Failed",
-        "message": failure.message(),
-        "error_kind": failure.error_kind(),
-        "can_retry_from_history": can_retry_from_history,
-    })
-}
-
 pub(crate) fn build_failed_transcription_row(
     failure: &TranscriptionFailure,
     model: &str,
@@ -2458,22 +2407,20 @@ fn classify_polish_outcome(
 mod tests {
     use super::{
         ai_failure_category, ai_failure_notice, ai_failure_payload, begin_recording_generation,
-        build_failed_transcription_row, build_remote_server_error_payload,
-        build_remote_transcription_result, build_remote_upload_transcription_request,
-        build_transcription_job, build_translation_failed_history_metadata,
-        build_writing_history_metadata, classify_local_failure, classify_polish_outcome,
-        consume_pending_stop_after_start, decide_start_readiness,
+        build_failed_transcription_row, build_remote_transcription_result,
+        build_remote_upload_transcription_request, build_transcription_job,
+        build_translation_failed_history_metadata, build_writing_history_metadata,
+        classify_polish_outcome, consume_pending_stop_after_start, decide_start_readiness,
         emit_recording_too_short_feedback, finalize_in_flight_audio, is_ai_auth_error,
         is_non_speech_transcript, parakeet_preview_sink_eligible, parakeet_stream_engine_for_model,
         persist_if_current, plan_desktop_writing_success, queue_stop_during_start,
         recording_generation_is_stale, recording_license_state, recording_started_cue_eligible,
-        remote_server_error_pill_message, set_in_flight_transcription_audio,
-        should_hide_pill_when_idle, silence_event_runs_in_state, silence_timeout_disposition,
-        stop_should_reset_to_idle, sync_retranscription_failure_metadata,
-        take_in_flight_transcription_audio, transcript_ready_cue_eligible, LocalFailureKind,
-        NormalizedTempFile, RecordingConfig, RecordingLicenseState, SilenceDetectorEvent,
-        SilenceTimeoutDisposition, StartReadinessDecision, StopInFlightGuard, TranscriptionFailure,
-        TranscriptionStatus,
+        set_in_flight_transcription_audio, should_hide_pill_when_idle, silence_event_runs_in_state,
+        silence_timeout_disposition, stop_should_reset_to_idle,
+        sync_retranscription_failure_metadata, take_in_flight_transcription_audio,
+        transcript_ready_cue_eligible, NormalizedTempFile, RecordingConfig, RecordingLicenseState,
+        SilenceDetectorEvent, SilenceTimeoutDisposition, StartReadinessDecision, StopInFlightGuard,
+        TranscriptionFailure, TranscriptionStatus,
     };
     use crate::audio::recorder::RecordingReadiness;
     use crate::cloud_stt::CloudProvider;
@@ -3520,49 +3467,6 @@ mod tests {
     }
 
     #[test]
-    fn retryable_preserved_remote_failure_emits_history_capable_payload_and_copy() {
-        let failure = TranscriptionFailure::Remote(RemoteClientError::Timeout {
-            endpoint: RemoteEndpoint::Transcribe,
-            timeout_ms: 120_000,
-            detail: "timed out while waiting for response".to_string(),
-        });
-        let payload = build_remote_server_error_payload(&failure, true);
-
-        assert_eq!(
-            payload["title"].as_str().unwrap(),
-            "Remote Transcription Failed"
-        );
-        assert!(payload["message"].as_str().unwrap().contains("timed out"));
-        assert_eq!(payload["error_kind"].as_str().unwrap(), "remote_timeout");
-        assert!(payload["can_retry_from_history"].as_bool().unwrap());
-        assert!(remote_server_error_pill_message(true).contains("History"));
-    }
-
-    #[test]
-    fn non_retryable_no_recording_remote_failure_omits_history_guidance() {
-        let failure = TranscriptionFailure::Remote(RemoteClientError::ConnectFailed {
-            endpoint: RemoteEndpoint::Transcribe,
-            detail: "connection refused".to_string(),
-        });
-        let payload = build_remote_server_error_payload(&failure, false);
-
-        assert_eq!(
-            payload["title"].as_str().unwrap(),
-            "Remote Transcription Failed"
-        );
-        assert!(payload["message"]
-            .as_str()
-            .unwrap()
-            .contains("connection refused"));
-        assert_eq!(
-            payload["error_kind"].as_str().unwrap(),
-            "remote_connect_failed"
-        );
-        assert!(!payload["can_retry_from_history"].as_bool().unwrap());
-        assert!(!remote_server_error_pill_message(false).contains("History"));
-    }
-
-    #[test]
     fn failed_history_row_content_is_truthful_and_structured() {
         let row = build_failed_transcription_row(
             &TranscriptionFailure::Remote(RemoteClientError::HttpStatus {
@@ -3856,56 +3760,6 @@ mod tests {
                 "should start with uppercase or apostrophe: {notice}"
             );
         }
-    }
-
-    #[test]
-    fn classify_local_failure_detects_auth_errors() {
-        // Exact user_message string (no detail appended)
-        assert_eq!(
-            classify_local_failure("Authentication failed for the transcription service."),
-            LocalFailureKind::AuthInvalid
-        );
-        // With raw detail appended by desktop_failure_from_transcription_error
-        assert_eq!(
-            classify_local_failure(
-                "Authentication failed for the transcription service.: 401 Unauthorized"
-            ),
-            LocalFailureKind::AuthInvalid
-        );
-    }
-
-    #[test]
-    fn classify_local_failure_detects_model_errors() {
-        assert_eq!(
-            classify_local_failure("The selected transcription model is unavailable."),
-            LocalFailureKind::ModelUnavailable
-        );
-        assert_eq!(
-            classify_local_failure("The selected transcription engine is unavailable."),
-            LocalFailureKind::ModelUnavailable
-        );
-    }
-
-    #[test]
-    fn classify_local_failure_treats_everything_else_as_generic() {
-        // Transient failures: retrying may help
-        assert_eq!(
-            classify_local_failure("Transcription timed out"),
-            LocalFailureKind::Generic
-        );
-        assert_eq!(
-            classify_local_failure("Transcription failed. Please try again.: Parakeet error"),
-            LocalFailureKind::Generic
-        );
-        // Raw internal strings that slip through
-        assert_eq!(
-            classify_local_failure("Unknown transcription engine: custom-engine"),
-            LocalFailureKind::Generic
-        );
-        assert_eq!(
-            classify_local_failure("Failed to read audio file: permission denied (os error 13)"),
-            LocalFailureKind::Generic
-        );
     }
 
     fn unique_side_effect_path(label: &str) -> std::path::PathBuf {
@@ -7018,9 +6872,6 @@ pub(crate) async fn stop_take(
             Err(failure) => recovery_for_failure(failure, &engine_selection_for_task),
             _ => None,
         };
-        if matches!(&transcription_result, Err(TranscriptionFailure::Local { code: Some(TranscriptionErrorCode::Unauthorized), .. })) {
-            crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::Refused(crate::outcome::Refusal::CloudKeyRejected));
-        }
         if let Some(kind) = recovery_kind.filter(|_| !delivery_aborted(app_state.is_take_cancelled(task_generation), task_generation)) {
             match (kind, &engine_selection_for_task) {
                 (
@@ -7673,12 +7524,6 @@ pub(crate) async fn stop_take(
                                 false
                             };
 
-                        // Emit event for frontend to show system notification with guidance
-                        let _ = app_for_task.emit(
-                            "remote-server-error",
-                            build_remote_server_error_payload(&failure, can_retry_from_history),
-                        );
-
                         // Update pill message to guide user to History only when retry is durable
                         crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: can_retry_from_history }));
 
@@ -7705,7 +7550,7 @@ pub(crate) async fn stop_take(
                             update_recording_state_for(&app_for_reset, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                         });
                     }
-                    TranscriptionFailure::Local { message: e, .. } => {
+                    TranscriptionFailure::Local { message: e, code } => {
                         // Genuine local/cloud failure. If the recording was preserved
                         // (save_recordings on), write a retryable failed row so the user
                         // can re-transcribe from History instead of losing the dictation.
@@ -7744,27 +7589,21 @@ pub(crate) async fn stop_take(
                         // Log the full internal detail before any feedback so nothing is lost.
                         log::warn!("Local transcription failure: {}", e);
 
-                        if let Some(note) = crate::recording::island::local_failure_note(
-                            recovery_kind.is_some_and(RecoveryKind::offers_same_model_retry)
-                                && crate::recording::kept::has_generation(task_generation),
-                            can_retry_from_history,
-                        ) {
-                            if note.retry_from_history {
-                                crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: true }));
+                        // A rejected key's kept card names the key; with nothing kept,
+                        // the key blocker is the take's one message.
+                        crate::outcome::present(
+                            &app_for_task,
+                            crate::outcome::Scope::take(task_generation),
+                            if *code == Some(TranscriptionErrorCode::Unauthorized)
+                                && !crate::recording::kept::has_generation(task_generation)
+                            {
+                                crate::outcome::Outcome::Refused(crate::outcome::Refusal::CloudKeyRejected)
                             } else {
-                                match classify_local_failure(e) {
-                                    LocalFailureKind::AuthInvalid => {
-                                        crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: false }));
-                                    }
-                                    LocalFailureKind::ModelUnavailable => {
-                                        crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: false }));
-                                    }
-                                    LocalFailureKind::Generic => {
-                                        crate::outcome::present(&app_for_task, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed { retry_from_history: false }));
-                                    }
-                                }
-                            }
-                        }
+                                crate::outcome::Outcome::TranscribeFailed(crate::outcome::TranscribeFailed {
+                                    retry_from_history: can_retry_from_history,
+                                })
+                            },
+                        );
 
                         // Transition back to Idle after a delay so we don't get stuck.
                         let app_for_reset = app_for_task.clone();

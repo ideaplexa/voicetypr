@@ -253,3 +253,51 @@ fn hold_release_cancels_only_pending_hold_sources() {
         }
     }
 }
+
+#[test]
+fn a_window_stop_cancels_the_start_it_was_pressed_for() {
+    let state = AppState::new();
+    let request = claim(&state).unwrap();
+    let target = state.pending_start.stop_target(&state).unwrap();
+    assert_eq!(
+        state.pending_start.resolve_stop(&target),
+        ResolvedStop::Cancelled
+    );
+    assert!(request.pending.cancellation.is_cancelled());
+    assert!(request.commit(|| ()).is_none());
+}
+
+#[test]
+fn a_window_stop_never_cancels_a_later_start() {
+    let state = AppState::new();
+    let _first = claim(&state).unwrap();
+    let target = state.pending_start.stop_target(&state).unwrap();
+    assert!(state.pending_start.cancel());
+    let second = claim(&state).unwrap();
+    assert_eq!(
+        state.pending_start.resolve_stop(&target),
+        ResolvedStop::Gone
+    );
+    assert!(!second.pending.cancellation.is_cancelled());
+    assert!(second.commit(|| ()).is_some());
+}
+
+#[test]
+fn a_window_stop_follows_its_start_into_the_take_it_began() {
+    let state = AppState::new();
+    let request = claim(&state).unwrap();
+    let target = state.pending_start.stop_target(&state).unwrap();
+    request
+        .commit(|| request.pending.published.set(9).unwrap())
+        .unwrap();
+    assert_eq!(
+        state.pending_start.resolve_stop(&target),
+        ResolvedStop::Take(9)
+    );
+}
+
+#[test]
+fn a_window_stop_has_no_target_without_a_start_or_take() {
+    let state = AppState::new();
+    assert!(state.pending_start.stop_target(&state).is_none());
+}

@@ -38,6 +38,10 @@ fn failures_map_to_content_free_recovery_kinds() {
             TranscriptionErrorCode::Timeout,
             Some(RecoveryKind::CloudFailed),
         ),
+        (
+            TranscriptionErrorCode::Unauthorized,
+            Some(RecoveryKind::KeyRejected),
+        ),
         (TranscriptionErrorCode::Cancelled, None),
     ] {
         let failure = TranscriptionFailure::Local {
@@ -93,25 +97,4 @@ fn a_local_engine_timeout_or_failure_is_kept_for_a_retry_on_the_same_model() {
             Some(RecoveryKind::EngineFailed)
         );
     }
-}
-#[test]
-fn a_kept_recording_card_is_the_only_failure_message() {
-    use crate::recording::island::{local_failure_note, RecoveryKind};
-    assert!(RecoveryKind::EngineTimedOut.offers_same_model_retry());
-    assert!(RecoveryKind::EngineFailed.offers_same_model_retry());
-    assert!(!RecoveryKind::CloudFailed.offers_same_model_retry());
-    assert_eq!(local_failure_note(true, true), None);
-    assert_eq!(local_failure_note(true, false), None);
-    assert_eq!(
-        local_failure_note(false, true),
-        Some(crate::outcome::TranscribeFailed {
-            retry_from_history: true
-        })
-    );
-    assert_eq!(
-        local_failure_note(false, false),
-        Some(crate::outcome::TranscribeFailed {
-            retry_from_history: false
-        })
-    );
 }

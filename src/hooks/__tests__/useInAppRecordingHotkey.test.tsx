@@ -174,18 +174,14 @@ describe("useInAppRecordingHotkey", () => {
   it("sends a second press during a license wait to the toggle so the backend cancels the pending start", () => {
     // The first start is still validating: no Starting was published, so the
     // window still reports idle. An explicit start here would be dropped.
-    const now = vi.spyOn(Date, "now");
-    now.mockReturnValueOnce(1000).mockReturnValueOnce(1400).mockReturnValueOnce(1500);
     renderHook(() => useInAppRecordingHotkey());
 
     fireHotkey(editable);
     fireHotkey(editable);
-    fireHotkey(editable); // within the debounce window of the second press
 
     expect(mockRecording.state).toBe("idle");
     expect(mockRecording.toggleRecording).toHaveBeenCalledTimes(2);
     expect(mockRecording.startRecording).not.toHaveBeenCalled();
-    now.mockRestore();
   });
 
   it("on macOS ignores the hotkey when focus is not in an editable field", () => {
@@ -371,13 +367,13 @@ describe("useInAppRecordingHotkey", () => {
     expect(mockRecording.toggleRecording).not.toHaveBeenCalled();
   });
 
-  it("debounces a rapid second press within the window", () => {
+  it("sends a rapid second press to the backend, which owns the toggle window", () => {
     renderHook(() => useInAppRecordingHotkey());
 
     fireHotkey(editable);
     fireHotkey(editable);
 
-    expect(mockRecording.toggleRecording).toHaveBeenCalledTimes(1);
+    expect(mockRecording.toggleRecording).toHaveBeenCalledTimes(2);
   });
 
   it("ignores auto-repeat keydowns", () => {
