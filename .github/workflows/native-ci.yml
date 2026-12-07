@@ -105,7 +105,11 @@ jobs:
         timeout-minutes: 30
         run: |
           cd src-tauri
-          exe=$(ls -t target/debug/deps/voicetypr_lib-* | grep -v '\.d$' | head -1)
+          exe=""
+          for f in target/debug/deps/voicetypr_lib-*; do
+            [[ -x "$f" && "$f" != *.d ]] || continue
+            if [[ -z "$exe" || "$f" -nt "$exe" ]]; then exe=$f; fi
+          done
           echo "test binary: $exe"
           pids=()
           for _ in $(seq "$(sysctl -n hw.ncpu)"); do (while :; do :; done) & pids+=($!); done
