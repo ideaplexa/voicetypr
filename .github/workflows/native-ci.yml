@@ -102,14 +102,15 @@ jobs:
 
       # TEMPORARY (vad_shadow exit-continuation flake): remove before merge.
       - name: vad_shadow tests under CPU load, 50 runs
-        timeout-minutes: 20
+        timeout-minutes: 40
         run: |
           cd src-tauri
+          cargo test -q --workspace audio::vad_shadow
           pids=()
           for _ in $(seq "$(sysctl -n hw.ncpu)"); do (while :; do :; done) & pids+=($!); done
           trap 'kill "${pids[@]}"' EXIT
           for i in $(seq 1 50); do
-            cargo test -q -p voicetypr --lib audio::vad_shadow || { echo "vad_shadow tests failed on run $i"; exit 1; }
+            cargo test -q --workspace audio::vad_shadow || { echo "vad_shadow tests failed on run $i"; exit 1; }
           done
 
       - name: Clippy
@@ -221,10 +222,12 @@ jobs:
 
       # TEMPORARY (vad_shadow exit-continuation flake): remove before merge.
       - name: vad_shadow tests under CPU load, 50 runs
-        timeout-minutes: 25
+        timeout-minutes: 40
         shell: pwsh
         working-directory: src-tauri
         run: |
+          ./run-tests.ps1 -TestFilter audio::vad_shadow
+          if ($LASTEXITCODE -ne 0) { throw "vad_shadow warm-up run failed" }
           $burn = 1..[Environment]::ProcessorCount | ForEach-Object { Start-Job { while ($true) { } } }
           try {
             for ($i = 1; $i -le 50; $i++) {
