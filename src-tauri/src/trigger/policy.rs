@@ -462,8 +462,13 @@ pub fn write_recording_keys<R: Runtime>(
             restore();
             // Another save of this store may have written the staged keys
             // before this one failed: write the rolled-back state now, so the
-            // file holds what the engine runs on as soon as writes work.
-            let _ = store.save();
+            // file holds what the engine runs on as soon as writes work. A
+            // save cancels the pending autosave even when it fails, so a
+            // failed one sets the keys again to schedule another; the store
+            // also saves on exit.
+            if commit_save(&store).is_err() {
+                restore();
+            }
             log::warn!("Recording keys: the settings file could not be written; nothing changed");
             return Err(NOT_SAVED.to_string());
         }

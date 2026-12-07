@@ -23,6 +23,9 @@ import {
 
 const log = createLogger("shortcuts");
 
+const SHORTCUT_REMOVED_ELSEWHERE =
+  "This shortcut was removed in another window, so this change wasn't saved.";
+
 export function useShortcutsSection() {
   const [actions, setActions] = useState<ShortcutActionDefinition[]>([]);
   const [settings, setSettings] = useState<ShortcutSettings>(emptySettings);
@@ -36,7 +39,7 @@ export function useShortcutsSection() {
   const [saveProblem, setSaveProblem] = useState<ShortcutSaveProblem | null>(null);
   // A failed save's Try again repeats it through the latest callbacks.
   const retry = useRef<{
-    update: (binding: ShortcutBinding) => Promise<void>;
+    update: (binding: ShortcutBinding, addAgain?: boolean) => Promise<void>;
     remove: (bindingId: string) => Promise<void>;
   } | null>(null);
 
@@ -147,7 +150,7 @@ export function useShortcutsSection() {
   );
 
   const updateBinding = useCallback(
-    async (nextBinding: ShortcutBinding) => {
+    async (nextBinding: ShortcutBinding, addAgain = false) => {
       const duplicateBinding = findConflictingBinding(
         nextBinding,
         settings.bindings,
@@ -170,14 +173,24 @@ export function useShortcutsSection() {
         return;
       }
 
+      const isDraft = draftBindings.some((binding) => binding.id === nextBinding.id);
+      const isSaved = settings.bindings.some((binding) => binding.id === nextBinding.id);
+      if (!isDraft && !isSaved && !addAgain) {
+        setSaveProblem({
+          reason: SHORTCUT_REMOVED_ELSEWHERE,
+          action: "Add it again",
+          retry: () => void retry.current?.update(nextBinding, true),
+        });
+        return;
+      }
+
       if (!beginMutation(nextBinding.id)) {
         return;
       }
       setSaveProblem(null);
 
-      const isDraft = draftBindings.some((binding) => binding.id === nextBinding.id);
       const nextSettings = {
-        bindings: isDraft
+        bindings: isDraft || !isSaved
           ? [...settings.bindings, nextBinding]
           : settings.bindings.map((binding) =>
               binding.id === nextBinding.id ? nextBinding : binding,
@@ -193,7 +206,7 @@ export function useShortcutsSection() {
         }
       } catch (error) {
         log.error("Failed to save shortcut");
-        setSaveProblem({ reason: shortcutSaveReason(error), retry: () => void retry.current?.update(nextBinding) });
+        setSaveProblem({ reason: shortcutSaveReason(error), retry: () => void retry.current?.update(nextBinding, addAgain) });
       } finally {
         endMutation();
       }

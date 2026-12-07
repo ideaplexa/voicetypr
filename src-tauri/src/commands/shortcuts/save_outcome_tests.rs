@@ -358,3 +358,46 @@ fn a_primary_save_that_fails_after_another_save_wrote_it_leaves_the_file_as_inst
     );
     assert_eq!(on_disk["recording_mode"], serde_json::json!("toggle"));
 }
+
+/// As above, but the file stays unwritable for the rollback's own save too:
+/// once writes work again the file still ends up with what the engine runs.
+#[cfg(unix)]
+#[test]
+fn a_rollback_whose_own_save_fails_still_reaches_the_file() {
+    use crate::trigger::policy::BEFORE_COMMIT_SAVE;
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    rebuild_engine_bindings(app.handle());
+    let installed_before = installed(&app);
+
+    let foreign = app.handle().clone();
+    let root = dir.path().to_path_buf();
+    BEFORE_COMMIT_SAVE.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            foreign.store("settings").unwrap().save().unwrap();
+            fail_saves(&root, true);
+        }))
+    });
+    let result = save_primary_recording_shortcut(
+        app.handle(),
+        &primary("CommandOrControl+Shift+K", PrimaryShortcutMode::Hold),
+    );
+    fail_saves(dir.path(), false);
+    assert_eq!(result.unwrap_err(), NOT_SAVED);
+    assert_eq!(installed(&app), installed_before);
+
+    let on_disk = || -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(dir.path().join("settings")).unwrap()).unwrap()
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while on_disk()["hotkey"] != serde_json::json!("CommandOrControl+Shift+Space")
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(
+        on_disk()["hotkey"],
+        serde_json::json!("CommandOrControl+Shift+Space")
+    );
+    assert_eq!(on_disk()["recording_mode"], serde_json::json!("toggle"));
+}

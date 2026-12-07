@@ -254,6 +254,54 @@ describe("ShortcutsSection", () => {
     ]);
   });
 
+  it("says an edited row was removed elsewhere instead of reporting it saved, and adds it again on request", async () => {
+    const user = userEvent.setup();
+    const copy = {
+      id: "copy-binding",
+      action: "copy_last_transcription",
+      shortcut: "Alt+C",
+      trigger: "pressed",
+      enabled: true,
+      allow_risky_combo: false,
+    } as const;
+    let stored: ShortcutSettings = { bindings: [copy] };
+    arrangeInvoke(stored, (submitted) => submitted);
+    const base = vi.mocked(invoke).getMockImplementation();
+    vi.mocked(invoke).mockImplementation((command: string, args?: InvokeArgs) => {
+      if (command === "get_shortcut_settings") return Promise.resolve(stored);
+      if (command === "update_shortcut_settings") {
+        const { settings, expected } = args as unknown as { settings: ShortcutSettings; expected: ShortcutSettings };
+        if (JSON.stringify(expected.bindings) !== JSON.stringify(stored.bindings)) {
+          return Promise.reject("Your shortcuts changed since this list was loaded, so this change wasn't saved.");
+        }
+        stored = settings;
+        return Promise.resolve(stored);
+      }
+      return base?.(command, args) ?? Promise.resolve(undefined);
+    });
+
+    render(<ShortcutsSection />);
+    const copyRow = await screen.findByRole("group", { name: "Copy Last Transcription" });
+    // Another window removes the row while it is being edited.
+    stored = { bindings: [] };
+    await user.click(within(copyRow).getByRole("button", { name: "Edit" }));
+    await user.keyboard("{Alt>}{Shift>}c{/Shift}{/Alt}");
+    await user.click(within(copyRow).getByRole("button", { name: "Save" }));
+    const changed = await screen.findByRole("alert");
+    expect(changed).toHaveTextContent("Your shortcuts changed since this list was loaded");
+
+    await user.click(within(changed).getByRole("button", { name: "Try again" }));
+    const removed = await screen.findByText("This shortcut was removed in another window, so this change wasn't saved.");
+    expect(stored.bindings).toEqual([]);
+    expect(toast.success).not.toHaveBeenCalled();
+
+    await user.click(within(screen.getByRole("alert")).getByRole("button", { name: "Add it again" }));
+    await waitFor(() => expect(removed).not.toBeInTheDocument());
+    expect(stored.bindings).toEqual([
+      expect.objectContaining({ action: "copy_last_transcription", shortcut: "Alt+Shift+C" }),
+    ]);
+  });
+
   it("keeps a save that couldn't be written on screen with its reason until it's tried again", async () => {
     const user = userEvent.setup();
     let failing = true;
