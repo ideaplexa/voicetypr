@@ -53,9 +53,10 @@ fn secure_set_optional(
 
 /// Saves a password found in an older settings format only if none is saved
 /// yet, so a password another process saved meanwhile is kept. Returns the
-/// password now saved.
+/// password now saved. Runs on the main thread at startup, so it doesn't wait
+/// for another process: a busy store leaves the old record for next launch.
 fn migrate_password(app: &AppHandle, key: &str, legacy: &str) -> Result<Option<String>, String> {
-    crate::secure_store::secure_update(app, key, |current| {
+    crate::secure_store::secure_update_without_waiting(app, key, |current| {
         current.or_else(|| (!legacy.is_empty()).then(|| legacy.to_string()))
     })
 }
@@ -1737,6 +1738,9 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();
     let mut migrated_legacy_secret = false;
+    // Saving the settings drops plaintext passwords from them, so it waits
+    // until every one of them is in secure storage.
+    let mut migration_failed = false;
 
     match secure_get_optional(app, SHARING_PASSWORD_KEY) {
         Ok(Some(stored_password)) => {
@@ -1756,6 +1760,7 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
                     migrated_legacy_secret = true;
                 }
                 Err(error) => {
+                    migration_failed = true;
                     log::warn!(
                         "🔧 [REMOTE] Failed to migrate sharing password to secure store: {}",
                         error
@@ -1774,6 +1779,11 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
         }
         Ok(None) => {}
         Err(error) => {
+            migration_failed |= settings
+                .server_config
+                .password
+                .as_ref()
+                .is_some_and(|p| !p.is_empty());
             log::warn!(
                 "🔧 [REMOTE] Failed to read sharing password from secure store: {}",
                 error
@@ -1836,6 +1846,7 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
                         migrated_legacy_secret = true;
                     }
                     Err(error) => {
+                        migration_failed = true;
                         log::warn!(
                             "🔧 [REMOTE] Failed to migrate password for saved connection '{}': {}",
                             connection.id,
@@ -1853,6 +1864,7 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
             }
             Ok(None) => {}
             Err(error) => {
+                migration_failed |= connection.password.as_ref().is_some_and(|p| !p.is_empty());
                 log::warn!(
                     "🔧 [REMOTE] Failed to read password for saved connection '{}': {}",
                     connection.id,
@@ -1863,7 +1875,7 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
     }
 
     normalize_loaded_active_remote_status(&mut settings);
-    if migrated_legacy_secret {
+    if migrated_legacy_secret && !migration_failed {
         let _ = save_remote_settings(app, &settings);
     }
 

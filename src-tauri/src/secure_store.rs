@@ -184,9 +184,17 @@ fn change<R: Runtime, T>(
     app: &AppHandle<R>,
     apply: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<T, String>,
 ) -> Result<T, String> {
+    change_within(app, LOCK_WAIT, apply)
+}
+
+fn change_within<R: Runtime, T>(
+    app: &AppHandle<R>,
+    wait: std::time::Duration,
+    apply: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<T, String>,
+) -> Result<T, String> {
     let path = store_path(app)?;
     off_the_runtime(|| {
-        let _lock = crate::store_lock::acquire_blocking(&path, LOCK_WAIT, BUSY)?;
+        let _lock = crate::store_lock::acquire_blocking(&path, wait, BUSY)?;
         let mut entries = read_store_file(&path)?.unwrap_or_default();
         let applied = apply(&mut entries)?;
         let bytes = serde_json::to_vec_pretty(&entries)
@@ -215,9 +223,28 @@ pub fn secure_update<R: Runtime>(
     key: &str,
     next: impl FnOnce(Option<String>) -> Option<String>,
 ) -> Result<Option<String>, String> {
+    update_within(app, key, LOCK_WAIT, next)
+}
+
+/// [`secure_update`] that fails as [`BUSY`] at once instead of waiting while
+/// another process is changing the file, for work on the main thread.
+pub(crate) fn secure_update_without_waiting<R: Runtime>(
+    app: &AppHandle<R>,
+    key: &str,
+    next: impl FnOnce(Option<String>) -> Option<String>,
+) -> Result<Option<String>, String> {
+    update_within(app, key, std::time::Duration::ZERO, next)
+}
+
+fn update_within<R: Runtime>(
+    app: &AppHandle<R>,
+    key: &str,
+    wait: std::time::Duration,
+    next: impl FnOnce(Option<String>) -> Option<String>,
+) -> Result<Option<String>, String> {
     #[cfg(target_os = "windows")]
     windows_identity::ensure_persisted(key)?;
-    change(app, |entries| {
+    change_within(app, wait, |entries| {
         let current = decrypt_raw_entry(key, entries.get(key))?;
         let saved = next(current);
         match &saved {
@@ -240,10 +267,30 @@ pub fn secure_update<R: Runtime>(
 fn read_store_file(
     path: &Path,
 ) -> Result<Option<serde_json::Map<String, serde_json::Value>>, String> {
+    read_store(path).map_err(|(_, error)| error)
+}
+
+/// Why a saved value couldn't be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadFailure {
+    /// The file couldn't be read just now; a later read may succeed.
+    Unavailable,
+    /// The file or the entry is damaged, and stays so until it is replaced.
+    Damaged,
+}
+
+type StoreMap = serde_json::Map<String, serde_json::Value>;
+
+fn read_store(path: &Path) -> Result<Option<StoreMap>, (ReadFailure, String)> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("Secure store file could not be read: {}", e)),
+        Err(e) => {
+            return Err((
+                ReadFailure::Unavailable,
+                format!("Secure store file could not be read: {}", e),
+            ))
+        }
     };
     serde_json::from_slice(&bytes).map(Some).map_err(|e| {
         // serde_json errors can embed the unexpected payload for scalar
@@ -255,7 +302,10 @@ fn read_store_file(
             e.line(),
             e.column()
         );
-        "Secure store file could not be read (it may be corrupted)".to_string()
+        (
+            ReadFailure::Damaged,
+            "Secure store file could not be read (it may be corrupted)".to_string(),
+        )
     })
 }
 
@@ -300,11 +350,29 @@ fn decrypt_raw_entry(key: &str, raw: Option<&serde_json::Value>) -> Result<Optio
 /// removed is seen at once. Writes replace the file atomically, so a read sees
 /// it before or after a change, never part of one.
 pub fn secure_get<R: Runtime>(app: &AppHandle<R>, key: &str) -> Result<Option<String>, String> {
-    let path = store_path(app)?;
-    match read_store_file(&path)? {
+    read_entry(app, key).map_err(|(_, error)| error)
+}
+
+/// [`secure_get`] that tells a file that couldn't be read just now from a
+/// damaged one.
+pub(crate) fn secure_read<R: Runtime>(
+    app: &AppHandle<R>,
+    key: &str,
+) -> Result<Option<String>, ReadFailure> {
+    read_entry(app, key).map_err(|(failure, _)| failure)
+}
+
+fn read_entry<R: Runtime>(
+    app: &AppHandle<R>,
+    key: &str,
+) -> Result<Option<String>, (ReadFailure, String)> {
+    let path = store_path(app).map_err(|error| (ReadFailure::Unavailable, error))?;
+    match read_store(&path)? {
         // No file yet: fresh installation, nothing stored.
         None => Ok(None),
-        Some(disk) => decrypt_raw_entry(key, disk.get(key)),
+        Some(disk) => {
+            decrypt_raw_entry(key, disk.get(key)).map_err(|error| (ReadFailure::Damaged, error))
+        }
     }
 }
 
@@ -548,13 +616,22 @@ mod tests {
             }
             "clock-recovers" => {
                 let path = dir.join(SECURE_STORE_FILE);
-                let good = fs::read(&path).unwrap();
-                fs::write(&path, b"{ not json").unwrap();
+                let aside = dir.join("aside");
+                fs::rename(&path, &aside).unwrap();
+                fs::create_dir(&path).unwrap();
                 crate::license::trial_clock::observe(app.handle());
                 assert!(crate::license::trial_clock::is_untrusted());
-                fs::write(&path, good).unwrap();
+                fs::remove_dir(&path).unwrap();
+                fs::rename(&aside, &path).unwrap();
                 crate::license::trial_clock::observe(app.handle());
                 assert!(!crate::license::trial_clock::is_untrusted());
+            }
+            "clock-damaged" => {
+                crate::license::trial_clock::observe(app.handle());
+                assert!(crate::license::trial_clock::is_untrusted());
+                secure_delete(app.handle(), "trial_clock_latest").unwrap();
+                crate::license::trial_clock::observe(app.handle());
+                assert!(crate::license::trial_clock::is_untrusted());
             }
             "held" => {
                 assert_eq!(secure_delete(app.handle(), "license").unwrap_err(), BUSY);
@@ -639,6 +716,30 @@ mod tests {
             secure_get(gui.handle(), "trial_clock_latest").unwrap(),
             Some(cli_saw.to_string())
         );
+    }
+
+    #[test]
+    fn a_damaged_trial_clock_stays_untrusted_after_its_entry_is_removed() {
+        initialize_encryption_key().unwrap();
+        let dir = TempDir::new().unwrap();
+        write_store_file(
+            &dir,
+            &serde_json::json!({"trial_clock_latest": "not encrypted"}),
+        );
+
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "secure_store::tests::second_process",
+                "--exact",
+                "--test-threads=1",
+            ])
+            .env(CHILD_DIR, dir.path())
+            .env(CHILD_ROLE, "clock-damaged")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 
     #[test]

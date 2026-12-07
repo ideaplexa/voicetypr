@@ -3,6 +3,7 @@
 //! storage, so moving the clock back cannot extend a trial: an earlier clock
 //! needs a fresh license check instead.
 use crate::license::{LicenseState, LicenseStatus};
+use crate::secure_store::ReadFailure;
 use chrono::{DateTime, Utc};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Mutex;
@@ -15,8 +16,8 @@ const PERSIST_EVERY_SECS: i64 = 60;
 
 static LATEST: AtomicI64 = AtomicI64::new(i64::MIN);
 static PERSISTED: AtomicI64 = AtomicI64::new(i64::MIN);
-static LOADED: AtomicBool = AtomicBool::new(false);
-/// The saved latest time could not be read: trials wait for an online check.
+/// The saved latest time is damaged or isn't a time: trials wait for an
+/// online check.
 static UNREADABLE: AtomicBool = AtomicBool::new(false);
 /// The last read of the saved time failed: another process may have saved a
 /// later time, so trials wait until a read succeeds or an online check.
@@ -92,7 +93,6 @@ fn rebase_to<R: Runtime>(app: &AppHandle<R>, deadline: i64, days_left: i32) {
         .timestamp()
         .max(server_floor(deadline, i64::from(days_left)));
     LATEST.store(latest, Ordering::SeqCst);
-    LOADED.store(true, Ordering::SeqCst);
     if crate::secure_store::secure_set(app, KEY, &latest.to_string()).is_ok() {
         PERSISTED.store(latest, Ordering::SeqCst);
         UNREADABLE.store(false, Ordering::SeqCst);
@@ -115,10 +115,10 @@ pub(crate) fn observe_at<R: Runtime>(app: &AppHandle<R>, now: i64) {
     let Ok(_update) = UPDATE.lock() else {
         return;
     };
-    LOADED.store(true, Ordering::SeqCst);
-    match crate::secure_store::secure_get(app, KEY) {
+    match crate::secure_store::secure_read(app, KEY) {
         Ok(saved) => saw(saved.as_deref(), true),
-        Err(_) => READ_FAILED.store(true, Ordering::SeqCst),
+        Err(ReadFailure::Unavailable) => READ_FAILED.store(true, Ordering::SeqCst),
+        Err(ReadFailure::Damaged) => UNREADABLE.store(true, Ordering::SeqCst),
     }
     LATEST.fetch_max(now, Ordering::SeqCst);
     if now
