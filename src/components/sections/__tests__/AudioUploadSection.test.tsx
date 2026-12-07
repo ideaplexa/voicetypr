@@ -130,6 +130,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
         filePath: "/audio/meeting.mp3",
         modelName: "base.en",
         modelEngine: "whisper",
+        jobId: expect.any(String),
       });
 
       // Success is reflected by rendering the result text
@@ -162,7 +163,9 @@ describe("AudioUploadSection - Essential User Flows", () => {
       await user.click(await screen.findByRole("button", { name: "Cancel" }));
 
       expect(await screen.findByText(/Transcription cancelled/)).toBeInTheDocument();
-      expect(invoke).toHaveBeenCalledWith("cancel_file_transcription");
+      expect(invoke).toHaveBeenCalledWith("cancel_file_transcription", {
+        jobId: expect.any(String),
+      });
       expect(invoke).not.toHaveBeenCalledWith("save_transcription", expect.anything());
       expect(toast.error).not.toHaveBeenCalled();
       expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
@@ -238,6 +241,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
       await waitFor(() =>
         expect(invoke).toHaveBeenCalledWith("diarize_audio_file", {
           filePath: "/audio/interview.wav",
+          jobId: expect.any(String),
         }),
       );
       await user.click(await screen.findByRole("button", { name: "Cancel" }));
@@ -300,6 +304,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
 
       expect(invoke).toHaveBeenCalledWith("diarize_audio_file", {
         filePath: "/audio/interview.wav",
+        jobId: expect.any(String),
       });
       expect(screen.getByText("Speaker timeline")).toBeInTheDocument();
       expect(screen.getByText("0:00–0:02")).toBeInTheDocument();
@@ -480,6 +485,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
         filePath: "/audio/remote-file.mp3",
         modelName: "",
         modelEngine: null,
+        jobId: expect.any(String),
       });
     });
 

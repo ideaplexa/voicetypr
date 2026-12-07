@@ -10,6 +10,10 @@ pub const FILE_TRANSCRIPTION_CANCELLED: &str = "File transcription cancelled";
 
 pub(crate) struct FileTranscriptionCancel {
     current: Mutex<Option<CancellationToken>>,
+    /// The dialog's last cancelled upload. Its stages (transcription, then
+    /// speaker labels) are separate jobs, so a Cancel landing between them
+    /// still reaches the next one.
+    cancelled_upload: Mutex<Option<String>>,
 }
 
 pub(crate) static FILE_TRANSCRIPTION: FileTranscriptionCancel = FileTranscriptionCancel::new();
@@ -18,15 +22,41 @@ impl FileTranscriptionCancel {
     pub(crate) const fn new() -> Self {
         Self {
             current: Mutex::new(None),
+            cancelled_upload: Mutex::new(None),
         }
     }
 
-    /// Starts a file job with a fresh token; the job stops being cancellable
-    /// when the returned handle drops.
+    #[cfg(test)]
     pub(crate) fn begin(&self) -> FileJob<'_> {
+        self.begin_for(None)
+    }
+
+    /// Starts a file job with a fresh token; the job stops being cancellable
+    /// when the returned handle drops. A stage of the dialog's `upload` that
+    /// was already cancelled starts cancelled.
+    pub(crate) fn begin_for(&self, upload: Option<&str>) -> FileJob<'_> {
         let token = CancellationToken::new();
+        if upload.is_some() && self.cancelled_upload().as_deref() == upload {
+            token.cancel();
+        }
         *self.lock() = Some(token.clone());
         FileJob { owner: self, token }
+    }
+
+    /// Cancels the dialog's `upload`: its running stage, and any it starts
+    /// later. `false` when there was nothing to cancel.
+    pub(crate) fn cancel_upload(&self, upload: Option<String>) -> bool {
+        let recorded = upload.is_some();
+        if recorded {
+            *self.cancelled_upload() = upload;
+        }
+        self.cancel().is_some() || recorded
+    }
+
+    fn cancelled_upload(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.cancelled_upload
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
     }
 
     /// Cancels the running file job, if any, and returns its token.
@@ -116,19 +146,20 @@ pub(crate) async fn writing_until_cancelled<F: std::future::Future>(
 /// their next check; the GPU sidecar is stopped only if it is serving this
 /// job, never a dictation.
 #[tauri::command]
-pub fn cancel_file_transcription(app: tauri::AppHandle) -> bool {
-    let Some(token) = FILE_TRANSCRIPTION.cancel() else {
+pub fn cancel_file_transcription(app: tauri::AppHandle, job_id: Option<String>) -> bool {
+    let running = FILE_TRANSCRIPTION.lock().clone();
+    if !FILE_TRANSCRIPTION.cancel_upload(job_id) {
         return false;
-    };
+    }
     log::info!("File transcription cancel requested");
     #[cfg(target_os = "windows")]
-    {
+    if let Some(token) = running {
         use tauri::Manager;
         app.state::<crate::whisper::gpu_sidecar::GpuSidecarClient>()
             .abort_request(&token.as_arc());
     }
     #[cfg(not(target_os = "windows"))]
-    let _ = (app, token);
+    let _ = (app, running);
     true
 }
 
@@ -184,6 +215,19 @@ mod tests {
         assert!(second.token().is_cancelled());
         drop(second);
         assert!(jobs.cancel().is_none());
+    }
+
+    #[test]
+    fn a_cancel_between_an_uploads_stages_reaches_its_next_stage_only() {
+        let jobs = FileTranscriptionCancel::new();
+        drop(jobs.begin_for(Some("upload-1")));
+
+        assert!(jobs.cancel_upload(Some("upload-1".into())));
+
+        let labels = jobs.begin_for(Some("upload-1"));
+        assert!(labels.cancelled_by_user());
+        drop(labels);
+        assert!(!jobs.begin_for(Some("upload-2")).token().is_cancelled());
     }
 
     /// A stand-in Polish: waits on a gate that never opens, and stops at

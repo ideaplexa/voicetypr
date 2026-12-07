@@ -8066,8 +8066,9 @@ pub async fn transcribe_audio_file(
     file_path: String,
     model_name: String,
     model_engine: Option<String>,
+    job_id: Option<String>,
 ) -> Result<UploadTranscription, String> {
-    let job = super::file_transcription_cancel::FILE_TRANSCRIPTION.begin();
+    let job = super::file_transcription_cancel::FILE_TRANSCRIPTION.begin_for(job_id.as_deref());
     let result = transcribe_audio_file_impl(
         app,
         file_path,
@@ -8601,15 +8602,20 @@ pub(crate) async fn transcribe_audio_file_impl(
 pub async fn diarize_audio_file(
     app: AppHandle,
     file_path: String,
+    job_id: Option<String>,
 ) -> Result<Vec<UploadDiarizationSegment>, String> {
+    // Cancellable from the dialog like the transcription before it, from
+    // before its first wait.
+    let job = super::file_transcription_cancel::FILE_TRANSCRIPTION.begin_for(job_id.as_deref());
     validate_recording_requirements(&app).await?;
+    if job.cancelled_by_user() {
+        return Err(FILE_TRANSCRIPTION_CANCELLED.into());
+    }
 
     let audio_path = std::path::PathBuf::from(&file_path);
     if !audio_path.exists() {
         return Err(format!("Audio file not found: {}", file_path));
     }
-    // Cancellable from the dialog like the transcription before it.
-    let job = super::file_transcription_cancel::FILE_TRANSCRIPTION.begin();
     let parakeet_manager = app.state::<ParakeetManager>();
     let diarized = parakeet_manager
         .diarize(&app, audio_path, job.token().as_arc())
