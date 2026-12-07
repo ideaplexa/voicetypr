@@ -12,6 +12,7 @@ vi.mock("sonner", () => ({
 }));
 
 import { invoke } from "@tauri-apps/api/core";
+import { emit } from "@tauri-apps/api/event";
 import { LicenseProvider, useLicense } from "./LicenseContext";
 import { AccountSection } from "@/components/sections/AccountSection";
 
@@ -71,6 +72,63 @@ describe("LicenseContext", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("shows the licence another Voicetypr process changed without checking again", async () => {
+    vi.mocked(invoke).mockResolvedValue({ ...licensedStatus, verification_state: "offline_grace" });
+    render(
+      <LicenseProvider>
+        <RevalidationProbe />
+      </LicenseProvider>,
+    );
+    await screen.findByText("offline_grace");
+
+    await emit("license-status-changed", { ...licensedStatus, verification_state: "verified" });
+
+    await screen.findByText("verified");
+    expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "check_license_status")).toHaveLength(1);
+  });
+
+  it("marks the shown licence as unchecked when a recheck fails", async () => {
+    vi.mocked(invoke).mockResolvedValue(licensedStatus);
+    function FailedProbe() {
+      const { checkFailed, revalidateLicense } = useLicense();
+      return (
+        <button type="button" onClick={revalidateLicense}>
+          {checkFailed ? "check failed" : "checked"}
+        </button>
+      );
+    }
+    render(
+      <LicenseProvider>
+        <FailedProbe />
+      </LicenseProvider>,
+    );
+    await screen.findByRole("button", { name: "checked" });
+    vi.mocked(invoke).mockRejectedValue("Voicetypr couldn't read its saved license details. Restart Voicetypr and try again.");
+
+    fireEvent.click(screen.getByRole("button", { name: "checked" }));
+
+    await screen.findByRole("button", { name: "check failed" });
+  });
+
+  it("keeps a recheck that finishes after a pushed result as the newest", async () => {
+    vi.mocked(invoke).mockResolvedValue(licensedStatus);
+    render(
+      <LicenseProvider>
+        <LoadingProbe />
+      </LicenseProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("license-loading")).toHaveTextContent("false"));
+    const pending = createDeferred<LicenseStatus>();
+    vi.mocked(invoke).mockImplementation(() => pending.promise);
+    fireEvent.click(screen.getByRole("button", { name: "Revalidate" }));
+    await waitFor(() => expect(screen.getByTestId("license-loading")).toHaveTextContent("true"));
+
+    await emit("license-status-changed", null);
+    pending.resolve(licensedStatus);
+
+    await waitFor(() => expect(screen.getByTestId("license-loading")).toHaveTextContent("false"));
   });
 
   it("allows re-entering an existing key after an unreadable saved license without a reset", async () => {

@@ -263,7 +263,7 @@ enum AutoSaveMessage {
 
 /// Writes `bytes` to a sibling temp file, syncs it, then renames it over `path`,
 /// so a crash or failed write never leaves `path` truncated or half-written.
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
     // A symlinked store keeps its link: the target is replaced, as fs::write did,

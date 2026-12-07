@@ -15,6 +15,7 @@ import { getErrorMessage } from "@/utils/error";
 import { createLogger } from "@/lib/logger";
 import { TRIAL_NOTICE_VERSION } from "@/lib/trial-notice";
 import { isMacOS } from "@/lib/platform";
+import { useTauriEvent } from "@/hooks/useTauriEvent";
 
 const log = createLogger("license");
 const LICENSE_COMMAND_TIMEOUT_MS = 60_000;
@@ -157,6 +158,7 @@ export function LicenseProvider({ children }: { children: ReactNode }) {
       const licenseStatus = await withTimeout(invokePromise, LICENSE_COMMAND_TIMEOUT_MS);
       if (checkId !== latestCheckStatusId.current) return;
       setStatus(licenseStatus);
+      setCheckFailed(false);
 
       if (licenseStatus.verification_state === "verified") {
         toast.success("License verified");
@@ -165,6 +167,7 @@ export function LicenseProvider({ children }: { children: ReactNode }) {
       }
     } catch (error: unknown) {
       if (checkId !== latestCheckStatusId.current) return;
+      setCheckFailed(true);
       const message = getErrorMessage(error, "Failed to revalidate license");
       log.error("Failed to revalidate license:", error);
       toast.error(message);
@@ -234,6 +237,19 @@ export function LicenseProvider({ children }: { children: ReactNode }) {
   }, [checkStatus]);
 
   // Check license status on mount
+  // The CLI shares the licence cache. When it changes it the backend checks
+  // again and sends the result here; null means that check failed.
+  useTauriEvent<LicenseStatus | null>("license-status-changed", (next) => {
+    // A command still running finishes after this check (they queue on one
+    // backend lock), so its result, applied later, stays the newest.
+    if (next) {
+      setStatus(next);
+      setCheckFailed(false);
+    } else {
+      setCheckFailed(true);
+    }
+  });
+
   useEffect(() => {
     log.debug("LicenseProvider mounted, checking status...");
     void (async () => {

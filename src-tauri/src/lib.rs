@@ -778,10 +778,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
             // Force a fresh online check while preserving the last successful
             // validation timestamp that anchors paid offline grace.
-            {
-                use crate::simple_cache;
-                let _ = simple_cache::LicenseCache::open(app.app_handle()).remove("license_status");
-            }
+            crate::commands::license::check_online_first();
+            crate::commands::license::follow_other_processes(app.app_handle().clone());
 
             // Initialize whisper manager
             let models_dir = app.path().app_data_dir()?.join("models");
