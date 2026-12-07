@@ -1,0 +1,14 @@
+[package]
+name = "hands-free-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Throwaway spike (VOIC-29 / MOI-1292). Not part of the app workspace.
+[workspace]
+
+[dependencies]
+sherpa-rs = { version = "=0.6.8", default-features = false, features = ["download-binaries"] }
+rtrb = "0.3"
+hound = "3.5"
+libc = "0.2"
