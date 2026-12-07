@@ -83,6 +83,8 @@ const sendSkipped = {
   focus_changed:'Not sent · another window is in front',
   not_watching:"Not sent · can't tell if you typed",
   key_failed:'Enter may not have gone through',
+  terminal:"Not sent · it's a terminal",
+  unknown_app:"Not sent · couldn't tell the app",
 } satisfies Record<SendSkippedReason,string>;
 export function noteCard(e: DictationNote): FeedbackCard {
   const reasons = {timeout:'Pasted unpolished · Polish timed out',rate_limited:'Pasted unpolished · Polish rate limited',network:'Pasted unpolished · Polish unavailable offline',guard:'Pasted unpolished · Polish kept the original',changed_number:'Kept your words: Polish changed a number',changed_negation:'Kept your words: Polish changed the meaning',changed_language:'Kept your words: Polish switched language',error:'Pasted unpolished · Polish failed'} satisfies Record<PolishSkippedReason,string>;
@@ -96,7 +98,7 @@ export function noteCard(e: DictationNote): FeedbackCard {
     case 'gpu_fallback': return card(e.kind,'GPU unavailable · using the CPU');
     case 'polish_skipped': return card(e.kind,reasons[e.reason]);
     case 'command_skipped': return card(e.kind,`Didn't delete · ${commandSkipped[e.reason]}`);
-    case 'send_skipped': return card(e.kind,sendSkipped[e.reason]);
+    case 'send_skipped': return card(e.kind,sendSkipped[e.reason],e.reason === 'terminal' ? 'Turn on Enter for it in Polish' : '');
     case 'parakeet_preparing': return {...card(`${e.kind}:${e.generation}`,'Preparing Parakeet','One-time setup after a macOS update. About a minute. Your recording is safe.',null),liveGeneration:e.generation};
   }
 }

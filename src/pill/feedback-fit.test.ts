@@ -29,7 +29,7 @@ function width(c: FeedbackCard): number {
   return w;
 }
 const all = <K extends string>(keys: Record<K,true>) => Object.keys(keys) as K[];
-const sendReasons = all<SendSkippedReason>({typed_since:true,focus_changed:true,not_watching:true,key_failed:true});
+const sendReasons = all<SendSkippedReason>({typed_since:true,focus_changed:true,not_watching:true,key_failed:true,terminal:true,unknown_app:true});
 const commandReasons = all<CommandSkippedReason>({nothing_to_delete:true,typed_since:true,focus_changed:true,too_late:true,not_watching:true});
 const polishReasons = all<PolishSkippedReason>({timeout:true,rate_limited:true,network:true,guard:true,changed_number:true,changed_negation:true,changed_language:true,error:true});
 const blockedKinds = all<BlockedKind>({license_check_failed:true,license_verify_required:true,trial_ended:true,trial_not_started:true,no_engine:true,cloud_key_missing:true,cloud_key_rejected:true,soniox_storage_full:true,mic_permission_denied:true,mic_missing:true,mic_busy:true,accessibility_off:true,starting_up:true});

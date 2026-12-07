@@ -11,6 +11,11 @@
 //! no key was pressed since. Those are checked again immediately before the
 //! key. A terminal gets Enter only from a row naming it. When Enter was due
 //! after a good paste but not pressed, the pill says why.
+//!
+//! The "dictate and send" shortcut marks the take it starts: that take asks
+//! for Enter in its app whatever the rows say, with two exceptions the pill
+//! reports: a terminal without a row asking for Enter, and a take whose start
+//! app is unknown.
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -31,6 +36,8 @@ pub(crate) enum SendRequest {
     Enter {
         app_name: String,
     },
+    /// Asked for with the shortcut, but refused before the paste for this reason.
+    Refused(SendSkipped),
 }
 
 /// Why Enter was not pressed after a paste that asked for it. Shown in the pill.
@@ -45,6 +52,31 @@ pub enum SendSkipped {
     NotWatching,
     /// Secure Input, an open menu, a held modifier or the system refused the key.
     KeyFailed,
+    /// "Dictate and send" in a terminal without a row asking for Enter.
+    Terminal,
+    /// "Dictate and send" for a take whose start app is unknown.
+    UnknownApp,
+}
+
+/// Takes the "dictate and send" shortcut started, by recording generation.
+static SEND_TAKES: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// Mark the take that the "dictate and send" shortcut started.
+pub(crate) fn mark_send_take(generation: u64) {
+    let mut takes = SEND_TAKES.lock().unwrap_or_else(|e| e.into_inner());
+    takes.retain(|take| *take != generation);
+    takes.push(generation);
+    if takes.len() > PINNED_KEPT {
+        takes.remove(0);
+    }
+}
+
+/// Whether the shortcut started this take; the mark is used up.
+fn take_send_mark(generation: u64) -> bool {
+    let mut takes = SEND_TAKES.lock().unwrap_or_else(|e| e.into_inner());
+    let marked = takes.contains(&generation);
+    takes.retain(|take| *take != generation);
+    marked
 }
 
 /// What a take pinned at its start: its app and the Enter rows of that moment.
@@ -85,24 +117,41 @@ fn pin(take: PinnedTake) {
 
 /// What the take asks for at its own delivery. The pin is used up.
 pub(crate) fn for_take(generation: u64) -> SendRequest {
+    let send_take = take_send_mark(generation);
     let pinned = {
         let mut pinned = PINNED.lock().unwrap_or_else(|e| e.into_inner());
         let index = pinned.iter().position(|take| take.generation == generation);
         index.map(|index| pinned.remove(index))
     };
-    let Some(take) = pinned else {
-        return SendRequest::Never;
+    decide(pinned, send_take)
+}
+
+/// `send_take`: the "dictate and send" shortcut started the take.
+fn decide(pinned: Option<PinnedTake>, send_take: bool) -> SendRequest {
+    let Some(take) = pinned.filter(|take| take.app.app_name.is_some()) else {
+        return if send_take {
+            SendRequest::Refused(SendSkipped::UnknownApp)
+        } else {
+            SendRequest::Never
+        };
     };
     let settings = WritingSettings {
         app_formatting_rules: take.rules,
         ..WritingSettings::default()
     };
-    match take.app.app_name.as_deref() {
-        Some(app_name) if app_wants_enter(&settings, Some(&take.app)) => SendRequest::Enter {
-            app_name: app_name.to_string(),
-        },
-        _ => SendRequest::Never,
+    let enter = SendRequest::Enter {
+        app_name: take.app.app_name.clone().unwrap_or_default(),
+    };
+    if app_wants_enter(&settings, Some(&take.app)) {
+        return enter;
     }
+    if !send_take {
+        return SendRequest::Never;
+    }
+    if crate::writing::classify(&take.app) == AppCategory::Terminal {
+        return SendRequest::Refused(SendSkipped::Terminal);
+    }
+    enter
 }
 
 /// Whether the rows ask for Enter in this app. The most specific row decides,
@@ -532,6 +581,46 @@ mod tests {
         );
         assert_eq!(for_take(9_001), SendRequest::Never);
         assert_eq!(for_take(9_003), SendRequest::Never);
+    }
+
+    fn pinned(name: &str, rules: Vec<AppFormattingRule>) -> Option<PinnedTake> {
+        Some(PinnedTake {
+            generation: 1,
+            app: app(name),
+            rules,
+        })
+    }
+
+    #[test]
+    fn dictate_and_send_sends_in_any_app_but_a_terminal_without_a_row_for_it() {
+        let enter = |name: &str| SendRequest::Enter {
+            app_name: name.into(),
+        };
+        assert_eq!(decide(pinned("Slack", vec![]), true), enter("Slack"));
+        assert_eq!(decide(pinned("Slack", vec![]), false), SendRequest::Never);
+        for terminal in ["Terminal", "Ghostty"] {
+            assert_eq!(
+                decide(pinned(terminal, vec![]), true),
+                SendRequest::Refused(SendSkipped::Terminal)
+            );
+        }
+        assert_eq!(
+            decide(pinned("Ghostty", vec![rule("Ghostty", false, true)]), true),
+            enter("Ghostty")
+        );
+        assert_eq!(
+            decide(None, true),
+            SendRequest::Refused(SendSkipped::UnknownApp)
+        );
+        assert_eq!(decide(None, false), SendRequest::Never);
+    }
+
+    #[test]
+    fn a_send_mark_belongs_to_its_own_take_and_is_used_once() {
+        mark_send_take(9_101);
+        assert!(!take_send_mark(9_102));
+        assert!(take_send_mark(9_101));
+        assert!(!take_send_mark(9_101));
     }
 
     #[test]

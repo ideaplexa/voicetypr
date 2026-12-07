@@ -567,8 +567,11 @@ fn insert_via_clipboard(
     {
         crate::insertion::voice_keys::remember_insertion(before_paste);
     }
-    let sent = match (&before_paste, app_handle.as_ref()) {
-        (Some(before), Some(app)) => {
+    let sent = match (&send_request, &before_paste, app_handle.as_ref()) {
+        (SendRequest::Refused(reason), _, _) => {
+            (outcome == PasteOutcome::Pasted).then_some(Err(*reason))
+        }
+        (_, Some(before), Some(app)) => {
             press_enter_after_paste(app, outcome, wants_enter, in_take_app, before, &current)
         }
         _ => None,
