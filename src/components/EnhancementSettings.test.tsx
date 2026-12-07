@@ -5,8 +5,8 @@ import { EnhancementSettings } from "@/components/EnhancementSettings";
 import { defaultWritingSettings } from "@/types/writing";
 
 const rules = [
-  { app_name: "Slack", preset: "Message", enabled: true },
-  { app_name: "Cursor", preset: "Code", enabled: false },
+  { app_name: "Slack", preset: "Message", enabled: true, press_enter: false },
+  { app_name: "Cursor", preset: "Code", enabled: false, press_enter: true },
 ] as const;
 
 function renderStyles(disabled = false) {
@@ -26,7 +26,8 @@ it("renders each app's name, visible style, switch and delete button together in
     const enabled = screen.getByRole("switch", { name: `Enable ${rule.app_name} style` });
     const remove = screen.getByRole("button", { name: `Delete ${rule.app_name} style` });
     const row = name.parentElement!;
-    expect(row).toHaveClass("flex", "items-center", "rounded-[8px]", "bg-muted", "px-2.5", "py-2");
+    expect(row.parentElement).toHaveClass("rounded-[8px]", "bg-muted", "px-2.5", "py-2");
+    expect(row).toHaveClass("flex", "items-center");
     expect(row).not.toHaveClass("flex-wrap");
     expect(Array.from(row.children).filter((child) => child.getAttribute("aria-hidden") !== "true")).toEqual([name, style, enabled, remove]);
     expect(name).toHaveClass("min-w-0", "flex-1");
@@ -50,10 +51,30 @@ it("retains app editing, style selection, enable and delete behavior", async () 
   expect(change).toHaveBeenLastCalledWith({ app_formatting_rules: [rules[1]] });
 });
 
+it("shows each app's Enter after pasting under its row, off unless the user turned it on", () => {
+  renderStyles();
+  expect(screen.getByRole("switch", { name: "Press Enter after pasting in Slack" })).toHaveAttribute("aria-checked", "false");
+  expect(screen.getByRole("switch", { name: "Press Enter after pasting in Cursor" })).toHaveAttribute("aria-checked", "true");
+  expect(screen.getAllByText("Press Enter after pasting")).toHaveLength(2);
+});
+
+it("turns Enter after pasting on for one app without touching its style", async () => {
+  const change = renderStyles();
+  await userEvent.setup().click(screen.getByRole("switch", { name: "Press Enter after pasting in Slack" }));
+  expect(change).toHaveBeenLastCalledWith({ app_formatting_rules: [{ ...rules[0], press_enter: true }, rules[1]] });
+});
+
+it("adds a new app with Enter after pasting off", async () => {
+  const change = renderStyles();
+  await userEvent.setup().click(screen.getByRole("button", { name: "Add override" }));
+  expect(change).toHaveBeenLastCalledWith({ app_formatting_rules: [...rules, { app_name: "", preset: "CleanDictation", enabled: true, press_enter: false }] });
+});
+
 it("disables every app-rule control while settings are unavailable", () => {
   renderStyles(true);
   expect(screen.getByRole("textbox", { name: "App name 1" })).toBeDisabled();
   expect(screen.getByRole("combobox", { name: "Style for Slack" })).toBeDisabled();
   expect(screen.getByRole("switch", { name: "Enable Slack style" })).toHaveAttribute("aria-disabled", "true");
   expect(screen.getByRole("button", { name: "Delete Slack style" })).toBeDisabled();
+  expect(screen.getByRole("switch", { name: "Press Enter after pasting in Slack" })).toHaveAttribute("aria-disabled", "true");
 });

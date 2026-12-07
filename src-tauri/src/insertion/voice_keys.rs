@@ -68,10 +68,10 @@ impl From<String> for CommandError {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct Focus {
-    process_id: u64,
-    window_id: String,
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Focus {
+    pub(crate) process_id: u64,
+    pub(crate) window_id: String,
 }
 
 struct LastInsertion {
@@ -92,9 +92,10 @@ fn frontmost() -> Option<Focus> {
 }
 
 /// The front window and key-down count right before a paste.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct BeforePaste {
-    focus: Option<Focus>,
-    key_downs: u64,
+    pub(crate) focus: Option<Focus>,
+    pub(crate) key_downs: u64,
 }
 
 pub(crate) fn before_paste() -> BeforePaste {

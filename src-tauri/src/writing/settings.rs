@@ -91,8 +91,13 @@ pub struct Snippet {
 pub struct AppFormattingRule {
     pub app_name: String,
     pub preset: EnhancementPreset,
+    /// Whether `preset` applies. Enter after pasting does not depend on it.
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+    /// Press Enter once after a dictation pasted into this app, see
+    /// `insertion::send`. Off unless the user turned it on.
+    #[serde(default)]
+    pub press_enter: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -279,6 +284,7 @@ pub fn sanitize_writing_settings(settings: WritingSettings) -> WritingSettings {
                     app_name: app_name.to_string(),
                     preset: rule.preset,
                     enabled: rule.enabled,
+                    press_enter: rule.press_enter,
                 })
             })
             .collect(),
@@ -533,6 +539,7 @@ mod tests {
             app_name: "Editor".into(),
             preset: EnhancementPreset::Notes,
             enabled: true,
+            press_enter: false,
         });
         next.custom_words.push(CustomWord {
             phrase: "Beta".into(),
@@ -634,11 +641,13 @@ mod tests {
                     app_name: "  Slack  ".to_string(),
                     preset: EnhancementPreset::Message,
                     enabled: true,
+                    press_enter: false,
                 },
                 AppFormattingRule {
                     app_name: "   ".to_string(),
                     preset: EnhancementPreset::Writing,
                     enabled: true,
+                    press_enter: false,
                 },
             ],
             ..WritingSettings::default()

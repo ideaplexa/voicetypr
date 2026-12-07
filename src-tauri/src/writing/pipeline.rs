@@ -137,22 +137,29 @@ struct PipelineConfigInputs {
     ai_state: PipelineAiState,
 }
 
-fn matching_app_formatting_preset(
-    settings: &WritingSettings,
+/// The first of `rules` whose app name occurs in the active app's name,
+/// ignoring case. Styles and Enter after pasting both match apps this way.
+pub(crate) fn matching_app_rule<'a>(
+    rules: impl IntoIterator<Item = &'a AppFormattingRule>,
     active_app: Option<&ContextHint>,
-) -> Option<EnhancementPreset> {
+) -> Option<&'a AppFormattingRule> {
     let app_name = active_app?.app_name.as_deref()?.trim();
     if app_name.is_empty() {
         return None;
     }
 
     let normalized_app_name = app_name.to_ascii_lowercase();
-    let matched_rule = enabled_app_rules(settings).find(|rule| {
+    rules.into_iter().find(|rule| {
         let rule_app_name = rule.app_name.trim().to_ascii_lowercase();
-        normalized_app_name.contains(&rule_app_name)
-    })?;
+        !rule_app_name.is_empty() && normalized_app_name.contains(&rule_app_name)
+    })
+}
 
-    Some(matched_rule.preset)
+fn matching_app_formatting_preset(
+    settings: &WritingSettings,
+    active_app: Option<&ContextHint>,
+) -> Option<EnhancementPreset> {
+    matching_app_rule(enabled_app_rules(settings), active_app).map(|rule| rule.preset)
 }
 
 pub fn resolve_pipeline_config(
@@ -1273,6 +1280,7 @@ mod tests {
                 app_name: "slack".to_string(),
                 preset: EnhancementPreset::Message,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1559,11 +1567,13 @@ mod tests {
                     app_name: "slack".to_string(),
                     preset: EnhancementPreset::Message,
                     enabled: true,
+                    press_enter: false,
                 },
                 AppFormattingRule {
                     app_name: "slack".to_string(),
                     preset: EnhancementPreset::PersonalDictation,
                     enabled: true,
+                    press_enter: false,
                 },
             ],
             ..WritingSettings::default()
@@ -1604,6 +1614,7 @@ mod tests {
                 app_name: "cursor".to_string(),
                 preset: EnhancementPreset::Code,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1633,11 +1644,13 @@ mod tests {
                     app_name: "slack".to_string(),
                     preset: EnhancementPreset::Message,
                     enabled: false,
+                    press_enter: false,
                 },
                 AppFormattingRule {
                     app_name: "mail".to_string(),
                     preset: EnhancementPreset::Writing,
                     enabled: true,
+                    press_enter: false,
                 },
             ],
             ..WritingSettings::default()
@@ -1667,6 +1680,7 @@ mod tests {
                 app_name: "slack".to_string(),
                 preset: EnhancementPreset::Message,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1695,6 +1709,7 @@ mod tests {
                 app_name: "notes".to_string(),
                 preset: EnhancementPreset::PersonalDictation,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1723,6 +1738,7 @@ mod tests {
                 app_name: "slack".to_string(),
                 preset: EnhancementPreset::Message,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1762,6 +1778,7 @@ mod tests {
                 app_name: "slack".to_string(),
                 preset: EnhancementPreset::Message,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1785,6 +1802,7 @@ mod tests {
                 app_name: "slack".to_string(),
                 preset: EnhancementPreset::Message,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1816,6 +1834,7 @@ mod tests {
                 app_name: "slack".to_string(),
                 preset: EnhancementPreset::Message,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
