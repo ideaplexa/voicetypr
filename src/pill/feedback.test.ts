@@ -37,7 +37,7 @@ describe('complete event copy mapping',()=>{
   it.each(Object.entries(blocked))('maps blocked %s',(kind,[action,title,label])=>{const c=blockedCard({generation:1,kind:kind as BlockedKind,action},true);expect(c.title).toBe(title);expect(c.actions[0]?.label ?? '').toBe(label);expect(c.duration).toBe(kind==='starting_up'?3200:null);expect(c.tone).toBe(kind==='mic_busy'?'red':'amber');});
   it.each(recoveries)('maps recovery %s',kind=>{const c=recoveryCard({generation:1,id:'clip',kind,engine_short:'Soniox',alt_engine_short:'Parakeet',alt_engine_id:'parakeet-tdt-0.6b-v3',expires_in_ms:30000},10);expect(c.expiresAt).toBe(30010);if(kind==='no_speech'){expect(c.title).toBe('No speech heard');expect(c.sub).toBe('Audio kept for 30 s');expect(c.actions[0].label).toBe('Transcribe anyway');}else if(kind==='mic_dropped_empty'){expect(c.duration).toBe(3500);expect(c.actions).toHaveLength(0);}else{expect(c.title).toContain(' · Recording kept');expect(c.sub).toBe('Temporary audio · Manage in Home');expect(c.actions.map(a=>a.label)).toEqual(['Retry with Parakeet']);}});
   it('gives a restored no-speech clip its real lifetime, not 30 s',()=>{expect(recoveryCard({generation:1,id:'clip',kind:'no_speech',engine_short:'Whisper',alt_engine_short:null,alt_engine_id:null,expires_in_ms:300_000},0).sub).toBe('Temporary audio · Manage in Home');expect(recoveryCard({generation:1,id:'clip',kind:'no_speech',engine_short:'Whisper',alt_engine_short:null,alt_engine_id:null,expires_in_ms:7*24*3600_000},0).sub).toBe('Audio kept up to 7 days · Manage in Home');});
-  it.each(recoveries.filter(k=>!['no_speech','mic_dropped_empty'].includes(k)))('hides unavailable retry for %s',kind=>{expect(recoveryCard({generation:1,id:'clip',kind,engine_short:'Whisper',alt_engine_short:null,alt_engine_id:null,expires_in_ms:1000},0).actions).toEqual([]);});
+  it.each(recoveries.filter(k=>!['no_speech','mic_dropped_empty'].includes(k)))('offers Retry on the failed source for %s when no other model is ready',kind=>{expect(recoveryCard({generation:1,id:'clip',kind,engine_short:'Whisper',alt_engine_short:null,alt_engine_id:null,expires_in_ms:1000},0).actions.map(a=>a.call)).toEqual([{command:'retry_kept_dictation',id:'clip',engine:null}]);});
   it.each(['integrity','no_speech'] as const)('does not offer %s retry before WAV finalization',kind=>{
     const c=recoveryCard({generation:1,id:'clip',kind,engine_short:'Parakeet',alt_engine_short:'Parakeet',alt_engine_id:'v3',expires_in_ms:30000,retry_ready:false},0);
     expect(c.actions).toEqual([]);expect(c.sub).toBe('Audio is still finishing…');expect(c.closeLabel).toBe('Close, recording kept');
@@ -75,7 +75,7 @@ describe('feedback transport and actions',()=>{
     const card=h.get('.feedback-card');
     expect(card.textContent).not.toContain('Discard');
     const close=card.querySelector<HTMLButtonElement>('[aria-label="Close, recording kept"]')!;
-    expect(card.querySelectorAll('button')).toHaveLength(retry?2:1);
+    expect(card.querySelectorAll('button')).toHaveLength(2);
     fireEvent.click(close);await h.settle(500);
     expect(h.invoke).not.toHaveBeenCalledWith('discard_kept_dictation',{id:'clip'});
     expect(h.root.querySelector('.feedback-card')).toBeNull();

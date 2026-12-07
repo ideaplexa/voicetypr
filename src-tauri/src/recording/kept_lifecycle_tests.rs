@@ -545,18 +545,23 @@ fn a_failure_whose_recording_was_kept_shows_only_the_kept_card() {
     }
     use crate::outcome::{present, Outcome, Scope, TranscribeFailed};
     let fixture = Fixture::new();
-    let notices = || {
-        crate::commands::pill_feedback::with_queue_for_test(|queued| {
-            std::mem::take(queued)
-                .into_iter()
-                .filter(|(event, _)| *event == "island-notice")
-                .map(|(_, payload)| payload)
-                .collect::<Vec<_>>()
-        })
-    };
     let kept = audio::current_recording_generation();
-    notices();
+    let recovery = STORE
+        .lock()
+        .unwrap()
+        .clips
+        .iter()
+        .find(|clip| clip.recovery.id == fixture.id)
+        .unwrap()
+        .recovery
+        .clone();
+    crate::commands::pill_feedback::with_queue_for_test(|queued| queued.clear());
 
+    present(
+        fixture.app.handle(),
+        Scope::take(kept),
+        Outcome::Kept(Box::new(recovery)),
+    );
     present(
         fixture.app.handle(),
         Scope::take(kept),
@@ -564,7 +569,14 @@ fn a_failure_whose_recording_was_kept_shows_only_the_kept_card() {
             retry_from_history: true,
         }),
     );
-    assert!(notices().is_empty());
+    let shown = crate::commands::pill_feedback::with_queue_for_test(std::mem::take);
+    assert_eq!(
+        shown
+            .iter()
+            .map(|(event, payload)| (*event, payload["generation"].as_u64()))
+            .collect::<Vec<_>>(),
+        vec![("dictation-recovery", Some(kept))]
+    );
 
     let nothing_kept = audio::begin_recording_generation();
     present(
@@ -575,7 +587,10 @@ fn a_failure_whose_recording_was_kept_shows_only_the_kept_card() {
         }),
     );
     assert_eq!(
-        notices(),
-        vec![serde_json::json!({ "kind": "transcription_failed" })]
+        crate::commands::pill_feedback::with_queue_for_test(std::mem::take),
+        vec![(
+            "island-notice",
+            serde_json::json!({ "kind": "transcription_failed" })
+        )]
     );
 }
