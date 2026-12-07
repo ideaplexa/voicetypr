@@ -39,6 +39,8 @@ fn secure_set_optional(
     key: &str,
     value: Option<&str>,
 ) -> Result<Option<String>, String> {
+    // Held across the write, so a save can't move a legacy copy in after it.
+    let mut unmoved = unmoved_legacy_passwords();
     let saved = match value {
         Some(value) if !value.is_empty() => {
             crate::secure_store::secure_set(app, key, value)?;
@@ -49,7 +51,7 @@ fn secure_set_optional(
             None
         }
     };
-    forget_legacy_password(key);
+    forget_legacy_password(&mut unmoved, app, key);
     Ok(saved)
 }
 
@@ -77,8 +79,9 @@ fn get_connection_password(app: &AppHandle, server_id: &str) -> Result<Option<St
 
 fn delete_connection_password(app: &AppHandle, server_id: &str) -> Result<(), String> {
     let key = remote_connection_password_key(server_id);
+    let mut unmoved = unmoved_legacy_passwords();
     crate::secure_store::secure_delete(app, &key)?;
-    forget_legacy_password(&key);
+    forget_legacy_password(&mut unmoved, app, &key);
     Ok(())
 }
 
@@ -1702,10 +1705,17 @@ fn unmoved_legacy_password(key: &str) -> Option<String> {
         .map(|(_, password)| password.clone())
 }
 
-/// The user set or removed this password, so its legacy copy is no longer
-/// one to keep or move.
-fn forget_legacy_password(key: &str) {
-    unmoved_legacy_passwords().retain(|(pending, _)| pending != key);
+/// The user set or removed this password, or it was moved, so its legacy
+/// copies are no longer ones to keep or move.
+fn forget_legacy_password(unmoved: &mut Vec<(String, String)>, app: &AppHandle, key: &str) {
+    unmoved.retain(|(pending, _)| pending != key);
+    if key == SHARING_PASSWORD_KEY {
+        if let Ok(settings_store) = app.store("settings") {
+            if settings_store.delete("sharing_password") {
+                let _ = settings_store.save();
+            }
+        }
+    }
 }
 
 /// Moves what it can of the legacy passwords to secure storage and writes the
@@ -1713,7 +1723,14 @@ fn forget_legacy_password(key: &str) {
 /// a password is set.
 fn keep_unmoved_legacy_passwords(app: &AppHandle, record: &mut serde_json::Value) {
     let mut unmoved = unmoved_legacy_passwords();
-    unmoved.retain(|(key, password)| migrate_password(app, key, password).is_err());
+    let moved: Vec<String> = unmoved
+        .iter()
+        .filter(|(key, password)| migrate_password(app, key, password).is_ok())
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in moved {
+        forget_legacy_password(&mut unmoved, app, &key);
+    }
     for (key, password) in unmoved.iter() {
         let holder = if key == SHARING_PASSWORD_KEY {
             record.get_mut("server_config")
