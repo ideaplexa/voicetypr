@@ -235,8 +235,17 @@ export function LicenseProvider({ children }: { children: ReactNode }) {
   }, [checkStatus]);
 
   // Check license status on mount
-  // The CLI shares the licence cache; the backend says when it changed it.
-  useTauriEvent("license-status-changed", () => void checkStatus());
+  // The CLI shares the licence cache. When it changes it the backend checks
+  // again and sends the result here; null means that check failed.
+  useTauriEvent<LicenseStatus | null>("license-status-changed", (next) => {
+    latestCheckStatusId.current += 1;
+    if (next) {
+      setStatus(next);
+      setCheckFailed(false);
+    } else {
+      setCheckFailed(true);
+    }
+  });
 
   useEffect(() => {
     log.debug("LicenseProvider mounted, checking status...");

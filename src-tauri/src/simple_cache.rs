@@ -1,8 +1,6 @@
 use chrono::{DateTime, Utc};
-use serde_json::Value;
-use std::sync::Arc;
+use serde_json::{Map, Value};
 use tauri::Manager;
-use tauri_plugin_store::StoreExt;
 
 // Minimal replacement for tauri-plugin-cache with TTL support using tauri-plugin-store
 
@@ -33,17 +31,19 @@ struct Meta {
 ///
 /// A handle is one licence transaction (a check or a change). Opening it takes
 /// an exclusive lock on the file across processes and reads the file as it is
-/// now; dropping it releases the lock and closes the store, so no process
-/// keeps a copy that a later save (or the plugin's save on exit) could write
-/// over another process's changes.
+/// now; every change is written straight back with an atomic replace. The file
+/// is not a plugin store: nothing keeps a copy in memory that an autosave or
+/// the plugin's save on exit could write over another process's changes.
 pub struct LicenseCache<R: tauri::Runtime> {
     app: tauri::AppHandle<R>,
-    store: Arc<tauri_plugin_store::Store<R>>,
     path: std::path::PathBuf,
+    entries: std::sync::Mutex<Map<String, Value>>,
     _lock: std::fs::File,
 }
 
 const STORE: &str = "cache";
+/// Bumped by every write, so another process can tell the file changed.
+const REVISION: &str = "cache_revision";
 
 /// How long a transaction waits for another process's licence check, which
 /// is bounded by its own network timeouts.
@@ -57,26 +57,33 @@ const LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
 pub const BUSY: &str =
     "Another Voicetypr window or command is checking your license. Try again in a moment.";
 
-type Stamp = Option<(std::time::SystemTime, u64)>;
-
-/// What the file looked like when this app last held it.
-#[derive(Default)]
-struct Seen(std::sync::Mutex<Option<Stamp>>);
-
-fn stamp(path: &std::path::Path) -> Stamp {
-    let meta = std::fs::metadata(path).ok()?;
-    Some((meta.modified().ok()?, meta.len()))
+fn read_entries(path: &std::path::Path) -> Map<String, Value> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+            log::warn!("Licence cache: the file could not be read; starting empty");
+            Map::new()
+        }),
+        Err(_) => Map::new(),
+    }
 }
 
-fn remember<R: tauri::Runtime>(app: &tauri::AppHandle<R>, path: &std::path::Path) {
+fn revision_of(entries: &Map<String, Value>) -> u64 {
+    entries.get(REVISION).and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// The revision this app last read or wrote.
+#[derive(Default)]
+struct Seen(std::sync::Mutex<Option<u64>>);
+
+fn remember<R: tauri::Runtime>(app: &tauri::AppHandle<R>, revision: u64) {
     app.manage(Seen::default());
     *app.state::<Seen>()
         .0
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(stamp(path));
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(revision);
 }
 
-/// Whether another process changed the file since this app last held it.
+/// Whether another process wrote the file since this app last held it.
 /// False until this app has held it once.
 pub fn changed_elsewhere<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
     let (Some(seen), Ok(path)) = (
@@ -89,7 +96,7 @@ pub fn changed_elsewhere<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
         .0
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    seen.is_some_and(|seen| seen != stamp(&path))
+    seen.is_some_and(|seen| seen != revision_of(&read_entries(&path)))
 }
 
 impl<R: tauri::Runtime> LicenseCache<R> {
@@ -119,41 +126,52 @@ impl<R: tauri::Runtime> LicenseCache<R> {
                 Err(std::fs::TryLockError::Error(error)) => return Err(error.to_string()),
             }
         }
-        if let Some(stale) = app.get_store(STORE) {
-            stale.close_resource();
-        }
-        let store = app.store(STORE).map_err(|e| e.to_string())?;
-        remember(app, &path);
+        let entries = read_entries(&path);
+        remember(app, revision_of(&entries));
         Ok(Self {
             app: app.clone(),
-            store,
             path,
+            entries: std::sync::Mutex::new(entries),
             _lock: lock,
         })
     }
 
+    fn entries(&self) -> std::sync::MutexGuard<'_, Map<String, Value>> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Writes `entries` as the whole file, one revision on.
+    fn write(&self, entries: &mut Map<String, Value>) -> Result<(), String> {
+        let revision = revision_of(entries) + 1;
+        entries.insert(REVISION.to_string(), Value::from(revision));
+        let bytes = serde_json::to_vec_pretty(&*entries).map_err(|e| e.to_string())?;
+        tauri_plugin_store::write_atomic(&self.path, &bytes).map_err(|e| e.to_string())?;
+        remember(&self.app, revision);
+        Ok(())
+    }
+
     pub fn get(&self, key: &str) -> Result<Option<Value>, String> {
-        let store = &self.store;
-        if let Some(v) = store.get(key) {
-            // Try to interpret as envelope first
-            if let Ok(env) = serde_json::from_value::<CacheEnvelope>(v.clone()) {
-                if let Some(ttl) = env.__meta.ttl {
-                    if let Some(cached_at) = env.__meta.cached_at {
-                        let age = Utc::now().signed_duration_since(cached_at).num_seconds();
-                        if age >= ttl as i64 {
-                            // Expired – delete and return None
-                            store.delete(key);
-                            let _ = store.save();
-                            return Ok(None);
-                        }
-                    }
+        let mut entries = self.entries();
+        let Some(v) = entries.get(key).cloned() else {
+            return Ok(None);
+        };
+        // Try to interpret as envelope first
+        if let Ok(env) = serde_json::from_value::<CacheEnvelope>(v.clone()) {
+            if let (Some(ttl), Some(cached_at)) = (env.__meta.ttl, env.__meta.cached_at) {
+                let age = Utc::now().signed_duration_since(cached_at).num_seconds();
+                if age >= ttl as i64 {
+                    // Expired – delete and return None
+                    entries.remove(key);
+                    let _ = self.write(&mut entries);
+                    return Ok(None);
                 }
-                return Ok(Some(env.data));
             }
-            // Fallback: legacy raw value
-            return Ok(Some(v));
+            return Ok(Some(env.data));
         }
-        Ok(None)
+        // Fallback: legacy raw value
+        Ok(Some(v))
     }
 
     pub fn set(
@@ -170,16 +188,22 @@ impl<R: tauri::Runtime> LicenseCache<R> {
             },
             data: value,
         };
-        let store = &self.store;
-        store.set(key, serde_json::to_value(env).unwrap_or(Value::Null));
-        store.save().map_err(|e| e.to_string())
+        let mut entries = self.entries();
+        let before = entries.clone();
+        entries.insert(
+            key.to_string(),
+            serde_json::to_value(env).unwrap_or(Value::Null),
+        );
+        self.write_or_restore(&mut entries, before)
     }
 
     /// Replaces an entry's data, keeping when it was cached and its TTL.
     pub fn replace_data(&self, key: &str, value: Value) -> Result<(), String> {
-        let store = &self.store;
-        let replaced = match store
+        let mut entries = self.entries();
+        let before = entries.clone();
+        let replaced = match entries
             .get(key)
+            .cloned()
             .and_then(|v| serde_json::from_value::<CacheEnvelope>(v).ok())
         {
             Some(env) => serde_json::to_value(CacheEnvelope {
@@ -189,21 +213,24 @@ impl<R: tauri::Runtime> LicenseCache<R> {
             .unwrap_or(Value::Null),
             None => value,
         };
-        store.set(key, replaced);
-        store.save().map_err(|e| e.to_string())
+        entries.insert(key.to_string(), replaced);
+        self.write_or_restore(&mut entries, before)
     }
 
     pub fn remove(&self, key: &str) -> Result<(), String> {
-        let store = &self.store;
-        store.delete(key);
-        store.save().map_err(|e| e.to_string())
+        let mut entries = self.entries();
+        let before = entries.clone();
+        entries.remove(key);
+        self.write_or_restore(&mut entries, before)
     }
-}
 
-impl<R: tauri::Runtime> Drop for LicenseCache<R> {
-    fn drop(&mut self) {
-        self.store.close_resource();
-        remember(&self.app, &self.path);
+    /// A write that fails leaves this transaction reading what the file holds.
+    fn write_or_restore(
+        &self,
+        entries: &mut Map<String, Value>,
+        before: Map<String, Value>,
+    ) -> Result<(), String> {
+        self.write(entries).inspect_err(|_| *entries = before)
     }
 }
 
@@ -213,6 +240,7 @@ mod tests {
     //! each has its own stores, as two processes do.
     use super::*;
     use serde_json::json;
+    use tauri_plugin_store::StoreExt;
 
     type App = tauri::App<tauri::test::MockRuntime>;
 
@@ -309,7 +337,7 @@ mod tests {
     }
 
     #[test]
-    fn no_copy_stays_open_after_a_transaction_for_a_later_save_to_write_back() {
+    fn no_plugin_store_holds_a_copy_that_an_autosave_or_exit_save_could_write_back() {
         let dir = tempfile::tempdir().unwrap();
         let gui = process(dir.path());
         open(&gui)

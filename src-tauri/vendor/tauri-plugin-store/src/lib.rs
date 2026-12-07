@@ -18,7 +18,9 @@ use std::{
     sync::{Arc, RwLock},
     time::Duration,
 };
-pub use store::{resolve_store_path, DeserializeFn, SerializeFn, Store, StoreBuilder};
+pub use store::{
+    resolve_store_path, write_atomic, DeserializeFn, SerializeFn, Store, StoreBuilder,
+};
 use tauri::{
     plugin::{self, TauriPlugin},
     AppHandle, Manager, ResourceId, RunEvent, Runtime, State,

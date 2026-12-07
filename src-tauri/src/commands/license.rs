@@ -432,8 +432,8 @@ const FOLLOW_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The CLI shares the licence cache. When it changes the file, check again
 /// (from the cache it just wrote, usually without a network call) so this
-/// app admits recordings and shows the licence the way the file now says,
-/// and tell the window.
+/// app admits recordings the way the file now says, and send the window that
+/// result (none when the check failed) rather than have it check again.
 pub(crate) fn follow_other_processes(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         loop {
@@ -442,8 +442,8 @@ pub(crate) fn follow_other_processes(app: AppHandle) {
                 continue;
             }
             log::info!("Licence cache changed in another process; checking again");
-            let _ = check_license_status(app.clone()).await;
-            let _ = app.emit("license-status-changed", ());
+            let result = check_license_status(app.clone()).await;
+            let _ = app.emit("license-status-changed", result.ok());
         }
     });
 }

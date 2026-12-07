@@ -74,23 +74,19 @@ describe("LicenseContext", () => {
     vi.restoreAllMocks();
   });
 
-  it("checks again when another Voicetypr process changed the licence", async () => {
-    vi.mocked(invoke).mockResolvedValue({ ...licensedStatus, status: "trial", trial_days_left: 5 });
+  it("shows the licence another Voicetypr process changed without checking again", async () => {
+    vi.mocked(invoke).mockResolvedValue({ ...licensedStatus, verification_state: "offline_grace" });
     render(
       <LicenseProvider>
         <RevalidationProbe />
       </LicenseProvider>,
     );
-    await waitFor(() =>
-      expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "check_license_status")).toHaveLength(1),
-    );
+    await screen.findByText("offline_grace");
 
-    vi.mocked(invoke).mockResolvedValue(licensedStatus);
-    await emit("license-status-changed");
+    await emit("license-status-changed", { ...licensedStatus, verification_state: "verified" });
 
-    await waitFor(() =>
-      expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "check_license_status")).toHaveLength(2),
-    );
+    await screen.findByText("verified");
+    expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "check_license_status")).toHaveLength(1);
   });
 
   it("allows re-entering an existing key after an unreadable saved license without a reset", async () => {
