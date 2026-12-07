@@ -132,8 +132,9 @@ fn handle_toggle_mode_from(
             log::info!("Toggle: stop requested while starting; will stop after start completes");
         }
         RecordingState::Stopping | RecordingState::Transcribing => {
-            crate::outcome::present_now(
+            crate::outcome::present(
                 app,
+                crate::outcome::Scope::take(generation),
                 crate::outcome::Outcome::Ignored(crate::outcome::Ignored::StillFinishing),
             );
         }
@@ -146,12 +147,19 @@ const TOGGLE_WINDOW: std::time::Duration = std::time::Duration::from_millis(300)
 /// Why a repeat inside the toggle window with nothing to stop changed nothing:
 /// the last take is still finishing, or the press was simply too fast.
 pub(crate) fn window_repeat_ignored(state: RecordingState) -> crate::outcome::Ignored {
-    match state {
-        RecordingState::Stopping | RecordingState::Transcribing => {
-            crate::outcome::Ignored::StillFinishing
-        }
-        _ => crate::outcome::Ignored::Throttled,
+    if still_finishing(state) {
+        crate::outcome::Ignored::StillFinishing
+    } else {
+        crate::outcome::Ignored::Throttled
     }
+}
+
+/// The last take is stopped but not done: a press now can neither stop nor start.
+fn still_finishing(state: RecordingState) -> bool {
+    matches!(
+        state,
+        RecordingState::Stopping | RecordingState::Transcribing
+    )
 }
 
 /// A stop pressed inside the toggle window is honoured when the window ends,
@@ -542,6 +550,18 @@ fn handle_ptt_mode(
                         }
                     }
                 });
+            } else if still_finishing(current_state) {
+                // Nothing started, so this hold's key-up has nothing to stop.
+                app_state.ptt_key_held.store(false, Ordering::SeqCst);
+                let (generation, state) = app_state.pending_start.current_take(app_state);
+                if still_finishing(state) {
+                    log::info!("PTT: press ignored, the last take is still finishing");
+                    crate::outcome::present(
+                        app,
+                        crate::outcome::Scope::take(generation),
+                        crate::outcome::Outcome::Ignored(crate::outcome::Ignored::StillFinishing),
+                    );
+                }
             }
         }
         KeyPhase::Released => {
@@ -870,6 +890,21 @@ mod tests {
         }
         for state in [RecordingState::Idle, RecordingState::Error] {
             assert_eq!(super::window_repeat_ignored(state), Ignored::Throttled);
+        }
+    }
+
+    #[test]
+    fn only_a_stopped_take_that_is_not_done_counts_as_still_finishing() {
+        for state in [RecordingState::Stopping, RecordingState::Transcribing] {
+            assert!(super::still_finishing(state));
+        }
+        for state in [
+            RecordingState::Idle,
+            RecordingState::Error,
+            RecordingState::Starting,
+            RecordingState::Recording,
+        ] {
+            assert!(!super::still_finishing(state));
         }
     }
 
