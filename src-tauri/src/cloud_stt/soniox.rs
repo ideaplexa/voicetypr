@@ -270,10 +270,11 @@ fn active_transcription_ids(key: &str) -> std::collections::HashSet<String> {
 ///   * no transcription (creation never succeeded) → the file is a pure
 ///     orphan and is deleted directly.
 ///   * no transcription because the create's answer never came (an error or
-///     a dropped flow) → the create may still have started a job. Jobs are
-///     looked up by this flow's own file, which only this flow's create can
-///     reference; once every such job is deleted the file goes too. If none
-///     shows up, the file is kept, as an uncertain upload always was.
+///     a dropped flow) → the create may still have started a job. It is
+///     looked up by this flow's file and this process's create mark
+///     ([`CREATE_REFERENCE`]), which no other client's job carries; once found
+///     it and the file are this flow's and are deleted. If none shows up, the
+///     file is kept, as an uncertain upload always was.
 ///
 /// A 404 on the file delete itself is success: the goal state is "file
 /// gone", whoever deleted it. ANY failed transcription delete — 409, 5xx,
@@ -335,13 +336,19 @@ async fn cleanup_stored_records_inner(
         },
         None => Vec::new(),
     };
+    if uncertain {
+        // The create's job is found, so the upload is no longer uncertain:
+        // both are this flow's, and a backlog drain may reap whatever this
+        // cleanup can't finish.
+        for job in &jobs {
+            remember_owned(key, "transcriptions", job);
+        }
+        restore_unambiguous_upload(key, file_id, true);
+    }
     for job in &jobs {
         if !delete_transcription_when_done(client, key, job).await {
             return;
         }
-    }
-    if uncertain {
-        restore_unambiguous_upload(key, file_id, true);
     }
     delete_file_best_effort(client, key, file_id).await;
 }
@@ -392,9 +399,9 @@ const PROCESSING_RETRY: std::time::Duration = std::time::Duration::from_secs(3);
 const PROCESSING_RETRY: std::time::Duration = std::time::Duration::from_millis(50);
 const UNCERTAIN_CREATE_LOOKS: usize = 3;
 
-/// The jobs whose records reference this flow's own upload, once any shows
-/// up. Only this flow's create can have started one. `None` when none shows
-/// up or the listing can't be trusted.
+/// The jobs this process's create started on this flow's upload, once any
+/// shows up: they reference the file and carry this process's create mark.
+/// `None` when none shows up or the listing can't be trusted.
 async fn jobs_started_from(
     client: &reqwest::Client,
     key: &str,
@@ -410,7 +417,10 @@ async fn jobs_started_from(
         }
         let jobs: Vec<String> = records
             .into_iter()
-            .filter(|record| record.known_file() == Some(file_id))
+            .filter(|record| {
+                record.known_file() == Some(file_id)
+                    && record.client_reference_id.as_deref() == Some(CREATE_REFERENCE.as_str())
+            })
             .map(|record| record.id)
             .collect();
         if !jobs.is_empty() {
@@ -576,6 +586,8 @@ enum TranscriptionFileRef {
 struct ListedTranscription {
     id: String,
     file_id: TranscriptionFileRef,
+    #[serde(default)]
+    client_reference_id: Option<String>,
 }
 
 impl ListedTranscription {
@@ -1431,6 +1443,11 @@ async fn attempt_typed_once(
     result
 }
 
+/// Marks every job this process creates, so a job a create whose answer never
+/// came started can be told from one any other client started on the file.
+static CREATE_REFERENCE: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| format!("voicetypr-{}", uuid::Uuid::new_v4()));
+
 /// Creating a job is non-idempotent: transport failures and 5xx may hide an
 /// accepted job. Protect the upload before sending and never retry ambiguous
 /// outcomes. Only a definitive throttle rejection gets one bounded retry.
@@ -1448,12 +1465,14 @@ async fn create_transcription(
     if is_ambiguous_upload(key, file_id) {
         return Err(common::SttError::BadResponse);
     }
+    let mut payload = payload.clone();
+    payload["client_reference_id"] = serde_json::json!(*CREATE_REFERENCE);
     for attempt in 0..2 {
         preserve_ambiguous_upload(key, file_id);
         let response = client
             .post(format!("{}/transcriptions", base_url()))
             .bearer_auth(key)
-            .json(payload)
+            .json(&payload)
             .send()
             .await
             .map_err(|err| common::classify_reqwest_err(&err))?;
@@ -3520,6 +3539,31 @@ mod tests {
                 .await;
         }
 
+        async fn wait_for_request(server: &MockServer, verb: &str, at: &str) {
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while !server
+                    .received_requests()
+                    .await
+                    .unwrap()
+                    .iter()
+                    .any(|request| request.method.as_str() == verb && request.url.path() == at)
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the flow never reached the request");
+        }
+
+        /// Runs a flow until it makes the request `verb at`, then drops it the
+        /// way the outer deadline does.
+        async fn drop_flow_at(server: &MockServer, diarized: bool, verb: &str, at: &str) {
+            tokio::select! {
+                _ = run_flow(common::http_client(), diarized) => panic!("the flow finished"),
+                () = wait_for_request(server, verb, at) => {}
+            }
+        }
+
         async fn run_flow(
             client: reqwest::Client,
             diarized: bool,
@@ -3562,12 +3606,7 @@ mod tests {
                 mount_flow(&server, "processing").await;
                 mount_job_delete(&server).await;
 
-                let dropped = tokio::time::timeout(
-                    std::time::Duration::from_millis(300),
-                    run_flow(common::http_client(), diarized),
-                )
-                .await;
-                assert!(dropped.is_err());
+                drop_flow_at(&server, diarized, "GET", "/v1/transcriptions/t-x").await;
 
                 wait_for_cleanup().await;
                 server.verify().await;
@@ -3584,7 +3623,7 @@ mod tests {
                 mount_job_delete(&server).await;
 
                 let flow = tokio::spawn(run_flow(common::http_client(), diarized));
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                wait_for_request(&server, "GET", "/v1/transcriptions/t-x").await;
                 flow.abort();
                 assert!(flow.await.unwrap_err().is_cancelled());
 
@@ -3613,12 +3652,7 @@ mod tests {
                 .mount(&server)
                 .await;
 
-            let dropped = tokio::time::timeout(
-                std::time::Duration::from_millis(300),
-                run_flow(common::http_client(), false),
-            )
-            .await;
-            assert!(dropped.is_err());
+            drop_flow_at(&server, false, "GET", "/v1/transcriptions/t-x").await;
 
             wait_for_cleanup().await;
             server.verify().await;
@@ -3629,24 +3663,35 @@ mod tests {
         {
             let server = MockServer::start().await;
             let _guard = BaseOverrideGuard::install(&server).await;
-            Mock::given(method("POST"))
-                .and(path("/v1/files"))
-                .respond_with(
-                    ResponseTemplate::new(201).set_body_json(serde_json::json!({"id":"f-x"})),
-                )
+            mount_late_create(&server).await;
+            let deleted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let listed = deleted.clone();
+            Mock::given(method("GET"))
+                .and(path("/v1/transcriptions"))
+                .respond_with(move |_: &wiremock::Request| {
+                    let records = if listed.load(std::sync::atomic::Ordering::SeqCst) {
+                        serde_json::json!([])
+                    } else {
+                        serde_json::json!([{
+                            "id": "late-job",
+                            "file_id": "f-x",
+                            "client_reference_id": CREATE_REFERENCE.as_str(),
+                        }])
+                    };
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"transcriptions":records}))
+                })
                 .mount(&server)
                 .await;
-            Mock::given(method("POST"))
-                .and(path("/v1/transcriptions"))
-                .respond_with(
-                    ResponseTemplate::new(201)
-                        .set_body_json(serde_json::json!({"id":"late-job"}))
-                        .set_delay(std::time::Duration::from_secs(2)),
-                )
+            Mock::given(method("DELETE"))
+                .and(path("/v1/transcriptions/late-job"))
+                .respond_with(move |_: &wiremock::Request| {
+                    deleted.store(true, std::sync::atomic::Ordering::SeqCst);
+                    ResponseTemplate::new(204)
+                })
                 .expect(1)
                 .mount(&server)
                 .await;
-            mount_terminal_backlog(&server, "late-job", "f-x").await;
             Mock::given(method("DELETE"))
                 .and(path("/v1/files/f-x"))
                 .respond_with(ResponseTemplate::new(204))
@@ -3654,15 +3699,91 @@ mod tests {
                 .mount(&server)
                 .await;
 
-            let dropped = tokio::time::timeout(
-                std::time::Duration::from_millis(250),
-                run_flow(common::http_client(), false),
-            )
-            .await;
-            assert!(dropped.is_err());
+            drop_flow_at(&server, false, "POST", "/v1/transcriptions").await;
 
             wait_for_cleanup().await;
             server.verify().await;
+        }
+
+        #[tokio::test]
+        async fn another_clients_job_on_the_file_is_never_taken_for_a_dropped_create() {
+            let server = MockServer::start().await;
+            let _guard = BaseOverrideGuard::install(&server).await;
+            mount_late_create(&server).await;
+            Mock::given(method("GET"))
+                .and(path("/v1/transcriptions"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "transcriptions": [
+                        {"id": "other-job", "file_id": "f-x", "client_reference_id": "someone-else"},
+                        {"id": "unmarked-job", "file_id": "f-x"},
+                    ]
+                })))
+                .mount(&server)
+                .await;
+
+            drop_flow_at(&server, false, "POST", "/v1/transcriptions").await;
+
+            wait_for_cleanup().await;
+            assert!(is_ambiguous_upload("k", "f-x"));
+            assert!(server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .all(|request| request.method.as_str() != "DELETE"));
+        }
+
+        #[tokio::test]
+        async fn a_found_job_that_cannot_be_deleted_yet_is_left_owned_for_the_backlog_drain() {
+            let server = MockServer::start().await;
+            let _guard = BaseOverrideGuard::install(&server).await;
+            mount_late_create(&server).await;
+            Mock::given(method("GET"))
+                .and(path("/v1/transcriptions"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "transcriptions": [{
+                        "id": "late-job",
+                        "file_id": "f-x",
+                        "client_reference_id": CREATE_REFERENCE.as_str(),
+                    }]
+                })))
+                .mount(&server)
+                .await;
+            Mock::given(method("DELETE"))
+                .and(path("/v1/transcriptions/late-job"))
+                .respond_with(ResponseTemplate::new(500))
+                .expect(1)
+                .mount(&server)
+                .await;
+
+            drop_flow_at(&server, false, "POST", "/v1/transcriptions").await;
+
+            wait_for_cleanup().await;
+            assert!(is_owned("k", "transcriptions", "late-job"));
+            assert!(is_owned("k", "files", "f-x"));
+            assert!(!is_ambiguous_upload("k", "f-x"));
+            server.verify().await;
+        }
+
+        /// An upload `f-x` whose create answers only after the flow is gone.
+        async fn mount_late_create(server: &MockServer) {
+            Mock::given(method("POST"))
+                .and(path("/v1/files"))
+                .respond_with(
+                    ResponseTemplate::new(201).set_body_json(serde_json::json!({"id":"f-x"})),
+                )
+                .mount(server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/v1/transcriptions"))
+                .respond_with(
+                    ResponseTemplate::new(201)
+                        .set_body_json(serde_json::json!({"id":"late-job"}))
+                        .set_delay(std::time::Duration::from_secs(5)),
+                )
+                .expect(1)
+                .mount(server)
+                .await;
         }
 
         #[tokio::test]
@@ -4105,7 +4226,7 @@ mod tests {
                 "k",
                 Some("t1"),
                 "f1",
-                std::time::Duration::from_millis(300),
+                std::time::Duration::from_secs(1),
             )
             .await;
             assert!(finished.is_err());
