@@ -10,7 +10,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::time::Instant;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// Cached license status to avoid repeated API calls
 /// Cache is valid for 6 hours to balance freshness with performance
@@ -405,8 +405,47 @@ async fn revoke_paid_entitlement(app: &AppHandle, cache: &Cache) {
 pub async fn check_license_status(app: AppHandle) -> Result<LicenseStatus, String> {
     let validation_lock = app.state::<AppState>().license_validation_lock.clone();
     let _validation_guard = validation_lock.lock().await;
-    let cache = &LicenseCache::open(&app);
+    let cache = match LicenseCache::open(&app).await {
+        Ok(cache) => cache,
+        Err(error) => {
+            let failed = Err(error);
+            *app.state::<AppState>().license_cache.write().await =
+                RuntimeLicenseCache::from_check(&failed);
+            return failed;
+        }
+    };
+    let cache = &cache;
     perform_license_status_check(&app, cache).await
+}
+
+/// Set at app start: the first check drops the cached status, so it asks the
+/// server, keeping the last validation time that anchors paid offline grace.
+static CHECK_ONLINE_FIRST: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn check_online_first() {
+    CHECK_ONLINE_FIRST.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// How often the app looks for licence changes made by another process.
+const FOLLOW_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The CLI shares the licence cache. When it changes the file, check again
+/// (from the cache it just wrote, usually without a network call) so this
+/// app admits recordings and shows the licence the way the file now says,
+/// and tell the window.
+pub(crate) fn follow_other_processes(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(FOLLOW_EVERY).await;
+            if !crate::simple_cache::changed_elsewhere(&app) {
+                continue;
+            }
+            log::info!("Licence cache changed in another process; checking again");
+            let _ = check_license_status(app.clone()).await;
+            let _ = app.emit("license-status-changed", ());
+        }
+    });
 }
 
 async fn perform_license_status_check(
@@ -421,9 +460,11 @@ async fn perform_license_status_check(
 
 /// Internal implementation of license status check
 async fn check_license_status_impl(app: AppHandle, cache: &Cache) -> Result<LicenseStatus, String> {
-    // let cache = app.cache();
+    if CHECK_ONLINE_FIRST.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        let _ = cache.remove(LICENSE_CACHE_KEY);
+    }
 
-    // Try to get cached status (cache is cleared on app start)
+    // Try to get cached status (cleared by the app's first check)
     match read_license_status_cache(cache) {
         Ok(Some(cached_json)) => {
             log::info!("📦 Cache hit: Found cached license status");
@@ -824,7 +865,7 @@ pub async fn restore_license(app: AppHandle) -> Result<LicenseStatus, String> {
     log::info!("Attempting to restore license");
     let validation_lock = app.state::<AppState>().license_validation_lock.clone();
     let _validation_guard = validation_lock.lock().await;
-    let cache = &LicenseCache::open(&app);
+    let cache = &LicenseCache::open(&app).await?;
 
     // Check if we have a stored license
     let license_key =
@@ -928,7 +969,7 @@ pub async fn activate_license(
 
     let validation_lock = app.state::<AppState>().license_validation_lock.clone();
     let _validation_guard = validation_lock.lock().await;
-    let cache = &LicenseCache::open(&app);
+    let cache = &LicenseCache::open(&app).await?;
 
     // Reset recording state to Idle when activating license
     // This ensures we're not stuck in Error state from previous license issues
@@ -1006,7 +1047,7 @@ pub async fn deactivate_license(app: AppHandle) -> Result<(), String> {
     log::info!("Deactivating license");
     let validation_lock = app.state::<AppState>().license_validation_lock.clone();
     let _validation_guard = validation_lock.lock().await;
-    let cache = &LicenseCache::open(&app);
+    let cache = &LicenseCache::open(&app).await?;
 
     // Get the stored license
     let license_key =
@@ -1129,7 +1170,7 @@ async fn clear_license_status_cache(app: &AppHandle, cache: &Cache) {
 pub async fn revalidate_license(app: AppHandle) -> Result<LicenseStatus, String> {
     let validation_lock = app.state::<AppState>().license_validation_lock.clone();
     let _validation_guard = validation_lock.lock().await;
-    let cache = &LicenseCache::open(&app);
+    let cache = &LicenseCache::open(&app).await?;
     clear_license_status_cache(&app, cache).await;
     perform_license_status_check(&app, cache).await
 }
@@ -1146,7 +1187,7 @@ pub async fn start_trial(
 ) -> Result<LicenseStatus, String> {
     let validation_lock = app.state::<AppState>().license_validation_lock.clone();
     let _validation_guard = validation_lock.lock().await;
-    let cache = &LicenseCache::open(&app);
+    let cache = &LicenseCache::open(&app).await?;
     let device_hash = device::get_device_hash()?;
     let started = match LicenseApiClient::new()?
         .start_trial(&device_hash, name.trim(), email.trim(), &notice_version)
@@ -1189,7 +1230,7 @@ pub async fn check_license_status_internal(app: &AppHandle) -> Result<LicenseSta
 pub async fn invalidate_license_cache(app: AppHandle) -> Result<(), String> {
     let validation_lock = app.state::<AppState>().license_validation_lock.clone();
     let _validation_guard = validation_lock.lock().await;
-    let cache = &LicenseCache::open(&app);
+    let cache = &LicenseCache::open(&app).await?;
     clear_license_status_cache(&app, cache).await;
     Ok(())
 }
@@ -1440,7 +1481,7 @@ mod tests {
         let app = mock_app(dir.path());
         let deadline = Utc::now() + Duration::days(OFFLINE_GRACE_PERIOD_DAYS);
         cache_license_status(
-            &LicenseCache::open(app.handle()),
+            &tauri::async_runtime::block_on(LicenseCache::open(app.handle())).unwrap(),
             &licensed_status(LicenseVerificationState::Verified, None, Some(deadline)),
         );
 
@@ -1456,7 +1497,8 @@ mod tests {
         let app = mock_app(dir.path());
         let deadline = Utc::now() + Duration::days(60);
         let cached_at = Utc::now() - Duration::hours(1);
-        LicenseCache::open(app.handle())
+        tauri::async_runtime::block_on(LicenseCache::open(app.handle()))
+            .unwrap()
             .set(
                 LICENSE_CACHE_KEY,
                 serde_json::json!({
@@ -1484,9 +1526,11 @@ mod tests {
             .clone();
 
         let cached: CachedLicenseStatus = serde_json::from_value(
-            read_license_status_cache(&LicenseCache::open(app.handle()))
-                .unwrap()
-                .unwrap(),
+            read_license_status_cache(
+                &tauri::async_runtime::block_on(LicenseCache::open(app.handle())).unwrap(),
+            )
+            .unwrap()
+            .unwrap(),
         )
         .unwrap();
         assert_eq!(cached.status.status, LicenseState::Licensed);
@@ -1536,9 +1580,11 @@ mod tests {
         store.save().unwrap();
 
         let status: LicenseStatus = serde_json::from_value(
-            read_license_status_cache(&LicenseCache::open(app.handle()))
-                .unwrap()
-                .unwrap(),
+            read_license_status_cache(
+                &tauri::async_runtime::block_on(LicenseCache::open(app.handle())).unwrap(),
+            )
+            .unwrap()
+            .unwrap(),
         )
         .unwrap();
         assert_eq!(status.status, LicenseState::Licensed);

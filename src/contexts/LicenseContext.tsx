@@ -15,6 +15,7 @@ import { getErrorMessage } from "@/utils/error";
 import { createLogger } from "@/lib/logger";
 import { TRIAL_NOTICE_VERSION } from "@/lib/trial-notice";
 import { isMacOS } from "@/lib/platform";
+import { useTauriEvent } from "@/hooks/useTauriEvent";
 
 const log = createLogger("license");
 const LICENSE_COMMAND_TIMEOUT_MS = 60_000;
@@ -234,6 +235,9 @@ export function LicenseProvider({ children }: { children: ReactNode }) {
   }, [checkStatus]);
 
   // Check license status on mount
+  // The CLI shares the licence cache; the backend says when it changed it.
+  useTauriEvent("license-status-changed", () => void checkStatus());
+
   useEffect(() => {
     log.debug("LicenseProvider mounted, checking status...");
     void (async () => {

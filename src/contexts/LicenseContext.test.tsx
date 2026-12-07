@@ -12,6 +12,7 @@ vi.mock("sonner", () => ({
 }));
 
 import { invoke } from "@tauri-apps/api/core";
+import { emit } from "@tauri-apps/api/event";
 import { LicenseProvider, useLicense } from "./LicenseContext";
 import { AccountSection } from "@/components/sections/AccountSection";
 
@@ -71,6 +72,25 @@ describe("LicenseContext", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("checks again when another Voicetypr process changed the licence", async () => {
+    vi.mocked(invoke).mockResolvedValue({ ...licensedStatus, status: "trial", trial_days_left: 5 });
+    render(
+      <LicenseProvider>
+        <RevalidationProbe />
+      </LicenseProvider>,
+    );
+    await waitFor(() =>
+      expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "check_license_status")).toHaveLength(1),
+    );
+
+    vi.mocked(invoke).mockResolvedValue(licensedStatus);
+    await emit("license-status-changed");
+
+    await waitFor(() =>
+      expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "check_license_status")).toHaveLength(2),
+    );
   });
 
   it("allows re-entering an existing key after an unreadable saved license without a reset", async () => {
