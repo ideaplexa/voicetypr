@@ -146,10 +146,18 @@ switch (command) {
     const [engine, model] = [args.pair.slice(0, args.pair.indexOf(":")), args.pair.slice(args.pair.indexOf(":") + 1)];
     const clips = [];
     let missing = 0;
+    // Only a training or dev split with a stated licence; never an evaluation
+    // set, and never a sentence of the pinned FLEURS test sample.
+    const fleursTest = new Set(Object.values(JSON.parse(readFileSync(join(REPO, "scripts/real-speech/fleurs-clips.json"), "utf8")).clips).flatMap((rows) => rows.map((row) => row.sentence_id)));
     corpora.forEach((corpus, i) => {
       const meta = JSON.parse(readFileSync(join(corpus, "corpus-meta.json"), "utf8"));
+      if (!["train", "dev"].includes(meta.split) || typeof meta.licence !== "string" || /evaluation/i.test(meta.licence) || typeof meta.source !== "string")
+        fail("corpus " + (i + 1) + " is not a training or dev split with a licence in corpus-meta.json");
+      const fleurs = /fleurs/i.test(meta.source);
       const runs = new Map(jsonl(runFiles[i]).filter((row) => row.engine === engine && row.model === model && row.status === "OK").map((row) => [row.file, row.text]));
       for (const clip of jsonl(join(corpus, "manifest.jsonl"))) {
+        if (typeof clip.sentence_id !== "string" || typeof clip.reference !== "string") fail("corpus " + (i + 1) + " has a clip without sentence_id or reference");
+        if (fleurs && fleursTest.has(clip.sentence_id)) fail("corpus " + (i + 1) + " holds a sentence of the FLEURS test sample");
         if (!runs.has(clip.file)) missing++;
         else clips.push({ ...clip, file: meta.source + "/" + clip.file, audio_path: resolve(corpus, clip.file), source: meta.source, text: runs.get(clip.file) });
       }
@@ -169,6 +177,7 @@ switch (command) {
     const total = typeof args.total === "string" ? Number(args.total) : Infinity;
     const mix = buildMix(kept, { total });
     mkdirSync(args.out, { recursive: true });
+    for (const name of ["pairs.jsonl", "pool.jsonl", "human-queue.jsonl", "report.json"]) refuseInsideGit(join(args.out, name), "--out");
     writeFileSync(join(args.out, "pairs.jsonl"), toJsonl(mix.pairs));
     writeFileSync(join(args.out, "pool.jsonl"), toJsonl(kept));
     writeFileSync(join(args.out, "human-queue.jsonl"), queue.length ? toJsonl(queue) : "");
@@ -183,11 +192,13 @@ switch (command) {
     refuseInsideGit(args.out, "--out");
     if (args.report) {
       const rows = existsSync(args.out) ? readFileSync(args.out, "utf8").split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line)) : [];
-      console.log(JSON.stringify(correctionStats(rows)));
+      const mine = rows.filter((row) => (typeof args.who !== "string" || row.who === args.who) && (typeof args.task !== "string" || row.task === args.task));
+      console.log(JSON.stringify(correctionStats(mine)));
       break;
     }
     const task = typeof args.task === "string" ? args.task : "target";
-    const server = await startCorrectionServer({ queue: args.queue, out: args.out, task, port: Number(args.port) || 0 });
+    const who = typeof args.who === "string" ? args.who : "someone";
+    const server = await startCorrectionServer({ queue: args.queue, out: args.out, task, who, port: Number(args.port) || 0 });
     console.log(server.size + " clips queued. Open " + server.url + " in your browser; Ctrl-C stops.");
     break;
   }

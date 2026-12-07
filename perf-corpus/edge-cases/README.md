@@ -78,10 +78,12 @@ pnpm bank:export --to pairs    --out DIR/pairs.jsonl      # training pairs, cons
 pnpm bank:pairs --corpus C1,C2 --runs C1-runs.jsonl,C2-runs.jsonl --pair parakeet:parakeet-tdt-0.6b-v3 \
   --guard path/to/output-guard-cli --out DIR [--total N]
 # The hand-correction page for the clips pairs queued for a person (loopback, token in the URL):
-pnpm bank:correct --queue DIR/human-queue.jsonl --out DIR/corrections.jsonl [--task target|reference] [--report]
+pnpm bank:correct --queue DIR/human-queue.jsonl --out DIR/corrections.jsonl --who NAME [--task target|reference] [--report]
 ```
 
-`bank:pairs` keeps a pair from real speech only where the engine's text is
+`bank:pairs` takes only a train or dev split with a licence in its corpus-meta.json
+(never an evaluation set or a FLEURS test-sample sentence), splits train and dev by
+the sentence itself, and keeps a pair from real speech only where the engine's text is
 measurably worse than the reference (no final mark, sentences run together, a
 sentence or name not capitalised) and otherwise pairs the engine's text with
 itself; clips whose words differ go to `human-queue.jsonl`. Every pair passes

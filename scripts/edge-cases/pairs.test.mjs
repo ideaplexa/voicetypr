@@ -8,6 +8,8 @@ test("a real-speech pair is kept only where the engine's text is measurably wors
   expect(measurablyWorse("Die Sonne stehe", "Die Sonne stehe.")).toEqual(["final_punctuation"]);
   expect(measurablyWorse("the giant tortoise lives in the galápagos.", "The giant tortoise lives in the Galápagos.")).toEqual(["name_case", "sentence_case"]);
   expect(measurablyWorse("We ate well, the beer was cold.", "We ate well. The beer was cold.")).toEqual(["run_on", "sentence_case"]);
+  expect(measurablyWorse("Are you ready.", "Are you ready?")).toEqual(["final_mark"]);
+  expect(measurablyWorse("It costs $1.000", "It costs $1,000.")).toBeNull();
   expect(measurablyWorse("We ate well.", "We ate fine.")).toBeNull();
 });
 
@@ -26,6 +28,10 @@ test("misheard clips go to a person; the rest give pairs whose target never adds
   expect(stumble.target).toBe("The plan is fine, thanks.");
   expect(stumble.input).toMatch(/\b(um|uh|erm|hmm),/);
   expect(injectDisfluency("text", "xx", "k")).toBeNull();
+  for (let k = 0; k < 50; k++) expect(injectDisfluency("I am not happy", "en", "k" + k)).not.toMatch(/not not/);
+  const twice = candidatePairs([clip("x", "Hi there.", "Hi there."), { ...clip("y", "Hi there.", "Hi there."), sentence_id: "other" }]).pairs;
+  expect(new Set(twice.map((p) => p.split)).size).toBe(1);
+  expect(twice.filter((p) => p.slice === "identity")).toHaveLength(1);
 });
 
 test("the mix follows plan 084 and reports the slice it cannot fill", () => {

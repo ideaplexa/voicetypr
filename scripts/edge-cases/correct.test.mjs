@@ -25,6 +25,10 @@ test("the correction page serves each queued clip once and records the seconds s
     expect((await save({ index: 0, seconds: 12.34, plays: 2, text: " Call Marie at nine. ", audio_only: true })).status).toBe(200);
     expect((await save({ index: 0, seconds: 3, text: "again" })).status).toBe(409);
     expect((await save({ index: 1, seconds: -1, text: "x" })).status).toBe(400);
+    expect((await save({ index: "constructor", seconds: 1, text: "x" })).status).toBe(400);
+    const { request } = await import("node:http");
+    const forged = await new Promise((resolve) => request(base + "/api/next?t=" + server.token, { headers: { host: "evil.example:80" } }, (res) => resolve(res.statusCode)).end());
+    expect(forged).toBe(403);
     expect((await (await fetch(base + "/api/next?t=" + server.token)).json()).index).toBe(1);
     expect((await save({ index: 1, seconds: 4, skipped: true })).status).toBe(200);
     expect((await (await fetch(base + "/api/next?t=" + server.token)).json()).finished).toBe(true);
@@ -32,7 +36,14 @@ test("the correction page serves each queued clip once and records the seconds s
     await server.close();
   }
   const rows = readFileSync(out, "utf8").trim().split("\n").map((line) => JSON.parse(line));
-  expect(rows[0]).toMatchObject({ file: "a", corrected: "Call Marie at nine.", seconds: 12.3, plays: 2, audio_only: true, skipped: false });
+  expect(rows[0]).toMatchObject({ file: "a", task: "target", who: "someone", corrected: "Call Marie at nine.", seconds: 12.3, plays: 2, audio_only: true, skipped: false });
   expect(rows[0]).not.toHaveProperty("audio_path");
-  expect(correctionStats(rows)).toEqual({ corrected: 1, skipped: 1, median_seconds: 12.3, minutes_per_100_clips: 20.5, audio_only_errors: 1 });
+  expect(correctionStats(rows)).toEqual({ corrected: 1, skipped: 1, median_seconds: 12.3, minutes_per_100_clips: 13.6, audio_only_errors: 1 });
+  const second = await startCorrectionServer({ queue, out, who: "moinul" });
+  try {
+    const next = await (await fetch(second.url.split("/?")[0] + "/api/next?t=" + second.token)).json();
+    expect(next.index).toBe(0);
+  } finally {
+    await second.close();
+  }
 });

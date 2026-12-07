@@ -3,6 +3,7 @@
 // one of our local engines wrote for it. Pure functions here; the pairs
 // command in cli.mjs does the I/O. Nothing here prints text.
 import { createHash } from "node:crypto";
+import { NEGATIONS } from "../real-speech/meaning.mjs";
 import { classifyStt } from "./bank.mjs";
 
 // Plan 084: about 35% real speech, 25% disfluency injection, 25% identity and
@@ -40,22 +41,27 @@ function layout(text) {
     words.push(match[0]);
     last = match.index + match[0].length;
   }
-  const tail = SENTENCE_END.test(text.slice(last));
+  const tail = text.slice(last).match(SENTENCE_END)?.[0] ?? "";
   return { words, ends, tail };
 }
 
 const upper = (word) => /^\p{Lu}/u.test(word);
 
 // Why the engine's text is worse than the reference when both hold the same
-// words: no final mark, two sentences run together, or a sentence or a name
-// not capitalised. Commas and an extra capital ("the Sun") are style, so they
-// never count; an empty list means the engine's text is as good.
+// words: no final mark or the wrong one, two sentences run together, or a
+// sentence or a name not capitalised. Commas and an extra capital ("the Sun")
+// are style, so they never count; an empty list means the engine's text is as
+// good. Numbers written differently ("1.000" and "1,000") are not the same
+// words, so that clip goes to a person (null).
+const writtenNumbers = (text) => (text.match(/\d(?:[\d.,]*\d)?/g) || []).join(" ");
 export function measurablyWorse(engine, reference) {
   const e = layout(engine.normalize("NFC"));
   const r = layout(reference.normalize("NFC"));
   if (e.words.length !== r.words.length || e.words.some((w, i) => w.toLowerCase() !== r.words[i].toLowerCase())) return null;
+  if (writtenNumbers(engine) !== writtenNumbers(reference)) return null;
   const reasons = new Set();
   if (r.tail && !e.tail) reasons.add("final_punctuation");
+  else if (r.tail && e.tail !== r.tail && (r.tail === "?" || e.tail === "?" || r.tail === "!" || e.tail === "!")) reasons.add("final_mark");
   for (const i of r.ends) if (i < r.words.length - 1 && !e.ends.has(i)) reasons.add("run_on");
   r.words.forEach((word, i) => {
     if (upper(word) && !upper(e.words[i])) reasons.add(i === 0 || r.ends.has(i - 1) ? "sentence_case" : "name_case");
@@ -64,7 +70,8 @@ export function measurablyWorse(engine, reference) {
 }
 
 // One hesitation and one repeated word, placed by a hash of the key so a
-// rerun builds the same pairs.
+// rerun builds the same pairs. A negation is never the repeated word: "not
+// not" can be meant, so removing one would teach a change of meaning.
 export function injectDisfluency(text, language, key) {
   const fillers = FILLERS[language];
   if (!fillers) return null;
@@ -80,7 +87,9 @@ export function injectDisfluency(text, language, key) {
   const out = [...tokens.slice(0, at), filler + ",", ...tokens.slice(at)];
   const j = pick(out.length);
   const word = out[j].replace(/[^\p{L}\p{N}'’-]+$/u, "");
-  if (word && /^\p{L}/u.test(word) && !fillers.includes(word.toLowerCase())) out.splice(j, 0, word);
+  const negations = new Set(NEGATIONS[language] || []);
+  const bare = word.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "").replace(/['’]/g, "");
+  if (word && /^\p{L}/u.test(word) && !fillers.includes(word.toLowerCase()) && !negations.has(bare)) out.splice(j, 0, word);
   return out.join(" ");
 }
 
@@ -92,7 +101,10 @@ export function candidatePairs(clips) {
   const queue = [];
   const sentences = new Set();
   for (const clip of clips) {
-    const base = { language: clip.lang, sentence: clip.sentence_id, split: hash("split:" + clip.sentence_id) % 10 === 0 ? "dev" : "train", source: clip.source };
+    // Split by the sentence's own words, so the same sentence under two ids
+    // or from two corpora never lands in both train and dev.
+    const sentence = clip.reference.normalize("NFC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    const base = { language: clip.lang, sentence: clip.sentence_id, split: hash("split:" + sentence) % 10 === 0 ? "dev" : "train", source: clip.source };
     const engine = clip.text.trim();
     const reference = clip.reference.trim();
     const worse = engine === reference ? [] : classifyStt(reference, engine, clip.lang) === "punctuation_casing" ? measurablyWorse(engine, reference) : null;
@@ -104,7 +116,7 @@ export function candidatePairs(clips) {
       const stumbled = injectDisfluency(engine, clip.lang, clip.file);
       if (stumbled) pairs.push({ ...base, file: clip.file, slice: "disfluency", class: "filler+repeat", input: stumbled, target });
     }
-    const sentenceKey = clip.lang + ":" + clip.sentence_id;
+    const sentenceKey = clip.lang + ":" + sentence;
     if (!sentences.has(sentenceKey)) {
       sentences.add(sentenceKey);
       pairs.push({ ...base, slice: "identity", class: "clean_text", input: reference, target: reference });
@@ -142,8 +154,8 @@ export function buildMix(pairs, { mix = PLAN_MIX, multilingual = (MULTILINGUAL.m
   };
   const chosen = [];
   for (const slice of fillable) {
-    const want = Math.round((n * mix[slice]) / share);
-    const other = Math.round(want * multilingual);
+    const want = Math.floor((n * mix[slice]) / share);
+    const other = Math.min(pools[slice].other.length, Math.max(0, Math.round(want * multilingual)));
     chosen.push(...order(pools[slice].en).slice(0, want - other), ...spread(pools[slice].other, other));
   }
   const unfilled = Object.keys(mix).filter((slice) => !fillable.includes(slice));
