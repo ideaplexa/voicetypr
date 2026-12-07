@@ -89,6 +89,25 @@ describe("LicenseContext", () => {
     expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "check_license_status")).toHaveLength(1);
   });
 
+  it("settles a recheck that a result from another process overtook", async () => {
+    vi.mocked(invoke).mockResolvedValue(licensedStatus);
+    render(
+      <LicenseProvider>
+        <LoadingProbe />
+      </LicenseProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("license-loading")).toHaveTextContent("false"));
+    const pending = createDeferred<LicenseStatus>();
+    vi.mocked(invoke).mockImplementation(() => pending.promise);
+    fireEvent.click(screen.getByRole("button", { name: "Revalidate" }));
+    await waitFor(() => expect(screen.getByTestId("license-loading")).toHaveTextContent("true"));
+
+    await emit("license-status-changed", licensedStatus);
+    pending.resolve(licensedStatus);
+
+    await waitFor(() => expect(screen.getByTestId("license-loading")).toHaveTextContent("false"));
+  });
+
   it("allows re-entering an existing key after an unreadable saved license without a reset", async () => {
     vi.mocked(invoke).mockImplementation(async (command) => {
       if (command === "check_license_status") {

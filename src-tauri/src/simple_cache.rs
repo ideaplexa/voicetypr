@@ -57,13 +57,40 @@ const LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
 pub const BUSY: &str =
     "Another Voicetypr window or command is checking your license. Try again in a moment.";
 
-fn read_entries(path: &std::path::Path) -> Map<String, Value> {
+/// Said when the file is there but can't be read. Nothing is written over it.
+pub const UNREADABLE: &str =
+    "Voicetypr couldn't read its saved license details. Restart Voicetypr and try again.";
+
+/// The file's entries; empty only when there is no file yet. A file that
+/// can't be read is left alone, so its validation history isn't replaced.
+/// One that reads but isn't a JSON map holds nothing usable: it is kept
+/// beside the cache as `cache.unreadable` and the cache starts empty.
+fn read_entries(path: &std::path::Path) -> Result<Map<String, Value>, String> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(_) => {
+            log::warn!("Licence cache: the file could not be read");
+            return Err(UNREADABLE.to_string());
+        }
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(entries) => Ok(entries),
+        Err(_) => {
+            log::warn!("Licence cache: the file is damaged; keeping a copy and starting empty");
+            std::fs::rename(path, path.with_file_name("cache.unreadable"))
+                .map_err(|_| UNREADABLE.to_string())?;
+            Ok(Map::new())
+        }
+    }
+}
+
+/// A read for change detection only, without the lock: never moves the file.
+fn read_entries_unlocked(path: &std::path::Path) -> Option<Map<String, Value>> {
     match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| {
-            log::warn!("Licence cache: the file could not be read; starting empty");
-            Map::new()
-        }),
-        Err(_) => Map::new(),
+        Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Map::new()),
+        Err(_) => None,
     }
 }
 
@@ -96,7 +123,10 @@ pub fn changed_elsewhere<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
         .0
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    seen.is_some_and(|seen| seen != revision_of(&read_entries(&path)))
+    match read_entries_unlocked(&path) {
+        Some(entries) => seen.is_some_and(|seen| seen != revision_of(&entries)),
+        None => false,
+    }
 }
 
 impl<R: tauri::Runtime> LicenseCache<R> {
@@ -126,7 +156,7 @@ impl<R: tauri::Runtime> LicenseCache<R> {
                 Err(std::fs::TryLockError::Error(error)) => return Err(error.to_string()),
             }
         }
-        let entries = read_entries(&path);
+        let entries = read_entries(&path)?;
         remember(app, revision_of(&entries));
         Ok(Self {
             app: app.clone(),
@@ -366,6 +396,42 @@ mod tests {
             open(&gui).get("license_status").unwrap(),
             Some(json!({"status": "licensed"}))
         );
+        assert!(!changed_elsewhere(gui.handle()));
+    }
+
+    #[test]
+    fn a_damaged_file_is_kept_aside_and_the_cache_starts_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let gui = process(dir.path());
+        std::fs::write(dir.path().join(STORE), b"{ not json").unwrap();
+
+        let cache = open(&gui);
+
+        assert_eq!(cache.get("last_license_validation").unwrap(), None);
+        assert_eq!(
+            std::fs::read(dir.path().join("cache.unreadable")).unwrap(),
+            b"{ not json"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_fails_the_check_and_is_never_written_over() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let gui = process(dir.path());
+        open(&gui)
+            .set("last_license_validation", json!("kept"), None)
+            .unwrap();
+        let file = dir.path().join(STORE);
+        let before = std::fs::read(&file).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let refusal = tauri::async_runtime::block_on(LicenseCache::open(gui.handle())).err();
+
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(refusal.as_deref(), Some(UNREADABLE));
+        assert_eq!(std::fs::read(&file).unwrap(), before);
         assert!(!changed_elsewhere(gui.handle()));
     }
 }
