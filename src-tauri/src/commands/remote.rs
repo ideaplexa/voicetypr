@@ -39,20 +39,22 @@ fn secure_set_optional(
     key: &str,
     value: Option<&str>,
 ) -> Result<Option<String>, String> {
-    // Held across the write, so a save can't move a legacy copy in after it.
-    let mut unmoved = unmoved_legacy_passwords();
-    let saved = match value {
-        Some(value) if !value.is_empty() => {
-            crate::secure_store::secure_set(app, key, value)?;
-            Some(value.to_string())
-        }
-        _ => {
-            crate::secure_store::secure_delete(app, key)?;
-            None
-        }
-    };
-    forget_legacy_password(&mut unmoved, app, key);
-    Ok(saved)
+    crate::secure_store::off_the_runtime(|| {
+        // Held across the write, so a save can't move a legacy copy in after it.
+        let mut unmoved = unmoved_legacy_passwords();
+        let saved = match value {
+            Some(value) if !value.is_empty() => {
+                crate::secure_store::secure_set(app, key, value)?;
+                Some(value.to_string())
+            }
+            _ => {
+                crate::secure_store::secure_delete(app, key)?;
+                None
+            }
+        };
+        forget_legacy_password(&mut unmoved, app, key);
+        Ok(saved)
+    })
 }
 
 /// Saves a password found in an older settings format only if none is saved
@@ -79,10 +81,12 @@ fn get_connection_password(app: &AppHandle, server_id: &str) -> Result<Option<St
 
 fn delete_connection_password(app: &AppHandle, server_id: &str) -> Result<(), String> {
     let key = remote_connection_password_key(server_id);
-    let mut unmoved = unmoved_legacy_passwords();
-    crate::secure_store::secure_delete(app, &key)?;
-    forget_legacy_password(&mut unmoved, app, &key);
-    Ok(())
+    crate::secure_store::off_the_runtime(|| {
+        let mut unmoved = unmoved_legacy_passwords();
+        crate::secure_store::secure_delete(app, &key)?;
+        forget_legacy_password(&mut unmoved, app, &key);
+        Ok(())
+    })
 }
 
 fn ensure_sharing_engine_supported(engine: &str) -> Result<(), String> {
@@ -1699,21 +1703,23 @@ fn unmoved_legacy_passwords() -> std::sync::MutexGuard<'static, Vec<(String, Str
 /// The legacy password still waiting to be moved for `key`: until it is, it
 /// is the password in effect.
 fn unmoved_legacy_password(key: &str) -> Option<String> {
-    unmoved_legacy_passwords()
-        .iter()
-        .find(|(pending, _)| pending == key)
-        .map(|(_, password)| password.clone())
+    crate::secure_store::off_the_runtime(|| {
+        unmoved_legacy_passwords()
+            .iter()
+            .find(|(pending, _)| pending == key)
+            .map(|(_, password)| password.clone())
+    })
 }
 
 /// The user set or removed this password, or it was moved, so its legacy
-/// copies are no longer ones to keep or move.
+/// copies are no longer ones to keep or move. The older settings copy leaves
+/// the settings cache only, to go with the next settings save or the save on
+/// exit, so this never commits settings another change has staged.
 fn forget_legacy_password(unmoved: &mut Vec<(String, String)>, app: &AppHandle, key: &str) {
     unmoved.retain(|(pending, _)| pending != key);
     if key == SHARING_PASSWORD_KEY {
         if let Ok(settings_store) = app.store("settings") {
-            if settings_store.delete("sharing_password") {
-                let _ = settings_store.save();
-            }
+            settings_store.delete("sharing_password");
         }
     }
 }
@@ -1722,6 +1728,10 @@ fn forget_legacy_password(unmoved: &mut Vec<(String, String)>, app: &AppHandle, 
 /// rest back into the record being saved, which otherwise keeps only whether
 /// a password is set.
 fn keep_unmoved_legacy_passwords(app: &AppHandle, record: &mut serde_json::Value) {
+    crate::secure_store::off_the_runtime(|| keep_unmoved_in(app, record));
+}
+
+fn keep_unmoved_in(app: &AppHandle, record: &mut serde_json::Value) {
     let mut unmoved = unmoved_legacy_passwords();
     let moved: Vec<String> = unmoved
         .iter()
