@@ -16,6 +16,15 @@ impl TakeId {
     }
 }
 
+/// The take's result is no longer wanted, so nothing of it is delivered,
+/// saved or shown. Today a newer take abandons every older one; the dictation
+/// queue (MOI-1284) keeps waiting takes. Whether a take still owns the
+/// microphone, the pill's live surfaces and the recording state is
+/// `recording_generation_is_stale`.
+pub(crate) fn abandoned(generation: u64) -> bool {
+    crate::commands::audio::recording_generation_is_stale(generation)
+}
+
 /// The latest take's language resolution. Only one take transcribes at a
 /// time, so the slot holds one; a stale take never reads a newer take's value.
 static LANGUAGE: Mutex<Option<(TakeId, LanguageResolution)>> = Mutex::new(None);

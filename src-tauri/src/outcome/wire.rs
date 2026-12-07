@@ -38,7 +38,7 @@ pub(super) fn show<R: tauri::Runtime>(app: &AppHandle<R>, scope: Scope, outcome:
     }
     // A stale take loses its pill and tray feedback, never its dashboard message.
     let stale = (blocked.is_some() || matches!(outcome, Outcome::Note(_)))
-        && take.is_some_and(crate::commands::audio::recording_generation_is_stale);
+        && take.is_some_and(crate::recording::take::abandoned);
     if !stale {
         show_fresh(app, scope, generation, blocked, &outcome);
     }
