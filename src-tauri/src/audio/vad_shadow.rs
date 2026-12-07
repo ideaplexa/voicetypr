@@ -449,8 +449,10 @@ mod tests {
         let workers = Workers::new();
         let lease = workers.enter().unwrap();
         // The lease is never released here, so returning at all proves the
-        // budget, not the lease, ended the wait.
+        // budget, not the lease, ended the wait; it must not end before it.
+        let start = Instant::now();
         assert!(!workers.shutdown(Duration::from_millis(20)));
+        assert!(start.elapsed() >= Duration::from_millis(20));
         assert!(workers.stopping());
         assert!(workers.enter().is_none());
         assert_eq!(workers.state.lock().unwrap().active, 1);
