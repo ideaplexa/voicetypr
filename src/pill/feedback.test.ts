@@ -22,7 +22,7 @@ const notes: Array<[DictationNote,string]> = [
   ...(['timeout','rate_limited','network','guard','error'] as const).map((reason,i):[DictationNote,string]=>[{generation:1,kind:'polish_skipped',reason},`Pasted unpolished · ${['Polish timed out','Polish rate limited','Polish unavailable offline','Polish kept the original','Polish failed'][i]}`]),
   ...(['changed_number','changed_negation','changed_language'] as const).map((reason,i):[DictationNote,string]=>[{generation:1,kind:'polish_skipped',reason},['Kept your words: Polish changed a number','Kept your words: Polish changed the meaning','Kept your words: Polish switched language'][i]]),
   [{generation:1,kind:'command_skipped',reason:'typed_since'},"Didn't delete · you typed since"],
-  [{generation:1,kind:'send_skipped',reason:'typed_since'},"Not sent · you typed since"],
+  [{generation:1,kind:'send_skipped',reason:'typed_since'},"Not sent · you typed after the paste"],
   [{generation:1,kind:'send_skipped',reason:'focus_changed'},"Not sent · another window is in front"],
   [{generation:1,kind:'send_skipped',reason:'not_watching'},"Not sent · can't tell if you typed"],
   [{generation:1,kind:'send_skipped',reason:'key_failed'},"Enter may not have gone through"],

@@ -125,7 +125,8 @@ export class StackView {
       el.hidden=false;el.classList.remove('back');
       el.style.width='max-content';el.style.height='auto';
       // The border box is untransformed: promoted cards can still be scaled at either back depth.
-      const width=Math.min(360,Math.max(236,el.offsetWidth || 360));
+      const natural=Math.ceil(parseFloat(getComputedStyle(el).width))||el.offsetWidth;
+      const width=Math.min(360,Math.max(236,natural || 360));
       el.style.width=`${width}px`;
       el.dataset.naturalWidth=String(width);
       el.dataset.naturalHeight=String(el.offsetHeight || (front.sub || front.actions.length ? 70 : 34));

@@ -101,7 +101,7 @@ export function EnhancementSettings({
                 onClick={() => onWritingSettingsChange({ app_formatting_rules: rules.filter((_, current) => current !== index) })}><Trash2 className="size-3.5" /></Button>
             </div>
             <div className="mt-1.5 flex items-center justify-between gap-2">
-              <span className="text-xs text-muted-foreground">Press Enter after pasting</span>
+              <span className="text-[13px] text-foreground">Press Enter after pasting</span>
               <Switch aria-label={`Press Enter after pasting in ${rule.app_name || `app ${index + 1}`}`} checked={rule.press_enter}
                 disabled={writingSettingsDisabled} onCheckedChange={(press_enter) => updateRule(index, { press_enter })} />
             </div>
