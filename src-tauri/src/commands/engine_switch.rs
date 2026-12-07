@@ -81,47 +81,79 @@ async fn source(app: &AppHandle, engine: &str, model: &str) -> Source {
     }
 }
 
+/// Forgets the last switch: any later model change makes its notice and Undo stale.
+pub(crate) fn forget() {
+    *last_switch() = None;
+}
+
 /// Saves the dictation language. When the selected local model can't do it and a
-/// downloaded one can, selects that one and returns what changed and why.
+/// downloaded one can, selects that one in the same save and returns what changed
+/// and why. A source the user selects meanwhile is never overwritten.
 #[tauri::command]
 pub async fn set_speech_language(
     app: AppHandle,
     language: String,
 ) -> Result<Option<EngineSwitch>, String> {
-    let mut settings = super::settings::get_settings(app.clone()).await?;
-    settings.speech_language = language;
-    super::settings::save_settings(app.clone(), settings, None, None).await?;
-    let settings = super::settings::get_settings(app.clone()).await?;
-    *last_switch() = None;
-
-    let engine = settings.current_model_engine.as_str();
-    let model = settings.current_model.as_str();
-    let resolution = super::speech_language::resolve_for_active_source(
-        &app,
-        engine,
-        model,
-        &settings.speech_language,
-    )
-    .await;
+    let language = crate::whisper::languages::validate_language(Some(&language)).to_string();
+    let before = super::settings::get_settings(app.clone()).await?;
+    let current = (
+        before.current_model_engine.clone(),
+        before.current_model.clone(),
+    );
+    let (engine, model) = (current.0.as_str(), current.1.as_str());
+    let spoken =
+        super::settings::normalize_spoken_languages(before.spoken_languages.clone(), &language);
+    let resolution =
+        super::speech_language::resolve_for_active_source(&app, engine, model, &language).await;
     let on_device = !super::speech_language::is_remote(&app).await;
-    let route =
-        crate::recognition::route_now(&app, &settings.speech_language, &settings.spoken_languages)
-            .await;
-    let Some(target) = switch_target((engine, model), on_device, resolution.honoured(), &route)
-    else {
-        return Ok(None);
-    };
-
+    let route = crate::recognition::route_now(&app, &language, &spoken).await;
+    let target = switch_target((engine, model), on_device, resolution.honoured(), &route);
     let from = source(&app, engine, model).await;
-    super::settings::set_model_from_tray(app.clone(), target.model.to_string()).await?;
+
+    let mut settings = super::settings::get_settings(app.clone()).await?;
+    let unchanged = (
+        settings.current_model_engine.as_str(),
+        settings.current_model.as_str(),
+    ) == (engine, model)
+        && !super::speech_language::is_remote(&app).await;
+    let target = target.filter(|_| unchanged);
+    settings.speech_language = language.clone();
+    if let Some(target) = target {
+        settings.current_model = target.model.to_string();
+        settings.current_model_engine = target.engine.to_string();
+    }
+    let saved = super::settings::save_settings(app.clone(), settings, None, None).await;
+    let Some(target) = target else {
+        return saved.map(|()| None);
+    };
+    // The model is stored before save_settings' follow-up steps; once it is the
+    // new one, the switch happened and the user gets its notice and Undo.
+    if let Err(error) = saved {
+        let now = super::settings::get_settings(app.clone()).await?;
+        if (
+            now.current_model_engine.as_str(),
+            now.current_model.as_str(),
+        ) != (target.engine, target.model)
+        {
+            return Err(error);
+        }
+        log::warn!(
+            "Model switched, but a step after saving failed: {}",
+            crate::utils::ring_log::redact_all_paths(&error)
+        );
+    }
+
     let switch = EngineSwitch {
-        language: settings.speech_language.clone(),
+        language,
         from,
         to: source(&app, target.engine, target.model).await,
         reason: target.reason,
     };
     *last_switch() = Some(switch.clone());
     let _ = app.emit("engine-switched", &switch);
+    if let Err(error) = super::settings::update_tray_menu(app.clone()).await {
+        log::warn!("Tray menu not refreshed after a model switch: {error}");
+    }
     Ok(Some(switch))
 }
 
@@ -133,27 +165,39 @@ pub fn get_engine_switch() -> Option<EngineSwitch> {
 
 #[tauri::command]
 pub fn dismiss_engine_switch() {
-    *last_switch() = None;
+    forget();
 }
 
 /// Puts back the model the last switch replaced. The language stays, so the
 /// Models section then says again that this model can't do it.
 #[tauri::command]
-pub async fn undo_engine_switch(app: AppHandle) -> Result<(), String> {
+pub async fn undo_engine_switch(app: AppHandle) -> Result<EngineSwitch, String> {
     let Some(switch) = last_switch().clone() else {
-        return Err("There is no model switch to undo.".to_string());
+        return Err("This model switch can no longer be undone.".to_string());
     };
-    let settings = super::settings::get_settings(app.clone()).await?;
+    let mut settings = super::settings::get_settings(app.clone()).await?;
     if settings.current_model != switch.to.model {
-        *last_switch() = None;
+        forget();
         return Err(format!(
             "The model changed since. Pick {} in the list to go back.",
             switch.from.label
         ));
     }
-    super::settings::set_model_from_tray(app.clone(), switch.from.model.clone()).await?;
-    *last_switch() = None;
-    Ok(())
+    if !crate::recognition::is_downloaded(&app, &switch.from.model).await {
+        forget();
+        return Err(format!(
+            "{} is no longer downloaded. Download it in the list to go back.",
+            switch.from.label
+        ));
+    }
+    settings.current_model = switch.from.model.clone();
+    settings.current_model_engine = switch.from.engine.clone();
+    super::settings::save_settings(app.clone(), settings, None, None).await?;
+    forget();
+    if let Err(error) = super::settings::update_tray_menu(app.clone()).await {
+        log::warn!("Tray menu not refreshed after undoing a model switch: {error}");
+    }
+    Ok(switch)
 }
 
 #[cfg(test)]

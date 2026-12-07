@@ -8,11 +8,14 @@ import type { EngineSwitch } from "@/lib/engine-switch";
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn<(cmd: string, args?: Record<string, unknown>) => Promise<unknown>>(),
   updateSettings: vi.fn(() => Promise.resolve()),
-  adoptSaved: vi.fn(),
+  adoptSaved: vi.fn((values: Partial<AppSettings>) => {
+    mockSettings = { ...mockSettings, ...values };
+  }),
 }));
 
 let mockSettings: AppSettings;
 let pendingSwitch: EngineSwitch | null;
+let undoError: string | null;
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (cmd: string, args?: Record<string, unknown>) => mocks.invoke(cmd, args),
@@ -67,9 +70,8 @@ const toV3: EngineSwitch = {
   reason: "as_accurate_and_faster",
 };
 
-function renderOn(model: ModelInfo) {
-  mockSettings = { ...mockSettings, current_model: model.name, current_model_engine: "parakeet" };
-  return render(
+function section(model: ModelInfo) {
+  return (
     <ModelsSection
       models={[[v2.name, v2], [v3.name, v3]]}
       downloadProgress={{}}
@@ -80,14 +82,20 @@ function renderOn(model: ModelInfo) {
       onCancelDownload={vi.fn()}
       onSelect={vi.fn()}
       refreshModels={vi.fn(() => Promise.resolve())}
-    />,
+    />
   );
+}
+
+function renderOn(model: ModelInfo) {
+  mockSettings = { ...mockSettings, current_model: model.name, current_model_engine: "parakeet" };
+  return render(section(model));
 }
 
 describe("ModelsSection: the languages you speak", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     pendingSwitch = null;
+    undoError = null;
     mockSettings = {
       hotkey: "CommandOrControl+Shift+Space",
       current_model: v2.name,
@@ -104,8 +112,10 @@ describe("ModelsSection: the languages you speak", () => {
         case "set_speech_language":
           pendingSwitch = toV3;
           return toV3;
-        case "get_settings":
-          return { ...mockSettings, speech_language: "de", current_model: v3.name };
+        case "undo_engine_switch":
+          if (undoError) throw undoError;
+          pendingSwitch = null;
+          return toV3;
         case "get_language_status":
           return null;
         case "get_active_stream_capabilities":
@@ -118,16 +128,21 @@ describe("ModelsSection: the languages you speak", () => {
     });
   });
 
-  it("offers a language you speak that this model can't do, and lets the backend switch for it", async () => {
-    renderOn(v2);
+  it("offers a language you speak that this model can't do, switches, and says so at once", async () => {
+    const view = renderOn(v2);
     const picker = await screen.findByTestId("language-selection");
     expect(picker).toHaveTextContent("en,de");
     await userEvent.click(picker);
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("set_speech_language", { language: "de" }));
     expect(mocks.updateSettings).not.toHaveBeenCalledWith({ speech_language: "de" });
-    expect(mocks.adoptSaved).toHaveBeenCalledWith(
-      expect.objectContaining({ speech_language: "de", current_model: v3.name }),
-    );
+    expect(mocks.adoptSaved).toHaveBeenCalledWith({
+      speech_language: "de",
+      current_model: v3.name,
+      current_model_engine: "parakeet",
+    });
+    // No engine-switched event arrives in this test: the command's own answer is enough.
+    view.rerender(section(v3));
+    expect(await screen.findByText("Switched to Parakeet V3 for German")).toBeInTheDocument();
   });
 
   it("says what was switched and why, and undoes it", async () => {
@@ -139,6 +154,20 @@ describe("ModelsSection: the languages you speak", () => {
     ).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Undo" }));
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("undo_engine_switch", undefined));
+    expect(mocks.adoptSaved).toHaveBeenCalledWith({ current_model: v2.name, current_model_engine: "parakeet" });
+    await waitFor(() => expect(screen.queryByTestId("engine-switch-notice")).not.toBeInTheDocument());
+  });
+
+  it("says why Undo can't go back, until the user has seen it", async () => {
+    pendingSwitch = toV3;
+    undoError = "Parakeet V2 is no longer downloaded. Download it in the list to go back.";
+    renderOn(v3);
+    await userEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    expect(await screen.findByText("Couldn't go back")).toBeInTheDocument();
+    expect(screen.getByText(undoError)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Got it" }));
+    expect(screen.queryByTestId("engine-switch-notice")).not.toBeInTheDocument();
   });
 
   it("drops the notice once another model is selected", async () => {

@@ -53,7 +53,7 @@ export function SpokenLanguagesSelection({
           <Button
             variant="outline"
             role="combobox"
-            aria-label="Languages you speak"
+            aria-label={`Languages you speak: ${value.map(nameOf).join(", ")}`}
             aria-expanded={open}
             className={cn("w-48 justify-between", className)}
           />
@@ -84,7 +84,8 @@ export function SpokenLanguagesSelection({
                     }
                   >
                     {language.label}
-                    <Check className={cn("ml-auto", ticked ? "opacity-100" : "opacity-0")} />
+                    {ticked ? <span className="sr-only">, ticked</span> : null}
+                    <Check aria-hidden className={cn("ml-auto", ticked ? "opacity-100" : "opacity-0")} />
                   </CommandItem>
                 );
               })}

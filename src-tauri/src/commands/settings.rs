@@ -844,13 +844,21 @@ pub async fn save_settings(
         &normalized_transcription_task,
     );
     store.set("speech_language", json!(validated_speech_language));
-    store.set(
-        "spoken_languages",
-        json!(normalize_spoken_languages(
-            settings.spoken_languages.clone(),
-            validated_speech_language
-        )),
-    );
+    // Stored once the user has set them; until then they are the dictation
+    // language alone, so a default never reads as a language the user declared.
+    let spoken_declared = store.has("spoken_languages")
+        || changed_keys
+            .as_deref()
+            .is_some_and(|keys| keys.iter().any(|key| key == "spoken_languages"));
+    if spoken_declared {
+        store.set(
+            "spoken_languages",
+            json!(normalize_spoken_languages(
+                settings.spoken_languages.clone(),
+                validated_speech_language
+            )),
+        );
+    }
     store.set("transcription_task", json!(normalized_transcription_task));
     store.set("final_text_language", json!(normalized_final_text_language));
     // Keep legacy keys in sync during migration.
@@ -1056,7 +1064,10 @@ pub async fn save_settings(
                     app_clone.state::<AsyncRwLock<crate::whisper::manager::WhisperManager>>();
                 match preload_model(app_clone.clone(), model_name.clone(), whisper_state).await {
                     Ok(_) => log::info!("Successfully preloaded new model: {}", model_name),
-                    Err(e) => log::warn!("Failed to preload new model: {}", e),
+                    Err(e) => log::warn!(
+                        "Failed to preload new model: {}",
+                        crate::utils::ring_log::redact_all_paths(&e)
+                    ),
                 }
             });
         } else {
@@ -1074,6 +1085,7 @@ pub async fn save_settings(
         )
         .await?;
 
+        crate::commands::engine_switch::forget();
         // Emit model-changed event so frontend can refresh remote server status
         if let Err(e) = app.emit(
             "model-changed",

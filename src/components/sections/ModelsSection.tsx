@@ -48,6 +48,7 @@ export function ModelsSection({
   const language = useSpokenLanguage(selectedModel?.supported_languages ?? undefined);
   const languageStatus = useLanguageStatus();
   const engineSwitch = useEngineSwitch();
+  const [undoProblem, setUndoProblem] = useState<string | null>(null);
   const cloud = useCloudProviders({
     onSelect,
     refreshModels,
@@ -130,6 +131,11 @@ export function ModelsSection({
     engineSwitch.change && engineSwitch.change.to.model === language.currentModelName
       ? engineSwitch.change
       : null;
+  const switchNotice = undoProblem
+    ? { title: "Couldn't go back", description: undoProblem, canUndo: false }
+    : shownSwitch
+      ? { ...engineSwitchNotice(shownSwitch), canUndo: true }
+      : null;
   const selectedOptions = (
     <ModelOptions
       engine={language.currentEngine}
@@ -137,14 +143,30 @@ export function ModelsSection({
       languageValue={language.languageValue}
       isEnglishOnlyModel={language.isEnglishOnlyModel}
       supportedLanguages={pickerLanguages}
-      onLanguageChange={onDevice ? language.chooseLanguageOnDevice : language.handleLanguageChange}
+      onLanguageChange={
+        onDevice
+          ? (value) =>
+              void language.chooseLanguageOnDevice(value).then((change) => {
+                setUndoProblem(null);
+                if (change) engineSwitch.show(change);
+              })
+          : language.handleLanguageChange
+      }
       languageNotice={languageNotice(languageStatus)}
       onUseAlternative={(alternative) => selectModel(alternative.model)}
       spokenLanguages={onDevice ? language.spokenLanguages : undefined}
       onSpokenLanguagesChange={(value) => void language.handleSpokenLanguagesChange(value)}
-      engineSwitch={shownSwitch ? engineSwitchNotice(shownSwitch) : null}
-      onUndoEngineSwitch={() => void language.undoEngineSwitch().then(engineSwitch.reload)}
-      onDismissEngineSwitch={engineSwitch.dismiss}
+      engineSwitch={switchNotice}
+      onUndoEngineSwitch={() =>
+        void language.undoEngineSwitch().then((problem) => {
+          engineSwitch.show(null);
+          setUndoProblem(problem);
+        })
+      }
+      onDismissEngineSwitch={() => {
+        setUndoProblem(null);
+        engineSwitch.dismiss();
+      }}
     />
   );
   function selectModel(name: string) {

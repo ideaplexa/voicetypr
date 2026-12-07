@@ -69,7 +69,7 @@ interface ModelOptionsProps {
   spokenLanguages?: readonly string[];
   onSpokenLanguagesChange?: (value: string[]) => void;
   /** What the last model switch changed and why, until undone or dismissed. */
-  engineSwitch?: { title: string; description: string } | null;
+  engineSwitch?: { title: string; description: string; canUndo: boolean } | null;
   onUndoEngineSwitch?: () => void;
   onDismissEngineSwitch?: () => void;
 }
@@ -115,7 +115,7 @@ export function ModelOptions({
       {spokenLanguages && onSpokenLanguagesChange ? (
         <OptionRow
           title="Languages you speak"
-          description="Voicetypr keeps a model that does all of them"
+          description="Offered under Language. Picking one switches to a model that does it"
           control={
             <SpokenLanguagesSelection
               className="h-auto w-auto min-w-[100px] rounded-[10px] px-2.5 py-2 text-[13px] leading-[normal]"
@@ -153,9 +153,11 @@ export function ModelOptions({
           <AlertDescription className="text-muted-foreground">
             <p>{engineSwitch.description}</p>
             <span className="mt-2 flex gap-2">
-              <Button variant="outline" size="sm" className="w-fit" onClick={() => onUndoEngineSwitch?.()}>
-                Undo
-              </Button>
+              {engineSwitch.canUndo ? (
+                <Button variant="outline" size="sm" className="w-fit" onClick={() => onUndoEngineSwitch?.()}>
+                  Undo
+                </Button>
+              ) : null}
               <Button variant="ghost" size="sm" className="w-fit" onClick={() => onDismissEngineSwitch?.()}>
                 Got it
               </Button>

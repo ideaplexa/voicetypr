@@ -403,6 +403,13 @@ async fn downloaded_local_models(
     downloaded
 }
 
+/// Whether a local model's files are verified now.
+pub(crate) async fn is_downloaded(app: &tauri::AppHandle, model: &str) -> bool {
+    downloaded_local_models(app, true, true)
+        .await
+        .contains(model)
+}
+
 /// The router's answer for this machine and what is downloaded now. Cloud is
 /// left out: the router never makes it the default.
 pub(crate) async fn route_now(

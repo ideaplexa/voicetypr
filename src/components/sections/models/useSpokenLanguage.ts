@@ -3,16 +3,17 @@ import { createLogger } from "@/lib/logger";
 import type { EngineSwitch } from "@/lib/engine-switch";
 import type { AppSettings, SpeechModelEngine } from "@/types";
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { toast } from "sonner";
 
 const log = createLogger("models");
 
-/** The keys `set_speech_language` and `undo_engine_switch` can change. */
-const LANGUAGE_KEYS = ["speech_language", "spoken_languages", "current_model", "current_model_engine"] as const;
+type ModelKeys = Pick<AppSettings, "speech_language" | "current_model" | "current_model_engine">;
 
 export function useSpokenLanguage(supportedLanguages?: readonly string[]) {
   const { settings, updateSettings, inSaveQueue, adoptSaved } = useSettings();
+  const latest = useRef(settings);
+  latest.current = settings;
   const currentEngine = (settings?.current_model_engine ?? "whisper") as SpeechModelEngine;
   const currentModelName = settings?.current_model ?? "";
   const languageValue = settings?.speech_language ?? "en";
@@ -35,14 +36,21 @@ export function useSpokenLanguage(supportedLanguages?: readonly string[]) {
     return false;
   }, [currentEngine, currentModelName, settings, supportedLanguages]);
 
-  /** Runs in the settings save queue, then adopts what the backend saved, so no
-   * queued snapshot puts back the model the backend just switched. */
+  /** Runs in the settings save queue, then takes in what the backend saved, so no
+   * queued snapshot puts back the model it just switched. A key the user changed
+   * again meanwhile keeps the newer value. */
   const runAndAdopt = useCallback(
-    async <T,>(work: () => Promise<T>): Promise<T> =>
+    async <T,>(work: () => Promise<T>, saved: (result: T) => Partial<ModelKeys>): Promise<T> =>
       (inSaveQueue ?? ((queued: () => Promise<T>) => queued()))(async () => {
+        const started = latest.current;
         const result = await work();
-        const saved = await invoke<AppSettings>("get_settings");
-        adoptSaved?.(Object.fromEntries(LANGUAGE_KEYS.map((key) => [key, saved[key]])) as Partial<AppSettings>);
+        const values = saved(result) as Record<string, unknown>;
+        const now = latest.current as unknown as Record<string, unknown> | null;
+        const then = started as unknown as Record<string, unknown> | null;
+        const untouched = Object.fromEntries(
+          Object.entries(values).filter(([key]) => now?.[key] === then?.[key]),
+        );
+        adoptSaved?.(untouched as Partial<AppSettings>);
         return result;
       }),
     [inSaveQueue, adoptSaved],
@@ -62,12 +70,19 @@ export function useSpokenLanguage(supportedLanguages?: readonly string[]) {
 
   /** On a local model: the backend may switch to a downloaded model that does the language. */
   const chooseLanguageOnDevice = useCallback(
-    async (value: string) => {
+    async (value: string): Promise<EngineSwitch | null> => {
       try {
-        await runAndAdopt(() => invoke<EngineSwitch | null>("set_speech_language", { language: value }));
+        return await runAndAdopt(
+          () => invoke<EngineSwitch | null>("set_speech_language", { language: value }),
+          (change) => ({
+            speech_language: value,
+            ...(change ? { current_model: change.to.model, current_model_engine: change.to.engine } : {}),
+          }),
+        );
       } catch (error) {
         log.error("Failed to update spoken language:", error);
         toast.error("Failed to update spoken language");
+        return null;
       }
     },
     [runAndAdopt],
@@ -85,12 +100,17 @@ export function useSpokenLanguage(supportedLanguages?: readonly string[]) {
     [updateSettings],
   );
 
-  const undoEngineSwitch = useCallback(async () => {
+  /** Puts the replaced model back; a reason in the user's words when it can't. */
+  const undoEngineSwitch = useCallback(async (): Promise<string | null> => {
     try {
-      await runAndAdopt(() => invoke("undo_engine_switch"));
+      await runAndAdopt(
+        () => invoke<EngineSwitch>("undo_engine_switch"),
+        (change) => ({ current_model: change.from.model, current_model_engine: change.from.engine }),
+      );
+      return null;
     } catch (error) {
       log.error("Failed to undo the model switch:", error);
-      toast.error(typeof error === "string" ? error : "Could not undo the model switch");
+      return typeof error === "string" ? error : "Could not undo the model switch.";
     }
   }, [runAndAdopt]);
 
