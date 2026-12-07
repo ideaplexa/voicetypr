@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, type InvokeArgs } from "@tauri-apps/api/core";
 import { ShortcutsSection } from "../ShortcutsSection";
 import type { ShortcutActionDefinition, ShortcutSettings } from "@/types/shortcuts";
 import { toast } from "sonner";
@@ -162,6 +162,7 @@ describe("ShortcutsSection", () => {
 
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("update_shortcut_settings", {
+        expected: expect.anything(),
         settings: {
           bindings: [
             expect.objectContaining({
@@ -205,6 +206,52 @@ describe("ShortcutsSection", () => {
     expect(
       vi.mocked(invoke).mock.calls.filter(([command]) => command === "update_shortcut_settings"),
     ).toHaveLength(0);
+  });
+
+  it("refuses a change made to a list that changed elsewhere, loads the latest and applies it there on Try again", async () => {
+    const user = userEvent.setup();
+    const elsewhere = {
+      id: "copy-binding",
+      action: "copy_last_transcription",
+      shortcut: "Alt+C",
+      trigger: "pressed",
+      enabled: true,
+      allow_risky_combo: false,
+    } as const;
+    let stored: ShortcutSettings = { bindings: [] };
+    arrangeInvoke(stored, (submitted) => submitted);
+    const base = vi.mocked(invoke).getMockImplementation();
+    vi.mocked(invoke).mockImplementation((command: string, args?: InvokeArgs) => {
+      if (command === "get_shortcut_settings") return Promise.resolve(stored);
+      if (command === "update_shortcut_settings") {
+        const { settings, expected } = args as unknown as { settings: ShortcutSettings; expected: ShortcutSettings };
+        if (JSON.stringify(expected.bindings) !== JSON.stringify(stored.bindings)) {
+          return Promise.reject("Your shortcuts changed since this list was loaded, so this change wasn't saved.");
+        }
+        stored = settings;
+        return Promise.resolve(stored);
+      }
+      return base?.(command, args) ?? Promise.resolve(undefined);
+    });
+
+    render(<ShortcutsSection />);
+    const pasteRow = await screen.findByRole("group", { name: "Paste Last Transcription" });
+    // Another window saves a row after this list was loaded.
+    stored = { bindings: [elsewhere] };
+    await user.click(within(pasteRow).getByRole("button", { name: "Set shortcut" }));
+    await user.keyboard("{Alt>}v{/Alt}");
+    await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
+
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent("Your shortcuts changed since this list was loaded");
+    expect(stored.bindings).toEqual([elsewhere]);
+
+    await user.click(within(notice).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(stored.bindings).toEqual([
+      elsewhere,
+      expect.objectContaining({ action: "paste_last_transcription", shortcut: "Alt+V" }),
+    ]);
   });
 
   it("keeps a save that couldn't be written on screen with its reason until it's tried again", async () => {
@@ -260,6 +307,7 @@ describe("ShortcutsSection", () => {
 
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("update_shortcut_settings", {
+        expected: expect.anything(),
         settings: {
           bindings: [
             expect.objectContaining({
@@ -333,6 +381,7 @@ describe("ShortcutsSection", () => {
 
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("update_shortcut_settings", {
+        expected: expect.anything(),
         settings: {
           bindings: [
             expect.objectContaining({
@@ -370,6 +419,7 @@ describe("ShortcutsSection", () => {
 
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("update_shortcut_settings", {
+        expected: expect.anything(),
         settings: { bindings: [] },
       });
     });

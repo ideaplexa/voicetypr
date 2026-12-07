@@ -181,7 +181,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
             settingsRef.current = reverted as unknown as AppSettings;
             setSettings(settingsRef.current);
           }
-          log.error("[SettingsContext] Failed to update settings:", err);
+          // The error can name a shortcut; it reaches the caller, not the log.
+          log.error("[SettingsContext] Failed to update settings");
           throw err;
         }
       });

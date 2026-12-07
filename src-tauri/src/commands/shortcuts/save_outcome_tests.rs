@@ -55,14 +55,20 @@ fn combo(id: &str, action: ShortcutAction, shortcut: &str) -> ShortcutBinding {
     }
 }
 
-fn installed(app: &MockApp) -> Vec<(String, ShortcutAction)> {
+fn installed(app: &MockApp) -> Vec<(String, ShortcutAction, String)> {
     let mut ids: Vec<_> = app
         .state::<AppState>()
         .engine_bindings
         .lock()
         .unwrap()
         .iter()
-        .map(|binding| (binding.id.clone(), binding.action))
+        .map(|binding| {
+            (
+                binding.id.clone(),
+                binding.action,
+                format!("{:?}", binding.key),
+            )
+        })
         .collect();
     ids.sort_by(|a, b| a.0.cmp(&b.0));
     ids
@@ -99,6 +105,7 @@ fn a_shortcut_list_save_that_cannot_be_written_changes_nothing_and_says_so() {
         ShortcutSettings {
             bindings: vec![open.clone()],
         },
+        None,
     )
     .unwrap();
     let keys_before = stored(&app);
@@ -117,6 +124,7 @@ fn a_shortcut_list_save_that_cannot_be_written_changes_nothing_and_says_so() {
                 ),
             ],
         },
+        None,
     );
     fail_saves(dir.path(), false);
 
@@ -251,4 +259,102 @@ fn the_recording_mode_ends_on_the_last_save_whatever_order_the_rebuilds_run() {
         primary_installed,
         "the hold primary of the last save is installed"
     );
+}
+
+/// The shortcut list is written whole. One made from a list read before a
+/// primary save would undo it (re-enable the old primary row), so it is refused.
+#[test]
+fn a_shortcut_list_save_from_a_list_read_before_a_newer_save_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    save_primary_recording_shortcut(
+        app.handle(),
+        &SetPrimaryRecordingShortcutRequest {
+            kind: PrimaryShortcutKind::BareModifier,
+            value: "meta:right".to_string(),
+            mode: PrimaryShortcutMode::Hold,
+        },
+    )
+    .unwrap();
+    let read_by_the_list = stored(&app).bindings;
+    // Another window replaces the primary with a combo: the modifier row is turned off.
+    save_primary_recording_shortcut(
+        app.handle(),
+        &primary("CommandOrControl+Shift+K", PrimaryShortcutMode::Hold),
+    )
+    .unwrap();
+    let keys_before = stored(&app);
+    let installed_before = installed(&app);
+
+    let mut stale = read_by_the_list.clone();
+    stale.push(combo(
+        "open",
+        ShortcutAction::OpenDashboard,
+        "CommandOrControl+Shift+O",
+    ));
+    let refusal = save_shortcut_settings(
+        app.handle(),
+        ShortcutSettings { bindings: stale },
+        Some(ShortcutSettings {
+            bindings: read_by_the_list,
+        }),
+    )
+    .unwrap_err();
+
+    assert_eq!(refusal, crate::trigger::policy::SHORTCUTS_CHANGED);
+    assert_eq!(stored(&app), keys_before);
+    assert_eq!(installed(&app), installed_before);
+
+    // Made from the current list, the same change saves.
+    let mut current = keys_before.bindings.clone();
+    current.push(combo(
+        "open",
+        ShortcutAction::OpenDashboard,
+        "CommandOrControl+Shift+O",
+    ));
+    save_shortcut_settings(
+        app.handle(),
+        ShortcutSettings { bindings: current },
+        Some(ShortcutSettings {
+            bindings: keys_before.bindings,
+        }),
+    )
+    .unwrap();
+    assert!(installed(&app).iter().any(|(id, _, _)| id == "open"));
+}
+
+/// Another save of the settings file (any other setting, or its autosave) can
+/// write the staged shortcut before this save fails. The file must not keep a
+/// shortcut the engine never installed.
+#[test]
+fn a_primary_save_that_fails_after_another_save_wrote_it_leaves_the_file_as_installed() {
+    use crate::trigger::policy::{BEFORE_COMMIT_SAVE, FAILING_COMMIT_SAVES};
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    rebuild_engine_bindings(app.handle());
+    let keys_before = stored(&app);
+    let installed_before = installed(&app);
+
+    let foreign = app.handle().clone();
+    BEFORE_COMMIT_SAVE.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            foreign.store("settings").unwrap().save().unwrap();
+            FAILING_COMMIT_SAVES.with(|left| left.set(1));
+        }))
+    });
+    let result = save_primary_recording_shortcut(
+        app.handle(),
+        &primary("CommandOrControl+Shift+K", PrimaryShortcutMode::Hold),
+    );
+
+    assert_eq!(result.unwrap_err(), NOT_SAVED);
+    assert_eq!(installed(&app), installed_before);
+    assert_eq!(stored(&app), keys_before);
+    let on_disk: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("settings")).unwrap()).unwrap();
+    assert_eq!(
+        on_disk["hotkey"],
+        serde_json::json!("CommandOrControl+Shift+Space")
+    );
+    assert_eq!(on_disk["recording_mode"], serde_json::json!("toggle"));
 }

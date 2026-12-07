@@ -7,7 +7,7 @@ import type {
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { shortcutSaveReason, type ShortcutSaveProblem } from "@/lib/shortcut-save-problem";
+import { SHORTCUTS_CHANGED, shortcutSaveReason, type ShortcutSaveProblem } from "@/lib/shortcut-save-problem";
 import {
   bindingFromEditingCapture,
   countEnabledSingleKeyBindings,
@@ -123,13 +123,25 @@ export function useShortcutsSection() {
     setSavingBindingId(null);
   }, []);
 
+  // The list is written whole: the backend refuses it if the saved list is no
+  // longer the one this change was made to, and the latest list is loaded so
+  // Try again applies the change to it.
   const persistSettings = useCallback(
-    async (nextSettings: ShortcutSettings, successMessage: string) => {
-      const savedSettings = await invoke<ShortcutSettings>("update_shortcut_settings", {
-        settings: nextSettings,
-      });
-      setSettings(normalizeSettings(savedSettings));
-      toast.success(successMessage);
+    async (nextSettings: ShortcutSettings, expected: ShortcutSettings, successMessage: string) => {
+      try {
+        const savedSettings = await invoke<ShortcutSettings>("update_shortcut_settings", {
+          settings: nextSettings,
+          expected,
+        });
+        setSettings(normalizeSettings(savedSettings));
+        toast.success(successMessage);
+      } catch (error) {
+        if (shortcutSaveReason(error) === SHORTCUTS_CHANGED) {
+          const latest = await invoke<ShortcutSettings>("get_shortcut_settings").catch(() => null);
+          if (latest) setSettings(normalizeSettings(latest));
+        }
+        throw error;
+      }
     },
     [],
   );
@@ -173,7 +185,7 @@ export function useShortcutsSection() {
       };
 
       try {
-        await persistSettings(nextSettings, "Shortcut saved.");
+        await persistSettings(nextSettings, { bindings: settings.bindings }, "Shortcut saved.");
         if (isDraft) {
           setDraftBindings((bindings) =>
             bindings.filter((binding) => binding.id !== nextBinding.id),
@@ -210,7 +222,7 @@ export function useShortcutsSection() {
       };
 
       try {
-        await persistSettings(nextSettings, "Shortcut removed.");
+        await persistSettings(nextSettings, { bindings: settings.bindings }, "Shortcut removed.");
       } catch (error) {
         log.error("Failed to remove shortcut");
         setSaveProblem({ reason: shortcutSaveReason(error), retry: () => void retry.current?.remove(bindingId) });

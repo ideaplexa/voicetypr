@@ -519,16 +519,27 @@ pub fn list_shortcut_actions() -> Vec<ShortcutActionDefinition> {
 pub fn update_shortcut_settings(
     app: AppHandle,
     settings: ShortcutSettings,
+    expected: Option<ShortcutSettings>,
 ) -> Result<ShortcutSettings, String> {
-    save_shortcut_settings(&app, settings)
+    save_shortcut_settings(&app, settings, expected)
 }
 
 /// Saves the shortcut list and applies it: [`update_shortcut_settings`].
+/// `expected` is the list the change was made to; when the saved list is no
+/// longer that one, the whole-list write would undo a newer save, so it is
+/// refused and nothing changes.
 pub(crate) fn save_shortcut_settings<R: crate::commands::recording_runtime::RecordingRuntime>(
     app: &AppHandle<R>,
     settings: ShortcutSettings,
+    expected: Option<ShortcutSettings>,
 ) -> Result<ShortcutSettings, String> {
     let written = crate::trigger::policy::write_recording_keys(app, |saved| {
+        if expected
+            .as_ref()
+            .is_some_and(|expected| expected.bindings != saved.bindings)
+        {
+            return Err(crate::trigger::policy::SHORTCUTS_CHANGED.to_string());
+        }
         Ok(crate::trigger::policy::RecordingKeys {
             bindings: settings.bindings,
             ..saved.clone()

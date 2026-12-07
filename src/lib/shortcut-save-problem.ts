@@ -12,6 +12,9 @@ export interface ShortcutSaveProblem {
   action?: string;
 }
 
+/** The backend's refusal of a shortcut list saved from a list that changed since (policy::SHORTCUTS_CHANGED). */
+export const SHORTCUTS_CHANGED = "Your shortcuts changed since this list was loaded, so this change wasn't saved.";
+
 /** Said when a failed save gives no reason of its own. */
 export const SHORTCUT_NOT_SAVED = "Voicetypr couldn't save your shortcut, so nothing changed.";
 
