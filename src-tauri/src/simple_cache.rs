@@ -172,7 +172,9 @@ impl<R: tauri::Runtime> LicenseCache<R> {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Writes `entries` as the whole file, one revision on.
+    /// Writes `entries` as the whole file, one revision on. When the write
+    /// fails the change still holds for the rest of this transaction, so a
+    /// recheck whose cached status couldn't be removed still asks the server.
     fn write(&self, entries: &mut Map<String, Value>) -> Result<(), String> {
         let revision = revision_of(entries) + 1;
         entries.insert(REVISION.to_string(), Value::from(revision));
@@ -219,18 +221,16 @@ impl<R: tauri::Runtime> LicenseCache<R> {
             data: value,
         };
         let mut entries = self.entries();
-        let before = entries.clone();
         entries.insert(
             key.to_string(),
             serde_json::to_value(env).unwrap_or(Value::Null),
         );
-        self.write_or_restore(&mut entries, before)
+        self.write(&mut entries)
     }
 
     /// Replaces an entry's data, keeping when it was cached and its TTL.
     pub fn replace_data(&self, key: &str, value: Value) -> Result<(), String> {
         let mut entries = self.entries();
-        let before = entries.clone();
         let replaced = match entries
             .get(key)
             .cloned()
@@ -244,23 +244,13 @@ impl<R: tauri::Runtime> LicenseCache<R> {
             None => value,
         };
         entries.insert(key.to_string(), replaced);
-        self.write_or_restore(&mut entries, before)
+        self.write(&mut entries)
     }
 
     pub fn remove(&self, key: &str) -> Result<(), String> {
         let mut entries = self.entries();
-        let before = entries.clone();
         entries.remove(key);
-        self.write_or_restore(&mut entries, before)
-    }
-
-    /// A write that fails leaves this transaction reading what the file holds.
-    fn write_or_restore(
-        &self,
-        entries: &mut Map<String, Value>,
-        before: Map<String, Value>,
-    ) -> Result<(), String> {
-        self.write(entries).inspect_err(|_| *entries = before)
+        self.write(&mut entries)
     }
 }
 
@@ -433,5 +423,25 @@ mod tests {
         assert_eq!(refusal.as_deref(), Some(UNREADABLE));
         assert_eq!(std::fs::read(&file).unwrap(), before);
         assert!(!changed_elsewhere(gui.handle()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_removal_that_cannot_be_written_still_holds_for_the_rest_of_the_transaction() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let gui = process(dir.path());
+        open(&gui)
+            .set("license_status", json!({"status": "licensed"}), None)
+            .unwrap();
+        let cache = open(&gui);
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+
+        let removed = cache.remove("license_status");
+        let after = cache.get("license_status").unwrap();
+
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(removed.is_err());
+        assert_eq!(after, None);
     }
 }
