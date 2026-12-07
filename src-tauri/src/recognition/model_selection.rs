@@ -273,7 +273,9 @@ pub async fn get_recognition_availability_snapshot(
     Ok(recognition_availability_snapshot(&app).await)
 }
 
-fn pick_best_parakeet_model(models: Vec<parakeet::ParakeetModelStatus>) -> Option<String> {
+pub(super) fn pick_best_parakeet_model(
+    models: Vec<parakeet::ParakeetModelStatus>,
+) -> Option<String> {
     let mut downloaded: Vec<_> = models.into_iter().filter(|m| m.downloaded).collect();
     downloaded.sort_by(|a, b| {
         b.recommended

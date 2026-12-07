@@ -1,0 +1,573 @@
+//! Router v1: picks the engine and model for a dictation language from the
+//! machine, what is downloaded and the cloud keys. Pure: no I/O, no AppHandle.
+//!
+//! Every row and its evidence is in the router v1 design note (MOI-1278).
+//! A language with a real-speech measurement on that machine class gets the
+//! measured choice; every other case keeps the order today's auto-select uses,
+//! marked `Unproven`, so no default changes without a measurement.
+//!
+//! Nothing calls `route` yet: the "languages you speak" setting wires it in.
+#![allow(dead_code)]
+
+use std::collections::BTreeSet;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Machine {
+    MacAppleSilicon,
+    MacIntel,
+    WindowsX64 { gpu: Gpu, parakeet_cpu: bool },
+    Other,
+}
+
+/// Whether Whisper runs on a graphics card. The caller folds the user's
+/// acceleration setting in: "cpu" is `None`, "gpu" is `Usable`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gpu {
+    Usable,
+    None,
+    Unknown,
+}
+
+pub struct Facts<'a> {
+    pub machine: Machine,
+    /// The dictation language, an ISO code such as "de".
+    pub language: &'a str,
+    /// Every language the user speaks, including `language`.
+    pub spoken: &'a [&'a str],
+    /// Local model ids whose files are verified.
+    pub downloaded: &'a BTreeSet<String>,
+    /// Cloud providers with a saved key, by id ("soniox", "deepgram", ...).
+    pub cloud_keys: &'a [&'a str],
+    /// The user allows audio to leave the machine.
+    pub cloud_allowed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    /// Clearly more accurate on real speech in this language.
+    MostAccurate,
+    /// As accurate as the alternatives here, and faster.
+    AsAccurateAndFaster,
+    /// The only local engine that speaks this language fast enough.
+    OnlyOption,
+    /// Not measured yet: the choice the app makes today.
+    TodaysChoice,
+    /// A more accurate engine here is known to drop stretches of long dictations.
+    KeepsLongDictations,
+    /// A more accurate model here can't do the other languages you speak.
+    CoversAllYourLanguages,
+    /// More accurate on short takes, but known to drop stretches of long ones.
+    MoreAccurateOnShortTakes,
+    /// Usable now without a download.
+    AlreadyDownloaded,
+    /// Listed for the user to pick.
+    Alternative,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", content = "source", rename_all = "snake_case")]
+pub enum Evidence {
+    /// A real-speech measurement on this machine class, named by its report.
+    Measured(&'static str),
+    OnlyOption,
+    Unproven,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Choice {
+    pub engine: &'static str,
+    pub model: &'static str,
+    pub reason: Reason,
+    pub evidence: Evidence,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Route {
+    /// What to run with everything downloaded; `None` when nothing speaks the language.
+    pub best: Option<Choice>,
+    /// What to run now without a download, if anything can.
+    pub ready: Option<Choice>,
+    /// Everything else that speaks the language, in order.
+    pub others: Vec<Choice>,
+}
+
+const FLEURS: &str = "VOIC-25 FLEURS, 3 Dec 2026";
+const FLEURS_EN_V2: &str = "VOIC-25 FLEURS English with Parakeet V2, 7 Dec 2026";
+const V3: &str = "parakeet-tdt-0.6b-v3";
+const V2: &str = "parakeet-tdt-0.6b-v2";
+const TURBO: &str = "large-v3-turbo";
+
+/// Apple Silicon: per language, the measured order and why the first wins.
+/// Turbo and Parakeet V3 are within the 1.5 s stop-to-text limit; Large v3 is not.
+const APPLE_SILICON_MEASURED: &[(&str, &[&str], Reason, &str)] = &[
+    (
+        "en",
+        &[V2, TURBO, V3],
+        Reason::AsAccurateAndFaster,
+        FLEURS_EN_V2,
+    ),
+    ("es", &[TURBO, V3], Reason::MostAccurate, FLEURS),
+    ("nl", &[TURBO, V3], Reason::MostAccurate, FLEURS),
+    ("pl", &[TURBO, V3], Reason::MostAccurate, FLEURS),
+    ("de", &[V3, TURBO], Reason::AsAccurateAndFaster, FLEURS),
+    ("fr", &[V3, TURBO], Reason::AsAccurateAndFaster, FLEURS),
+    ("it", &[V3, TURBO], Reason::AsAccurateAndFaster, FLEURS),
+    ("pt", &[V3, TURBO], Reason::AsAccurateAndFaster, FLEURS),
+];
+
+/// The Whisper catalog's ranking fields (whisper/manager.rs), checked by a test:
+/// (name, recommended, speed_score, accuracy_score, size).
+const WHISPER: &[(&str, bool, u8, u8, u64)] = &[
+    ("base.en", false, 8, 5, 147_964_211),
+    ("large-v3", true, 2, 9, 3_095_033_483),
+    (TURBO, true, 7, 9, 1_624_555_275),
+    ("small.en", false, 7, 6, 487_614_201),
+];
+
+/// Cloud providers in the order they are offered; Deepgram is measured below
+/// every local Whisper (VOIC-25 FLEURS), so it comes last.
+const CLOUD: &[&str] = &["soniox", "openai", "groq", "cohere", "deepgram"];
+
+/// Engines known to drop whole stretches of dictations over 30 s (VOIC-25,
+/// med-dictate, surprise 7). One is never chosen over an engine without that
+/// loss until the gap guard is proven on real long takes or the router can see
+/// the take's length.
+const LONG_TAKE_LOSS: &[&str] = &["whisper"];
+const LONG_TAKES: &str = "VOIC-25 med-dictate long dictations";
+
+fn english_only(engine: &str, model: &str) -> bool {
+    crate::menu::languages::supported(model, engine, None)
+        .iter()
+        .all(|(code, _)| code == "en")
+}
+
+fn speaks(engine: &str, model: &str, language: &str) -> bool {
+    crate::menu::languages::supported(model, engine, None)
+        .iter()
+        .any(|(code, _)| code == language)
+}
+
+/// The order today's auto-select uses: Parakeet by (recommended, accuracy,
+/// smaller), then Whisper by (recommended, accuracy, smaller), or by speed
+/// first on a machine that runs Whisper on the CPU.
+fn todays_order(machine: Machine) -> Vec<(&'static str, &'static str)> {
+    let (os, arch, parakeet_cpu) = match machine {
+        Machine::MacAppleSilicon => ("macos", "aarch64", true),
+        Machine::MacIntel => ("macos", "x86_64", true),
+        Machine::WindowsX64 { parakeet_cpu, .. } => ("windows", "x86_64", parakeet_cpu),
+        Machine::Other => ("other", "other", false),
+    };
+    let mut parakeet = crate::parakeet::models::catalog_with_cpu(os, arch, || {
+        if parakeet_cpu {
+            Ok(())
+        } else {
+            Err("unsupported")
+        }
+    });
+    parakeet.sort_by(|a, b| {
+        b.recommended
+            .cmp(&a.recommended)
+            .then(b.accuracy_score.cmp(&a.accuracy_score))
+            .then(a.estimated_size.cmp(&b.estimated_size))
+    });
+    let whisper_on_cpu = matches!(
+        machine,
+        Machine::MacIntel | Machine::WindowsX64 { gpu: Gpu::None, .. }
+    );
+    let mut whisper = WHISPER.to_vec();
+    whisper.sort_by(|a, b| {
+        let first = b.1.cmp(&a.1);
+        let rest = if whisper_on_cpu {
+            b.2.cmp(&a.2).then(b.3.cmp(&a.3))
+        } else {
+            b.3.cmp(&a.3)
+        };
+        first.then(rest).then(a.4.cmp(&b.4))
+    });
+    parakeet
+        .into_iter()
+        .map(|m| ("parakeet", m.id))
+        .chain(whisper.into_iter().map(|w| ("whisper", w.0)))
+        .collect()
+}
+
+pub fn route(facts: &Facts) -> Route {
+    let language = facts.language;
+    let local: Vec<_> = todays_order(facts.machine)
+        .into_iter()
+        .filter(|(engine, model)| speaks(engine, model, language))
+        .collect();
+    let measured = APPLE_SILICON_MEASURED
+        .iter()
+        .find(|(code, ..)| *code == language)
+        .filter(|_| facts.machine == Machine::MacAppleSilicon);
+
+    // The measured order first, then today's order for the rest.
+    let mut ordered = local.clone();
+    if let Some((_, ranking, ..)) = measured {
+        ordered.sort_by_key(|(_, m)| ranking.iter().position(|r| r == m).unwrap_or(usize::MAX));
+    }
+
+    // An English-only model is chosen only for someone who speaks only English,
+    // so changing the dictation language never needs a second model.
+    let only_english = facts.spoken.iter().all(|code| *code == "en");
+    let eligible = |(engine, model): &(&str, &str)| only_english || !english_only(engine, model);
+    let rank = ordered
+        .iter()
+        .position(|c| eligible(c) && !LONG_TAKE_LOSS.contains(&c.0))
+        .or_else(|| ordered.iter().position(eligible));
+
+    let best = rank.map(|rank| {
+        let (engine, model) = ordered[rank];
+        let skipped = &ordered[..rank];
+        let (reason, evidence) = if skipped.iter().any(|(e, _)| LONG_TAKE_LOSS.contains(e)) {
+            (Reason::KeepsLongDictations, Evidence::Measured(LONG_TAKES))
+        } else if !skipped.is_empty() {
+            (Reason::CoversAllYourLanguages, Evidence::OnlyOption)
+        } else if let Some((_, _, reason, source)) = measured {
+            (*reason, Evidence::Measured(source))
+        } else if facts.machine == Machine::MacAppleSilicon && (engine, model) == ("whisper", TURBO)
+        {
+            // Large v3 also speaks it but is over the speed limit (VOIC-25 MOI-929).
+            (Reason::OnlyOption, Evidence::OnlyOption)
+        } else {
+            (Reason::TodaysChoice, Evidence::Unproven)
+        };
+        Choice {
+            engine,
+            model,
+            reason,
+            evidence,
+        }
+    });
+
+    let local_others = ordered
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| Some(*i) != rank)
+        .map(|(i, &(engine, model))| {
+            let shorter = rank.is_some_and(|r| i < r) && LONG_TAKE_LOSS.contains(&engine);
+            let (reason, evidence) = match measured {
+                Some((_, _, _, source)) if shorter => {
+                    (Reason::MoreAccurateOnShortTakes, Evidence::Measured(source))
+                }
+                _ => (Reason::Alternative, Evidence::Unproven),
+            };
+            Choice {
+                engine,
+                model,
+                reason,
+                evidence,
+            }
+        });
+    let cloud = CLOUD
+        .iter()
+        .filter(|id| {
+            facts.cloud_allowed && facts.cloud_keys.contains(id) && speaks(id, id, language)
+        })
+        .map(|&id| Choice {
+            engine: id,
+            model: id,
+            reason: Reason::Alternative,
+            evidence: Evidence::Unproven,
+        });
+    let others: Vec<Choice> = local_others.chain(cloud).collect();
+
+    // Only a downloaded local model runs now: cloud is never the default, and the
+    // long-take rule holds for what runs as it does for `best`.
+    let runnable = |c: &&Choice| {
+        matches!(c.engine, "parakeet" | "whisper")
+            && facts.downloaded.contains(c.model)
+            && (only_english || !english_only(c.engine, c.model))
+    };
+    let ready = match best {
+        Some(b) if runnable(&&b) => Some(b),
+        _ => others
+            .iter()
+            .filter(runnable)
+            .find(|c| !LONG_TAKE_LOSS.contains(&c.engine))
+            .or_else(|| others.iter().find(runnable))
+            .map(|c| Choice {
+                reason: Reason::AlreadyDownloaded,
+                ..*c
+            }),
+    };
+    Route {
+        best,
+        ready,
+        others,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn route_for(machine: Machine, language: &str, downloaded: &[&str], cloud: &[&str]) -> Route {
+        route_spoken(machine, language, &[language], downloaded, cloud)
+    }
+
+    fn route_spoken(
+        machine: Machine,
+        language: &str,
+        spoken: &[&str],
+        downloaded: &[&str],
+        cloud: &[&str],
+    ) -> Route {
+        let downloaded = downloaded.iter().map(|s| s.to_string()).collect();
+        route(&Facts {
+            machine,
+            language,
+            spoken,
+            downloaded: &downloaded,
+            cloud_keys: cloud,
+            cloud_allowed: !cloud.is_empty(),
+        })
+    }
+
+    fn best(machine: Machine, language: &str) -> (&'static str, Reason, Evidence) {
+        let b = route_for(machine, language, &[], &[]).best.unwrap();
+        (b.model, b.reason, b.evidence)
+    }
+
+    #[test]
+    fn apple_silicon_follows_the_real_speech_measurements() {
+        let mac = Machine::MacAppleSilicon;
+        assert_eq!(
+            best(mac, "en"),
+            (
+                V2,
+                Reason::AsAccurateAndFaster,
+                Evidence::Measured(FLEURS_EN_V2)
+            )
+        );
+        for language in ["de", "fr", "it", "pt"] {
+            assert_eq!(
+                best(mac, language),
+                (V3, Reason::AsAccurateAndFaster, Evidence::Measured(FLEURS))
+            );
+        }
+    }
+
+    #[test]
+    fn an_engine_that_loses_long_takes_is_never_chosen_over_one_that_does_not() {
+        for language in ["es", "nl", "pl"] {
+            let r = route_for(Machine::MacAppleSilicon, language, &[], &[]);
+            let b = r.best.unwrap();
+            assert_eq!(
+                (b.model, b.reason, b.evidence),
+                (
+                    V3,
+                    Reason::KeepsLongDictations,
+                    Evidence::Measured(LONG_TAKES)
+                )
+            );
+            let turbo = r.others.iter().find(|c| c.model == TURBO).unwrap();
+            assert_eq!(
+                (turbo.reason, turbo.evidence),
+                (Reason::MoreAccurateOnShortTakes, Evidence::Measured(FLEURS))
+            );
+        }
+        let machines = [
+            Machine::MacAppleSilicon,
+            Machine::MacIntel,
+            Machine::WindowsX64 {
+                gpu: Gpu::Usable,
+                parakeet_cpu: true,
+            },
+            Machine::WindowsX64 {
+                gpu: Gpu::None,
+                parakeet_cpu: false,
+            },
+        ];
+        for machine in machines {
+            for (code, _) in crate::menu::languages::supported(TURBO, "whisper", None) {
+                let r = route_for(machine, &code, &[], &[]);
+                let Some(b) = r.best else { continue };
+                if LONG_TAKE_LOSS.contains(&b.engine) {
+                    assert!(
+                        r.others.iter().all(|c| LONG_TAKE_LOSS.contains(&c.engine)),
+                        "{machine:?} {code}: {} chosen over an engine without the loss",
+                        b.model
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn english_only_models_are_chosen_only_for_someone_who_speaks_only_english() {
+        let r = route_spoken(Machine::MacAppleSilicon, "en", &["en", "de"], &[V2], &[]);
+        let b = r.best.unwrap();
+        assert_eq!((b.model, b.reason), (V3, Reason::KeepsLongDictations));
+        assert!(
+            r.ready.is_none(),
+            "V2 alone never runs for someone who also speaks German"
+        );
+        let windows = Machine::WindowsX64 {
+            gpu: Gpu::Usable,
+            parakeet_cpu: false,
+        };
+        let r = route_spoken(windows, "en", &["en", "fr"], &[], &[]);
+        assert_eq!(r.best.unwrap().model, TURBO);
+    }
+
+    #[test]
+    fn an_unmeasured_language_keeps_todays_choice() {
+        assert_eq!(
+            best(Machine::MacAppleSilicon, "sv"),
+            (V3, Reason::TodaysChoice, Evidence::Unproven)
+        );
+        // Nemotron speaks Japanese and today's order puts it first; unmeasured, so it stays.
+        assert_eq!(best(Machine::MacAppleSilicon, "ja").2, Evidence::Unproven);
+    }
+
+    #[test]
+    fn a_language_no_parakeet_speaks_gets_turbo_never_large_v3() {
+        assert_eq!(
+            best(Machine::MacAppleSilicon, "th"),
+            (TURBO, Reason::OnlyOption, Evidence::OnlyOption)
+        );
+    }
+
+    #[test]
+    fn large_v3_and_nemotron_are_never_the_best_on_a_measured_language() {
+        for (language, ..) in APPLE_SILICON_MEASURED {
+            let model = best(Machine::MacAppleSilicon, language).0;
+            assert!(
+                model != "large-v3" && model != "nemotron-multilingual-1120ms",
+                "{language}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_the_best_model_downloaded_the_best_downloaded_one_runs_now() {
+        let r = route_for(Machine::MacAppleSilicon, "en", &[V3, TURBO], &[]);
+        assert_eq!(r.best.unwrap().model, V2);
+        let ready = r.ready.unwrap();
+        assert_eq!(
+            (ready.model, ready.reason),
+            (V3, Reason::AlreadyDownloaded),
+            "the long-take rule holds for what runs now"
+        );
+        let turbo_only = route_for(Machine::MacAppleSilicon, "en", &[TURBO], &[]);
+        assert_eq!(turbo_only.ready.unwrap().model, TURBO);
+        assert!(route_for(Machine::MacAppleSilicon, "en", &[], &[])
+            .ready
+            .is_none());
+        let only_v2 = route_for(Machine::MacAppleSilicon, "de", &[V2], &[]);
+        assert!(
+            only_v2.ready.is_none(),
+            "an English-only model never runs German"
+        );
+    }
+
+    #[test]
+    fn cloud_is_offered_only_when_allowed_and_never_becomes_the_default() {
+        let r = route_for(Machine::MacAppleSilicon, "de", &[], &["deepgram", "soniox"]);
+        assert_eq!(r.best.unwrap().engine, "parakeet");
+        let cloud: Vec<_> = r
+            .others
+            .iter()
+            .filter(|c| !matches!(c.engine, "parakeet" | "whisper"))
+            .map(|c| c.engine)
+            .collect();
+        assert_eq!(cloud, ["soniox", "deepgram"]);
+        assert!(
+            r.ready.is_none(),
+            "a cloud key alone never runs as the default"
+        );
+
+        let downloaded = BTreeSet::new();
+        let not_allowed = route(&Facts {
+            machine: Machine::MacAppleSilicon,
+            language: "de",
+            spoken: &["de"],
+            downloaded: &downloaded,
+            cloud_keys: &["soniox"],
+            cloud_allowed: false,
+        });
+        assert!(not_allowed.others.iter().all(|c| c.engine != "soniox"));
+        assert!(not_allowed.ready.is_none());
+    }
+
+    #[test]
+    fn windows_and_intel_keep_todays_order_until_measured() {
+        let gpu = Machine::WindowsX64 {
+            gpu: Gpu::Usable,
+            parakeet_cpu: false,
+        };
+        assert_eq!(
+            best(gpu, "de"),
+            (TURBO, Reason::TodaysChoice, Evidence::Unproven)
+        );
+        let cpu_parakeet = Machine::WindowsX64 {
+            gpu: Gpu::None,
+            parakeet_cpu: true,
+        };
+        assert_eq!(
+            best(cpu_parakeet, "de"),
+            (V3, Reason::TodaysChoice, Evidence::Unproven)
+        );
+        let cpu_only = Machine::WindowsX64 {
+            gpu: Gpu::None,
+            parakeet_cpu: false,
+        };
+        assert_eq!(
+            route_for(cpu_only, "en", &["base.en", "large-v3"], &[])
+                .ready
+                .unwrap()
+                .model,
+            "large-v3",
+            "today's CPU order: recommended first, then speed"
+        );
+        assert_eq!(best(Machine::MacIntel, "en").0, TURBO);
+    }
+
+    #[test]
+    fn unmeasured_parakeet_order_matches_todays_auto_select() {
+        let statuses = crate::parakeet::models::AVAILABLE_MODELS
+            .iter()
+            .map(|m| crate::parakeet::ParakeetModelStatus {
+                name: m.id.to_string(),
+                display_name: String::new(),
+                size: m.estimated_size,
+                url: String::new(),
+                sha256: String::new(),
+                downloaded: true,
+                speed_score: m.speed_score,
+                accuracy_score: m.accuracy_score,
+                recommended: m.recommended,
+                engine: "parakeet".to_string(),
+                supported_languages: Vec::new(),
+                runtime: String::new(),
+            })
+            .collect();
+        let today =
+            crate::recognition::model_selection::pick_best_parakeet_model(statuses).unwrap();
+        assert_eq!(todays_order(Machine::MacAppleSilicon)[0].1, today);
+    }
+
+    #[test]
+    fn the_whisper_ranking_fields_match_the_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = crate::whisper::manager::WhisperManager::new(dir.path().to_path_buf())
+            .get_models_status();
+        assert_eq!(catalog.len(), WHISPER.len());
+        for (name, recommended, speed, accuracy, size) in WHISPER {
+            let info = &catalog[*name];
+            assert_eq!(
+                (
+                    info.recommended,
+                    info.speed_score,
+                    info.accuracy_score,
+                    info.size
+                ),
+                (*recommended, *speed, *accuracy, *size),
+                "{name}"
+            );
+        }
+    }
+}
