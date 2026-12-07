@@ -669,6 +669,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn dictate_and_send_gets_the_recording_shortcut_checks() {
+        let mut binding = lone_binding("send", TriggerKind::IsolatedTap);
+        binding.action = ShortcutAction::DictateAndSend;
+        assert_eq!(
+            RecordingShortcut::from_binding(&binding),
+            Some(lone(Gesture::Tap))
+        );
+        binding.action = ShortcutAction::CopyLastTranscription;
+        assert_eq!(RecordingShortcut::from_binding(&binding), None);
+    }
+
     fn reason(verdict: Verdict) -> Option<RefusalReason> {
         match verdict {
             Verdict::Ok => None,

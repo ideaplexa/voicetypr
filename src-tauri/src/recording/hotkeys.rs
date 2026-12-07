@@ -979,4 +979,22 @@ mod tests {
         ));
         assert!(claim_toggle_press(&held));
     }
+
+    #[test]
+    fn dictate_and_send_release_clears_its_held_state_like_the_toggle() {
+        let mut active_bindings = HashSet::new();
+        let binding_id = "send";
+        assert!(should_dispatch_custom_pressed_binding(
+            &mut active_bindings,
+            binding_id,
+            ShortcutAction::DictateAndSend,
+            KeyPhase::Pressed,
+        ));
+        assert!(should_dispatch_custom_pressed_binding(
+            &mut active_bindings,
+            binding_id,
+            ShortcutAction::DictateAndSend,
+            KeyPhase::Released,
+        ));
+    }
 }

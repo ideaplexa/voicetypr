@@ -1282,6 +1282,27 @@ mod hold_ownership_tests;
 mod save_outcome_tests;
 
 #[cfg(test)]
+mod dictate_and_send_tests {
+    use super::*;
+
+    #[test]
+    fn dictate_and_send_is_a_listed_recording_shortcut_that_saves_and_loads() {
+        let row = list_shortcut_actions()
+            .into_iter()
+            .find(|row| row.action == ShortcutAction::DictateAndSend)
+            .expect("the shortcut list offers Dictate and send");
+        assert_eq!(row.label, "Dictate and send");
+        assert_eq!(row.section, "Recording");
+        assert_eq!(row.recommended_trigger, ShortcutTrigger::Pressed);
+        let stored = ShortcutAction::DictateAndSend.as_str();
+        assert_eq!(
+            ShortcutAction::from_persisted_action(stored),
+            ShortcutAction::DictateAndSend
+        );
+    }
+}
+
+#[cfg(test)]
 mod primary_replacement_tests {
     use super::*;
 
