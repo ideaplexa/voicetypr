@@ -137,29 +137,22 @@ struct PipelineConfigInputs {
     ai_state: PipelineAiState,
 }
 
-/// The first of `rules` whose app name occurs in the active app's name,
-/// ignoring case. Styles and Enter after pasting both match apps this way.
-pub(crate) fn matching_app_rule<'a>(
-    rules: impl IntoIterator<Item = &'a AppFormattingRule>,
+fn matching_app_formatting_preset(
+    settings: &WritingSettings,
     active_app: Option<&ContextHint>,
-) -> Option<&'a AppFormattingRule> {
+) -> Option<EnhancementPreset> {
     let app_name = active_app?.app_name.as_deref()?.trim();
     if app_name.is_empty() {
         return None;
     }
 
     let normalized_app_name = app_name.to_ascii_lowercase();
-    rules.into_iter().find(|rule| {
+    let matched_rule = enabled_app_rules(settings).find(|rule| {
         let rule_app_name = rule.app_name.trim().to_ascii_lowercase();
-        !rule_app_name.is_empty() && normalized_app_name.contains(&rule_app_name)
-    })
-}
+        normalized_app_name.contains(&rule_app_name)
+    })?;
 
-fn matching_app_formatting_preset(
-    settings: &WritingSettings,
-    active_app: Option<&ContextHint>,
-) -> Option<EnhancementPreset> {
-    matching_app_rule(enabled_app_rules(settings), active_app).map(|rule| rule.preset)
+    Some(matched_rule.preset)
 }
 
 pub fn resolve_pipeline_config(

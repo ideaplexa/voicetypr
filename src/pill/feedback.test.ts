@@ -25,9 +25,9 @@ const notes: Array<[DictationNote,string]> = [
   [{generation:1,kind:'send_skipped',reason:'typed_since'},"Not sent · you typed since"],
   [{generation:1,kind:'send_skipped',reason:'focus_changed'},"Not sent · another window is in front"],
   [{generation:1,kind:'send_skipped',reason:'not_watching'},"Not sent · can't tell if you typed"],
-  [{generation:1,kind:'send_skipped',reason:'key_failed'},"Not sent · Enter may not have gone through"],
-  [{generation:1,kind:'send_skipped',reason:'terminal'},"Not sent · this terminal needs Enter turned on in Polish"],
-  [{generation:1,kind:'send_skipped',reason:'unknown_app'},"Not sent · can't tell which app it went to"],
+  [{generation:1,kind:'send_skipped',reason:'key_failed'},"Enter may not have gone through"],
+  [{generation:1,kind:'send_skipped',reason:'terminal'},"Not sent · it's a terminal"],
+  [{generation:1,kind:'send_skipped',reason:'unknown_app'},"Not sent · couldn't tell the app"],
 ];
 const fixture=(key:string,duration:number|null=1000):FeedbackCard=>({key,title:key,sub:'',tone:'neutral',duration,actions:[]});
 describe('feedback stack rules',()=>{
