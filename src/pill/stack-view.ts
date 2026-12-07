@@ -24,6 +24,13 @@ export class StackView {
     this.container.append(this.more);root.prepend(this.container);
   }
   get present() { return this.views.size > 0; }
+  /** How far the displayed cards reach past their anchor, the deck behind the front card included. */
+  get reach() {
+    const shown=this.stack.displayed;
+    if(!shown.length || this.alpha===0)return 0;
+    const front=this.views.get(shown[shown.length-1].key);
+    return Number(front?.el.dataset.naturalHeight ?? 54)+Math.min(2,shown.length-1)*19;
+  }
   get active() { return this.stack.items.length > 0; }
   setGeometry(g:PillGeometry) { this.geometry=g; }
   push(c:FeedbackCard, origin?:Rect, announce = true) {
@@ -93,6 +100,10 @@ export class StackView {
     const dismiss=document.createElement('button');dismiss.type='button';dismiss.className='round card-dismiss';dismiss.setAttribute('aria-label',item.closeLabel ?? 'Dismiss');dismiss.innerHTML=icon('close',12);dismiss.onclick=()=>{if(item.dismiss)void this.deps.call(item.dismiss).catch(()=>{});this.remove(item.key);};
     if(!item.sub && !item.actions.length) {
       el.classList.add('single-row');el.replaceChildren(glyph,txt,dismiss);
+    } else if(item.closeOnTitle) {
+      // The queue's cards: × on the title line, the reason and its one action on the line under the title.
+      el.classList.add('close-on-title');
+      const bottom=document.createElement('div');bottom.className='card-bottom';bottom.append(sub,actions);el.replaceChildren(glyph,txt,dismiss,bottom);
     } else {
       actions.append(dismiss);
       const bottom=document.createElement('div');bottom.className='card-bottom';bottom.append(sub,actions);el.replaceChildren(glyph,txt,bottom);

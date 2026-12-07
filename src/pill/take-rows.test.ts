@@ -53,7 +53,7 @@ it('says Ready, with no time, for a transcribed take waiting for the mic', async
   expect(row(1)?.querySelector('.t')?.textContent).toBe('');
 });
 
-it('keeps rows up while recording tucks the cards, and never folds a held card into +N more', async () => {
+it('keeps rows up while recording tucks the cards, held card included, and never folds the card into +N more', async () => {
   h = pillHarness(); await h.settle(0);
   await recording(6);
   h.emit('take-queue', { takes: [1, 2, 3, 4].map(g => take(g, g === 1 ? 'transcribing' : 'waiting')) });
@@ -63,6 +63,9 @@ it('keeps rows up while recording tucks the cards, and never folds a held card i
   expect(h.get('.take-more').hidden).toBe(false);
   expect(h.get('.take-more').textContent).toBe('+1 more');
   const held = h.get('[data-key="held:5"]');
+  expect(held.hidden).toBe(true);
+  // Every take finished: the held card comes back, whole.
+  state('idle', 6); h.emit('take-queue', { takes: [] }); await h.settle(3000);
   expect(held.hidden).toBe(false);
   expect(held.querySelector('.card-title')?.textContent).toBe("Couldn't paste in Slack");
   expect(held.textContent).toContain('Its window was closed');
@@ -80,6 +83,23 @@ it('shows the oldest unfinished take on the capsule when nothing is recording', 
   h.emit('take-queue', { takes: [take(2, 'transcribing', 'Mail')] }); await h.settle(50);
   expect(h.get('.pill-root').dataset.state).toBe('transcribing');
   expect(rows()).toHaveLength(0);
+});
+
+it("after three stops the capsule shows the oldest take's app and its own time, not the last take's", async () => {
+  h = pillHarness(); await h.settle(0);
+  const apps = ['Notes', 'Slack', 'Cursor'], taken: QueuedTake[] = [];
+  for (let g = 1; g <= 3; g++) {
+    await recording(g); h.context({ generation: g, app: { name: apps[g - 1], icon_key: null } });
+    await h.settle(g === 1 ? 4300 : 1200);
+    state('transcribing', g);
+    taken.push(take(g, g === 1 ? 'transcribing' : 'waiting', apps[g - 1]));
+    h.emit('take-queue', { takes: [...taken] }); await h.settle(50);
+  }
+  await h.settle(3600);
+  expect(h.get('.pill-content .appico .letter').textContent).toBe('N');
+  // Take 1 has transcribed for 6.35 s since its stop; the last take recorded for 1.2 s.
+  expect(h.get('.work-time').textContent).toBe('0:06');
+  expect(rows().map(r => r.dataset.generation)).toEqual(['2', '3']);
 });
 
 it('shows no rows for a lone take: the capsule is exactly today', async () => {

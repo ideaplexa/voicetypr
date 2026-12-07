@@ -14,9 +14,12 @@ export const PASTED_BEAT_MS = 2400;
 export const ROW_LIMIT = 3;
 export const ROW_HEIGHT = 30;
 export const ROW_GAP = 6;
-const MORE_HEIGHT = 20;
+/** The frames' gap between the capsule and the first row; today's cards sit 12 px out. */
+const CAPSULE_GAP = 8, CARD_GAP = 12;
 
-export interface TakeRow { generation: number; phase: TakePhase | 'pasted'; app: QueuedTake['app']; since: number; words: number; leaveAt?: number }
+export interface TakeRow { generation: number; phase: TakePhase | 'pasted'; app: QueuedTake['app']; since: number; words: number; leaveAt?: number;
+  /** When transcription began: the capsule counts the oldest take's work from here. */
+  workSince?: number }
 export interface QueueLayout { capsule?: TakeRow; rows: TakeRow[]; more: number }
 
 /** The queue as the pill shows it. One take finishing is the capsule alone, exactly as before the queue. */
@@ -26,8 +29,12 @@ export class TakeQueue {
     const listed = new Set(takes.map(take => take.generation));
     for (const take of takes) {
       const row = this.rows.get(take.generation);
-      if (!row) this.rows.set(take.generation, { generation: take.generation, phase: take.phase, app: take.app, since: now, words: 0 });
-      else if (row.phase !== 'pasted') { if (row.phase !== take.phase) { row.phase = take.phase; row.since = now; } row.app = take.app; }
+      if (!row) this.rows.set(take.generation, { generation: take.generation, phase: take.phase, app: take.app, since: now, words: 0, workSince: take.phase === 'waiting' ? undefined : now });
+      else if (row.phase !== 'pasted') {
+        if (row.phase !== take.phase) { row.phase = take.phase; row.since = now; }
+        if (row.workSince === undefined && take.phase !== 'waiting') row.workSince = now;
+        row.app = take.app;
+      }
     }
     for (const [generation, row] of this.rows) if (!listed.has(generation) && row.phase !== 'pasted') this.rows.delete(generation);
   }
@@ -72,10 +79,11 @@ export class TakeRowsView {
     this.container.append(this.more); root.prepend(this.container);
   }
   setGeometry(geometry: PillGeometry) { this.geometry = geometry; }
-  /** How far the cards sit beyond the rows. */
-  get extent() { return this.shown.length * (ROW_HEIGHT + ROW_GAP) + (this.more.hidden ? 0 : MORE_HEIGHT); }
+  /** How much further out today's cards sit with rows beside the capsule: a row gap beyond the last row. */
+  get extent() { return this.shown.length ? CAPSULE_GAP + this.shown.length * (ROW_HEIGHT + ROW_GAP) - CARD_GAP : 0; }
   get count() { return this.shown.length; }
-  render(layout: QueueLayout, now: number, enabled: boolean) {
+  /** `beyond` is how far today's cards reach past the rows; "+N more" sits past them, never under a card. */
+  render(layout: QueueLayout, now: number, enabled: boolean, beyond = 0) {
     this.shown = enabled ? layout.rows : [];
     const top = this.geometry.anchor.startsWith('top-'), direction = top ? 1 : -1;
     for (const [generation, view] of this.views) if (!this.shown.some(row => row.generation === generation)) { view.app.destroy(); view.el.remove(); this.views.delete(generation); }
@@ -88,10 +96,10 @@ export class TakeRowsView {
     });
     this.more.textContent = queueCopy.more(layout.more);
     this.more.hidden = !enabled || layout.more === 0;
-    this.more.style.transform = `translateY(${direction * this.shown.length * (ROW_HEIGHT + ROW_GAP)}px)`;
+    this.more.style.transform = `translateY(${direction * (this.shown.length * (ROW_HEIGHT + ROW_GAP) + (beyond > 0 ? beyond + ROW_GAP : 0))}px)`;
     this.container.dataset.anchor = this.geometry.anchor;
     this.container.style.left = `${this.geometry.anchorX}px`;
-    this.container.style.top = `${this.geometry.anchorY + direction * 24}px`;
+    this.container.style.top = `${this.geometry.anchorY + direction * (CARD_GAP + CAPSULE_GAP)}px`;
   }
   private create(row: TakeRow) {
     const el = document.createElement('div'); el.className = 'take-row'; el.dataset.generation = String(row.generation);
@@ -121,7 +129,7 @@ export class TakeRowsView {
   /** Row rectangles from the anchor rules; never measured from the DOM. */
   rects(): Rect[] {
     const top = this.geometry.anchor.startsWith('top-'), centre = this.geometry.anchor.endsWith('-center'), right = this.geometry.anchor.endsWith('-right');
-    const cx = this.geometry.anchorX, cy = this.geometry.anchorY + (top ? 24 : -24), width = 236;
+    const cx = this.geometry.anchorX, cy = this.geometry.anchorY + (top ? 1 : -1) * (CARD_GAP + CAPSULE_GAP), width = 236;
     const left = centre ? cx - width / 2 : right ? cx - width : cx;
     return this.shown.map((_, index) => ({ x: left, y: top ? cy + index * (ROW_HEIGHT + ROW_GAP) : cy - ROW_HEIGHT - index * (ROW_HEIGHT + ROW_GAP), width, height: ROW_HEIGHT }));
   }

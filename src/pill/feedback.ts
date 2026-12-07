@@ -9,7 +9,9 @@ export interface FeedbackCard { key: string; title: string; sub: string; tone: '
   /** Sent when the card is closed, beside removing it. */
   dismiss?: CardCommand;
   /** Needs the user: stays up while other cards tuck for a recording. */
-  stays?: boolean }
+  stays?: boolean;
+  /** The queue's card shape: × on the title line, reason and action on one line beneath. */
+  closeOnTitle?: boolean }
 const action = (label: string, value: IslandAction): CardAction => ({label, call: {command:'island_action',action:value}});
 const card = (key: string, title: string, sub = '', duration: number | null = 3500, tone: FeedbackCard['tone'] = 'neutral', actions: CardAction[] = []): FeedbackCard => ({key,title,sub,duration,tone,actions});
 export function blockedCard(e: DictationBlocked, mac: boolean): FeedbackCard {

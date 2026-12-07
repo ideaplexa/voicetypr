@@ -122,7 +122,9 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
   const syncTime = (now: number) => {
     if (machine.recording && !machine.pending) waveSeconds = Math.max(0, (now - machine.startedAt) / 1000);
     // Capture readiness, not keypress, starts the clock and the audio time base.
-    const seconds = machine.pending ? 0 : Math.floor(machine.recording ? waveSeconds : machine.frozenSeconds);
+    // With takes still finishing, the idle capsule counts the oldest take's own work.
+    const face = !machine.recording && queueFace !== undefined ? takes.layout(undefined).capsule : undefined;
+    const seconds = machine.pending ? 0 : Math.floor(machine.recording ? waveSeconds : face ? Math.max(0, (now - (face.workSince ?? face.since)) / 1000) : machine.frozenSeconds);
     if (seconds === displayedSeconds) return; displayedSeconds = seconds;
     const t = elapsed(seconds); timerText = t;
     for (const el of timerElements) if (el.textContent !== t) el.textContent = t;
@@ -234,7 +236,8 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     const beyondCapsule = {...geometry,anchorY:geometry.anchorY+(top ? 1 : -1)*Math.max(0,H.x-12)};
     if (takes.advance(now)) followQueue(now);
     rows.setGeometry(beyondCapsule);
-    rows.render(takes.layout(machine.recording ? machine.takeGeneration : undefined), now, mode !== 'never');
+    rows.render(takes.layout(machine.recording ? machine.takeGeneration : undefined), now, mode !== 'never', stack.reach);
+    if (queueFace !== undefined) syncTime(now);
     // Cards sit beyond the queue rows, by today's rule; with no rows nothing moves.
     stack.setGeometry(rows.count ? {...beyondCapsule,anchorY:beyondCapsule.anchorY+(top ? 1 : -1)*rows.extent} : machine.recording || machine.processing ? beyondCapsule : geometry);
     const stackMoving = stack.step(dt,reduced,landed,mode !== "never");
@@ -481,6 +484,8 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     contextText();
     resolveCapturedMic();
     appIcon.set(value.app.name, value.app.icon_key, deps.icon);
+    // The new recording owns the capsule face; the queue takes it back after this take stops.
+    queueFace = undefined;
     if (machine.state === 'start') foldStart(); sync();
   };
   const pointer = (p: PillPointer) => {
@@ -752,13 +757,14 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     queueFull(value: QueueFull) {
       queueFullAt = value.unfinished;
       // Shown while the take finishes, when today's cards are tucked behind the capsule.
-      this.feedback({key:'queue_full',title:queueCopy.fullTitle,sub:queueCopy.fullSub(value.unfinished),tone:'neutral',glyph:'clock',duration:null,actions:[],stays:true},false);
+      this.feedback({key:'queue_full',title:queueCopy.fullTitle,sub:queueCopy.fullSub(value.unfinished),tone:'neutral',glyph:'clock',duration:null,actions:[],stays:true,closeOnTitle:true},false);
     },
-    /** A take that would have pasted into a window that is gone or not in front: never pasted blind. */
+    /** A take that would have pasted into a window that is gone or not in front: never pasted blind.
+     * Like today's cards it tucks while a take records (frame 15). */
     held(value: DictationHeld) {
       this.feedback({key:`held:${value.generation}`,title:queueCopy.heldTitle(value.app.name),sub:queueCopy.heldSub[value.reason],tone:'amber',duration:null,
         actions:[{label:queueCopy.pasteHere,call:{command:'paste_held_dictation',generation:value.generation}}],
-        app:{name:value.app.name,iconKey:value.app.icon_key},dismiss:{command:'dismiss_held_dictation',generation:value.generation},closeLabel:queueCopy.heldClose,stays:true},false);
+        app:{name:value.app.name,iconKey:value.app.icon_key},dismiss:{command:'dismiss_held_dictation',generation:value.generation},closeLabel:queueCopy.heldClose,closeOnTitle:true},false);
     },
     escapeHint() {
       if (!machine.recording && !machine.processing) return;
