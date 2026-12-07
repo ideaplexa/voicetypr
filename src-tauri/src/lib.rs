@@ -780,7 +780,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             // validation timestamp that anchors paid offline grace.
             {
                 use crate::simple_cache;
-                let _ = simple_cache::remove(app.app_handle(), "license_status");
+                let _ = simple_cache::LicenseCache::open(app.app_handle()).remove("license_status");
             }
 
             // Initialize whisper manager
