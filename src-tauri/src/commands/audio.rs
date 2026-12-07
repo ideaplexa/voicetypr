@@ -5208,7 +5208,10 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
         drop(request);
         crate::outcome::present_now(
             &app,
-            crate::outcome::Outcome::Ignored(crate::outcome::Ignored::QueueFull { unfinished }),
+            crate::outcome::Outcome::Ignored(crate::recording::queue::refusal(
+                app_state.take_limit,
+                unfinished,
+            )),
         );
         return Ok(false);
     }

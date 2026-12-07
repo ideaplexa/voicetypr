@@ -117,6 +117,8 @@ export class TakeRowsView {
     if (appChanged) view.app.set(row.app.name, row.app.icon_key, this.deps.icon);
     const look = row.phase === 'waiting' || row.phase === 'ready' || row.phase === 'delivering' ? 'wait' : row.phase;
     view.el.dataset.phase = look;
+    // Transcribed and only waiting for its turn: Ready reads white, not the Waiting grey (frame 19).
+    view.el.toggleAttribute('data-ready', look === 'wait' && row.phase !== 'waiting');
     view.el.querySelector('.ph')!.innerHTML = look === 'wait' ? icon('clock', 14) : look === 'pasted' ? ring : arc(look === 'polishing' ? 'var(--sage)' : 'rgba(255,255,255,.95)');
     const label = view.el.querySelector<HTMLElement>('.lbl')!;
     label.textContent = row.phase === 'waiting' ? queueCopy.waiting : look === 'wait' ? queueCopy.ready : queueCopy[row.phase as 'transcribing' | 'polishing' | 'pasted'];

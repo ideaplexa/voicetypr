@@ -50,6 +50,7 @@ it('says Ready, with no time, for a transcribed take waiting for the mic', async
   h.emit('take-queue', { takes: [take(1, 'ready')] }); await h.settle(1100);
   expect(row(1)?.querySelector('.lbl')?.textContent).toBe('Ready');
   expect(row(1)?.dataset.phase).toBe('wait');
+  expect(row(1)?.hasAttribute('data-ready')).toBe(true);
   expect(row(1)?.querySelector('.t')?.textContent).toBe('');
 });
 
@@ -154,16 +155,16 @@ it('pastes a held take where the cursor is, or drops it when closed', async () =
   expect(h.invoke).toHaveBeenCalledWith('dismiss_held_dictation', { generation: 5 });
 });
 
-it('says the queue is full until a take finishes', async () => {
+it('says the queue is full until a take finishes (a raised limit only)', async () => {
   h = pillHarness(); await h.settle(0);
-  state('transcribing', 1);
-  h.emit('take-queue', { takes: [take(1, 'transcribing')] });
-  h.emit('queue-full', { unfinished: 1 }); await h.settle(400);
+  state('transcribing', 5);
+  h.emit('take-queue', { takes: [1, 2, 3, 4, 5].map(g => take(g, g === 1 ? 'transcribing' : 'waiting')) });
+  h.emit('queue-full', { unfinished: 5 }); await h.settle(400);
   const card = h.get('[data-key="queue_full"]');
   expect(h.get('.pill-root').dataset.state).toBe('transcribing');
   expect(card.hidden).toBe(false);
   expect(card.querySelector('.card-title')?.textContent).toBe('Wait for one to finish');
-  expect(card.textContent).toContain('1 dictation still finishing');
-  h.emit('take-queue', { takes: [] }); await h.settle(400);
+  expect(card.textContent).toContain('5 dictations still finishing');
+  h.emit('take-queue', { takes: [2, 3, 4, 5].map(g => take(g, g === 2 ? 'transcribing' : 'waiting')) }); await h.settle(400);
   expect(h.root.querySelector('[data-key="queue_full"]')).toBeNull();
 });

@@ -84,9 +84,10 @@ pub(crate) async fn toggle_recording<R: RecordingRuntime>(
             .await?;
         }
         ToggleRoute::Finishing => {
-            let ignored = match super::queue::press_while_finishing(&app.state::<AppState>()) {
+            let state = app.state::<AppState>();
+            let ignored = match super::queue::press_while_finishing(&state) {
                 super::queue::Press::Full(unfinished) => {
-                    crate::outcome::Ignored::QueueFull { unfinished }
+                    super::queue::refusal(state.take_limit, unfinished)
                 }
                 _ => crate::outcome::Ignored::StillFinishing,
             };

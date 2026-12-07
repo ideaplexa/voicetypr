@@ -503,6 +503,37 @@ fn a_failure_whose_recording_was_kept_has_no_second_notice() {
     ));
 }
 
+/// The dictation queue (MOI-1284) at its shipped limit of 1: a refused start
+/// presents exactly #270's still-finishing press, with the pill on and off.
+#[test]
+fn at_the_shipped_limit_a_refused_start_is_exactly_the_still_finishing_press() {
+    use crate::recording::queue::{refusal, SHIPPED_LIMIT};
+    for pill_off in [false, true] {
+        let ours =
+            super::wire::finishing_press(Outcome::Ignored(refusal(SHIPPED_LIMIT, 1)), || pill_off);
+        let theirs =
+            super::wire::finishing_press(Outcome::Ignored(Ignored::StillFinishing), || pill_off);
+        assert_eq!(
+            format!("{ours:?}"),
+            format!("{theirs:?}"),
+            "pill off: {pill_off}"
+        );
+        assert_eq!(
+            pill_events(Scope::take(7), &ours)
+                .iter()
+                .map(|(e, p)| (*e, p.to_string()))
+                .collect::<Vec<_>>(),
+            pill_events(Scope::take(7), &theirs)
+                .iter()
+                .map(|(e, p)| (*e, p.to_string()))
+                .collect::<Vec<_>>(),
+            "pill off: {pill_off}"
+        );
+    }
+    // Only a raised limit shows the queue's own card.
+    assert_eq!(refusal(5, 5), Ignored::QueueFull { unfinished: 5 });
+}
+
 #[test]
 fn a_press_while_finishing_is_quiet_with_the_pill_on_and_refused_with_it_off() {
     let quiet = super::wire::finishing_press(Outcome::Ignored(Ignored::StillFinishing), || false);

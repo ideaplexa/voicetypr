@@ -109,7 +109,8 @@ fn start_while_finishing(app: &tauri::AppHandle, app_state: &AppState) -> Option
         Press::Start => Some(false),
         Press::StartWhenMicFree => Some(true),
         Press::Full(unfinished) => {
-            crate::outcome::present_now(app, Outcome::Ignored(Ignored::QueueFull { unfinished }));
+            let refused = crate::recording::queue::refusal(app_state.take_limit, unfinished);
+            crate::outcome::present_now(app, Outcome::Ignored(refused));
             None
         }
         Press::StillFinishing => {

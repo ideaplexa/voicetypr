@@ -430,6 +430,16 @@ pub(crate) fn set_phase<R: RecordingRuntime>(app: &AppHandle<R>, generation: u64
     }
 }
 
+/// What a refused start presents. At the shipped limit it is exactly the
+/// still-finishing press (#270); the queue's own card only when the limit is raised.
+pub(crate) fn refusal(limit: usize, unfinished: usize) -> crate::outcome::Ignored {
+    if limit > SHIPPED_LIMIT {
+        crate::outcome::Ignored::QueueFull { unfinished }
+    } else {
+        crate::outcome::Ignored::StillFinishing
+    }
+}
+
 /// Whether a start may begin now, with the count of takes still finishing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Admission {
