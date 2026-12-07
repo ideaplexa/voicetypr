@@ -22,6 +22,8 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
         return;
     }
     let lease = Lease;
+    let enter_rules = crate::insertion::send::rules_now(app);
+    let note_at_start = crate::insertion::agent_note::at_start(app);
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _lease = lease;
@@ -35,8 +37,8 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
         let state = app.state::<crate::state::AppState>();
         state.pending_start.with_active(&state, generation, || {
             if let Some(hint) = hint {
-                crate::insertion::send::pin_take(&app, generation, &hint);
-                crate::insertion::agent_note::pin_take(&app, generation, &hint);
+                crate::insertion::send::pin_take(generation, &hint, enter_rules);
+                crate::insertion::agent_note::pin_take(generation, &hint, note_at_start);
                 state.set_recording_app_context_for(
                     crate::recording::take::TakeId::new(generation),
                     hint,

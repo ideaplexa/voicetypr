@@ -18,7 +18,6 @@ mod voice_commands;
 
 #[allow(unused_imports)]
 pub use app_category::{category_label, category_prompt_hint, classify, AppCategory};
-pub(crate) use pipeline::matching_app_rule;
 #[allow(unused_imports)]
 pub use pipeline::{
     capture_active_app_context, effective_personal_dictation_mode, effective_pipeline_config,

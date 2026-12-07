@@ -72,12 +72,24 @@ fn plan(note: &AgentNote, offered: bool, take_app: &ContextHint) -> NotePlan {
     }
 }
 
+/// The note settings as the take starts, read before the slower app lookup.
+pub(crate) struct AtStart {
+    note: AgentNote,
+    offered: bool,
+}
+
+pub(crate) fn at_start(app: &AppHandle) -> AtStart {
+    AtStart {
+        note: crate::writing::load_writing_settings(app)
+            .map(|settings| settings.agent_note)
+            .unwrap_or_default(),
+        offered: offered(app),
+    }
+}
+
 /// Pin what this take does about the note, from the app it started in.
-pub(crate) fn pin_take(app: &AppHandle, generation: u64, take_app: &ContextHint) {
-    let note = crate::writing::load_writing_settings(app)
-        .map(|settings| settings.agent_note)
-        .unwrap_or_default();
-    let plan = plan(&note, offered(app), take_app);
+pub(crate) fn pin_take(generation: u64, take_app: &ContextHint, start: AtStart) {
+    let plan = plan(&start.note, start.offered, take_app);
     let mut pinned = PINNED.lock().unwrap_or_else(|e| e.into_inner());
     pinned.retain(|take| take.generation != generation);
     if plan == NotePlan::Nothing {
