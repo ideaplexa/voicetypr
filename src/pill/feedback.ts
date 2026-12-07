@@ -81,7 +81,7 @@ const sendSkipped = {
   typed_since:'you typed since',
   focus_changed:'another window is in front',
   not_watching:"can't tell if you typed",
-  key_failed:'Enter was blocked',
+  key_failed:'Enter may not have gone through',
 } satisfies Record<SendSkippedReason,string>;
 export function noteCard(e: DictationNote): FeedbackCard {
   const reasons = {timeout:'Pasted unpolished · Polish timed out',rate_limited:'Pasted unpolished · Polish rate limited',network:'Pasted unpolished · Polish unavailable offline',guard:'Pasted unpolished · Polish kept the original',changed_number:'Kept your words: Polish changed a number',changed_negation:'Kept your words: Polish changed the meaning',changed_language:'Kept your words: Polish switched language',error:'Pasted unpolished · Polish failed'} satisfies Record<PolishSkippedReason,string>;

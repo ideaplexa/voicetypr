@@ -527,17 +527,15 @@ fn insert_via_clipboard(
             .and_then(|app| crate::writing::load_writing_settings(app).ok())
             .is_some_and(|settings| settings.editing_commands);
     let wants_enter = matches!(send_request, SendRequest::Enter { .. });
-    // Enter goes only into the app the take was started in.
-    let in_take_app = match &send_request {
-        SendRequest::Enter { app_name } => send::is_take_app(
-            app_name,
-            crate::writing::capture_active_app_context().as_ref(),
-        ),
-        SendRequest::Never => false,
-    };
     crate::insertion::voice_keys::forget_insertion();
     let before_paste =
         (remember_for_commands || wants_enter).then(crate::insertion::voice_keys::before_paste);
+    // Enter goes only into the app the take was started in, judged from the
+    // same window snapshot the after-paste checks compare against.
+    let in_take_app = match (&send_request, &before_paste) {
+        (SendRequest::Enter { app_name }, Some(before)) => send::is_take_app(app_name, before),
+        _ => false,
+    };
 
     #[cfg(target_os = "macos")]
     let outcome = {
@@ -612,37 +610,34 @@ fn press_enter_after_paste(
     current: &dyn Fn() -> Result<(), String>,
 ) -> Option<Result<(), send::SendSkipped>> {
     use crate::insertion::{menu_tracking, voice_keys};
-    let watching = app.state::<crate::AppState>().trigger_engine.is_running();
-    let key_current = || {
-        current()?;
-        if keytrigger::backend::secure_input_enabled() {
-            return Err("Secure Input is on".to_string());
+    let watching = || app.state::<crate::AppState>().trigger_engine.is_running();
+    // Only the menu probe before the key: a probe after it could not tell
+    // whether Enter already went.
+    let mut press_enter = |ready: &dyn Fn() -> Result<(), String>| {
+        if keytrigger::backend::secure_input_enabled() || !menu_tracking::paste_ready(Some(app)) {
+            return Err("Enter can't be pressed now".to_string());
         }
-        Ok(())
-    };
-    let mut press_enter = || {
-        menu_tracking::dispatch_if_ready(
-            || {
-                !keytrigger::backend::secure_input_enabled()
-                    && menu_tracking::paste_ready(Some(app))
-            },
-            || {
-                voice_keys::perform(crate::writing::VoiceCommand::Send, watching, &key_current)
-                    .map_err(|_| "Enter was not pressed".to_string())
-            },
-        )
-        .unwrap_or_else(|| Err("A menu owns the keyboard".to_string()))
+        // `perform` calls this after its own waits, right before the key.
+        let key_ready = || {
+            ready()?;
+            if keytrigger::backend::secure_input_enabled() {
+                return Err("Secure Input is on".to_string());
+            }
+            Ok(())
+        };
+        voice_keys::perform(crate::writing::VoiceCommand::Send, watching(), &key_ready)
+            .map_err(|_| "Enter was not pressed".to_string())
     };
     send::after_paste(
         outcome,
         wants_enter,
         in_take_app,
         before,
-        watching,
         send::Keys {
             current,
             wait: &mut thread::sleep,
             observe: &voice_keys::before_paste,
+            watching: &watching,
             press_enter: &mut press_enter,
         },
     )
