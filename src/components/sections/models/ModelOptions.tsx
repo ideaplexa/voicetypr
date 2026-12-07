@@ -1,4 +1,5 @@
 import { LanguageSelection } from "@/components/LanguageSelection";
+import { SpokenLanguagesSelection } from "@/components/SpokenLanguagesSelection";
 import { Button } from "@/components/settings/SettingsButton";
 import { Switch } from "@/components/settings/SettingsSwitch";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -64,6 +65,13 @@ interface ModelOptionsProps {
   /** Why the selected source can't honour the language, and the one fix. */
   languageNotice?: LanguageNotice | null;
   onUseAlternative?: (alternative: LanguageAlternative) => void;
+  /** Every language the user speaks; shown for on-device models, which it drives. */
+  spokenLanguages?: readonly string[];
+  onSpokenLanguagesChange?: (value: string[]) => void;
+  /** What the last model switch changed and why, until undone or dismissed. */
+  engineSwitch?: { title: string; description: string } | null;
+  onUndoEngineSwitch?: () => void;
+  onDismissEngineSwitch?: () => void;
 }
 
 /** Options for the selected model, shown only where the model supports them. */
@@ -76,6 +84,11 @@ export function ModelOptions({
   onLanguageChange,
   languageNotice,
   onUseAlternative,
+  spokenLanguages,
+  onSpokenLanguagesChange,
+  engineSwitch,
+  onUndoEngineSwitch,
+  onDismissEngineSwitch,
 }: ModelOptionsProps) {
   const { settings, updateSettings } = useSettings();
   const realtime = useRealtimeWords(engine, modelName);
@@ -99,13 +112,27 @@ export function ModelOptions({
       data-testid="model-options"
       className="col-span-full divide-y divide-sage/15 border-t border-sage/15 pl-7"
     >
+      {spokenLanguages && onSpokenLanguagesChange ? (
+        <OptionRow
+          title="Languages you speak"
+          description="Voicetypr keeps a model that does all of them"
+          control={
+            <SpokenLanguagesSelection
+              className="h-auto w-auto min-w-[100px] rounded-[10px] px-2.5 py-2 text-[13px] leading-[normal]"
+              value={spokenLanguages}
+              locked={languageValue}
+              onValueChange={onSpokenLanguagesChange}
+            />
+          }
+        />
+      ) : null}
       <OptionRow
         title="Language"
         description={
           isEnglishOnlyModel ? "This model speaks English only." : "What you'll speak with this model"
         }
         control={
-          isEnglishOnlyModel && !languageNotice ? (
+          isEnglishOnlyModel && !languageNotice && (spokenLanguages ?? ["en"]).every((code) => code === "en") ? (
             <span className="rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground">
               English only
             </span>
@@ -119,6 +146,23 @@ export function ModelOptions({
           )
         }
       />
+      {engineSwitch ? (
+        <Alert data-testid="engine-switch-notice" className="my-2.5">
+          <Languages />
+          <AlertTitle>{engineSwitch.title}</AlertTitle>
+          <AlertDescription className="text-muted-foreground">
+            <p>{engineSwitch.description}</p>
+            <span className="mt-2 flex gap-2">
+              <Button variant="outline" size="sm" className="w-fit" onClick={() => onUndoEngineSwitch?.()}>
+                Undo
+              </Button>
+              <Button variant="ghost" size="sm" className="w-fit" onClick={() => onDismissEngineSwitch?.()}>
+                Got it
+              </Button>
+            </span>
+          </AlertDescription>
+        </Alert>
+      ) : null}
       {languageNotice ? (
         <Alert data-testid="language-notice" className="my-2.5">
           <Languages />

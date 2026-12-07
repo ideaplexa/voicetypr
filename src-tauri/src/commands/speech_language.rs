@@ -42,7 +42,7 @@ pub(crate) fn language_for_source<R: Runtime>(
         .unwrap_or_else(|| crate::whisper::languages::validate_language(Some(language)).to_string())
 }
 
-async fn is_remote<R: Runtime>(app: &AppHandle<R>) -> bool {
+pub(crate) async fn is_remote<R: Runtime>(app: &AppHandle<R>) -> bool {
     match app.try_state::<Mutex<RemoteSettings>>() {
         Some(state) => state.lock().await.get_active_connection().is_some(),
         None => false,

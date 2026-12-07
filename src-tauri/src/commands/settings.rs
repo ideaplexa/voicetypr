@@ -89,6 +89,10 @@ pub struct Settings {
     pub current_model: String,
     pub current_model_engine: String,
     pub speech_language: String,
+    /// Every language the user speaks, `speech_language` included. The router
+    /// keeps a model that covers them all when it switches engine.
+    #[serde(default)]
+    pub spoken_languages: Vec<String>,
     pub transcription_task: String,
     pub final_text_language: String,
     pub theme: String,
@@ -185,6 +189,7 @@ impl Default for Settings {
             current_model: "".to_string(), // Empty means auto-select
             current_model_engine: "whisper".to_string(),
             speech_language: "en".to_string(),
+            spoken_languages: vec!["en".to_string()],
             transcription_task: TRANSCRIPTION_TASK_TRANSCRIBE.to_string(),
             final_text_language: FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT.to_string(),
             theme: "system".to_string(),
@@ -452,6 +457,19 @@ pub fn normalize_speech_language_for_model(
         .unwrap_or_else(|| validate_language(Some(speech_language)).to_string())
 }
 
+/// Known codes only, each once: the dictation language first (choosing a
+/// language to dictate means you speak it), then the others in the user's order.
+pub fn normalize_spoken_languages(spoken: Vec<String>, speech_language: &str) -> Vec<String> {
+    let speech_language = validate_language(Some(speech_language));
+    let mut normalized: Vec<String> = Vec::new();
+    for code in std::iter::once(speech_language.to_string()).chain(spoken) {
+        if crate::whisper::languages::is_language_supported(&code) && !normalized.contains(&code) {
+            normalized.push(code);
+        }
+    }
+    normalized
+}
+
 #[tauri::command]
 pub async fn get_settings(app: AppHandle) -> Result<Settings, String> {
     let _guard = crate::commands::telemetry::CONSENT_MUTATION_LOCK
@@ -511,6 +529,13 @@ pub async fn get_settings(app: AppHandle) -> Result<Settings, String> {
             .get("current_model_engine")
             .and_then(|v| v.as_str().map(|s| s.to_string()))
             .unwrap_or_else(|| Settings::default().current_model_engine.clone()),
+        spoken_languages: normalize_spoken_languages(
+            store
+                .get("spoken_languages")
+                .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
+                .unwrap_or_default(),
+            &speech_language,
+        ),
         speech_language,
         transcription_task,
         final_text_language,
@@ -819,6 +844,13 @@ pub async fn save_settings(
         &normalized_transcription_task,
     );
     store.set("speech_language", json!(validated_speech_language));
+    store.set(
+        "spoken_languages",
+        json!(normalize_spoken_languages(
+            settings.spoken_languages.clone(),
+            validated_speech_language
+        )),
+    );
     store.set("transcription_task", json!(normalized_transcription_task));
     store.set("final_text_language", json!(normalized_final_text_language));
     // Keep legacy keys in sync during migration.

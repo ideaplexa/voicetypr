@@ -6,8 +6,8 @@
 //! measured choice; every other case keeps the order today's auto-select uses,
 //! marked `Unproven`, so no default changes without a measurement.
 //!
-//! Nothing calls `route` yet: the "languages you speak" setting wires it in.
-#![allow(dead_code)]
+//! Callers: auto-select when nothing is selected, and the engine switch when the
+//! user picks a dictation language the selected model can't do.
 
 use std::collections::BTreeSet;
 
@@ -19,13 +19,12 @@ pub enum Machine {
     Other,
 }
 
-/// Whether Whisper runs on a graphics card. The caller folds the user's
-/// acceleration setting in: "cpu" is `None`, "gpu" is `Usable`.
+/// Whether Whisper runs on a graphics card, as today's auto-select decides it
+/// from the acceleration setting and the GPU sidecar's status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gpu {
     Usable,
     None,
-    Unknown,
 }
 
 pub struct Facts<'a> {

@@ -351,6 +351,86 @@ async fn pick_best_whisper_model(
     downloaded.first().map(|(name, _)| name.clone())
 }
 
+/// This machine, for the router.
+async fn current_machine(app: &tauri::AppHandle) -> super::router::Machine {
+    use super::router::{Gpu, Machine};
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => Machine::MacAppleSilicon,
+        ("macos", _) => Machine::MacIntel,
+        ("windows", "x86_64") => Machine::WindowsX64 {
+            gpu: if should_prefer_cpu_whisper_models(app).await {
+                Gpu::None
+            } else {
+                Gpu::Usable
+            },
+            parakeet_cpu: crate::onnx_runtime::require_cpu().is_ok(),
+        },
+        _ => Machine::Other,
+    }
+}
+
+/// Local models whose files are verified, by id.
+async fn downloaded_local_models(
+    app: &tauri::AppHandle,
+    parakeet_available: bool,
+    whisper_available: bool,
+) -> std::collections::BTreeSet<String> {
+    let mut downloaded = std::collections::BTreeSet::new();
+    if parakeet_available {
+        if let Some(manager) = app.try_state::<parakeet::ParakeetManager>() {
+            downloaded.extend(
+                manager
+                    .list_models()
+                    .into_iter()
+                    .filter(|m| m.downloaded)
+                    .map(|m| m.name),
+            );
+        }
+    }
+    if whisper_available {
+        if let Some(manager) = app.try_state::<AsyncRwLock<whisper::manager::WhisperManager>>() {
+            downloaded.extend(
+                manager
+                    .read()
+                    .await
+                    .get_models_status()
+                    .into_iter()
+                    .filter(|(_, info)| info.downloaded)
+                    .map(|(name, _)| name),
+            );
+        }
+    }
+    downloaded
+}
+
+/// The router's answer for this machine and what is downloaded now. Cloud is
+/// left out: the router never makes it the default.
+pub(crate) async fn route_now(
+    app: &tauri::AppHandle,
+    language: &str,
+    spoken: &[String],
+) -> super::router::Route {
+    let downloaded = downloaded_local_models(app, true, true).await;
+    route_with(app, language, spoken, &downloaded).await
+}
+
+async fn route_with(
+    app: &tauri::AppHandle,
+    language: &str,
+    spoken: &[String],
+    downloaded: &std::collections::BTreeSet<String>,
+) -> super::router::Route {
+    let spoken: Vec<&str> = spoken.iter().map(String::as_str).collect();
+    super::router::route(&super::router::Facts {
+        machine: current_machine(app).await,
+        language,
+        spoken: &spoken,
+        downloaded,
+        cloud_keys: &[],
+        cloud_allowed: false,
+    })
+}
+
 /// Auto-select the best available model if none is currently selected.
 ///
 /// This must not mark onboarding complete: reset/re-run onboarding should still
@@ -369,9 +449,24 @@ pub async fn auto_select_model_if_needed(
         return Ok(());
     }
 
-    let mut selection: Option<(String, String)> = None;
+    let settings = crate::commands::settings::get_settings(app.clone()).await?;
+    let downloaded = downloaded_local_models(
+        app,
+        availability.parakeet_available,
+        availability.whisper_available,
+    )
+    .await;
+    let mut selection: Option<(String, String)> = route_with(
+        app,
+        &settings.speech_language,
+        &settings.spoken_languages,
+        &downloaded,
+    )
+    .await
+    .ready
+    .map(|choice| (choice.engine.to_string(), choice.model.to_string()));
 
-    if availability.parakeet_available {
+    if selection.is_none() && availability.parakeet_available {
         if let Some(parakeet_manager) = app.try_state::<parakeet::ParakeetManager>() {
             if let Some(model) = pick_best_parakeet_model(parakeet_manager.list_models()) {
                 selection = Some(("parakeet".to_string(), model));

@@ -24,6 +24,7 @@ const options: PreviewOptions = {
   trialNotStarted: query.get("license") === "none",
   polish: (query.get("polish") || undefined) as PreviewOptions["polish"],
   fresh: query.get("fresh") === "1",
+  engineSwitched: query.get("switched") === "1",
   day: query.has("day") ? Number(query.get("day")) : undefined,
   sharingOff: query.get("sharing") === "off",
 };

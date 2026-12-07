@@ -23,6 +23,7 @@ import { useCloudProviders } from "./models/useCloudProviders";
 import { useRemoteServers } from "./models/useRemoteServers";
 import { useSpokenLanguage } from "./models/useSpokenLanguage";
 import { languageNotice, useLanguageStatus } from "@/lib/language-status";
+import { engineSwitchNotice, useEngineSwitch } from "@/lib/engine-switch";
 
 export function ModelsSection({
   sourceFilter: controlledSourceFilter,
@@ -46,6 +47,7 @@ export function ModelsSection({
   const remotes = useRemoteServers();
   const language = useSpokenLanguage(selectedModel?.supported_languages ?? undefined);
   const languageStatus = useLanguageStatus();
+  const engineSwitch = useEngineSwitch();
   const cloud = useCloudProviders({
     onSelect,
     refreshModels,
@@ -115,16 +117,34 @@ export function ModelsSection({
       : getModelDisplayName(currentModel, Object.fromEntries(models)) ||
         (currentModel ? humanizeModelId(currentModel) : "No model selected");
   const activeSourceFamily = sourceCards.find((source) => source.value === trackedSource)?.label;
+  // On a local model, the languages you speak are offered too: picking one this
+  // model can't do switches to a downloaded model that can, with Undo.
+  const onDevice =
+    !remotes.activeRemoteServer && (language.currentEngine === "whisper" || language.currentEngine === "parakeet");
+  const modelLanguages = languageStatus?.supported ?? language.supportedLanguages;
+  const pickerLanguages =
+    onDevice && modelLanguages
+      ? [...new Set([...modelLanguages, ...language.spokenLanguages])]
+      : modelLanguages;
+  const shownSwitch =
+    engineSwitch.change && engineSwitch.change.to.model === language.currentModelName
+      ? engineSwitch.change
+      : null;
   const selectedOptions = (
     <ModelOptions
       engine={language.currentEngine}
       modelName={language.currentModelName}
       languageValue={language.languageValue}
       isEnglishOnlyModel={language.isEnglishOnlyModel}
-      supportedLanguages={languageStatus?.supported ?? language.supportedLanguages}
-      onLanguageChange={language.handleLanguageChange}
+      supportedLanguages={pickerLanguages}
+      onLanguageChange={onDevice ? language.chooseLanguageOnDevice : language.handleLanguageChange}
       languageNotice={languageNotice(languageStatus)}
       onUseAlternative={(alternative) => selectModel(alternative.model)}
+      spokenLanguages={onDevice ? language.spokenLanguages : undefined}
+      onSpokenLanguagesChange={(value) => void language.handleSpokenLanguagesChange(value)}
+      engineSwitch={shownSwitch ? engineSwitchNotice(shownSwitch) : null}
+      onUndoEngineSwitch={() => void language.undoEngineSwitch().then(engineSwitch.reload)}
+      onDismissEngineSwitch={engineSwitch.dismiss}
     />
   );
   function selectModel(name: string) {

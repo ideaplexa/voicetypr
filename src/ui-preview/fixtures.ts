@@ -28,6 +28,8 @@ export type PreviewOptions = {
   polish?: "off" | BuiltinPolishAvailability;
   /** A new person: press-to-toggle, no Polish provider, empty Dictionary, sharing off. */
   fresh?: boolean;
+  /** `?switched=1`: choosing German just switched Parakeet V2 to Parakeet V3. */
+  engineSwitched?: boolean;
   /** First-week day shown on Home (1-7). */
   day?: number;
   sharingOff?: boolean;
@@ -253,7 +255,8 @@ export function createFixtures(options: PreviewOptions) {
     hotkey,
     current_model: options.onboardingCase === "cloud" ? "soniox" : options.onboardingCase === "no-model" ? "" : "parakeet-tdt-0.6b-v3",
     current_model_engine: options.onboardingCase === "cloud" ? "soniox" : options.onboardingCase === "no-model" ? "whisper" : "parakeet",
-    speech_language: options.onboardingCase?.startsWith("language") ? "ja" : "en",
+    speech_language: options.onboardingCase?.startsWith("language") ? "ja" : options.engineSwitched ? "de" : "en",
+    spoken_languages: options.engineSwitched ? ["de", "en"] : ["en"],
     theme: options.theme,
     onboarding_completed: !options.onboarding,
     builtin_polish_enabled: options.polish !== "off",
@@ -386,6 +389,14 @@ export function createFixtures(options: PreviewOptions) {
     "plugin:app|version": "2.1.0-beta.3",
     "plugin:log|log": null,
     get_settings: settings,
+    get_engine_switch: options.engineSwitched
+      ? {
+          language: "de",
+          from: { engine: "parakeet", model: "parakeet-tdt-0.6b-v2", label: "Parakeet V2" },
+          to: { engine: "parakeet", model: "parakeet-tdt-0.6b-v3", label: "Parakeet V3" },
+          reason: "as_accurate_and_faster",
+        }
+      : null,
     get_language_status: options.onboardingCase?.startsWith("language")
       ? {
           resolution: { status: "unsupported", requested: "ja", used: "en" },

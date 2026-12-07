@@ -151,6 +151,7 @@ mod tests {
             current_model: "base".to_string(),
             current_model_engine: "whisper".to_string(),
             speech_language: "es".to_string(),
+            spoken_languages: vec!["es".to_string()],
             transcription_task: TRANSCRIPTION_TASK_TRANSCRIBE.to_string(),
             final_text_language: FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT.to_string(),
             theme: "dark".to_string(),
@@ -253,6 +254,7 @@ mod tests {
             current_model: "tiny".to_string(),
             current_model_engine: "whisper".to_string(),
             speech_language: "fr".to_string(),
+            spoken_languages: vec!["fr".to_string()],
             transcription_task: TRANSCRIPTION_TASK_TRANSLATE_TO_ENGLISH.to_string(),
             final_text_language: "en".to_string(),
             theme: "light".to_string(),
@@ -1045,6 +1047,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_languages_you_speak_always_hold_the_dictation_language_first() {
+        use crate::commands::settings::normalize_spoken_languages;
+        let spoken = |codes: &[&str]| codes.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            normalize_spoken_languages(spoken(&["de", "xx", "de", "en"]), "fr"),
+            spoken(&["fr", "de", "en"])
+        );
+        assert_eq!(
+            normalize_spoken_languages(Vec::new(), "es"),
+            spoken(&["es"])
+        );
+        assert_eq!(
+            normalize_spoken_languages(spoken(&["en", "de"]), "de"),
+            spoken(&["de", "en"])
+        );
+    }
+
     // ==================== Complete Settings Round-Trip Tests ====================
 
     #[test]
@@ -1058,6 +1078,7 @@ mod tests {
             current_model: "large-v3".to_string(),
             current_model_engine: "whisper".to_string(),
             speech_language: "ja".to_string(),
+            spoken_languages: vec!["ja".to_string(), "en".to_string()],
             transcription_task: TRANSCRIPTION_TASK_TRANSLATE_TO_ENGLISH.to_string(),
             final_text_language: "en".to_string(),
             theme: "dark".to_string(),
@@ -1111,6 +1132,7 @@ mod tests {
         assert_eq!(restored.builtin_polish_enabled, Some(true));
         assert_eq!(restored.current_model_engine, original.current_model_engine);
         assert_eq!(restored.speech_language, original.speech_language);
+        assert_eq!(restored.spoken_languages, original.spoken_languages);
         assert_eq!(restored.transcription_task, original.transcription_task);
         assert_eq!(restored.final_text_language, original.final_text_language);
         assert_eq!(restored.theme, original.theme);
