@@ -66,6 +66,8 @@ pub enum IslandAction {
     OpenMicSettings,
     ChooseMic,
     OpenAccessibility,
+    /// Polish, where the note for AI apps is turned on and edited.
+    OpenAgentNote,
 }
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -109,6 +111,8 @@ pub enum Note {
     SendSkipped {
         reason: crate::insertion::send::SendSkipped,
     },
+    /// The first good paste into an AI app offers the note for AI apps, once.
+    AgentNoteOffer,
     /// macOS is compiling Parakeet for the Neural Engine; the take waits and is kept.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     ParakeetPreparing,
@@ -439,6 +443,7 @@ mod tests {
             Note::SendSkipped {
                 reason: crate::insertion::send::SendSkipped::FocusChanged,
             },
+            Note::AgentNoteOffer,
             Note::ParakeetPreparing,
         ] {
             let value = serde_json::to_value(NoteEvent {

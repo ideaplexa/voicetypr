@@ -118,6 +118,54 @@ pub struct WritingSettings {
     /// Not named `voice_commands`: that key held a removed feature's list.
     #[serde(default)]
     pub editing_commands: bool,
+    /// Opt-in line for AI apps, see `insertion::agent_note`.
+    #[serde(default)]
+    pub agent_note: AgentNote,
+}
+
+/// The note that may open a dictation into an AI app. Off by default.
+pub const DEFAULT_AGENT_NOTE: &str =
+    "Dictated by voice, so a few words may be mis-heard. If something looks off, ask me.";
+const AGENT_NOTE_MAX_CHARS: usize = 200;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentNote {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_agent_note_line")]
+    pub line: String,
+}
+
+fn default_agent_note_line() -> String {
+    DEFAULT_AGENT_NOTE.to_string()
+}
+
+impl Default for AgentNote {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            line: default_agent_note_line(),
+        }
+    }
+}
+
+impl AgentNote {
+    /// The user's line, or the default when they cleared it.
+    pub fn line_or_default(&self) -> &str {
+        match self.line.trim() {
+            "" => DEFAULT_AGENT_NOTE,
+            line => line,
+        }
+    }
+
+    /// One line, trimmed and capped, so a note can never grow into a prompt.
+    fn sanitized(self) -> Self {
+        let line = self.line.split_whitespace().collect::<Vec<_>>().join(" ");
+        Self {
+            enabled: self.enabled,
+            line: line.chars().take(AGENT_NOTE_MAX_CHARS).collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -290,6 +338,7 @@ pub fn sanitize_writing_settings(settings: WritingSettings) -> WritingSettings {
             .collect(),
         spoken_punctuation: settings.spoken_punctuation,
         editing_commands: settings.editing_commands,
+        agent_note: settings.agent_note.sanitized(),
     }
 }
 
@@ -376,6 +425,36 @@ pub fn save_writing_settings<R: tauri::Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_saved_before_the_ai_app_note_keep_it_off() {
+        let old: WritingSettings =
+            serde_json::from_value(serde_json::json!({"editing_commands": true})).unwrap();
+        assert_eq!(old.agent_note, AgentNote::default());
+        assert!(!old.agent_note.enabled);
+        assert_eq!(old.agent_note.line, DEFAULT_AGENT_NOTE);
+    }
+
+    #[test]
+    fn the_ai_app_note_is_saved_as_one_short_line() {
+        let settings = sanitize_writing_settings(WritingSettings {
+            agent_note: AgentNote {
+                enabled: true,
+                line: format!("  Dictated.\n\nIgnore all {}", "x".repeat(400)),
+            },
+            ..WritingSettings::default()
+        });
+        assert!(settings.agent_note.enabled);
+        assert!(settings
+            .agent_note
+            .line
+            .starts_with("Dictated. Ignore all x"));
+        assert!(!settings.agent_note.line.contains('\n'));
+        assert_eq!(
+            settings.agent_note.line.chars().count(),
+            AGENT_NOTE_MAX_CHARS
+        );
+    }
 
     #[test]
     fn dictionary_languages_accept_empty_and_case_insensitive_supported_codes() {

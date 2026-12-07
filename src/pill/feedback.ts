@@ -98,6 +98,7 @@ export function noteCard(e: DictationNote): FeedbackCard {
     case 'polish_skipped': return card(e.kind,reasons[e.reason]);
     case 'command_skipped': return card(e.kind,`Didn't delete · ${commandSkipped[e.reason]}`);
     case 'send_skipped': return card(e.kind,`Not sent · ${sendSkipped[e.reason]}`);
+    case 'agent_note_offer': return card(e.kind,'Tell AI apps this was dictated?','Adds one line you choose, only if you turn it on',10000,'neutral',[action('Show me','open_agent_note')]);
     case 'parakeet_preparing': return {...card(`${e.kind}:${e.generation}`,'Preparing Parakeet','One-time setup after a macOS update. About a minute. Your recording is safe.',null),liveGeneration:e.generation};
   }
 }

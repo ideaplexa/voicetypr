@@ -36,6 +36,7 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
         state.pending_start.with_active(&state, generation, || {
             if let Some(hint) = hint {
                 crate::insertion::send::pin_take(&app, generation, &hint);
+                crate::insertion::agent_note::pin_take(&app, generation, &hint);
                 state.set_recording_app_context_for(
                     crate::recording::take::TakeId::new(generation),
                     hint,

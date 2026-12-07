@@ -38,7 +38,17 @@ export interface WritingSettings {
   app_formatting_rules: AppFormattingRule[];
   spoken_punctuation: boolean;
   editing_commands: boolean;
+  agent_note: AgentNote;
 }
+
+/** The opt-in line that may open a dictation into an AI app. */
+export interface AgentNote {
+  enabled: boolean;
+  line: string;
+}
+
+export const DEFAULT_AGENT_NOTE_LINE =
+  "Dictated by voice, so a few words may be mis-heard. If something looks off, ask me.";
 
 export type SpokenPunctuationTrigger =
   | "always"
@@ -66,6 +76,7 @@ export const defaultWritingSettings: WritingSettings = {
   app_formatting_rules: [],
   spoken_punctuation: false,
   editing_commands: false,
+  agent_note: { enabled: false, line: DEFAULT_AGENT_NOTE_LINE },
 };
 
 // Only known fields are merged, so old persisted settings that still carry a
@@ -80,4 +91,5 @@ export const mergeWritingSettings = (
   app_formatting_rules: partial.app_formatting_rules ?? defaultWritingSettings.app_formatting_rules,
   spoken_punctuation: partial.spoken_punctuation ?? defaultWritingSettings.spoken_punctuation,
   editing_commands: partial.editing_commands ?? defaultWritingSettings.editing_commands,
+  agent_note: { ...defaultWritingSettings.agent_note, ...partial.agent_note },
 });

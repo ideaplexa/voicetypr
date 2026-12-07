@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { EnhancementSettings } from "@/components/EnhancementSettings";
-import { defaultWritingSettings } from "@/types/writing";
+import { DEFAULT_AGENT_NOTE_LINE, defaultWritingSettings, mergeWritingSettings } from "@/types/writing";
 
 const rules = [
   { app_name: "Slack", preset: "Message", enabled: true, press_enter: false },
@@ -78,3 +78,23 @@ it("disables every app-rule control while settings are unavailable", () => {
   expect(screen.getByRole("button", { name: "Delete Slack style" })).toBeDisabled();
   expect(screen.getByRole("switch", { name: "Press Enter after pasting in Slack" })).toHaveAttribute("aria-disabled", "true");
 });
+
+it("shows the note for AI apps off, with the exact line it would add", () => {
+  renderStyles();
+  expect(screen.getByRole("switch", { name: "Note for AI apps" })).toHaveAttribute("aria-checked", "false");
+  expect(screen.getByRole("textbox", { name: "Line for AI apps" })).toHaveValue(DEFAULT_AGENT_NOTE_LINE);
+});
+
+it("turns the note for AI apps on and saves an edited line", async () => {
+  const change = renderStyles();
+  await userEvent.setup().click(screen.getByRole("switch", { name: "Note for AI apps" }));
+  expect(change).toHaveBeenLastCalledWith({ agent_note: { enabled: true, line: DEFAULT_AGENT_NOTE_LINE } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Line for AI apps" }), { target: { value: "Voice dictated, ask if unclear" } });
+  expect(change).toHaveBeenLastCalledWith({ agent_note: { enabled: false, line: "Voice dictated, ask if unclear" } });
+});
+
+it("keeps the note off for settings saved before it existed", () => {
+  const { agent_note: _removed, ...old } = defaultWritingSettings;
+  expect(mergeWritingSettings(old).agent_note).toEqual({ enabled: false, line: DEFAULT_AGENT_NOTE_LINE });
+});
+
