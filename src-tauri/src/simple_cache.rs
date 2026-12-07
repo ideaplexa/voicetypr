@@ -38,7 +38,22 @@ pub struct LicenseCache<R: tauri::Runtime> {
     app: tauri::AppHandle<R>,
     path: std::path::PathBuf,
     entries: std::sync::Mutex<Map<String, Value>>,
+    /// The file's revision as this handle last read or wrote it.
+    on_disk: std::sync::atomic::AtomicU64,
     _lock: std::fs::File,
+}
+
+/// Changes this app made that the file doesn't hold (its write failed), with
+/// the file revision they were made on. The next transaction starts from them
+/// while the file is still at that revision, so a status whose removal or
+/// replacement couldn't be saved is never read back as a fresh cache hit;
+/// once another process has written the file, the file is newer and wins.
+#[derive(Default)]
+struct Unsaved(std::sync::Mutex<Option<(u64, Map<String, Value>)>>);
+
+fn unsaved<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::State<'_, Unsaved> {
+    app.manage(Unsaved::default());
+    app.state::<Unsaved>()
 }
 
 const STORE: &str = "cache";
@@ -156,12 +171,30 @@ impl<R: tauri::Runtime> LicenseCache<R> {
                 Err(std::fs::TryLockError::Error(error)) => return Err(error.to_string()),
             }
         }
-        let entries = read_entries(&path)?;
-        remember(app, revision_of(&entries));
+        let mut entries = read_entries(&path)?;
+        let revision = revision_of(&entries);
+        {
+            // Kept until a write saves them or another process's write wins.
+            let unsaved = unsaved(app);
+            let mut pending = unsaved
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match pending.as_ref() {
+                Some((base, kept)) if *base == revision => {
+                    entries = kept.clone();
+                    entries.insert(REVISION.to_string(), Value::from(revision));
+                }
+                Some(_) => *pending = None,
+                None => {}
+            }
+        }
+        remember(app, revision);
         Ok(Self {
             app: app.clone(),
             path,
             entries: std::sync::Mutex::new(entries),
+            on_disk: std::sync::atomic::AtomicU64::new(revision),
             _lock: lock,
         })
     }
@@ -173,15 +206,32 @@ impl<R: tauri::Runtime> LicenseCache<R> {
     }
 
     /// Writes `entries` as the whole file, one revision on. When the write
-    /// fails the change still holds for the rest of this transaction, so a
-    /// recheck whose cached status couldn't be removed still asks the server.
+    /// fails the change still holds, for the rest of this transaction and
+    /// (see [`Unsaved`]) the next ones, so a recheck whose cached status
+    /// couldn't be removed still asks the server.
     fn write(&self, entries: &mut Map<String, Value>) -> Result<(), String> {
-        let revision = revision_of(entries) + 1;
-        entries.insert(REVISION.to_string(), Value::from(revision));
-        let bytes = serde_json::to_vec_pretty(&*entries).map_err(|e| e.to_string())?;
-        tauri_plugin_store::write_atomic(&self.path, &bytes).map_err(|e| e.to_string())?;
-        remember(&self.app, revision);
-        Ok(())
+        use std::sync::atomic::Ordering;
+        let on_disk = self.on_disk.load(Ordering::SeqCst);
+        entries.insert(REVISION.to_string(), Value::from(on_disk + 1));
+        let written = serde_json::to_vec_pretty(&*entries)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| {
+                tauri_plugin_store::write_atomic(&self.path, &bytes).map_err(|e| e.to_string())
+            });
+        let unsaved = unsaved(&self.app);
+        let mut pending = unsaved
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match written {
+            Ok(()) => {
+                self.on_disk.store(on_disk + 1, Ordering::SeqCst);
+                remember(&self.app, on_disk + 1);
+                *pending = None;
+            }
+            Err(_) => *pending = Some((on_disk, entries.clone())),
+        }
+        written
     }
 
     pub fn get(&self, key: &str) -> Result<Option<Value>, String> {
@@ -443,5 +493,50 @@ mod tests {
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(removed.is_err());
         assert_eq!(after, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_removal_that_cannot_be_written_holds_in_the_next_transaction_until_another_process_writes()
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (gui, cli) = (process(dir.path()), process(dir.path()));
+        open(&gui)
+            .set("license_status", json!({"status": "licensed"}), None)
+            .unwrap();
+        let cache = open(&gui);
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        assert!(cache.remove("license_status").is_err());
+        drop(cache);
+
+        let next = open(&gui).get("license_status").unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(next, None);
+
+        // Once writes work, the kept change reaches the file with the next write.
+        open(&gui)
+            .set("license_validation_failures", json!(1), None)
+            .unwrap();
+        assert!(on_disk(dir.path()).get("license_status").is_none());
+
+        // A write by another process is newer than anything this app couldn't save.
+        let cache = open(&gui);
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        assert!(cache.remove("license_validation_failures").is_err());
+        drop(cache);
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        open(&cli)
+            .set("license_status", json!({"status": "trial"}), None)
+            .unwrap();
+        let gui_cache = open(&gui);
+        assert_eq!(
+            gui_cache.get("license_status").unwrap(),
+            Some(json!({"status": "trial"}))
+        );
+        assert_eq!(
+            gui_cache.get("license_validation_failures").unwrap(),
+            Some(json!(1))
+        );
     }
 }

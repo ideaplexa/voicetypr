@@ -158,6 +158,7 @@ export function LicenseProvider({ children }: { children: ReactNode }) {
       const licenseStatus = await withTimeout(invokePromise, LICENSE_COMMAND_TIMEOUT_MS);
       if (checkId !== latestCheckStatusId.current) return;
       setStatus(licenseStatus);
+      setCheckFailed(false);
 
       if (licenseStatus.verification_state === "verified") {
         toast.success("License verified");
