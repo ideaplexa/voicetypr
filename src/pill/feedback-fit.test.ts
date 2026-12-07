@@ -43,6 +43,7 @@ const notes: DictationNote[] = [
   ...polishReasons.map((reason):DictationNote => ({generation:1,kind:'polish_skipped',reason})),
   ...commandReasons.map((reason):DictationNote => ({generation:1,kind:'command_skipped',reason})),
   ...sendReasons.map((reason):DictationNote => ({generation:1,kind:'send_skipped',reason})),
+  {generation:1,kind:'agent_note_offer'},
 ];
 const cards: Array<[string,FeedbackCard]> = [
   ...notes.map((e):[string,FeedbackCard] => [`note:${e.kind}${'reason' in e ? `:${e.reason}` : ''}`, noteCard(e)]),

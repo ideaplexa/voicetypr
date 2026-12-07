@@ -7270,10 +7270,14 @@ pub(crate) async fn stop_take(
 
                     if auto_paste {
                         // Auto-paste enabled: insert text at cursor
+                        let agent_note = crate::insertion::agent_note::for_take(task_generation);
+                        let in_note_app = crate::insertion::agent_note::in_app(&agent_note);
+                        let text_to_paste = crate::insertion::agent_note::text_for(&agent_note, in_note_app, &final_text, Instant::now())
+                            .unwrap_or_else(|| final_text.clone());
                         let insert_result = persist_if_current(&app_state, task_generation, || {
                             crate::commands::text::insert_dictation_text(
                                 app_for_process.clone(),
-                                final_text.clone(),
+                                text_to_paste,
                                 task_generation,
                                 writing_metadata.as_ref().is_some_and(|m| m.get("original_text").is_some()),
                                 crate::insertion::send::for_take(task_generation),
@@ -7298,6 +7302,7 @@ pub(crate) async fn stop_take(
                                 dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Delivered;
                                 dictation_telemetry.facts.paste = crate::product_analytics::DictationPaste::Succeeded;
                                 log::debug!("Paste posted at cursor");
+                                crate::insertion::agent_note::pasted(&app_for_process, task_generation, &agent_note, in_note_app, Instant::now());
                             }
                             Ok(false) => {
                                 delivery_journey.mark_succeeded();

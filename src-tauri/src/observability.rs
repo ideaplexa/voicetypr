@@ -148,6 +148,7 @@ pub const ACTIONS: &[&str] = &[
     "open_mic_settings",
     "choose_mic",
     "open_accessibility",
+    "open_agent_note",
     "dictate",
     "stop",
     "cancel",

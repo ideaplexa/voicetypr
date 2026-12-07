@@ -5,7 +5,7 @@ export type RecoveryKind =
   | "engine_timed_out" | "engine_failed" | "key_rejected";
 export type IslandAction =
   | "open_settings" | "recheck_license" | "open_license" | "open_models" | "open_cloud_keys"
-  | "open_storage" | "open_mic_settings" | "choose_mic" | "open_accessibility";
+  | "open_storage" | "open_mic_settings" | "choose_mic" | "open_accessibility" | "open_agent_note";
 export type BlockedKind =
   | "license_check_failed" | "license_verify_required" | "trial_ended" | "trial_not_started" | "no_engine"
   | "cloud_key_missing" | "cloud_key_rejected" | "soniox_storage_full"
@@ -28,7 +28,7 @@ export type CommandSkippedReason = "nothing_to_delete" | "typed_since" | "focus_
 export type SendSkippedReason = "typed_since" | "focus_changed" | "not_watching" | "key_failed" | "terminal" | "unknown_app";
 export type DictationNote = { generation: number } & (
   | { kind: "mic_dropped"; captured_ms: number }
-  | { kind: "mic_silent" | "mic_silent_live" | "translate_failed" | "storage_failed" | "parakeet_preparing" }
+  | { kind: "mic_silent" | "mic_silent_live" | "translate_failed" | "storage_failed" | "parakeet_preparing" | "agent_note_offer" }
   | { kind: "model_fallback"; engine_short: string; alt_engine_short: string }
   | { kind: "gpu_fallback"; engine_short: string }
   | { kind: "polish_skipped"; reason: PolishSkippedReason }
@@ -47,7 +47,7 @@ export interface IslandProblemEvents {
   "escape-hint": EscapeHint;
 }
 /** Main-window navigation handoff for P3; emitted only after a button action. */
-export type IslandNavigateAction = "open_models" | "open_cloud_keys" | "choose_mic";
+export type IslandNavigateAction = "open_models" | "open_cloud_keys" | "choose_mic" | "open_agent_note";
 export interface IslandNotice {
   kind: 'finishing' | 'polish_on' | 'polish_off' | 'polish_setup' | 'shortcuts_retired'
     | 'long_silence' | 'silence_stopped' | 'silence_discarded' | 'recording_failed'

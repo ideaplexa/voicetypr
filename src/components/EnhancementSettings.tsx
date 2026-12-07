@@ -4,7 +4,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/settings/SettingsSwitch";
 import { Segmented, SettingRow, SettingsCard } from "@/components/settings/settings-ui";
 import { presetRequiresAiFormatting, type EnhancementPreset } from "@/types/ai";
-import type { AppFormattingRule, WritingSettings } from "@/types/writing";
+import { agentNoteLine, type AppFormattingRule, type WritingSettings } from "@/types/writing";
 import { ArrowRight, Plus, Trash2 } from "lucide-react";
 import type { ReactNode } from "react";
 
@@ -38,6 +38,7 @@ export function EnhancementSettings({
   disabled = false, writingSettingsDisabled = disabled,
 }: EnhancementSettingsProps) {
   const rules = writingSettings.app_formatting_rules;
+  const agentNote = writingSettings.agent_note;
   const selectedExample = modes.find((mode) => mode.value === preset)?.example ?? modes[0].example;
   const updateRule = (index: number, patch: Partial<AppFormattingRule>) => {
     onWritingSettingsChange({
@@ -124,6 +125,17 @@ export function EnhancementSettings({
       {!translationAvailable && finalTextLanguage !== "same_as_transcript" ? <p className="mt-2 text-xs text-muted-foreground">{aiFormattingEnabled
         ? "Voicetypr’s built-in Polish keeps the transcript language. Connect your own AI provider to use a different final text language."
         : "Turn on Polish to use a different final text language."}</p> : null}
+      <SettingRow className="mt-4" title="Note for AI apps"
+        description="The first dictation into an AI app such as ChatGPT or Claude starts with this line. It comes back after 30 minutes without dictating there."
+        control={<Switch aria-label="Note for AI apps" checked={agentNote.enabled} disabled={writingSettingsDisabled}
+          onCheckedChange={(enabled) => onWritingSettingsChange({ agent_note: { ...agentNote, enabled } })} />} />
+      <input aria-label="Line for AI apps" value={agentNote.line} maxLength={200} disabled={writingSettingsDisabled}
+        onChange={(event) => onWritingSettingsChange({ agent_note: { ...agentNote, line: event.target.value } })}
+        onBlur={() => {
+          const line = agentNoteLine(agentNote.line);
+          if (line !== agentNote.line) onWritingSettingsChange({ agent_note: { ...agentNote, line } });
+        }}
+        className="mt-2 w-full rounded-[8px] bg-muted px-2.5 py-2 text-[13px] text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60" />
     </SettingsCard>
   </div>;
 }

@@ -27,10 +27,10 @@ pub use pipeline::{
 };
 #[allow(unused_imports)]
 pub use settings::{
-    load_writing_settings, sanitize_writing_settings, save_writing_settings, AiExecutionMetadata,
-    AppFormattingRule, AppliedWritingOperation, ContextHint, CustomWord, Snippet,
-    TextReplacementRule, WritingError, WritingOperationKind, WritingProfile, WritingResult,
-    WritingSettings, WritingStageTimings, WritingWarning,
+    load_writing_settings, sanitize_writing_settings, save_writing_settings, AgentNote,
+    AiExecutionMetadata, AppFormattingRule, AppliedWritingOperation, ContextHint, CustomWord,
+    Snippet, TextReplacementRule, WritingError, WritingOperationKind, WritingProfile,
+    WritingResult, WritingSettings, WritingStageTimings, WritingWarning, DEFAULT_AGENT_NOTE,
 };
 #[allow(unused_imports)]
 pub use vocabulary::{
