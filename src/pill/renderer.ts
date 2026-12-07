@@ -232,7 +232,9 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     if (moving) buttonRects = undefined;
     glyph.draw(waveSeconds, Math.max(0, GW.x), reduced);
     const landed = machine.state === 'rest' && W.x < 12.5 && H.x < 12.5;
-    stack.tuck(mode === 'never' || !landed);
+    // Cards tuck only while the mic is on (and while the capsule settles to rest, for the handoff); they come back while a take still transcribes.
+    stack.tuck(mode === 'never' || machine.recording || !machine.processing && !landed);
+    if (!machine.recording && takes.releaseNeeds()) scheduleRows();
     const beyondCapsule = {...geometry,anchorY:geometry.anchorY+(top ? 1 : -1)*Math.max(0,H.x-12)};
     if (takes.advance(now)) followQueue(now);
     rows.setGeometry(beyondCapsule);
@@ -471,6 +473,11 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
       appIcon.set(machine.context.app.name, machine.context.app.icon_key, deps.icon);
     }
   };
+  /** An older take's card is tucked while the mic is on: the take keeps a Not pasted row until the mic stops (frames 20, 21, 23). */
+  const needsYou = (generation: number) => {
+    if (!machine.recording || generation === machine.takeGeneration || !takes.need(generation, performance.now())) return;
+    scheduleRows(); wake();
+  };
   /** Rows count their own time and retire after the Pasted beat without a recording driving frames. */
   const scheduleRows = () => {
     if (rowTimer !== undefined) deps.clearTimeout(rowTimer);
@@ -664,16 +671,24 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
       // Retained clips outlive their take. Their id/lease, not the active-take watermark, owns the action.
       if (!value.id || !(value.expires_in_ms > 0)) return;
       const latest = Math.max(machine.takeGeneration,machine.latestRecordingGeneration);
-      if ((value.kind === 'mic_dropped_empty' || value.kind === 'no_speech' && !value.retry_failed) && value.generation < latest) return;
+      // An older take the queue listed owns its no-speech card; only a stale take's is dropped.
+      if ((value.kind === 'mic_dropped_empty' || value.kind === 'no_speech' && !value.retry_failed) && value.generation < latest && !takes.knows(value.generation)) return;
       if (value.retry_failed) stack.remove("retry-error");
-      this.feedback(recoveryCard(value,performance.now()),value.generation >= latest);
+      const card = recoveryCard(value,performance.now());
+      // A newer take already started, so starting one can't answer this take's card.
+      this.feedback(value.generation < latest ? {...card,micStatus:undefined} : card,value.generation >= latest);
+      needsYou(value.generation);
     },
     withdrawNote(value: { generation: number; kind: "mic_silent_live" }) { stack.remove(`${value.kind}:${value.generation}`); },
     // A retry may confirm a held note's take without changing the recording UI.
     note(value: DictationNote, recordingGeneration = machine.recording ? machine.takeGeneration : undefined) {
       if (value.kind === 'mic_silent_live' && value.generation !== recordingGeneration) return;
       if (value.kind === 'parakeet_preparing' && machine.state !== 'transcribing') return;
-      if (machine.observeGeneration(value.generation)) this.feedback(noteCard(value), false);
+      // An older queued take's note is its own card, not the newest take's.
+      if (value.generation < Math.max(machine.takeGeneration,machine.latestRecordingGeneration) && takes.knows(value.generation)) {
+        const card = noteCard(value);
+        this.feedback(card.key.endsWith(`:${value.generation}`) ? card : {...card,key:`${card.key}:${value.generation}`}, false);
+      } else if (machine.observeGeneration(value.generation)) this.feedback(noteCard(value), false);
     },
     tooShort(value: RecordingTooShort) { if (machine.observeGeneration(value.generation)) this.feedback(shortCard(value)); },
     notice(value: IslandNotice) {
@@ -765,6 +780,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
       this.feedback({key:`held:${value.generation}`,title:queueCopy.heldTitle(value.app.name),sub:queueCopy.heldSub[value.reason],tone:'amber',duration:null,
         actions:[{label:queueCopy.pasteHere,call:{command:'paste_held_dictation',generation:value.generation}}],
         app:{name:value.app.name,iconKey:value.app.icon_key},dismiss:{command:'dismiss_held_dictation',generation:value.generation},closeLabel:queueCopy.heldClose,closeOnTitle:true},false);
+      needsYou(value.generation);
     },
     escapeHint() {
       if (!machine.recording && !machine.processing) return;

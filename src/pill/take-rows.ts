@@ -17,7 +17,8 @@ export const ROW_GAP = 6;
 /** The frames' gap between the capsule and the first row; today's cards sit 12 px out. */
 const CAPSULE_GAP = 8, CARD_GAP = 12;
 
-export interface TakeRow { generation: number; phase: TakePhase | 'pasted'; app: QueuedTake['app']; since: number; words: number; leaveAt?: number;
+/** pasted: the Pasted beat. need: a take with a card waiting for the user, tucked while the mic is on. */
+export interface TakeRow { generation: number; phase: TakePhase | 'pasted' | 'need'; app: QueuedTake['app']; since: number; words: number; leaveAt?: number;
   /** When transcription began: the capsule counts the oldest take's work from here. */
   workSince?: number }
 export interface QueueLayout { capsule?: TakeRow; rows: TakeRow[]; more: number }
@@ -25,18 +26,37 @@ export interface QueueLayout { capsule?: TakeRow; rows: TakeRow[]; more: number 
 /** The queue as the pill shows it. One take finishing is the capsule alone, exactly as before the queue. */
 export class TakeQueue {
   private rows = new Map<number, TakeRow>();
+  /** Every take the queue listed recently, with its app: its last card and notes are still its own. */
+  private known = new Map<number, QueuedTake['app']>();
   update(takes: readonly QueuedTake[], now: number) {
     const listed = new Set(takes.map(take => take.generation));
     for (const take of takes) {
+      this.known.delete(take.generation); this.known.set(take.generation, take.app);
+      if (this.known.size > 20) this.known.delete(this.known.keys().next().value as number);
       const row = this.rows.get(take.generation);
       if (!row) this.rows.set(take.generation, { generation: take.generation, phase: take.phase, app: take.app, since: now, words: 0, workSince: take.phase === 'waiting' ? undefined : now });
-      else if (row.phase !== 'pasted') {
+      else if (row.phase !== 'pasted' && row.phase !== 'need') {
         if (row.phase !== take.phase) { row.phase = take.phase; row.since = now; }
         if (row.workSince === undefined && take.phase !== 'waiting') row.workSince = now;
         row.app = take.app;
       }
     }
-    for (const [generation, row] of this.rows) if (!listed.has(generation) && row.phase !== 'pasted') this.rows.delete(generation);
+    for (const [generation, row] of this.rows) if (!listed.has(generation) && row.phase !== 'pasted' && row.phase !== 'need') this.rows.delete(generation);
+  }
+  /** The queue listed this take: an older take's own card or note, not a stale one. */
+  knows(generation: number) { return this.known.has(generation); }
+  /** Its card is tucked while the mic is on: the take keeps a quiet Not pasted row until the mic stops. */
+  need(generation: number, now: number) {
+    const app = this.known.get(generation);
+    if (!app) return false;
+    this.rows.set(generation, { generation, phase: 'need', app, since: now, words: 0 });
+    return true;
+  }
+  /** The mic stopped: Not pasted rows leave and their cards come back. */
+  releaseNeeds() {
+    let changed = false;
+    for (const [generation, row] of this.rows) if (row.phase === 'need') { this.rows.delete(generation); changed = true; }
+    return changed;
   }
   /** A row that pasted keeps a Pasted beat; the capsule's own take shows it on the capsule instead. */
   pasted(generation: number, words: number, now: number, capsule: number | undefined) {
@@ -51,11 +71,11 @@ export class TakeQueue {
     return changed;
   }
   get nextLeave() { const times = [...this.rows.values()].flatMap(row => row.leaveAt === undefined ? [] : [row.leaveAt]); return times.length ? Math.min(...times) : null; }
-  get unfinished() { return [...this.rows.values()].filter(row => row.phase !== 'pasted').length; }
+  get unfinished() { return [...this.rows.values()].filter(row => row.phase !== 'pasted' && row.phase !== 'need').length; }
   /** Rows in start order, the next to land nearest the capsule. With no take on the mic the capsule shows the oldest unfinished take. */
   layout(recording: number | undefined): QueueLayout {
     const ordered = [...this.rows.values()].sort((a, b) => a.generation - b.generation);
-    const capsule = recording === undefined ? ordered.find(row => row.phase !== 'pasted') : undefined;
+    const capsule = recording === undefined ? ordered.find(row => row.phase !== 'pasted' && row.phase !== 'need') : undefined;
     const rows = ordered.filter(row => row !== capsule && row.generation !== recording);
     return { capsule, rows: rows.slice(0, ROW_LIMIT), more: Math.max(0, rows.length - ROW_LIMIT) };
   }
@@ -119,12 +139,13 @@ export class TakeRowsView {
     view.el.dataset.phase = look;
     // Transcribed and only waiting for its turn: Ready reads white, not the Waiting grey (frame 19).
     view.el.toggleAttribute('data-ready', look === 'wait' && row.phase !== 'waiting');
-    view.el.querySelector('.ph')!.innerHTML = look === 'wait' ? icon('clock', 14) : look === 'pasted' ? ring : arc(look === 'polishing' ? 'var(--sage)' : 'rgba(255,255,255,.95)');
+    view.el.querySelector('.ph')!.innerHTML = look === 'wait' ? icon('clock', 14) : look === 'need' ? icon('bang', 14) : look === 'pasted' ? ring : arc(look === 'polishing' ? 'var(--sage)' : 'rgba(255,255,255,.95)');
     const label = view.el.querySelector<HTMLElement>('.lbl')!;
-    label.textContent = row.phase === 'waiting' ? queueCopy.waiting : look === 'wait' ? queueCopy.ready : queueCopy[row.phase as 'transcribing' | 'polishing' | 'pasted'];
+    label.textContent = row.phase === 'waiting' ? queueCopy.waiting : look === 'wait' ? queueCopy.ready : queueCopy[row.phase as 'transcribing' | 'polishing' | 'pasted' | 'need'];
     if (row.phase === 'pasted') { const words = document.createElement('span'); words.textContent = queueCopy.words(row.words); label.append(words); }
     // A take that is landing or has landed can no longer be cancelled.
-    view.x.hidden = row.phase === 'pasted' || row.phase === 'delivering';
+    // A Not pasted row has nothing to do mid-sentence: no button.
+    view.x.hidden = row.phase === 'pasted' || row.phase === 'delivering' || row.phase === 'need';
     view.el.querySelector('.drain')?.remove();
     if (row.phase === 'pasted') view.el.insertAdjacentHTML('beforeend', `<svg class="drain" viewBox="0 0 236 30" aria-hidden="true"><rect x="1" y="1" width="234" height="28" rx="14" pathLength="1" style="animation-duration:${PASTED_BEAT_MS}ms"/></svg>`);
   }
