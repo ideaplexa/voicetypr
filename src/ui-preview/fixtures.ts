@@ -169,8 +169,9 @@ export const demoWriting: WritingSettings = {
     },
   ],
   app_formatting_rules: [
-    { app_name: "Slack", preset: "Message", enabled: true },
-    { app_name: "Cursor", preset: "Code", enabled: true },
+    { app_name: "Slack", preset: "Message", enabled: true, press_enter: false },
+    { app_name: "Cursor", preset: "Code", enabled: true, press_enter: false },
+    { app_name: "Claude", preset: "CleanDictation", enabled: false, press_enter: true },
   ],
   spoken_punctuation: false,
   editing_commands: false,

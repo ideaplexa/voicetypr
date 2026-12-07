@@ -3,7 +3,10 @@ import type { EnhancementPreset } from "@/types/ai";
 export interface AppFormattingRule {
   app_name: string;
   preset: EnhancementPreset;
+  /** Whether `preset` applies; Enter after pasting does not depend on it. */
   enabled: boolean;
+  /** Press Enter once after a dictation pasted into this app. */
+  press_enter: boolean;
 }
 
 export interface TextReplacementRule {

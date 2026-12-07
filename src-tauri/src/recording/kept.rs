@@ -1385,6 +1385,7 @@ async fn retry_inner(
                 output.text.clone(),
                 generation,
                 polished,
+                crate::insertion::send::SendRequest::Never,
             )
             .await
             .is_ok()

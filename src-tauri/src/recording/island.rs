@@ -105,6 +105,10 @@ pub enum Note {
     CommandSkipped {
         reason: crate::insertion::voice_keys::SkipReason,
     },
+    /// The text was pasted but the app's Enter after pasting was not pressed, and why.
+    SendSkipped {
+        reason: crate::insertion::send::SendSkipped,
+    },
     /// macOS is compiling Parakeet for the Neural Engine; the take waits and is kept.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     ParakeetPreparing,
@@ -431,6 +435,9 @@ mod tests {
             },
             Note::CommandSkipped {
                 reason: crate::insertion::voice_keys::SkipReason::TypedSince,
+            },
+            Note::SendSkipped {
+                reason: crate::insertion::send::SendSkipped::FocusChanged,
             },
             Note::ParakeetPreparing,
         ] {
