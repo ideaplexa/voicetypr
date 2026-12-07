@@ -1712,9 +1712,9 @@ fn unmoved_legacy_password(key: &str) -> Option<String> {
 }
 
 /// The user set or removed this password, or it was moved, so its legacy
-/// copies are no longer ones to keep or move. The older settings copy leaves
-/// the settings cache only, to go with the next settings save or the save on
-/// exit, so this never commits settings another change has staged.
+/// copies are no longer ones to keep or move. The older settings copy is
+/// deleted without an explicit save; the store's autosave writes it, as it
+/// does for every settings change.
 fn forget_legacy_password(unmoved: &mut Vec<(String, String)>, app: &AppHandle, key: &str) {
     unmoved.retain(|(pending, _)| pending != key);
     if key == SHARING_PASSWORD_KEY {
