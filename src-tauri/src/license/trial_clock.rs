@@ -18,6 +18,9 @@ static PERSISTED: AtomicI64 = AtomicI64::new(i64::MIN);
 static LOADED: AtomicBool = AtomicBool::new(false);
 /// The saved latest time could not be read: trials wait for an online check.
 static UNREADABLE: AtomicBool = AtomicBool::new(false);
+/// The last read of the saved time failed: another process may have saved a
+/// later time, so trials wait until a read succeeds or an online check.
+static READ_FAILED: AtomicBool = AtomicBool::new(false);
 static UPDATE: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,8 +61,12 @@ pub(crate) fn trial_clock(status: &LicenseStatus) -> TrialClock {
         status,
         Utc::now().timestamp(),
         LATEST.load(Ordering::SeqCst),
-        UNREADABLE.load(Ordering::SeqCst),
+        untrusted(),
     )
+}
+
+fn untrusted() -> bool {
+    UNREADABLE.load(Ordering::SeqCst) || READ_FAILED.load(Ordering::SeqCst)
 }
 
 /// The earliest the server's clock can be, from an active trial it reported:
@@ -89,6 +96,7 @@ fn rebase_to<R: Runtime>(app: &AppHandle<R>, deadline: i64, days_left: i32) {
     if crate::secure_store::secure_set(app, KEY, &latest.to_string()).is_ok() {
         PERSISTED.store(latest, Ordering::SeqCst);
         UNREADABLE.store(false, Ordering::SeqCst);
+        READ_FAILED.store(false, Ordering::SeqCst);
     }
 }
 
@@ -109,16 +117,8 @@ pub(crate) fn observe_at<R: Runtime>(app: &AppHandle<R>, now: i64) {
     };
     LOADED.store(true, Ordering::SeqCst);
     match crate::secure_store::secure_get(app, KEY) {
-        Ok(None) => {}
-        Ok(Some(saved)) => match saved.parse::<i64>() {
-            Ok(saved) => {
-                LATEST.fetch_max(saved, Ordering::SeqCst);
-                PERSISTED.fetch_max(saved, Ordering::SeqCst);
-            }
-            Err(_) => UNREADABLE.store(true, Ordering::SeqCst),
-        },
-        // Another process may have saved a later time this one can't see.
-        Err(_) => UNREADABLE.store(true, Ordering::SeqCst),
+        Ok(saved) => saw(saved.as_deref(), true),
+        Err(_) => READ_FAILED.store(true, Ordering::SeqCst),
     }
     LATEST.fetch_max(now, Ordering::SeqCst);
     if now
@@ -128,16 +128,51 @@ pub(crate) fn observe_at<R: Runtime>(app: &AppHandle<R>, now: i64) {
     {
         return;
     }
+    let mut read = None;
     let saved = crate::secure_store::secure_update(app, KEY, |current| {
-        let current = current.and_then(|value| value.parse::<i64>().ok());
-        Some(current.map_or(now, |current| current.max(now)).to_string())
+        let latest = current
+            .as_deref()
+            .and_then(|value| value.parse::<i64>().ok());
+        read = Some(current);
+        Some(latest.map_or(now, |latest| latest.max(now)).to_string())
     });
-    if let Ok(Some(saved)) = saved {
-        if let Ok(saved) = saved.parse::<i64>() {
-            LATEST.fetch_max(saved, Ordering::SeqCst);
-            PERSISTED.fetch_max(saved, Ordering::SeqCst);
+    match (read, saved) {
+        (Some(current), saved) => {
+            saw(current.as_deref(), false);
+            if let Ok(Some(saved)) = saved {
+                if let Ok(saved) = saved.parse::<i64>() {
+                    PERSISTED.fetch_max(saved, Ordering::SeqCst);
+                }
+            }
         }
+        (None, Err(error)) if error != crate::secure_store::BUSY => {
+            READ_FAILED.store(true, Ordering::SeqCst);
+        }
+        (None, _) => {}
     }
+}
+
+/// Takes in a saved time that was read: a later one counts here, and one that
+/// isn't a time leaves the clock untrusted until an online check.
+fn saw(saved: Option<&str>, persisted: bool) {
+    READ_FAILED.store(false, Ordering::SeqCst);
+    let Some(saved) = saved else {
+        return;
+    };
+    match saved.parse::<i64>() {
+        Ok(saved) => {
+            LATEST.fetch_max(saved, Ordering::SeqCst);
+            if persisted {
+                PERSISTED.fetch_max(saved, Ordering::SeqCst);
+            }
+        }
+        Err(_) => UNREADABLE.store(true, Ordering::SeqCst),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn is_untrusted() -> bool {
+    untrusted()
 }
 
 #[cfg(test)]

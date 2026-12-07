@@ -164,7 +164,7 @@ pub fn secure_set<R: Runtime>(app: &AppHandle<R>, key: &str, value: &str) -> Res
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 #[cfg(test)]
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-const BUSY: &str = "Secure storage is in use by another Voicetypr process. Try again.";
+pub(crate) const BUSY: &str = "Secure storage is in use by another Voicetypr process. Try again.";
 
 fn store_path<R: Runtime>(app: &AppHandle<R>) -> Result<std::path::PathBuf, String> {
     resolve_store_path(app, SECURE_STORE_FILE)
@@ -546,6 +546,16 @@ mod tests {
                 let saved: i64 = std::env::var(CHILD_CLOCK).unwrap().parse().unwrap();
                 crate::license::trial_clock::observe_at(app.handle(), saved);
             }
+            "clock-recovers" => {
+                let path = dir.join(SECURE_STORE_FILE);
+                let good = fs::read(&path).unwrap();
+                fs::write(&path, b"{ not json").unwrap();
+                crate::license::trial_clock::observe(app.handle());
+                assert!(crate::license::trial_clock::is_untrusted());
+                fs::write(&path, good).unwrap();
+                crate::license::trial_clock::observe(app.handle());
+                assert!(!crate::license::trial_clock::is_untrusted());
+            }
             "held" => {
                 assert_eq!(secure_delete(app.handle(), "license").unwrap_err(), BUSY);
                 assert_eq!(
@@ -629,6 +639,29 @@ mod tests {
             secure_get(gui.handle(), "trial_clock_latest").unwrap(),
             Some(cli_saw.to_string())
         );
+    }
+
+    #[test]
+    fn a_trial_clock_that_could_not_be_read_is_trusted_again_once_it_can() {
+        initialize_encryption_key().unwrap();
+        let dir = TempDir::new().unwrap();
+        let (gui, _gui_plugin) = mock_store_app(&dir);
+        let saved = chrono::Utc::now().timestamp() - 86_400;
+        secure_set(gui.handle(), "trial_clock_latest", &saved.to_string()).unwrap();
+
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "secure_store::tests::second_process",
+                "--exact",
+                "--test-threads=1",
+            ])
+            .env(CHILD_DIR, dir.path())
+            .env(CHILD_ROLE, "clock-recovers")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 
     #[test]

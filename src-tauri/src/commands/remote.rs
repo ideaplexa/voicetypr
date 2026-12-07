@@ -1791,22 +1791,28 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
                 .get("sharing_password")
                 .and_then(|v| v.as_str().map(|s| s.to_string()))
             {
-                match migrate_password(app, SHARING_PASSWORD_KEY, &legacy_password) {
-                    Ok(migrated) => {
-                        settings.server_config.password = migrated;
-                        settings_store.delete("sharing_password");
-                        let _ = settings_store.save();
-                        migrated_legacy_secret = true;
-                    }
-                    Err(error) => {
-                        log::warn!(
+                if legacy_password.is_empty() {
+                    settings_store.delete("sharing_password");
+                    let _ = settings_store.save();
+                    migrated_legacy_secret = true;
+                } else {
+                    match migrate_password(app, SHARING_PASSWORD_KEY, &legacy_password) {
+                        Ok(migrated) => {
+                            settings.server_config.password = migrated;
+                            settings_store.delete("sharing_password");
+                            let _ = settings_store.save();
+                            migrated_legacy_secret = true;
+                        }
+                        Err(error) => {
+                            log::warn!(
                             "🔧 [REMOTE] Failed to migrate legacy sharing password to secure store: {}; disabling auto-start to fail closed",
                             error
                         );
-                        settings.server_config.password = None;
-                        settings.server_config.enabled = false;
-                        settings.sharing_was_active = false;
-                        migrated_legacy_secret = true;
+                            settings.server_config.password = None;
+                            settings.server_config.enabled = false;
+                            settings.sharing_was_active = false;
+                            migrated_legacy_secret = true;
+                        }
                     }
                 }
             }
