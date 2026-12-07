@@ -302,6 +302,66 @@ describe("ShortcutsSection", () => {
     ]);
   });
 
+  it("lets a removed row whose key was taken elsewhere be added again with another key", async () => {
+    const user = userEvent.setup();
+    const copy = {
+      id: "copy-binding",
+      action: "copy_last_transcription",
+      shortcut: "Alt+C",
+      trigger: "pressed",
+      enabled: true,
+      allow_risky_combo: false,
+    } as const;
+    const paste = {
+      id: "paste-binding",
+      action: "paste_last_transcription",
+      shortcut: "Alt+Shift+C",
+      trigger: "pressed",
+      enabled: true,
+      allow_risky_combo: false,
+    } as const;
+    let stored: ShortcutSettings = { bindings: [copy] };
+    arrangeInvoke(stored, (submitted) => submitted);
+    const base = vi.mocked(invoke).getMockImplementation();
+    vi.mocked(invoke).mockImplementation((command: string, args?: InvokeArgs) => {
+      if (command === "get_shortcut_settings") return Promise.resolve(stored);
+      if (command === "update_shortcut_settings") {
+        const { settings, expected } = args as unknown as { settings: ShortcutSettings; expected: ShortcutSettings };
+        if (JSON.stringify(expected.bindings) !== JSON.stringify(stored.bindings)) {
+          return Promise.reject("Your shortcuts changed since this list was loaded, so this change wasn't saved.");
+        }
+        stored = settings;
+        return Promise.resolve(stored);
+      }
+      return base?.(command, args) ?? Promise.resolve(undefined);
+    });
+
+    render(<ShortcutsSection />);
+    const copyRow = await screen.findByRole("group", { name: "Copy Last Transcription" });
+    // Another window removes the row and gives its new key to another action.
+    stored = { bindings: [paste] };
+    await user.click(within(copyRow).getByRole("button", { name: "Edit" }));
+    await user.keyboard("{Alt>}{Shift>}c{/Shift}{/Alt}");
+    await user.click(within(copyRow).getByRole("button", { name: "Save" }));
+    await user.click(within(await screen.findByRole("alert")).getByRole("button", { name: "Try again" }));
+    await user.click(
+      within(await screen.findByRole("alert")).getByRole("button", { name: "Add it again" }),
+    );
+    const taken = await screen.findByRole("alert");
+    expect(taken).toHaveTextContent("Alt+Shift+C is already assigned to Paste Last Transcription.");
+
+    await user.click(within(taken).getByRole("button", { name: "Choose another key" }));
+    await user.keyboard("{Alt>}x{/Alt}");
+    await user.click(within(copyRow).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(stored.bindings).toEqual([
+        paste,
+        expect.objectContaining({ action: "copy_last_transcription", shortcut: "Alt+X" }),
+      ]),
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("keeps a save that couldn't be written on screen with its reason until it's tried again", async () => {
     const user = userEvent.setup();
     let failing = true;

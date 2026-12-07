@@ -398,9 +398,24 @@ static RECORDING_KEYS_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// writer lock. A rollback that ran outside the lock could land between another
 /// write's validation and its staging, leaving that write's checks stale; every
 /// reload of the settings store goes through here.
+///
+/// Recording keys are kept as they are in memory: only
+/// [`write_recording_keys`] changes them, and the engine runs on what it left
+/// there. The file can be ahead of that after a failed save another save had
+/// already written, so reading them back would install nothing yet claim a
+/// shortcut. Setting them again also schedules the save that repairs the file.
 pub fn reload_settings_store<R: Runtime>(store: &tauri_plugin_store::Store<R>) {
     with_recording_keys_lock(|| {
+        let held = RECORDING_STORE_KEYS.map(|key| (key, store.get(key)));
         let _ = store.reload();
+        for (key, value) in held {
+            match value {
+                Some(value) => store.set(key, value),
+                None => {
+                    store.delete(key);
+                }
+            }
+        }
     });
 }
 

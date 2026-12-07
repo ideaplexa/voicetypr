@@ -131,8 +131,8 @@ fn a_shortcut_list_save_that_cannot_be_written_changes_nothing_and_says_so() {
     assert_eq!(result.unwrap_err(), NOT_SAVED);
     assert_eq!(stored(&app), keys_before);
     assert_eq!(installed(&app), installed_before);
-    // What is on disk is what the app holds: a reload changes nothing.
-    crate::trigger::policy::reload_settings_store(&app.store("settings").unwrap());
+    // What is on disk is what the app holds: reading the file back changes nothing.
+    app.store("settings").unwrap().reload().unwrap();
     assert_eq!(stored(&app), keys_before);
 }
 
@@ -386,6 +386,58 @@ fn a_rollback_whose_own_save_fails_still_reaches_the_file() {
     assert_eq!(result.unwrap_err(), NOT_SAVED);
     assert_eq!(installed(&app), installed_before);
 
+    let on_disk = || -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(dir.path().join("settings")).unwrap()).unwrap()
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while on_disk()["hotkey"] != serde_json::json!("CommandOrControl+Shift+Space")
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(
+        on_disk()["hotkey"],
+        serde_json::json!("CommandOrControl+Shift+Space")
+    );
+    assert_eq!(on_disk()["recording_mode"], serde_json::json!("toggle"));
+}
+
+/// After a failed save another save had already written, the file is ahead of
+/// the engine. A later settings save that fails too reloads the store from the
+/// file; that must not bring the shortcut the engine never installed back.
+#[cfg(unix)]
+#[test]
+fn a_failed_settings_save_after_a_rolled_back_shortcut_keeps_the_installed_one() {
+    use crate::trigger::policy::BEFORE_COMMIT_SAVE;
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    rebuild_engine_bindings(app.handle());
+    let keys_before = stored(&app);
+    let installed_before = installed(&app);
+
+    let foreign = app.handle().clone();
+    let root = dir.path().to_path_buf();
+    BEFORE_COMMIT_SAVE.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            foreign.store("settings").unwrap().save().unwrap();
+            fail_saves(&root, true);
+        }))
+    });
+    let result = save_primary_recording_shortcut(
+        app.handle(),
+        &primary("CommandOrControl+Shift+K", PrimaryShortcutMode::Hold),
+    );
+    assert_eq!(result.unwrap_err(), NOT_SAVED);
+
+    let store = app.store("settings").unwrap();
+    store.set("pill_position", serde_json::json!([1, 2]));
+    let generic =
+        tauri::async_runtime::block_on(crate::commands::settings::persist_generic_settings(&store));
+    assert!(generic.is_err());
+    assert_eq!(stored(&app), keys_before);
+    assert_eq!(installed(&app), installed_before);
+
+    fail_saves(dir.path(), false);
     let on_disk = || -> serde_json::Value {
         serde_json::from_slice(&std::fs::read(dir.path().join("settings")).unwrap()).unwrap()
     };

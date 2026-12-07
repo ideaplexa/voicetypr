@@ -151,6 +151,17 @@ export function useShortcutsSection() {
 
   const updateBinding = useCallback(
     async (nextBinding: ShortcutBinding, addAgain = false) => {
+      const isDraft = draftBindings.some((binding) => binding.id === nextBinding.id);
+      const isSaved = settings.bindings.some((binding) => binding.id === nextBinding.id);
+      if (!isDraft && !isSaved && !addAgain) {
+        setSaveProblem({
+          reason: SHORTCUT_REMOVED_ELSEWHERE,
+          action: "Add it again",
+          retry: () => void retry.current?.update(nextBinding, true),
+        });
+        return;
+      }
+
       const duplicateBinding = findConflictingBinding(
         nextBinding,
         settings.bindings,
@@ -162,6 +173,10 @@ export function useShortcutsSection() {
           action: "Choose another key",
           retry: () => {
             setSaveProblem(null);
+            // A row being added again has no row to edit until it is a draft.
+            if (!isDraft && !isSaved) {
+              setDraftBindings((bindings) => [...bindings, nextBinding]);
+            }
             setEditingCapture({
               bindingId: nextBinding.id,
               combo: "",
@@ -169,17 +184,6 @@ export function useShortcutsSection() {
               allowRiskyCombo: nextBinding.allow_risky_combo,
             });
           },
-        });
-        return;
-      }
-
-      const isDraft = draftBindings.some((binding) => binding.id === nextBinding.id);
-      const isSaved = settings.bindings.some((binding) => binding.id === nextBinding.id);
-      if (!isDraft && !isSaved && !addAgain) {
-        setSaveProblem({
-          reason: SHORTCUT_REMOVED_ELSEWHERE,
-          action: "Add it again",
-          retry: () => void retry.current?.update(nextBinding, true),
         });
         return;
       }
