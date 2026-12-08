@@ -220,3 +220,19 @@ fn transcript_remains_available_through_the_restore_grace_period() {
     );
     assert_holds_fixture(&board.0);
 }
+
+#[test]
+fn a_take_held_at_the_paste_gives_the_original_back_at_once() {
+    let board = PrivateBoard::new();
+    write(&board.0, &original());
+    let expected = snapshot_of(&board.0);
+    let mut transactions = Transactions::default();
+    let generation = begin(&mut transactions, &board.0, "controlled-fixture", false);
+    assert!(
+        transactions.abandon(&board.0, generation),
+        "{}",
+        describe(&board.0)
+    );
+    assert_eq!(snapshot(&board.0), Some(expected), "{}", describe(&board.0));
+    assert!(transactions.pending.is_none());
+}
