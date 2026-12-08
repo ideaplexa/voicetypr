@@ -253,7 +253,7 @@ impl Reply {
                 "Nothing started: add your cloud transcription key in Voicetypr's Models."
             }
             Self::ModelMissing => {
-                "Nothing started: the selected model is not ready. Download it or choose another in Voicetypr's Models."
+                "The selected model or engine can't be used. Download it or choose another in Voicetypr's Models."
             }
             Self::CloudKeyRejected => {
                 "Nothing started: the cloud provider rejected your key. Check it in Voicetypr."

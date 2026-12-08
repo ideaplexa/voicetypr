@@ -18,7 +18,9 @@ const LINE_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) enum ForwardError {
     NotRunning,
     /// An app took the message but did not return in time (Windows: hung window).
+    #[cfg_attr(not(windows), allow(dead_code))]
     NoAnswer,
+    #[cfg_attr(windows, allow(dead_code))]
     Failed,
 }
 
