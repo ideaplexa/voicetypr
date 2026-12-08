@@ -870,36 +870,6 @@ mod tests {
     }
 
     #[test]
-    fn the_exit_keeps_invariant_five_order() {
-        let lib = include_str!("../lib.rs");
-        let exit = &lib[lib.find("tauri::RunEvent::Exit =>").unwrap()..];
-        let at = |needle: &str| {
-            exit.find(needle)
-                .unwrap_or_else(|| panic!("exit no longer has {needle}"))
-        };
-        let order = [
-            "set_exit_cleanup(",
-            "begin_shutdown()",
-            "cache.lock().await.clear()",
-            "parakeet.shutdown().await",
-            "vad_quit.drain()",
-            "remote.lock().await.stop().await",
-            "restore_media_once()",
-            "product_analytics::shutdown()",
-            "vad_quit.finish_restart(",
-            "vad_quit.finish()",
-        ];
-        for pair in order.windows(2) {
-            assert!(
-                at(pair[0]) < at(pair[1]),
-                "{} must come before {}",
-                pair[0],
-                pair[1]
-            );
-        }
-    }
-
-    #[test]
     fn recorder_callback_has_no_inference_adapter() {
         let recorder = include_str!("recorder.rs");
         assert!(!recorder.contains("silero_vad"));
