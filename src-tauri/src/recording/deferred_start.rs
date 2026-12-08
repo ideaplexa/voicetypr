@@ -6,7 +6,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
     Mutex, MutexGuard,
 };
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Runtime};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Slot {
@@ -65,14 +65,16 @@ impl DeferredStart {
 
     /// Called in the start-request lock as a request registers: false when a
     /// press cancelled the start that is handing over, so it never registers.
+    /// Only that start's own request settles its slot; any other start passes.
     pub(crate) fn hand_over(&self) -> bool {
+        let claimant = HANDING.try_with(|id| *id).ok();
         let mut slot = self.slot();
         match *slot {
-            Some(Slot::Handing(_)) => {
+            Some(Slot::Handing(id)) if claimant == Some(id) => {
                 *slot = None;
                 true
             }
-            Some(Slot::Cancelled(_)) => {
+            Some(Slot::Cancelled(id)) if claimant == Some(id) => {
                 *slot = None;
                 false
             }
@@ -88,7 +90,12 @@ impl DeferredStart {
     }
 }
 
-fn deferred(app: &AppHandle) -> &DeferredStart {
+tokio::task_local! {
+    /// The deferred start whose own request is registering.
+    static HANDING: u64;
+}
+
+fn deferred<R: Runtime>(app: &AppHandle<R>) -> &DeferredStart {
     app.state::<crate::AppState>()
         .inner()
         .pending_start
@@ -96,29 +103,29 @@ fn deferred(app: &AppHandle) -> &DeferredStart {
 }
 
 /// A start pressed while the mic stops: it waits, cancellable by the next press.
-pub(crate) fn defer(app: &AppHandle) -> u64 {
+pub(crate) fn defer<R: Runtime>(app: &AppHandle<R>) -> u64 {
     deferred(app).defer()
 }
 
 /// Held by a start that left the wait until it is over, registered or not.
-pub(crate) struct Handover {
-    app: AppHandle,
+pub(crate) struct Handover<R: Runtime> {
+    app: AppHandle<R>,
     id: u64,
 }
 
-impl Drop for Handover {
+impl<R: Runtime> Drop for Handover<R> {
     fn drop(&mut self) {
         deferred(&self.app).forget(self.id);
     }
 }
 
-/// Wait for the mic to free: the start goes on only if it freed and no press
-/// cancelled the start. Hold the handover until the start is over.
-pub(crate) async fn wait_for_mic(
-    app: &AppHandle,
+/// Wait for the mic to free. `None` when a later press took the start back;
+/// otherwise the handover, held until the start is over, and whether the mic freed.
+pub(crate) async fn wait_for_mic<R: Runtime>(
+    app: &AppHandle<R>,
     id: u64,
     freed: impl std::future::Future<Output = bool>,
-) -> Option<Handover> {
+) -> Option<(Handover<R>, bool)> {
     let freed = freed.await;
     if !deferred(app).claim(id) {
         log::info!("Toggle: a later press cancelled the start waiting for the mic");
@@ -128,7 +135,23 @@ pub(crate) async fn wait_for_mic(
         app: app.clone(),
         id,
     };
-    freed.then_some(handover)
+    Some((handover, freed))
+}
+
+/// Run a start; a start that waited for the mic registers its request as itself.
+pub(crate) async fn start<R: Runtime, T>(
+    handover: Option<&Handover<R>>,
+    start: impl std::future::Future<Output = T>,
+) -> T {
+    match handover {
+        Some(handover) => HANDING.scope(handover.id, start).await,
+        None => start.await,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn as_deferred<T>(id: u64, register: impl FnOnce() -> T) -> T {
+    HANDING.sync_scope(id, register)
 }
 
 #[cfg(test)]
@@ -149,7 +172,10 @@ mod tests {
         );
         let next = deferred.defer();
         assert!(deferred.claim(next), "an uncancelled start goes on");
-        assert!(deferred.hand_over(), "and registers its request");
+        assert!(
+            as_deferred(next, || deferred.hand_over()),
+            "and registers its request"
+        );
         assert!(!deferred.cancel(), "nothing waits after it went on");
     }
 }

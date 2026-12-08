@@ -74,3 +74,17 @@ fn a_cancelled_or_retired_start_is_not_reported_as_started() {
     assert_eq!(start_result(false), ToggleRoute::NoChange);
     assert_eq!(start_result(true), ToggleRoute::Start);
 }
+
+/// MOI-1309 (final review #8): the tray, Pointer and in-app toggles share the
+/// hotkey's deferred start, so their next press takes a start waiting for the
+/// mic back instead of letting it open the mic.
+#[test]
+fn a_toggle_takes_back_a_start_waiting_for_the_mic() {
+    let state = AppState::new();
+    let waiting = state.pending_start.deferred().defer();
+    assert_eq!(route(&state), ToggleRoute::CancelledPendingStart);
+    assert!(
+        !state.pending_start.deferred().claim(waiting),
+        "the mic never opens for it"
+    );
+}

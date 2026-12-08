@@ -164,12 +164,12 @@ fn spawn_toggle_start(
     let permit = super::secure_input::StartPermit::capture(app);
     let deferred = after_mic.then(|| super::deferred_start::defer(app));
     tauri::async_runtime::spawn(async move {
-        let _handover = match deferred {
+        let handover = match deferred {
             Some(id) => {
                 let freed = mic_freed(&app_handle);
                 match super::deferred_start::wait_for_mic(&app_handle, id, freed).await {
-                    Some(handover) => Some(handover),
-                    None => return,
+                    Some((handover, true)) => Some(handover),
+                    _ => return,
                 }
             }
             None => None,
@@ -178,8 +178,8 @@ fn spawn_toggle_start(
             return;
         }
         let recorder_state = app_handle.state::<RecorderState>();
-        match start_recording_with_permit(app_handle.clone(), recorder_state, source, permit).await
-        {
+        let start = start_recording_with_permit(app_handle.clone(), recorder_state, source, permit);
+        match super::deferred_start::start(handover.as_ref(), start).await {
             Ok(_) => log::info!("Toggle: Recording started successfully"),
             Err(e) => {
                 log::error!("Toggle: Error starting recording: {}", e);

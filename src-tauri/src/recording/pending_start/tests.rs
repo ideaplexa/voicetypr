@@ -1,4 +1,5 @@
 use super::*;
+use crate::recording::deferred_start::as_deferred;
 use crate::{
     commands::{
         audio::RecordingLicenseState,
@@ -309,7 +310,10 @@ fn a_press_while_a_waiting_start_hands_over_keeps_the_mic_shut() {
     let id = deferred.defer();
     assert!(deferred.claim(id), "the mic freed");
     assert!(deferred.cancel(), "the press takes the start back");
-    assert!(claim(&state).is_none(), "the start never registers");
+    assert!(
+        as_deferred(id, || claim(&state)).is_none(),
+        "the start never registers"
+    );
     assert!(claim(&state).is_some(), "the next start is not refused");
 }
 
@@ -319,8 +323,26 @@ fn a_press_after_a_waiting_start_registered_cancels_its_request() {
     let deferred = state.pending_start.deferred();
     let id = deferred.defer();
     assert!(deferred.claim(id));
-    let request = claim(&state).expect("the start registers its request");
+    let request = as_deferred(id, || claim(&state)).expect("the start registers its request");
     assert!(!deferred.cancel(), "nothing waits any more");
     assert!(state.pending_start.cancel(), "the press finds the request");
     assert!(request.commit(|| ()).is_none(), "the mic never opens");
+}
+
+#[test]
+fn another_start_never_takes_a_cancelled_handover_for_its_own() {
+    let state = AppState::new();
+    let deferred = state.pending_start.deferred();
+    let id = deferred.defer();
+    assert!(deferred.claim(id));
+    assert!(deferred.cancel(), "a press takes the waiting start back");
+    assert!(
+        claim(&state).is_some(),
+        "another route's start is not refused for it"
+    );
+    assert!(state.pending_start.cancel());
+    assert!(
+        as_deferred(id, || claim(&state)).is_none(),
+        "the cancelled start still never registers"
+    );
 }
