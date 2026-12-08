@@ -1,9 +1,17 @@
 import type { CommandSkippedReason, SendSkippedReason, PolishSkippedReason, DictationBlocked, DictationNote, DictationRecovery, IslandAction, IslandNotice, RecordingTooShort } from '@/types/island-events';
 import type { IslandIcon } from '@/pill/icons';
 import { elapsed } from '@/pill/copy';
-export type CardCommand = { command: 'island_action'; action: IslandAction } | { command: 'retry_kept_dictation'; id: string; engine: string | null } | { command: 'transcribe_anyway' | 'discard_kept_dictation'; id: string };
+export type CardCommand = { command: 'island_action'; action: IslandAction } | { command: 'retry_kept_dictation'; id: string; engine: string | null } | { command: 'transcribe_anyway' | 'discard_kept_dictation'; id: string } | { command: 'paste_held_dictation' | 'dismiss_held_dictation'; generation: number };
 export interface CardAction { label: string; call: CardCommand }
-export interface FeedbackCard { key: string; title: string; sub: string; tone: 'neutral' | 'amber' | 'red'; duration: number | null; expiresAt?: number; liveGeneration?: number; recoveryGeneration?: number; retryFailed?: boolean; micStatus?: { generation: number; resolves: 'new_take' | 'recording' }; glyph?: IslandIcon; closeLabel?: string; actions: CardAction[] }
+export interface FeedbackCard { key: string; title: string; sub: string; tone: 'neutral' | 'amber' | 'red'; duration: number | null; expiresAt?: number; liveGeneration?: number; recoveryGeneration?: number; retryFailed?: boolean; micStatus?: { generation: number; resolves: 'new_take' | 'recording' }; glyph?: IslandIcon; closeLabel?: string; actions: CardAction[];
+  /** The app tile replaces the glyph (a held take names the app it started in). */
+  app?: { name: string; iconKey: string | null };
+  /** Sent when the card is closed, beside removing it. */
+  dismiss?: CardCommand;
+  /** Needs the user: stays up while other cards tuck for a recording. */
+  stays?: boolean;
+  /** The queue's card shape: × on the title line, reason and action on one line beneath. */
+  closeOnTitle?: boolean }
 const action = (label: string, value: IslandAction): CardAction => ({label, call: {command:'island_action',action:value}});
 const card = (key: string, title: string, sub = '', duration: number | null = 3500, tone: FeedbackCard['tone'] = 'neutral', actions: CardAction[] = []): FeedbackCard => ({key,title,sub,duration,tone,actions});
 export function blockedCard(e: DictationBlocked, mac: boolean): FeedbackCard {
@@ -112,5 +120,9 @@ export const noticeCopy = {
   transcription_failed:'Transcription failed · try again', history_retry:'Transcription failed · retry from History',
   shortcut_throttled:'Hold on…', no_speech:'No speech heard',
   secure_input:'Secure Input is on',
+  nothing_in_history:'No transcription yet · dictate first', copy_last_failed:"Couldn't copy · copy it from History",
+  paste_last_failed:"Couldn't paste · copy it from History", paste_last_copied:"Couldn't paste · it's on your clipboard",
+  cancel_failed:'Cancelled · the mic may still be on',
+  polish_toggle_failed:"Couldn't switch Polish · use Settings", open_dashboard_failed:"Couldn't open Voicetypr",
 } satisfies Record<IslandNotice['kind'],string>;
-export function noticeCard(e: IslandNotice) { return card(`notice:${e.kind}`,noticeCopy[e.kind],e.kind === 'secure_input' ? 'If your shortcut is unavailable, start from the tray or mic. Use the island to stop or cancel.' : '',e.kind === 'finishing' ? 600 : e.kind === 'long_silence' ? null : 3500); }
+export function noticeCard(e: IslandNotice) { return card(`notice:${e.kind}`,noticeCopy[e.kind],e.kind === 'secure_input' ? 'If your shortcut is unavailable, start from the tray or mic. Use the island to stop or cancel.' : e.kind === 'open_dashboard_failed' ? 'Open it from its menu bar or tray icon' : e.kind === 'cancel_failed' ? 'If its light stays on, restart Voicetypr' : '',e.kind === 'finishing' ? 600 : e.kind === 'long_silence' ? null : 3500); }

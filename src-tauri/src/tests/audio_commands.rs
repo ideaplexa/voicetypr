@@ -53,10 +53,7 @@ mod tests {
             assert!(app_state.current_recording_path.get(0).is_none());
         }
 
-        {
-            let task = app_state.transcription_task.lock().unwrap();
-            assert!(task.is_none());
-        }
+        assert!(!crate::recording::queue::has_unfinished(&app_state));
     }
 
     #[test]
@@ -191,71 +188,41 @@ mod tests {
 
     #[tokio::test]
     async fn test_transcription_task_management() {
-        let app_state = AppState::new();
+        use crate::recording::queue;
+        let take = queue::test_take().generation();
 
-        // Create a dummy task
+        let (finish, finished) = tokio::sync::oneshot::channel::<()>();
         let task = tokio::spawn(async {
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let _ = finished.await;
         });
 
-        // Store the task
-        {
-            let mut task_guard = app_state.transcription_task.lock().unwrap();
-            *task_guard = Some(task);
-        }
+        // The task lives on its take's own record.
+        assert!(queue::track_task(take, task).is_ok());
+        assert!(queue::task_in_flight(take));
 
-        // Verify task is stored
-        {
-            let task_guard = app_state.transcription_task.lock().unwrap();
-            assert!(task_guard.is_some());
+        finish.send(()).unwrap();
+        for _ in 0..100 {
+            if !queue::task_in_flight(take) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-
-        // Take and await the task
-        let task = {
-            let mut task_guard = app_state.transcription_task.lock().unwrap();
-            task_guard.take()
-        };
-
-        if let Some(task) = task {
-            // Task should complete successfully
-            assert!(task.await.is_ok());
-        }
-
-        // Verify task is now None
-        {
-            let task_guard = app_state.transcription_task.lock().unwrap();
-            assert!(task_guard.is_none());
-        }
+        assert!(!queue::task_in_flight(take));
     }
 
     #[tokio::test]
     async fn test_task_cancellation() {
-        let app_state = AppState::new();
+        use crate::recording::queue;
+        let take = queue::test_take().generation();
 
-        // Create a long-running task
         let task = tokio::spawn(async {
             tokio::time::sleep(std::time::Duration::from_secs(10)).await;
         });
+        assert!(queue::track_task(take, task).is_ok());
 
-        // Store the task
-        {
-            let mut task_guard = app_state.transcription_task.lock().unwrap();
-            *task_guard = Some(task);
-        }
-
-        // Cancel the task
-        {
-            let mut task_guard = app_state.transcription_task.lock().unwrap();
-            if let Some(task) = task_guard.take() {
-                task.abort();
-            }
-        }
-
-        // Verify task is cancelled and removed
-        {
-            let task_guard = app_state.transcription_task.lock().unwrap();
-            assert!(task_guard.is_none());
-        }
+        // Cancelling aborts and removes this take's task.
+        queue::abort_task(take);
+        assert!(!queue::task_in_flight(take));
     }
 
     // --- PTT race condition tests ---

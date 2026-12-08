@@ -19,6 +19,40 @@ function Require-Command($Command) {
     }
 }
 
+# cmake-rs drops every /O flag from CMAKE_<LANG>_FLAGS_RELEASE under the Visual Studio
+# generator, which left whisper.cpp at /Od without NDEBUG (MOI-1322). whisper-rs-sys
+# forwards CMAKE_* from the environment, but does not rerun its build script when they
+# change, so its old builds are removed before building.
+function Set-WhisperReleaseFlags {
+    $env:CMAKE_C_FLAGS_RELEASE = "/O2 /Ob2 /DNDEBUG"
+    $env:CMAKE_CXX_FLAGS_RELEASE = "/O2 /Ob2 /DNDEBUG"
+}
+
+function Remove-StaleWhisperBuilds([string[]]$ProfileDirs) {
+    foreach ($profileDir in $ProfileDirs) {
+        foreach ($sub in "build", ".fingerprint") {
+            Get-ChildItem (Join-Path $profileDir $sub) -Directory -Filter "whisper-rs-sys-*" -Force -ErrorAction SilentlyContinue |
+                Remove-Item -Recurse -Force
+        }
+    }
+}
+
+function Assert-WhisperReleaseFlags([string[]]$BuildDirs) {
+    $git = Get-Command git -ErrorAction SilentlyContinue
+    $bash = @(
+        (Join-Path $env:ProgramFiles "Git\bin\bash.exe"),
+        $(if ($git) { Join-Path (Split-Path (Split-Path $git.Source)) "bin\bash.exe" })
+    ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    if (-not $bash) { throw "Git for Windows bash.exe not found; it runs scripts/check-whisper-release-flags.sh" }
+    $dirs = @($BuildDirs | ForEach-Object {
+        if (-not (Test-Path $_)) { throw "Build directory not found: $_" }
+        (Resolve-Path $_).Path.Replace('\', '/')
+    })
+    $check = (Join-Path $PSScriptRoot "check-whisper-release-flags.sh").Replace('\', '/')
+    & $bash $check @dirs
+    if ($LASTEXITCODE -ne 0) { throw "whisper.cpp was not built with /O2 and NDEBUG" }
+}
+
 if ($env:OS -ne "Windows_NT") {
     throw "Store MSIX packaging must run on Windows."
 }
@@ -56,6 +90,12 @@ $SidecarTargetDir = if ([string]::IsNullOrWhiteSpace($env:WHISPER_VULKAN_TARGET_
     $env:WHISPER_VULKAN_TARGET_DIR
 }
 
+Set-WhisperReleaseFlags
+$WhisperBuildDirs = @()
+if (-not $SkipGpuSidecarBuild) { $WhisperBuildDirs += Join-Path $SidecarTargetDir "release\build" }
+if (-not $SkipTauriBuild) { $WhisperBuildDirs += Join-Path $TargetDir "release\build" }
+Remove-StaleWhisperBuilds @($WhisperBuildDirs | ForEach-Object { Split-Path $_ -Parent })
+
 if (-not $SkipGpuSidecarBuild) {
     try {
         $env:CARGO_ENCODED_RUSTFLAGS = $BuildRustFlags -join [char]0x1f
@@ -88,6 +128,10 @@ if (-not $SkipTauriBuild) {
         $env:CARGO_ENCODED_RUSTFLAGS = $OriginalEncodedRustFlags
         $env:VOICETYPR_MAIN_MAP = $OriginalMainMap
     }
+}
+
+if ($WhisperBuildDirs.Count -gt 0) {
+    Assert-WhisperReleaseFlags $WhisperBuildDirs
 }
 
 Write-Step "Staging MSIX layout"

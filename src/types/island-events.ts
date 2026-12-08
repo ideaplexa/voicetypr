@@ -37,6 +37,10 @@ export type DictationNote = { generation: number } & (
 );
 export interface DictationNoteWithdraw { generation: number; kind: "mic_silent_live" }
 export interface RecordingTooShort { generation: number; mode: "hold" | "toggle" }
+/** The dictation queue is at its limit: a start was refused. */
+export interface QueueFull { unfinished: number }
+/** A take held instead of pasted: its window was closed or is not in front. App name and icon only. */
+export interface DictationHeld { generation: number; reason: "window_closed" | "not_in_front"; app: { name: string; icon_key: string | null } }
 export interface EscapeHint { generation: number; phase: "recording" | "transcribing" }
 export interface IslandProblemEvents {
   "dictation-recovery": DictationRecovery;
@@ -52,5 +56,7 @@ export interface IslandNotice {
   kind: 'finishing' | 'polish_on' | 'polish_off' | 'polish_setup' | 'shortcuts_retired'
     | 'long_silence' | 'silence_stopped' | 'silence_discarded' | 'recording_failed'
     | 'copy_failed' | 'transcription_failed' | 'history_retry'
-    | 'shortcut_throttled' | 'no_speech' | 'secure_input';
+    | 'shortcut_throttled' | 'no_speech' | 'secure_input'
+    | 'nothing_in_history' | 'copy_last_failed' | 'paste_last_failed' | 'paste_last_copied' | 'cancel_failed'
+    | 'polish_toggle_failed' | 'open_dashboard_failed';
 }

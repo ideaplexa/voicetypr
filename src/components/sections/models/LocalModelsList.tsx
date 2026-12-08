@@ -1,3 +1,4 @@
+import { languages } from "@/components/languages";
 import { Button } from "@/components/settings/SettingsButton";
 import { Radio } from "@base-ui/react/radio";
 import {
@@ -17,6 +18,13 @@ interface LocalModelsListProps extends LocalModelActions {
   models: ModelEntry[];
   /** Rendered under the selected model row. */
   selectedOptions?: ReactNode;
+}
+
+/** "English only" for a one-language model, "25 languages" otherwise. */
+function languagesLabel(codes: readonly string[] | null | undefined): string | null {
+  if (!codes?.length) return null;
+  if (codes.length > 1) return `${codes.length} languages`;
+  return `${languages.find((entry) => entry.value === codes[0])?.label ?? codes[0]} only`;
 }
 
 export function LocalModelsList({
@@ -45,7 +53,7 @@ export function LocalModelsList({
           bytes >= 1024 ** 3
             ? `${(bytes / 1024 ** 3).toFixed(1)} GB`
             : `${Math.round(bytes / 1024 ** 2)} MB`;
-        const detail = `${model.supported_languages?.length ? `${model.supported_languages.length} languages` : model.engine === "parakeet" ? "Multilingual" : "Local transcription"} · ${size}`;
+        const detail = `${languagesLabel(model.supported_languages) ?? (model.engine === "parakeet" ? "Multilingual" : "Local transcription")} · ${size}`;
         return (
           <div key={name} className={cn(selected && "bg-sage-bg")}>
           <div className="flex min-h-[60px] items-center gap-3 px-4 py-3">

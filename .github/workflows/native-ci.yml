@@ -154,8 +154,8 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
-          # whisper-rs-sys does not track GGML_* as Cargo rerun triggers.
-          env-vars: GGML
+          # whisper-rs-sys does not track GGML_* or CMAKE_* as Cargo rerun triggers.
+          env-vars: GGML CMAKE
           shared-key: windows-x64-build-vk${{ env.VULKAN_RUNTIME_VERSION }}
           workspaces: |
             src-tauri -> ../../../../b/app
@@ -229,6 +229,10 @@ jobs:
       - name: Check CPU baseline (no AVX-512 code)
         shell: bash
         run: bash scripts/check-cpu-baseline.sh D:/b/app/release/voicetypr.exe D:/b/vulkan/release/whisper-vulkan-sidecar.exe
+
+      - name: Check whisper.cpp was built optimised (/O2, NDEBUG)
+        shell: bash
+        run: bash scripts/check-whisper-release-flags.sh D:/b/app/release/build D:/b/vulkan/release/build
 
       - name: Check Windows installer (install, dependencies, launch, uninstall)
         shell: pwsh

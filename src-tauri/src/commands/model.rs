@@ -445,6 +445,7 @@ pub async fn download_model(
                 log::warn!("Failed to emit download-cancelled event: {}", e);
             }
             clear_active_download(&active_downloads, &model_name);
+            super::engine_switch::download_stopped(&model_name);
             Err(e.clone())
         }
         Ok(_) => {
@@ -495,6 +496,7 @@ pub async fn download_model(
                             log::warn!("Failed to emit download-error event: {}", emit_err);
                         }
                         clear_active_download(&active_downloads, &model_name);
+                        super::engine_switch::download_stopped(&model_name);
                         return Err("verification_failed".to_string());
                     }
                 }
@@ -528,6 +530,7 @@ pub async fn download_model(
                             log::warn!("Failed to emit download-error event: {}", emit_err);
                         }
                         clear_active_download(&active_downloads, &model_name);
+                        super::engine_switch::download_stopped(&model_name);
                         return Err("verification_failed".to_string());
                     }
                 }
@@ -553,6 +556,7 @@ pub async fn download_model(
             }
 
             clear_active_download(&active_downloads, &model_name);
+            super::engine_switch::model_downloaded(&app, &model_name).await;
             Ok(())
         }
         Err(e) => {
@@ -584,6 +588,7 @@ pub async fn download_model(
             // Progress tracking is event-based, no state cleanup needed
 
             clear_active_download(&active_downloads, &model_name);
+            super::engine_switch::download_stopped(&model_name);
             Err(e)
         }
     }

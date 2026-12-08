@@ -2,7 +2,7 @@
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -21,10 +21,132 @@ enum ExitSignal {
 type ExitDeadline = (Instant, std::sync::mpsc::Receiver<ExitSignal>);
 static WATCHDOG: OnceLock<Option<std::sync::mpsc::Sender<ExitDeadline>>> = OnceLock::new();
 static AFTER_RUN: OnceLock<std::sync::mpsc::Sender<ExitSignal>> = OnceLock::new();
-#[cfg(windows)]
 static RESTART_REQUESTED: AtomicBool = AtomicBool::new(false);
+/// What the deadline leaves for its own cleanup, inside the absolute deadline.
+#[cfg(not(test))]
+const FORCED_EXIT_BUDGET: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const FORCED_EXIT_BUDGET: Duration = Duration::from_secs(3);
 
-#[cfg(windows)]
+/// What an exit still owes the user however it ends: output the app muted is
+/// restored, and a restart launches its replacement. Each runs at most once,
+/// by the normal exit or by the deadline, whichever gets there first.
+pub struct ExitCleanup {
+    pub restore_media: Box<dyn Fn() + Send + Sync>,
+    pub relaunch: Box<dyn Fn() -> std::io::Result<()> + Send + Sync>,
+}
+static EXIT_CLEANUP: OnceLock<ExitCleanup> = OnceLock::new();
+static MEDIA_RESTORED: AtomicBool = AtomicBool::new(false);
+static RELAUNCH_CLAIMED: AtomicBool = AtomicBool::new(false);
+/// The armed deadline ends one way: a drain cancels it, or it forces the
+/// exit. Once forcing has begun a late drain no longer cancels it.
+static DEADLINE: AtomicU8 = AtomicU8::new(DEADLINE_ARMED);
+const DEADLINE_ARMED: u8 = 0;
+const DEADLINE_CANCELLED: u8 = 1;
+const DEADLINE_FORCING: u8 = 2;
+fn settle_deadline(to: u8) -> bool {
+    DEADLINE
+        .compare_exchange(DEADLINE_ARMED, to, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+}
+
+/// Registered at the start of exit, before anything can stall it.
+pub fn set_exit_cleanup(cleanup: ExitCleanup) {
+    let _ = EXIT_CLEANUP.set(cleanup);
+}
+
+/// Restores output the app muted, once.
+pub fn restore_media_once() {
+    if !MEDIA_RESTORED.swap(true, Ordering::AcqRel) {
+        if let Some(cleanup) = EXIT_CLEANUP.get() {
+            (cleanup.restore_media)();
+        }
+    }
+}
+
+/// True for the one caller that may launch a restart's replacement.
+fn claim_relaunch() -> bool {
+    RESTART_REQUESTED.load(Ordering::Acquire) && !RELAUNCH_CLAIMED.swap(true, Ordering::AcqRel)
+}
+
+/// The deadline's own cleanup: what the normal exit has not done yet, each
+/// on a helper thread so nothing it waits on can hold this thread past the
+/// absolute deadline. The relaunch starts first and apart from restoring
+/// output, so a stuck media join cannot cost the restart.
+fn forced_exit_cleanup(deadline: Instant, signals: &std::sync::mpsc::Receiver<ExitSignal>) {
+    let launched = claim_relaunch();
+    let (done, finished) = std::sync::mpsc::channel::<()>();
+    let mut helpers = 0;
+    if launched {
+        let done = done.clone();
+        helpers += usize::from(
+            std::thread::Builder::new()
+                .name("exit-forced-relaunch".into())
+                .spawn(move || {
+                    if let Some(cleanup) = EXIT_CLEANUP.get() {
+                        if (cleanup.relaunch)().is_err() {
+                            log::error!("APP_RESTART_UNAVAILABLE");
+                        }
+                    }
+                    let _ = done.send(());
+                })
+                .is_ok(),
+        );
+    }
+    helpers += usize::from(
+        std::thread::Builder::new()
+            .name("exit-forced-media".into())
+            .spawn(move || {
+                restore_media_once();
+                let _ = done.send(());
+            })
+            .is_ok(),
+    );
+    for _ in 0..helpers {
+        if finished
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .is_err()
+        {
+            return;
+        }
+    }
+    if !launched && RESTART_REQUESTED.load(Ordering::Acquire) {
+        // The normal exit is launching the replacement: let it finish.
+        let _ = signals.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+    }
+}
+
+// `launch_replacement` and `renamed_bundle_binary` are adapted from Tauri's
+// `tauri::process::restart` (crates/tauri/src/process.rs, tauri 2.11.5).
+// Copyright 2019-2024 Tauri Programme within The Commons Conservancy;
+// Copyright (c) 2017 - Present Tauri Apps Contributors.
+// Licensed under MIT or Apache-2.0 (SPDX: MIT OR Apache-2.0).
+/// Launches a restart's replacement the way Tauri's `process::restart` does,
+/// without its exit, which would run the native teardown this path avoids.
+pub fn launch_replacement(env: &tauri::Env) -> std::io::Result<()> {
+    let path = tauri::process::current_binary(env)?;
+    #[cfg(target_os = "macos")]
+    let path = renamed_bundle_binary(&path).unwrap_or(path);
+    std::process::Command::new(path)
+        .args(env.args_os.iter().skip(1))
+        .spawn()
+        .map(|_| ())
+}
+
+/// An update can rename the app's binary: inside a bundle, launch the one
+/// its Info.plist names, as Tauri does.
+#[cfg(target_os = "macos")]
+fn renamed_bundle_binary(current: &Path) -> Option<std::path::PathBuf> {
+    let macos = current.parent()?;
+    let contents = macos.parent()?;
+    if macos.file_name()? != "MacOS" || contents.file_name()? != "Contents" {
+        return None;
+    }
+    let info: plist::Dictionary = plist::from_file(contents.join("Info.plist")).ok()?;
+    let name = info.get("CFBundleExecutable")?.as_string()?;
+    Some(macos.join(name))
+}
+
 pub fn note_exit_request(code: Option<i32>) {
     if code == Some(tauri::RESTART_EXIT_CODE) {
         RESTART_REQUESTED.store(true, Ordering::Release);
@@ -50,16 +172,22 @@ fn prepare_watchdog() -> bool {
                 .name("vad-exit-deadline".into())
                 .spawn(move || {
                     if let Ok((deadline, canceled)) = pending.recv() {
+                        let forced = deadline.checked_sub(FORCED_EXIT_BUDGET).unwrap_or(deadline);
                         match canceled
-                            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                            .recv_timeout(forced.saturating_duration_since(Instant::now()))
                         {
                             Ok(ExitSignal::Cancel) => return,
                             Ok(ExitSignal::HandoffComplete) => exit_without_native_teardown(),
                             Err(_) => {}
                         }
+                        if !settle_deadline(DEADLINE_FORCING) {
+                            // A drain cancelled it just now.
+                            return;
+                        }
                         // Dropping the guard is not cancellation. Retain the
                         // original absolute deadline while Tauri continues.
-                        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                        std::thread::sleep(forced.saturating_duration_since(Instant::now()));
+                        forced_exit_cleanup(deadline, &canceled);
                         exit_without_native_teardown();
                     }
                 })
@@ -161,9 +289,13 @@ pub struct QuitDrain {
 }
 impl QuitDrain {
     pub fn drain(&mut self) {
-        if WORKERS.shutdown(DRAIN_TIMEOUT) {
-            if let Some(cancel) = self.watchdog.take() {
-                let _ = cancel.send(ExitSignal::Cancel);
+        if WORKERS.shutdown(DRAIN_TIMEOUT) && self.watchdog.is_some() {
+            // Once forcing has begun, the deadline still ends the process
+            // and the exit barrier below must stay.
+            if settle_deadline(DEADLINE_CANCELLED) {
+                if let Some(cancel) = self.watchdog.take() {
+                    let _ = cancel.send(ExitSignal::Cancel);
+                }
             }
         }
     }
@@ -174,21 +306,44 @@ impl QuitDrain {
     #[cfg(windows)]
     pub fn finish_restart(&self, app: &tauri::AppHandle) {
         use tauri::Manager;
+        // Same Windows launcher as Tauri process::restart, but do not call
+        // its ExitProcess afterward: that would kill the watchdog thread.
+        self.relaunch_before_exit(|| {
+            let env = app.env();
+            let path = tauri::process::current_binary(&env)?;
+            std::process::Command::new(path)
+                .args(env.args_os.iter().skip(1))
+                .spawn()
+                .map(|_| ())
+        });
+    }
+    #[cfg(windows)]
+    fn relaunch_before_exit(&self, launch: impl FnOnce() -> std::io::Result<()>) {
         if let Some(watchdog) = self
             .watchdog
             .as_ref()
             .filter(|_| RESTART_REQUESTED.load(Ordering::Acquire))
         {
-            // Same Windows launcher as Tauri process::restart, but do not call
-            // its ExitProcess afterward: that would kill the watchdog thread.
-            launch_before_terminal_exit(watchdog, || {
-                let env = app.env();
-                let path = tauri::process::current_binary(&env)?;
-                std::process::Command::new(path)
-                    .args(env.args_os.iter().skip(1))
-                    .spawn()
-                    .map(|_| ())
-            });
+            if !claim_relaunch() {
+                // The deadline already launched the replacement.
+                complete_handoff(watchdog);
+            }
+            launch_before_terminal_exit(watchdog, launch);
+        }
+    }
+    /// Tauri launches a restart's replacement after the Exit callback, then
+    /// its C exit reaches `hold_native_teardown`, which hands off to the
+    /// deadline. Claim that launch now; if the deadline already launched
+    /// one, Tauri must not launch a second, so wait for the deadline.
+    #[cfg(not(windows))]
+    pub fn finish_restart(&self, _app: &tauri::AppHandle) {
+        self.hand_restart_to_tauri();
+    }
+    #[cfg(not(windows))]
+    fn hand_restart_to_tauri(&self) {
+        if self.watchdog.is_some() && RESTART_REQUESTED.load(Ordering::Acquire) && !claim_relaunch()
+        {
+            wait_for_watchdog();
         }
     }
 }
@@ -574,6 +729,145 @@ mod tests {
                 mode
             );
             assert_eq!(status.code(), Some(code), "{mode}");
+        }
+    }
+
+    #[test]
+    fn a_stuck_exit_still_restores_media_and_relaunches_once() {
+        const CHILD: &str = "VOICETYPR_TEST_VAD_FORCED_EXIT";
+        fn step(what: &str) {
+            use std::io::Write;
+            let mut steps = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open("steps")
+                .unwrap();
+            // One write per line: the forced relaunch and restore append side
+            // by side, and a split write interleaves on Windows.
+            steps.write_all(format!("{what}\n").as_bytes()).unwrap();
+        }
+        fn steps() -> String {
+            std::fs::read_to_string("steps").unwrap_or_default()
+        }
+        if let Ok(mode) = std::env::var(CHILD) {
+            extern "C" fn native_destructor() {
+                // A stuck exit must not reach ordinary C teardown.
+                unsafe { libc::_exit(73) };
+            }
+            assert_eq!(unsafe { libc::atexit(native_destructor) }, 0);
+            let late_drain = mode == "late-drain-restart";
+            set_exit_cleanup(ExitCleanup {
+                restore_media: Box::new(move || {
+                    step("media");
+                    // Still restoring when the late drain lands.
+                    while late_drain && !Path::new("drained").exists() {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }),
+                relaunch: Box::new(|| {
+                    step("relaunch");
+                    Ok(())
+                }),
+            });
+            if mode.ends_with("restart") {
+                note_exit_request(Some(tauri::RESTART_EXIT_CODE));
+            }
+            assert!(prepare_watchdog());
+            // A VAD lease held into the exit keeps the deadline armed.
+            let lease = WORKERS.enter().unwrap();
+            assert!(WORKERS.close_admission());
+            let mut quit = QuitDrain {
+                // Forcing starts 1 s in and must be over by 4 s.
+                watchdog: arm_watchdog(Instant::now() + Duration::from_secs(4)),
+            };
+            step("cache");
+            match mode.as_str() {
+                "late-drain-restart" => {
+                    // The lease ends after the deadline began forcing: the
+                    // late drain must neither cancel it nor let Tauri launch
+                    // a second replacement.
+                    while !steps().contains("media") {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    drop(lease);
+                    quit.drain();
+                    // The deadline and its exit barrier survive the drain.
+                    assert!(quit.watchdog.is_some());
+                    step("drain");
+                    std::fs::write("drained", "").unwrap();
+                    restore_media_once();
+                    #[cfg(windows)]
+                    quit.relaunch_before_exit(|| {
+                        step("relaunch");
+                        Ok(())
+                    });
+                    #[cfg(not(windows))]
+                    quit.hand_restart_to_tauri();
+                    quit.finish();
+                    step("relaunch"); // Tauri would launch here.
+                    std::process::exit(0);
+                }
+                "normal-quit" | "normal-restart" => {
+                    // Invariant 5's order, then the stall moves past it.
+                    std::mem::forget(lease);
+                    quit.drain();
+                    step("drain");
+                    restore_media_once();
+                    if mode == "normal-restart" {
+                        #[cfg(windows)]
+                        quit.relaunch_before_exit(|| {
+                            step("relaunch");
+                            Ok(())
+                        });
+                        #[cfg(not(windows))]
+                        quit.hand_restart_to_tauri();
+                        // Tauri launches after the callback, then C exit
+                        // reaches the barrier, which hands off to the deadline.
+                        quit.finish();
+                        step("relaunch");
+                        std::process::exit(0);
+                    }
+                }
+                _ => std::mem::forget(lease),
+            }
+            // The cache clear (or Tauri's cleanup) never returns.
+            loop {
+                std::thread::park();
+            }
+        }
+        for (mode, expected) in [
+            ("stuck-quit", "cache\nmedia\n"),
+            ("stuck-restart", "cache\nrelaunch\nmedia\n"),
+            ("normal-quit", "cache\ndrain\nmedia\n"),
+            ("normal-restart", "cache\ndrain\nmedia\nrelaunch\n"),
+            ("late-drain-restart", "cache\nrelaunch\nmedia\ndrain\n"),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "audio::vad_shadow::tests::a_stuck_exit_still_restores_media_and_relaunches_once",
+                ])
+                .env(CHILD, mode)
+                .env("HOME", home.path())
+                .env("USERPROFILE", home.path())
+                .current_dir(home.path())
+                .spawn()
+                .unwrap();
+            let status = wait_for_child(child, &format!("forced exit ({mode})"));
+            assert_eq!(status.code(), Some(0), "{mode}");
+            let mut got: Vec<String> = std::fs::read_to_string(home.path().join("steps"))
+                .unwrap()
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            let mut want: Vec<String> = expected.lines().map(str::to_owned).collect();
+            if !mode.starts_with("normal") {
+                // The forced relaunch and restore run side by side.
+                got.sort();
+                want.sort();
+            }
+            assert_eq!(got, want, "{mode}");
         }
     }
 
