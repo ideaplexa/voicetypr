@@ -51,7 +51,7 @@ fn handle_toggle_mode_from(
         return;
     }
     if claim == PressClaim::Repeat {
-        if defer_window_stop(app, app_state) {
+        if defer_window_stop(app, app_state, source) {
             return;
         }
         log::info!("Toggle: Ignoring a repeat press inside the toggle window");
@@ -111,6 +111,7 @@ fn handle_toggle_mode_from(
             ) =>
         {
             log::info!("Toggle: Stopping recording via hotkey");
+            note_stop_source(source, generation);
             let app_handle = app.clone();
             tauri::async_runtime::spawn(async move {
                 let recorder_state = app_handle.state::<RecorderState>();
@@ -142,6 +143,14 @@ fn handle_toggle_mode_from(
     }
 }
 
+/// A take the "dictate and send" shortcut stops is a send take, whichever
+/// shortcut started it.
+fn note_stop_source(source: Option<crate::recording::start_source::StartSource>, generation: u64) {
+    if source == Some(crate::recording::start_source::StartSource::SendHotkey) {
+        crate::insertion::send::mark_send_take(generation);
+    }
+}
+
 const TOGGLE_WINDOW: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Why a repeat inside the toggle window with nothing to stop changed nothing:
@@ -164,7 +173,11 @@ fn still_finishing(state: RecordingState) -> bool {
 
 /// A stop pressed inside the toggle window is honoured when the window ends,
 /// against the take it was pressed for and never a newer one.
-pub(crate) fn defer_window_stop(app: &tauri::AppHandle, app_state: &AppState) -> bool {
+pub(crate) fn defer_window_stop(
+    app: &tauri::AppHandle,
+    app_state: &AppState,
+    source: Option<crate::recording::start_source::StartSource>,
+) -> bool {
     let Some(target) = app_state.pending_start.stop_target(app_state) else {
         return false;
     };
@@ -180,12 +193,16 @@ pub(crate) fn defer_window_stop(app: &tauri::AppHandle, app_state: &AppState) ->
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(window_left).await;
-        stop_window_take(&app, &target);
+        stop_window_take(&app, &target, source);
     });
     true
 }
 
-fn stop_window_take(app: &tauri::AppHandle, target: &StopTarget) {
+fn stop_window_take(
+    app: &tauri::AppHandle,
+    target: &StopTarget,
+    source: Option<crate::recording::start_source::StartSource>,
+) {
     let app_state = app.state::<AppState>();
     let target = match app_state.pending_start.resolve_stop(target) {
         ResolvedStop::Take(generation) => generation,
@@ -203,6 +220,7 @@ fn stop_window_take(app: &tauri::AppHandle, target: &StopTarget) {
     {
         return;
     }
+    note_stop_source(source, generation);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let recorder_state = app.state::<RecorderState>();
@@ -830,6 +848,82 @@ mod hold_release_tests;
 
 #[cfg(test)]
 mod tests {
+    mod send_on_stop {
+        use super::super::note_stop_source;
+        use crate::insertion::send::{
+            for_take, mark_send_take, pin_take, SendRequest, SendSkipped,
+        };
+        use crate::recording::start_source::StartSource::{Hotkey, SendHotkey};
+        use crate::writing::ContextHint;
+
+        fn take(generation: u64, app: &str, started_by_send: bool) {
+            let hint = ContextHint {
+                app_name: Some(app.into()),
+                ..ContextHint::default()
+            };
+            pin_take(generation, &hint, vec![]);
+            if started_by_send {
+                mark_send_take(generation);
+            }
+        }
+
+        fn enter(app: &str) -> SendRequest {
+            SendRequest::Enter {
+                app_name: app.into(),
+            }
+        }
+
+        #[test]
+        fn started_and_stopped_with_the_normal_shortcut_never_sends() {
+            take(9_301, "Slack", false);
+            note_stop_source(Some(Hotkey), 9_301);
+            assert_eq!(for_take(9_301), SendRequest::Never);
+        }
+
+        #[test]
+        fn started_normally_and_stopped_with_send_sends() {
+            take(9_302, "Slack", false);
+            note_stop_source(Some(SendHotkey), 9_302);
+            assert_eq!(for_take(9_302), enter("Slack"));
+        }
+
+        #[test]
+        fn started_with_send_and_stopped_normally_still_sends() {
+            take(9_303, "Slack", true);
+            note_stop_source(Some(Hotkey), 9_303);
+            assert_eq!(for_take(9_303), enter("Slack"));
+        }
+
+        #[test]
+        fn started_and_stopped_with_send_sends_once() {
+            take(9_304, "Slack", true);
+            note_stop_source(Some(SendHotkey), 9_304);
+            assert_eq!(for_take(9_304), enter("Slack"));
+            assert_eq!(for_take(9_304), SendRequest::Never);
+        }
+
+        #[test]
+        fn a_send_stop_keeps_the_terminal_and_unknown_app_refusals() {
+            take(9_305, "Terminal", false);
+            note_stop_source(Some(SendHotkey), 9_305);
+            assert_eq!(for_take(9_305), SendRequest::Refused(SendSkipped::Terminal));
+            note_stop_source(Some(SendHotkey), 9_306);
+            assert_eq!(
+                for_take(9_306),
+                SendRequest::Refused(SendSkipped::UnknownApp)
+            );
+        }
+
+        #[test]
+        fn a_send_stop_marks_only_the_take_it_stops() {
+            take(9_307, "Slack", false);
+            take(9_308, "Slack", false);
+            note_stop_source(Some(SendHotkey), 9_308);
+            assert_eq!(for_take(9_307), SendRequest::Never);
+            assert_eq!(for_take(9_308), enter("Slack"));
+        }
+    }
+
     #[test]
     fn a_press_seen_by_both_routes_toggles_once() {
         use super::{PressClaim, PressRoute};
