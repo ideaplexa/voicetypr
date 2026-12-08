@@ -92,7 +92,10 @@ pub async fn get_active_stream_capabilities(
     let provider_engine = provider_engine_from_settings(&active_engine);
     let capabilities = active_model_capabilities(&app, provider_engine).await?;
     let settings = crate::commands::settings::get_settings(app.clone()).await?;
-    let eou_status = if provider_engine == ProviderEngine::Parakeet && cfg!(target_os = "macos") {
+    let eou_status = if provider_engine == ProviderEngine::Parakeet
+        && cfg!(target_os = "macos")
+        && !capabilities.final_only
+    {
         parakeet_manager
             .eou_model_status(&app, DEFAULT_EOU_CHUNK_MS)
             .await

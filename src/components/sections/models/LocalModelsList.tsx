@@ -37,9 +37,9 @@ export function LocalModelsList({
     <div className="divide-y divide-border">
       {models.map(([name, model]) => {
         const displayName = getModelDisplayName(name, { [name]: model });
-        const usable = model.downloaded && !model.requires_setup;
-        const selected = usable && !activeRemoteServer && currentModel === name;
         const progress = downloadProgress[name];
+        const usable = model.downloaded && !model.requires_setup && progress === undefined;
+        const selected = usable && !activeRemoteServer && currentModel === name;
         const bytes = model.size ?? 0;
         const size =
           bytes >= 1024 ** 3
