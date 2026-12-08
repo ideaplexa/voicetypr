@@ -249,6 +249,18 @@ describe("Recording screen", () => {
     );
   });
 
+  it("keeps command-line dictation off until the switch in More is turned on", async () => {
+    render(<RecordingSettings />);
+    const more = screen.getByRole("heading", { name: "More" }).closest("section")!;
+    expect(within(more).getByText("Start from the command line")).toBeInTheDocument();
+    const toggle = within(more).getByTestId("switch-allow-cli-dictation");
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(mockUpdateSettings).toHaveBeenCalledWith({ allow_cli_dictation: true }),
+    );
+  });
+
   it("keeps the compact Sounds summary separate from all per-sound rows in More", () => {
     render(<RecordingSettings />);
     const sounds = screen.getByRole("heading", { name: "Sounds" }).closest("section")!;

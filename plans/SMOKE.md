@@ -465,7 +465,9 @@ Anthropic keys rejected against live endpoints; unreachable custom base URL
 
 Requires a real API key per provider. Each provider is one catalog entry with a
 fixed curated model (OpenAI `gpt-4o-transcribe`, Groq `whisper-large-v3-turbo`,
-Deepgram `nova-3`, Cohere `cohere-transcribe-03-2026`, Soniox `stt-async-v3`).
+Deepgram `nova-3`, Soniox `stt-async-v3`), except Cohere, which offers
+`cohere-transcribe-2.0` (default) and `cohere-transcribe-2.0-nano`; a saved
+`cohere-transcribe-03-2026` runs as `cohere-transcribe-2.0`.
 
 - [ ] 019-S1 For each provider: add API key in Models → provider becomes
       selectable (no longer "Add API Key"); select it → record → transcript

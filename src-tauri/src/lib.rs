@@ -19,6 +19,7 @@ pub mod cli;
 mod cloud_stt;
 mod commands;
 mod context_capture;
+mod dictate_cli;
 mod insertion;
 mod license;
 mod media;
@@ -590,7 +591,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if dictate_cli::app::handle_second_instance(app, &argv) {
+                return;
+            }
             // When a second instance is launched, bring the existing window to focus
             show_main_window(app);
         }))

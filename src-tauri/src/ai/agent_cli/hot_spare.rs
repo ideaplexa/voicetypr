@@ -303,11 +303,12 @@ impl Prepared {
         .unwrap_or_else(|_| Err(MappedAiProviderError::new(AiProviderError::Timeout)));
         // Cleanup shares the request deadline; Drop still owns cleanup on cancellation.
         let child = self.child.as_mut().unwrap();
+        let pgid = child.inner().id();
         let kill_result = child.start_kill();
         if matches!(
             tokio::time::timeout_at(deadline, child.wait()).await,
             Ok(Ok(_))
-        ) && group_kill_is_settled(&kill_result)
+        ) && group_kill_is_settled(&kill_result, pgid)
         {
             child.disarm();
             self.child.take();
