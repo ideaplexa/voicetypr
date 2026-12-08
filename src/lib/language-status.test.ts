@@ -38,9 +38,9 @@ describe("languageNotice", () => {
     expect(notice?.action).toBeNull();
   });
 
-  it("says no model runs here for the language, with nothing to press", () => {
+  it("says Voicetypr has no model here for the language, with nothing to press", () => {
     const notice = languageNotice({ ...status({ status: "unsupported", requested: "ja", used: "en" }, null, "Parakeet V3"), no_local_model: true });
-    expect(notice?.description).toBe("It writes English instead. No model that runs on this Mac can transcribe Japanese.");
+    expect(notice?.description).toBe("It writes English instead. Voicetypr has no model for Japanese on this Mac.");
     expect(notice?.action).toBeNull();
     expect(notice?.download).toBeNull();
   });

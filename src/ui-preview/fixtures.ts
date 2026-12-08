@@ -30,6 +30,8 @@ export type PreviewOptions = {
   fresh?: boolean;
   /** `?switched=1`: choosing German just switched Parakeet V2 to Parakeet V3. */
   engineSwitched?: boolean;
+  /** `?model=`: this downloaded local model is the one in use (default Parakeet V3). */
+  model?: string;
   /** First-week day shown on Home (1-7). */
   day?: number;
   sharingOff?: boolean;
@@ -252,12 +254,13 @@ export type OnboardingPreviewCase = "heard" | "polished" | "downloading" | "down
 export function createFixtures(options: PreviewOptions) {
   // After "Download Large v3 Turbo" from the Japanese notice: it finished and took over.
   const switchedToTurbo = options.onboardingCase === "language-switched";
+  const inUse = demoModels.find((model) => model.name === (switchedToTurbo ? "large-v3-turbo" : options.model));
   const languageUnsupported = options.onboardingCase?.startsWith("language") && !switchedToTurbo;
   const hotkey = options.platform === "macos" ? "Alt+Space" : "Control+Space";
   const settings: AppSettings = {
     hotkey,
-    current_model: options.onboardingCase === "cloud" ? "soniox" : options.onboardingCase === "no-model" ? "" : switchedToTurbo ? "large-v3-turbo" : "parakeet-tdt-0.6b-v3",
-    current_model_engine: options.onboardingCase === "cloud" ? "soniox" : options.onboardingCase === "no-model" || switchedToTurbo ? "whisper" : "parakeet",
+    current_model: options.onboardingCase === "cloud" ? "soniox" : options.onboardingCase === "no-model" ? "" : (inUse?.name ?? "parakeet-tdt-0.6b-v3"),
+    current_model_engine: options.onboardingCase === "cloud" ? "soniox" : options.onboardingCase === "no-model" ? "whisper" : (inUse?.engine ?? "parakeet"),
     speech_language: options.onboardingCase?.startsWith("language") ? "ja" : options.engineSwitched ? "de" : "en",
     spoken_languages: options.engineSwitched ? ["de", "en"] : ["en"],
     theme: options.theme,
@@ -297,8 +300,8 @@ export function createFixtures(options: PreviewOptions) {
               downloaded: options.onboarding !== "promise" && !downloadCase,
             };
       })
-    : switchedToTurbo
-      ? demoModels.map((model) => (model.name === "large-v3-turbo" ? { ...model, downloaded: true } : model))
+    : inUse
+      ? demoModels.map((model) => (model.name === inUse.name ? { ...model, downloaded: true } : model))
       : demoModels;
   const beforeTrial = options.onboarding !== "done" || options.onboardingCase === "no-access";
   const license: LicenseStatus = options.onboardingCase === "expired"
@@ -426,7 +429,7 @@ export function createFixtures(options: PreviewOptions) {
           resolution: { status: "honoured", language: settings.speech_language },
           alternative: null,
           supported: null,
-          source_label: switchedToTurbo ? "Large v3 Turbo" : "Parakeet V3",
+          source_label: inUse?.display_name ?? "Parakeet V3",
           download: null,
           no_local_model: false,
         },

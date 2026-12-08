@@ -61,7 +61,7 @@ export function languageNotice(status: LanguageStatus | null): LanguageNotice | 
     : download
       ? ` ${reasonSentence(download.alternative.label, "alternative", { language: requested, languages: [requested], machine: machineName() })}`
       : status.no_local_model
-        ? ` No model that runs on this ${machineName()} can transcribe ${requested}.`
+        ? ` Voicetypr has no model for ${requested} on this ${machineName()}.`
         : ` Download a model that supports ${requested}.`;
   const sourceName = status.source_label;
   if (status.resolution.status === "unsupported") {

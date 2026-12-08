@@ -116,6 +116,8 @@ export function useEngineSwitch() {
   useEffect(reload, [reload]);
   useTauriEvent<EngineSwitch>("engine-switched", (payload) => show(payload));
   useTauriEvent("model-changed", reload);
+  // Every save says so; a new language voids the last switch (settings.rs), from the tray too.
+  useTauriEvent("settings-changed", reload);
   const dismiss = useCallback(() => {
     show(null);
     void invoke("dismiss_engine_switch").catch((error) =>

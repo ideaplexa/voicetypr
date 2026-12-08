@@ -207,7 +207,7 @@ describe("ModelsSection: a language the selected model can't do", () => {
     expect(screen.queryByTestId("engine-switch-notice")).not.toBeInTheDocument();
   });
 
-  it("offers the router's pick for a language nothing here can do, and has it take over once downloaded", async () => {
+  it("offers the router's pick for a language nothing here can do, asks for the switch before downloading, and shows progress", async () => {
     const turbo = { engine: "whisper" as const, model: "large-v3-turbo", label: "Large v3 Turbo" };
     mockSettings = { ...mockSettings, speech_language: "ja" };
     languageStatus = {
@@ -231,7 +231,7 @@ describe("ModelsSection: a language the selected model can't do", () => {
     expect(screen.getByRole("button", { name: "Downloading Large v3 Turbo · 42%" })).toBeDisabled();
   });
 
-  it("says so when no model here can do the language, with nothing to press", async () => {
+  it("says so when Voicetypr has no model here for the language, with nothing to press", async () => {
     mockSettings = { ...mockSettings, speech_language: "ja" };
     languageStatus = {
       resolution: { status: "unsupported", requested: "ja", used: "en" },
@@ -243,7 +243,7 @@ describe("ModelsSection: a language the selected model can't do", () => {
     };
     renderOn(v3);
     const notice = await screen.findByTestId("language-notice");
-    expect(notice).toHaveTextContent("No model that runs on this Mac can transcribe Japanese.");
+    expect(notice).toHaveTextContent("Voicetypr has no model for Japanese on this Mac.");
     expect(within(notice).queryByRole("button")).not.toBeInTheDocument();
   });
 });

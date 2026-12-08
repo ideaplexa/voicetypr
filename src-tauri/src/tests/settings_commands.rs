@@ -1048,6 +1048,41 @@ mod tests {
     }
 
     #[test]
+    fn a_guarded_model_change_writes_only_its_model_and_language_and_yields_to_newer_choices() {
+        use crate::commands::settings::{GuardedModelChange, Settings};
+        let change = GuardedModelChange {
+            expected: ("parakeet".into(), "parakeet-tdt-0.6b-v3".into()),
+            language: Some("ja".into()),
+            remember: None,
+        };
+        let v3 = ("parakeet".to_string(), "parakeet-tdt-0.6b-v3".to_string());
+        assert!(change.holds(&v3, "ja"));
+        assert!(!change.holds(&v3, "de"));
+        assert!(!change.holds(&("whisper".into(), "large-v3".into()), "ja"));
+
+        // Decided from a snapshot taken while Polish was on; the user turned it off since.
+        let decided = Settings {
+            current_model: "large-v3-turbo".into(),
+            current_model_engine: "whisper".into(),
+            speech_language: "ja".into(),
+            builtin_polish_enabled: Some(true),
+            theme: "light".into(),
+            ..Settings::default()
+        };
+        let stored = Settings {
+            builtin_polish_enabled: Some(false),
+            theme: "dark".into(),
+            ..Settings::default()
+        };
+        let saved = change.applied(decided, stored);
+        assert_eq!(saved.current_model, "large-v3-turbo");
+        assert_eq!(saved.current_model_engine, "whisper");
+        assert_eq!(saved.speech_language, "ja");
+        assert_eq!(saved.builtin_polish_enabled, Some(false));
+        assert_eq!(saved.theme, "dark");
+    }
+
+    #[test]
     fn the_languages_you_speak_always_hold_the_dictation_language_first() {
         use crate::commands::settings::normalize_spoken_languages;
         let spoken = |codes: &[&str]| codes.iter().map(|c| c.to_string()).collect::<Vec<_>>();

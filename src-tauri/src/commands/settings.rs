@@ -765,8 +765,28 @@ async fn sync_running_sharing_server_to_model(
 pub(crate) struct GuardedModelChange {
     /// The engine and model the change was decided from.
     pub expected: (String, String),
+    /// The dictation language it was decided for, when another one voids it.
+    pub language: Option<String>,
     /// The switch to remember for Undo once the model is stored; None forgets the last one.
     pub remember: Option<crate::commands::engine_switch::EngineSwitch>,
+}
+
+impl GuardedModelChange {
+    /// Whether the selection and language it was decided from are still the stored ones.
+    pub(crate) fn holds(&self, selected: &(String, String), language: &str) -> bool {
+        *selected == self.expected && self.language.as_deref().is_none_or(|l| l == language)
+    }
+
+    /// Only the model, its engine and the language come from the change; the rest
+    /// is what is stored now, so a snapshot read before the decision puts nothing back.
+    pub(crate) fn applied(&self, decided: Settings, stored: Settings) -> Settings {
+        Settings {
+            current_model: decided.current_model,
+            current_model_engine: decided.current_model_engine,
+            speech_language: decided.speech_language,
+            ..stored
+        }
+    }
 }
 
 #[tauri::command]
@@ -794,14 +814,14 @@ pub(crate) async fn save_settings_guarded(
 
 async fn save_settings_with(
     app: AppHandle,
-    settings: Settings,
+    mut settings: Settings,
     update_channel_explicit: Option<bool>,
     changed_keys: Option<Vec<String>>,
     guarded: Option<GuardedModelChange>,
 ) -> Result<bool, String> {
     // Switching built-in Polish off takes effect before any other save or check
     // runs, so a dictation that ends meanwhile sends nothing.
-    if settings.builtin_polish_enabled == Some(false) {
+    if guarded.is_none() && settings.builtin_polish_enabled == Some(false) {
         if let Ok(store) = app.store("settings") {
             store.set(crate::ai::builtin::SETTING_KEY, json!(false));
         }
@@ -822,11 +842,18 @@ async fn save_settings_with(
             stored("current_model_engine", defaults.current_model_engine),
             stored("current_model", defaults.current_model),
         );
-        if current != change.expected || crate::commands::speech_language::is_remote(&app).await {
+        let fresh = get_settings(app.clone()).await?;
+        if !change.holds(&current, &fresh.speech_language)
+            || crate::commands::speech_language::is_remote(&app).await
+        {
             return Ok(false);
         }
+        settings = change.applied(settings, fresh);
         remember = change.remember;
     }
+    let old_speech_language = store
+        .get("speech_language")
+        .and_then(|v| v.as_str().map(str::to_owned));
 
     // Check if model, recording mode, onboarding, and pill indicator mode changed
     let old_model = store
@@ -1066,8 +1093,11 @@ async fn save_settings_with(
     persist_generic_settings(&store).await?;
     // The model is stored: a switch made by this save is remembered for Undo, any
     // other model change makes the last one stale.
+    // A new language alone voids it too.
     if old_model != settings.current_model {
         crate::commands::engine_switch::remember(remember);
+    } else if old_speech_language.as_deref() != Some(validated_speech_language) {
+        crate::commands::engine_switch::remember(None);
     }
     crate::trigger::policy::write_recording_keys(&app, next_recording_keys)?;
 

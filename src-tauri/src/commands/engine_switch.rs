@@ -190,12 +190,9 @@ pub async fn set_speech_language(
     language: String,
 ) -> Result<Option<EngineSwitch>, String> {
     let language = crate::whisper::languages::validate_language(Some(&language)).to_string();
-    *awaited() = None;
     let settings = super::settings::get_settings(app.clone()).await?;
     if language != settings.speech_language {
         *language_before() = Some((language.clone(), settings.speech_language.clone()));
-        // A switch made for the previous language no longer applies.
-        *last_switch() = None;
     }
     let expected = (
         settings.current_model_engine.clone(),
@@ -228,6 +225,7 @@ pub async fn set_speech_language(
     }
     let change = super::settings::GuardedModelChange {
         expected: expected.clone(),
+        language: Some(settings.speech_language.clone()),
         remember: switch.clone(),
     };
     if !save_guarded(&app, next, change).await? {
@@ -342,6 +340,7 @@ async fn switch_to_downloaded(
     next.current_model_engine = switch.to.engine.clone();
     let change = super::settings::GuardedModelChange {
         expected: selected,
+        language: Some(awaited.language),
         remember: Some(switch.clone()),
     };
     if !save_guarded(app, next, change).await? {
@@ -393,11 +392,10 @@ pub async fn undo_engine_switch(app: AppHandle) -> Result<EngineSwitch, String> 
     let mut next = super::settings::get_settings(app.clone()).await?;
     next.current_model = switch.from.model.clone();
     next.current_model_engine = switch.from.engine.clone();
-    if next.speech_language == switch.language {
-        next.speech_language = switch.from_language.clone();
-    }
+    next.speech_language = switch.from_language.clone();
     let change = super::settings::GuardedModelChange {
         expected: (switch.to.engine.clone(), switch.to.model.clone()),
+        language: Some(switch.language.clone()),
         remember: None,
     };
     match super::settings::save_settings_guarded(app.clone(), next, change).await {
