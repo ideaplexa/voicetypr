@@ -136,7 +136,7 @@ pub(super) fn spawn_deferred_clipboard_restore(generation: u64) {
 
 pub(super) fn insert(
     mut clipboard: Clipboard,
-    mut paste: impl FnMut() -> PasteOutcome,
+    mut paste: impl FnMut() -> Result<PasteOutcome, HeldReason>,
     text: String,
     keep_transcription_in_clipboard: bool,
     current: impl Fn() -> Result<(), String>,
