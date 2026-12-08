@@ -99,10 +99,28 @@ const DEEPGRAM_MODELS: &[CloudSttModel] = &[
     },
 ];
 
-const COHERE_MODELS: &[CloudSttModel] = &[CloudSttModel {
-    id: "cohere-transcribe-03-2026",
-    display_name: "Cohere Transcribe",
-}];
+const COHERE_MODELS: &[CloudSttModel] = &[
+    CloudSttModel {
+        id: "cohere-transcribe-2.0",
+        display_name: "Cohere Transcribe 2",
+    },
+    CloudSttModel {
+        id: "cohere-transcribe-2.0-nano",
+        display_name: "Cohere Transcribe 2 Nano",
+    },
+];
+
+/// Saved API model ids that now run as their successor. Soniox retired v5;
+/// Cohere recommends Transcribe 2 over its first-generation model, which was
+/// the only Cohere entry this app offered (docs.cohere.com/docs/transcribe).
+const MODEL_SUCCESSORS: &[(CloudProvider, &str, &str)] = &[
+    (CloudProvider::Soniox, "stt-async-v5", "stt-async-v6"),
+    (
+        CloudProvider::Cohere,
+        "cohere-transcribe-03-2026",
+        "cohere-transcribe-2.0",
+    ),
+];
 
 impl CloudProvider {
     /// Catalog order: all curated providers.
@@ -164,14 +182,19 @@ impl CloudProvider {
         &self.available_models()[0]
     }
 
-    /// Catalog lookup, accepting the retired Soniox v5 id as a v6 alias.
-    /// Returning the canonical entry also makes stale settings saves write v6.
+    /// The catalog id a superseded saved id now runs as.
+    fn successor(self, model_id: &str) -> Option<&'static str> {
+        MODEL_SUCCESSORS
+            .iter()
+            .find(|(provider, old, _)| *provider == self && *old == model_id)
+            .map(|(_, _, new)| *new)
+    }
+
+    /// Catalog lookup, accepting a superseded id as an alias of its successor.
+    /// Returning the canonical entry also makes stale settings saves write it.
     pub fn model_by_id(self, model_id: &str) -> Option<&'static CloudSttModel> {
-        let model_id = if self == Self::Soniox && model_id == "stt-async-v5" {
-            "stt-async-v6"
-        } else {
-            model_id
-        };
+        let model_id = model_id.trim();
+        let model_id = self.successor(model_id).unwrap_or(model_id);
         self.available_models()
             .iter()
             .find(|model| model.id == model_id)
@@ -197,12 +220,14 @@ impl CloudProvider {
     }
 
     /// Soniox has one API model. Report its executed id, not the caller's
-    /// provider shorthand or retired alias; other providers retain their ids.
+    /// provider shorthand or superseded alias; other providers report the
+    /// catalog id a pinned model runs as, and keep their shorthand otherwise.
     pub fn canonical_model_id(self, requested: &str) -> &str {
         if self == Self::Soniox {
             self.resolve_model_id(Some(requested))
         } else {
-            requested
+            self.model_by_id(requested)
+                .map_or(requested, |model| model.id)
         }
     }
 
@@ -372,19 +397,25 @@ fn read_stored_cloud_stt_model_id<R: tauri::Runtime>(
     stored_models_by_provider(&store).get(provider_id).cloned()
 }
 
-/// Migrate only the selected API model, never historical transcription records.
-/// Provider selections (`current_model` / engine) remain the stable id `soniox`.
-pub(crate) fn migrate_soniox_model<R: tauri::Runtime>(store: &tauri_plugin_store::Store<R>) {
+/// Migrate only the selected API models, never historical transcription records.
+/// Provider selections (`current_model` / engine) remain the stable provider ids.
+pub(crate) fn migrate_superseded_models<R: tauri::Runtime>(store: &tauri_plugin_store::Store<R>) {
     let Some(mut models) = store.get(CLOUD_STT_MODELS_BY_PROVIDER_KEY) else {
         return;
     };
-    if models
-        .get("soniox")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        == Some("stt-async-v5")
-    {
-        models["soniox"] = serde_json::json!("stt-async-v6");
+    let mut changed = false;
+    for (provider, old, new) in MODEL_SUCCESSORS {
+        if models
+            .get(provider.id())
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            == Some(*old)
+        {
+            models[provider.id()] = serde_json::json!(new);
+            changed = true;
+        }
+    }
+    if changed {
         store.set(CLOUD_STT_MODELS_BY_PROVIDER_KEY, models);
     }
 }
@@ -409,6 +440,77 @@ mod tests {
             soniox.model_by_id("stt-async-v6")
         );
         assert!(CloudProvider::Openai.model_by_id("stt-async-v5").is_none());
+    }
+
+    #[test]
+    fn a_saved_first_generation_cohere_model_runs_as_transcribe_2() {
+        let cohere = CloudProvider::Cohere;
+        assert_eq!(cohere.resolve_model_id(None), "cohere-transcribe-2.0");
+        for saved in ["cohere-transcribe-03-2026", " cohere-transcribe-03-2026 "] {
+            assert_eq!(
+                cohere.resolve_model_id(Some(saved)),
+                "cohere-transcribe-2.0"
+            );
+        }
+        assert_eq!(
+            cohere.resolve_model_id(Some("cohere-transcribe-2.0-nano")),
+            "cohere-transcribe-2.0-nano",
+            "Nano is a choice of its own, not an alias"
+        );
+        assert_eq!(
+            cohere.execution_model_id("cohere-transcribe-03-2026", || "cohere-transcribe-2.0-nano"),
+            "cohere-transcribe-2.0",
+            "a request pinned to the old id runs Transcribe 2"
+        );
+        assert_eq!(
+            cohere.execution_model_id(" cohere-transcribe-2.0-nano ", || "cohere-transcribe-2.0"),
+            "cohere-transcribe-2.0-nano",
+            "a pinned Nano runs Nano, not the saved model"
+        );
+        assert_eq!(
+            cohere.execution_model_id("cohere", || "cohere-transcribe-2.0-nano"),
+            "cohere-transcribe-2.0-nano"
+        );
+        assert_eq!(
+            cohere.canonical_model_id("cohere-transcribe-03-2026"),
+            "cohere-transcribe-2.0",
+            "a pinned old id is reported as the model that ran"
+        );
+        assert_eq!(cohere.canonical_model_id("cohere"), "cohere");
+        assert!(CloudProvider::Deepgram
+            .model_by_id("cohere-transcribe-03-2026")
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn settings_save_moves_a_saved_cohere_model_to_transcribe_2_and_keeps_nano() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::default().build())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        for (saved, expected) in [
+            ("cohere-transcribe-03-2026", "cohere-transcribe-2.0"),
+            ("cohere-transcribe-2.0-nano", "cohere-transcribe-2.0-nano"),
+        ] {
+            let path = dir.path().join(format!("settings-{expected}"));
+            let store = tauri_plugin_store::StoreBuilder::new(app.handle(), &path)
+                .build()
+                .unwrap();
+            store.set(
+                CLOUD_STT_MODELS_BY_PROVIDER_KEY,
+                serde_json::json!({ "cohere": saved, "soniox": "stt-async-v5" }),
+            );
+            crate::commands::settings::persist_generic_settings(&store)
+                .await
+                .unwrap();
+            let written: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            assert_eq!(
+                written[CLOUD_STT_MODELS_BY_PROVIDER_KEY],
+                serde_json::json!({ "cohere": expected, "soniox": "stt-async-v6" })
+            );
+        }
     }
 
     #[test]
@@ -581,7 +683,10 @@ mod tests {
                 .iter()
                 .map(|m| (m.id, m.display_name))
                 .collect::<Vec<_>>(),
-            vec![("cohere-transcribe-03-2026", "Cohere Transcribe")]
+            vec![
+                ("cohere-transcribe-2.0", "Cohere Transcribe 2"),
+                ("cohere-transcribe-2.0-nano", "Cohere Transcribe 2 Nano"),
+            ]
         );
     }
 

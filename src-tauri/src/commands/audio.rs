@@ -2318,11 +2318,11 @@ fn plan_desktop_writing_success(
 }
 
 fn resolve_transcription_task_for_audio(
-    app: &AppHandle,
+    uses_personal_dictation: bool,
     legacy_translate_to_english: bool,
     stored_transcription_task: Option<&str>,
 ) -> Result<String, String> {
-    if crate::writing::effective_personal_dictation_mode(app)? {
+    if uses_personal_dictation {
         Ok(TRANSCRIPTION_TASK_TRANSCRIBE.to_string())
     } else {
         Ok(normalize_transcription_task(
@@ -6544,12 +6544,17 @@ pub(crate) async fn stop_take(
                 .to_string(),
         )
     };
-    let transcription_task =
-        resolve_transcription_task_for_audio(&app, false, Some(config.transcription_task.as_str()))
-            .inspect_err(|_| {
-                dictation_telemetry.facts.outcome =
-                    crate::product_analytics::DictationOutcome::Failed;
-            })?;
+    let transcription_task = crate::writing::effective_personal_dictation_mode(&app)
+        .and_then(|personal| {
+            resolve_transcription_task_for_audio(
+                personal,
+                false,
+                Some(config.transcription_task.as_str()),
+            )
+        })
+        .inspect_err(|_| {
+            dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Failed;
+        })?;
     let translate_to_english = task_uses_translate_to_english(&transcription_task);
 
     let engine_label = engine_selection.engine_name().to_string();
@@ -7316,7 +7321,7 @@ pub(crate) async fn stop_take(
                                 dictation_telemetry.facts.paste = crate::product_analytics::DictationPaste::Failed;
                                 log::error!("Failed to insert text: {}", e);
                                 crate::telemetry::capture_error("paste_failed", crate::telemetry::ErrorContext { generation: Some(task_generation), ..Default::default() });
-                                crate::outcome::present(&app_for_process, crate::outcome::Scope::take(task_generation), if e.contains("accessibility") || e.contains("permission") {
+                                crate::outcome::present(&app_for_process, crate::outcome::Scope::take(task_generation), if crate::commands::text::needs_accessibility(&e) {
                                     crate::outcome::Outcome::Refused(crate::outcome::Refusal::AccessibilityOff)
                                 } else {
                                     crate::outcome::Outcome::Unreported(crate::outcome::Unreported::InsertFailed)
@@ -8300,7 +8305,7 @@ pub(crate) async fn transcribe_upload_audio(
         .get("transcription_task")
         .and_then(|v| v.as_str().map(|s| s.to_string()));
     let transcription_task = resolve_transcription_task_for_audio(
-        app,
+        crate::writing::job_personal_dictation_mode(app, retry_generation.map(TakeId::new))?,
         legacy_translate_to_english,
         stored_transcription_task.as_deref(),
     )?;
