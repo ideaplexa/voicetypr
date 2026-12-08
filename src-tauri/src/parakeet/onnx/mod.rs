@@ -18,6 +18,11 @@ pub static LOCAL_MODEL_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_
 pub static MODEL_OPERATION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub mod session;
+#[cfg_attr(
+    not(all(target_os = "windows", target_arch = "x86_64")),
+    allow(dead_code)
+)]
+pub mod threads;
 
 #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
 pub(crate) fn selected_model_matches(

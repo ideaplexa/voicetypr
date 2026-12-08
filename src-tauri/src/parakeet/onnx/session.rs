@@ -64,12 +64,9 @@ fn build_model(directory: &Path) -> Result<TdtModel, String> {
         }
     }
     super::runtime::initialize().map_err(str::to_owned)?;
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |count| count.get())
-        .min(4);
     let config = ExecutionConfig::new()
         .with_execution_provider(ExecutionProvider::Cpu)
-        .with_intra_threads(threads)
+        .with_intra_threads(super::threads::for_new_session())
         .with_inter_threads(1);
     ParakeetTDT::from_pretrained(directory, Some(config))
         .map(TdtModel)

@@ -142,6 +142,10 @@ struct TranscribeArgs {
     /// Override the app's speech_language setting for this transcription run.
     #[arg(long)]
     language: Option<String>,
+    /// Measurement only: intra-op threads for the Windows Parakeet ONNX session in this
+    /// run. Each JSON result records the count used as "onnx_intra_threads".
+    #[arg(long, value_parser = clap::value_parser!(u16).range(1..=64))]
+    onnx_threads: Option<u16>,
     /// Override Whisper audio context for this transcription run. Only applies when present.
     #[arg(long)]
     audio_ctx: Option<i32>,
@@ -647,6 +651,10 @@ async fn run_transcribe(
         }
     };
 
+    if let Some(threads) = args.onnx_threads {
+        crate::parakeet::onnx::threads::set_cli_override(threads.into());
+    }
+
     if args.also_file.is_empty() {
         let payload = transcribe_one(app, &args, &target, &args.file).await?;
         if args.json {
@@ -716,7 +724,11 @@ async fn transcribe_one(
                 args.speed_mode,
             )
             .await?;
-            json!({ "text": t.text, "words": t.words, "metadata": t.metadata, "model": model, "engine": engine })
+            let mut payload = json!({ "text": t.text, "words": t.words, "metadata": t.metadata, "model": model, "engine": engine });
+            if let Some(threads) = crate::parakeet::onnx::threads::used() {
+                payload["onnx_intra_threads"] = json!(threads);
+            }
+            payload
         }
     })
 }
