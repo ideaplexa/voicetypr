@@ -1,6 +1,6 @@
 //! Recording-owned CLI warmup. No transcript is retained or sent during warmup.
 use std::future::Future;
-use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tauri::AppHandle;
 use tauri_plugin_store::StoreExt;
@@ -10,57 +10,70 @@ use crate::ai::agent_cli::{hot_spare_generation, invalidate_hot_spare, warm_hot_
 use crate::ai::contract::AiPolishRequest;
 use crate::ai::providers::PROVIDER_CLAUDE_CODE;
 
-struct Recording {
-    generation: u64,
+/// One take's Polish lifecycle, kept on that take's record in the dictation
+/// queue: a newer take never cancels an older take's Polish.
+pub(crate) struct PolishLifecycle {
     cancellation: CancellationToken,
     prefetch_cancellation: CancellationToken,
     last_request: Option<(u64, AiPolishRequest)>,
 }
 
-static RECORDING: LazyLock<Mutex<Option<Recording>>> = LazyLock::new(|| Mutex::new(None));
+impl Drop for PolishLifecycle {
+    fn drop(&mut self) {
+        self.cancellation.cancel();
+        self.prefetch_cancellation.cancel();
+    }
+}
+
+/// The most recently begun lifecycle, which settings changes invalidate.
+static LATEST: AtomicU64 = AtomicU64::new(0);
+
+fn with_lifecycle<T>(generation: u64, work: impl FnOnce(&mut PolishLifecycle) -> T) -> Option<T> {
+    crate::recording::queue::with_record(generation, |record| record.polish.as_mut().map(work))
+        .flatten()
+}
 tokio::task_local! {
     static POLISH_GENERATION: (u64, u64);
     static FILE_POLISH: CancellationToken;
 }
 
+/// The take begins with its own lifecycle. Takes that never stopped leave the
+/// queue here, and their Polish with them.
 pub(crate) fn begin_recording(generation: u64) {
-    if let Ok(mut recording) = RECORDING.lock() {
-        if let Some(previous) = recording.take() {
-            previous.cancellation.cancel();
-            previous.prefetch_cancellation.cancel();
-        }
-        *recording = Some(Recording {
-            generation,
+    crate::recording::queue::begin(generation);
+    crate::recording::queue::with_record(generation, |record| {
+        record.polish = Some(PolishLifecycle {
             cancellation: CancellationToken::new(),
             prefetch_cancellation: CancellationToken::new(),
             last_request: None,
         });
-    }
+    });
+    LATEST.store(generation, Ordering::SeqCst);
 }
 
+/// Cancel the newest take's Polish (the ordinary cancel).
 pub(crate) fn cancel_recording() {
-    crate::context_capture::cancel();
-    if let Ok(mut recording) = RECORDING.lock() {
-        if let Some(recording) = recording.take() {
-            recording.cancellation.cancel();
-            recording.prefetch_cancellation.cancel();
-        }
-    }
+    cancel_take(LATEST.load(Ordering::SeqCst));
+}
+
+/// Cancel one take's Polish and context, never another take's.
+pub(crate) fn cancel_take(generation: u64) {
+    crate::context_capture::cancel(generation);
+    let lifecycle =
+        crate::recording::queue::with_record(generation, |record| record.polish.take()).flatten();
+    drop(lifecycle);
     invalidate_hot_spare();
 }
 
 pub(crate) fn invalidate() {
-    crate::context_capture::cancel();
+    let generation = LATEST.load(Ordering::SeqCst);
+    crate::context_capture::cancel(generation);
     // Serialize against remembering a request and queuing replacement warmup.
-    if let Ok(mut recording) = RECORDING.lock() {
-        invalidate_hot_spare();
-        if let Some(recording) = recording.as_mut() {
-            recording.last_request = None;
-            recording.prefetch_cancellation.cancel();
-        }
-    } else {
-        invalidate_hot_spare();
-    }
+    invalidate_hot_spare();
+    with_lifecycle(generation, |recording| {
+        recording.last_request = None;
+        recording.prefetch_cancellation.cancel();
+    });
 }
 
 pub(crate) async fn recording_polish<F: Future>(generation: u64, future: F) -> F::Output {
@@ -70,11 +83,9 @@ pub(crate) async fn recording_polish<F: Future>(generation: u64, future: F) -> F
     }
     // Once formatting starts, initial warmup must not compete with polish or
     // delivery. A spare already installed remains available for consumption.
-    if let Ok(recording) = RECORDING.lock() {
-        if let Some(recording) = recording.as_ref().filter(|r| r.generation == generation) {
-            recording.prefetch_cancellation.cancel();
-        }
-    }
+    with_lifecycle(generation, |recording| {
+        recording.prefetch_cancellation.cancel()
+    });
     POLISH_GENERATION
         .scope(
             (generation, hot_spare_generation()),
@@ -98,14 +109,11 @@ pub(crate) fn polish_cancellation() -> CancellationToken {
     let Ok(generation) = POLISH_GENERATION.try_with(|scope| scope.0) else {
         return CancellationToken::new();
     };
-    if let Ok(recording) = RECORDING.lock() {
-        if let Some(recording) = recording.as_ref().filter(|r| r.generation == generation) {
-            return recording.cancellation.clone();
-        }
-    }
-    let cancelled = CancellationToken::new();
-    cancelled.cancel();
-    cancelled
+    with_lifecycle(generation, |recording| recording.cancellation.clone()).unwrap_or_else(|| {
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        cancelled
+    })
 }
 
 pub(crate) fn remember_request(request: &AiPolishRequest) {
@@ -115,8 +123,8 @@ pub(crate) fn remember_request(request: &AiPolishRequest) {
     let Ok((generation, epoch)) = POLISH_GENERATION.try_with(|scope| *scope) else {
         return;
     };
-    if let Ok(mut recording) = RECORDING.lock() {
-        if let Some(recording) = recording.as_mut().filter(|r| r.generation == generation) {
+    with_lifecycle(generation, |recording| {
+        {
             if warm_is_current(
                 recording.cancellation.is_cancelled(),
                 epoch,
@@ -139,7 +147,7 @@ pub(crate) fn remember_request(request: &AiPolishRequest) {
                 ));
             }
         }
-    }
+    });
 }
 
 fn eligible(enabled: bool, provider: &str, ready: bool) -> bool {
@@ -204,32 +212,23 @@ fn take_replenishment(
     if succeeded != Some(true) || stale {
         return None;
     }
-    let mut recording = RECORDING.lock().ok()?;
-    let recording = recording.as_mut().filter(|r| r.generation == generation)?;
-    if recording.cancellation.is_cancelled() {
-        return None;
-    }
-    let (epoch, request) = recording.last_request.take()?;
-    Some((epoch, request, recording.cancellation.clone()))
+    with_lifecycle(generation, |recording| {
+        if recording.cancellation.is_cancelled() {
+            return None;
+        }
+        let (epoch, request) = recording.last_request.take()?;
+        Some((epoch, request, recording.cancellation.clone()))
+    })
+    .flatten()
 }
 
 pub(crate) async fn prefetch(app: AppHandle, expected_generation: u64) {
     // Snapshot the runtime barrier before reading settings or awaiting anything.
     let epoch = hot_spare_generation();
-    let (generation, cancellation) = {
-        let Ok(recording) = RECORDING.lock() else {
-            return;
-        };
-        let Some(recording) = recording
-            .as_ref()
-            .filter(|r| r.generation == expected_generation)
-        else {
-            return;
-        };
-        (
-            recording.generation,
-            recording.prefetch_cancellation.clone(),
-        )
+    let Some((generation, cancellation)) = with_lifecycle(expected_generation, |recording| {
+        (expected_generation, recording.prefetch_cancellation.clone())
+    }) else {
+        return;
     };
     let Ok(ai) = super::ai::get_ai_settings(app.clone()).await else {
         return;

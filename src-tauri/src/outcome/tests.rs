@@ -19,9 +19,10 @@ fn name(outcome: &Outcome) -> &'static str {
         Outcome::Live(_) => "live",
         Outcome::ActionFailed(_) => "action_failed",
         Outcome::Unreported(_) => "unreported",
+        Outcome::Held(_) => "held",
     }
 }
-const VARIANTS: [&str; 13] = [
+const VARIANTS: [&str; 14] = [
     "ignored",
     "refused",
     "start_failed",
@@ -35,6 +36,7 @@ const VARIANTS: [&str; 13] = [
     "live",
     "action_failed",
     "unreported",
+    "held",
 ];
 
 fn recovery() -> crate::recording::kept::Recovery {
@@ -70,6 +72,23 @@ fn golden() -> Vec<(Outcome, Vec<(&'static str, Value)>)> {
         (
             Outcome::Ignored(Ignored::SecureInput),
             notice("secure_input"),
+        ),
+        (
+            Outcome::Ignored(Ignored::QueueFull { unfinished: 5 }),
+            vec![("queue-full", json!({ "unfinished": 5 }))],
+        ),
+        (
+            Outcome::Held(Held {
+                reason: crate::recording::queue::HeldReason::WindowClosed,
+            }),
+            vec![(
+                "dictation-held",
+                json!({
+                    "generation": 7,
+                    "reason": "window_closed",
+                    "app": { "name": "", "icon_key": null },
+                }),
+            )],
         ),
         (
             Outcome::Refused(Refusal::LicenseCheckFailed),
@@ -358,6 +377,8 @@ fn pill_payloads_carry_only_closed_keys() {
         "expires_in_ms",
         "retry_ready",
         "retry_failed",
+        "unfinished",
+        "app",
     ];
     for (outcome, _) in golden() {
         for (_, payload) in pill_events(Scope::take(7), &outcome) {
@@ -503,6 +524,37 @@ fn a_failure_whose_recording_was_kept_has_no_second_notice() {
         Some(7),
         |_| true
     ));
+}
+
+/// The dictation queue (MOI-1284) at its shipped limit of 1: a refused start
+/// presents exactly #270's still-finishing press, with the pill on and off.
+#[test]
+fn at_the_shipped_limit_a_refused_start_is_exactly_the_still_finishing_press() {
+    use crate::recording::queue::{refusal, SHIPPED_LIMIT};
+    for pill_off in [false, true] {
+        let ours =
+            super::wire::finishing_press(Outcome::Ignored(refusal(SHIPPED_LIMIT, 1)), || pill_off);
+        let theirs =
+            super::wire::finishing_press(Outcome::Ignored(Ignored::StillFinishing), || pill_off);
+        assert_eq!(
+            format!("{ours:?}"),
+            format!("{theirs:?}"),
+            "pill off: {pill_off}"
+        );
+        assert_eq!(
+            pill_events(Scope::take(7), &ours)
+                .iter()
+                .map(|(e, p)| (*e, p.to_string()))
+                .collect::<Vec<_>>(),
+            pill_events(Scope::take(7), &theirs)
+                .iter()
+                .map(|(e, p)| (*e, p.to_string()))
+                .collect::<Vec<_>>(),
+            "pill off: {pill_off}"
+        );
+    }
+    // Only a raised limit shows the queue's own card.
+    assert_eq!(refusal(5, 5), Ignored::QueueFull { unfinished: 5 });
 }
 
 #[test]

@@ -23,6 +23,7 @@ import { useCloudProviders } from "./models/useCloudProviders";
 import { useRemoteServers } from "./models/useRemoteServers";
 import { useSpokenLanguage } from "./models/useSpokenLanguage";
 import { languageNotice, useLanguageStatus } from "@/lib/language-status";
+import { engineSwitchNotice, useEngineSwitch } from "@/lib/engine-switch";
 
 export function ModelsSection({
   sourceFilter: controlledSourceFilter,
@@ -46,6 +47,8 @@ export function ModelsSection({
   const remotes = useRemoteServers();
   const language = useSpokenLanguage(selectedModel?.supported_languages ?? undefined);
   const languageStatus = useLanguageStatus();
+  const engineSwitch = useEngineSwitch();
+  const [undoProblem, setUndoProblem] = useState<string | null>(null);
   const cloud = useCloudProviders({
     onSelect,
     refreshModels,
@@ -115,16 +118,59 @@ export function ModelsSection({
       : getModelDisplayName(currentModel, Object.fromEntries(models)) ||
         (currentModel ? humanizeModelId(currentModel) : "No model selected");
   const activeSourceFamily = sourceCards.find((source) => source.value === trackedSource)?.label;
+  // On a local model every language is offered: picking one this model can't do
+  // switches to a downloaded model that can (with Undo), or offers the download.
+  const onDevice =
+    !remotes.activeRemoteServer && (language.currentEngine === "whisper" || language.currentEngine === "parakeet");
+  const pickerLanguages = onDevice ? undefined : (languageStatus?.supported ?? language.supportedLanguages);
+  const shownSwitch =
+    engineSwitch.change && engineSwitch.change.to.model === language.currentModelName
+      ? engineSwitch.change
+      : null;
+  const switchNotice = undoProblem
+    ? { title: "Couldn't go back", description: undoProblem, canUndo: false }
+    : shownSwitch
+      ? { ...engineSwitchNotice(shownSwitch, language.spokenLanguages), canUndo: true }
+      : null;
+  const notice = languageNotice(languageStatus);
+  const noticeDownload = notice?.download?.alternative.model;
+  const languageDownloadProgress =
+    noticeDownload === undefined ? null : (downloadProgress[noticeDownload] ?? null);
   const selectedOptions = (
     <ModelOptions
       engine={language.currentEngine}
       modelName={language.currentModelName}
       languageValue={language.languageValue}
       isEnglishOnlyModel={language.isEnglishOnlyModel}
-      supportedLanguages={languageStatus?.supported ?? language.supportedLanguages}
-      onLanguageChange={language.handleLanguageChange}
-      languageNotice={languageNotice(languageStatus)}
+      offersEveryLanguage={onDevice}
+      supportedLanguages={pickerLanguages}
+      onLanguageChange={
+        onDevice
+          ? (value) =>
+              void language.chooseLanguageOnDevice(value).then(() => {
+                setUndoProblem(null);
+                // The backend's switch, not this answer: a newer choice may have voided it.
+                engineSwitch.reload();
+              })
+          : language.handleLanguageChange
+      }
+      languageNotice={notice}
       onUseAlternative={(alternative) => selectModel(alternative.model)}
+      onDownloadForLanguage={(alternative) =>
+        void language.awaitDownload(alternative).then(() => onDownload(alternative.model))
+      }
+      languageDownloadProgress={languageDownloadProgress}
+      engineSwitch={switchNotice}
+      onUndoEngineSwitch={() =>
+        void language.undoEngineSwitch().then((problem) => {
+          engineSwitch.show(null);
+          setUndoProblem(problem);
+        })
+      }
+      onDismissEngineSwitch={() => {
+        setUndoProblem(null);
+        engineSwitch.dismiss();
+      }}
     />
   );
   function selectModel(name: string) {

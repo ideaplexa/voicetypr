@@ -149,13 +149,13 @@ pub fn warm_ai_key_cache_from_secure_store(app: &tauri::AppHandle) {
             match secure_store::secure_get(app, &key_name) {
                 Ok(Some(value)) => {
                     cache.insert(key_name.to_string(), value);
-                    log::info!("Warmed API key cache from secure store: {}", key_name);
+                    log::info!("Warmed an API key from secure store");
                 }
                 Ok(None) => {
-                    log::debug!("No key in secure store for: {}", key_name);
+                    log::debug!("An API key is not in secure store");
                 }
                 Err(e) => {
-                    log::warn!("Failed to read '{}' from secure store: {}", key_name, e);
+                    log::warn!("Failed to read an API key from secure store: {}", e);
                 }
             }
         }
@@ -170,19 +170,13 @@ pub fn warm_ai_key_cache_from_secure_store(app: &tauri::AppHandle) {
                     match secure_store::secure_get(app, &key_name) {
                         Ok(Some(value)) => {
                             cache.insert(key_name.clone(), value);
-                            log::info!(
-                                "Warmed selected provider API key cache from secure store: {}",
-                                key_name
-                            );
+                            log::info!("Warmed the selected provider's API key from secure store");
                         }
                         Ok(None) => {
-                            log::debug!(
-                                "No selected provider key in secure store for: {}",
-                                key_name
-                            );
+                            log::debug!("The selected provider's API key is not in secure store");
                         }
                         Err(e) => {
-                            log::warn!("Failed to read '{}' from secure store: {}", key_name, e);
+                            log::warn!("Failed to read an API key from secure store: {}", e);
                         }
                     }
                 }

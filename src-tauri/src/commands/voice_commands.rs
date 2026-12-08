@@ -57,7 +57,9 @@ pub(crate) async fn run(
         let app = worker_app;
         let current = || {
             if super::audio::delivery_aborted(
-                app.state::<crate::AppState>().is_cancellation_requested(),
+                app.state::<crate::AppState>()
+                    .cancellation_for(generation)
+                    .is_cancelled(),
                 generation,
             ) {
                 return Err("Dictation discarded".to_string());

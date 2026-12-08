@@ -8,9 +8,10 @@ fn with_current<R: RecordingRuntime, T>(
     work: impl FnOnce(&mut Store) -> T,
 ) -> Option<T> {
     let state = app.state::<crate::AppState>();
+    // The retry's own question (is its result still wanted), not "is it newest".
     state
         .pending_start
-        .with_current(generation, || {
+        .with_live(generation, || {
             // publication -> Store -> feedback. Also exclude shutdown detachment
             // until the final state/card write completes; no I/O await/UI hop.
             let mut store = STORE.lock().unwrap_or_else(|e| e.into_inner());
@@ -27,7 +28,10 @@ pub(super) fn publish<R: RecordingRuntime, T>(
     with_current(app, generation, |store| {
         #[cfg(test)]
         super::lifecycle_tests::before_idle(app);
-        crate::update_recording_state(app, crate::RecordingState::Idle, None);
+        // Only the newest take owns the recording state.
+        if !audio::recording_generation_is_stale(generation) {
+            crate::update_recording_state(app, crate::RecordingState::Idle, None);
+        }
         settle(store)
     })
 }
