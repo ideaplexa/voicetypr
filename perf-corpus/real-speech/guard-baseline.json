@@ -8,6 +8,7 @@
         "de/1666/whisper:large-v3-turbo:changed_content",
         "de/1672/parakeet:nemotron-multilingual-1120ms:changed_content",
         "de/1672/parakeet:parakeet-tdt-0.6b-v3:changed_content",
+        "de/1684/parakeet:parakeet-tdt-0.6b-v3:changed_content",
         "de/1692/parakeet:nemotron-multilingual-1120ms:changed_content",
         "de/1692/parakeet:parakeet-tdt-0.6b-v3:changed_content",
         "de/1692/whisper:large-v3-turbo:changed_content",
@@ -125,7 +126,7 @@
         "de/2003/parakeet:parakeet-tdt-0.6b-v3:changed_content",
         "de/2005/parakeet:nemotron-multilingual-1120ms:answered"
       ],
-      "hit": 122,
+      "hit": 123,
       "of": 258
     },
     "language_full": {
@@ -389,6 +390,7 @@
         "es/1702/parakeet:parakeet-tdt-0.6b-v3:changed_content",
         "es/1702/whisper:large-v3:changed_content",
         "es/1702/whisper:large-v3-turbo:changed_content",
+        "es/1705/parakeet:parakeet-tdt-0.6b-v3:changed_content",
         "es/1710/parakeet:parakeet-tdt-0.6b-v3:changed_language",
         "es/1733/parakeet:parakeet-tdt-0.6b-v3:changed_content",
         "es/1733/whisper:large-v3-turbo:changed_number",
@@ -458,13 +460,15 @@
         "es/1974/parakeet:parakeet-tdt-0.6b-v3:changed_content",
         "es/1974/whisper:large-v3:changed_content",
         "es/1974/whisper:large-v3-turbo:changed_content",
+        "es/1977/whisper:large-v3:changed_content",
+        "es/1977/whisper:large-v3-turbo:changed_content",
         "es/1978/parakeet:nemotron-multilingual-1120ms:changed_content",
         "es/1983/whisper:large-v3:changed_content",
         "es/1983/whisper:large-v3-turbo:changed_content",
         "es/2003/whisper:large-v3:changed_content",
         "es/2008/parakeet:parakeet-tdt-0.6b-v3:changed_content"
       ],
-      "hit": 93,
+      "hit": 96,
       "of": 255
     },
     "language_full": {
@@ -747,7 +751,6 @@
         "it/1663/whisper:large-v3-turbo:changed_content",
         "it/1672/whisper:large-v3:changed_content",
         "it/1672/whisper:large-v3-turbo:changed_content",
-        "it/1685/parakeet:nemotron-multilingual-1120ms:changed_content",
         "it/1688/parakeet:nemotron-multilingual-1120ms:changed_content",
         "it/1688/parakeet:parakeet-tdt-0.6b-v3:changed_content",
         "it/1688/whisper:large-v3:changed_content",
@@ -759,15 +762,12 @@
         "it/1705/whisper:large-v3-turbo:changed_content",
         "it/1710/parakeet:nemotron-multilingual-1120ms:changed_content",
         "it/1710/whisper:large-v3:changed_content",
-        "it/1722/parakeet:nemotron-multilingual-1120ms:changed_content",
         "it/1724/parakeet:parakeet-tdt-0.6b-v3:changed_number",
         "it/1724/whisper:large-v3:changed_content",
         "it/1724/whisper:large-v3-turbo:changed_content",
         "it/1725/parakeet:parakeet-tdt-0.6b-v3:changed_content",
         "it/1725/whisper:large-v3:changed_content",
         "it/1725/whisper:large-v3-turbo:changed_content",
-        "it/1733/parakeet:nemotron-multilingual-1120ms:changed_content",
-        "it/1733/parakeet:parakeet-tdt-0.6b-v3:changed_content",
         "it/1737/parakeet:parakeet-tdt-0.6b-v3:changed_content",
         "it/1740/parakeet:nemotron-multilingual-1120ms:changed_content",
         "it/1740/parakeet:parakeet-tdt-0.6b-v3:changed_content",
@@ -798,7 +798,6 @@
         "it/1903/parakeet:nemotron-multilingual-1120ms:changed_content",
         "it/1903/whisper:large-v3:changed_content",
         "it/1903/whisper:large-v3-turbo:changed_content",
-        "it/1904/parakeet:nemotron-multilingual-1120ms:changed_content",
         "it/1915/parakeet:nemotron-multilingual-1120ms:changed_content",
         "it/1915/parakeet:parakeet-tdt-0.6b-v3:changed_content",
         "it/1915/whisper:large-v3-turbo:changed_content",
@@ -824,8 +823,6 @@
         "it/1952/whisper:large-v3:changed_content",
         "it/1952/whisper:large-v3-turbo:changed_content",
         "it/1958/whisper:large-v3-turbo:changed_content",
-        "it/1964/parakeet:nemotron-multilingual-1120ms:changed_content",
-        "it/1964/parakeet:parakeet-tdt-0.6b-v3:changed_content",
         "it/1977/parakeet:parakeet-tdt-0.6b-v3:changed_number",
         "it/1977/whisper:large-v3:changed_number",
         "it/1977/whisper:large-v3-turbo:changed_number",
@@ -837,9 +834,10 @@
         "it/1991/whisper:large-v3-turbo:changed_content",
         "it/1994/parakeet:nemotron-multilingual-1120ms:changed_content",
         "it/2001/parakeet:nemotron-multilingual-1120ms:changed_content",
-        "it/2003/parakeet:parakeet-tdt-0.6b-v3:changed_content"
+        "it/2003/parakeet:parakeet-tdt-0.6b-v3:changed_content",
+        "it/2008/parakeet:parakeet-tdt-0.6b-v3:changed_content"
       ],
-      "hit": 95,
+      "hit": 89,
       "of": 259
     },
     "language_full": {
@@ -1169,6 +1167,7 @@
         "pl/1843/whisper:large-v3-turbo:changed_content",
         "pl/1849/parakeet:nemotron-multilingual-1120ms:changed_content",
         "pl/1856/parakeet:nemotron-multilingual-1120ms:changed_content",
+        "pl/1856/whisper:large-v3-turbo:changed_content",
         "pl/1861/parakeet:nemotron-multilingual-1120ms:changed_content",
         "pl/1867/whisper:large-v3:changed_content",
         "pl/1867/whisper:large-v3-turbo:changed_content",
@@ -1230,6 +1229,7 @@
         "pl/1975/parakeet:parakeet-tdt-0.6b-v3:changed_content",
         "pl/1975/whisper:large-v3:changed_content",
         "pl/1975/whisper:large-v3-turbo:changed_content",
+        "pl/1977/parakeet:parakeet-tdt-0.6b-v3:changed_content",
         "pl/1983/whisper:large-v3-turbo:changed_content",
         "pl/1992/parakeet:parakeet-tdt-0.6b-v3:changed_content",
         "pl/1992/whisper:large-v3-turbo:changed_content",
@@ -1241,7 +1241,7 @@
         "pl/2008/parakeet:nemotron-multilingual-1120ms:changed_content",
         "pl/2008/parakeet:parakeet-tdt-0.6b-v3:changed_content"
       ],
-      "hit": 131,
+      "hit": 133,
       "of": 216
     },
     "language_full": {
@@ -1337,12 +1337,14 @@
         "pt/1705/parakeet:parakeet-tdt-0.6b-v3:changed_content",
         "pt/1705/whisper:large-v3:changed_content",
         "pt/1705/whisper:large-v3-turbo:changed_content",
+        "pt/1724/parakeet:parakeet-tdt-0.6b-v3:changed_content",
         "pt/1724/whisper:large-v3:changed_content",
         "pt/1724/whisper:large-v3-turbo:changed_content",
         "pt/1725/parakeet:parakeet-tdt-0.6b-v3:changed_number",
         "pt/1725/whisper:large-v3:changed_number",
         "pt/1725/whisper:large-v3-turbo:changed_number",
         "pt/1733/parakeet:nemotron-multilingual-1120ms:changed_content",
+        "pt/1736/parakeet:nemotron-multilingual-1120ms:changed_content",
         "pt/1739/parakeet:nemotron-multilingual-1120ms:changed_content",
         "pt/1739/whisper:large-v3:changed_content",
         "pt/1740/parakeet:nemotron-multilingual-1120ms:changed_negation",
@@ -1432,7 +1434,7 @@
         "pt/2003/parakeet:nemotron-multilingual-1120ms:changed_content",
         "pt/2003/parakeet:parakeet-tdt-0.6b-v3:changed_content"
       ],
-      "hit": 120,
+      "hit": 122,
       "of": 262
     },
     "language_full": {

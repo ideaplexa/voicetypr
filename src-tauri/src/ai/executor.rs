@@ -267,20 +267,23 @@ fn should_retry(error: &AiProviderError) -> bool {
 }
 
 /// Words Polish may write for a misheard word: the user's known terms (not
-/// how they may be heard) and, unless the user keeps their words, the text
+/// how they may be heard, which may hold brackets of its own or be cut off at
+/// the context limit) and, unless the user keeps their words, the text
 /// around the cursor it may match spelling against.
 fn known_words(request: &AiPolishRequest) -> String {
     static SPOKEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(&format!(
-            r"{}[^)]*\)",
+            r"(?s){}.*?(?:\)(, )|\)\z|\z)",
             regex::escape(crate::writing::SPOKEN_FORM)
         ))
         .unwrap()
     });
-    let mut words = SPOKEN
-        .replace_all(super::prompts::known_terms(&request.prompt), "")
-        .into_owned();
     let keep_words = request.prompt.contains(super::keep_words::INSTRUCTION);
+    let terms = super::prompts::known_terms(&request.prompt);
+    let terms = terms
+        .strip_suffix(super::keep_words::INSTRUCTION)
+        .unwrap_or(terms);
+    let mut words = SPOKEN.replace_all(terms, "$1").into_owned();
     if let Some(reference) = request.reference.as_ref().filter(|_| !keep_words) {
         for text in [&reference.before_cursor, &reference.selection] {
             words.push('\n');
@@ -517,7 +520,7 @@ mod tests {
     fn known_words_are_the_terms_and_context_never_how_terms_are_heard() {
         let prompt = super::super::prompts::build_enhancement_prompt(
             Some(&format!(
-                "Voicetypr{}voice typer), Tauri",
+                "Voicetypr{0}voice (like sound) typer), Tauri, Kubectl{0}cube cuttle",
                 crate::writing::SPOKEN_FORM
             )),
             &super::super::prompts::EnhancementOptions::default_for_ai_enabled(true),
@@ -539,12 +542,14 @@ mod tests {
         };
         let words = known_words(&request);
         assert!(words.contains("Voicetypr") && words.contains("Tauri"));
-        assert!(words.contains("Christine"));
-        assert!(!words.contains("heard") && !words.contains("typer"));
+        assert!(words.contains("Kubectl") && words.contains("Christine"));
+        assert!(!words.contains("heard") && !words.contains("typer") && !words.contains("cuttle"));
         request
             .prompt
             .push_str(super::super::keep_words::INSTRUCTION);
-        assert!(!known_words(&request).contains("Christine"));
+        let words = known_words(&request);
+        assert!(words.contains("Tauri") && !words.contains("Christine"));
+        assert!(!words.contains("priority"));
     }
 
     #[test]

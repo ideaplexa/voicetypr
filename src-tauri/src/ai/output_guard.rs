@@ -294,11 +294,59 @@ fn number_words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The text says a number in words, in a language `leans` accepts, or in
-/// Roman numerals of three letters or more ("XIX"; "IV" is also a drip).
-fn has_number_word(text: &str, leans: impl Fn(&str) -> bool) -> bool {
+/// Roman numerals of three letters or more ("XIX"; "IV" is also a drip),
+/// lowercase.
+fn roman_numerals(text: &str) -> std::collections::HashSet<String> {
     static ROMAN: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"\b[IVXLC]{3,}\b").unwrap());
+    ROMAN
+        .find_iter(text)
+        .map(|found| found.as_str().to_lowercase())
+        .collect()
+}
+
+/// A number written as one word, made only of number words, their endings
+/// and the words that join them ("vierzigtausend", "achttienhonderd",
+/// "milleottocento"), with the article "ein" or the start of a number word
+/// before them ("einundzwanzig", "siebzehn"); not a name that ends like one
+/// ("Camila", "Sebastien").
+fn compound_number(word: &str, list: &BTreeSet<String>, endings: &[String]) -> bool {
+    let whole = |part: &str| list.contains(part) || endings.iter().any(|ending| ending == part);
+    if !list
+        .iter()
+        .chain(endings)
+        .any(|piece| word.ends_with(piece.as_str()))
+    {
+        return false;
+    }
+    let joiner = |part: &str| ["und", "en", "y", "e"].contains(&part);
+    let start_of = |part: &str| {
+        ["ein", "een"].contains(&part)
+            || (part.chars().count() >= 4 && list.iter().any(|number| number.starts_with(part)))
+    };
+    let cuts: Vec<usize> = word
+        .char_indices()
+        .map(|(index, _)| index)
+        .chain([word.len()])
+        .collect();
+    // closed[i]: word[..i] is whole pieces; opened[i]: it ends in a joiner or
+    // in the start of a number word, which a whole piece must follow.
+    let (mut closed, mut opened) = (vec![false; cuts.len()], vec![false; cuts.len()]);
+    closed[0] = true;
+    for end in 1..cuts.len() {
+        for start in 0..end {
+            let part = &word[cuts[start]..cuts[end]];
+            closed[end] |= (closed[start] || opened[start]) && whole(part);
+            opened[end] |= (start > 0 && (closed[start] || opened[start]) && joiner(part))
+                || (closed[start] && start_of(part));
+        }
+    }
+    closed[cuts.len() - 1]
+}
+
+/// The text says a number in words, in a language `leans` accepts, or in
+/// Roman numerals.
+fn has_number_word(text: &str, leans: impl Fn(&str) -> bool) -> bool {
     static LISTS: std::sync::LazyLock<Vec<(BTreeSet<String>, Vec<String>)>> =
         std::sync::LazyLock::new(|| {
             NUMBER_WORDS
@@ -312,16 +360,15 @@ fn has_number_word(text: &str, leans: impl Fn(&str) -> bool) -> bool {
                 .collect()
         });
     let words = number_words(text);
-    ROMAN.is_match(text)
+    !roman_numerals(text).is_empty()
         || NUMBER_WORDS
             .iter()
             .zip(LISTS.iter())
             .filter(|((code, _, _), _)| leans(code))
             .any(|(_, (list, endings))| {
-                words.iter().any(|word| {
-                    list.contains(word)
-                        || endings.iter().any(|ending| word.ends_with(ending.as_str()))
-                })
+                words
+                    .iter()
+                    .any(|word| list.contains(word) || compound_number(word, list, endings))
             })
 }
 
@@ -380,7 +427,7 @@ fn numbers_changed(
 
 // "ne" is left out: spoken French drops it and cleanup may restore it.
 const NEGATIONS: &[(&str, &str)] = &[
-    ("en", "not never no nothing nobody none cannot don't doesn't didn't isn't aren't wasn't weren't won't can't couldn't shouldn't wouldn't"),
+    ("en", "not never no nothing nobody none cannot don't doesn't didn't isn't aren't wasn't weren't won't can't couldn't shouldn't wouldn't haven't hasn't hadn't mustn't needn't shan't"),
     ("de", "nicht nie niemals kein keine keinen keinem keiner keines nichts niemand"),
     ("fr", "pas jamais rien personne aucun aucune"),
     ("es", "no nunca jamás nada nadie ningún ninguno ninguna"),
@@ -426,7 +473,7 @@ const CORRECTION_NO: &[&str] = &["no", "nao", "nie", "nein", "nee", "non"];
 /// one whose preceding word is gone is a correction ("um 3 nein um 4").
 const BARE_NO: &[&str] = &["no", "nein", "nee"];
 const CORRECTION_CUES: &str =
-    "wait sorry mean actually rather scratch espera digo quer queria dizer czekaj znaczy pardon plutot scusa";
+    "wait sorry mean actually rather scratch espera digo quer queria czekaj znaczy pardon plutot scusa";
 
 fn word_set(words: &str) -> BTreeSet<String> {
     plain_words(words).into_iter().collect()
@@ -448,14 +495,24 @@ fn negation_words(text: &str) -> Vec<String> {
 fn corrections(input: &[String], output: &[String], language: &str) -> Vec<usize> {
     static CUES: std::sync::LazyLock<BTreeSet<String>> =
         std::sync::LazyLock::new(|| word_set(CORRECTION_CUES));
-    let count = |words: &[String], word: &String| words.iter().filter(|w| *w == word).count();
+    fn tally(words: &[String]) -> std::collections::HashMap<&str, usize> {
+        let mut counts = std::collections::HashMap::new();
+        for word in words {
+            *counts.entry(word.as_str()).or_default() += 1;
+        }
+        counts
+    }
+    let (said, kept) = (tally(input), tally(output));
+    let count = |counts: &std::collections::HashMap<&str, usize>, word: &String| {
+        counts.get(word.as_str()).copied().unwrap_or(0)
+    };
     (1..input.len())
         .filter(|&index| {
             CORRECTION_NO.contains(&input[index].as_str())
                 && (input.get(index + 1).is_some_and(|next| CUES.contains(next))
                     || (language != "es"
                         && BARE_NO.contains(&input[index].as_str())
-                        && count(output, &input[index - 1]) < count(input, &input[index - 1])))
+                        && count(&kept, &input[index - 1]) < count(&said, &input[index - 1])))
         })
         .collect()
 }
@@ -472,41 +529,31 @@ fn negation_count(words: &[String], negates: impl Fn(&String) -> bool) -> usize 
 /// The count of negations changed beyond what a correction that took back a
 /// negation ("Tuesday no Wednesday") explains, in the lists of every language
 /// the input leans to, or of every language when the text is too short to
-/// name one.
+/// name one ("Müller no bebe café", "do not call Müller"). Only Polish
+/// letters make a short "no" a filler ("no dobra, wpisz hasło"); without
+/// them a dropped "no" costs an unpolished take.
 fn negation_changed(input: &str, output: &str, scores: &[usize]) -> bool {
     static LISTS: std::sync::LazyLock<Vec<BTreeSet<String>>> =
         std::sync::LazyLock::new(|| NEGATIONS.iter().map(|(_, words)| word_set(words)).collect());
-    // Text too short to name its language counts the negations of every
-    // language, or, when its letters name one, of that language and of each
-    // language it has a function word of: "no" negates in "no tengo café" and
-    // "do not call Müller", not in Polish "no dobra, wpisz hasło".
     let short = scores.iter().copied().max().unwrap_or(0) < 2;
-    let hinted = short_text_hint(input, scores);
+    let filler_no = short && short_text_hint(input, scores) == Some("pl");
     let lists: Vec<&BTreeSet<String>> = NEGATIONS
         .iter()
         .enumerate()
-        .filter(|(_, (code, _))| match (short, hinted) {
-            (false, _) => leans_to(code, scores, 1),
-            (true, None) => true,
-            (true, Some(hint)) => {
-                *code == hint
-                    || FUNCTION_WORDS
-                        .iter()
-                        .position(|(lang, _)| lang == code)
-                        .is_some_and(|index| scores[index] > 0)
-            }
-        })
+        .filter(|(_, (code, _))| short || leans_to(code, scores, 1))
         .map(|(index, _)| &LISTS[index])
         .collect();
-    let negates = |word: &String| lists.iter().any(|list| list.contains(word));
+    let negates = |word: &String| {
+        !(filler_no && word == "no") && lists.iter().any(|list| list.contains(word))
+    };
     let (before, after) = (negation_words(input), negation_words(output));
     let language = language_of(input, scores);
-    let said = negation_count(&before, &negates);
+    let said = negation_count(&before, negates);
     let taken_back = corrections(&before, &after, language)
         .into_iter()
         .filter(|&index| negates(&before[index]))
         .count();
-    let kept = negation_count(&after, &negates);
+    let kept = negation_count(&after, negates);
     kept > said || kept + taken_back < said
 }
 
@@ -601,12 +648,13 @@ const HESITATIONS: &str =
 /// FUNCTION_WORDS: pronouns that only point back, auxiliaries, the stems
 /// English contractions leave ("don" of "don't"), discourse fillers a cleanup
 /// may drop, and the names of marks a cleanup writes as marks ("comma" becomes
-/// ","). Modal verbs ("must", "may") and the pronouns that name who ("she",
-/// "him") are content.
+/// ","), and "dizer" of the Portuguese cue "quer dizer" (on its own "dizer"
+/// is "to say", never a correction). Modal verbs ("must", "may") and the
+/// pronouns that name who ("she", "him") are content.
 const NOT_CONTENT: &str = "you your yours we our us they them its me myself mine \
     have had did done does doing being been am \
     let ve re don doesn didn isn aren wasn weren haven hasn hadn \
-    just really basically like then well okay yeah hey also very quite \
+    just really basically like then well okay yeah hey also very quite dizer \
     comma period dot colon semicolon dash hyphen slash question exclamation mark quote \
     komma punkt doppelpunkt virgule point coma punto virgola ponto vírgula punt przecinek kropka";
 /// How far back a correction may take words: "send it to John no actually
@@ -616,7 +664,8 @@ const TAKEN_BACK_WINDOW: usize = 8;
 /// Lowercase words without accents, split at apostrophes ("l'hôpital" is
 /// "l" and "hopital"), with "No." before a number read as "number" and
 /// English contractions read out ("can't" is "can not", "won't" is "will
-/// not", "I'll" is "I will").
+/// not", "I'll" is "I will", "she'd" is "she would"; "she had" then reads
+/// as a lost "would", a rejection on the safe side).
 fn content_tokens(text: &str) -> Vec<String> {
     use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
     static ABBREVIATION: std::sync::LazyLock<regex::Regex> =
@@ -634,6 +683,12 @@ fn content_tokens(text: &str) -> Vec<String> {
     for index in 0..tokens.len() {
         if tokens[index] == "ll" {
             tokens[index] = "will".into();
+        } else if index > 0
+            && tokens[index] == "d"
+            && ["i", "you", "he", "she", "we", "they", "it", "that", "who"]
+                .contains(&tokens[index - 1].as_str())
+        {
+            tokens[index] = "would".into();
         } else if index > 0 && tokens[index] == "t" && tokens[index - 1].ends_with('n') {
             tokens[index] = "not".into();
             let stem = match tokens[index - 1].as_str() {
@@ -651,8 +706,8 @@ fn content_tokens(text: &str) -> Vec<String> {
     tokens
 }
 
-/// The input is written in a script without spaces between words (Chinese,
-/// Japanese, Thai, Lao, Khmer, Burmese), where words cannot be told apart.
+/// A word in a script without spaces between words (Chinese, Japanese,
+/// Thai, Lao, Khmer, Burmese), which may be a whole phrase.
 fn unspaced_script(text: &str) -> bool {
     text.chars().any(|c| {
         matches!(c as u32,
@@ -666,11 +721,58 @@ fn is_number_word(word: &str) -> bool {
     has_number_word(word, |_| true)
 }
 
-/// A word that carries what was said: three letters or more (an identifier
-/// such as "abc123" counts its letters) and not a function word of a known
-/// language, a hesitation, a correction cue or a negation (negation_changed
-/// counts those, so "do not" and "don't" agree). Numbers in words are content.
+/// Ordinal words that are not a number word and an ending, of each language
+/// the replay covers, without accents.
+const IRREGULAR_ORDINALS: &str = "first second third fifth eighth ninth twelfth \
+    premier premiere seconde cinquieme neuvieme erste zweite dritte siebte achte \
+    primo prima secondo seconda terzo terza quarto quarta quinto quinta sesto sesta \
+    settimo settima ottavo ottava nono nona decimo decima primero primera segundo \
+    segunda tercero tercera cuarto cuarta sexto sexta septimo septima octavo octava \
+    noveno novena primeiro primeira terceiro terceira setimo setima oitavo oitava \
+    eerste tweede derde vierde vijfde zesde zevende achtste negende tiende \
+    pierwszy pierwsza drugi druga trzeci trzecia czwarty czwarta piaty piata \
+    szosty szosta siodmy siodma osmy osma dziewiaty dziewiata dziesiaty dziesiata";
+
+/// An ordinal said in words ("fourth", "deuxième", "zwanzigste",
+/// "undicesimo"), which a cleanup may write as "4th", "2e", "20." or "11º".
+/// Its value is not compared, as numbers_changed leaves ordinals alone.
+fn is_ordinal_word(word: &str) -> bool {
+    static IRREGULAR: std::sync::LazyLock<BTreeSet<String>> =
+        std::sync::LazyLock::new(|| word_set(IRREGULAR_ORDINALS));
+    IRREGULAR.contains(word)
+        || [
+            "ieth", "th", "ieme", "eme", "ste", "te", "esimo", "esima", "de",
+        ]
+        .iter()
+        .filter_map(|ending| word.strip_suffix(ending))
+        .any(|stem| {
+            !stem.is_empty()
+                && ["", "e", "i", "y"]
+                    .iter()
+                    .any(|vowel| is_number_word(&format!("{stem}{vowel}")))
+        })
+}
+
+/// A word that carries what was said: three letters or more, or an
+/// identifier that starts with a letter ("ab123", "mp3"; "3pm" and "2nd" are
+/// numbers), and not a function word of a known language, a hesitation, a
+/// correction cue or a negation (negation_changed counts those, so "do not"
+/// and "don't" agree). Numbers in words are content, also where another
+/// language uses the word as a function word (Spanish "dos").
 fn is_content(word: &str) -> bool {
+    let identifier =
+        word.starts_with(char::is_alphabetic) && word.chars().any(|c| c.is_ascii_digit());
+    (identifier || word.chars().filter(|c| c.is_alphabetic()).count() >= 3)
+        && (!skipped(word) || is_number_word(word))
+}
+
+/// A word that says something however short ("Ed", "4"): not a function
+/// word, hesitation, correction cue or negation.
+fn is_said(word: &str) -> bool {
+    word.chars().any(|c| c.is_ascii_digit()) || !skipped(word)
+}
+
+fn skipped(word: &str) -> bool {
     static SKIP: std::sync::LazyLock<BTreeSet<String>> = std::sync::LazyLock::new(|| {
         FUNCTION_WORDS
             .iter()
@@ -681,14 +783,13 @@ fn is_content(word: &str) -> bool {
             .chain(NEGATIONS.iter().flat_map(|(_, words)| plain_words(words)))
             .collect()
     });
-    word.chars().filter(|c| c.is_alphabetic()).count() >= 3
-        && !SKIP.contains(&word.replace('ß', "ss"))
-        && !SKIP.contains(word)
+    SKIP.contains(&word.replace('ß', "ss")) || SKIP.contains(word)
 }
 
 /// Two or three neighbouring words may be one written word ("chat gpt" and
 /// "chatgpt", "can not" and "cannot", "to do" and "todo"), unless a function
-/// word is glued to a content word ("the rapist" is not "therapist").
+/// word, the article "a" included, is glued to a content word ("the rapist"
+/// is not "therapist", "a part" is not "apart").
 fn joinable(words: &[String]) -> bool {
     static FUNCTION: std::sync::LazyLock<BTreeSet<String>> = std::sync::LazyLock::new(|| {
         let negations: BTreeSet<String> = NEGATIONS
@@ -698,7 +799,7 @@ fn joinable(words: &[String]) -> bool {
         FUNCTION_WORDS
             .iter()
             .flat_map(|(_, words)| plain_words(words))
-            .filter(|word| word.chars().count() >= 2 && !negations.contains(word))
+            .filter(|word| (word.chars().count() >= 2 || word == "a") && !negations.contains(word))
             .collect()
     });
     !(words.iter().any(|word| FUNCTION.contains(word)) && words.iter().any(|word| is_content(word)))
@@ -739,33 +840,34 @@ fn found_in(own: &[String], at: usize, other: &WordIndex) -> bool {
 
 /// Groups positions of `words` that follow each other with only non-content
 /// words between them: "cube cuttle" is one stretch.
-fn stretches(positions: &[usize], words: &[String]) -> Vec<usize> {
-    let mut lengths: Vec<usize> = Vec::new();
+fn stretches(positions: &[usize], words: &[String]) -> Vec<Vec<usize>> {
+    let mut groups: Vec<Vec<usize>> = Vec::new();
     for (n, &position) in positions.iter().enumerate() {
         let joins = n > 0
             && !words[positions[n - 1] + 1..position]
                 .iter()
                 .any(|w| is_content(w));
-        match lengths.last_mut() {
-            Some(length) if joins => *length += 1,
-            _ => lengths.push(1),
+        match groups.last_mut() {
+            Some(group) if joins => group.push(position),
+            _ => groups.push(vec![position]),
         }
     }
-    lengths
+    groups
 }
 
 /// Every content word that was said survives, unless the speaker took it
-/// back (up to a few words before "no wait", "sorry", "nein"..., when what
-/// they said instead survives), and every content word of the output was
-/// said: it is in the input, or it is a known term (the user's dictionary,
-/// the text around the cursor) written in place of one stretch of up to three
-/// misheard words. A misheard word is put right only from the known terms:
+/// back (up to a few words before "no wait", "sorry", "nein"..., when the
+/// word they said instead, the first after the cue, survives), and every
+/// content word of the output was said: it is in the input, or it is one
+/// known term (the user's dictionary, a phrase of the text around the
+/// cursor) written in place of one stretch of up to three misheard words. A misheard word is put right only from the known terms:
 /// letter similarity cannot tell "summarise" put right as "summarize" from
 /// "Christina" changed to "Christine" (both 0.89; MOI-1319). Numbers in words
-/// may become digits and digits words ("21" as "einundzwanzig", "19" as
-/// "XIX", two words per number). Negations are counted by negation_changed.
-/// A whole switch of function words reads as a changed language. Scripts
-/// without spaces are not checked: their words cannot be told apart.
+/// and ordinals may become digits and digits words ("21" as
+/// "einundzwanzig", "19" as "XIX", "1st" as "first"), and nothing else may
+/// come with them. Negations are counted by negation_changed.
+/// A whole switch of function words reads as a changed language. Words in
+/// scripts without spaces are not checked: they cannot be told apart.
 fn content_changed(
     input: &str,
     output: &str,
@@ -774,43 +876,63 @@ fn content_changed(
 ) -> Option<OutputGuardReason> {
     static CUES: std::sync::LazyLock<BTreeSet<String>> =
         std::sync::LazyLock::new(|| word_set(CORRECTION_CUES));
-    if unspaced_script(input) {
-        return None;
-    }
-    let (before, after) = (content_tokens(input), content_tokens(output));
+    let spaced = |text: &str| -> Vec<String> {
+        content_tokens(text)
+            .into_iter()
+            .filter(|word| !unspaced_script(word))
+            .collect()
+    };
+    let (before, after) = (spaced(input), spaced(output));
     let (said, written) = (WordIndex::new(&before), WordIndex::new(&after));
     let has_digit = |word: &String| word.chars().any(|c| c.is_ascii_digit());
-    let survives =
-        |word: &String| (is_content(word) || has_digit(word)) && written.words.contains(word);
-    let markers: Vec<usize> = corrections(&before, &after, language)
+    let replaced = |m: usize| {
+        before[m + 1..]
+            .iter()
+            .take(TAKEN_BACK_WINDOW)
+            .position(|word| is_said(word))
+            .is_some_and(|k| found_in(&before, m + 1 + k, &written))
+    };
+    let mut taken_back = vec![false; before.len()];
+    for m in corrections(&before, &after, language)
         .into_iter()
         .chain((0..before.len()).filter(|&i| CUES.contains(&before[i])))
-        .filter(|&m| before[m + 1..].iter().take(TAKEN_BACK_WINDOW).any(survives))
+        .filter(|&m| replaced(m))
+    {
+        taken_back[m.saturating_sub(TAKEN_BACK_WINDOW)..=m].fill(true);
+    }
+    let romans: std::collections::HashSet<String> = roman_numerals(input)
+        .union(&roman_numerals(output))
+        .cloned()
         .collect();
-    let taken_back = |i: usize| {
-        markers
-            .iter()
-            .any(|&m| i <= m && i + TAKEN_BACK_WINDOW >= m)
-    };
+    let number = |word: &String| is_number_word(word) || romans.contains(word);
     let digits = |words: &[String]| words.iter().filter(|w| has_digit(w)).count();
     let wrote_digits = digits(&after) > digits(&before);
-    let spelled_out = digits(&before).saturating_sub(digits(&after)) * 2;
+    let spelled_out = digits(&before) > digits(&after);
     let lost: Vec<usize> = (0..before.len())
-        .filter(|&i| is_content(&before[i]) && !taken_back(i) && !found_in(&before, i, &written))
-        .filter(|&i| !(wrote_digits && is_number_word(&before[i])))
+        .filter(|&i| is_content(&before[i]) && !taken_back[i] && !found_in(&before, i, &written))
+        .filter(|&i| !(wrote_digits && (number(&before[i]) || is_ordinal_word(&before[i]))))
         .collect();
     let terms = WordIndex::new(&content_tokens(known_terms));
     let (from_terms, new_words): (Vec<usize>, Vec<usize>) = (0..after.len())
         .filter(|&j| is_content(&after[j]) && !found_in(&after, j, &said))
         .partition(|&j| found_in(&after, j, &terms));
-    let added = new_words
+    let invented = new_words
         .iter()
-        .filter(|&&j| !(spelled_out > 0 && is_number_word(&after[j])))
-        .count();
+        .any(|&j| !(spelled_out && (number(&after[j]) || is_ordinal_word(&after[j]))));
     let misheard = stretches(&lost, &before);
-    if added <= spelled_out
-        && misheard.len() == stretches(&from_terms, &after).len()
-        && misheard.iter().all(|&length| length <= 3)
+    let written_terms = stretches(&from_terms, &after);
+    let one_term = |group: &Vec<usize>| {
+        known_terms
+            .split([',', ';', '\n', '.', '!', '?'])
+            .any(|term| {
+                let term = WordIndex::new(&content_tokens(term));
+                group.iter().all(|&j| found_in(&after, j, &term))
+            })
+    };
+    if !invented
+        && misheard.len() == written_terms.len()
+        && misheard.iter().all(|group| group.len() <= 3)
+        && written_terms.iter().all(one_term)
     {
         return None;
     }
@@ -896,6 +1018,79 @@ mod tests {
             super::super::prompts::known_terms(&prompt),
             "kubectl, Voicetypr"
         );
+        assert_eq!(
+            check_with_terms(
+                "The report goes to Alice",
+                "The report goes to Bob and Charlie.",
+                false,
+                "Bob, Charlie"
+            ),
+            Err(OutputGuardReason::ChangedContent)
+        );
+    }
+
+    #[test]
+    fn meaning_changes_beside_other_scripts_cues_numbers_and_joins_are_rejected() {
+        for (said, written) in [
+            (
+                "we are meeting Alice in 東京 tomorrow",
+                "We are meeting Bob in 東京 tomorrow.",
+            ),
+            (
+                "João vai dizer que Lucas roubou dinheiro",
+                "Lucas roubou dinheiro.",
+            ),
+            ("I ordered 3 boxes", "I ordered three boxes and diamonds."),
+            (
+                "Camila y Sebastien tenían doscientos libros",
+                "Tenían 200 libros.",
+            ),
+            ("we need Alice sorry Ed tomorrow", "We need tomorrow."),
+            (
+                "we are a part of the family",
+                "We are apart from the family.",
+            ),
+            ("the order AB123 is ready", "The order CD123 is ready."),
+            ("necesito dos paquetes", "Necesito paquetes."),
+        ] {
+            assert_eq!(
+                check(said, written),
+                Err(OutputGuardReason::ChangedContent),
+                "{said}"
+            );
+        }
+        assert_eq!(
+            check("Müller no bebe café", "Müller bebe café."),
+            Err(OutputGuardReason::ChangedNegation)
+        );
+    }
+
+    #[test]
+    fn corrections_contractions_and_numbers_written_as_digits_pass() {
+        for (said, written) in [
+            ("we need Alice sorry Ed", "We need Ed."),
+            ("we use Gitlab sorry Chat GPT", "We use ChatGPT."),
+            ("vou na terça quer dizer na quarta", "Vou na quarta."),
+            ("She'd call tomorrow", "She would call tomorrow."),
+            ("I haven't called Alice", "I have not called Alice."),
+            ("no dobra, wpisz hasło", "Dobra, wpisz hasło."),
+            ("born in the XIX century", "Born in the 19th century."),
+            (
+                "wir brauchen einundzwanzig Stühle",
+                "Wir brauchen 21 Stühle.",
+            ),
+            (
+                "het waren veertigduizend mensen",
+                "Het waren 40.000 mensen.",
+            ),
+            ("nel milleottocento", "Nel 1800."),
+            (
+                "we are meeting Alice in 東京 tomorrow",
+                "We are meeting Alice in 東京 tomorrow.",
+            ),
+        ] {
+            assert!(check(said, written).is_ok(), "{said}");
+        }
     }
 
     #[test]
