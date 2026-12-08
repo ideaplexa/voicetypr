@@ -15,7 +15,19 @@
   fails, CI's `runner-capacity` job names each failed job in the run summary as
   runner capacity or a real failure. If every failure was runner capacity, it
   dispatches `ci-runner-retry.yml`, which waits for the run to finish and
-  re-runs its failed jobs once. A second miss is left for a person.
+  re-runs its failed jobs once. A second miss is left for a person. GitHub
+  dispatches only workflows the default branch has, so `ci-runner-retry.yml`
+  must also exist on `main`; the dispatched run uses the copy on the run's
+  branch.
+- Batch runs and the Rust cache: accepted PRs are proven together by a full
+  CI run dispatched on the one branch `b9/batch`, force-updated for each batch.
+  A run can read only caches saved on its own ref or the default branch, and
+  each native Rust cache is about 2 GB against the repository's 10 GB, so when
+  every PR saved, the caches evicted each other and native jobs started cold.
+  The native jobs now save their Rust cache only on `b9/batch`; each batch
+  restores the previous batch's dependencies. PR runs still build cold. Native
+  job limits are 150 minutes: a cold macOS job takes 52 to 90 minutes and a
+  Windows job 82 to 114.
 
 ## Releasing
 

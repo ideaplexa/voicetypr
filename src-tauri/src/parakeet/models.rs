@@ -6,13 +6,57 @@ use once_cell::sync::Lazy;
 pub enum ParakeetModelKind {
     TdtV2,
     TdtV3,
+    TdtUltra,
     UnifiedEnglish640,
     NemotronMultilingual1120,
+    CohereTranscribe2Nano8bit,
+    CohereTranscribe2NanoFull,
 }
+
+impl ParakeetModelKind {
+    /// Whether the sidecar can decode this model while the user speaks.
+    pub fn has_streaming_decode(self) -> bool {
+        !matches!(
+            self,
+            Self::CohereTranscribe2Nano8bit | Self::CohereTranscribe2NanoFull
+        )
+    }
+}
+
+/// Whether a catalog model streams; ids outside the catalog keep the engine's answer.
+pub fn model_streams(id: &str) -> bool {
+    AVAILABLE_MODELS
+        .iter()
+        .find(|model| model.id == id)
+        .is_none_or(|model| model.kind.has_streaming_decode())
+}
+
+/// The languages Cohere Transcribe 2 transcribes (its model card).
+const COHERE_TRANSCRIBE_2_LANGUAGES: &[&str] = &[
+    "en", "fr", "de", "es", "it", "pt", "nl", "pl", "el", "ar", "ja", "zh", "vi", "ko",
+];
+
+const COHERE_TRANSCRIBE_2_FILES: &[ParakeetModelFile] = &[
+    ParakeetModelFile {
+        filename: "cohere_encoder.mlmodelc",
+        alternate: None,
+    },
+    ParakeetModelFile {
+        filename: "cohere_decoder_cache_external_v3.mlmodelc",
+        alternate: None,
+    },
+    ParakeetModelFile {
+        filename: "vocab.json",
+        alternate: None,
+    },
+];
 
 #[derive(Debug, Clone)]
 pub struct ParakeetModelFile {
     pub filename: &'static str,
+    /// A file FluidAudio may download in place of `filename`; either one
+    /// completes the model.
+    pub alternate: Option<&'static str>,
 }
 
 #[derive(Debug, Clone)]
@@ -116,22 +160,66 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             files: &[
                 ParakeetModelFile {
                     filename: "Preprocessor.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "Encoder.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "Decoder.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "JointDecisionv3.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "parakeet_vocab.json",
+                    alternate: None,
                 },
             ],
             estimated_size: 500_000_000,
             kind: ParakeetModelKind::TdtV3,
+            apple_silicon_only: false,
+        },
+        ParakeetModelDefinition {
+            id: "parakeet-ultra",
+            display_name: "Parakeet Ultra",
+            repo_id: "FluidInference/parakeet-ultra-coreml",
+            cache_subdir: "voicetypr/parakeet-ultra",
+            description: "Parakeet V3 retrained by Moondream for higher accuracy",
+            languages: &[
+                "en", "es", "fr", "de", "bg", "hr", "cs", "da", "nl", "et", "fi", "el", "hu", "it",
+                "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "sv", "ru", "uk",
+            ],
+            recommended: false,
+            speed_score: 9,
+            accuracy_score: 10,
+            files: &[
+                ParakeetModelFile {
+                    filename: "Preprocessor.mlmodelc",
+                    alternate: None,
+                },
+                ParakeetModelFile {
+                    filename: "Encoder.mlmodelc",
+                    alternate: None,
+                },
+                ParakeetModelFile {
+                    filename: "Decoder.mlmodelc",
+                    alternate: None,
+                },
+                ParakeetModelFile {
+                    filename: "JointDecisionv3.mlmodelc",
+                    alternate: None,
+                },
+                ParakeetModelFile {
+                    filename: "parakeet_vocab.json",
+                    alternate: None,
+                },
+            ],
+            estimated_size: 632_162_964,
+            kind: ParakeetModelKind::TdtUltra,
             apple_silicon_only: false,
         },
         ParakeetModelDefinition {
@@ -147,18 +235,23 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             files: &[
                 ParakeetModelFile {
                     filename: "Preprocessor.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "Encoder.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "Decoder.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "JointDecision.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "parakeet_vocab.json",
+                    alternate: None,
                 },
             ],
             estimated_size: 480_000_000,
@@ -178,18 +271,23 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             files: &[
                 ParakeetModelFile {
                     filename: "parakeet_unified_encoder_streaming_70_7_1_int8.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "parakeet_unified_decoder.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "parakeet_unified_joint_decision_single_step.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "vocab.json",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "metadata.json",
+                    alternate: None,
                 },
             ],
             estimated_size: 620_000_000,
@@ -215,25 +313,61 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             files: &[
                 ParakeetModelFile {
                     filename: "preprocessor.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "encoder.mlmodelc",
+                    alternate: Some("encoder_v2.mlmodelc"),
                 },
                 ParakeetModelFile {
                     filename: "decoder.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "joint.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "tokenizer.json",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "metadata.json",
+                    alternate: None,
                 },
             ],
             estimated_size: 665_000_000,
             kind: ParakeetModelKind::NemotronMultilingual1120,
+            apple_silicon_only: false,
+        },
+        ParakeetModelDefinition {
+            id: "cohere-transcribe-2-nano-8bit",
+            display_name: "Cohere Transcribe 2 Nano (8-bit)",
+            repo_id: "FluidInference/cohere-transcribe-2.0-nano-coreml",
+            cache_subdir: "voicetypr/cohere-transcribe-2.0-nano/q8",
+            description: "Cohere's compact multilingual model, 8-bit, no live preview",
+            languages: COHERE_TRANSCRIBE_2_LANGUAGES,
+            recommended: false,
+            speed_score: 7,
+            accuracy_score: 10,
+            files: COHERE_TRANSCRIBE_2_FILES,
+            estimated_size: 529_794_507,
+            kind: ParakeetModelKind::CohereTranscribe2Nano8bit,
+            apple_silicon_only: false,
+        },
+        ParakeetModelDefinition {
+            id: "cohere-transcribe-2-nano-full",
+            display_name: "Cohere Transcribe 2 Nano (full)",
+            repo_id: "FluidInference/cohere-transcribe-2.0-nano-coreml",
+            cache_subdir: "voicetypr/cohere-transcribe-2.0-nano/f16",
+            description: "Cohere's compact multilingual model, full precision, no live preview",
+            languages: COHERE_TRANSCRIBE_2_LANGUAGES,
+            recommended: false,
+            speed_score: 7,
+            accuracy_score: 10,
+            files: COHERE_TRANSCRIBE_2_FILES,
+            estimated_size: 887_044_372,
+            kind: ParakeetModelKind::CohereTranscribe2NanoFull,
             apple_silicon_only: false,
         },
     ]
@@ -283,6 +417,29 @@ mod tests {
             catalog_with_cpu("macos", "aarch64", || panic!("Windows-only CPU check")).len(),
             AVAILABLE_MODELS.len()
         );
+    }
+
+    #[test]
+    fn cohere_nano_rows_match_the_sidecar_folders_and_are_not_recommended() {
+        for (id, folder) in [
+            (
+                "cohere-transcribe-2-nano-8bit",
+                "voicetypr/cohere-transcribe-2.0-nano/q8",
+            ),
+            (
+                "cohere-transcribe-2-nano-full",
+                "voicetypr/cohere-transcribe-2.0-nano/f16",
+            ),
+        ] {
+            let model = AVAILABLE_MODELS
+                .iter()
+                .find(|model| model.id == id)
+                .expect(id);
+            assert_eq!(model.cache_subdir, folder);
+            assert!(!model.recommended);
+            assert!(!model.kind.has_streaming_decode());
+            assert_eq!(model.languages.len(), 14);
+        }
     }
 
     #[test]

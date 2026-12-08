@@ -4,6 +4,9 @@ use crate::recording::island::{
     self, plan_translation_failure, polish_was_guarded, recovery_for_failure,
     validate_recording_license, DesktopWritingSuccessPlan, Note, PolishReason, RecoveryKind,
 };
+use crate::recording::queue::{
+    keep_in_order, keep_silent_in_order, refuse_missing_engine, settle_in_order,
+};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
@@ -210,12 +213,20 @@ fn parakeet_preview_sink_eligible(
         && !config.current_model.is_empty()
 }
 
-fn parakeet_stream_engine_for_model(model_name: &str) -> ParakeetStreamEngine {
-    match model_name {
+/// The live-preview engine for a sidecar model; `None` for a model that has
+/// no streaming decode (Cohere Transcribe 2), which then dictates without one.
+/// TDT uses decode-ahead because FluidAudio's EOU path is still unreliable.
+/// Native streaming models use their own stateful managers and built-in
+/// punctuation/capitalization.
+fn parakeet_stream_engine_for_model(model_name: &str) -> Option<ParakeetStreamEngine> {
+    if !crate::parakeet::models::model_streams(model_name) {
+        return None;
+    }
+    Some(match model_name {
         "parakeet-unified-640ms" => ParakeetStreamEngine::UnifiedEnglish,
         "nemotron-multilingual-1120ms" => ParakeetStreamEngine::NemotronMultilingual,
         _ => ParakeetStreamEngine::DecodeAhead,
-    }
+    })
 }
 
 fn build_parakeet_stream_sink_factory(
@@ -234,6 +245,7 @@ fn build_parakeet_stream_sink_factory(
     ) {
         return None;
     }
+    let stream_engine = parakeet_stream_engine_for_model(&config.current_model)?;
 
     let app = app.clone();
     let model_name = config.current_model.clone();
@@ -263,10 +275,6 @@ fn build_parakeet_stream_sink_factory(
         let callback_first_partial_logged = first_partial_logged.clone();
         let callback_first_confirmed_logged = first_confirmed_logged.clone();
 
-        // TDT uses decode-ahead because FluidAudio's EOU path is still unreliable.
-        // Native streaming models use their own stateful managers and built-in
-        // punctuation/capitalization.
-        let stream_engine = parakeet_stream_engine_for_model(&model_name_for_stream);
         let opened = tauri::async_runtime::block_on(async move {
             let parakeet_manager = app_for_stream.state::<ParakeetManager>();
             parakeet_manager
@@ -4267,15 +4275,28 @@ mod tests {
 
         assert_eq!(
             parakeet_stream_engine_for_model("parakeet-tdt-0.6b-v3"),
-            ParakeetStreamEngine::DecodeAhead
+            Some(ParakeetStreamEngine::DecodeAhead)
+        );
+        assert_eq!(
+            parakeet_stream_engine_for_model("parakeet-ultra"),
+            Some(ParakeetStreamEngine::DecodeAhead)
         );
         assert_eq!(
             parakeet_stream_engine_for_model("parakeet-unified-640ms"),
-            ParakeetStreamEngine::UnifiedEnglish
+            Some(ParakeetStreamEngine::UnifiedEnglish)
         );
         assert_eq!(
             parakeet_stream_engine_for_model("nemotron-multilingual-1120ms"),
-            ParakeetStreamEngine::NemotronMultilingual
+            Some(ParakeetStreamEngine::NemotronMultilingual)
+        );
+        assert_eq!(
+            parakeet_stream_engine_for_model("cohere-transcribe-2-nano-8bit"),
+            None,
+            "Cohere has no streaming decode, so it dictates without live preview"
+        );
+        assert_eq!(
+            parakeet_stream_engine_for_model("cohere-transcribe-2-nano-full"),
+            None
         );
     }
 
@@ -4655,58 +4676,6 @@ pub async fn open_recordings_folder(app: AppHandle) -> Result<(), String> {
     }
 
     Ok(())
-}
-
-async fn abort_due_to_missing_model(
-    app: &AppHandle,
-    audio_path: &Path,
-    generation: u64,
-    log_message: &str,
-    user_message: &str,
-) -> Result<String, String> {
-    if crate::recording::take::abandoned(generation) {
-        return Err("Dictation discarded".into());
-    }
-    log::error!("{}", log_message);
-    update_recording_state_for(
-        app,
-        Some(TakeId::new(generation)),
-        RecordingState::Error,
-        Some(user_message.to_string()),
-    );
-
-    let kind = if log_message == "Selected remote unavailable" {
-        RecoveryKind::RemoteOffline
-    } else {
-        RecoveryKind::ModelMissing
-    };
-    crate::recording::kept::handoff(app, generation, audio_path, kind).await;
-    crate::outcome::present(
-        app,
-        crate::outcome::Scope::take(generation),
-        crate::outcome::Outcome::Refused(crate::outcome::Refusal::EngineMissing {
-            cloud_key_missing: log_message.contains("key not configured"),
-            message: user_message.to_string(),
-        }),
-    );
-
-    if crate::recording::queue::owns_pill(generation)
-        && should_hide_pill(app).await
-        && !crate::recording::kept::has_generation(generation)
-    {
-        if let Err(e) = crate::commands::window::hide_pill_widget(app.clone()).await {
-            log::error!("Failed to hide pill window: {}", e);
-        }
-    }
-
-    update_recording_state_for(
-        app,
-        Some(TakeId::new(generation)),
-        RecordingState::Idle,
-        None,
-    );
-
-    Err(log_message.to_string())
 }
 
 /// Helper function to invalidate recording config cache when settings change
@@ -5123,7 +5092,7 @@ mod start_cleanup;
 #[path = "audio_start_tests.rs"]
 mod start_command_tests;
 #[path = "audio_start_pill.rs"]
-mod start_pill;
+pub(crate) mod start_pill;
 #[path = "audio_start_prefetch.rs"]
 mod start_prefetch;
 #[cfg(test)]
@@ -5926,13 +5895,8 @@ pub(crate) async fn stop_take(
             ) {
                 let _ = std::fs::remove_file(path);
             } else {
-                crate::recording::kept::handoff(
-                    &app,
-                    task_generation,
-                    &path,
-                    RecoveryKind::Integrity,
-                )
-                .await;
+                let kind = RecoveryKind::Integrity;
+                keep_in_order(&app, task_generation, ticket, &path, kind).await;
             }
         }
         start_cleanup::update_state(&app, task_generation, RecordingState::Idle, None);
@@ -6000,17 +5964,12 @@ pub(crate) async fn stop_take(
         if meta.len() <= 44 {
             dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Empty;
 
-            crate::recording::kept::handoff(
-                &app,
-                task_generation,
-                &audio_path,
-                if mic_dropped {
-                    RecoveryKind::MicDroppedEmpty
-                } else {
-                    RecoveryKind::NoSpeech
-                },
-            )
-            .await;
+            let kind = if mic_dropped {
+                RecoveryKind::MicDroppedEmpty
+            } else {
+                RecoveryKind::NoSpeech
+            };
+            keep_in_order(&app, task_generation, ticket, &audio_path, kind).await;
             // Frontend will hide pill after showing feedback
             update_recording_state_for(
                 &app,
@@ -6056,13 +6015,8 @@ pub(crate) async fn stop_take(
             log::info!(
                 "Skipping speech engine: capture below calibrated no-speech floor (no sustained speech, negligible energy)"
             );
-            crate::recording::kept::handoff(
-                &app,
-                task_generation,
-                &audio_path,
-                RecoveryKind::NoSpeech,
-            )
-            .await;
+            let kind = RecoveryKind::NoSpeech;
+            keep_in_order(&app, task_generation, ticket, &audio_path, kind).await;
             update_recording_state_for(
                 &app,
                 Some(TakeId::new(task_generation)),
@@ -6077,22 +6031,12 @@ pub(crate) async fn stop_take(
         speech_evidence_attempt.set_outcome(SpeechEvidenceOutcome::SkippedNoInput);
         dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Empty;
         log::info!("Skipping speech engine: capture contained only exact digital zero samples");
-        crate::outcome::present(
-            &app,
-            crate::outcome::Scope::take(task_generation),
-            crate::outcome::Outcome::Note(Note::MicSilent),
-        );
-        crate::recording::kept::handoff(
-            &app,
-            task_generation,
-            &audio_path,
-            if mic_dropped {
-                RecoveryKind::MicDroppedEmpty
-            } else {
-                RecoveryKind::NoSpeech
-            },
-        )
-        .await;
+        let kind = if mic_dropped {
+            RecoveryKind::MicDroppedEmpty
+        } else {
+            RecoveryKind::NoSpeech
+        };
+        keep_silent_in_order(&app, task_generation, ticket, &audio_path, kind).await;
         update_recording_state_for(
             &app,
             Some(TakeId::new(task_generation)),
@@ -6108,13 +6052,8 @@ pub(crate) async fn stop_take(
         Ok(config) => config,
         Err(_) => {
             dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Failed;
-            crate::recording::kept::handoff(
-                &app,
-                task_generation,
-                &audio_path,
-                RecoveryKind::Integrity,
-            )
-            .await;
+            let kind = RecoveryKind::Integrity;
+            keep_in_order(&app, task_generation, ticket, &audio_path, kind).await;
             update_recording_state_for(
                 &app,
                 Some(TakeId::new(task_generation)),
@@ -6177,12 +6116,13 @@ pub(crate) async fn stop_take(
         } else {
             dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Failed;
             finalizer.settled();
-            return abort_due_to_missing_model(
+            return refuse_missing_engine(
                 &app,
                 &audio_path,
                 task_generation,
                 "Selected remote unavailable",
                 "Selected remote unavailable. Reconnect or choose another source.",
+                ticket,
             )
             .await;
         }
@@ -6193,12 +6133,13 @@ pub(crate) async fn stop_take(
                     dictation_telemetry.facts.outcome =
                         crate::product_analytics::DictationOutcome::Failed;
                     finalizer.settled();
-                    return abort_due_to_missing_model(
+                    return refuse_missing_engine(
                         &app,
                         &audio_path,
                         task_generation,
                         "No Parakeet model selected",
                         "Please select a Parakeet model before recording.",
+                        ticket,
                     )
                     .await;
                 }
@@ -6210,12 +6151,13 @@ pub(crate) async fn stop_take(
                         dictation_telemetry.facts.outcome =
                             crate::product_analytics::DictationOutcome::Failed;
                         finalizer.settled();
-                        return abort_due_to_missing_model(
+                        return refuse_missing_engine(
                             &app,
                             &audio_path,
                             task_generation,
                             "Selected Parakeet model is not downloaded",
                             "Please download the selected Parakeet model before recording.",
+                            ticket,
                         )
                         .await;
                     }
@@ -6223,12 +6165,13 @@ pub(crate) async fn stop_take(
                     dictation_telemetry.facts.outcome =
                         crate::product_analytics::DictationOutcome::Failed;
                     finalizer.settled();
-                    return abort_due_to_missing_model(
+                    return refuse_missing_engine(
                         &app,
                         &audio_path,
                         task_generation,
                         "Selected Parakeet model is not available",
                         "The selected Parakeet model is unavailable. Please download it again.",
+                        ticket,
                     )
                     .await;
                 }
@@ -6243,12 +6186,13 @@ pub(crate) async fn stop_take(
                     dictation_telemetry.facts.outcome =
                         crate::product_analytics::DictationOutcome::Failed;
                     finalizer.settled();
-                    return abort_due_to_missing_model(
+                    return refuse_missing_engine(
                         &app,
                         &audio_path,
                         task_generation,
                         "No cloud transcription model configured",
                         "Please choose a cloud transcription model from Models before recording.",
+                        ticket,
                     )
                     .await;
                 }
@@ -6257,7 +6201,7 @@ pub(crate) async fn stop_take(
                     dictation_telemetry.facts.outcome =
                         crate::product_analytics::DictationOutcome::Failed;
                     finalizer.settled();
-                    return abort_due_to_missing_model(
+                    return refuse_missing_engine(
                         &app,
                         &audio_path,
                         task_generation,
@@ -6266,6 +6210,7 @@ pub(crate) async fn stop_take(
                             "Please configure your {} key in Models before recording.",
                             provider.display_name()
                         ),
+                        ticket,
                     )
                     .await;
                 }
@@ -6283,12 +6228,13 @@ pub(crate) async fn stop_take(
                     dictation_telemetry.facts.outcome =
                         crate::product_analytics::DictationOutcome::Failed;
                     finalizer.settled();
-                    return abort_due_to_missing_model(
+                    return refuse_missing_engine(
                     &app,
                     &audio_path,
                         task_generation,
                     "No speech recognition models installed",
                     "Please download at least one speech recognition model from Models to use Voicetypr.",
+                    ticket,
                 )
                 .await;
                 }
@@ -6383,12 +6329,13 @@ pub(crate) async fn stop_take(
                     dictation_telemetry.facts.outcome =
                         crate::product_analytics::DictationOutcome::Failed;
                     finalizer.settled();
-                    return abort_due_to_missing_model(
+                    return refuse_missing_engine(
                         &app,
                         &audio_path,
                         task_generation,
                         "Selected model unavailable",
                         "The selected model is unavailable.",
+                        ticket,
                     )
                     .await;
                 };
@@ -6472,19 +6419,16 @@ pub(crate) async fn stop_take(
                             dictation_telemetry.facts.outcome =
                                 crate::product_analytics::DictationOutcome::Failed;
                             log::error!("Audio normalization (decode) failed");
-                            update_recording_state_for(
-                                &app,
-                                Some(TakeId::new(task_generation)),
-                                RecordingState::Error,
-                                Some("Audio normalization failed".to_string()),
-                            );
-                            crate::recording::kept::handoff(
-                                &app,
-                                task_generation,
-                                &audio_path,
-                                RecoveryKind::Integrity,
-                            )
-                            .await;
+                            if !crate::recording::queue::waits_for_older(task_generation) {
+                                update_recording_state_for(
+                                    &app,
+                                    Some(TakeId::new(task_generation)),
+                                    RecordingState::Error,
+                                    Some("Audio normalization failed".to_string()),
+                                );
+                            }
+                            let kind = RecoveryKind::Integrity;
+                            keep_in_order(&app, task_generation, ticket, &audio_path, kind).await;
                             let _ = std::fs::remove_file(&out_path);
                             update_recording_state_for(
                                 &app,
@@ -6552,12 +6496,22 @@ pub(crate) async fn stop_take(
                 dictation_telemetry.facts.outcome =
                     crate::product_analytics::DictationOutcome::Empty;
                 speech_evidence_attempt.set_outcome(SpeechEvidenceOutcome::RecordingTooShort);
-                emit_recording_too_short_feedback(&app, &min_duration_label, task_generation);
-                crate::recording::kept::handoff(
+                let label = min_duration_label.to_string();
+                settle_in_order(
                     &app,
                     task_generation,
+                    ticket,
                     &normalized_path,
-                    RecoveryKind::NoSpeech,
+                    move |app, path| async move {
+                        emit_recording_too_short_feedback(&app, &label, task_generation);
+                        crate::recording::kept::handoff(
+                            &app,
+                            task_generation,
+                            &path,
+                            RecoveryKind::NoSpeech,
+                        )
+                        .await;
+                    },
                 )
                 .await;
                 // Frontend will hide pill after showing feedback
@@ -6612,17 +6566,20 @@ pub(crate) async fn stop_take(
                 .to_string(),
         )
     };
-    let transcription_task = crate::writing::effective_personal_dictation_mode(&app)
-        .and_then(|personal| {
-            resolve_transcription_task_for_audio(
-                personal,
-                false,
-                Some(config.transcription_task.as_str()),
-            )
-        })
-        .inspect_err(|_| {
-            dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Failed;
-        })?;
+    let transcription_task =
+        crate::writing::job_pipeline_config(&app, Some(TakeId::new(task_generation)))
+            .map(|config| config.personal_dictation())
+            .and_then(|personal| {
+                resolve_transcription_task_for_audio(
+                    personal,
+                    false,
+                    Some(config.transcription_task.as_str()),
+                )
+            })
+            .inspect_err(|_| {
+                dictation_telemetry.facts.outcome =
+                    crate::product_analytics::DictationOutcome::Failed;
+            })?;
     let translate_to_english = task_uses_translate_to_english(&transcription_task);
 
     let engine_label = engine_selection.engine_name().to_string();
@@ -7111,10 +7068,11 @@ pub(crate) async fn stop_take(
                     }
                 };
 
-                let polish_runs =
-                    crate::writing::effective_pipeline_config(&app_for_task)
-                        .map(|config| config.preset.requires_ai_formatting() && config.ai_effective)
-                        .unwrap_or(false);
+                let polish_runs = crate::writing::job_pipeline_config(
+                    &app_for_task,
+                    Some(TakeId::new(task_generation)),
+                )
+                .is_ok_and(|config| config.polishes());
                 if polish_runs {
                     crate::recording::queue::set_phase(&app_for_task, task_generation, crate::recording::queue::Phase::Polishing);
                 }
@@ -8324,7 +8282,8 @@ pub(crate) async fn transcribe_upload_audio(
         .get("transcription_task")
         .and_then(|v| v.as_str().map(|s| s.to_string()));
     let transcription_task = resolve_transcription_task_for_audio(
-        crate::writing::job_personal_dictation_mode(app, retry_generation.map(TakeId::new))?,
+        crate::writing::job_pipeline_config(app, retry_generation.map(TakeId::new))?
+            .personal_dictation(),
         legacy_translate_to_english,
         stored_transcription_task.as_deref(),
     )?;

@@ -205,6 +205,9 @@ button:focus-visible { outline:2px solid var(--sage);outline-offset:-2px }
 .take-row .lbl { position:absolute;left:64px;line-height:28px }
 .take-row[data-phase="wait"] .lbl,.take-row .lbl span { color:var(--t2) }
 .take-row[data-ready] .ph,.take-row[data-ready] .lbl { color:rgba(255,255,255,.92) }
+.take-row[data-phase="need"] { box-shadow:inset 0 0 0 1px rgba(242,179,91,.66),0 4px 12px rgba(0,0,0,.16) }
+.take-row[data-phase="need"] .ph { color:var(--amber) }
+.take-row[data-phase="need"] .ph svg { width:14px;height:14px }
 .take-row .t { position:absolute;right:12px;line-height:28px }
 .take-row .take-cancel { display:none;position:absolute;right:2px;top:2px;width:24px;height:24px;border-radius:12px;background:rgba(255,255,255,.2) }
 .take-row.hov .take-cancel:not([hidden]) { display:inline-flex }

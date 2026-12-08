@@ -12,8 +12,13 @@ type App = tauri::App<MockRuntime>;
 fn app(limit: usize) -> App {
     static ROOT: std::sync::LazyLock<tempfile::TempDir> =
         std::sync::LazyLock::new(|| tempfile::tempdir().unwrap());
+    app_in(limit, ROOT.path())
+}
+
+/// An app whose data folder no other test writes to.
+fn app_in(limit: usize, root: &std::path::Path) -> App {
     let mut context = tauri::test::mock_context(tauri::test::noop_assets());
-    context.config_mut().identifier = ROOT.path().to_str().unwrap().into();
+    context.config_mut().identifier = root.to_str().unwrap().into();
     tauri::test::mock_builder()
         .plugin(tauri_plugin_store::Builder::default().build())
         .manage(AppState::new().with_take_limit(limit))
@@ -177,8 +182,9 @@ fn cancelling_a_waiting_take_lets_the_takes_behind_it_go_on() {
             .collect::<Vec<_>>(),
         [3]
     );
-    // A take already pasting cannot be cancelled into a half-delivered state.
+    // A take whose paste is being posted cannot be cancelled into a half-delivered state.
     queue.set_phase(3, Phase::Delivering);
+    assert_eq!(queue.commit(3, false, Verdict::Paste, 4), Commit::Paste);
     assert!(queue.cancel(9, 3).is_none());
 }
 
@@ -363,5 +369,273 @@ fn an_older_take_that_landed_keeps_its_last_events_and_a_cancelled_one_does_not(
     assert!(
         !queue.landed.contains(&2),
         "a cancelled take shows nothing more"
+    );
+}
+
+// MOI-1309: what breaks above limit 1, each at limit 5.
+
+/// Review #6: the × the user saw still cancels a take that began delivering.
+#[test]
+fn a_take_that_began_delivering_can_still_be_cancelled() {
+    let mut queue = Queue::default();
+    queue.takes.insert(1, record(Phase::Delivering, 9));
+    assert!(
+        queue.cancel(9, 1).is_some(),
+        "the × still works until the paste itself"
+    );
+}
+
+/// Review #18: a kept retry never lands ahead of an older take still finishing.
+#[test]
+fn a_kept_retry_waits_while_an_older_take_still_finishes() {
+    let app = app(MAX_LIMIT);
+    let state = app.state::<AppState>();
+    let (_older, _ticket) = stopped_take(&app);
+    // The newest take began and was cancelled: the app is idle again.
+    begin_recording_generation();
+    assert_eq!(
+        state.pending_start.admit_retry(&state, || Ok(())),
+        Err("Dictation is busy".to_string())
+    );
+}
+
+/// Design note (a): a take waiting behind an older one has its audio in the
+/// kept index, so a quit or crash leaves it recoverable; a cancel removes it.
+#[tokio::test]
+async fn a_waiting_takes_audio_is_in_the_kept_index_until_it_is_cancelled() {
+    // Other tests' waiting takes index into the shared folder at the same time.
+    let root = tempfile::tempdir().unwrap();
+    let app = app_in(MAX_LIMIT, root.path());
+    let data = app.path().app_data_dir().unwrap();
+    let (_older, _older_ticket) = stopped_take(&app);
+    let (newer, _ticket) = stopped_take(&app);
+    let capture = uuid::Uuid::new_v4().to_string();
+    // A local engine's take waits on its normalized copy, not recording.wav.
+    let audio = data
+        .join("captures")
+        .join(&capture)
+        .join("normalized_1.wav");
+    std::fs::create_dir_all(audio.parent().unwrap()).unwrap();
+    std::fs::write(&audio, [0u8; 44]).unwrap();
+    set_audio(newer, audio.clone());
+    let kept = data.join("failed-recordings");
+    let entries = || -> std::collections::BTreeSet<std::path::PathBuf> {
+        std::fs::read_dir(&kept)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .collect()
+    };
+    let before = entries();
+    let is_index = |p: &std::path::PathBuf| p.extension().is_some_and(|e| e == "json");
+    let handle = app.handle().clone();
+    let waiting = tokio::spawn(async move { wait_to_transcribe(&handle, newer).await });
+    let index = settles_within(async {
+        loop {
+            if let Some(index) = entries().difference(&before).find(|p| is_index(p)) {
+                return index.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("its audio is in the kept index while it waits");
+    assert!(
+        index.with_extension("wav").exists(),
+        "with its own link to the audio"
+    );
+    let entry = std::fs::read_to_string(&index).unwrap();
+    assert!(
+        !entry.contains(&capture) && !entry.contains("captures"),
+        "never a path"
+    );
+    assert!(audio.exists(), "the take still reads its own file");
+    let held = settles_within(async {
+        while with_record(newer, |r| r.waiting.is_none()).unwrap_or(true) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(held.is_some(), "the take holds its entry while it waits");
+    assert!(cancel(app.handle(), newer));
+    assert!(!index.exists(), "a cancelled take is never recovered");
+    assert!(!index.with_extension("wav").exists());
+    assert_eq!(
+        settles_within(waiting).await.map(Result::unwrap),
+        Some(false)
+    );
+}
+
+/// Review #6: past the paste itself it is too late; before it, a cancel wins.
+#[test]
+fn a_cancel_before_the_paste_commits_wins_and_after_it_is_refused() {
+    let mut queue = Queue::default();
+    queue.takes.insert(1, record(Phase::Delivering, 9));
+    assert!(queue.cancel(9, 1).is_some());
+    assert_eq!(
+        queue.commit(1, false, Verdict::Paste, 2),
+        Commit::Cancelled,
+        "nothing is pasted"
+    );
+    queue.takes.insert(2, record(Phase::Delivering, 9));
+    assert_eq!(queue.commit(2, false, Verdict::Paste, 2), Commit::Paste);
+    assert!(queue.cancel(9, 2).is_none(), "the paste is being posted");
+}
+
+/// Review #2: the window is judged at the paste itself, and again when a newer
+/// take began after the take was judged the newest.
+#[test]
+fn the_paste_boundary_judges_the_window_again_when_a_newer_take_began() {
+    let mut queue = Queue::default();
+    queue.takes.insert(1, record(Phase::Delivering, 9));
+    assert_eq!(
+        queue.commit(1, true, Verdict::Paste, 2),
+        Commit::Rejudge,
+        "a newer generation is out before its record exists"
+    );
+    // A newer take's record, before its start claimed it.
+    queue.takes.insert(2, record(Phase::Recording, 0));
+    assert_eq!(
+        queue.commit(1, true, Verdict::Paste, 1),
+        Commit::Rejudge,
+        "a take began after it was judged the newest"
+    );
+    assert_eq!(
+        queue.commit(1, false, Verdict::Hold(HeldReason::NotInFront), 2),
+        Commit::Hold(HeldReason::NotInFront),
+        "its window is no longer in front: held, not pasted"
+    );
+    assert!(
+        queue.cancel(9, 1).is_some(),
+        "a held take committed nothing"
+    );
+    queue.takes.insert(3, record(Phase::Delivering, 9));
+    assert_eq!(
+        queue.commit(3, true, Verdict::Paste, 3),
+        Commit::Paste,
+        "the newest take pastes as it always did"
+    );
+}
+
+/// Review #9: after the newest take is cancelled, an older take still finishing
+/// keeps Esc and the pill. A lone take never counts, so limit 1 is unchanged.
+#[test]
+fn an_older_take_still_finishing_keeps_esc_and_the_pill_after_the_newest_is_cancelled() {
+    let mut queue = Queue::default();
+    queue.takes.insert(1, record(Phase::Transcribing, 9));
+    assert!(!queue.older_unfinished(9, 1), "a lone take is today's take");
+    queue.takes.insert(2, record(Phase::Recording, 9));
+    assert!(queue.older_unfinished(9, 2));
+    assert!(
+        !queue.older_unfinished(8, 2),
+        "never another app state's take"
+    );
+}
+
+/// Review #12: a take that ends at its stop reports after the older takes, as
+/// its result would, and keeps its place until then.
+#[tokio::test]
+async fn a_take_that_ends_at_its_stop_reports_after_the_older_takes() {
+    let app = app(MAX_LIMIT);
+    let (_older, older_ticket) = stopped_take(&app);
+    let (newer, newer_ticket) = stopped_take(&app);
+    let (reported, mut on_report) = tokio::sync::oneshot::channel();
+    report_in_order(app.handle(), newer, Some(newer_ticket), async move {
+        let _ = reported.send(());
+    })
+    .await;
+    assert!(
+        on_report.try_recv().is_err(),
+        "its card waits while the older take finishes"
+    );
+    assert!(is_alive(newer), "and it keeps its place");
+    drop(older_ticket);
+    assert!(
+        settles_within(&mut on_report).await.is_some(),
+        "then it reports"
+    );
+    assert!(settles_within(async {
+        while is_alive(newer) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .is_some());
+}
+
+/// Review #10: every take that ends at its stop (too short, no engine, audio
+/// that would not decode, a kept card) settles through one ordered helper: its
+/// report waits for the older takes, and its audio outlives the stop until
+/// then, in the kept index so a quit or a crash leaves it recoverable.
+#[tokio::test]
+async fn a_take_that_ends_at_its_stop_keeps_its_audio_until_it_reports_in_order() {
+    let app = app(MAX_LIMIT);
+    let data = app.path().app_data_dir().unwrap();
+    let files = crate::recording::storage::CaptureFiles::create(&data).unwrap();
+    let audio = files.audio_path();
+    std::fs::write(&audio, b"take").unwrap();
+    files.writer_stopped(false);
+    let (_older, older_ticket) = stopped_take(&app);
+    let (newer, newer_ticket) = stopped_take(&app);
+    let (reported, mut on_report) = tokio::sync::oneshot::channel();
+    settle_in_order(
+        app.handle(),
+        newer,
+        Some(newer_ticket),
+        &audio,
+        |_, path| async move {
+            let _ = reported.send(path.exists());
+        },
+    )
+    .await;
+    drop(files);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        on_report.try_recv().is_err(),
+        "its card waits while the older take finishes"
+    );
+    assert!(audio.exists(), "the stop's own cleanup leaves its audio");
+    let indexed = settles_within(async {
+        while with_record(newer, |r| r.waiting.is_none()).unwrap_or(true) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(
+        indexed.is_some(),
+        "its audio is in the kept index while it waits"
+    );
+    drop(older_ticket);
+    assert_eq!(
+        settles_within(&mut on_report).await.map(Result::ok),
+        Some(Some(true)),
+        "then it reports with its audio still there"
+    );
+}
+
+/// Design note (a): at ten minutes of audio waiting to be transcribed, a new
+/// start is refused with "Wait for one to finish"; a take on the mic is not cut.
+#[test]
+fn a_start_is_refused_once_ten_minutes_of_audio_wait() {
+    let take = |audio_ms| Record {
+        audio_ms,
+        ..record(Phase::Waiting, 9)
+    };
+    let mut queue = Queue::default();
+    queue.takes.insert(1, take(6 * 60_000));
+    queue.takes.insert(2, take(3 * 60_000));
+    assert_eq!(admission_at(&queue, 9, MAX_LIMIT), Admission::Open);
+    queue.takes.insert(3, take(60_000));
+    assert_eq!(admission_at(&queue, 9, MAX_LIMIT), Admission::Full(3));
+    assert_eq!(
+        refusal(MAX_LIMIT, 3),
+        crate::outcome::Ignored::QueueFull { unfinished: 3 }
+    );
+    assert!(queue.set_phase(1, Phase::Ready));
+    assert_eq!(
+        admission_at(&queue, 9, MAX_LIMIT),
+        Admission::Open,
+        "transcribed audio no longer waits"
     );
 }

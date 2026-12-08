@@ -1,0 +1,64 @@
+export interface ModelCredit {
+  models: string;
+  maker: string;
+  licence: string;
+  licenceUrl: string;
+  sourceUrl: string;
+}
+
+const CC_BY_4 = "https://creativecommons.org/licenses/by/4.0/";
+
+export const MODEL_CREDITS: readonly ModelCredit[] = [
+  {
+    models: "Parakeet V3",
+    maker: "NVIDIA",
+    licence: "CC BY 4.0",
+    licenceUrl: CC_BY_4,
+    sourceUrl: "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3",
+  },
+  {
+    models: "Parakeet V2",
+    maker: "NVIDIA",
+    licence: "CC BY 4.0",
+    licenceUrl: CC_BY_4,
+    sourceUrl: "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2",
+  },
+  {
+    models: "Parakeet Ultra",
+    maker: "Moondream (M87 Labs), based on NVIDIA Parakeet V3",
+    licence: "CC BY 4.0",
+    licenceUrl: CC_BY_4,
+    sourceUrl: "https://huggingface.co/moondream/parakeet-ultra",
+  },
+  {
+    models: "Parakeet Unified (English)",
+    maker: "NVIDIA",
+    licence: "NVIDIA Open Model License",
+    licenceUrl: "https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/",
+    sourceUrl: "https://huggingface.co/nvidia/parakeet-unified-en-0.6b",
+  },
+  {
+    models: "Nemotron 3.5",
+    maker: "NVIDIA",
+    licence: "OpenMDW 1.1",
+    licenceUrl: "https://openmdw.ai/license/1-1/",
+    sourceUrl: "https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b",
+  },
+  {
+    models: "Cohere Transcribe 2 Nano",
+    maker: "Cohere",
+    licence: "Apache 2.0",
+    licenceUrl: "https://www.apache.org/licenses/LICENSE-2.0",
+    sourceUrl: "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano",
+  },
+  {
+    models: "Whisper",
+    maker: "OpenAI, in whisper.cpp's format",
+    licence: "MIT",
+    licenceUrl: "https://github.com/openai/whisper/blob/main/LICENSE",
+    sourceUrl: "https://huggingface.co/ggerganov/whisper.cpp",
+  },
+];
+
+export const MODEL_CREDITS_CHANGES =
+  "Voicetypr downloads converted copies of the Parakeet, Nemotron and Cohere Transcribe 2 Nano models: Core ML builds from FluidInference on Mac, and an ONNX build of Parakeet V3 from istupakov on Windows, some of them quantized. Nothing else is changed.";

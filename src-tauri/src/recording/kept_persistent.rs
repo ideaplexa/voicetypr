@@ -480,6 +480,79 @@ pub(super) fn expire() {
         .expire(Instant::now());
 }
 
+/// A waiting take's audio in this index, so a quit or a crash leaves it
+/// recoverable as a kept card on the next launch (design note (a)). The index
+/// gets its own link to the audio (the capture or its normalized copy), so the
+/// take reads its file as before; dropping this takes link and entry out again.
+pub(crate) struct WaitingAudio {
+    index: PathBuf,
+    audio: PathBuf,
+}
+
+impl WaitingAudio {
+    /// `audio` must be inside the app's own captures; the entry names only a new id.
+    pub(crate) fn index(data: &Path, audio: &Path) -> Option<Self> {
+        let dir = data.join(DIRECTORY);
+        if !audio.starts_with(data.join("captures")) {
+            return None;
+        }
+        if std::fs::symlink_metadata(&dir).is_ok_and(|m| !m.is_dir() || alias(&m)) {
+            return None;
+        }
+        std::fs::create_dir_all(&dir).ok()?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let disk = DiskClip::new(&dir, &id);
+        let target = disk.index.with_extension("wav");
+        std::fs::hard_link(audio, &target)
+            .or_else(|_| std::fs::copy(audio, &target).map(|_| ()))
+            .ok()?;
+        let waiting = Self {
+            index: disk.index.clone(),
+            audio: target,
+        };
+        let entry = Entry::new(
+            disk.expires_at_ms,
+            Recovery {
+                generation: u64::MAX,
+                id: id.clone(),
+                kind: RecoveryKind::Unknown,
+                engine_short: "Unknown".into(),
+                alt_engine_short: None,
+                alt_engine_id: None,
+                expires_in_ms: TTL_MS,
+                retry_ready: true,
+                retry_failed: false,
+            },
+            None,
+            None,
+        );
+        // Audio first, then its name, then the synced index, as every clip.
+        // On any failure `waiting` drops and removes what was written.
+        durable::sync_file(&waiting.audio).ok()?;
+        durable::sync_parent(&waiting.audio).ok()?;
+        let mut file = tempfile::Builder::new()
+            .prefix(".index-")
+            .tempfile_in(&dir)
+            .ok()?;
+        serde_json::to_writer(&mut file, &entry).ok()?;
+        file.flush().ok()?;
+        durable::replace_index(file, &waiting.index).ok()?;
+        Some(waiting)
+    }
+}
+
+impl Drop for WaitingAudio {
+    fn drop(&mut self) {
+        // The audio goes before its entry: a crash in between leaves an entry
+        // without audio, which the next launch drops, never an orphan it recovers.
+        let _ = std::fs::remove_file(&self.audio);
+        let _ = durable::sync_parent(&self.audio);
+        if std::fs::remove_file(&self.index).is_ok() {
+            let _ = durable::sync_parent(&self.index);
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "kept_persistent_tests.rs"]
 mod tests;

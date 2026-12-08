@@ -248,41 +248,58 @@ fn destination_app(
     take.and_then(pinned)
 }
 
-/// The config for a take being recorded now, shaped by the foreground app.
-pub fn effective_pipeline_config(app: &AppHandle) -> Result<EffectiveConfig, String> {
-    pipeline_config_for(app, capture_active_app_context().as_ref())
+/// The app a job belongs to. A take's is the app pinned on its queue record at
+/// start, read without consuming it; a take whose pin never landed (the lookup
+/// was busy or failed) falls back to the app in front, as before pins existed.
+/// A file job has none and never asks what is in front.
+fn job_app(
+    take: Option<TakeId>,
+    in_front: impl FnOnce() -> Option<ContextHint>,
+) -> Option<ContextHint> {
+    let take = take?;
+    crate::recording::queue::hint(take.generation()).or_else(in_front)
 }
 
-fn pipeline_config_for(
+fn config_for_job(
+    take: Option<TakeId>,
+    in_front: impl FnOnce() -> Option<ContextHint>,
+    settings: &WritingSettings,
+    inputs: PipelineConfigInputs,
+) -> EffectiveConfig {
+    resolve_pipeline_config(
+        settings,
+        inputs.global_preset,
+        inputs.final_text_language,
+        job_app(take, in_front).as_ref(),
+        inputs.ai_state,
+    )
+}
+
+/// The writing config for a take (shaped by its start app) or a file job (no app).
+pub fn job_pipeline_config(
     app: &AppHandle,
-    active_app: Option<&ContextHint>,
+    take: Option<TakeId>,
 ) -> Result<EffectiveConfig, String> {
     let settings = load_writing_settings(app)?;
     let inputs = read_pipeline_config_inputs(app)?;
-    Ok(resolve_pipeline_config(
+    Ok(config_for_job(
+        take,
+        capture_active_app_context,
         &settings,
-        inputs.global_preset,
-        inputs.final_text_language,
-        active_app,
-        inputs.ai_state,
+        inputs,
     ))
 }
 
-/// Resolves whether the effective writing mode is Personal Dictation for the current
-/// foreground app, using the same preset resolution as `process_transcription`.
-pub fn effective_personal_dictation_mode(app: &AppHandle) -> Result<bool, String> {
-    Ok(effective_pipeline_config(app)?.preset == EnhancementPreset::PersonalDictation)
-}
+impl EffectiveConfig {
+    /// Personal Dictation keeps the speaker's words, so it never asks the engine to translate.
+    pub fn personal_dictation(&self) -> bool {
+        self.preset == EnhancementPreset::PersonalDictation
+    }
 
-/// The same question for a job from a file: a kept retry asks its own take's
-/// app; any other file job has no app, so no app's rule may shape it.
-pub fn job_personal_dictation_mode(app: &AppHandle, take: Option<TakeId>) -> Result<bool, String> {
-    let active_app = destination_app(take, |take| {
-        app.try_state::<crate::state::AppState>()
-            .and_then(|state| state.recording_app_context_for(take))
-    });
-    Ok(pipeline_config_for(app, active_app.as_ref())?.preset
-        == EnhancementPreset::PersonalDictation)
+    /// Whether Polish will run, which the pill shows as "enhancing".
+    pub fn polishes(&self) -> bool {
+        self.preset.requires_ai_formatting() && self.ai_effective
+    }
 }
 
 /// Supported base code, optionally followed by an ISO region (two letters or three digits).
@@ -1932,5 +1949,141 @@ mod tests {
             Some(slack.clone())
         });
         assert_eq!(found, Some(slack));
+    }
+
+    mod take_app {
+        use super::*;
+
+        fn hint(name: &str) -> ContextHint {
+            ContextHint {
+                app_name: Some(name.into()),
+                ..ContextHint::default()
+            }
+        }
+
+        fn rule(app: &str, preset: EnhancementPreset) -> AppFormattingRule {
+            AppFormattingRule {
+                app_name: app.into(),
+                preset,
+                enabled: true,
+                press_enter: false,
+            }
+        }
+
+        /// `test_take` advances the global recording generation, which lifecycle tests assert on.
+        fn lifecycle() -> std::sync::MutexGuard<'static, ()> {
+            crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// A take whose queue record holds `app` as its start app.
+        fn started_in(app: &str) -> TakeId {
+            let take = crate::recording::queue::test_take();
+            crate::recording::queue::set_hint(take.generation(), hint(app));
+            take
+        }
+
+        fn inputs(global_preset: EnhancementPreset) -> PipelineConfigInputs {
+            PipelineConfigInputs {
+                global_preset,
+                final_text_language: FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT.into(),
+                ai_state: PipelineAiState::from_validated_ai_enabled(true),
+            }
+        }
+
+        /// The take's config while `in_front` is the app in front at decision time.
+        fn decided(
+            take: Option<TakeId>,
+            in_front: &str,
+            settings: &WritingSettings,
+            global: EnhancementPreset,
+        ) -> EffectiveConfig {
+            let in_front = hint(in_front);
+            config_for_job(take, || Some(in_front), settings, inputs(global))
+        }
+
+        #[test]
+        fn transcribe_or_translate_at_stop_follows_the_start_app_not_the_one_in_front() {
+            let _lifecycle = lifecycle();
+            let settings = WritingSettings {
+                app_formatting_rules: vec![rule("slack", EnhancementPreset::PersonalDictation)],
+                ..WritingSettings::default()
+            };
+            let global = EnhancementPreset::Writing;
+            assert!(
+                decided(Some(started_in("Slack")), "Notes", &settings, global).personal_dictation()
+            );
+            assert!(
+                !decided(Some(started_in("Notes")), "Slack", &settings, global)
+                    .personal_dictation()
+            );
+        }
+
+        #[test]
+        fn the_enhancing_state_follows_the_start_app_not_the_one_in_front() {
+            let _lifecycle = lifecycle();
+            let settings = WritingSettings {
+                app_formatting_rules: vec![rule("slack", EnhancementPreset::PersonalDictation)],
+                ..WritingSettings::default()
+            };
+            let global = EnhancementPreset::Writing;
+            assert!(!decided(Some(started_in("Slack")), "Notes", &settings, global).polishes());
+            assert!(decided(Some(started_in("Notes")), "Slack", &settings, global).polishes());
+        }
+
+        #[test]
+        fn the_polish_prefetch_prompt_follows_the_start_app_not_the_one_in_front() {
+            let _lifecycle = lifecycle();
+            let settings = WritingSettings::default();
+            let global = EnhancementPreset::CleanDictation;
+            let config = decided(Some(started_in("Slack")), "Cursor", &settings, global);
+            assert_eq!(config.category_hint, Some(classify(&hint("Slack"))));
+            assert_ne!(config.category_hint, Some(classify(&hint("Cursor"))));
+        }
+
+        #[test]
+        fn a_take_whose_pin_never_landed_reads_the_app_in_front_as_before() {
+            let _lifecycle = lifecycle();
+            let settings = WritingSettings {
+                app_formatting_rules: vec![rule("slack", EnhancementPreset::PersonalDictation)],
+                ..WritingSettings::default()
+            };
+            let unpinned = crate::recording::queue::test_take();
+            let config = decided(
+                Some(unpinned),
+                "Slack",
+                &settings,
+                EnhancementPreset::Writing,
+            );
+            assert!(config.personal_dictation());
+        }
+
+        #[test]
+        fn a_file_job_has_no_app_and_never_asks_what_is_in_front() {
+            let settings = WritingSettings {
+                app_formatting_rules: vec![rule("slack", EnhancementPreset::PersonalDictation)],
+                ..WritingSettings::default()
+            };
+            let config = config_for_job(
+                None,
+                || panic!("a file job must not read the app in front"),
+                &settings,
+                inputs(EnhancementPreset::Writing),
+            );
+            assert!(!config.personal_dictation());
+            assert_eq!(config.category_hint, None);
+        }
+
+        #[test]
+        fn reading_the_start_app_leaves_it_for_the_take_s_writing() {
+            let _lifecycle = lifecycle();
+            let take = started_in("Slack");
+            assert_eq!(job_app(Some(take), || None), Some(hint("Slack")));
+            assert_eq!(
+                crate::recording::queue::take_hint(take.generation()),
+                Some(hint("Slack"))
+            );
+        }
     }
 }

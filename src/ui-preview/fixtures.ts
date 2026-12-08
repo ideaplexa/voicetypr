@@ -114,17 +114,23 @@ export const demoDownloadProgress = {
 
 const PARAKEET_LANGUAGES: Record<string, readonly string[]> = {
   "parakeet-tdt-0.6b-v3": ["en", "es", "fr", "de", "bg", "hr", "cs", "da", "nl", "et", "fi", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "sv", "ru", "uk"],
+  "parakeet-ultra": ["en", "es", "fr", "de", "bg", "hr", "cs", "da", "nl", "et", "fi", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "sv", "ru", "uk"],
   "parakeet-tdt-0.6b-v2": ["en"],
   "parakeet-unified-640ms": ["en"],
   "nemotron-multilingual-1120ms": ["en", "ar", "bg", "cs", "da", "de", "es", "et", "fi", "fr", "hi", "hr", "hu", "it", "ja", "ko", "nl", "no", "pl", "pt", "ro", "ru", "sk", "sv", "tr", "uk", "vi", "zh"],
+  "cohere-transcribe-2-nano-8bit": ["en", "fr", "de", "es", "it", "pt", "nl", "pl", "el", "ar", "ja", "zh", "vi", "ko"],
+  "cohere-transcribe-2-nano-full": ["en", "fr", "de", "es", "it", "pt", "nl", "pl", "el", "ar", "ja", "zh", "vi", "ko"],
 };
 
 export const demoModels: ModelInfo[] = [
   ...([
     ["parakeet-tdt-0.6b-v3", "Parakeet V3", "parakeet", true, true, 500_000_000, 9, 9],
+    ["parakeet-ultra", "Parakeet Ultra", "parakeet", false, false, 632_162_964, 9, 10],
     ["parakeet-tdt-0.6b-v2", "Parakeet V2 (English)", "parakeet", false, false, 480_000_000, 9, 8],
     ["parakeet-unified-640ms", "Parakeet Unified (English)", "parakeet", false, false, 620_000_000, 9, 10],
     ["nemotron-multilingual-1120ms", "Nemotron 3.5", "parakeet", false, false, 665_000_000, 8, 9],
+    ["cohere-transcribe-2-nano-8bit", "Cohere Transcribe 2 Nano (8-bit)", "parakeet", false, false, 529_794_507, 7, 10],
+    ["cohere-transcribe-2-nano-full", "Cohere Transcribe 2 Nano (full)", "parakeet", false, false, 887_044_372, 7, 10],
     ["base.en", "Base (English)", "whisper", false, true, 147_964_211, 8, 5],
     ["small.en", "Small (English)", "whisper", false, false, 487_614_201, 7, 6],
     ["large-v3-turbo", "Large v3 Turbo", "whisper", false, false, 1_624_555_275, 7, 9],

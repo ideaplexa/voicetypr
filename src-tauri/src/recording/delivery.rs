@@ -1,7 +1,7 @@
 //! How a finished take's text reaches the user: held for Paste here, pasted at
 //! the cursor, or copied to the clipboard.
 use crate::commands::audio::{delivery_aborted, persist_if_current};
-use crate::commands::text::{PasteError, PasteOutcome};
+use crate::commands::text::{Inserted, PasteError};
 use crate::outcome::Delivered;
 use crate::recording::queue::HeldReason;
 use crate::AppState;
@@ -98,7 +98,11 @@ async fn paste(
     let started = Instant::now();
     let result = insert.await;
     match result {
-        Ok(PasteOutcome::Pasted) => {
+        Ok(Inserted::Held(reason)) => {
+            crate::recording::queue::hold_at_paste(app, generation, text.to_owned(), reason);
+            Delivery::Held
+        }
+        Ok(Inserted::Posted) => {
             log::debug!("Paste posted at cursor");
             crate::insertion::agent_note::pasted(
                 app,
@@ -112,14 +116,14 @@ async fn paste(
                 ms: elapsed_ms(started),
             }
         }
-        Ok(PasteOutcome::LeftInClipboard) => {
+        Ok(Inserted::Copied) => {
             log::info!("Paste not posted; text left on clipboard (Copied)");
             Delivery::Pasted {
                 posted: false,
                 ms: elapsed_ms(started),
             }
         }
-        Ok(PasteOutcome::NoPermission) => {
+        Ok(Inserted::NoPermission) => {
             crate::outcome::present(
                 app,
                 crate::outcome::Scope::take(generation),

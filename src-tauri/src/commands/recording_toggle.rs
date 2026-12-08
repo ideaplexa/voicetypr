@@ -21,6 +21,10 @@ pub async fn toggle_recording(
             crate::recording::hotkeys::PressClaim::Repeat
                 if !crate::recording::onboarding_try::step_in_front(&app) =>
             {
+                // A repeat still takes back a start waiting for the mic.
+                if state.pending_start.deferred().cancel() {
+                    return Ok(ToggleRoute::CancelledPendingStart);
+                }
                 if !crate::recording::hotkeys::defer_window_stop(&app, &state, None)
                     && crate::recording::hotkeys::window_repeat_ignored(state.get_current_state())
                         == crate::outcome::Ignored::StillFinishing

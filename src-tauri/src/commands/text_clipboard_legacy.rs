@@ -136,11 +136,12 @@ pub(super) fn spawn_deferred_clipboard_restore(generation: u64) {
 
 pub(super) fn insert(
     mut clipboard: Clipboard,
-    mut paste: impl FnMut() -> PasteOutcome,
+    mut paste: impl FnMut() -> Result<PasteOutcome, HeldReason>,
     text: String,
     keep_transcription_in_clipboard: bool,
     current: impl Fn() -> Result<(), String>,
-) -> Result<PasteOutcome, String> {
+    commit: &dyn Fn() -> Commit,
+) -> Result<Result<PasteOutcome, HeldReason>, String> {
     let mut sleep = thread::sleep;
 
     // Serialize capture -> set -> paste -> record against the deferred restore so
@@ -165,7 +166,22 @@ pub(super) fn insert(
         resolve_original_to_restore(&guard, current.as_deref())
     };
 
-    let outcome = run_clipboard_insertion(&mut clipboard, &mut paste, &mut sleep, &text, &current)?;
+    let outcome = match run_committed_insertion(
+        &mut clipboard,
+        &mut paste,
+        &mut sleep,
+        &text,
+        &current,
+        commit,
+        original_to_restore.as_deref(),
+    )? {
+        Ok(outcome) => outcome,
+        Err(reason) => {
+            // Nothing was pasted and the original is back: no restore is pending.
+            *guard = None;
+            return Ok(Err(reason));
+        }
+    };
 
     current()?;
     log::debug!("clipboard insertion outcome: {:?}", outcome);
@@ -205,7 +221,7 @@ pub(super) fn insert(
     if schedule_restore {
         spawn_deferred_clipboard_restore(generation);
     }
-    Ok(outcome)
+    Ok(Ok(outcome))
 }
 
 #[cfg(test)]

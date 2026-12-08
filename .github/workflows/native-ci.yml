@@ -20,7 +20,7 @@ jobs:
   # ===========================================
   build-macos:
     runs-on: macos-26
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v5
         with:
@@ -89,6 +89,8 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
           prefix-key: v0-rust-cpu-vad-v1
+          # Only the batch branch saves, so its cache is not evicted (see docs/RELEASING.md).
+          save-if: ${{ github.ref == 'refs/heads/b9/batch' }}
           workspaces: src-tauri
 
       - name: Install dependencies
@@ -117,7 +119,7 @@ jobs:
   # ===========================================
   build-windows:
     runs-on: windows-2022
-    timeout-minutes: 120
+    timeout-minutes: 150
     env:
       # Keep Windows paths short to avoid MSBuild/FileTracker failures on deep dependency trees.
       CARGO_TARGET_DIR: D:\b\app
@@ -157,6 +159,7 @@ jobs:
           # whisper-rs-sys does not track GGML_* or CMAKE_* as Cargo rerun triggers.
           env-vars: GGML CMAKE
           shared-key: windows-x64-build-vk${{ env.VULKAN_RUNTIME_VERSION }}
+          save-if: ${{ github.ref == 'refs/heads/b9/batch' }}
           workspaces: |
             src-tauri -> ../../../../b/app
             sidecar/whisper-vulkan -> ../../../../../b/vulkan

@@ -15,7 +15,10 @@ use tauri::{AppHandle, Manager};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
-pub(crate) struct StartRequests(Mutex<Option<Arc<Pending>>>);
+pub(crate) struct StartRequests(
+    Mutex<Option<Arc<Pending>>>,
+    super::deferred_start::DeferredStart,
+);
 
 pub(crate) struct Pending {
     source: StartSource,
@@ -59,6 +62,7 @@ impl StartRequests {
                 state.get_current_state(),
                 RecordingState::Starting | RecordingState::Recording
             )
+            || !self.1.hand_over()
         {
             return None;
         }
@@ -73,6 +77,11 @@ impl StartRequests {
             owner: self,
             pending,
         })
+    }
+
+    /// The start waiting for the mic, if any; it hands over in [`Self::claim`].
+    pub(crate) fn deferred(&self) -> &super::deferred_start::DeferredStart {
+        &self.1
     }
 
     /// The take a toggle press means to stop, read in the publication lock: a
@@ -161,10 +170,12 @@ impl StartRequests {
         setup: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
         let mut requests = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        // A take still finishing after the newest was cancelled lands first.
         if !matches!(
             state.get_current_state(),
             RecordingState::Idle | RecordingState::Error
-        ) {
+        ) || crate::recording::queue::older_unfinished(state)
+        {
             return Err("Dictation is busy".into());
         }
         let retry = setup()?;

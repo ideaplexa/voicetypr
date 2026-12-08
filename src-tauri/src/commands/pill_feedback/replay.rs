@@ -44,6 +44,9 @@ pub(super) fn revalidate(
         {
             // Each queued take keeps its own result and its own Paste here card.
             format!("take:{}", payload["generation"])
+        } else if event == "dictation-note" && payload["generation"].as_u64() != Some(generation) {
+            // An older take's note is its own card, not one per kind across takes.
+            format!("take:{}:{}", payload["generation"], payload["kind"])
         } else {
             payload["kind"].as_str().unwrap_or_default().to_owned()
         };
@@ -72,8 +75,11 @@ pub(super) fn revalidate(
             }) else {
                 continue;
             };
+            // An older take still in the queue keeps its own card.
             if live["kind"] == "mic_dropped_empty"
-                && live["generation"].as_u64() != Some(generation)
+                && live["generation"]
+                    .as_u64()
+                    .is_none_or(|g| g != generation && !crate::recording::queue::speaks_for(g))
             {
                 continue;
             }
@@ -123,6 +129,15 @@ pub(super) fn revalidate(
             {
                 continue;
             }
+        }
+        // An older queued take's card says so: a renderer that missed the
+        // queue's snapshot, or was recreated since, still keeps it as that take's.
+        if matches!(event, "dictation-recovery" | "dictation-note")
+            && payload["generation"]
+                .as_u64()
+                .is_some_and(|g| g != generation && crate::recording::queue::speaks_for(g))
+        {
+            payload["queued_take"] = true.into();
         }
         if seen.insert((family, key)) {
             replay.push((event, payload));
