@@ -231,13 +231,15 @@ fn show_fresh<R: tauri::Runtime>(
     outcome: &Outcome,
 ) {
     let take = scope.generation();
+    // An older take still finishing never overwrites the tray of the take on the mic.
+    let owns_tray = take.is_none_or(|g| !crate::commands::audio::recording_generation_is_stale(g));
     if let Some((kind, action)) = blocked {
         crate::observability::emit(
             "dictation_blocked",
             vec![("kind", serde_json::to_value(kind).unwrap())],
             Some(generation),
         );
-        if let Some(native) = native(app) {
+        if let Some(native) = native(app).filter(|_| owns_tray) {
             crate::menu::runtime::blocked(native, kind, action);
         }
         pill_feedback::cancel_terminal_hide(generation);
@@ -247,7 +249,7 @@ fn show_fresh<R: tauri::Runtime>(
     }
     if let Outcome::Kept(recovery) = outcome {
         if recovery.kind() == RecoveryKind::KeyRejected {
-            if let Some(native) = native(app) {
+            if let Some(native) = native(app).filter(|_| owns_tray) {
                 crate::menu::runtime::blocked(
                     native,
                     BlockedKind::CloudKeyRejected,
@@ -292,6 +294,21 @@ pub(super) fn pill_events(scope: Scope, outcome: &Outcome) -> Vec<(&'static str,
         return vec![("paste-outcome", payload)];
     }
     match outcome {
+        Outcome::Ignored(Ignored::QueueFull { unfinished }) => {
+            vec![("queue-full", json!({ "unfinished": unfinished }))]
+        }
+        Outcome::Held(Held { reason }) => {
+            let (name, icon_key) =
+                crate::recording::queue::held_app(generation).unwrap_or_default();
+            vec![(
+                "dictation-held",
+                json!({
+                    "generation": generation,
+                    "reason": reason,
+                    "app": { "name": name, "icon_key": icon_key },
+                }),
+            )]
+        }
         Outcome::NothingHeard(NothingHeard::TooShort { hold }) => vec![(
             "recording-too-short",
             json!({"generation": generation, "mode": if *hold { "hold" } else { "toggle" }}),
@@ -408,6 +425,8 @@ fn island_state(outcome: &Outcome) -> Option<Value> {
     match outcome {
         Outcome::NothingHeard(NothingHeard::TooShort { .. }) => Some("recording_too_short".into()),
         Outcome::Kept(_) => Some("recovery".into()),
+        Outcome::Ignored(Ignored::QueueFull { .. }) => Some("queue_full".into()),
+        Outcome::Held(_) => Some("held".into()),
         Outcome::Note(note) => serde_json::to_value(note)
             .ok()
             .and_then(|v| v.get("kind").cloned()),
@@ -533,4 +552,12 @@ fn emit_visible_main<R: tauri::Runtime>(
     } else {
         Ok(())
     }
+}
+
+/// The queue's live rows: take ids and phases only, never content.
+pub(super) fn show_queue<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    rows: &[crate::recording::queue::Row],
+) {
+    pill_feedback::send(app, "take-queue", json!({ "takes": rows }));
 }

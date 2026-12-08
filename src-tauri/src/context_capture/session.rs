@@ -6,14 +6,16 @@ use std::{
     future::Future,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, LazyLock, Mutex,
+        Arc,
     },
     time::Instant,
 };
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_store::StoreExt;
 
-struct Session {
+/// One take's nearby-text session, kept on that take's record in the dictation
+/// queue, so a newer take never erases an older take's context before its Polish.
+pub(crate) struct Session {
     generation: u64,
     cancellation: Arc<AtomicBool>,
     status: Status,
@@ -33,52 +35,57 @@ impl Session {
         Some(self.cancellation.clone())
     }
 }
-static SESSION: LazyLock<Mutex<Option<Session>>> = LazyLock::new(|| Mutex::new(None));
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.cancellation.store(true, Ordering::Release);
+    }
+}
 tokio::task_local! { static GENERATION: u64; }
 
+fn with_session<T>(generation: u64, work: impl FnOnce(&mut Session) -> T) -> Option<T> {
+    crate::recording::queue::with_record(generation, |record| {
+        record
+            .context
+            .as_mut()
+            .filter(|s| s.generation == generation)
+            .map(work)
+    })
+    .flatten()
+}
+
+/// The take begins with a fresh session on its own record.
 pub(crate) fn reset(generation: u64) {
-    if let Ok(mut slot) = SESSION.lock() {
-        if let Some(previous) = slot.take() {
-            previous.cancellation.store(true, Ordering::Release);
-        }
-        *slot = Some(Session {
+    let previous = crate::recording::queue::with_record(generation, |record| {
+        record.context.replace(Session {
             generation,
             cancellation: Arc::new(AtomicBool::new(false)),
             status: Status::Disabled,
             #[cfg(target_os = "macos")]
             captured: None,
-        });
-    }
+        })
+    });
+    drop(previous);
 }
 
 pub(crate) async fn scope<F: Future>(generation: u64, future: F) -> F::Output {
     GENERATION.scope(generation, future).await
 }
 
-pub(crate) fn cancel() {
-    if let Ok(mut slot) = SESSION.lock() {
-        if let Some(previous) = slot.take() {
-            previous.cancellation.store(true, Ordering::Release);
-        }
-    }
+/// Cancel one take's session; other takes keep theirs.
+pub(crate) fn cancel(generation: u64) {
+    discard(generation);
 }
 pub(crate) fn discard(generation: u64) {
-    if let Ok(mut slot) = SESSION.lock() {
-        if slot.as_ref().is_some_and(|s| s.generation == generation) {
-            if let Some(previous) = slot.take() {
-                previous.cancellation.store(true, Ordering::Release);
-            }
-        }
-    }
+    let previous =
+        crate::recording::queue::with_record(generation, |record| record.context.take()).flatten();
+    drop(previous);
 }
 // Stop cancels outstanding reads, not an already completed snapshot needed by
 // this take's Polish. New takes and discard erase both.
 pub(crate) fn stop(generation: u64) {
-    if let Ok(slot) = SESSION.lock() {
-        if let Some(session) = slot.as_ref().filter(|s| s.generation == generation) {
-            session.cancellation.store(true, Ordering::Release);
-        }
-    }
+    with_session(generation, |session| {
+        session.cancellation.store(true, Ordering::Release);
+    });
 }
 
 pub(crate) fn begin(app: &AppHandle, generation: u64) {
@@ -86,6 +93,7 @@ pub(crate) fn begin(app: &AppHandle, generation: u64) {
         return;
     }
     super::hint::spawn(app, generation);
+    crate::recording::queue::capture_destination(generation);
     let started = Instant::now();
     let store = app.store("settings").ok();
     let enabled = store.as_ref().is_some_and(|s| {
@@ -103,17 +111,12 @@ pub(crate) fn begin(app: &AppHandle, generation: u64) {
         .unwrap_or_default();
     // Custom endpoints may be local; use their stricter budget conservatively.
     let local = provider == "custom";
-    let cancellation = {
-        let Ok(mut slot) = SESSION.lock() else {
-            return;
-        };
-        if crate::commands::audio::recording_generation_is_stale(generation) {
-            return;
-        }
-        let Some(cancellation) = slot.as_mut().and_then(|s| s.admit(generation, enabled)) else {
-            return;
-        };
-        cancellation
+    if crate::commands::audio::recording_generation_is_stale(generation) {
+        return;
+    }
+    let Some(cancellation) = with_session(generation, |s| s.admit(generation, enabled)).flatten()
+    else {
+        return;
     };
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -141,32 +144,26 @@ pub(crate) fn begin(app: &AppHandle, generation: u64) {
                 let _ = (local, deadline);
                 Err(Status::Unsupported)
             };
-            if let Ok(mut slot) = SESSION.lock() {
-                if let Some(session) = slot.as_mut().filter(|s| s.generation == generation) {
-                    if !cancellation.load(Ordering::Acquire) && Instant::now() <= deadline {
-                        match result {
-                            #[cfg(target_os = "macos")]
-                            Ok(captured) => {
-                                session.status = if captured.partial {
-                                    Status::Partial
-                                } else {
-                                    Status::Available
-                                };
-                                session.captured = Some(captured);
-                            }
-                            #[cfg(not(target_os = "macos"))]
-                            Ok(()) => {}
-                            Err(status) => session.status = status,
+            with_session(generation, |session| {
+                if !cancellation.load(Ordering::Acquire) && Instant::now() <= deadline {
+                    match result {
+                        #[cfg(target_os = "macos")]
+                        Ok(captured) => {
+                            session.status = if captured.partial {
+                                Status::Partial
+                            } else {
+                                Status::Available
+                            };
+                            session.captured = Some(captured);
                         }
+                        #[cfg(not(target_os = "macos"))]
+                        Ok(()) => {}
+                        Err(status) => session.status = status,
                     }
                 }
-            }
+            });
         }
-        let status = SESSION.lock().ok().and_then(|slot| {
-            slot.as_ref()
-                .filter(|s| s.generation == generation)
-                .map(|s| s.status)
-        });
+        let status = with_session(generation, |s| s.status);
         if let Some(status) = status {
             let _ = app.emit(
                 "polish-context-status",
@@ -184,13 +181,7 @@ pub(crate) async fn reference_for_polish(app: &AppHandle) -> Option<ContextRefer
     #[cfg(target_os = "macos")]
     {
         // Move the snapshot to a bounded worker, never hold a session lock during AX IPC.
-        let captured = {
-            let mut slot = SESSION.lock().ok()?;
-            slot.as_mut()
-                .filter(|s| s.generation == generation)?
-                .captured
-                .take()?
-        };
+        let captured = with_session(generation, |s| s.captured.take()).flatten()?;
         let worker = Worker::claim()?;
         let deadline = Instant::now() + BUDGET;
         let reference = tokio::time::timeout_at(
@@ -205,16 +196,14 @@ pub(crate) async fn reference_for_polish(app: &AppHandle) -> Option<ContextRefer
         .ok()
         .and_then(Result::ok)
         .unwrap_or(Err(Status::Timeout));
-        // Recheck after the worker: new-generation publication may have raced AX.
-        let mut slot = SESSION.lock().ok()?;
-        let session = slot.as_mut().filter(|s| s.generation == generation)?;
+        // Recheck after the worker: the take may have been cancelled meanwhile.
         if crate::recording::take::abandoned(generation) {
             return None;
         }
         match reference {
-            Ok(reference) => Some(reference),
+            Ok(reference) => with_session(generation, |_| reference),
             Err(status) => {
-                session.status = status;
+                with_session(generation, |session| session.status = status)?;
                 let _ = app.emit(
                     "polish-context-status",
                     serde_json::json!({"generation": generation, "status": status}),

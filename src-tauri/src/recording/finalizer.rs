@@ -72,11 +72,14 @@ async fn recover<R: RecordingRuntime>(
     audio: Option<(PathBuf, Option<CaptureFiles>)>,
     _stop: Option<StopInFlightGuard>,
 ) {
+    // The take's own question: still wanted, and (while it is the newest take)
+    // still the one the mic state says is stopping.
     let owned = {
         let state = app.state::<AppState>();
-        !crate::commands::audio::recording_generation_is_stale(generation)
+        !crate::recording::take::abandoned(generation)
             && !state.is_take_cancelled(generation)
-            && state.get_current_state() == RecordingState::Stopping
+            && (crate::commands::audio::recording_generation_is_stale(generation)
+                || state.get_current_state() == RecordingState::Stopping)
     };
     if !owned {
         return;

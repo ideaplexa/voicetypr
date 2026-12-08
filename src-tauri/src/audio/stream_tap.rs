@@ -311,7 +311,7 @@ where
         let msg = match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(msg) => msg,
             Err(RecvTimeoutError::Disconnected) => {
-                stale_seen |= crate::commands::audio::recording_generation_is_stale(generation);
+                stale_seen |= crate::recording::take::abandoned(generation);
                 cancelled_seen |= (cancelled)();
                 if stale_seen || cancelled_seen || !finalize_flag.load(Ordering::SeqCst) {
                     cancel_sink(&mut sink);
@@ -321,7 +321,7 @@ where
                 break;
             }
             Err(RecvTimeoutError::Timeout) => {
-                stale_seen |= crate::commands::audio::recording_generation_is_stale(generation);
+                stale_seen |= crate::recording::take::abandoned(generation);
                 let now_cancelled = (cancelled)();
                 cancelled_seen |= now_cancelled;
                 if stale_seen || now_cancelled {
@@ -336,7 +336,7 @@ where
             }
         };
 
-        stale_seen |= crate::commands::audio::recording_generation_is_stale(generation);
+        stale_seen |= crate::recording::take::abandoned(generation);
         if stale_seen || (cancelled)() {
             cancelled_seen |= (cancelled)();
             match msg {

@@ -8,13 +8,9 @@ pub(super) async fn cancel<R: RecordingRuntime>(app: AppHandle<R>) -> Result<(),
         return Ok(());
     }
     let Some(phase) = state.pending_start.with_current(cancel_generation, || {
-        super::super::ai_lifecycle::cancel_recording();
+        super::super::ai_lifecycle::cancel_take(cancel_generation);
         crate::recording::kept::cancel_generation(&app, cancel_generation);
-        if let Ok(mut task) = state.transcription_task.lock() {
-            if let Some(task) = task.take() {
-                task.abort();
-            }
-        }
+        crate::recording::queue::abort_task(cancel_generation);
         if let Some(audio) = take_in_flight_transcription_audio() {
             let _ = std::fs::remove_file(audio);
         }
