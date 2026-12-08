@@ -69,6 +69,18 @@ impl SecureInputGate {
         }
     }
 
+    /// Releases the held ones among `ids`, whose registrations are gone.
+    pub fn release(&mut self, ids: &[String], emit: &mut dyn FnMut(TriggerEvent)) {
+        for id in ids {
+            if self.active.remove(id) {
+                emit(TriggerEvent {
+                    id: id.clone(),
+                    phase: KeyPhase::Released,
+                });
+            }
+        }
+    }
+
     pub fn release_all(&mut self, emit: &mut dyn FnMut(TriggerEvent)) {
         for id in self.active.drain() {
             emit(TriggerEvent {
@@ -137,5 +149,24 @@ mod tests {
         );
         assert!(!gate.accepts_fallback(&press, 1));
         assert!(gate.accepts_fallback(&press, 2));
+    }
+
+    #[test]
+    fn releasing_a_replaced_registration_keeps_other_holds_until_their_key_up() {
+        let event = |id: &str, phase| TriggerEvent {
+            id: id.into(),
+            phase,
+        };
+        let mut gate = SecureInputGate::default();
+        gate.transition(true);
+        assert!(gate.accepts_fallback(&event("hold", KeyPhase::Pressed), 1));
+        assert!(gate.accepts_fallback(&event("copy", KeyPhase::Pressed), 1));
+
+        let mut released = vec![];
+        gate.release(&["copy".into(), "gone".into()], &mut |e| released.push(e));
+        assert_eq!(released, vec![event("copy", KeyPhase::Released)]);
+
+        assert!(gate.accepts_fallback(&event("copy", KeyPhase::Pressed), 1));
+        assert!(gate.accepts_fallback(&event("hold", KeyPhase::Released), 1));
     }
 }
