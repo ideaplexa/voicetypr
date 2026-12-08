@@ -229,8 +229,12 @@ pub async fn set_speech_language(
         remember: switch.clone(),
     };
     if !save_guarded(&app, next, change).await? {
-        // Another model or source was chosen meanwhile: keep it, save the language alone.
         let mut fresh = super::settings::get_settings(app.clone()).await?;
+        if fresh.speech_language != settings.speech_language {
+            // A newer language choice landed meanwhile (the tray): it stands.
+            return Ok(None);
+        }
+        // Another model or source was chosen meanwhile: keep it, save the language alone.
         fresh.speech_language = language;
         super::settings::save_settings(app.clone(), fresh, None, None).await?;
         return Ok(None);

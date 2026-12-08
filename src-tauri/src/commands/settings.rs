@@ -779,11 +779,13 @@ impl GuardedModelChange {
 
     /// Only the model, its engine and the language come from the change; the rest
     /// is what is stored now, so a snapshot read before the decision puts nothing back.
+    /// Built-in Polish is left alone: an opt-out saved meanwhile is never undone.
     pub(crate) fn applied(&self, decided: Settings, stored: Settings) -> Settings {
         Settings {
             current_model: decided.current_model,
             current_model_engine: decided.current_model_engine,
             speech_language: decided.speech_language,
+            builtin_polish_enabled: None,
             ..stored
         }
     }
@@ -851,9 +853,12 @@ async fn save_settings_with(
         settings = change.applied(settings, fresh);
         remember = change.remember;
     }
+    // As get_settings reads it, so an unchanged legacy value is not a new language.
     let old_speech_language = store
         .get("speech_language")
-        .and_then(|v| v.as_str().map(str::to_owned));
+        .or_else(|| store.get("language"))
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_else(|| Settings::default().speech_language);
 
     // Check if model, recording mode, onboarding, and pill indicator mode changed
     let old_model = store
@@ -1096,7 +1101,7 @@ async fn save_settings_with(
     // A new language alone voids it too.
     if old_model != settings.current_model {
         crate::commands::engine_switch::remember(remember);
-    } else if old_speech_language.as_deref() != Some(validated_speech_language) {
+    } else if old_speech_language != validated_speech_language {
         crate::commands::engine_switch::remember(None);
     }
     crate::trigger::policy::write_recording_keys(&app, next_recording_keys)?;

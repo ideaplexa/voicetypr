@@ -243,7 +243,7 @@ describe("ModelsSection: a language the selected model can't do", () => {
     };
     renderOn(v3);
     const notice = await screen.findByTestId("language-notice");
-    expect(notice).toHaveTextContent("Voicetypr has no model for Japanese on this Mac.");
+    expect(notice).toHaveTextContent("Voicetypr has no recommended model for Japanese on this Mac.");
     expect(within(notice).queryByRole("button")).not.toBeInTheDocument();
   });
 });

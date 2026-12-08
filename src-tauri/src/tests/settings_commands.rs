@@ -1078,7 +1078,8 @@ mod tests {
         assert_eq!(saved.current_model, "large-v3-turbo");
         assert_eq!(saved.current_model_engine, "whisper");
         assert_eq!(saved.speech_language, "ja");
-        assert_eq!(saved.builtin_polish_enabled, Some(false));
+        // Left alone: the stored opt-out stays whatever it is at write time.
+        assert_eq!(saved.builtin_polish_enabled, None);
         assert_eq!(saved.theme, "dark");
     }
 

@@ -147,10 +147,10 @@ export function ModelsSection({
       onLanguageChange={
         onDevice
           ? (value) =>
-              void language.chooseLanguageOnDevice(value).then((change) => {
+              void language.chooseLanguageOnDevice(value).then(() => {
                 setUndoProblem(null);
-                if (change) engineSwitch.show(change);
-                else engineSwitch.reload();
+                // The backend's switch, not this answer: a newer choice may have voided it.
+                engineSwitch.reload();
               })
           : language.handleLanguageChange
       }
