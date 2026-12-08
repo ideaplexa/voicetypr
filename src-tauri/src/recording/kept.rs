@@ -13,6 +13,7 @@ mod completion;
 mod durable;
 #[path = "kept_persistent.rs"]
 mod persistent;
+pub(crate) use persistent::WaitingAudio;
 #[path = "kept_retry_work.rs"]
 mod retry_work;
 #[path = "kept_selection.rs"]
@@ -1117,7 +1118,12 @@ async fn retry<R: crate::commands::recording_runtime::RecordingRuntime>(
     let alt_engine_kind = engine
         .as_deref()
         .map(|id| {
-            if id.starts_with("parakeet") || id.starts_with("nemotron") {
+            if id.starts_with("parakeet")
+                || id.starts_with("nemotron")
+                || crate::parakeet::models::AVAILABLE_MODELS
+                    .iter()
+                    .any(|model| model.id == id)
+            {
                 "parakeet"
             } else {
                 "whisper"

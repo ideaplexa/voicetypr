@@ -90,7 +90,11 @@ async fn paste(
     let started = Instant::now();
     let result = insert.await;
     match result {
-        Ok(true) => {
+        Ok(crate::commands::text::Inserted::Held(reason)) => {
+            crate::recording::queue::hold_at_paste(app, generation, text.to_owned(), reason);
+            Delivery::Held
+        }
+        Ok(crate::commands::text::Inserted::Posted) => {
             log::debug!("Paste posted at cursor");
             crate::insertion::agent_note::pasted(
                 app,
@@ -104,7 +108,7 @@ async fn paste(
                 ms: elapsed_ms(started),
             }
         }
-        Ok(false) => {
+        Ok(crate::commands::text::Inserted::Copied) => {
             log::info!("Paste not posted; text left on clipboard (Copied)");
             Delivery::Pasted {
                 posted: false,

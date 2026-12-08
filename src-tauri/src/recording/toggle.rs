@@ -29,7 +29,7 @@ fn start_result(started: bool) -> ToggleRoute {
 pub(crate) fn route(state: &AppState) -> ToggleRoute {
     // Commit and cancellation are serialized; a request that already
     // published Starting is no longer pending and takes the ordinary stop.
-    if state.pending_start.cancel() {
+    if state.pending_start.deferred().cancel() || state.pending_start.cancel() {
         return ToggleRoute::CancelledPendingStart;
     }
     match state.get_current_state() {
@@ -57,21 +57,31 @@ pub(crate) async fn toggle_recording<R: RecordingRuntime>(
     let route = route(&app.state::<AppState>());
     match route {
         ToggleRoute::Start => {
-            if app.state::<AppState>().get_current_state() == RecordingState::Stopping
-                && !super::queue::wait_until_mic_free(&app).await
-            {
-                crate::outcome::present_now(
-                    &app,
-                    crate::outcome::Outcome::Ignored(crate::outcome::Ignored::StillFinishing),
-                );
-                return Ok(ToggleRoute::Finishing);
+            // The mic is still stopping: the start waits, and the next press takes it back.
+            let mut handover = None;
+            if app.state::<AppState>().get_current_state() == RecordingState::Stopping {
+                let id = super::deferred_start::defer(&app);
+                let freed = super::queue::wait_until_mic_free(&app);
+                match super::deferred_start::wait_for_mic(&app, id, freed).await {
+                    None => return Ok(ToggleRoute::CancelledPendingStart),
+                    Some((_, false)) => {
+                        crate::outcome::present_now(
+                            &app,
+                            crate::outcome::Outcome::Ignored(
+                                crate::outcome::Ignored::StillFinishing,
+                            ),
+                        );
+                        return Ok(ToggleRoute::Finishing);
+                    }
+                    Some((waited, true)) => handover = Some(waited),
+                }
             }
-            let started = crate::commands::audio::start_recording(
+            let start = crate::commands::audio::start_recording(
                 app.clone(),
                 app.state::<crate::commands::audio::RecorderState>(),
                 Some(source),
-            )
-            .await?;
+            );
+            let started = super::deferred_start::start(handover.as_ref(), start).await?;
             return Ok(start_result(started));
         }
         // stop_recording queues the stop while Starting and owns StopInFlightGuard.

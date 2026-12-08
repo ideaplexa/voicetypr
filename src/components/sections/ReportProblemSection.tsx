@@ -6,6 +6,7 @@ import { Button } from "@/components/settings/SettingsButton";
 import { FieldError } from "@/components/ui/field";
 import { getVersion } from "@tauri-apps/api/app";
 import { WhatsNewDialog } from "@/components/WhatsNewDialog";
+import { ModelCreditsDialog } from "@/components/ModelCreditsDialog";
 import type { SettingsPane } from "@/components/navigation";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -38,6 +39,7 @@ export function ReportProblemSection({
 }) {
   const [version, setVersion] = useState<string | null>(null);
   const [announcementOpen, setAnnouncementOpen] = useState(false);
+  const [creditsOpen, setCreditsOpen] = useState(false);
   const [sent, setSent] = useState(false);
   const [reportId, setReportId] = useState<string | null>(null);
   useEffect(() => {
@@ -333,6 +335,15 @@ export function ReportProblemSection({
       >
         {form}
       </SettingsCard>
+      <Button
+        variant="link"
+        size="sm"
+        className="h-auto w-fit p-0 text-[13px] text-muted-foreground hover:text-foreground"
+        onClick={() => setCreditsOpen(true)}
+      >
+        Speech model credits
+      </Button>
+      <ModelCreditsDialog open={creditsOpen} onClose={() => setCreditsOpen(false)} />
       <WhatsNewDialog
         version={announcementOpen ? version : null}
         onClose={() => setAnnouncementOpen(false)}

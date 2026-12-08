@@ -149,8 +149,10 @@ fn fluid_audio_model_dir(home: &Path, definition: &ParakeetModelDefinition) -> P
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 fn model_files_complete(model_dir: &Path, definition: &ParakeetModelDefinition) -> bool {
     definition.files.iter().all(|file| {
-        let path = model_dir.join(file.filename);
-        path.exists()
+        model_dir.join(file.filename).exists()
+            || file
+                .alternate
+                .is_some_and(|alternate| model_dir.join(alternate).exists())
     })
 }
 
@@ -248,8 +250,11 @@ impl ParakeetManager {
         match definition.kind {
             ParakeetModelKind::TdtV2 => "v2",
             ParakeetModelKind::TdtV3 => "v3",
+            ParakeetModelKind::TdtUltra => "ultra",
             ParakeetModelKind::UnifiedEnglish640 => "unified_640",
             ParakeetModelKind::NemotronMultilingual1120 => "nemotron_multilingual_1120",
+            ParakeetModelKind::CohereTranscribe2Nano8bit => "cohere_2_nano_8bit",
+            ParakeetModelKind::CohereTranscribe2NanoFull => "cohere_2_nano_full",
         }
     }
 
@@ -1511,6 +1516,47 @@ mod tests {
         }
 
         assert!(model_files_complete(&model_dir, definition));
+    }
+
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    #[test]
+    fn nemotron_is_complete_with_either_encoder() {
+        let definition = AVAILABLE_MODELS
+            .iter()
+            .find(|model| {
+                model.kind == crate::parakeet::models::ParakeetModelKind::NemotronMultilingual1120
+            })
+            .expect("Nemotron model");
+
+        for encoder in ["encoder.mlmodelc", "encoder_v2.mlmodelc"] {
+            let temp = TempDir::new().expect("temp dir");
+            let model_dir = temp.path().join(definition.id);
+            fs::create_dir_all(&model_dir).expect("model dir");
+            for file in definition.files {
+                let name = if file.filename == "encoder.mlmodelc" {
+                    encoder
+                } else {
+                    file.filename
+                };
+                let path = model_dir.join(name);
+                if name.ends_with(".mlmodelc") {
+                    fs::create_dir_all(path).expect("model package");
+                } else {
+                    fs::write(path, b"{}").expect("model asset");
+                }
+            }
+            assert!(model_files_complete(&model_dir, definition), "{encoder}");
+        }
+
+        let temp = TempDir::new().expect("temp dir");
+        let model_dir = temp.path().join(definition.id);
+        fs::create_dir_all(&model_dir).expect("model dir");
+        for file in definition.files {
+            if file.filename != "encoder.mlmodelc" {
+                fs::create_dir_all(model_dir.join(file.filename)).expect("model file");
+            }
+        }
+        assert!(!model_files_complete(&model_dir, definition));
     }
 
     #[test]

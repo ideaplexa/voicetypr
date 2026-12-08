@@ -24,6 +24,7 @@ use enigo::{
 };
 
 use crate::insertion::send::{self, SendRequest};
+use crate::recording::queue::{Commit, HeldReason};
 
 // Global flag to prevent concurrent text insertions
 static IS_INSERTING: AtomicBool = AtomicBool::new(false);
@@ -119,7 +120,20 @@ pub(crate) async fn paste_outside_take(
     app: tauri::AppHandle,
     text: String,
 ) -> Result<bool, String> {
-    insert_text_with_generation(app, text, None, false, SendRequest::Never).await
+    insert_text_with_generation(app, text, None, false, SendRequest::Never)
+        .await
+        .map(|inserted| inserted == Inserted::Posted)
+}
+
+/// What became of a dictation's text at the insertion itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Inserted {
+    Posted,
+    /// Left on the clipboard (the Copied card).
+    Copied,
+    /// An older take's window was not in front at the last check: nothing was
+    /// pasted or copied, the text is the caller's to hold.
+    Held(crate::recording::queue::HeldReason),
 }
 
 /// True when the paste was posted, false when the text was left on the clipboard.
@@ -127,18 +141,18 @@ pub(crate) async fn insert_text_posted(
     app: tauri::AppHandle,
     text: String,
 ) -> Result<bool, String> {
-    insert_text_with_generation(app, text, None, false, SendRequest::Never).await
+    insert_text_with_generation(app, text, None, false, SendRequest::Never)
+        .await
+        .map(|inserted| inserted == Inserted::Posted)
 }
 
-/// True when the paste was posted, false when the text was left on the
-/// clipboard (the Copied card).
 pub(crate) async fn insert_dictation_text(
     app: tauri::AppHandle,
     text: String,
     generation: u64,
     polished: bool,
     send_request: SendRequest,
-) -> Result<bool, String> {
+) -> Result<Inserted, String> {
     let result =
         insert_text_with_generation(app.clone(), text, Some(generation), polished, send_request)
             .await;
@@ -156,7 +170,7 @@ async fn insert_text_with_generation(
     generation: Option<u64>,
     polished: bool,
     send_request: SendRequest,
-) -> Result<bool, String> {
+) -> Result<Inserted, String> {
     // Check if already inserting text
     if IS_INSERTING.swap(true, Ordering::SeqCst) {
         log::warn!("Text insertion already in progress, skipping duplicate request");
@@ -196,7 +210,7 @@ async fn insert_text_with_generation(
         let insertable_text = ensure_trailing_sentence_space(&text);
         // Always use clipboard method for reliability and to prevent duplicate insertion
         // This function handles both copying to clipboard and pasting at cursor
-        let commit = || {
+        let commit = |boundary: &dyn Fn() -> Commit| {
             insert_via_clipboard(
                 insertable_text,
                 has_accessibility_permission,
@@ -204,18 +218,30 @@ async fn insert_text_with_generation(
                 keep_transcription_in_clipboard,
                 generation,
                 send_request,
+                boundary,
             )
         };
         if let Some(generation) = generation {
             let state = outcome_app_for_commit.state::<crate::AppState>();
-            crate::commands::audio::persist_if_current(&state, generation, commit)
-                .ok_or_else(|| "Dictation discarded".to_string())?
+            crate::commands::audio::persist_if_current(&state, generation, || {
+                // An older take whose window already left the front is held
+                // before its text ever touches the clipboard.
+                if let Some(reason) = crate::recording::queue::held_reason(generation, true) {
+                    return Ok(Err(reason));
+                }
+                commit(&|| crate::recording::queue::commit_delivery(generation))
+            })
+            .ok_or_else(|| "Dictation discarded".to_string())?
         } else {
-            commit()
+            commit(&|| Commit::Paste)
         }
     })
     .await
     .map_err(|e| format!("Task failed: {}", e))??;
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(reason) => return Ok(Inserted::Held(reason)),
+    };
     crate::outcome::present(
         &outcome_app,
         generation.map_or(crate::outcome::Scope::Session, crate::outcome::Scope::take),
@@ -228,7 +254,11 @@ async fn insert_text_with_generation(
     if outcome == PasteOutcome::NoPermission {
         return Err("No accessibility permission - text copied to clipboard. Please paste manually or grant accessibility permission.".to_string());
     }
-    Ok(outcome == PasteOutcome::Pasted)
+    Ok(if outcome == PasteOutcome::Pasted {
+        Inserted::Posted
+    } else {
+        Inserted::Copied
+    })
 }
 
 /// Copy plain text to the system clipboard without attempting to paste
@@ -408,7 +438,7 @@ fn write_clipboard_if_current(
         .set_text(text)
         .map_err(|_| "Clipboard copy failed".to_string())
 }
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(test)]
 fn run_clipboard_insertion(
     clipboard: &mut dyn ClipboardOps,
     paste: &mut dyn FnMut() -> PasteOutcome,
@@ -416,6 +446,47 @@ fn run_clipboard_insertion(
     text: &str,
     current: &dyn Fn() -> Result<(), String>,
 ) -> Result<PasteOutcome, String> {
+    run_committed_insertion(
+        clipboard,
+        &mut || Ok(paste()),
+        sleep,
+        text,
+        current,
+        &|| Commit::Paste,
+        None,
+    )
+    .map(|delivered| delivered.unwrap_or(PasteOutcome::LeftInClipboard))
+}
+
+/// The paste boundary, after the clipboard settled and right before the key
+/// is posted: a cancel or a window change during the settle still wins here.
+/// `Some` holds the take: nothing is pasted.
+fn commit_at_boundary(
+    current: &dyn Fn() -> Result<(), String>,
+    commit: &dyn Fn() -> Commit,
+) -> Result<Option<HeldReason>, String> {
+    current()?;
+    match commit() {
+        Commit::Paste => Ok(None),
+        Commit::Hold(reason) => Ok(Some(reason)),
+        Commit::Cancelled | Commit::Rejudge => Err("Dictation discarded".to_string()),
+    }
+}
+
+/// Set the clipboard to `text`, let it settle, commit at the paste boundary,
+/// then paste. A take held there, or by the paste's own last check before the
+/// key, posts nothing and gets `original` back on the clipboard while it
+/// still holds the take's text.
+#[cfg(any(not(target_os = "macos"), test))]
+fn run_committed_insertion(
+    clipboard: &mut dyn ClipboardOps,
+    paste: &mut dyn FnMut() -> Result<PasteOutcome, HeldReason>,
+    sleep: &mut dyn FnMut(Duration),
+    text: &str,
+    current: &dyn Fn() -> Result<(), String>,
+    commit: &dyn Fn() -> Commit,
+    original: Option<&str>,
+) -> Result<Result<PasteOutcome, HeldReason>, String> {
     write_clipboard_if_current(clipboard, text, current)?;
 
     log::info!("Set clipboard content ({} chars)", text.chars().count());
@@ -429,8 +500,19 @@ fn run_clipboard_insertion(
         );
     }
 
-    current()?;
-    Ok(paste())
+    let held = match commit_at_boundary(current, commit)? {
+        Some(reason) => reason,
+        None => match paste() {
+            Ok(outcome) => return Ok(Ok(outcome)),
+            Err(reason) => reason,
+        },
+    };
+    if let Some(original) = original {
+        if clipboard.get_text().is_ok_and(|now| now == text) {
+            let _ = clipboard.set_text(original);
+        }
+    }
+    Ok(Err(held))
 }
 
 fn insert_via_clipboard(
@@ -440,7 +522,8 @@ fn insert_via_clipboard(
     keep_transcription_in_clipboard: bool,
     dictation_generation: Option<u64>,
     send_request: SendRequest,
-) -> Result<PasteOutcome, String> {
+    commit: &dyn Fn() -> Commit,
+) -> Result<Result<PasteOutcome, HeldReason>, String> {
     let check_app = app_handle.clone();
     let current = || {
         if let (Some(app), Some(generation)) = (&check_app, dictation_generation) {
@@ -469,9 +552,9 @@ fn insert_via_clipboard(
     let clipboard =
         Clipboard::new().map_err(|e| format!("Failed to initialize clipboard: {}", e))?;
 
-    // Only the non-macOS path mutates the captured clipboard handle.
-    #[cfg_attr(target_os = "macos", allow(unused_mut))]
-    let mut paste = || {
+    // Set when the last check right before the paste key holds the take.
+    let held_at_key = std::cell::Cell::new(None);
+    let post = || {
         // A registered hotkey never authorizes injection into a protected field.
         // Keep words for deliberate manual paste, with no automatic restore.
         if keytrigger::backend::secure_input_enabled() {
@@ -481,6 +564,11 @@ fn insert_via_clipboard(
             current()?;
             if keytrigger::backend::secure_input_enabled() {
                 return Err("Secure Input is on".to_string());
+            }
+            // An older take's window is judged again right before the key itself.
+            if let Commit::Hold(reason) = commit() {
+                held_at_key.set(Some(reason));
+                return Err("Held at the paste".to_string());
             }
             Ok(())
         };
@@ -542,6 +630,11 @@ fn insert_via_clipboard(
             PasteOutcome::LeftInClipboard
         })
     };
+    #[cfg_attr(target_os = "macos", allow(unused_mut))]
+    let mut paste = || {
+        let outcome = post();
+        held_at_key.take().map_or(Ok(outcome), Err)
+    };
 
     // Remember a dictation only while voice commands are on, for "delete that".
     let remember_for_commands = dictation_generation.is_some()
@@ -566,13 +659,21 @@ fn insert_via_clipboard(
         let transaction =
             crate::writing::clipboard_transaction::begin(&text, keep_transcription_in_clipboard)?;
         thread::sleep(CLIPBOARD_SETTLE_DELAY);
-        let result = current()
-            .map(|()| paste())
-            .and_then(|outcome| current().map(|()| outcome));
-        crate::writing::clipboard_transaction::finish(
-            transaction,
-            matches!(result, Ok(PasteOutcome::Pasted)),
-        );
+        let result = commit_at_boundary(&current, commit).and_then(|held| match held {
+            Some(reason) => Ok(Err(reason)),
+            None => match paste() {
+                Ok(outcome) => current().map(|()| Ok(outcome)),
+                Err(reason) => Ok(Err(reason)),
+            },
+        });
+        match result {
+            // Nothing was pasted: the user's clipboard comes back now.
+            Ok(Err(_)) => crate::writing::clipboard_transaction::abandon(transaction),
+            _ => crate::writing::clipboard_transaction::finish(
+                transaction,
+                matches!(result, Ok(Ok(PasteOutcome::Pasted))),
+            ),
+        }
         result?
     };
 
@@ -583,7 +684,12 @@ fn insert_via_clipboard(
         text,
         keep_transcription_in_clipboard,
         current,
+        commit,
     )?;
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(reason) => return Ok(Err(reason)),
+    };
     if let Some(before_paste) = before_paste
         .clone()
         .filter(|_| remember_for_commands && outcome == PasteOutcome::Pasted)
@@ -622,7 +728,7 @@ fn insert_via_clipboard(
         }
     }
 
-    Ok(outcome)
+    Ok(Ok(outcome))
 }
 
 /// Enter after a dictation's paste, through the same key path as the "send"
@@ -1080,6 +1186,81 @@ mod clipboard_insertion {
         .is_err());
         assert_eq!(clipboard.history, ["transcription"]);
     }
+    #[test]
+    fn a_window_change_during_the_settle_holds_the_take_and_gives_the_clipboard_back() {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let mut clipboard = MockClipboard::new("previous", events);
+        let moved = std::cell::Cell::new(false);
+        let mut paste = || panic!("a held take must not paste");
+        let mut sleep = |_| moved.set(true);
+        let commit = || {
+            if moved.get() {
+                Commit::Hold(HeldReason::NotInFront)
+            } else {
+                Commit::Paste
+            }
+        };
+        let delivered = run_committed_insertion(
+            &mut clipboard,
+            &mut paste,
+            &mut sleep,
+            "transcription",
+            &|| Ok(()),
+            &commit,
+            Some("previous"),
+        );
+        assert_eq!(delivered, Ok(Err(HeldReason::NotInFront)));
+        assert_eq!(clipboard.current, "previous");
+    }
+
+    #[test]
+    fn a_window_change_at_the_key_itself_holds_the_take_and_gives_the_clipboard_back() {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let mut clipboard = MockClipboard::new("previous", events);
+        // The paste's own last check before the key found the window gone.
+        let mut paste = || -> Result<PasteOutcome, HeldReason> { Err(HeldReason::WindowClosed) };
+        let delivered = run_committed_insertion(
+            &mut clipboard,
+            &mut paste,
+            &mut |_| {},
+            "transcription",
+            &|| Ok(()),
+            &|| Commit::Paste,
+            Some("previous"),
+        );
+        assert_eq!(delivered, Ok(Err(HeldReason::WindowClosed)));
+        assert_eq!(clipboard.current, "previous");
+    }
+
+    #[test]
+    fn a_cancel_during_the_settle_wins_over_the_paste() {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let mut clipboard = MockClipboard::new("previous", events);
+        let cancelled = std::cell::Cell::new(false);
+        let committed = std::cell::Cell::new(false);
+        let mut paste = || panic!("a cancelled take must not paste");
+        let mut sleep = |_| cancelled.set(true);
+        let commit = || {
+            if cancelled.get() {
+                Commit::Cancelled
+            } else {
+                committed.set(true);
+                Commit::Paste
+            }
+        };
+        assert!(run_committed_insertion(
+            &mut clipboard,
+            &mut paste,
+            &mut sleep,
+            "transcription",
+            &|| Ok(()),
+            &commit,
+            Some("previous"),
+        )
+        .is_err());
+        assert!(!committed.get(), "the paste committed before the settle");
+    }
+
     // --- run_clipboard_insertion tests (set -> settle -> paste; no restore here) ---
 
     #[test]
