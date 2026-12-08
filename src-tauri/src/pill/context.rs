@@ -374,6 +374,9 @@ pub fn engine_short_name(model: &str, engine: &str) -> String {
     if model == "parakeet-ultra" {
         return "Parakeet Ultra".into();
     }
+    if model.starts_with("cohere-transcribe-2-nano") {
+        return "Transcribe 2 Nano".into();
+    }
     if engine == "parakeet" || model.starts_with("parakeet") {
         return "Parakeet".into();
     }

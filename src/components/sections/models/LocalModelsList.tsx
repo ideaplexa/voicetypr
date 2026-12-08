@@ -78,7 +78,9 @@ export function LocalModelsList({
             ) : progress !== undefined ? (
               <span className="flex items-center gap-1 text-xs text-sage">
                 <Spinner className="size-3" />
-                {downloadPhases[name] || "Downloading"} {Math.round(progress)}%
+                {downloadPhases[name] === "preparing"
+                  ? "Preparing…"
+                  : `${downloadPhases[name] || "Downloading"} ${Math.round(progress)}%`}
                 <Button
                   variant="ghost"
                   size="icon-sm"

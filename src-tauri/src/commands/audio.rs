@@ -213,12 +213,20 @@ fn parakeet_preview_sink_eligible(
         && !config.current_model.is_empty()
 }
 
-fn parakeet_stream_engine_for_model(model_name: &str) -> ParakeetStreamEngine {
-    match model_name {
+/// The live-preview engine for a sidecar model; `None` for a model that has
+/// no streaming decode (Cohere Transcribe 2), which then dictates without one.
+/// TDT uses decode-ahead because FluidAudio's EOU path is still unreliable.
+/// Native streaming models use their own stateful managers and built-in
+/// punctuation/capitalization.
+fn parakeet_stream_engine_for_model(model_name: &str) -> Option<ParakeetStreamEngine> {
+    if !crate::parakeet::models::model_streams(model_name) {
+        return None;
+    }
+    Some(match model_name {
         "parakeet-unified-640ms" => ParakeetStreamEngine::UnifiedEnglish,
         "nemotron-multilingual-1120ms" => ParakeetStreamEngine::NemotronMultilingual,
         _ => ParakeetStreamEngine::DecodeAhead,
-    }
+    })
 }
 
 fn build_parakeet_stream_sink_factory(
@@ -237,6 +245,7 @@ fn build_parakeet_stream_sink_factory(
     ) {
         return None;
     }
+    let stream_engine = parakeet_stream_engine_for_model(&config.current_model)?;
 
     let app = app.clone();
     let model_name = config.current_model.clone();
@@ -266,10 +275,6 @@ fn build_parakeet_stream_sink_factory(
         let callback_first_partial_logged = first_partial_logged.clone();
         let callback_first_confirmed_logged = first_confirmed_logged.clone();
 
-        // TDT uses decode-ahead because FluidAudio's EOU path is still unreliable.
-        // Native streaming models use their own stateful managers and built-in
-        // punctuation/capitalization.
-        let stream_engine = parakeet_stream_engine_for_model(&model_name_for_stream);
         let opened = tauri::async_runtime::block_on(async move {
             let parakeet_manager = app_for_stream.state::<ParakeetManager>();
             parakeet_manager
@@ -4249,15 +4254,28 @@ mod tests {
 
         assert_eq!(
             parakeet_stream_engine_for_model("parakeet-tdt-0.6b-v3"),
-            ParakeetStreamEngine::DecodeAhead
+            Some(ParakeetStreamEngine::DecodeAhead)
+        );
+        assert_eq!(
+            parakeet_stream_engine_for_model("parakeet-ultra"),
+            Some(ParakeetStreamEngine::DecodeAhead)
         );
         assert_eq!(
             parakeet_stream_engine_for_model("parakeet-unified-640ms"),
-            ParakeetStreamEngine::UnifiedEnglish
+            Some(ParakeetStreamEngine::UnifiedEnglish)
         );
         assert_eq!(
             parakeet_stream_engine_for_model("nemotron-multilingual-1120ms"),
-            ParakeetStreamEngine::NemotronMultilingual
+            Some(ParakeetStreamEngine::NemotronMultilingual)
+        );
+        assert_eq!(
+            parakeet_stream_engine_for_model("cohere-transcribe-2-nano-8bit"),
+            None,
+            "Cohere has no streaming decode, so it dictates without live preview"
+        );
+        assert_eq!(
+            parakeet_stream_engine_for_model("cohere-transcribe-2-nano-full"),
+            None
         );
     }
 

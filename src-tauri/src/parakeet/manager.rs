@@ -253,6 +253,8 @@ impl ParakeetManager {
             ParakeetModelKind::TdtUltra => "ultra",
             ParakeetModelKind::UnifiedEnglish640 => "unified_640",
             ParakeetModelKind::NemotronMultilingual1120 => "nemotron_multilingual_1120",
+            ParakeetModelKind::CohereTranscribe2Nano8bit => "cohere_2_nano_8bit",
+            ParakeetModelKind::CohereTranscribe2NanoFull => "cohere_2_nano_full",
         }
     }
 

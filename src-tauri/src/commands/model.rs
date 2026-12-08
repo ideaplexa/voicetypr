@@ -45,6 +45,21 @@ fn provider_engine_from_settings(engine: &str) -> ProviderEngine {
     ProviderEngine::from_engine_str(engine).unwrap_or(ProviderEngine::Whisper)
 }
 
+/// The engine's stream capabilities, narrowed to final-only for a sidecar
+/// model that has no streaming decode.
+async fn active_model_capabilities(
+    app: &AppHandle,
+    engine: ProviderEngine,
+) -> Result<EngineStreamCapabilities, String> {
+    if engine == ProviderEngine::Parakeet {
+        let settings = crate::commands::settings::get_settings(app.clone()).await?;
+        if !crate::parakeet::models::model_streams(&settings.current_model) {
+            return Ok(EngineStreamCapabilities::FINAL_ONLY);
+        }
+    }
+    Ok(EngineStreamCapabilities::for_engine(engine))
+}
+
 async fn resolve_active_engine(app: &AppHandle) -> Result<String, String> {
     if let Some(remote_state) = app.try_state::<AsyncMutex<RemoteSettings>>() {
         let settings = remote_state.lock().await;
@@ -75,7 +90,7 @@ pub async fn get_active_stream_capabilities(
 ) -> Result<ActiveStreamCapabilities, String> {
     let active_engine = resolve_active_engine(&app).await?;
     let provider_engine = provider_engine_from_settings(&active_engine);
-    let capabilities = EngineStreamCapabilities::for_engine(provider_engine);
+    let capabilities = active_model_capabilities(&app, provider_engine).await?;
     let settings = crate::commands::settings::get_settings(app.clone()).await?;
     let eou_status = if provider_engine == ProviderEngine::Parakeet && cfg!(target_os = "macos") {
         parakeet_manager
@@ -169,7 +184,7 @@ pub async fn activate_live_preview(
 
     let active_engine = resolve_active_engine(&app).await?;
     let provider_engine = provider_engine_from_settings(&active_engine);
-    let capabilities = EngineStreamCapabilities::for_engine(provider_engine);
+    let capabilities = active_model_capabilities(&app, provider_engine).await?;
     if !capabilities.supports_streaming {
         return Err("Live preview requires a streaming-capable engine.".to_string());
     }
