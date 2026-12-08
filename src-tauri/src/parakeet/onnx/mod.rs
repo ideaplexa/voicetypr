@@ -5,7 +5,7 @@
     allow(dead_code)
 )]
 pub mod chunking;
-#[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
+// The model table feeds the platform-neutral catalog; downloads run on Windows only.
 pub mod download;
 #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
 mod runtime;

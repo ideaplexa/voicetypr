@@ -20,6 +20,14 @@ interface LocalModelsListProps extends LocalModelActions {
   selectedOptions?: ReactNode;
 }
 
+/** ONNX sizes are decimal, as in the app's free-space message. */
+function sizeLabel(bytes: number, decimal: boolean): string {
+  if (decimal) return `${Math.round(bytes / 1_000_000)} MB`;
+  return bytes >= 1024 ** 3
+    ? `${(bytes / 1024 ** 3).toFixed(1)} GB`
+    : `${Math.round(bytes / 1024 ** 2)} MB`;
+}
+
 /** "English only" for a one-language model, "25 languages" otherwise. */
 function languagesLabel(codes: readonly string[] | null | undefined): string | null {
   if (!codes?.length) return null;
@@ -48,11 +56,12 @@ export function LocalModelsList({
         const progress = downloadProgress[name];
         const usable = model.downloaded && !model.requires_setup && progress === undefined;
         const selected = usable && !activeRemoteServer && currentModel === name;
-        const bytes = model.size ?? 0;
-        const size =
-          bytes >= 1024 ** 3
-            ? `${(bytes / 1024 ** 3).toFixed(1)} GB`
-            : `${Math.round(bytes / 1024 ** 2)} MB`;
+        const decimal = model.engine === "parakeet" && model.runtime === "onnx";
+        const size = sizeLabel(model.size ?? 0, decimal);
+        const busy = progress !== undefined || verifyingModels.has(name);
+        const update =
+          usable && !busy && model.update_size ? sizeLabel(model.update_size, decimal) : null;
+        const error = downloadErrors[name];
         const detail = `${languagesLabel(model.supported_languages) ?? (model.engine === "parakeet" ? "Multilingual" : "Local transcription")} · ${size}`;
         return (
           <div key={name} className={cn(selected && "bg-sage-bg")}>
@@ -70,19 +79,30 @@ export function LocalModelsList({
             <div className="min-w-0 flex-1">
               <p className="truncate text-[13.5px] leading-[normal] font-medium text-foreground">{displayName}</p>
               <p className="mt-0.5 truncate text-xs leading-[normal] text-muted-foreground">{detail}</p>
-              {downloadErrors[name] && !usable && progress === undefined ? (
-                <p className="text-xs text-destructive">{downloadErrors[name]}</p>
+              {update ? (
+                <p className="mt-0.5 text-xs text-muted-foreground">Update available: more accurate, {update}</p>
+              ) : null}
+              {error && !busy && (!usable || update) ? (
+                <p className="text-xs text-destructive">
+                  {usable ? `The update didn't finish, and the model you have still works. ${error}` : error}
+                </p>
               ) : null}
             </div>
-            {selected ? (
-              <span className="text-xs font-medium text-sage">In use</span>
-            ) : usable ? (
-              <span className="text-xs text-muted-foreground">Downloaded</span>
-            ) : verifyingModels.has(name) ? (
+            {update ? (
+              <Button size="sm" variant="ghost" onClick={() => onDownload(name)}>
+                <Download className="size-3.5" />
+                Update
+              </Button>
+            ) : null}
+            {verifyingModels.has(name) ? (
               <span className="flex items-center gap-1 text-xs text-muted-foreground">
                 <Spinner className="size-3" />
                 Verifying
               </span>
+            ) : selected ? (
+              <span className="text-xs font-medium text-sage">In use</span>
+            ) : usable ? (
+              <span className="text-xs text-muted-foreground">Downloaded</span>
             ) : progress !== undefined ? (
               <span className="flex items-center gap-1 text-xs text-sage">
                 <Spinner className="size-3" />

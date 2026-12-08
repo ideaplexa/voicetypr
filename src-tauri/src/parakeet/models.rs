@@ -125,20 +125,41 @@ pub(crate) fn catalog_with_cpu(
     }
     match (os, arch) {
         ("macos", "aarch64") => AVAILABLE_MODELS.iter().collect(),
-        ("windows", "x86_64") => vec![&ONNX_V3],
+        // A model is listed once something for it is published (MOI-1455).
+        ("windows", "x86_64") => [Lazy::force(&ONNX_V3), Lazy::force(&ONNX_ULTRA)]
+            .into_iter()
+            .filter(|definition| {
+                super::onnx::download::model(definition.id).is_some_and(|onnx| onnx.is_available())
+            })
+            .collect(),
         _ => vec![],
     }
 }
 
 pub static ONNX_V3: Lazy<ParakeetModelDefinition> = Lazy::new(|| {
-    let mut model = AVAILABLE_MODELS[0].clone();
-    model.repo_id = "istupakov/parakeet-tdt-0.6b-v3-onnx";
+    let mut model = onnx_row(&super::onnx::download::V3);
     model.description = "Local CPU transcription with automatic language detection";
-    model.files = &[];
-    // Pinned ONNX manifest: encoder + decoder_joint + vocab.
-    model.estimated_size = 670_479_942;
     model
 });
+
+/// Parakeet Ultra on Windows keeps the Mac row's name and description; its
+/// ONNX export uses the V3 frontend and chunking.
+pub static ONNX_ULTRA: Lazy<ParakeetModelDefinition> =
+    Lazy::new(|| onnx_row(&super::onnx::download::ULTRA));
+
+fn onnx_row(onnx: &super::onnx::download::OnnxModel) -> ParakeetModelDefinition {
+    let mut model = AVAILABLE_MODELS
+        .iter()
+        .find(|model| model.id == onnx.id)
+        .expect("every ONNX model has a catalog definition")
+        .clone();
+    model.repo_id = onnx
+        .current()
+        .map_or("", |release| release.published.repository);
+    model.files = &[];
+    model.estimated_size = onnx.size();
+    model
+}
 
 // Parakeet models using Swift/FluidAudio sidecar
 // These models are macOS-only and use Apple Neural Engine for acceleration
@@ -378,18 +399,34 @@ mod tests {
     use super::{catalog_for_platform, catalog_with_cpu, ParakeetModelKind, AVAILABLE_MODELS};
 
     #[test]
-    fn windows_catalog_is_only_onnx_v3() {
+    fn windows_catalog_lists_v3_at_its_download_size_and_ultra_once_published() {
+        use super::super::onnx::download::{ULTRA, V3};
         let models = catalog_with_cpu("windows", "x86_64", || Ok(()));
-        assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "parakeet-tdt-0.6b-v3");
         assert_eq!(models[0].kind, ParakeetModelKind::TdtV3);
         assert_eq!(models[0].languages.len(), 25);
         assert!(models[0].recommended);
-        assert_eq!(models[0].estimated_size, 670_479_942);
+        assert!(models[0].files.is_empty());
+        // Today's istupakov export until ours is published, then ours.
+        assert!([670_479_942, 948_100_165].contains(&V3.size()));
+        assert_eq!(models[0].estimated_size, V3.size());
         assert_eq!(
-            models[0].estimated_size,
-            super::super::onnx::download::total_size(&super::super::onnx::download::FILES)
+            models[0].repo_id,
+            V3.current().unwrap().published.repository
         );
+        assert_eq!(models.len(), if ULTRA.is_available() { 2 } else { 1 });
+        if let Some(ultra) = models.get(1) {
+            assert_eq!(ultra.id, "parakeet-ultra");
+            assert_eq!(ultra.display_name, "Parakeet Ultra");
+            assert_eq!(
+                ultra.description,
+                "Parakeet V3 retrained by Moondream for higher accuracy"
+            );
+            assert_eq!(ultra.languages.len(), 25);
+            assert!(!ultra.recommended);
+            assert_eq!(ultra.estimated_size, 948_100_405);
+            assert!(ultra.files.is_empty());
+        }
         assert!(catalog_for_platform("windows", "aarch64").is_empty());
         assert!(catalog_for_platform("linux", "x86_64").is_empty());
         assert_eq!(

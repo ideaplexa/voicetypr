@@ -42,6 +42,8 @@ pub struct ParakeetModelStatus {
     pub engine: String,
     pub supported_languages: Vec<String>,
     pub runtime: String,
+    /// Bytes of the update offered over an earlier verified download.
+    pub update_size: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -265,21 +267,26 @@ impl ParakeetManager {
     /// # Platform Behavior
     /// - **macOS (Apple Silicon)**: Returns all Parakeet models
     /// - **macOS (Intel)**: Returns an empty list (Parakeet requires Apple Silicon)
-    /// - **Windows x64**: Returns ONNX TDT v3 only after CPU admission
+    /// - **Windows x64**: Returns the ONNX models (V3, Ultra) after CPU admission
     /// - **Windows ARM64/Linux**: Returns empty vector
     #[allow(clippy::needless_return)]
     pub fn list_models(&self) -> Vec<ParakeetModelStatus> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         {
+            let root = self.onnx_root();
             return super::models::catalog_for_platform("windows", "x86_64")
                 .into_iter()
                 .map(|definition| ParakeetModelStatus {
                     name: definition.id.to_string(),
                     display_name: definition.display_name.to_string(),
                     size: definition.estimated_size,
-                    url: format!("https://huggingface.co/{}", definition.repo_id),
+                    url: super::onnx::download::model(definition.id)
+                        .and_then(|model| model.page_url())
+                        .unwrap_or_default(),
                     sha256: String::new(),
                     downloaded: self.is_onnx_downloaded(definition.id),
+                    update_size: super::onnx::download::model(definition.id)
+                        .and_then(|model| model.update_size(&root)),
                     speed_score: definition.speed_score,
                     accuracy_score: definition.accuracy_score,
                     recommended: definition.recommended,
@@ -323,6 +330,7 @@ impl ParakeetManager {
                         .map(|language| (*language).to_string())
                         .collect(),
                     runtime: "coreml".to_string(),
+                    update_size: None,
                 })
                 .collect()
         }
@@ -384,19 +392,19 @@ impl ParakeetManager {
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    fn onnx_root(&self) -> PathBuf {
+        self.root_dir
+            .parent()
+            .unwrap_or(&self.root_dir)
+            .join("parakeet-onnx")
+    }
+
+    /// A folder verified at the current revision or at an earlier one both count.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     pub fn is_onnx_downloaded(&self, model_name: &str) -> bool {
-        model_name == super::onnx::download::MODEL_ID
-            && super::onnx::download::is_downloaded(
-                &super::onnx::download::model_directory(
-                    &self
-                        .root_dir
-                        .parent()
-                        .unwrap_or(&self.root_dir)
-                        .join("parakeet-onnx"),
-                ),
-                super::onnx::download::REVISION,
-                &super::onnx::download::FILES,
-            )
+        super::onnx::download::model(model_name).is_some_and(|model| {
+            model.installed(&self.onnx_root()) != super::onnx::download::Installed::Missing
+        })
     }
 
     /// Check if a Parakeet model is available.
@@ -437,21 +445,19 @@ impl ParakeetManager {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         {
             let _ = app;
-            if model_name != super::onnx::download::MODEL_ID {
+            let Some(model) = super::onnx::download::model(model_name) else {
                 return Err("This Parakeet model is not available on Windows.".into());
-            }
+            };
             let cancel = cancel_flag.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
-            let root = self
-                .root_dir
-                .parent()
-                .unwrap_or(&self.root_dir)
-                .join("parakeet-onnx");
-            return super::onnx::download::download_pinned(
+            let root = self.onnx_root();
+            let directory = model.directory(&root);
+            return super::onnx::download::download_published(
+                model,
                 &self.http,
                 &root,
                 &super::onnx::MODEL_OPERATION_LOCK,
                 &super::onnx::LOCAL_MODEL_GATE,
-                self.onnx.unload(),
+                self.onnx.unload_if_holding(&directory),
                 cancel,
                 move |downloaded, total| progress_callback(downloaded, total, None),
             )
@@ -633,21 +639,17 @@ impl ParakeetManager {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         {
             let _ = app;
-            if model_name != super::onnx::download::MODEL_ID {
+            let Some(model) = super::onnx::download::model(model_name) else {
                 return Err("This Parakeet model is not available on Windows.".into());
-            }
-            let directory = super::onnx::download::model_directory(
-                &self
-                    .root_dir
-                    .parent()
-                    .unwrap_or(&self.root_dir)
-                    .join("parakeet-onnx"),
-            );
+            };
+            let root = self.onnx_root();
+            let directory = model.directory(&root);
             return super::onnx::download::delete(
                 &super::onnx::MODEL_OPERATION_LOCK,
                 &super::onnx::LOCAL_MODEL_GATE,
-                &directory,
-                self.onnx.unload(),
+                &root,
+                model,
+                self.onnx.unload_if_holding(&directory),
             )
             .await;
         }
@@ -820,27 +822,18 @@ impl ParakeetManager {
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     fn onnx_model_dir(&self, model_name: &str) -> Result<PathBuf, ParakeetError> {
-        if model_name != "parakeet-tdt-0.6b-v3" {
+        let Some(model) = super::onnx::download::model(model_name) else {
             return Err(ParakeetError::Unavailable(
                 "This Parakeet model is not available on Windows.".into(),
             ));
-        }
-        let directory = self
-            .root_dir
-            .parent()
-            .unwrap_or(&self.root_dir)
-            .join("parakeet-onnx")
-            .join(model_name);
-        if !super::onnx::download::is_downloaded(
-            &directory,
-            super::onnx::download::REVISION,
-            &super::onnx::download::FILES,
-        ) {
+        };
+        let root = self.onnx_root();
+        if model.installed(&root) == super::onnx::download::Installed::Missing {
             return Err(ParakeetError::Unavailable(
                 "Parakeet model files are missing or incomplete. Download the model again.".into(),
             ));
         }
-        Ok(directory)
+        Ok(model.directory(&root))
     }
 
     /// True while a model load runs in the sidecar (a cold one is the Neural Engine compile).
