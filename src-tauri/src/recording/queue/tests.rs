@@ -401,29 +401,51 @@ async fn a_waiting_takes_audio_is_in_the_kept_index_until_it_is_cancelled() {
     let data = app.path().app_data_dir().unwrap();
     let (_older, _older_ticket) = stopped_take(&app);
     let (newer, _ticket) = stopped_take(&app);
-    let id = uuid::Uuid::new_v4().to_string();
-    let audio = data.join("captures").join(&id).join("recording.wav");
+    let capture = uuid::Uuid::new_v4().to_string();
+    // A local engine's take waits on its normalized copy, not recording.wav.
+    let audio = data
+        .join("captures")
+        .join(&capture)
+        .join("normalized_1.wav");
     std::fs::create_dir_all(audio.parent().unwrap()).unwrap();
     std::fs::write(&audio, [0u8; 44]).unwrap();
     set_audio(newer, audio.clone());
-    let index = data.join("failed-recordings").join(format!("{id}.json"));
+    let kept = data.join("failed-recordings");
+    let entries = || -> std::collections::BTreeSet<std::path::PathBuf> {
+        std::fs::read_dir(&kept)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .collect()
+    };
+    let before = entries();
+    let is_index = |p: &std::path::PathBuf| p.extension().is_some_and(|e| e == "json");
     let handle = app.handle().clone();
     let waiting = tokio::spawn(async move { wait_to_transcribe(&handle, newer).await });
-    let indexed = settles_within(async {
-        while !index.exists() {
+    let index = settles_within(async {
+        loop {
+            if let Some(index) = entries().difference(&before).find(|p| is_index(*p)) {
+                return index.clone();
+            }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
-    .await;
+    .await
+    .expect("its audio is in the kept index while it waits");
     assert!(
-        indexed.is_some(),
-        "its audio is in the kept index while it waits"
+        index.with_extension("wav").exists(),
+        "with its own link to the audio"
     );
     let entry = std::fs::read_to_string(&index).unwrap();
-    assert!(entry.contains(&id), "the entry names the capture only");
-    assert!(!entry.contains("captures"), "and never a path");
+    assert!(
+        !entry.contains(&capture) && !entry.contains("captures"),
+        "never a path"
+    );
+    assert!(audio.exists(), "the take still reads its own file");
     assert!(cancel(app.handle(), newer));
     assert!(!index.exists(), "a cancelled take is never recovered");
+    assert!(!index.with_extension("wav").exists());
     assert_eq!(
         settles_within(waiting).await.map(Result::unwrap),
         Some(false)
@@ -437,12 +459,12 @@ fn a_cancel_before_the_paste_commits_wins_and_after_it_is_refused() {
     queue.takes.insert(1, record(Phase::Delivering, 9));
     assert!(queue.cancel(9, 1).is_some());
     assert_eq!(
-        queue.commit(1, false, Verdict::Paste),
+        queue.commit(1, false, Verdict::Paste, 2),
         Commit::Cancelled,
         "nothing is pasted"
     );
     queue.takes.insert(2, record(Phase::Delivering, 9));
-    assert_eq!(queue.commit(2, false, Verdict::Paste), Commit::Paste);
+    assert_eq!(queue.commit(2, false, Verdict::Paste, 2), Commit::Paste);
     assert!(queue.cancel(9, 2).is_none(), "the paste is being posted");
 }
 
@@ -452,14 +474,20 @@ fn a_cancel_before_the_paste_commits_wins_and_after_it_is_refused() {
 fn the_paste_boundary_judges_the_window_again_when_a_newer_take_began() {
     let mut queue = Queue::default();
     queue.takes.insert(1, record(Phase::Delivering, 9));
-    queue.takes.insert(2, record(Phase::Recording, 9));
     assert_eq!(
-        queue.commit(1, true, Verdict::Paste),
+        queue.commit(1, true, Verdict::Paste, 2),
+        Commit::Rejudge,
+        "a newer generation is out before its record exists"
+    );
+    // A newer take's record, before its start claimed it.
+    queue.takes.insert(2, record(Phase::Recording, 0));
+    assert_eq!(
+        queue.commit(1, true, Verdict::Paste, 1),
         Commit::Rejudge,
         "a take began after it was judged the newest"
     );
     assert_eq!(
-        queue.commit(1, false, Verdict::Hold(HeldReason::NotInFront)),
+        queue.commit(1, false, Verdict::Hold(HeldReason::NotInFront), 2),
         Commit::Hold(HeldReason::NotInFront),
         "its window is no longer in front: held, not pasted"
     );
@@ -469,7 +497,7 @@ fn the_paste_boundary_judges_the_window_again_when_a_newer_take_began() {
     );
     queue.takes.insert(3, record(Phase::Delivering, 9));
     assert_eq!(
-        queue.commit(3, true, Verdict::Paste),
+        queue.commit(3, true, Verdict::Paste, 3),
         Commit::Paste,
         "the newest take pastes as it always did"
     );

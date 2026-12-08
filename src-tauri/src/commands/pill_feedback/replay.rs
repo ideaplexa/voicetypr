@@ -75,8 +75,11 @@ pub(super) fn revalidate(
             }) else {
                 continue;
             };
+            // An older take still in the queue keeps its own card.
             if live["kind"] == "mic_dropped_empty"
-                && live["generation"].as_u64() != Some(generation)
+                && live["generation"]
+                    .as_u64()
+                    .is_none_or(|g| g != generation && !crate::recording::queue::speaks_for(g))
             {
                 continue;
             }

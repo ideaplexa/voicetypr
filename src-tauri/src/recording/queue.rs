@@ -201,12 +201,16 @@ impl Queue {
     /// and Polish lifecycle outlive delivery, as they always did).
     fn settle(&mut self, generation: u64, newest: bool) -> Option<Record> {
         if newest {
-            if let Some(record) = self.takes.get_mut(&generation) {
-                record.phase = Phase::Settled;
-                record.task = None;
-                record.audio = None;
-            }
-            return None;
+            let record = self.takes.get_mut(&generation)?;
+            record.phase = Phase::Settled;
+            record.task = None;
+            record.audio = None;
+            // Its kept-index entry goes now, dropped by the caller outside the lock.
+            let waiting = record.waiting.take()?;
+            return Some(Record {
+                waiting: Some(waiting),
+                ..Record::default()
+            });
         }
         let record = self.takes.remove(&generation)?;
         if !record.cancelled {
@@ -245,7 +249,11 @@ impl Queue {
     fn waiting_audio_ms(&self, owner: u64) -> u64 {
         self.takes
             .values()
-            .filter(|r| r.owner == owner && r.alive() && !r.phase.transcribed())
+            .filter(|r| {
+                r.owner == owner
+                    && r.alive()
+                    && matches!(r.phase, Phase::Waiting | Phase::Transcribing)
+            })
             .map(|r| r.audio_ms)
             .sum()
     }
@@ -327,19 +335,22 @@ impl Queue {
 
     /// The paste boundary. `judged_newest` and `verdict` were read outside the
     /// lock; a take that began since then makes the take judge its window again.
-    fn commit(&mut self, generation: u64, judged_newest: bool, verdict: Verdict) -> Commit {
+    fn commit(
+        &mut self,
+        generation: u64,
+        judged_newest: bool,
+        verdict: Verdict,
+        current: u64,
+    ) -> Commit {
         let Some(record) = self.takes.get(&generation) else {
             return verdict.into();
         };
         if record.cancelled {
             return Commit::Cancelled;
         }
-        let owner = record.owner;
+        // A newer take began, claimed or not, or its generation is already out.
         if judged_newest
-            && self
-                .takes
-                .range(generation + 1..)
-                .any(|(_, r)| r.owner == owner)
+            && (current != generation || self.takes.range(generation + 1..).next().is_some())
         {
             return Commit::Rejudge;
         }
@@ -806,7 +817,10 @@ pub(crate) fn commit_delivery(generation: u64) -> Commit {
                 crate::insertion::voice_keys::window_exists,
             )
         };
-        match queue().commit(generation, judged_newest, judged) {
+        // The generation is read under the queue lock that a take's begin takes.
+        let mut queue = queue();
+        let current = crate::commands::audio::current_recording_generation();
+        match queue.commit(generation, judged_newest, judged, current) {
             Commit::Rejudge => judged_newest = false,
             commit => return commit,
         }
@@ -840,12 +854,16 @@ pub(crate) async fn report_in_order<R, F>(
     // Nothing to transcribe: the takes behind it need not wait for it.
     set_phase(app, generation, Phase::Ready);
     let app = app.clone();
-    tauri::async_runtime::spawn(async move {
+    let task = tokio::spawn(async move {
         if wait_to_land(&app, generation, Landing::Outcome).await {
             report.await;
         }
         drop(ticket);
     });
+    // The take's task: cancelling the take aborts the report and settles it.
+    if let Err(task) = track_task(generation, task) {
+        task.abort();
+    }
 }
 
 /// [`report_in_order`] for a take kept at its stop: its kept card.
@@ -879,7 +897,10 @@ async fn kept_in_order(
     mic_silent: bool,
 ) {
     let kept = app.clone();
+    // The capture stays on disk until its card has it, however long it waits.
+    let capture = crate::recording::storage::CaptureFiles::for_path(&path);
     report_in_order(app, generation, ticket, async move {
+        let _capture = capture;
         if mic_silent {
             let note = crate::outcome::Outcome::Note(crate::outcome::Note::MicSilent);
             crate::outcome::present(&kept, crate::outcome::Scope::take(generation), note);

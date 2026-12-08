@@ -357,6 +357,6 @@ fn older_takes_notes_of_one_kind_each_keep_their_own_card() {
     );
     assert_eq!(
         replay,
-        vec![note(newer, "polish_skipped"), note(older, "polish_skipped")]
+        vec![note(older, "polish_skipped"), note(newer, "polish_skipped")]
     );
 }
