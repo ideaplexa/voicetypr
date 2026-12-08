@@ -27,7 +27,7 @@ not regenerate `CHANGELOG.md`; released sections are curated by hand on main.
 
 GitHub Actions is the workflow and release control plane. `ci.yml` calls the
 same repository's reusable `native-ci.yml` with no inputs; that callee fixes
-the runner labels and the 90/120-minute timeouts, and callers cannot inject a
+the runner labels and the 150-minute timeouts, and callers cannot inject a
 runner label, matrix, timeout, trust boolean, or checkout ref. Since 8 Dec the
 two native lanes run on Depot (`depot-macos-26`, `depot-windows-2022-16`) for
 trusted events, and a fork pull request runs on GitHub-hosted `macos-26` and

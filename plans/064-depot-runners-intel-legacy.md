@@ -150,7 +150,7 @@ labels. No Depot variable, input, or allowlist step remains to perform.
   the version commit, tag, publish, and GitHub release jobs stay off.
   Prepare, publish, release assembly, beta-channel publication, artifact
   names and updater manifests stay unchanged.
-- Native jobs have explicit timeout ceilings (macOS 90, Windows 120 minutes)
+- Native jobs have explicit timeout ceilings (150 minutes each since #319)
   fixed in the trusted callee, so a stuck job cannot run unbounded. Draft
   conversion cancels the previous PR run.
 
