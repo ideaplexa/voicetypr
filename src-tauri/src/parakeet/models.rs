@@ -14,6 +14,9 @@ pub enum ParakeetModelKind {
 #[derive(Debug, Clone)]
 pub struct ParakeetModelFile {
     pub filename: &'static str,
+    /// A file FluidAudio may download in place of `filename`; either one
+    /// completes the model.
+    pub alternate: Option<&'static str>,
 }
 
 #[derive(Debug, Clone)]
@@ -117,18 +120,23 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             files: &[
                 ParakeetModelFile {
                     filename: "Preprocessor.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "Encoder.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "Decoder.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "JointDecisionv3.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "parakeet_vocab.json",
+                    alternate: None,
                 },
             ],
             estimated_size: 500_000_000,
@@ -151,18 +159,23 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             files: &[
                 ParakeetModelFile {
                     filename: "Preprocessor.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "Encoder.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "Decoder.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "JointDecisionv3.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "parakeet_vocab.json",
+                    alternate: None,
                 },
             ],
             estimated_size: 632_162_964,
@@ -182,18 +195,23 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             files: &[
                 ParakeetModelFile {
                     filename: "Preprocessor.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "Encoder.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "Decoder.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "JointDecision.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "parakeet_vocab.json",
+                    alternate: None,
                 },
             ],
             estimated_size: 480_000_000,
@@ -213,18 +231,23 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             files: &[
                 ParakeetModelFile {
                     filename: "parakeet_unified_encoder_streaming_70_7_1_int8.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "parakeet_unified_decoder.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "parakeet_unified_joint_decision_single_step.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "vocab.json",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "metadata.json",
+                    alternate: None,
                 },
             ],
             estimated_size: 620_000_000,
@@ -250,21 +273,27 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             files: &[
                 ParakeetModelFile {
                     filename: "preprocessor.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "encoder.mlmodelc",
+                    alternate: Some("encoder_v2.mlmodelc"),
                 },
                 ParakeetModelFile {
                     filename: "decoder.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "joint.mlmodelc",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "tokenizer.json",
+                    alternate: None,
                 },
                 ParakeetModelFile {
                     filename: "metadata.json",
+                    alternate: None,
                 },
             ],
             estimated_size: 665_000_000,

@@ -397,6 +397,23 @@ enum PinnedModelFiles {
         return try await operation()
     }
 
+    /// Checks every pinned file and, when all match, removes the download
+    /// staging files the manifest does not list: FluidAudio refuses an offline
+    /// load of a bundle holding any `*.partial`, even beside verified files.
+    /// Returns the first mismatch, as `firstMismatch` does.
+    static func verify(_ directory: URL, manifest: [String: String]) -> String? {
+        if let mismatch = firstMismatch(in: directory, manifest: manifest) {
+            return mismatch
+        }
+        let enumerator = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil)
+        while let item = enumerator?.nextObject() as? URL {
+            if item.pathExtension == "partial" {
+                try? FileManager.default.removeItem(at: item)
+            }
+        }
+        return nil
+    }
+
     /// The first file, in path order, that is missing or whose digest differs.
     static func firstMismatch(in directory: URL, manifest: [String: String]) -> String? {
         manifest.keys.sorted().first { path in
@@ -2111,7 +2128,7 @@ struct ParakeetSidecar {
                     try await withLibraryStdoutRedirected {
                         try await PinnedModelFiles.download(pin, to: directory, progressHandler: progressHandler)
                     }
-                    if PinnedModelFiles.firstMismatch(in: directory, manifest: pin.files) != nil {
+                    if PinnedModelFiles.verify(directory, manifest: pin.files) != nil {
                         deleteModelFiles(for: version)
                         log("❌ Downloaded \(version.rawValue.uppercased()) files do not match their pinned checksums")
                         sendError(
@@ -2137,8 +2154,8 @@ struct ParakeetSidecar {
                 log("🔍 Attempting to load Parakeet \(version.rawValue.uppercased()) from cache...")
                 let pin = PinnedModelFiles.pin(for: version)
                 if let pin,
-                    PinnedModelFiles.firstMismatch(
-                        in: PinnedModelFiles.cacheDirectory(for: version), manifest: pin.files) != nil
+                    PinnedModelFiles.verify(
+                        PinnedModelFiles.cacheDirectory(for: version), manifest: pin.files) != nil
                 {
                     deleteModelFiles(for: version)
                     log("❌ Cached \(version.rawValue.uppercased()) files are missing or do not match their pinned checksums")
@@ -3105,9 +3122,15 @@ struct ParakeetSidecar {
                     try await manager.finish()
                 }
             case .eou(let manager):
-                finalText = try await withLibraryStdoutRedirected {
-                    try await manager.finish()
+                do {
+                    finalText = try await withLibraryStdoutRedirected {
+                        try await manager.finish()
+                    }
+                } catch {
+                    await manager.reset()
+                    throw error
                 }
+                await manager.reset()
             case .decodeAhead:
                 return // Handled by the cancellable task above.
             case .unified(let manager):
