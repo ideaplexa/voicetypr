@@ -104,8 +104,8 @@ public static class HotkeySmoke {
     public static bool IsMinimized(IntPtr hwnd) { return IsIconic(hwnd); }
     public static bool HasOwner(IntPtr hwnd) { return GetWindow(hwnd, GW_OWNER) != IntPtr.Zero; }
 
-    // Unlike Process.MainWindowHandle, skips the topmost pill (a tool window
-    // that refuses activation), so the window we raise is one that can take focus.
+    // Unlike Process.MainWindowHandle, skips tool and no-activate windows such
+    // as the topmost pill, which can come first in Z-order once it is shown.
     public static IntPtr FindMainWindow(uint pid) {
         foreach (var hwnd in TopLevelWindows(pid)) {
             if (IsWindowVisible(hwnd) && !HasOwner(hwnd) && (ExStyle(hwnd) & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) == 0) {
@@ -272,6 +272,7 @@ function Start-App {
         throw 'FAIL: trigger engine did not start'
     }
     if (-not (Wait-Until { [HotkeySmoke]::FindMainWindow([uint32]$app.Id) -ne [IntPtr]::Zero } 60)) {
+        Write-FocusDiagnostics ([uint32]$app.Id)
         throw 'FAIL: main window did not open'
     }
     # Let the bindings rebuild after the engine start.
