@@ -1,7 +1,10 @@
 //! Cohere Transcribe cloud STT via `/v2/audio/transcriptions`.
 //!
 //! Cohere requires an explicit `language` form field; we default to `en` when
-//! the caller does not supply one.
+//! the caller does not supply one. Transcribe 2 also accepts `auto`, but the
+//! app's language setting has no auto value, so it is never sent. The
+//! `transcript_mode` field stays at Cohere's default, `verbatim`: cleaning
+//! the text is Polish's job and the writing guards expect the spoken words.
 
 use super::common::{self, AuthScheme};
 use std::path::Path;
@@ -118,7 +121,7 @@ mod tests {
         let text = transcribe_at(
             &server.uri(),
             "k",
-            "cohere-transcribe-03-2026",
+            "cohere-transcribe-2.0",
             audio.path(),
             None,
         )
@@ -138,7 +141,41 @@ mod tests {
         assert!(body.contains("name=\"language\""));
         assert!(body.contains("\r\n\r\nen\r\n"));
         assert!(body.contains("name=\"model\""));
-        assert!(body.contains("\r\n\r\ncohere-transcribe-03-2026\r\n"));
+        assert!(body.contains("\r\n\r\ncohere-transcribe-2.0\r\n"));
+        assert!(!body.contains("auto"));
+    }
+
+    #[tokio::test]
+    async fn nano_is_sent_the_chosen_language_and_no_transcript_mode() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v2/audio/transcriptions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "text": "ok"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let audio = audio_file();
+
+        transcribe_at(
+            &server.uri(),
+            "k",
+            "cohere-transcribe-2.0-nano",
+            audio.path(),
+            Some(" ja "),
+        )
+        .await
+        .unwrap();
+
+        let requests = server.received_requests().await.unwrap();
+        let body = String::from_utf8_lossy(&requests[0].body);
+        assert!(body.contains("\r\n\r\ncohere-transcribe-2.0-nano\r\n"));
+        assert!(body.contains("\r\n\r\nja\r\n"));
+        assert!(
+            !body.contains("transcript_mode"),
+            "Cohere's default is verbatim; clean mode would drop the user's own words"
+        );
     }
 
     #[tokio::test]
@@ -155,7 +192,7 @@ mod tests {
         let error = transcribe_at(
             &server.uri(),
             "k",
-            "cohere-transcribe-03-2026",
+            "cohere-transcribe-2.0",
             audio.path(),
             None,
         )
