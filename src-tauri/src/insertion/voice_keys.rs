@@ -68,10 +68,10 @@ impl From<String> for CommandError {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct Focus {
-    process_id: u64,
-    window_id: String,
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Focus {
+    pub(crate) process_id: u64,
+    pub(crate) window_id: String,
 }
 
 struct LastInsertion {
@@ -91,16 +91,23 @@ fn frontmost() -> Option<Focus> {
         })
 }
 
-/// The front window and key-down count right before a paste.
+/// The front window, its app's name and the key-down count right before a
+/// paste, read together so the name belongs to that window.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct BeforePaste {
-    focus: Option<Focus>,
-    key_downs: u64,
+    pub(crate) focus: Option<Focus>,
+    pub(crate) app_name: Option<String>,
+    pub(crate) key_downs: u64,
 }
 
 pub(crate) fn before_paste() -> BeforePaste {
-    let focus = frontmost();
+    let window = active_win_pos_rs::get_active_window().ok();
     BeforePaste {
-        focus,
+        focus: window.as_ref().map(|window| Focus {
+            process_id: window.process_id,
+            window_id: window.window_id.clone(),
+        }),
+        app_name: window.map(|window| window.app_name),
         key_downs: keytrigger::text_key_downs(),
     }
 }

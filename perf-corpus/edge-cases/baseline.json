@@ -4,6 +4,16 @@
     "controls/en-word-06",
     "controls/fr-word-06",
     "controls/pl-word-05",
+    "fixes/guard/dropped-de-01",
+    "fixes/guard/dropped-en-01",
+    "fixes/guard/dropped-en-02",
+    "fixes/guard/dropped-en-03",
+    "fixes/guard/dropped-es-01",
+    "fixes/guard/dropped-fr-01",
+    "fixes/guard/good-de-02",
+    "fixes/guard/language-de-01",
+    "fixes/guard/language-pl-01",
+    "fixes/guard/negation-es-02",
     "fixes/spoken-punctuation/commas-de-04"
   ],
   "not_run": {
@@ -12,12 +22,12 @@
   },
   "per_stage": {
     "no_speech": {
-      "passed": 10,
-      "run": 10
+      "passed": 17,
+      "run": 17
     },
     "polish_guard": {
-      "passed": 37,
-      "run": 37
+      "passed": 63,
+      "run": 73
     },
     "spoken_punctuation": {
       "passed": 112,

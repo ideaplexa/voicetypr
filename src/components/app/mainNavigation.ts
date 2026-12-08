@@ -17,7 +17,7 @@ export interface MainNavigate {
   pane?: string | null;
   source?: SourceFilter | null;
 }
-export type IslandNavigate = "open_models" | "open_cloud_keys" | "choose_mic";
+export type IslandNavigate = "open_models" | "open_cloud_keys" | "choose_mic" | "open_agent_note";
 export function islandDestination(action: IslandNavigate): MainNavigate {
   switch (action) {
     case "open_models":
@@ -26,6 +26,8 @@ export function islandDestination(action: IslandNavigate): MainNavigate {
       return { screen: "transcription", source: "cloud" };
     case "choose_mic":
       return { screen: "recording" };
+    case "open_agent_note":
+      return { screen: "polish" };
   }
 }
 

@@ -178,7 +178,7 @@ pub(crate) fn begin(app: &AppHandle, generation: u64) {
 
 pub(crate) async fn reference_for_polish(app: &AppHandle) -> Option<ContextReference> {
     let generation = GENERATION.try_with(|g| *g).ok().filter(|g| *g != 0)?;
-    if crate::commands::audio::recording_generation_is_stale(generation) {
+    if crate::recording::take::abandoned(generation) {
         return None;
     }
     #[cfg(target_os = "macos")]
@@ -208,7 +208,7 @@ pub(crate) async fn reference_for_polish(app: &AppHandle) -> Option<ContextRefer
         // Recheck after the worker: new-generation publication may have raced AX.
         let mut slot = SESSION.lock().ok()?;
         let session = slot.as_mut().filter(|s| s.generation == generation)?;
-        if crate::commands::audio::recording_generation_is_stale(generation) {
+        if crate::recording::take::abandoned(generation) {
             return None;
         }
         match reference {

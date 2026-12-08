@@ -1273,6 +1273,7 @@ mod tests {
                 app_name: "slack".to_string(),
                 preset: EnhancementPreset::Message,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1559,11 +1560,13 @@ mod tests {
                     app_name: "slack".to_string(),
                     preset: EnhancementPreset::Message,
                     enabled: true,
+                    press_enter: false,
                 },
                 AppFormattingRule {
                     app_name: "slack".to_string(),
                     preset: EnhancementPreset::PersonalDictation,
                     enabled: true,
+                    press_enter: false,
                 },
             ],
             ..WritingSettings::default()
@@ -1604,6 +1607,7 @@ mod tests {
                 app_name: "cursor".to_string(),
                 preset: EnhancementPreset::Code,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1633,11 +1637,13 @@ mod tests {
                     app_name: "slack".to_string(),
                     preset: EnhancementPreset::Message,
                     enabled: false,
+                    press_enter: false,
                 },
                 AppFormattingRule {
                     app_name: "mail".to_string(),
                     preset: EnhancementPreset::Writing,
                     enabled: true,
+                    press_enter: false,
                 },
             ],
             ..WritingSettings::default()
@@ -1667,6 +1673,7 @@ mod tests {
                 app_name: "slack".to_string(),
                 preset: EnhancementPreset::Message,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1695,6 +1702,7 @@ mod tests {
                 app_name: "notes".to_string(),
                 preset: EnhancementPreset::PersonalDictation,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1723,6 +1731,7 @@ mod tests {
                 app_name: "slack".to_string(),
                 preset: EnhancementPreset::Message,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1762,6 +1771,7 @@ mod tests {
                 app_name: "slack".to_string(),
                 preset: EnhancementPreset::Message,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1785,6 +1795,7 @@ mod tests {
                 app_name: "slack".to_string(),
                 preset: EnhancementPreset::Message,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1816,6 +1827,7 @@ mod tests {
                 app_name: "slack".to_string(),
                 preset: EnhancementPreset::Message,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };

@@ -21,6 +21,8 @@ pub const MAX_SINGLE_KEY_BINDINGS: usize = 5;
 pub enum ShortcutAction {
     ToggleRecording,
     HoldToRecord,
+    /// Toggle recording; the take ends with Enter after its paste.
+    DictateAndSend,
     CancelRecording,
     CopyLastTranscription,
     PasteLastTranscription,
@@ -34,6 +36,7 @@ impl ShortcutAction {
         match action {
             "toggle_recording" => Self::ToggleRecording,
             "hold_to_record" => Self::HoldToRecord,
+            "dictate_and_send" => Self::DictateAndSend,
             "cancel_recording" => Self::CancelRecording,
             "copy_last_transcription" => Self::CopyLastTranscription,
             "paste_last_transcription" => Self::PasteLastTranscription,
@@ -47,6 +50,7 @@ impl ShortcutAction {
         match self {
             Self::ToggleRecording => "toggle_recording",
             Self::HoldToRecord => "hold_to_record",
+            Self::DictateAndSend => "dictate_and_send",
             Self::CancelRecording => "cancel_recording",
             Self::CopyLastTranscription => "copy_last_transcription",
             Self::PasteLastTranscription => "paste_last_transcription",
@@ -1221,6 +1225,14 @@ fn shortcut_action_definitions() -> Vec<ShortcutActionDefinition> {
             allows_single_key: true,
         },
         ShortcutActionDefinition {
+            action: ShortcutAction::DictateAndSend,
+            label: "Dictate and send",
+            description: "Start or stop a dictation that presses Enter after pasting.",
+            section: "Recording",
+            recommended_trigger: ShortcutTrigger::Pressed,
+            allows_single_key: true,
+        },
+        ShortcutActionDefinition {
             action: ShortcutAction::CancelRecording,
             label: "Cancel dictation",
             description: "Cancel the current recording.",
@@ -1268,6 +1280,27 @@ mod hold_ownership_tests;
 
 #[cfg(test)]
 mod save_outcome_tests;
+
+#[cfg(test)]
+mod dictate_and_send_tests {
+    use super::*;
+
+    #[test]
+    fn dictate_and_send_is_a_listed_recording_shortcut_that_saves_and_loads() {
+        let row = list_shortcut_actions()
+            .into_iter()
+            .find(|row| row.action == ShortcutAction::DictateAndSend)
+            .expect("the shortcut list offers Dictate and send");
+        assert_eq!(row.label, "Dictate and send");
+        assert_eq!(row.section, "Recording");
+        assert_eq!(row.recommended_trigger, ShortcutTrigger::Pressed);
+        let stored = ShortcutAction::DictateAndSend.as_str();
+        assert_eq!(
+            ShortcutAction::from_persisted_action(stored),
+            ShortcutAction::DictateAndSend
+        );
+    }
+}
 
 #[cfg(test)]
 mod primary_replacement_tests {

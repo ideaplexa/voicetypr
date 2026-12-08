@@ -45,6 +45,13 @@ it.each([1,2])('measures a card promoted from depth %s by dismissal', depth => {
   expect(el('promoted').dataset.naturalHeight).toBe('76');
 });
 
+it('rounds a fractional natural width up so the title is not clipped by a subpixel', () => {
+  vi.spyOn(HTMLElement.prototype,'offsetWidth','get').mockReturnValue(319);
+  vi.spyOn(window,'getComputedStyle').mockImplementation(e => ({width:(e as HTMLElement).style.width==='max-content'?'319.4px':''}) as unknown as CSSStyleDeclaration);
+  view.tuck(false); view.push(card('fractional')); step();
+  expect(el('fractional').dataset.naturalWidth).toBe('320');
+});
+
 it('temporarily unhides a tucked card for natural measurement on return', () => {
   view.push(card('tucked')); step();
   expect(el('tucked').hidden).toBe(true);

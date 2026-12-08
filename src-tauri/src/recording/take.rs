@@ -16,6 +16,17 @@ impl TakeId {
     }
 }
 
+/// True once nothing more of this take's result should be delivered, saved
+/// or shown. Today that is once a newer take has begun, the same answer as
+/// `recording_generation_is_stale`. Sites asking about the take's result call
+/// this; sites asking whether the take is still the newest one, which the
+/// microphone, the live pill and the recording state follow, call
+/// `recording_generation_is_stale`. The dictation queue (MOI-1284) changes
+/// this answer for waiting takes.
+pub(crate) fn abandoned(generation: u64) -> bool {
+    crate::commands::audio::recording_generation_is_stale(generation)
+}
+
 /// The latest take's language resolution. Only one take transcribes at a
 /// time, so the slot holds one; a stale take never reads a newer take's value.
 static LANGUAGE: Mutex<Option<(TakeId, LanguageResolution)>> = Mutex::new(None);
