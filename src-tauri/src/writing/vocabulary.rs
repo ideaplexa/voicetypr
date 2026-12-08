@@ -48,6 +48,9 @@ pub struct SonioxContext {
 }
 
 const SONIOX_CONTEXT_MAX_BYTES: usize = 10_000;
+/// Joins a dictionary term to the way it may be heard in the Polish context:
+/// "Voicetypr (may be heard as: voice typer)".
+pub(crate) const SPOKEN_FORM: &str = " (may be heard as: ";
 
 fn push_unique_term(terms: &mut Vec<String>, value: &str) {
     let trimmed = value.trim();
@@ -97,7 +100,7 @@ pub fn compile_context_for_target(
                             if spoken.is_empty() {
                                 phrase
                             } else {
-                                format!("{} (may be heard as: {})", phrase, spoken)
+                                format!("{phrase}{SPOKEN_FORM}{spoken})")
                             }
                         }
                         None => phrase,

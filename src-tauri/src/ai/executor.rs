@@ -266,11 +266,22 @@ fn should_retry(error: &AiProviderError) -> bool {
     )
 }
 
-/// Words Polish may write for a misheard word: the user's known terms and the
-/// text around the cursor it may match spelling against.
+/// Words Polish may write for a misheard word: the user's known terms (not
+/// how they may be heard) and, unless the user keeps their words, the text
+/// around the cursor it may match spelling against.
 fn known_words(request: &AiPolishRequest) -> String {
-    let mut words = super::prompts::known_terms(&request.prompt).to_string();
-    if let Some(reference) = &request.reference {
+    static SPOKEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(&format!(
+            r"{}[^)]*\)",
+            regex::escape(crate::writing::SPOKEN_FORM)
+        ))
+        .unwrap()
+    });
+    let mut words = SPOKEN
+        .replace_all(super::prompts::known_terms(&request.prompt), "")
+        .into_owned();
+    let keep_words = request.prompt.contains(super::keep_words::INSTRUCTION);
+    if let Some(reference) = request.reference.as_ref().filter(|_| !keep_words) {
         for text in [&reference.before_cursor, &reference.selection] {
             words.push('\n');
             words.push_str(text);
@@ -501,6 +512,40 @@ fn is_bidi_override(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn known_words_are_the_terms_and_context_never_how_terms_are_heard() {
+        let prompt = super::super::prompts::build_enhancement_prompt(
+            Some(&format!(
+                "Voicetypr{}voice typer), Tauri",
+                crate::writing::SPOKEN_FORM
+            )),
+            &super::super::prompts::EnhancementOptions::default_for_ai_enabled(true),
+            Some("en"),
+        );
+        let mut request = AiPolishRequest {
+            provider_id: String::new(),
+            model_id: String::new(),
+            reasoning_level: None,
+            fast_mode: false,
+            input_text: String::new(),
+            reference: Some(super::super::context_reference::ContextReference {
+                before_cursor: "Dear Christine".into(),
+                selection: String::new(),
+            }),
+            needs_output_language_transform: false,
+            prompt,
+            timeout_ms: 0,
+        };
+        let words = known_words(&request);
+        assert!(words.contains("Voicetypr") && words.contains("Tauri"));
+        assert!(words.contains("Christine"));
+        assert!(!words.contains("heard") && !words.contains("typer"));
+        request
+            .prompt
+            .push_str(super::super::keep_words::INSTRUCTION);
+        assert!(!known_words(&request).contains("Christine"));
+    }
 
     #[test]
     fn validate_strips_known_preamble_followed_by_newline() {

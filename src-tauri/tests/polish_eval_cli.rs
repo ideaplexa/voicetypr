@@ -96,7 +96,10 @@ fn q4_synthetic_fixtures_accept_desired_outputs_and_reject_observed_error_shapes
         let cases = cards[0]["cases"].as_array().unwrap();
         assert_eq!(cases.len(), 12);
         for case in cases {
-            assert_eq!(case["passed"], expected, "{}", case["id"]);
+            // An error shape the output guard rejects falls back to the raw
+            // text, which may score well; it is still not accepted output.
+            let accepted = case["passed"] == true && case["outcome"] != "fallback_raw";
+            assert_eq!(accepted, expected, "{}", case["id"]);
         }
     }
 }

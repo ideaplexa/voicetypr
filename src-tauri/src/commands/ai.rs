@@ -335,12 +335,12 @@ async fn run_openai_chat_probe(
     let request = AiPolishRequest {
         provider_id: PROVIDER_CUSTOM.to_string(),
         model_id: model.to_string(),
-        input_text: "ping".to_string(),
+        input_text: "ok".to_string(),
         reference: None,
         needs_output_language_transform: false,
         reasoning_level: None,
         fast_mode: false,
-        prompt: "Reply with OK.".to_string(),
+        prompt: "Reply with exactly: ok".to_string(),
         timeout_ms: 10_000,
     };
 

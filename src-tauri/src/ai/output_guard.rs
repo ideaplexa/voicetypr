@@ -426,7 +426,7 @@ const CORRECTION_NO: &[&str] = &["no", "nao", "nie", "nein", "nee", "non"];
 /// one whose preceding word is gone is a correction ("um 3 nein um 4").
 const BARE_NO: &[&str] = &["no", "nein", "nee"];
 const CORRECTION_CUES: &str =
-    "wait sorry mean actually rather scratch espera digo quer queria czekaj znaczy pardon plutot scusa";
+    "wait sorry mean actually rather scratch espera digo quer queria dizer czekaj znaczy pardon plutot scusa";
 
 fn word_set(words: &str) -> BTreeSet<String> {
     plain_words(words).into_iter().collect()
@@ -460,37 +460,53 @@ fn corrections(input: &[String], output: &[String], language: &str) -> Vec<usize
         .collect()
 }
 
-/// Negations counted in `lists`; a repeat counts once ("no, no, no").
-fn negation_count(words: &[String], lists: &[&BTreeSet<String>]) -> usize {
+/// Negations among `words`; a repeat counts once ("no, no, no").
+fn negation_count(words: &[String], negates: impl Fn(&String) -> bool) -> usize {
     words
         .iter()
         .enumerate()
-        .filter(|(index, word)| {
-            lists.iter().any(|list| list.contains(*word))
-                && (*index == 0 || words[index - 1] != **word)
-        })
+        .filter(|(index, word)| negates(word) && (*index == 0 || words[index - 1] != **word))
         .count()
 }
 
-/// The count of negations changed beyond what a correction explains, in the
-/// lists of every language the input leans to.
+/// The count of negations changed beyond what a correction that took back a
+/// negation ("Tuesday no Wednesday") explains, in the lists of every language
+/// the input leans to, or of every language when the text is too short to
+/// name one.
 fn negation_changed(input: &str, output: &str, scores: &[usize]) -> bool {
     static LISTS: std::sync::LazyLock<Vec<BTreeSet<String>>> =
         std::sync::LazyLock::new(|| NEGATIONS.iter().map(|(_, words)| word_set(words)).collect());
+    // Text too short to name its language counts the negations of every
+    // language, or, when its letters name one, of that language and of each
+    // language it has a function word of: "no" negates in "no tengo café" and
+    // "do not call Müller", not in Polish "no dobra, wpisz hasło".
+    let short = scores.iter().copied().max().unwrap_or(0) < 2;
     let hinted = short_text_hint(input, scores);
     let lists: Vec<&BTreeSet<String>> = NEGATIONS
         .iter()
         .enumerate()
-        .filter(|(_, (code, _))| {
-            hinted.map_or_else(|| leans_to(code, scores, 1), |hint| *code == hint)
+        .filter(|(_, (code, _))| match (short, hinted) {
+            (false, _) => leans_to(code, scores, 1),
+            (true, None) => true,
+            (true, Some(hint)) => {
+                *code == hint
+                    || FUNCTION_WORDS
+                        .iter()
+                        .position(|(lang, _)| lang == code)
+                        .is_some_and(|index| scores[index] > 0)
+            }
         })
         .map(|(index, _)| &LISTS[index])
         .collect();
+    let negates = |word: &String| lists.iter().any(|list| list.contains(word));
     let (before, after) = (negation_words(input), negation_words(output));
     let language = language_of(input, scores);
-    let said = negation_count(&before, &lists);
-    let taken_back = corrections(&before, &after, language).len();
-    let kept = negation_count(&after, &lists);
+    let said = negation_count(&before, &negates);
+    let taken_back = corrections(&before, &after, language)
+        .into_iter()
+        .filter(|&index| negates(&before[index]))
+        .count();
+    let kept = negation_count(&after, &negates);
     kept > said || kept + taken_back < said
 }
 
@@ -582,12 +598,14 @@ fn meaning_changed(input: &str, output: &str, known_terms: &str) -> Option<Outpu
 const HESITATIONS: &str =
     "um umm uh uhh erm er hmm mm äh ähm öhm euh heu eh em ehm hum ahn yyy eee";
 /// Words that carry no content of their own beyond the function words of
-/// FUNCTION_WORDS: pronouns, auxiliaries, the stems English contractions
-/// leave ("don" of "don't"), discourse fillers a cleanup may drop, and the
-/// names of marks a cleanup writes as marks ("comma" becomes ",").
-const NOT_CONTENT: &str = "you your yours we our us they them she he her him its me myself mine \
-    will would shall should could can may might must have had did done does doing being been am \
-    let ll ve re don doesn didn isn aren wasn weren won couldn shouldn wouldn haven hasn hadn \
+/// FUNCTION_WORDS: pronouns that only point back, auxiliaries, the stems
+/// English contractions leave ("don" of "don't"), discourse fillers a cleanup
+/// may drop, and the names of marks a cleanup writes as marks ("comma" becomes
+/// ","). Modal verbs ("must", "may") and the pronouns that name who ("she",
+/// "him") are content.
+const NOT_CONTENT: &str = "you your yours we our us they them its me myself mine \
+    have had did done does doing being been am \
+    let ve re don doesn didn isn aren wasn weren haven hasn hadn \
     just really basically like then well okay yeah hey also very quite \
     comma period dot colon semicolon dash hyphen slash question exclamation mark quote \
     komma punkt doppelpunkt virgule point coma punto virgola ponto vírgula punt przecinek kropka";
@@ -596,12 +614,14 @@ const NOT_CONTENT: &str = "you your yours we our us they them she he her him its
 const TAKEN_BACK_WINDOW: usize = 8;
 
 /// Lowercase words without accents, split at apostrophes ("l'hôpital" is
-/// "l" and "hopital"), with "No." before a number read as "number".
+/// "l" and "hopital"), with "No." before a number read as "number" and
+/// English contractions read out ("can't" is "can not", "won't" is "will
+/// not", "I'll" is "I will").
 fn content_tokens(text: &str) -> Vec<String> {
     use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
     static ABBREVIATION: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\bno\.\s*([0-9])").unwrap());
-    ABBREVIATION
+    let mut tokens: Vec<String> = ABBREVIATION
         .replace_all(text, "number $1")
         .to_lowercase()
         .nfkd()
@@ -610,13 +630,46 @@ fn content_tokens(text: &str) -> Vec<String> {
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())
         .map(str::to_string)
-        .collect()
+        .collect();
+    for index in 0..tokens.len() {
+        if tokens[index] == "ll" {
+            tokens[index] = "will".into();
+        } else if index > 0 && tokens[index] == "t" && tokens[index - 1].ends_with('n') {
+            tokens[index] = "not".into();
+            let stem = match tokens[index - 1].as_str() {
+                "won" => "will",
+                "shan" => "shall",
+                "couldn" => "could",
+                "wouldn" => "would",
+                "shouldn" => "should",
+                "mustn" => "must",
+                _ => continue,
+            };
+            tokens[index - 1] = stem.into();
+        }
+    }
+    tokens
 }
 
-/// A word that carries what was said: three letters or more, no digit, and
-/// not a function word of a known language, a hesitation, a correction cue,
-/// a number word or a negation (negation_changed counts those, so "do not"
-/// and "don't" agree).
+/// The input is written in a script without spaces between words (Chinese,
+/// Japanese, Thai, Lao, Khmer, Burmese), where words cannot be told apart.
+fn unspaced_script(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(c as u32,
+            0x0E00..=0x0EFF | 0x1000..=0x109F | 0x1780..=0x17FF
+                | 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF)
+    })
+}
+
+/// A number said in words ("five", "einundzwanzig").
+fn is_number_word(word: &str) -> bool {
+    has_number_word(word, |_| true)
+}
+
+/// A word that carries what was said: three letters or more (an identifier
+/// such as "abc123" counts its letters) and not a function word of a known
+/// language, a hesitation, a correction cue or a negation (negation_changed
+/// counts those, so "do not" and "don't" agree). Numbers in words are content.
 fn is_content(word: &str) -> bool {
     static SKIP: std::sync::LazyLock<BTreeSet<String>> = std::sync::LazyLock::new(|| {
         FUNCTION_WORDS
@@ -625,51 +678,94 @@ fn is_content(word: &str) -> bool {
             .chain(plain_words(HESITATIONS))
             .chain(plain_words(CORRECTION_CUES))
             .chain(plain_words(NOT_CONTENT))
-            .chain(
-                NUMBER_WORDS
-                    .iter()
-                    .flat_map(|(_, words, _)| number_words(words)),
-            )
             .chain(NEGATIONS.iter().flat_map(|(_, words)| plain_words(words)))
             .collect()
     });
-    word.chars().count() >= 3
-        && !word.chars().any(|c| c.is_ascii_digit())
+    word.chars().filter(|c| c.is_alphabetic()).count() >= 3
         && !SKIP.contains(&word.replace('ß', "ss"))
         && !SKIP.contains(word)
 }
 
-/// The word is in `words`, as itself or joined or split ("chat gpt" and
-/// "chatgpt").
-fn found_in(word: &str, at: usize, own: &[String], words: &[String]) -> bool {
-    if words.iter().any(|w| w == word) {
-        return true;
-    }
-    let joined = |list: &[String], from: usize, len: usize| list[from..from + len].concat();
-    for len in 2..=3 {
-        if (0..words.len().saturating_sub(len - 1)).any(|i| joined(words, i, len) == word) {
-            return true;
+/// Two or three neighbouring words may be one written word ("chat gpt" and
+/// "chatgpt", "can not" and "cannot", "to do" and "todo"), unless a function
+/// word is glued to a content word ("the rapist" is not "therapist").
+fn joinable(words: &[String]) -> bool {
+    static FUNCTION: std::sync::LazyLock<BTreeSet<String>> = std::sync::LazyLock::new(|| {
+        let negations: BTreeSet<String> = NEGATIONS
+            .iter()
+            .flat_map(|(_, words)| plain_words(words))
+            .collect();
+        FUNCTION_WORDS
+            .iter()
+            .flat_map(|(_, words)| plain_words(words))
+            .filter(|word| word.chars().count() >= 2 && !negations.contains(word))
+            .collect()
+    });
+    !(words.iter().any(|word| FUNCTION.contains(word)) && words.iter().any(|word| is_content(word)))
+}
+
+/// The words of a text, and its neighbouring words joined, for lookups.
+struct WordIndex {
+    words: std::collections::HashSet<String>,
+    joined: std::collections::HashSet<String>,
+}
+
+impl WordIndex {
+    fn new(words: &[String]) -> Self {
+        let joined = (2..=3)
+            .flat_map(|len| words.windows(len))
+            .filter(|window| joinable(window))
+            .map(|window| window.concat())
+            .collect();
+        Self {
+            words: words.iter().cloned().collect(),
+            joined,
         }
-        for start in at.saturating_sub(len - 1)..=at {
-            if start + len <= own.len() && words.iter().any(|w| *w == joined(own, start, len)) {
-                return true;
-            }
+    }
+}
+
+/// The word at `at` of `own` is in `other`, as itself or joined or split.
+fn found_in(own: &[String], at: usize, other: &WordIndex) -> bool {
+    let word = &own[at];
+    other.words.contains(word)
+        || other.joined.contains(word)
+        || (2..=3).any(|len| {
+            (at.saturating_sub(len - 1)..=at)
+                .filter(|start| start + len <= own.len())
+                .map(|start| &own[start..start + len])
+                .any(|window| joinable(window) && other.words.contains(&window.concat()))
+        })
+}
+
+/// Groups positions of `words` that follow each other with only non-content
+/// words between them: "cube cuttle" is one stretch.
+fn stretches(positions: &[usize], words: &[String]) -> Vec<usize> {
+    let mut lengths: Vec<usize> = Vec::new();
+    for (n, &position) in positions.iter().enumerate() {
+        let joins = n > 0
+            && !words[positions[n - 1] + 1..position]
+                .iter()
+                .any(|w| is_content(w));
+        match lengths.last_mut() {
+            Some(length) if joins => *length += 1,
+            _ => lengths.push(1),
         }
     }
-    false
+    lengths
 }
 
 /// Every content word that was said survives, unless the speaker took it
-/// back (up to a few words before "no wait", "sorry", "nein"...), and every
-/// content word of the output was said: it is in the input, the known terms
-/// or the text around the cursor. A misheard word is put right only from the
-/// known terms: letter similarity cannot tell "summarise" put right as
-/// "summarize" from "Christina" changed to "Christine" (both 0.89; MOI-1319).
-/// Numbers and negations survive exactly (changed_number, changed_negation).
-/// Numbers written as words ("21" as "einundzwanzig",
-/// "1st" as "first", "19" as "XIX") may each bring two words, and a known term
-/// written for a misheard word may replace three.
-/// A whole switch of function words reads as a changed language.
+/// back (up to a few words before "no wait", "sorry", "nein"..., when what
+/// they said instead survives), and every content word of the output was
+/// said: it is in the input, or it is a known term (the user's dictionary,
+/// the text around the cursor) written in place of one stretch of up to three
+/// misheard words. A misheard word is put right only from the known terms:
+/// letter similarity cannot tell "summarise" put right as "summarize" from
+/// "Christina" changed to "Christine" (both 0.89; MOI-1319). Numbers in words
+/// may become digits and digits words ("21" as "einundzwanzig", "19" as
+/// "XIX", two words per number). Negations are counted by negation_changed.
+/// A whole switch of function words reads as a changed language. Scripts
+/// without spaces are not checked: their words cannot be told apart.
 fn content_changed(
     input: &str,
     output: &str,
@@ -678,44 +774,54 @@ fn content_changed(
 ) -> Option<OutputGuardReason> {
     static CUES: std::sync::LazyLock<BTreeSet<String>> =
         std::sync::LazyLock::new(|| word_set(CORRECTION_CUES));
+    if unspaced_script(input) {
+        return None;
+    }
     let (before, after) = (content_tokens(input), content_tokens(output));
+    let (said, written) = (WordIndex::new(&before), WordIndex::new(&after));
+    let has_digit = |word: &String| word.chars().any(|c| c.is_ascii_digit());
+    let survives =
+        |word: &String| (is_content(word) || has_digit(word)) && written.words.contains(word);
     let markers: Vec<usize> = corrections(&before, &after, language)
         .into_iter()
         .chain((0..before.len()).filter(|&i| CUES.contains(&before[i])))
+        .filter(|&m| before[m + 1..].iter().take(TAKEN_BACK_WINDOW).any(survives))
         .collect();
     let taken_back = |i: usize| {
         markers
             .iter()
-            .any(|&m| i <= m + 1 && i + TAKEN_BACK_WINDOW >= m)
+            .any(|&m| i <= m && i + TAKEN_BACK_WINDOW >= m)
     };
-    let digits = |words: &[String]| {
-        words
-            .iter()
-            .filter(|w| w.chars().any(|c| c.is_ascii_digit()))
-            .count()
-    };
+    let digits = |words: &[String]| words.iter().filter(|w| has_digit(w)).count();
+    let wrote_digits = digits(&after) > digits(&before);
     let spelled_out = digits(&before).saturating_sub(digits(&after)) * 2;
-    let written_as_digits = digits(&after).saturating_sub(digits(&before)) * 2;
-    let lost = (0..before.len())
-        .filter(|&i| {
-            is_content(&before[i]) && !taken_back(i) && !found_in(&before[i], i, &before, &after)
-        })
+    let lost: Vec<usize> = (0..before.len())
+        .filter(|&i| is_content(&before[i]) && !taken_back(i) && !found_in(&before, i, &written))
+        .filter(|&i| !(wrote_digits && is_number_word(&before[i])))
+        .collect();
+    let terms = WordIndex::new(&content_tokens(known_terms));
+    let (from_terms, new_words): (Vec<usize>, Vec<usize>) = (0..after.len())
+        .filter(|&j| is_content(&after[j]) && !found_in(&after, j, &said))
+        .partition(|&j| found_in(&after, j, &terms));
+    let added = new_words
+        .iter()
+        .filter(|&&j| !(spelled_out > 0 && is_number_word(&after[j])))
         .count();
-    let terms = content_tokens(known_terms);
-    let (from_terms, added): (Vec<usize>, Vec<usize>) = (0..after.len())
-        .filter(|&j| is_content(&after[j]) && !found_in(&after[j], j, &after, &before))
-        .partition(|&j| found_in(&after[j], j, &after, &terms));
-    if lost <= written_as_digits + 3 * from_terms.len()
-        && from_terms.len() <= lost
-        && added.len() <= spelled_out
+    let misheard = stretches(&lost, &before);
+    if added <= spelled_out
+        && misheard.len() == stretches(&from_terms, &after).len()
+        && misheard.iter().all(|&length| length <= 3)
     {
         return None;
     }
-    let lead = |words: &[String]| leading_language(&language_scores(&words.join(" ")));
-    if lead(&before).is_some() && lead(&after).is_some() && lead(&before) != lead(&after) {
-        return Some(OutputGuardReason::ChangedLanguage);
+    let lead = |words: &[String]| {
+        let scores = language_scores(&words.join(" "));
+        leading_language(&scores).filter(|&index| scores[index] >= 2)
+    };
+    match (lead(&before), lead(&after)) {
+        (Some(was), Some(now)) if was != now => Some(OutputGuardReason::ChangedLanguage),
+        _ => Some(OutputGuardReason::ChangedContent),
     }
-    Some(OutputGuardReason::ChangedContent)
 }
 
 #[cfg(test)]
@@ -769,6 +875,15 @@ mod tests {
                 "Call me tomorrow, Voicetypr.",
                 false,
                 "Voicetypr"
+            ),
+            Err(OutputGuardReason::ChangedContent)
+        );
+        assert_eq!(
+            check_with_terms(
+                "the package for alice arrives friday",
+                "The package arrives Monday.",
+                false,
+                "Monday"
             ),
             Err(OutputGuardReason::ChangedContent)
         );
