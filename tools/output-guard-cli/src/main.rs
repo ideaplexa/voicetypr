@@ -1,5 +1,6 @@
 //! Applies the app's own Polish output guard to text pairs, for offline
-//! dataset tools: one JSON object {"input", "output"} per stdin line in, one
+//! dataset tools: one JSON object {"input", "output"} per stdin line in, with
+//! the user's known terms in an optional "terms", one
 //! {"ok": true} or {"ok": false, "reason": "<code>"} per stdout line out.
 
 #[allow(dead_code)]
@@ -19,7 +20,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let pair: serde_json::Value = serde_json::from_str(&line)?;
         let input = pair["input"].as_str().unwrap_or_default();
         let output = pair["output"].as_str().unwrap_or_default();
-        let verdict = match output_guard::check(input, output) {
+        let terms = pair["terms"].as_str().unwrap_or_default();
+        let verdict = match output_guard::check_with_terms(input, output, false, terms) {
             Ok(()) => serde_json::json!({ "ok": true }),
             Err(reason) => serde_json::json!({ "ok": false, "reason": reason.code() }),
         };

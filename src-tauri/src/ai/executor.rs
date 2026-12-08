@@ -133,6 +133,7 @@ impl AiExecutor {
                             &cleaned,
                             &request.input_text,
                             request.needs_output_language_transform,
+                            &known_words(&request),
                         )
                     };
                     timings.validate += super::polish::elapsed_ms(validate_start);
@@ -265,15 +266,43 @@ fn should_retry(error: &AiProviderError) -> bool {
     )
 }
 
+/// Words Polish may write for a misheard word: the user's known terms (not
+/// how they may be heard, which may hold brackets of its own or be cut off at
+/// the context limit) and, unless the user keeps their words, the text
+/// around the cursor it may match spelling against.
+fn known_words(request: &AiPolishRequest) -> String {
+    static SPOKEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(&format!(
+            r"(?s){}.*?(?:\)(, )|\)\z|\z)",
+            regex::escape(crate::writing::SPOKEN_FORM)
+        ))
+        .unwrap()
+    });
+    let keep_words = request.prompt.contains(super::keep_words::INSTRUCTION);
+    let terms = super::prompts::known_terms(&request.prompt);
+    let terms = terms
+        .strip_suffix(super::keep_words::INSTRUCTION)
+        .unwrap_or(terms);
+    let mut words = SPOKEN.replace_all(terms, "$1").into_owned();
+    if let Some(reference) = request.reference.as_ref().filter(|_| !keep_words) {
+        for text in [&reference.before_cursor, &reference.selection] {
+            words.push('\n');
+            words.push_str(text);
+        }
+    }
+    words
+}
+
 #[cfg(test)]
 fn validate_ai_output(output: &str, input: &str) -> Result<String, AiProviderError> {
-    validate_ai_output_with_intent(output, input, false)
+    validate_ai_output_with_intent(output, input, false, "")
 }
 
 fn validate_ai_output_with_intent(
     output: &str,
     input: &str,
     translation: bool,
+    known_terms: &str,
 ) -> Result<String, AiProviderError> {
     let output = strip_wrapping_quotes(strip_markdown_fence(output).trim(), input);
     let output = strip_known_preamble(output, input);
@@ -283,7 +312,7 @@ fn validate_ai_output_with_intent(
     if cleaned.is_empty() {
         return Err(AiProviderError::BadResponse);
     }
-    super::output_guard::check_with_intent(input, &cleaned, translation)
+    super::output_guard::check_with_terms(input, &cleaned, translation, known_terms)
         .map_err(AiProviderError::OutputGuard)?;
 
     if super::output_guard::starts_with_refusal_or_commentary(&cleaned, input)
@@ -486,6 +515,42 @@ fn is_bidi_override(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn known_words_are_the_terms_and_context_never_how_terms_are_heard() {
+        let prompt = super::super::prompts::build_enhancement_prompt(
+            Some(&format!(
+                "Voicetypr{0}voice (like sound) typer), Tauri, Kubectl{0}cube cuttle",
+                crate::writing::SPOKEN_FORM
+            )),
+            &super::super::prompts::EnhancementOptions::default_for_ai_enabled(true),
+            Some("en"),
+        );
+        let mut request = AiPolishRequest {
+            provider_id: String::new(),
+            model_id: String::new(),
+            reasoning_level: None,
+            fast_mode: false,
+            input_text: String::new(),
+            reference: Some(super::super::context_reference::ContextReference {
+                before_cursor: "Dear Christine".into(),
+                selection: String::new(),
+            }),
+            needs_output_language_transform: false,
+            prompt,
+            timeout_ms: 0,
+        };
+        let words = known_words(&request);
+        assert!(words.contains("Voicetypr") && words.contains("Tauri"));
+        assert!(words.contains("Kubectl") && words.contains("Christine"));
+        assert!(!words.contains("heard") && !words.contains("typer") && !words.contains("cuttle"));
+        request
+            .prompt
+            .push_str(super::super::keep_words::INSTRUCTION);
+        let words = known_words(&request);
+        assert!(words.contains("Tauri") && !words.contains("Christine"));
+        assert!(!words.contains("priority"));
+    }
 
     #[test]
     fn validate_strips_known_preamble_followed_by_newline() {

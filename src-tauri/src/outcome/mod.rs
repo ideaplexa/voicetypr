@@ -46,8 +46,6 @@ pub enum Outcome {
     Live(Live),
     /// A shortcut other than dictation could not do what it was asked.
     ActionFailed(ActionFailed),
-    /// Silent today. Each reason names one path that tells the user nothing.
-    Unreported(Unreported),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,6 +149,8 @@ pub enum Delivered {
     },
     /// The clipboard copy itself failed.
     CopyFailed,
+    /// The text was not pasted for a reason other than Accessibility; it is in History.
+    PasteFailed,
 }
 
 /// Why a take's text waits on a Paste here card instead of being pasted.
@@ -170,16 +170,6 @@ pub enum Changed {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Live {
     LongSilence,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unreported {
-    /// A hotkey or pill start returned an error.
-    StartError,
-    /// A hotkey, watchdog or Secure Input stop returned an error.
-    StopError,
-    /// The text could not be inserted for a reason other than Accessibility.
-    InsertFailed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -268,4 +258,49 @@ pub fn present_now<R: tauri::Runtime>(app: &AppHandle<R>, outcome: Outcome) {
         Scope::Take(crate::commands::audio::current_take()),
         outcome,
     );
+}
+
+/// A failure the user has already been shown. Only [`fail`] makes one, so a
+/// caller holding `Err(Told)` never presents a second card for it.
+#[derive(Debug)]
+pub struct Told(String);
+
+impl Told {
+    /// The internal reason, for logs and command callers.
+    pub fn reason(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for Told {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<Told> for String {
+    fn from(told: Told) -> Self {
+        told.0
+    }
+}
+
+/// Present `outcome` and hand back the error that proves it was shown.
+pub fn fail<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    scope: Scope,
+    outcome: Outcome,
+    reason: impl Into<String>,
+) -> Told {
+    present(app, scope, outcome);
+    Told(reason.into())
+}
+
+/// [`fail`] for the take the app is on now.
+pub fn fail_now<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    outcome: Outcome,
+    reason: impl Into<String>,
+) -> Told {
+    present_now(app, outcome);
+    Told(reason.into())
 }

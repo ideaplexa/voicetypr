@@ -23,7 +23,7 @@ export interface DictationRecovery {
   retry_failed?: boolean;
 }
 export interface DictationBlocked { generation: number; kind: BlockedKind; action: IslandAction }
-export type PolishSkippedReason = "timeout" | "rate_limited" | "network" | "guard" | "changed_number" | "changed_negation" | "changed_language" | "error";
+export type PolishSkippedReason = "timeout" | "rate_limited" | "network" | "guard" | "changed_number" | "changed_negation" | "changed_language" | "changed_content" | "error";
 export type CommandSkippedReason = "nothing_to_delete" | "typed_since" | "focus_changed" | "too_late" | "not_watching";
 export type SendSkippedReason = "typed_since" | "focus_changed" | "not_watching" | "key_failed" | "terminal" | "unknown_app";
 export type DictationNote = { generation: number } & (
@@ -55,7 +55,7 @@ export type IslandNavigateAction = "open_models" | "open_cloud_keys" | "choose_m
 export interface IslandNotice {
   kind: 'finishing' | 'polish_on' | 'polish_off' | 'polish_setup' | 'shortcuts_retired'
     | 'long_silence' | 'silence_stopped' | 'silence_discarded' | 'recording_failed'
-    | 'copy_failed' | 'transcription_failed' | 'history_retry'
+    | 'copy_failed' | 'paste_failed' | 'transcription_failed' | 'history_retry'
     | 'shortcut_throttled' | 'no_speech' | 'secure_input'
     | 'nothing_in_history' | 'copy_last_failed' | 'paste_last_failed' | 'paste_last_copied' | 'cancel_failed'
     | 'polish_toggle_failed' | 'open_dashboard_failed';

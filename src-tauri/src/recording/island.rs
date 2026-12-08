@@ -76,10 +76,11 @@ pub enum PolishReason {
     RateLimited,
     Network,
     Guard,
-    /// The polished text changed a number, a negation or the language.
+    /// The polished text changed a number, a negation, the language or what was said.
     ChangedNumber,
     ChangedNegation,
     ChangedLanguage,
+    ChangedContent,
     Error,
 }
 #[derive(Clone, Debug, Serialize)]
@@ -138,6 +139,7 @@ pub fn polish_reason(error: &crate::ai::error::AiProviderError) -> PolishReason 
             OutputGuardReason::ChangedNumber => PolishReason::ChangedNumber,
             OutputGuardReason::ChangedNegation => PolishReason::ChangedNegation,
             OutputGuardReason::ChangedLanguage => PolishReason::ChangedLanguage,
+            OutputGuardReason::ChangedContent => PolishReason::ChangedContent,
             OutputGuardReason::MetaReply | OutputGuardReason::Answered => PolishReason::Guard,
         },
         _ => PolishReason::Error,
@@ -301,8 +303,8 @@ pub fn recovery_for_failure(
     })
 }
 
-pub async fn validate_recording_license(app: &AppHandle) -> Result<(), String> {
-    use crate::outcome::{present_now, Outcome, Refusal};
+pub async fn validate_recording_license(app: &AppHandle) -> Result<(), crate::outcome::Told> {
+    use crate::outcome::{fail_now, Outcome, Refusal};
     // Wait only while startup is checking. Never bypass invalid/expired licenses.
     crate::license::trial_clock::observe(app);
     let app_state = app.state::<AppState>();
@@ -313,13 +315,19 @@ pub async fn validate_recording_license(app: &AppHandle) -> Result<(), String> {
     match license_state {
         RecordingLicenseState::CheckFailed => {
             log::warn!("Recording blocked: license check failed; recovery required");
-            present_now(app, Outcome::Refused(Refusal::LicenseCheckFailed));
-            Err("License check failed. Open License and retry, or re-enter your existing license key to activate it again.".to_string())
+            Err(fail_now(
+                app,
+                Outcome::Refused(Refusal::LicenseCheckFailed),
+                "License check failed. Open License and retry, or re-enter your existing license key to activate it again.",
+            ))
         }
         RecordingLicenseState::VerificationRequired => {
             log::warn!("Recording blocked: offline license verification window has ended");
-            present_now(app, Outcome::Refused(Refusal::LicenseVerifyRequired));
-            Err("License verification required to record".to_string())
+            Err(fail_now(
+                app,
+                Outcome::Refused(Refusal::LicenseVerifyRequired),
+                "License verification required to record",
+            ))
         }
         RecordingLicenseState::Blocked => {
             log::warn!("Recording blocked: no active license or trial");
@@ -328,21 +336,24 @@ pub async fn validate_recording_license(app: &AppHandle) -> Result<(), String> {
                 crate::commands::license::RuntimeLicenseCache::Ready(cached)
                     if cached.status.status == crate::license::LicenseState::None
             );
-            present_now(
+            Err(fail_now(
                 app,
                 Outcome::Refused(if trial_not_started {
                     Refusal::TrialNotStarted
                 } else {
                     Refusal::TrialEnded
                 }),
-            );
-            Err("License required to record".to_string())
+                "License required to record",
+            ))
         }
         RecordingLicenseState::Ready => Ok(()),
         RecordingLicenseState::Loading => {
             log::warn!("Recording blocked: license cache not initialized yet");
-            present_now(app, Outcome::Refused(Refusal::LicenseLoading));
-            Err("License status is still loading. Please try again in a moment.".to_string())
+            Err(fail_now(
+                app,
+                Outcome::Refused(Refusal::LicenseLoading),
+                "License status is still loading. Please try again in a moment.",
+            ))
         }
     }
 }
@@ -419,6 +430,12 @@ mod tests {
                     crate::ai::output_guard::OutputGuardReason::ChangedLanguage,
                 ),
                 "changed_language",
+            ),
+            (
+                AiProviderError::OutputGuard(
+                    crate::ai::output_guard::OutputGuardReason::ChangedContent,
+                ),
+                "changed_content",
             ),
         ] {
             assert_eq!(serde_json::to_value(polish_reason(&error)).unwrap(), reason);

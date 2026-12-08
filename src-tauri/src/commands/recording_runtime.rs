@@ -6,7 +6,7 @@ pub trait RecordingRuntime: Runtime {
     fn native(app: &AppHandle<Self>) -> Option<&AppHandle>;
     fn validate(
         app: &AppHandle<Self>,
-    ) -> impl std::future::Future<Output = Result<(), String>> + Send;
+    ) -> impl std::future::Future<Output = Result<(), crate::outcome::Told>> + Send;
 }
 
 impl RecordingRuntime for tauri::Wry {
@@ -14,7 +14,7 @@ impl RecordingRuntime for tauri::Wry {
         Some(app)
     }
 
-    async fn validate(app: &AppHandle<Self>) -> Result<(), String> {
+    async fn validate(app: &AppHandle<Self>) -> Result<(), crate::outcome::Told> {
         super::audio::validate_recording_requirements(app).await
     }
 }
@@ -25,7 +25,7 @@ impl RecordingRuntime for tauri::test::MockRuntime {
         None
     }
 
-    async fn validate(app: &AppHandle<Self>) -> Result<(), String> {
+    async fn validate(app: &AppHandle<Self>) -> Result<(), crate::outcome::Told> {
         use tauri::Manager;
         // Device/model availability is the mocked I/O; license waiting and
         // request ownership still run through the real command.
@@ -34,7 +34,11 @@ impl RecordingRuntime for tauri::test::MockRuntime {
             .await
         {
             super::audio::RecordingLicenseState::Ready => Ok(()),
-            _ => Err("Recording license unavailable".into()),
+            _ => Err(crate::outcome::fail_now(
+                app,
+                crate::outcome::Outcome::Refused(crate::outcome::Refusal::LicenseCheckFailed),
+                "Recording license unavailable",
+            )),
         }
     }
 }

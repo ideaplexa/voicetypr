@@ -151,6 +151,24 @@ pub fn analyze(input: impl Read + Seek, budget: Duration) -> Summary {
     runtime::analyze(input, budget)
 }
 
+/// A long-lived CPU Silero context for continuous listening. The pinned native
+/// API scores each block from a fresh state, so callers pass some context with
+/// every block. Probabilities are per 512-sample window of 16 kHz audio.
+pub(crate) struct StreamingVad(runtime::Stream);
+
+impl StreamingVad {
+    pub(crate) fn new() -> Result<Self, &'static str> {
+        if !cpu_supported() {
+            return Err("runtime_unsupported");
+        }
+        runtime::Stream::new().map(Self)
+    }
+
+    pub(crate) fn score(&mut self, samples: &[f32]) -> Result<&[f32], &'static str> {
+        self.0.score(samples)
+    }
+}
+
 #[cfg(test)]
 mod cpu_tests {
     #[test]
@@ -183,6 +201,52 @@ mod runtime {
     const MODEL: &[u8] = include_bytes!("../../models/silero/ggml-silero-v6.2.0.bin");
     const MAX_SECONDS: u32 = 120;
     const RATE: usize = 16_000;
+
+    pub(crate) struct Stream {
+        context: WhisperVadContext,
+    }
+
+    impl Stream {
+        pub(crate) fn new() -> Result<Self, &'static str> {
+            if hex::encode(Sha256::digest(MODEL)) != MODEL_SHA256 {
+                return Err("model_invalid");
+            }
+            let mut model = tempfile::NamedTempFile::new().map_err(|_| "unavailable")?;
+            model.write_all(MODEL).map_err(|_| "unavailable")?;
+            let path = model.path().to_str().ok_or("unavailable")?;
+            #[cfg(target_os = "macos")]
+            // SAFETY: pinned native build sentinel, no arguments or resources.
+            if unsafe { voicetypr_vad_cpu_only_v1() } != 1 {
+                return Err("unavailable");
+            }
+            let mut params = WhisperVadContextParams::new();
+            params.set_use_gpu(false);
+            params.set_n_threads(1);
+            // The weights are read into the context here; the file can go.
+            let context = WhisperVadContext::new(path, params).map_err(|_| "unavailable")?;
+            Ok(Self { context })
+        }
+
+        pub(crate) fn score(&mut self, samples: &[f32]) -> Result<&[f32], &'static str> {
+            if samples.is_empty() {
+                return Err("empty");
+            }
+            NATIVE_FAILED.set(false);
+            self.context
+                .detect_speech(samples)
+                .map_err(|_| "unavailable")?;
+            let probabilities = self.context.probabilities();
+            if NATIVE_FAILED.get()
+                || probabilities.len() != samples.len().div_ceil(WINDOW)
+                || probabilities
+                    .iter()
+                    .any(|p| !p.is_finite() || !(0.0..=1.0).contains(p))
+            {
+                return Err("unavailable");
+            }
+            Ok(probabilities)
+        }
+    }
     const WINDOW: usize = 512;
     #[cfg(target_os = "macos")]
     unsafe extern "C" {

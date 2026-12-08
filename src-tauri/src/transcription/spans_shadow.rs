@@ -89,7 +89,7 @@ fn clock_ms() -> u64 {
 }
 
 fn superseded(generation: u64) -> bool {
-    LATEST.load(Ordering::SeqCst) != generation || vad_shadow::quitting()
+    LATEST.load(Ordering::SeqCst) != generation || vad_shadow::native_stopping()
 }
 
 fn skip(reason: &str) {
@@ -684,7 +684,7 @@ fn run(
         after_delivery(&spans.audio, prompt.as_deref())
     };
     let Some((tail, tail_ms)) = tail else {
-        let reason = if vad_shadow::quitting() {
+        let reason = if vad_shadow::native_stopping() {
             "quit"
         } else if dropped() {
             if LATEST.load(Ordering::SeqCst) > generation {
@@ -900,7 +900,7 @@ fn decode_whisper(
     cancel: impl Fn() -> bool + Clone + Send + 'static,
 ) -> Option<String> {
     // Declared first so it is released last, after the model reference below.
-    let _lease = vad_shadow::native_lease()?;
+    let _lease = vad_shadow::admit_native()?;
     let transcriber = model.upgrade()?;
     transcriber
         .transcribe_with_metadata_with_prompt(path, language, false, prompt, None, cancel)

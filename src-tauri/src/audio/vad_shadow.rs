@@ -262,23 +262,20 @@ impl Drop for WorkerLease<'_> {
     }
 }
 
-/// Quit lease for native shadow work outside VAD (the spans shadow), held while
-/// it keeps a model alive: quit drains it with VAD's own work, under the same
-/// deadline and watchdog.
-pub(crate) struct NativeLease {
-    _lease: WorkerLease<'static>,
-}
+/// Admission for long-lived native shadow work (the hands-free shadow listener
+/// and the spans shadow, which holds one per decode).
+/// The holder must drop it within the drain budget once [`native_stopping`]
+/// turns true; quit then drains it with every other VAD job.
+pub(crate) struct NativeLease(#[allow(dead_code)] WorkerLease<'static>);
 
-/// `None` once quit has begun or without a ready exit watchdog.
-pub(crate) fn native_lease() -> Option<NativeLease> {
+pub(crate) fn admit_native() -> Option<NativeLease> {
     if !prepare_watchdog() {
-        return None;
+        return None; // No native work without a ready exit watchdog.
     }
-    WORKERS.enter().map(|lease| NativeLease { _lease: lease })
+    WORKERS.enter().map(NativeLease)
 }
 
-/// Whether quit has begun; native shadow work stops at its next check.
-pub(crate) fn quitting() -> bool {
+pub(crate) fn native_stopping() -> bool {
     WORKERS.stopping()
 }
 

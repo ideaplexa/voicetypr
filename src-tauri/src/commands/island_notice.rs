@@ -13,6 +13,7 @@ pub enum NoticeKind {
     SilenceDiscarded,
     RecordingFailed,
     CopyFailed,
+    PasteFailed,
     TranscriptionFailed,
     HistoryRetry,
     ShortcutThrottled,
@@ -71,6 +72,7 @@ mod tests {
     notice_contract!(silence_discarded, SilenceDiscarded, "silence_discarded");
     notice_contract!(recording_failed, RecordingFailed, "recording_failed");
     notice_contract!(copy_failed, CopyFailed, "copy_failed");
+    notice_contract!(paste_failed, PasteFailed, "paste_failed");
     notice_contract!(
         transcription_failed,
         TranscriptionFailed,

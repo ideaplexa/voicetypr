@@ -2,7 +2,7 @@
 //! tray and the in-app shortcut, the same licence gate inside `start_recording`.
 use super::{accepted_line, parse_forwarded, reply_line, DictateAction, Forwarded, Reply};
 use crate::commands::recording_runtime::RecordingRuntime;
-use crate::outcome::{Ignored, MicFailure, Outcome, Refusal, StartFailure, Unreported};
+use crate::outcome::{Ignored, MicFailure, Outcome, Refusal, StartFailure};
 use crate::recording::{start_source::StartSource, toggle::ToggleRoute};
 use crate::{AppState, RecordingState};
 use std::time::Duration;
@@ -73,7 +73,7 @@ pub(crate) enum Performed {
     NoChange,
 }
 
-/// Which side failed, so the pill names the right thing when nothing else did.
+/// Which side of the request failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Failed {
     Start,
@@ -94,19 +94,8 @@ pub(crate) async fn run<R: RecordingRuntime>(app: &AppHandle<R>, action: Dictate
     if !cli_dictation_allowed(app) {
         return Reply::CliDictationOff;
     }
+    // A failed start has told the user why; a failed stop is settled by its take.
     let (performed, shown) = crate::outcome::capture(perform(app, action)).await;
-    if let Err(side) = performed {
-        if shown.iter().all(|outcome| told_why(outcome).is_none()) {
-            // Never silent: the tray's Dictate shows the same when a start fails unexplained.
-            crate::outcome::present_now(
-                app,
-                match side {
-                    Failed::Start => Outcome::StartFailed(StartFailure::Other),
-                    Failed::Stop => Outcome::Unreported(Unreported::StopError),
-                },
-            );
-        }
-    }
     reply_for(performed, &shown)
 }
 
@@ -234,7 +223,6 @@ fn told_why(outcome: &Outcome) -> Option<Reply> {
             MicFailure::Missing => Reply::MicrophoneMissing,
         },
         Outcome::StartFailed(StartFailure::Other) => Reply::Failed,
-        Outcome::Unreported(Unreported::StartError | Unreported::StopError) => Reply::Failed,
         _ => return None,
     })
 }

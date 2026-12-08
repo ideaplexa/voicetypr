@@ -1,7 +1,6 @@
 use super::pending_start::{ResolvedStop, StopTarget};
 use crate::commands::audio::{
     queue_stop_during_start, start_recording_with_permit, stop_recording, RecorderState,
-    PTT_START_ABORTED_AFTER_RELEASE,
 };
 use crate::commands::shortcuts::{
     self, hold_shortcut_transition, pressed_shortcut_should_run, CustomHoldTransition,
@@ -95,15 +94,8 @@ fn handle_toggle_mode_from(
                 };
                 match stopped {
                     Ok(_) => log::info!("Toggle: Recording stopped successfully"),
-                    Err(e) => {
-                        log::error!("Toggle: Error stopping recording: {}", e);
-                        crate::outcome::present_now(
-                            &app_handle,
-                            crate::outcome::Outcome::Unreported(
-                                crate::outcome::Unreported::StopError,
-                            ),
-                        );
-                    }
+                    // A stop fails only after Stopping, where its take is settled with an outcome.
+                    Err(e) => log::error!("Toggle: Error stopping recording: {}", e),
                 }
             });
         }
@@ -190,15 +182,11 @@ async fn mic_freed(app: &tauri::AppHandle) -> bool {
 }
 
 /// A start that failed before it began a take leaves an older take's
-/// transcribing state alone.
-fn start_failed(app: &tauri::AppHandle, error: String) {
+/// transcribing state alone. The start already told the user why.
+fn start_failed(app: &tauri::AppHandle, error: crate::outcome::Told) {
     if get_recording_state(app) != RecordingState::Transcribing {
-        update_recording_state(app, RecordingState::Error, Some(error));
+        update_recording_state(app, RecordingState::Error, Some(error.into()));
     }
-    crate::outcome::present_now(
-        app,
-        crate::outcome::Outcome::Unreported(crate::outcome::Unreported::StartError),
-    );
 }
 
 fn is_send(source: Option<crate::recording::start_source::StartSource>) -> bool {
@@ -307,10 +295,6 @@ fn stop_window_take(
         };
         if let Err(e) = stopped {
             log::error!("Toggle: Error stopping recording: {}", e);
-            crate::outcome::present_now(
-                &app,
-                crate::outcome::Outcome::Unreported(crate::outcome::Unreported::StopError),
-            );
         }
     });
 }
@@ -636,13 +620,9 @@ fn handle_ptt_mode(
                     )
                     .await
                     {
-                        Ok(_) => log::info!("PTT: Recording started successfully"),
-                        Err(e) if e == PTT_START_ABORTED_AFTER_RELEASE => {
-                            log::info!("PTT: Recording start cancelled after key release");
-                            if get_recording_state(&app_handle) != RecordingState::Transcribing {
-                                update_recording_state(&app_handle, RecordingState::Idle, None);
-                            }
-                        }
+                        Ok(true) => log::info!("PTT: Recording started successfully"),
+                        Ok(false) => log::info!("PTT: Recording not started by this press"),
+                        // The start already told the user why.
                         Err(e) => {
                             log::error!("PTT: Error starting recording: {}", e);
                             start_failed(&app_handle, e);
@@ -690,15 +670,8 @@ fn handle_ptt_mode(
                         let recorder_state = app_handle.state::<RecorderState>();
                         match stop_recording(app_handle.clone(), recorder_state).await {
                             Ok(_) => log::info!("PTT: Recording stopped successfully"),
-                            Err(e) => {
-                                log::error!("PTT: Error stopping recording: {}", e);
-                                crate::outcome::present_now(
-                                    &app_handle,
-                                    crate::outcome::Outcome::Unreported(
-                                        crate::outcome::Unreported::StopError,
-                                    ),
-                                );
-                            }
+                            // A stop fails only after Stopping, where its take is settled.
+                            Err(e) => log::error!("PTT: Error stopping recording: {}", e),
                         }
                     });
                 }

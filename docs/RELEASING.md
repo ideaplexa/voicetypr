@@ -15,7 +15,10 @@
   fails, CI's `runner-capacity` job names each failed job in the run summary as
   runner capacity or a real failure. If every failure was runner capacity, it
   dispatches `ci-runner-retry.yml`, which waits for the run to finish and
-  re-runs its failed jobs once. A second miss is left for a person.
+  re-runs its failed jobs once. A second miss is left for a person. GitHub
+  dispatches only workflows the default branch has, so `ci-runner-retry.yml`
+  must also exist on `main`; the dispatched run uses the copy on the run's
+  branch.
 
 ## Releasing
 

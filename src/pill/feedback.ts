@@ -95,7 +95,7 @@ const sendSkipped = {
   unknown_app:"Not sent · couldn't tell the app",
 } satisfies Record<SendSkippedReason,string>;
 export function noteCard(e: DictationNote): FeedbackCard {
-  const reasons = {timeout:'Pasted unpolished · Polish timed out',rate_limited:'Pasted unpolished · Polish rate limited',network:'Pasted unpolished · Polish unavailable offline',guard:'Pasted unpolished · Polish kept the original',changed_number:'Kept your words: Polish changed a number',changed_negation:'Kept your words: Polish changed the meaning',changed_language:'Kept your words: Polish switched language',error:'Pasted unpolished · Polish failed'} satisfies Record<PolishSkippedReason,string>;
+  const reasons = {timeout:'Pasted unpolished · Polish timed out',rate_limited:'Pasted unpolished · Polish rate limited',network:'Pasted unpolished · Polish unavailable offline',guard:'Pasted unpolished · Polish kept the original',changed_number:'Kept your words: Polish changed a number',changed_negation:'Kept your words: Polish changed the meaning',changed_language:'Kept your words: Polish switched language',changed_content:'Kept your words: Polish changed what you said',error:'Pasted unpolished · Polish failed'} satisfies Record<PolishSkippedReason,string>;
   switch(e.kind) {
     case 'mic_dropped': return {...card(e.kind,`Mic disconnected · using the ${elapsed(Math.floor(e.captured_ms/1000))} we got`),micStatus:{generation:e.generation,resolves:'new_take'}};
     case 'storage_failed': return card(e.kind,"Couldn't keep the recording",'',5000,'amber');
@@ -116,7 +116,7 @@ export const noticeCopy = {
   finishing:'Finishing…', polish_on:'Polish on', polish_off:'· not polished', polish_setup:'Set up an AI model to use Polish',
   shortcuts_retired:'Formatting-mode shortcuts were retired', long_silence:'Still listening…',
   silence_stopped:'Stopped after 5 min of silence · using the audio we got', silence_discarded:'Stopped after 5 min of silence · no audio captured',
-  recording_failed:'Recording failed', copy_failed:'Copy failed',
+  recording_failed:'Recording failed', copy_failed:'Copy failed', paste_failed:"Couldn't paste · copy it from History",
   transcription_failed:'Transcription failed · try again', history_retry:'Transcription failed · retry from History',
   shortcut_throttled:'Hold on…', no_speech:'No speech heard',
   secure_input:'Secure Input is on',
