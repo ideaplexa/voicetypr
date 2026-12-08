@@ -30,7 +30,7 @@ use crate::transcription::pause_spans::{PauseSpanConfig, PauseSpans, SpanEvent, 
 use crate::whisper::cache::TranscriberCache;
 use crate::whisper::manager::WhisperManager;
 use crate::whisper::transcriber::Transcriber;
-use crate::{AppState, RecordingState};
+use crate::AppState;
 
 /// Hidden settings-store flag that turns the shadow on.
 pub(crate) const STORE_FLAG: &str = "spans_shadow_enabled";
@@ -475,12 +475,10 @@ fn run(
     let Some(batch) = wait_for_final(&finals, generation) else {
         return;
     };
-    // The tail waits until the take's result has been delivered.
+    // The tail waits until the take has left the dictation queue: delivered, held,
+    // kept or cancelled.
     let delivering = Instant::now();
-    while matches!(
-        session.app.state::<AppState>().get_current_state(),
-        RecordingState::Stopping | RecordingState::Transcribing
-    ) {
+    while crate::recording::queue::is_alive(generation) {
         if superseded(generation) || delivering.elapsed() > ENGINE_WAIT {
             return skip("not_delivered");
         }
