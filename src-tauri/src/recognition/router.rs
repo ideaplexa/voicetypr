@@ -273,8 +273,8 @@ pub fn route(facts: &Facts) -> Route {
         } else if let Some((_, _, reason, source)) = measured {
             (*reason, Evidence::Measured(source))
         } else if windows_cpu_measured && engine == "parakeet" {
-            let whisper_keeps_up = |c: &&(&str, &str)| LONG_TAKE_LOSS.contains(&c.0);
-            if ordered.iter().filter(whisper_keeps_up).any(eligible) {
+            let whisper_keeps_up = |c: &(&str, &str)| LONG_TAKE_LOSS.contains(&c.0);
+            if ordered.iter().any(|c| whisper_keeps_up(c) && eligible(c)) {
                 (Reason::KeepsLongDictations, Evidence::Measured(LONG_TAKES))
             } else if ordered.iter().any(whisper_keeps_up) {
                 (Reason::CoversAllYourLanguages, Evidence::OnlyOption)
