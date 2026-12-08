@@ -22,11 +22,11 @@ it("credits each model's maker, source and license, and says which files are con
   expect(
     screen.getByRole("link", { name: "Parakeet Unified (English) license, NVIDIA Open Model License" }),
   ).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "Transcribe 2 Nano license, Apache 2.0" })).toHaveAttribute(
+  expect(screen.getByRole("link", { name: "Cohere Transcribe 2 Nano license, Apache 2.0" })).toHaveAttribute(
     "href",
     "https://www.apache.org/licenses/LICENSE-2.0",
   );
-  expect(screen.getByText(/converted copies of the Parakeet, Nemotron and Transcribe 2 Nano models/)).toBeInTheDocument();
+  expect(screen.getByText(/converted copies of the Parakeet, Nemotron and Cohere Transcribe 2 Nano models/)).toBeInTheDocument();
 });
 
 it("opens a licence in the browser, not inside the app", () => {

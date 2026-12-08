@@ -342,7 +342,7 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
         },
         ParakeetModelDefinition {
             id: "cohere-transcribe-2-nano-8bit",
-            display_name: "Transcribe 2 Nano (8-bit)",
+            display_name: "Cohere Transcribe 2 Nano (8-bit)",
             repo_id: "FluidInference/cohere-transcribe-2.0-nano-coreml",
             cache_subdir: "voicetypr/cohere-transcribe-2.0-nano/q8",
             description: "Cohere's compact multilingual model, 8-bit, no live preview",
@@ -357,7 +357,7 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
         },
         ParakeetModelDefinition {
             id: "cohere-transcribe-2-nano-full",
-            display_name: "Transcribe 2 Nano (full)",
+            display_name: "Cohere Transcribe 2 Nano (full)",
             repo_id: "FluidInference/cohere-transcribe-2.0-nano-coreml",
             cache_subdir: "voicetypr/cohere-transcribe-2.0-nano/f16",
             description: "Cohere's compact multilingual model, full precision, no live preview",

@@ -45,7 +45,7 @@ export const MODEL_CREDITS: readonly ModelCredit[] = [
     sourceUrl: "https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b",
   },
   {
-    models: "Transcribe 2 Nano",
+    models: "Cohere Transcribe 2 Nano",
     maker: "Cohere",
     licence: "Apache 2.0",
     licenceUrl: "https://www.apache.org/licenses/LICENSE-2.0",
@@ -61,4 +61,4 @@ export const MODEL_CREDITS: readonly ModelCredit[] = [
 ];
 
 export const MODEL_CREDITS_CHANGES =
-  "Voicetypr downloads converted copies of the Parakeet, Nemotron and Transcribe 2 Nano models: Core ML builds from FluidInference on Mac, and an ONNX build of Parakeet V3 from istupakov on Windows, some of them quantized. Nothing else is changed.";
+  "Voicetypr downloads converted copies of the Parakeet, Nemotron and Cohere Transcribe 2 Nano models: Core ML builds from FluidInference on Mac, and an ONNX build of Parakeet V3 from istupakov on Windows, some of them quantized. Nothing else is changed.";

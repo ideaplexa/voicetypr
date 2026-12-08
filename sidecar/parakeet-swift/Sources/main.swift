@@ -528,8 +528,8 @@ enum CohereLocalModel: String, CaseIterable {
 
     var displayName: String {
         switch self {
-        case .nano8bit: return "Transcribe 2 Nano (8-bit)"
-        case .nanoFull: return "Transcribe 2 Nano (full)"
+        case .nano8bit: return "Cohere Transcribe 2 Nano (8-bit)"
+        case .nanoFull: return "Cohere Transcribe 2 Nano (full)"
         }
     }
 

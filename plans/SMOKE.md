@@ -862,12 +862,15 @@ titlebar traffic-light/toggle alignment measured at 0.0px delta. Full
 
 ## MOI-1343 — Cohere Transcribe 2 Nano on Apple Silicon (NEEDS-SMOKE)
 
-- [ ] 1343-S1 Packaged Apple Silicon build: Models → download Transcribe 2 Nano
-      (8-bit) (about 530 MB, revision `e662d2c9`); the row's progress reads
+- [ ] 1343-S1 Packaged Apple Silicon build: Models → download Cohere Transcribe 2
+      Nano (8-bit) (about 530 MB, revision `e662d2c9`); the row's progress reads
       "Downloading…", then "Preparing…" (about 20 s), then the row shows it as
-      downloaded. Select it, dictate a sentence with a real microphone, and
-      text arrives at the cursor with no preparing wait. Switch back to
-      Parakeet V3 and dictate again; V3 still works. (Download, checksum,
+      downloaded. With Real-time words on for Parakeet V3, select Nano: its
+      options show no Real-time words switch. Dictate a sentence with a real
+      microphone: the pill shows the bars and timer with no live words, then
+      Transcribing, and the text arrives at the cursor with no preparing wait.
+      Switch back to Parakeet V3 and dictate again; V3 still works and its
+      live words are back on. (Download, checksum,
       prepare, tamper and delete were run through the sidecar's stdin protocol;
       the packaged app and microphone round-trip are the residue.)
 
