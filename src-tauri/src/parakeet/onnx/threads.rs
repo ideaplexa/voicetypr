@@ -5,21 +5,27 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static CLI_OVERRIDE: AtomicUsize = AtomicUsize::new(0);
 static USED: AtomicUsize = AtomicUsize::new(0);
 
-/// One thread per physical core, at most eight: eight on an 8-core, 16-thread Ryzen 7
-/// 5825U took 0.091 of the audio's length against 0.109 at four, with the same words
-/// (MOI-1390), and nothing past eight was measured. With SMT the sibling threads stay
-/// free for the audio thread and the UI; without it one core does. The rule before
-/// this, every logical processor up to four, is the floor, so a machine with four
-/// logical processors or fewer, or one whose core count Windows can't give, keeps
-/// the count it had.
+/// One thread per physical core, at most eight, on a CPU with SMT: eight on an
+/// 8-core, 16-thread Ryzen 7 5825U took 0.091 of the audio's length against 0.109
+/// at four, with the same words (MOI-1390), and nothing past eight was measured.
+/// That leaves the sibling hardware threads unclaimed; ONNX Runtime sets no
+/// affinity, so it is headroom for the audio thread and the UI, not a reservation.
+/// The rule before this, every logical processor up to four, is the floor and
+/// stays the whole rule wherever nothing was measured: four logical processors or
+/// fewer, no SMT, or a core count Windows can't give.
 fn default_for(physical: Option<usize>, logical: usize) -> usize {
     let floor = logical.clamp(1, 4);
-    let cores = match physical {
-        Some(cores) if cores > 0 && cores < logical => cores,
-        Some(cores) => cores.saturating_sub(1),
-        None => 0,
-    };
-    floor.max(cores.min(8))
+    match physical {
+        Some(cores) if cores > 0 && cores < logical => floor.max(cores.min(8)),
+        _ => floor,
+    }
+}
+
+fn choose(cli_override: usize, physical: Option<usize>, logical: usize) -> usize {
+    match cli_override {
+        0 => default_for(physical, logical),
+        threads => threads,
+    }
 }
 
 /// Sessions built after this call use `threads`. Only the CLI calls it.
@@ -27,20 +33,24 @@ pub fn set_cli_override(threads: usize) {
     CLI_OVERRIDE.store(threads, Ordering::Relaxed);
 }
 
-/// The count for a new session, remembered for `used`.
+/// The count for a new session; `record` it once the session is built.
 pub fn for_new_session() -> usize {
-    let threads = match CLI_OVERRIDE.load(Ordering::Relaxed) {
-        0 => default_for(
-            crate::whisper::threads::physical_cores(),
-            std::thread::available_parallelism().map_or(1, |count| count.get()),
-        ),
-        threads => threads,
-    };
-    USED.store(threads, Ordering::Relaxed);
-    threads
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    let physical = crate::whisper::threads::physical_cores();
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    let physical = None;
+    choose(
+        CLI_OVERRIDE.load(Ordering::Relaxed),
+        physical,
+        std::thread::available_parallelism().map_or(1, |count| count.get()),
+    )
 }
 
-/// The count the last session in this process was built with, if one was.
+pub fn record(threads: usize) {
+    USED.store(threads, Ordering::Relaxed);
+}
+
+/// The count the last session built in this process uses, if one was built.
 pub fn used() -> Option<usize> {
     match USED.load(Ordering::Relaxed) {
         0 => None,
@@ -53,7 +63,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_app_uses_one_thread_per_physical_core_up_to_eight_and_never_fewer_than_before() {
+    fn with_smt_one_thread_per_physical_core_up_to_eight_and_never_fewer_than_before() {
         for (physical, logical, threads) in [
             (Some(1), 1, 1),
             (Some(2), 2, 2),
@@ -62,10 +72,12 @@ mod tests {
             (Some(4), 8, 4),
             (Some(6), 12, 6),
             (Some(8), 16, 8),
-            (Some(8), 8, 7),
+            (Some(8), 8, 4),
+            (Some(8), 4, 4),
             (Some(14), 20, 8),
             (Some(16), 32, 8),
             (None, 16, 4),
+            (Some(0), 16, 4),
         ] {
             assert_eq!(
                 default_for(physical, logical),
@@ -76,9 +88,9 @@ mod tests {
     }
 
     #[test]
-    fn the_cli_override_wins_and_is_recorded() {
-        set_cli_override(6);
-        assert_eq!(for_new_session(), 6);
-        assert_eq!(used(), Some(6));
+    fn the_cli_override_wins() {
+        assert_eq!(choose(0, Some(8), 16), 8);
+        assert_eq!(choose(6, Some(8), 16), 6);
+        assert_eq!(choose(6, None, 2), 6);
     }
 }
