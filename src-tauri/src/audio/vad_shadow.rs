@@ -2,7 +2,7 @@
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -35,6 +35,17 @@ pub struct ExitCleanup {
 static EXIT_CLEANUP: OnceLock<ExitCleanup> = OnceLock::new();
 static MEDIA_RESTORED: AtomicBool = AtomicBool::new(false);
 static RELAUNCH_CLAIMED: AtomicBool = AtomicBool::new(false);
+/// The armed deadline ends one way: a drain cancels it, or it forces the
+/// exit. Once forcing has begun a late drain no longer cancels it.
+static DEADLINE: AtomicU8 = AtomicU8::new(DEADLINE_ARMED);
+const DEADLINE_ARMED: u8 = 0;
+const DEADLINE_CANCELLED: u8 = 1;
+const DEADLINE_FORCING: u8 = 2;
+fn settle_deadline(to: u8) -> bool {
+    DEADLINE
+        .compare_exchange(DEADLINE_ARMED, to, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+}
 
 /// Registered at the start of exit, before anything can stall it.
 pub fn set_exit_cleanup(cleanup: ExitCleanup) {
@@ -55,25 +66,33 @@ fn claim_relaunch() -> bool {
     RESTART_REQUESTED.load(Ordering::Acquire) && !RELAUNCH_CLAIMED.swap(true, Ordering::AcqRel)
 }
 
-/// The deadline's own cleanup: what the normal exit has not done yet, on a
-/// helper thread, waited for no later than the absolute deadline.
-fn forced_exit_cleanup(deadline: Instant) {
+/// The deadline's own cleanup: what the normal exit has not done yet, all
+/// of it over by the absolute deadline. The relaunch goes first, here: it
+/// only spawns a process, so neither a stuck media join nor a refused helper
+/// thread can cost the restart. Restoring output may wait on the media
+/// worker, so it runs on a helper thread.
+fn forced_exit_cleanup(deadline: Instant, signals: &std::sync::mpsc::Receiver<ExitSignal>) {
+    let launched = claim_relaunch();
+    if launched {
+        if let Some(cleanup) = EXIT_CLEANUP.get() {
+            if (cleanup.relaunch)().is_err() {
+                log::error!("APP_RESTART_UNAVAILABLE");
+            }
+        }
+    }
     let (done, finished) = std::sync::mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("exit-forced-cleanup".into())
         .spawn(move || {
             restore_media_once();
-            if claim_relaunch() {
-                if let Some(cleanup) = EXIT_CLEANUP.get() {
-                    if (cleanup.relaunch)().is_err() {
-                        log::error!("APP_RESTART_UNAVAILABLE");
-                    }
-                }
-            }
             let _ = done.send(());
         });
     if spawned.is_ok() {
         let _ = finished.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+    }
+    if !launched && RESTART_REQUESTED.load(Ordering::Acquire) {
+        // The normal exit is launching the replacement: let it finish.
+        let _ = signals.recv_timeout(deadline.saturating_duration_since(Instant::now()));
     }
 }
 
@@ -98,15 +117,9 @@ fn renamed_bundle_binary(current: &Path) -> Option<std::path::PathBuf> {
     if macos.file_name()? != "MacOS" || contents.file_name()? != "Contents" {
         return None;
     }
-    let plist = std::fs::read_to_string(contents.join("Info.plist")).ok()?;
-    let after_key = plist.split("<key>CFBundleExecutable</key>").nth(1)?;
-    let name = after_key
-        .trim_start()
-        .strip_prefix("<string>")?
-        .split("</string>")
-        .next()?
-        .trim();
-    (!name.is_empty() && !name.contains('/')).then(|| macos.join(name))
+    let info: plist::Dictionary = plist::from_file(contents.join("Info.plist")).ok()?;
+    let name = info.get("CFBundleExecutable")?.as_string()?;
+    Some(macos.join(name))
 }
 
 pub fn note_exit_request(code: Option<i32>) {
@@ -142,10 +155,14 @@ fn prepare_watchdog() -> bool {
                             Ok(ExitSignal::HandoffComplete) => exit_without_native_teardown(),
                             Err(_) => {}
                         }
+                        if !settle_deadline(DEADLINE_FORCING) {
+                            // A drain cancelled it just now.
+                            return;
+                        }
                         // Dropping the guard is not cancellation. Retain the
                         // original absolute deadline while Tauri continues.
                         std::thread::sleep(forced.saturating_duration_since(Instant::now()));
-                        forced_exit_cleanup(deadline);
+                        forced_exit_cleanup(deadline, &canceled);
                         exit_without_native_teardown();
                     }
                 })
@@ -247,9 +264,13 @@ pub struct QuitDrain {
 }
 impl QuitDrain {
     pub fn drain(&mut self) {
-        if WORKERS.shutdown(DRAIN_TIMEOUT) {
-            if let Some(cancel) = self.watchdog.take() {
-                let _ = cancel.send(ExitSignal::Cancel);
+        if WORKERS.shutdown(DRAIN_TIMEOUT) && self.watchdog.is_some() {
+            // Once forcing has begun, the deadline still ends the process
+            // and the exit barrier below must stay.
+            if settle_deadline(DEADLINE_CANCELLED) {
+                if let Some(cancel) = self.watchdog.take() {
+                    let _ = cancel.send(ExitSignal::Cancel);
+                }
             }
         }
     }
@@ -260,6 +281,19 @@ impl QuitDrain {
     #[cfg(windows)]
     pub fn finish_restart(&self, app: &tauri::AppHandle) {
         use tauri::Manager;
+        // Same Windows launcher as Tauri process::restart, but do not call
+        // its ExitProcess afterward: that would kill the watchdog thread.
+        self.relaunch_before_exit(|| {
+            let env = app.env();
+            let path = tauri::process::current_binary(&env)?;
+            std::process::Command::new(path)
+                .args(env.args_os.iter().skip(1))
+                .spawn()
+                .map(|_| ())
+        });
+    }
+    #[cfg(any(windows, test))]
+    fn relaunch_before_exit(&self, launch: impl FnOnce() -> std::io::Result<()>) {
         if let Some(watchdog) = self
             .watchdog
             .as_ref()
@@ -269,35 +303,16 @@ impl QuitDrain {
                 // The deadline already launched the replacement.
                 complete_handoff(watchdog);
             }
-            // Same Windows launcher as Tauri process::restart, but do not call
-            // its ExitProcess afterward: that would kill the watchdog thread.
-            launch_before_terminal_exit(watchdog, || {
-                let env = app.env();
-                let path = tauri::process::current_binary(&env)?;
-                std::process::Command::new(path)
-                    .args(env.args_os.iter().skip(1))
-                    .spawn()
-                    .map(|_| ())
-            });
+            launch_before_terminal_exit(watchdog, launch);
         }
     }
-    /// Tauri launches a restart's replacement after the Exit callback; from
-    /// here on the deadline must not launch a second one.
+    /// Tauri launches a restart's replacement after the Exit callback (its
+    /// C exit then reaches `hold_native_teardown`). If the deadline already
+    /// launched one, Tauri must not launch a second: wait for the deadline.
     #[cfg(not(windows))]
     pub fn finish_restart(&self, _app: &tauri::AppHandle) {
-        self.hand_restart_to_tauri();
-    }
-    #[cfg(any(not(windows), test))]
-    fn hand_restart_to_tauri(&self) {
-        if let Some(watchdog) = self
-            .watchdog
-            .as_ref()
-            .filter(|_| RESTART_REQUESTED.load(Ordering::Acquire))
-        {
-            if !claim_relaunch() {
-                // The deadline already launched the replacement.
-                complete_handoff(watchdog);
-            }
+        if RESTART_REQUESTED.load(Ordering::Acquire) && RELAUNCH_CLAIMED.load(Ordering::Acquire) {
+            wait_for_watchdog();
         }
     }
 }
@@ -333,6 +348,8 @@ fn launch_before_terminal_exit(
 
 #[cfg(unix)]
 extern "C" fn hold_native_teardown() {
+    // Tauri has launched any restart's replacement by now.
+    let _ = claim_relaunch();
     if let Some(watchdog) = AFTER_RUN.get() {
         complete_handoff(watchdog);
     }
@@ -698,14 +715,23 @@ mod tests {
                 .unwrap();
             writeln!(steps, "{what}").unwrap();
         }
+        fn steps() -> String {
+            std::fs::read_to_string("steps").unwrap_or_default()
+        }
         if let Ok(mode) = std::env::var(CHILD) {
             extern "C" fn native_destructor() {
                 // A stuck exit must not reach ordinary C teardown.
                 unsafe { libc::_exit(73) };
             }
             assert_eq!(unsafe { libc::atexit(native_destructor) }, 0);
+            let slow_media = mode == "late-drain-restart";
             set_exit_cleanup(ExitCleanup {
-                restore_media: Box::new(|| step("media")),
+                restore_media: Box::new(move || {
+                    step("media");
+                    if slow_media {
+                        std::thread::sleep(Duration::from_millis(400));
+                    }
+                }),
                 relaunch: Box::new(|| {
                     step("relaunch");
                     Ok(())
@@ -715,24 +741,57 @@ mod tests {
                 note_exit_request(Some(tauri::RESTART_EXIT_CODE));
             }
             assert!(prepare_watchdog());
-            // A VAD lease held for the whole exit keeps the deadline armed.
+            // A VAD lease held into the exit keeps the deadline armed.
             let lease = WORKERS.enter().unwrap();
             assert!(WORKERS.close_admission());
-            std::mem::forget(lease);
             let mut quit = QuitDrain {
                 watchdog: arm_watchdog(Instant::now() + Duration::from_millis(1500)),
             };
             step("cache");
-            if mode.starts_with("normal") {
-                // The exit in invariant 5's order; then Tauri, standing in
-                // here, launches the replacement and its own cleanup stalls.
-                quit.drain();
-                step("drain");
-                restore_media_once();
-                quit.hand_restart_to_tauri();
-                if mode.ends_with("restart") {
-                    step("relaunch");
+            match mode.as_str() {
+                "late-drain-restart" => {
+                    // The lease ends after the deadline began forcing: the
+                    // late drain must neither cancel it nor let Tauri launch
+                    // a second replacement.
+                    while !steps().contains("media") {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    drop(lease);
+                    quit.drain();
+                    step("drain");
+                    restore_media_once();
+                    #[cfg(windows)]
+                    quit.relaunch_before_exit(|| {
+                        step("relaunch");
+                        Ok(())
+                    });
+                    #[cfg(not(windows))]
+                    if RELAUNCH_CLAIMED.load(Ordering::Acquire) {
+                        wait_for_watchdog();
+                    }
+                    step("relaunch"); // Tauri would launch here.
+                    std::process::exit(0);
                 }
+                "normal-quit" | "normal-restart" => {
+                    // Invariant 5's order, then the stall moves past it.
+                    std::mem::forget(lease);
+                    quit.drain();
+                    step("drain");
+                    restore_media_once();
+                    if mode == "normal-restart" {
+                        #[cfg(windows)]
+                        quit.relaunch_before_exit(|| {
+                            step("relaunch");
+                            Ok(())
+                        });
+                        // Tauri launches after the callback, then C exit
+                        // reaches the barrier, which hands off to the deadline.
+                        quit.finish();
+                        step("relaunch");
+                        std::process::exit(0);
+                    }
+                }
+                _ => std::mem::forget(lease),
             }
             // The cache clear (or Tauri's cleanup) never returns.
             loop {
@@ -741,9 +800,10 @@ mod tests {
         }
         for (mode, expected) in [
             ("stuck-quit", "cache\nmedia\n"),
-            ("stuck-restart", "cache\nmedia\nrelaunch\n"),
+            ("stuck-restart", "cache\nrelaunch\nmedia\n"),
             ("normal-quit", "cache\ndrain\nmedia\n"),
             ("normal-restart", "cache\ndrain\nmedia\nrelaunch\n"),
+            ("late-drain-restart", "cache\nrelaunch\nmedia\ndrain\n"),
         ] {
             let home = tempfile::tempdir().unwrap();
             let child = std::process::Command::new(std::env::current_exe().unwrap())
