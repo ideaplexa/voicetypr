@@ -13,10 +13,6 @@ pub use crate::commands::island_notice::NoticeKind;
 pub(super) fn show<R: tauri::Runtime>(app: &AppHandle<R>, scope: Scope, outcome: Outcome) {
     let take = scope.generation();
     let generation = take.unwrap_or_else(crate::commands::audio::current_recording_generation);
-    if let Outcome::Unreported(reason) = &outcome {
-        log::debug!("Outcome not shown to the user: {reason:?}");
-        return;
-    }
     let outcome = finishing_press(outcome, || pill_feedback::pill_mode(app) == "never");
     if already_shown(&outcome, take, crate::recording::kept::has_generation) {
         log::debug!("Failure already shown by its kept recording");
@@ -147,6 +143,21 @@ fn notify_when_pill_is_off<R: tauri::Runtime>(
             None,
         ),
         Outcome::TranscribeFailed(_) => ("Transcription failed", "Please try again.", None),
+        Outcome::StartFailed(StartFailure::Other) => (
+            "Recording failed",
+            "Voicetypr could not start recording. Please try again.",
+            None,
+        ),
+        Outcome::Delivered(Delivered::CopyFailed) => (
+            "Copy failed",
+            "Copy your transcription from History in Voicetypr.",
+            None,
+        ),
+        Outcome::Delivered(Delivered::PasteFailed) => (
+            "Couldn't paste",
+            "Copy your transcription from History in Voicetypr.",
+            None,
+        ),
         Outcome::Refused(Refusal::CloudKeyRejected) => (
             "Cloud key rejected",
             "Your cloud key was rejected. Update it in Voicetypr's Settings.",
@@ -388,6 +399,7 @@ fn notice_kind(outcome: &Outcome) -> Option<NoticeKind> {
             retry_from_history: false,
         }) => NoticeKind::TranscriptionFailed,
         Outcome::Delivered(Delivered::CopyFailed) => NoticeKind::CopyFailed,
+        Outcome::Delivered(Delivered::PasteFailed) => NoticeKind::PasteFailed,
         Outcome::Changed(Changed::PolishOn) => NoticeKind::PolishOn,
         Outcome::Changed(Changed::PolishOff) => NoticeKind::PolishOff,
         Outcome::Changed(Changed::PolishNeedsSetup) => NoticeKind::PolishSetup,

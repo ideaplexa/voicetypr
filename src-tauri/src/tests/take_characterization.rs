@@ -83,6 +83,7 @@ fn publish(app: &AppHandle<MockRuntime>) -> Result<Option<u64>, String> {
     request
         .publish(app)
         .map(|published| published.map(|(generation, _)| generation))
+        .map_err(String::from)
 }
 
 fn start_publish_from_a_busy_take_is_a_quiet_no_start_body() {

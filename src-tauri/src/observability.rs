@@ -217,6 +217,7 @@ pub fn schema(name: &str) -> Option<Schema> {
                 "silence_discarded",
                 "recording_failed",
                 "copy_failed",
+                "paste_failed",
                 "transcription_failed",
                 "history_retry",
                 "shortcut_throttled",

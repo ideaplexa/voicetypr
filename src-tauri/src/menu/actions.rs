@@ -68,12 +68,6 @@ pub fn handle(app: &AppHandle, id: &str) {
     let id = id.to_owned();
     tauri::async_runtime::spawn(async move {
         if run(app.clone(), &id).await.is_err() {
-            if id == "dictate" {
-                crate::outcome::present_now(
-                    &app,
-                    crate::outcome::Outcome::StartFailed(crate::outcome::StartFailure::Other),
-                );
-            }
             // Keep error payloads content-free, including clipboard/plugin errors.
             let _ = app.emit(
                 "tray-action-error",

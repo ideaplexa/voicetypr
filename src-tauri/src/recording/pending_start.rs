@@ -266,7 +266,7 @@ impl StartRequest<'_> {
     pub(crate) fn publish<R: crate::commands::recording_runtime::RecordingRuntime>(
         self,
         app: &AppHandle<R>,
-    ) -> Result<Option<(u64, CaptureInterrupt)>, String> {
+    ) -> Result<Option<(u64, CaptureInterrupt)>, crate::outcome::Told> {
         self.commit(|| {
             let state = app.state::<AppState>();
             let source = self.pending.source;
@@ -344,7 +344,12 @@ impl StartRequest<'_> {
             let _ = state.take_recording_app_context();
             crate::update_recording_state(app, RecordingState::Starting, None);
             if state.get_current_state() != RecordingState::Starting {
-                return Err("Cannot start recording in current state".to_string());
+                return Err(crate::outcome::fail(
+                    app,
+                    crate::outcome::Scope::take(generation),
+                    crate::outcome::Outcome::StartFailed(crate::outcome::StartFailure::Other),
+                    "Cannot start recording in current state",
+                ));
             }
             crate::audio::mic_test::stop_all();
             Ok(Some((generation, interrupt)))
