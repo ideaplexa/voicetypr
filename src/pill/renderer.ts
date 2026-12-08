@@ -689,11 +689,11 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     note(value: DictationNote, recordingGeneration = machine.recording ? machine.takeGeneration : undefined) {
       if (value.kind === 'mic_silent_live' && value.generation !== recordingGeneration) return;
       if (value.kind === 'parakeet_preparing' && machine.state !== 'transcribing') return;
+      const card = noteCard(value), own = card.key.endsWith(`:${value.generation}`) ? card : {...card,key:`${card.key}:${value.generation}`};
       // An older queued take's note is its own card, not the newest take's.
-      if (value.generation < Math.max(machine.takeGeneration,machine.latestRecordingGeneration) && (takes.knows(value.generation) || value.queued_take)) {
-        const card = noteCard(value);
-        this.feedback(card.key.endsWith(`:${value.generation}`) ? card : {...card,key:`${card.key}:${value.generation}`}, false);
-      } else if (machine.observeGeneration(value.generation)) this.feedback(noteCard(value), false);
+      if (value.generation < Math.max(machine.takeGeneration,machine.latestRecordingGeneration) && (takes.knows(value.generation) || value.queued_take)) this.feedback(own, false);
+      // While more than one take is in the queue, the newest take's note is its own card too.
+      else if (machine.observeGeneration(value.generation)) this.feedback(takes.unfinished + (machine.recording ? 1 : 0) > 1 ? own : card, false);
     },
     tooShort(value: RecordingTooShort) { if (machine.observeGeneration(value.generation)) this.feedback(shortCard(value)); },
     notice(value: IslandNotice) {
