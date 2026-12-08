@@ -663,6 +663,11 @@ fn group_kill_is_settled(result: &std::io::Result<()>) -> bool {
         }
         #[cfg(unix)]
         Err(error) if error.raw_os_error() == Some(libc::ESRCH) => true,
+        // macOS refuses to signal a group whose processes have all exited
+        // but are not yet reaped (Linux signals the zombies). Our children
+        // never change credentials, so a refusal means nothing is left alive.
+        #[cfg(target_os = "macos")]
+        Err(error) if error.raw_os_error() == Some(libc::EPERM) => true,
         Err(_) => false,
     }
 }
@@ -2244,8 +2249,10 @@ enum ModelListCleanupStatus {
 async fn terminate_model_list_child(
     child: &mut ProcessGroupGuard,
     deadline: tokio::time::Instant,
+    stdin: Option<tokio::process::ChildStdin>,
 ) -> ModelListCleanupStatus {
     let kill_result = child.start_kill();
+    drop(stdin);
     match tokio::time::timeout_at(deadline, child.wait()).await {
         Ok(Ok(_)) if group_kill_is_settled(&kill_result) => {
             child.disarm();
@@ -2294,7 +2301,7 @@ async fn run_pi_model_listing(binary_path: &Path) -> Result<Vec<u8>, MappedAiPro
     let mut stderr = match child.inner().stderr.take() {
         Some(stderr) => stderr,
         None => {
-            let cleanup = terminate_model_list_child(&mut child, deadline).await;
+            let cleanup = terminate_model_list_child(&mut child, deadline, None).await;
             return Err(MappedAiProviderError::new(
                 if matches!(cleanup, ModelListCleanupStatus::TimedOut) {
                     AiProviderError::Timeout
@@ -2307,7 +2314,7 @@ async fn run_pi_model_listing(binary_path: &Path) -> Result<Vec<u8>, MappedAiPro
     let mut stdout = match child.inner().stdout.take() {
         Some(stdout) => stdout,
         None => {
-            let cleanup = terminate_model_list_child(&mut child, deadline).await;
+            let cleanup = terminate_model_list_child(&mut child, deadline, None).await;
             return Err(MappedAiProviderError::new(
                 if matches!(cleanup, ModelListCleanupStatus::TimedOut) {
                     AiProviderError::Timeout
@@ -2324,7 +2331,7 @@ async fn run_pi_model_listing(binary_path: &Path) -> Result<Vec<u8>, MappedAiPro
     let mut stdin = match child.inner().stdin.take() {
         Some(stdin) => stdin,
         None => {
-            let child_cleanup = terminate_model_list_child(&mut child, deadline).await;
+            let child_cleanup = terminate_model_list_child(&mut child, deadline, None).await;
             let (stdout_cleanup, _) = finish_model_list_task(stdout_task, deadline).await;
             let (stderr_cleanup, _) = finish_model_list_task(stderr_task, deadline).await;
             let timed_out = matches!(child_cleanup, ModelListCleanupStatus::TimedOut)
@@ -2352,10 +2359,10 @@ async fn run_pi_model_listing(binary_path: &Path) -> Result<Vec<u8>, MappedAiPro
     .await;
 
     // RPC mode is intentionally persistent until its matching response (or
-    // timeout). Close stdin only during teardown, then explicitly terminate and
-    // reap the child; it is never retained as a session.
-    drop(stdin);
-    let child_cleanup = terminate_model_list_child(&mut child, deadline).await;
+    // timeout). Terminate it while stdin still holds it open, then close stdin
+    // and reap it; it is never retained as a session. Closing stdin first
+    // would let pi exit on EOF before the group kill.
+    let child_cleanup = terminate_model_list_child(&mut child, deadline, Some(stdin)).await;
     let (stdout_cleanup, _) = if stdout_consumed {
         (ModelListCleanupStatus::Complete, None)
     } else {
@@ -2435,6 +2442,40 @@ fn pi_response_is_present(output: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MOI-1272: a model-list CLI that has already exited by the time its
+    /// group is killed (pi exits on stdin EOF) is cleaned up, not reported
+    /// as an internal failure. The exit is a fence, not a sleep: `waitid`
+    /// with `WNOWAIT` returns once the child has exited, without reaping it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_model_list_cli_that_already_exited_is_cleaned_up() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 0"]);
+        let mut child = ProcessGroupGuard::new(command.group_spawn().unwrap());
+        let pid = child.inner().id().unwrap();
+        let exited = tokio::task::spawn_blocking(move || {
+            // SAFETY: zeroed siginfo is a valid out-parameter for waitid.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    pid as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(exited, 0);
+
+        let deadline = tokio::time::Instant::now() + MODEL_LIST_TIMEOUT;
+        assert_eq!(
+            terminate_model_list_child(&mut child, deadline, None).await,
+            ModelListCleanupStatus::Complete
+        );
+    }
 
     #[test]
     fn every_agent_cli_uses_the_full_cold_spawn_budget() {
