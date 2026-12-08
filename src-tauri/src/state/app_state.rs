@@ -504,7 +504,8 @@ mod app_context_tests {
     #[test]
     fn only_the_owning_take_consumes_its_pinned_app() {
         let state = AppState::new();
-        let live = TakeId::new(7);
+        let live = crate::recording::queue::test_take();
+        let other = TakeId::new(live.generation() + 1_000_000);
         state.set_recording_app_context_for(
             live,
             ContextHint {
@@ -512,9 +513,7 @@ mod app_context_tests {
                 ..Default::default()
             },
         );
-        assert!(state
-            .take_recording_app_context_for(TakeId::new(6))
-            .is_none());
+        assert!(state.take_recording_app_context_for(other).is_none());
         assert_eq!(
             state
                 .take_recording_app_context_for(live)
