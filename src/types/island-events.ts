@@ -21,12 +21,14 @@ export interface DictationRecovery {
   /** False while the retained WAV is still finalizing. Older producers omit it. */
   retry_ready?: boolean;
   retry_failed?: boolean;
+  /** An older take the queue held: the card is that take's own, whatever the renderer last saw. */
+  queued_take?: boolean;
 }
 export interface DictationBlocked { generation: number; kind: BlockedKind; action: IslandAction }
 export type PolishSkippedReason = "timeout" | "rate_limited" | "network" | "guard" | "changed_number" | "changed_negation" | "changed_language" | "error";
 export type CommandSkippedReason = "nothing_to_delete" | "typed_since" | "focus_changed" | "too_late" | "not_watching";
 export type SendSkippedReason = "typed_since" | "focus_changed" | "not_watching" | "key_failed" | "terminal" | "unknown_app";
-export type DictationNote = { generation: number } & (
+export type DictationNote = { generation: number; queued_take?: boolean } & (
   | { kind: "mic_dropped"; captured_ms: number }
   | { kind: "mic_silent" | "mic_silent_live" | "translate_failed" | "storage_failed" | "parakeet_preparing" | "agent_note_offer" }
   | { kind: "model_fallback"; engine_short: string; alt_engine_short: string }

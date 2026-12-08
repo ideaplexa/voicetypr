@@ -677,7 +677,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
       if (!value.id || !(value.expires_in_ms > 0)) return;
       const latest = Math.max(machine.takeGeneration,machine.latestRecordingGeneration);
       // An older take the queue listed owns its no-speech card; only a stale take's is dropped.
-      if ((value.kind === 'mic_dropped_empty' || value.kind === 'no_speech' && !value.retry_failed) && value.generation < latest && !takes.knows(value.generation)) return;
+      if ((value.kind === 'mic_dropped_empty' || value.kind === 'no_speech' && !value.retry_failed) && value.generation < latest && !takes.knows(value.generation) && !value.queued_take) return;
       if (value.retry_failed) stack.remove("retry-error");
       const card = recoveryCard(value,performance.now());
       // A newer take already started, so starting one can't answer this take's card.
@@ -690,7 +690,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
       if (value.kind === 'mic_silent_live' && value.generation !== recordingGeneration) return;
       if (value.kind === 'parakeet_preparing' && machine.state !== 'transcribing') return;
       // An older queued take's note is its own card, not the newest take's.
-      if (value.generation < Math.max(machine.takeGeneration,machine.latestRecordingGeneration) && takes.knows(value.generation)) {
+      if (value.generation < Math.max(machine.takeGeneration,machine.latestRecordingGeneration) && (takes.knows(value.generation) || value.queued_take)) {
         const card = noteCard(value);
         this.feedback(card.key.endsWith(`:${value.generation}`) ? card : {...card,key:`${card.key}:${value.generation}`}, false);
       } else if (machine.observeGeneration(value.generation)) this.feedback(noteCard(value), false);

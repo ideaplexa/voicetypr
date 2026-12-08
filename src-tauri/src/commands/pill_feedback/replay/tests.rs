@@ -357,6 +357,52 @@ fn older_takes_notes_of_one_kind_each_keep_their_own_card() {
     );
     assert_eq!(
         replay,
-        vec![note(older, "polish_skipped"), note(newer, "polish_skipped")]
+        vec![
+            queued(note(older, "polish_skipped")),
+            queued(note(newer, "polish_skipped"))
+        ]
     );
+}
+
+fn queued((event, mut payload): Event) -> Event {
+    payload["queued_take"] = true.into();
+    (event, payload)
+}
+
+/// MOI-1309 (review #12): an older queued take's recovery and notes are tagged
+/// as its own, whether it is still in the order or landed, so a recreated
+/// renderer keeps them without the queue's snapshot. A take the queue never
+/// held, or the current one, is not tagged.
+#[test]
+fn an_older_queued_takes_cards_replay_tagged_as_its_own() {
+    let older = crate::recording::queue::test_take().generation();
+    let current = older + 1;
+    let kept = recovery(older, "older", "no_speech");
+    let replay = revalidate(
+        vec![
+            ("dictation-recovery", kept.clone()),
+            note(older, "polish_skipped"),
+            note(current, "polish_skipped"),
+        ],
+        current,
+        RecordingState::Transcribing,
+        None,
+        std::slice::from_ref(&kept),
+    );
+    assert_eq!(replay[0].1["queued_take"], true);
+    assert_eq!(replay[1].1["queued_take"], true);
+    assert!(replay[2].1.get("queued_take").is_none());
+
+    let stranger = u64::MAX - 10;
+    let replay = revalidate(
+        vec![(
+            "dictation-recovery",
+            recovery(stranger, "gone", "no_speech"),
+        )],
+        stranger + 1,
+        RecordingState::Idle,
+        None,
+        &[recovery(stranger, "gone", "no_speech")],
+    );
+    assert!(replay[0].1.get("queued_take").is_none());
 }

@@ -130,6 +130,15 @@ pub(super) fn revalidate(
                 continue;
             }
         }
+        // An older queued take's card says so: a renderer that missed the
+        // queue's snapshot, or was recreated since, still keeps it as that take's.
+        if matches!(event, "dictation-recovery" | "dictation-note")
+            && payload["generation"]
+                .as_u64()
+                .is_some_and(|g| g != generation && crate::recording::queue::speaks_for(g))
+        {
+            payload["queued_take"] = true.into();
+        }
         if seen.insert((family, key)) {
             replay.push((event, payload));
         }

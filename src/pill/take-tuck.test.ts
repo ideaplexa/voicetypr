@@ -79,3 +79,18 @@ it('keeps an older take on the capsule when the newest take is cancelled, then r
   h.emit('take-queue', { takes: [] }); await h.settle(400);
   expect(h.get('.pill-root').dataset.state).toBe('idle');
 });
+
+it("keeps an older take's card and note in a recreated renderer that never saw the queue", async () => {
+  h = pillHarness(); await h.settle(0);
+  await recording(3);
+  h.emit('take-queue', { takes: [take(1, 'transcribing'), take(2, 'waiting')] }); await h.settle(50);
+  h.destroy();
+  h = pillHarness(); await h.settle(0);
+  await recording(3);
+  h.emit('dictation-recovery', { ...recovery(1, 'quiet', 'no_speech'), queued_take: true });
+  h.emit('dictation-note', { generation: 2, kind: 'polish_skipped', reason: 'timeout', queued_take: true });
+  state('transcribing', 3); await h.settle(400);
+  expect(card('recovery:quiet')?.hidden).toBe(false);
+  expect(card('polish_skipped:2')?.hidden).toBe(false);
+});
+
