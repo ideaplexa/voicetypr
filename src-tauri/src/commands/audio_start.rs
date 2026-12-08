@@ -117,7 +117,6 @@ pub(super) fn construct(
                     .unwrap_or(ProviderEngine::Remote),
             )
             .supports_streaming;
-            crate::transcription::spans_shadow::begin_take(setup.generation);
             let tap = (setup.preview.tap || realtime) && supported;
             // Measurement only: rides on a tap that already runs, and only where the
             // batch pass is this machine's in-process Whisper transcribing.

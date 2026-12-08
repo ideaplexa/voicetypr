@@ -985,6 +985,7 @@ pub(crate) fn begin_take() -> TakeId {
     crate::observability::begin(generation);
     super::ai_lifecycle::begin_recording(generation);
     crate::context_capture::reset(generation);
+    crate::transcription::spans_shadow::begin_take(generation);
     TakeId::new(generation)
 }
 

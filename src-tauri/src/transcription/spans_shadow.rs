@@ -47,15 +47,15 @@ const ENGINE_WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(50);
 /// The transcriber rejects shorter audio; shorter spans are padded with silence.
 const MIN_DECODE_SAMPLES: usize = SAMPLE_RATE / 2;
-const SCRATCH_DIR: &str = "voicetypr-spans-shadow";
+const SCRATCH_DIR: &str = "spans-shadow";
 
 /// The newest take that started recording; older shadows stop decoding.
 static LATEST: AtomicU64 = AtomicU64::new(0);
 /// Takes waiting for their batch result.
 static FINALS: Mutex<Vec<(u64, mpsc::Sender<Final>)>> = Mutex::new(Vec::new());
 
-/// Called when any take starts recording, whatever its engine, so an older take's
-/// shadow stops decoding. Generations only grow, so a late caller cannot go back.
+/// Called when any take begins, whatever its engine, so an older take's shadow
+/// stops decoding. Generations only grow, so a late caller cannot go back.
 pub(crate) fn begin_take(generation: u64) {
     LATEST.fetch_max(generation, Ordering::SeqCst);
 }
@@ -193,14 +193,17 @@ pub(crate) fn sink_factory(
         if superseded(generation) {
             return None;
         }
-        let Some(transcriber) = loaded_transcriber(&app, &model) else {
+        // Weak at once: quit drains leased decodes only, so nothing else may hold it.
+        let Some(transcriber) =
+            loaded_transcriber(&app, &model).map(|model| Arc::downgrade(&model))
+        else {
             skip("model_not_loaded");
             return None;
         };
         start(Session {
             app: app.clone(),
             generation,
-            transcriber: Arc::downgrade(&transcriber),
+            transcriber,
             language: language.clone(),
             input_rate: sample_rate,
             channels,
@@ -372,7 +375,9 @@ fn run(
     if session.input_rate != SAMPLE_RATE as u32 && resampler.is_none() {
         return skip("resampler");
     }
-    let scratch = scratch_dir();
+    let Some(scratch) = scratch_dir(&session.app) else {
+        return skip("scratch_dir");
+    };
     let base_prompt = crate::commands::audio::compile_whisper_initial_prompt(
         &session.app,
         session.language.as_deref(),
@@ -405,11 +410,15 @@ fn run(
                         continue;
                     };
                     let start = book.committed_start();
-                    // After the stop the rest of the take is the tail.
-                    if cut <= start
-                        || cut > base + audio.len()
-                        || session.stopped.load(Ordering::SeqCst)
-                    {
+                    if cut <= start || cut > base + audio.len() {
+                        continue;
+                    }
+                    // After the stop the rest of the take is the tail, unless that
+                    // would swallow a forced cut the strategy decodes on its own.
+                    if session.stopped.load(Ordering::SeqCst) {
+                        if firm {
+                            return skip("forced_span_after_stop");
+                        }
                         continue;
                     }
                     let stopped = session.stopped.clone();
@@ -457,8 +466,10 @@ fn run(
     if dropped_frames > 0 {
         return skip("tap_dropped_frames");
     }
-    if let Some(Ok(rest)) = resampler.take().map(StreamingResampler::finish) {
-        audio.extend_from_slice(&rest);
+    match resampler.take().map(StreamingResampler::finish) {
+        Some(Ok(rest)) => audio.extend_from_slice(&rest),
+        Some(Err(_)) => return skip("resampler"),
+        None => {}
     }
     let audio_ms = (base + audio.len()) * 1000 / SAMPLE_RATE;
     let Some(batch) = wait_for_final(&finals, generation) else {
@@ -475,12 +486,17 @@ fn run(
         }
         thread::sleep(POLL);
     }
+    let app = session.app.clone();
+    let cancelled = move || app.state::<AppState>().is_take_cancelled(generation);
+    if cancelled() {
+        return skip("cancelled");
+    }
     let waiting = Instant::now();
     let Some(turn) = engine_turn(|| superseded(generation) || waiting.elapsed() > ENGINE_WAIT)
     else {
         return skip("engine_busy");
     };
-    let busy = move || ENGINE.dictation_pending() || superseded(generation);
+    let busy = move || ENGINE.dictation_pending() || superseded(generation) || cancelled();
     let tail_started = Instant::now();
     let tail_audio_ms = audio.len() * 1000 / SAMPLE_RATE;
     let tail = if audio.is_empty() {
@@ -530,17 +546,17 @@ fn prompt(base: Option<&str>, book: &SpanBook) -> Option<String> {
     crate::transcription::upload_windows::window_prompt(base, &book.prompt())
 }
 
-/// Span audio files live in one folder of their own; a crash's leftovers are
-/// removed when the next shadow starts.
-fn scratch_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(SCRATCH_DIR);
+/// Span audio files live in one folder of the app's own, never a shared temp
+/// folder; a crash's leftovers are removed when the next shadow starts.
+fn scratch_dir(app: &AppHandle) -> Option<PathBuf> {
+    let dir = app.path().app_cache_dir().ok()?.join(SCRATCH_DIR);
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
             let _ = std::fs::remove_file(entry.path());
         }
     }
-    let _ = std::fs::create_dir_all(&dir);
-    dir
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
 }
 
 /// Decodes 16 kHz mono `samples` the way the batch pass decodes a take: the same

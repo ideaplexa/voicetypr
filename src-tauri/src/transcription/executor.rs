@@ -100,7 +100,10 @@ pub async fn transcribe_with_app(
     }
 
     if let (Ok(result), QueueWait::Take(generation)) = (&outcome, request.queue_wait) {
-        if source == TranscriptionSource::DesktopRecording && job.engine == "whisper" {
+        if source == TranscriptionSource::DesktopRecording
+            && job.engine == "whisper"
+            && !matches!(job.task, TranscriptionTask::TranslateToEnglish)
+        {
             crate::transcription::spans_shadow::observe_final(
                 generation,
                 &result.raw_text,
