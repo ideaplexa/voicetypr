@@ -35,7 +35,9 @@
     "bank:counts": "node scripts/edge-cases/cli.mjs counts",
     "bank:add": "node scripts/edge-cases/cli.mjs add",
     "bank:export": "node scripts/edge-cases/cli.mjs export",
-    "bank:test": "node scripts/edge-cases/cli.mjs test"
+    "bank:test": "node scripts/edge-cases/cli.mjs test",
+    "bank:pairs": "node scripts/edge-cases/cli.mjs pairs",
+    "bank:correct": "node scripts/edge-cases/cli.mjs correct"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",

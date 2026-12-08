@@ -101,7 +101,7 @@ fn handle_toggle_mode_from(
             log::info!("Toggle: stop requested while starting; will stop after start completes");
         }
         RecordingState::Stopping | RecordingState::Transcribing => {
-            if let Some(after_mic) = start_while_finishing(app, app_state) {
+            if let Some(after_mic) = start_while_finishing(app, app_state, generation) {
                 spawn_toggle_start(app, source, after_mic);
             }
         }
@@ -112,19 +112,27 @@ fn handle_toggle_mode_from(
 /// A start pressed while earlier takes finish: admitted into the dictation
 /// queue (after the mic frees when it is still stopping), or refused with the
 /// reason. Returns whether the start must wait for the mic.
-fn start_while_finishing(app: &tauri::AppHandle, app_state: &AppState) -> Option<bool> {
-    use crate::outcome::{Ignored, Outcome};
+fn start_while_finishing(
+    app: &tauri::AppHandle,
+    app_state: &AppState,
+    generation: u64,
+) -> Option<bool> {
+    use crate::outcome::{Ignored, Outcome, Scope};
     use crate::recording::queue::Press;
     match crate::recording::queue::press_while_finishing(app_state) {
         Press::Start => Some(false),
         Press::StartWhenMicFree => Some(true),
         Press::Full(unfinished) => {
             let refused = crate::recording::queue::refusal(app_state.take_limit, unfinished);
-            crate::outcome::present_now(app, Outcome::Ignored(refused));
+            crate::outcome::present(app, Scope::take(generation), Outcome::Ignored(refused));
             None
         }
         Press::StillFinishing => {
-            crate::outcome::present_now(app, Outcome::Ignored(Ignored::StillFinishing));
+            crate::outcome::present(
+                app,
+                Scope::take(generation),
+                Outcome::Ignored(Ignored::StillFinishing),
+            );
             None
         }
     }
@@ -147,7 +155,8 @@ fn spawn_toggle_start(
             return;
         }
         let recorder_state = app_handle.state::<RecorderState>();
-        match start_recording_with_permit(app_handle.clone(), recorder_state, source, permit).await {
+        match start_recording_with_permit(app_handle.clone(), recorder_state, source, permit).await
+        {
             Ok(_) => log::info!("Toggle: Recording started successfully"),
             Err(e) => {
                 log::error!("Toggle: Error starting recording: {}", e);
@@ -186,12 +195,19 @@ const TOGGLE_WINDOW: std::time::Duration = std::time::Duration::from_millis(300)
 /// Why a repeat inside the toggle window with nothing to stop changed nothing:
 /// the last take is still finishing, or the press was simply too fast.
 pub(crate) fn window_repeat_ignored(state: RecordingState) -> crate::outcome::Ignored {
-    match state {
-        RecordingState::Stopping | RecordingState::Transcribing => {
-            crate::outcome::Ignored::StillFinishing
-        }
-        _ => crate::outcome::Ignored::Throttled,
+    if still_finishing(state) {
+        crate::outcome::Ignored::StillFinishing
+    } else {
+        crate::outcome::Ignored::Throttled
     }
+}
+
+/// The last take is stopped but not done: a press now can neither stop nor start.
+fn still_finishing(state: RecordingState) -> bool {
+    matches!(
+        state,
+        RecordingState::Stopping | RecordingState::Transcribing
+    )
 }
 
 /// A stop pressed inside the toggle window is honoured when the window ends,
@@ -550,7 +566,8 @@ fn handle_ptt_mode(
             let after_mic = match current_state {
                 RecordingState::Idle | RecordingState::Error => Some(false),
                 RecordingState::Stopping | RecordingState::Transcribing => {
-                    start_while_finishing(app, app_state)
+                    let (generation, _) = app_state.pending_start.current_take(app_state);
+                    start_while_finishing(app, app_state, generation)
                 }
                 _ => None,
             };
@@ -588,6 +605,11 @@ fn handle_ptt_mode(
                         }
                     }
                 });
+            } else if still_finishing(current_state) {
+                // The refusal was presented above and nothing started, so this
+                // hold's key-up has nothing to stop.
+                log::info!("PTT: press ignored, the last take is still finishing");
+                app_state.ptt_key_held.store(false, Ordering::SeqCst);
             }
         }
         KeyPhase::Released => {
@@ -916,6 +938,21 @@ mod tests {
         }
         for state in [RecordingState::Idle, RecordingState::Error] {
             assert_eq!(super::window_repeat_ignored(state), Ignored::Throttled);
+        }
+    }
+
+    #[test]
+    fn only_a_stopped_take_that_is_not_done_counts_as_still_finishing() {
+        for state in [RecordingState::Stopping, RecordingState::Transcribing] {
+            assert!(super::still_finishing(state));
+        }
+        for state in [
+            RecordingState::Idle,
+            RecordingState::Error,
+            RecordingState::Starting,
+            RecordingState::Recording,
+        ] {
+            assert!(!super::still_finishing(state));
         }
     }
 

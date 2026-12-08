@@ -66,6 +66,7 @@ if (root) {
     command_skipped:{generation:1,kind:'command_skipped',reason:'typed_since'},
     send_skipped:{generation:1,kind:'send_skipped',reason:'typed_since'},
     parakeet_preparing:{generation:1,kind:'parakeet_preparing'},
+    agent_note_offer:{generation:1,kind:'agent_note_offer'},
   };
   if(state==='note-parakeet_preparing') emit('transcription-started');
   if(state.startsWith('note-')) emit('dictation-note',notes[state.slice(5)]);
