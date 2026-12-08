@@ -183,9 +183,11 @@ export const ModelCard = function ModelCard({
                 // spinner with the coarse % as a hint: honest "still working".
                 <Badge variant="outline" className="gap-1.5 bg-sage-bg text-sage">
                   <Spinner className="size-3.5" />
-                  {downloadProgress > 0
-                    ? `${downloadLabel} ${Math.round(downloadProgress)}%`
-                    : downloadLabel}
+                  {downloadPhase === "preparing"
+                    ? "Preparing…"
+                    : downloadProgress > 0
+                      ? `${downloadLabel} ${Math.round(downloadProgress)}%`
+                      : downloadLabel}
                 </Badge>
               ) : (
                 <div className="flex items-center gap-2.5">

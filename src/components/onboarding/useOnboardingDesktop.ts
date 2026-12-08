@@ -91,6 +91,7 @@ export function useOnboardingDesktop({
     loadModels,
     modelOrder,
     downloadProgress,
+    downloadPhases,
     verifyingModels,
     downloadErrors = NO_DOWNLOAD_ERRORS,
     cancelDownload,
@@ -254,8 +255,12 @@ export function useOnboardingDesktop({
     [activeRemoteServerId, remoteServers],
   );
   const isModelReady = useCallback(
-    (name: string) => models[name]?.downloaded === true && !models[name]?.requires_setup && !verifyingModels.has(name),
-    [models, verifyingModels],
+    (name: string) =>
+      models[name]?.downloaded === true &&
+      !models[name]?.requires_setup &&
+      !verifyingModels.has(name) &&
+      downloadProgress[name] === undefined,
+    [models, verifyingModels, downloadProgress],
   );
   const localReady = Boolean(
     sourceType === "local" &&
@@ -1017,6 +1022,7 @@ export function useOnboardingDesktop({
       language: preparation.language,
       models,
       downloadProgress,
+      downloadPhases,
       verifyingModels,
       downloadErrors,
       currentModel: settings?.current_model,

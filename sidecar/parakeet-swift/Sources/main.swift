@@ -322,7 +322,6 @@ enum SupportedModelVersion: String, CaseIterable {
 /// Model files pinned to one Hugging Face revision and checked against
 /// SHA-256 digests after download, before Core ML loads them.
 enum PinnedModelFiles {
-    static let ultraRepo = "FluidInference/parakeet-ultra-coreml"
     static let ultraRevision = "95eaa59a39d4394f047a4dc5cce480388a60d1b6"
     static let ultra: [String: String] = [
         "Decoder.mlmodelc/analytics/coremldata.bin": "fe92b6cfaa012abd5248c0bc877832f19807015abffc60d87b8ccc8ccb48b3b5",
@@ -345,45 +344,122 @@ enum PinnedModelFiles {
         "parakeet_vocab.json": "7ec60e05f1b24480736ec0eed40900f4626bce1fa9a60fd700ec7e2a59198735",
     ]
 
+    static let cohereNanoRevision = "e662d2c9cf781c4a6303f023d99999e8acfcbe87"
+    static let cohereNanoFull: [String: String] = [
+        "cohere_decoder_cache_external_v3.mlmodelc/analytics/coremldata.bin": "59e1059c7766ca10b1bb9117628781d57bbce5109e99dd43a8bef008ddcc62ad",
+        "cohere_decoder_cache_external_v3.mlmodelc/coremldata.bin": "4aee9019bf9be03b38543480feb7a76e01a415762bd96474f8f2f591705dd277",
+        "cohere_decoder_cache_external_v3.mlmodelc/metadata.json": "2b0cea92a591f7870656c67c443da500fd7fcaae1cdb9988f09d077533e8cf45",
+        "cohere_decoder_cache_external_v3.mlmodelc/model.mil": "664cb97f69c9385d15f3fec2d14dea3fb67bd0d69fed42cbcc83d88182a34d4f",
+        "cohere_decoder_cache_external_v3.mlmodelc/weights/weight.bin": "466109cd7329c4c821a9dcd6fe100280aa07a64c7f2882a40788243d6403417f",
+        "cohere_encoder.mlmodelc/analytics/coremldata.bin": "e32f519b70a7df077ea097ed9d2016338eac53ab55adbb256b5dd23f585281ab",
+        "cohere_encoder.mlmodelc/coremldata.bin": "6df4f60d7c53b9ce5b29027eead37fb3408c873b2cfbb16deb66d6dfa1392953",
+        "cohere_encoder.mlmodelc/metadata.json": "059f305dfd76f1c9465e2d614dbe0b213d4c058d7e0a2da5afc855f359ef50b5",
+        "cohere_encoder.mlmodelc/model.mil": "ad387d47e170583b0210deceb87d271ba9dafb0f47b0878eb094205327950be4",
+        "cohere_encoder.mlmodelc/weights/weight.bin": "88d469357911f49f30aa93c8cb59515a050823a28b735433aaf465b432f7ce41",
+        "vocab.json": "43439bf10b6818ed8df748a119abd0c8bd8d4d783baf5fa470d3a16903311076",
+    ]
+    static let cohereNano8bit: [String: String] = [
+        "cohere_decoder_cache_external_v3.mlmodelc/analytics/coremldata.bin": "59e1059c7766ca10b1bb9117628781d57bbce5109e99dd43a8bef008ddcc62ad",
+        "cohere_decoder_cache_external_v3.mlmodelc/coremldata.bin": "4aee9019bf9be03b38543480feb7a76e01a415762bd96474f8f2f591705dd277",
+        "cohere_decoder_cache_external_v3.mlmodelc/metadata.json": "2b0cea92a591f7870656c67c443da500fd7fcaae1cdb9988f09d077533e8cf45",
+        "cohere_decoder_cache_external_v3.mlmodelc/model.mil": "664cb97f69c9385d15f3fec2d14dea3fb67bd0d69fed42cbcc83d88182a34d4f",
+        "cohere_decoder_cache_external_v3.mlmodelc/weights/weight.bin": "466109cd7329c4c821a9dcd6fe100280aa07a64c7f2882a40788243d6403417f",
+        "cohere_encoder.mlmodelc/analytics/coremldata.bin": "c150fc09c261bf8463ba41155267c03c19dbf2be7312077f32c618e26aee574d",
+        "cohere_encoder.mlmodelc/coremldata.bin": "576fc238202d7677759121887a2fc97c904a330cafc08d40dbf77b4d83608769",
+        "cohere_encoder.mlmodelc/metadata.json": "f8514a5765b65fcb6851df62365d1d93b1f2399b587834039532d6e4bf3ee5de",
+        "cohere_encoder.mlmodelc/model.mil": "2b6bcd7b39131ff3b87268781fdcaa14a8c13cef2fd6cb8b48500e23be20c5b8",
+        "cohere_encoder.mlmodelc/weights/weight.bin": "6c7432dab450c7ada136c3b7efaceaac68cbddfba32c0cf664b07e79c8229475",
+        "vocab.json": "43439bf10b6818ed8df748a119abd0c8bd8d4d783baf5fa470d3a16903311076",
+    ]
+
     struct Pin {
         let repo: Repo
         let revision: String
         let files: [String: String]
+        /// Where the files sit under Voicetypr's own folder. For a whole-repo
+        /// download this is the folder FluidAudio names for the repo.
+        let folder: String
+        /// The repo subdirectory to fetch on its own (one precision of a
+        /// repo that ships several); nil fetches the repo's required set.
+        let subdirectory: String?
+        /// A file the repo download leaves out and that is fetched on its own.
+        let looseFile: String?
+
+        /// Voicetypr's own folder under FluidAudio's models directory, so
+        /// another FluidAudio app's copy at a different revision is never
+        /// read, replaced or deleted.
+        var directory: URL {
+            PinnedModelFiles.voicetyprModels.appendingPathComponent(folder, isDirectory: true)
+        }
+
+        /// The share of FluidAudio's progress that is downloading: a repo
+        /// download reports the first half, a subdirectory all of it.
+        var downloadShare: Double { subdirectory == nil ? 0.5 : 1.0 }
     }
+
+    static var voicetyprModels: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/FluidAudio/Models/voicetypr", isDirectory: true)
+    }
+
+    static let ultraPin = Pin(
+        repo: .parakeetUltra, revision: ultraRevision, files: ultra,
+        folder: Repo.parakeetUltra.folderName, subdirectory: nil, looseFile: ModelNames.ASR.vocabularyFile)
+    static let cohereNano8bitPin = Pin(
+        repo: .cohereTranscribe2NanoCoreml, revision: cohereNanoRevision, files: cohereNano8bit,
+        folder: "cohere-transcribe-2.0-nano/q8", subdirectory: "q8", looseFile: nil)
+    static let cohereNanoFullPin = Pin(
+        repo: .cohereTranscribe2NanoCoreml, revision: cohereNanoRevision, files: cohereNanoFull,
+        folder: "cohere-transcribe-2.0-nano/f16", subdirectory: "f16", looseFile: nil)
 
     static func pin(for version: SupportedModelVersion) -> Pin? {
         switch version {
-        case .ultra: return Pin(repo: .parakeetUltra, revision: ultraRevision, files: ultra)
+        case .ultra: return ultraPin
         case .v2, .v3: return nil
         }
     }
 
-    /// Voicetypr's own folder under FluidAudio's models directory, so another
-    /// FluidAudio app's copy at a different revision is never read, replaced
-    /// or deleted.
-    static func cacheDirectory(for version: SupportedModelVersion) -> URL {
-        AsrModels.defaultCacheDirectory(for: version.asrVersion)
-            .deletingLastPathComponent()
-            .appendingPathComponent("voicetypr", isDirectory: true)
-            .appendingPathComponent(version.repoFolderName, isDirectory: true)
-    }
-
     static func pinRevisions() {
-        ModelRegistry.revisionOverrides[ultraRepo] = ultraRevision
+        for pin in [ultraPin, cohereNano8bitPin, cohereNanoFullPin] {
+            ModelRegistry.revisionOverrides[pin.repo.remotePath] = pin.revision
+        }
     }
 
     /// Fetches the pinned files without opening them, so Core ML only ever
     /// loads files that passed `firstMismatch`.
     @MainActor
-    static func download(_ pin: Pin, to directory: URL, progressHandler: ProgressHandler?) async throws {
-        try await ModelHub.download(
-            pin.repo, to: directory.deletingLastPathComponent(), progressHandler: progressHandler)
-        let vocabularyName = ModelNames.ASR.vocabularyFile
-        let vocabulary = directory.appendingPathComponent(vocabularyName)
-        if !FileManager.default.fileExists(atPath: vocabulary.path) {
-            let url = try ModelRegistry.resolveModel(pin.repo.remotePath, vocabularyName, revision: pin.revision)
-            let data: Data = try await ModelHub.fetchFile(from: url, description: vocabularyName)
-            try data.write(to: vocabulary, options: Data.WritingOptions.atomic)
+    static func download(_ pin: Pin, progressHandler: ProgressHandler?) async throws {
+        if let subdirectory = pin.subdirectory {
+            try await ModelHub.download(
+                pin.repo,
+                subdirectory: subdirectory,
+                to: pin.directory.deletingLastPathComponent(),
+                progressHandler: progressHandler,
+                shouldSkip: { $0.hasSuffix(".mlpackage") }
+            )
+            return
+        }
+        try await ModelHub.download(pin.repo, to: voicetyprModels, progressHandler: progressHandler)
+        guard let looseFile = pin.looseFile else { return }
+        let destination = pin.directory.appendingPathComponent(looseFile)
+        if !FileManager.default.fileExists(atPath: destination.path) {
+            let url = try ModelRegistry.resolveModel(pin.repo.remotePath, looseFile, revision: pin.revision)
+            let data: Data = try await ModelHub.fetchFile(from: url, description: looseFile)
+            try data.write(to: destination, options: Data.WritingOptions.atomic)
+        }
+    }
+
+    /// Removes a pinned model's folder, and its parent when that held only it.
+    static func delete(_ pin: Pin) {
+        let fileManager = FileManager.default
+        try? fileManager.removeItem(at: pin.directory)
+        let root = voicetyprModels.standardizedFileURL.path
+        var parent = pin.directory.deletingLastPathComponent().standardizedFileURL
+        while parent.path.hasPrefix(root + "/"),
+            (try? fileManager.contentsOfDirectory(atPath: parent.path).isEmpty) == true
+        {
+            try? fileManager.removeItem(at: parent)
+            parent = parent.deletingLastPathComponent()
         }
     }
 
@@ -438,16 +514,47 @@ enum PinnedModelFiles {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 }
+/// Cohere Transcribe 2 builds loaded from pinned FluidInference Core ML files.
+enum CohereLocalModel: String, CaseIterable {
+    case nano8bit = "cohere_2_nano_8bit"
+    case nanoFull = "cohere_2_nano_full"
+
+    var modelIdentifier: String {
+        switch self {
+        case .nano8bit: return "cohere-transcribe-2-nano-8bit"
+        case .nanoFull: return "cohere-transcribe-2-nano-full"
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .nano8bit: return "Cohere Transcribe 2 Nano (8-bit)"
+        case .nanoFull: return "Cohere Transcribe 2 Nano (full)"
+        }
+    }
+
+    var fluidModel: CohereAsrConfig.Model { .transcribe2Nano }
+
+    var pin: PinnedModelFiles.Pin {
+        switch self {
+        case .nano8bit: return PinnedModelFiles.cohereNano8bitPin
+        case .nanoFull: return PinnedModelFiles.cohereNanoFullPin
+        }
+    }
+}
+
 enum SupportedModel: Hashable {
     case tdt(SupportedModelVersion)
     case unified640
     case nemotronMultilingual1120
+    case cohere(CohereLocalModel)
 
     var modelIdentifier: String {
         switch self {
         case .tdt(let version): return version.modelIdentifier
         case .unified640: return "parakeet-unified-640ms"
         case .nemotronMultilingual1120: return "nemotron-multilingual-1120ms"
+        case .cohere(let model): return model.modelIdentifier
         }
     }
 
@@ -456,6 +563,7 @@ enum SupportedModel: Hashable {
         case .tdt(let version): return version.rawValue
         case .unified640: return "unified_640"
         case .nemotronMultilingual1120: return "nemotron_multilingual_1120"
+        case .cohere(let model): return model.rawValue
         }
     }
 
@@ -467,6 +575,8 @@ enum SupportedModel: Hashable {
             return engine == "unified_english"
         case .nemotronMultilingual1120:
             return engine == "nemotron_multilingual"
+        case .cohere:
+            return false
         }
     }
 }
@@ -491,6 +601,8 @@ func ctcVocabularyReady() -> Bool {
 @MainActor var loadedModel: SupportedModel?
 @MainActor var unifiedManager: StreamingUnifiedAsrManager?
 @MainActor var nemotronMultilingualManager: StreamingNemotronMultilingualAsrManager?
+@MainActor var coherePipeline: CoherePipeline?
+@MainActor var cohereModels: CoherePipeline.LoadedModels?
 @MainActor var cachedEouManagers: [Int: StreamingEouAsrManager] = [:]
 
 
@@ -1685,8 +1797,9 @@ struct ParakeetSidecar {
 
         if let index = CommandLine.arguments.firstIndex(of: "--verify-pinned-harness"),
             CommandLine.arguments.count > index + 2,
-            let version = SupportedModelVersion(rawValue: CommandLine.arguments[index + 1]),
-            let pin = PinnedModelFiles.pin(for: version)
+            let pin = SupportedModelVersion(rawValue: CommandLine.arguments[index + 1])
+                .flatMap(PinnedModelFiles.pin(for:))
+                ?? CohereLocalModel(rawValue: CommandLine.arguments[index + 1])?.pin
         {
             let directory = URL(fileURLWithPath: CommandLine.arguments[index + 2], isDirectory: true)
             let mismatch = PinnedModelFiles.firstMismatch(in: directory, manifest: pin.files)
@@ -1966,10 +2079,78 @@ struct ParakeetSidecar {
                 )
                 return false
             }
+        case .cohere(let cohere):
+            guard await loadCohere(cohere, forceDownload: forceDownload, encoder: encoder) else {
+                return false
+            }
         }
 
         loadedModel = model
         return true
+    }
+
+    /// Downloads (when asked) and loads a Cohere model. Files are checked
+    /// against their pinned digests before Core ML opens them; after a
+    /// download the first load compiles for this Mac, reported as "preparing".
+    static func loadCohere(_ model: CohereLocalModel, forceDownload: Bool, encoder: JSONEncoder) async -> Bool {
+        let pin = model.pin
+        do {
+            if forceDownload {
+                PinnedModelFiles.delete(pin)
+                try await withLibraryStdoutRedirected {
+                    try await PinnedModelFiles.download(pin) { progress in
+                        sendDownloadOnlyProgress(progress, share: pin.downloadShare, encoder: encoder)
+                    }
+                }
+            }
+            if PinnedModelFiles.verify(pin.directory, manifest: pin.files) != nil {
+                PinnedModelFiles.delete(pin)
+                log("❌ \(model.displayName) files are missing or do not match their pinned checksums")
+                if forceDownload {
+                    sendError(
+                        "model_checksum_mismatch",
+                        message: "The downloaded model files did not match their expected checksums, so they were removed. Try the download again.",
+                        encoder: encoder)
+                } else {
+                    sendError(
+                        "model_not_downloaded",
+                        message: "\(model.displayName) is not fully downloaded. Please download it again.",
+                        encoder: encoder)
+                }
+                return false
+            }
+            if forceDownload {
+                sendResponse(ProgressResponse(progress: 0.9, phase: "preparing"), encoder: encoder)
+            }
+            let loaded = try await withLibraryStdoutRedirected {
+                try await CoherePipeline.loadModels(
+                    encoderDir: pin.directory,
+                    decoderDir: pin.directory,
+                    vocabDir: pin.directory,
+                    model: model.fluidModel
+                )
+            }
+            coherePipeline = CoherePipeline()
+            cohereModels = loaded
+            isModelLoaded = true
+            return true
+        } catch {
+            sendError(
+                "model_load_error",
+                message: "Failed to load \(model.displayName): \(error.localizedDescription)",
+                encoder: encoder
+            )
+            return false
+        }
+    }
+
+    /// Progress of a download that does not load, scaled to most of the bar
+    /// so the rest is left for preparing. `share` is the part of FluidAudio's
+    /// fraction that covers downloading.
+    nonisolated static func sendDownloadOnlyProgress(_ progress: DownloadProgress, share: Double, encoder: JSONEncoder) {
+        guard case .downloading = progress.phase else { return }
+        let downloaded = min(1, max(0, progress.fractionCompleted) / share)
+        sendResponse(ProgressResponse(progress: downloaded * 0.9, phase: "downloading"), encoder: encoder)
     }
 
     static func deleteSelectedModel(_ model: SupportedModel, encoder: JSONEncoder) async {
@@ -1981,6 +2162,8 @@ struct ParakeetSidecar {
             deleteModelFiles(for: version)
         case .unified640, .nemotronMultilingual1120:
             deleteNativeModelFiles(for: model)
+        case .cohere(let cohere):
+            PinnedModelFiles.delete(cohere.pin)
         }
         sendResponse(
             StatusResponse(
@@ -2060,6 +2243,8 @@ struct ParakeetSidecar {
             )
         case .tdt:
             return root
+        case .cohere(let cohere):
+            return cohere.pin.directory
         }
     }
 
@@ -2074,6 +2259,8 @@ struct ParakeetSidecar {
             )
         case .nemotronMultilingual1120:
             try? FileManager.default.removeItem(at: nativeModelDirectory(for: model))
+        case .cohere(let cohere):
+            PinnedModelFiles.delete(cohere.pin)
         case .tdt:
             return
         }
@@ -2124,9 +2311,9 @@ struct ParakeetSidecar {
                 }
                 deleteModelFiles(for: version)
                 if let pin = PinnedModelFiles.pin(for: version) {
-                    let directory = PinnedModelFiles.cacheDirectory(for: version)
+                    let directory = pin.directory
                     try await withLibraryStdoutRedirected {
-                        try await PinnedModelFiles.download(pin, to: directory, progressHandler: progressHandler)
+                        try await PinnedModelFiles.download(pin, progressHandler: progressHandler)
                     }
                     if PinnedModelFiles.verify(directory, manifest: pin.files) != nil {
                         deleteModelFiles(for: version)
@@ -2154,8 +2341,7 @@ struct ParakeetSidecar {
                 log("🔍 Attempting to load Parakeet \(version.rawValue.uppercased()) from cache...")
                 let pin = PinnedModelFiles.pin(for: version)
                 if let pin,
-                    PinnedModelFiles.verify(
-                        PinnedModelFiles.cacheDirectory(for: version), manifest: pin.files) != nil
+                    PinnedModelFiles.verify(pin.directory, manifest: pin.files) != nil
                 {
                     deleteModelFiles(for: version)
                     log("❌ Cached \(version.rawValue.uppercased()) files are missing or do not match their pinned checksums")
@@ -2167,10 +2353,10 @@ struct ParakeetSidecar {
                 }
                 do {
                     models = try await withLibraryStdoutRedirected {
-                        if pin != nil {
+                        if let pin {
                             return try await PinnedModelFiles.withoutNetwork {
                                 try await AsrModels.load(
-                                    from: PinnedModelFiles.cacheDirectory(for: version),
+                                    from: pin.directory,
                                     version: version.asrVersion,
                                     progressHandler: progressHandler)
                             }
@@ -2229,16 +2415,23 @@ struct ParakeetSidecar {
         loadedAsrModels = nil
         unifiedManager = nil
         nemotronMultilingualManager = nil
+        coherePipeline = nil
+        cohereModels = nil
         isModelLoaded = false
         loadedModelVersion = nil
         loadedModel = nil
     }
 
     static func deleteModelFiles(for version: SupportedModelVersion) {
+        if let pin = PinnedModelFiles.pin(for: version) {
+            PinnedModelFiles.delete(pin)
+            downloadedVersions.remove(version)
+            return
+        }
         let fileManager = FileManager.default
 
         let home = fileManager.homeDirectoryForCurrentUser
-        let shared: [URL] = [
+        let targets: [URL] = [
             home
                 .appendingPathComponent("Library/Application Support/FluidAudio/Models", isDirectory: true)
                 .appendingPathComponent(version.repoFolderName, isDirectory: true),
@@ -2249,8 +2442,6 @@ struct ParakeetSidecar {
                 .appendingPathComponent("Library/Caches/FluidAudio", isDirectory: true)
                 .appendingPathComponent(version.repoFolderName, isDirectory: true)
         ]
-        let targets = PinnedModelFiles.pin(for: version) == nil
-            ? shared : [PinnedModelFiles.cacheDirectory(for: version)]
 
         for path in targets {
             if fileManager.fileExists(atPath: path.path) {
@@ -2345,6 +2536,24 @@ struct ParakeetSidecar {
                 transcriptLanguage = voiceTyprLanguageCode(
                     await manager.detectedLanguage()
                 ) ?? language
+
+            case .cohere:
+                guard let pipeline = coherePipeline, let models = cohereModels else {
+                    throw ASRError.notInitialized
+                }
+                let samples = try AudioConverter().resampleAudioFile(fileURL)
+                let cohereLanguage = voiceTyprLanguageCode(language).flatMap(CohereAsrConfig.Language.init(rawValue:))
+                let result = try await withLibraryStdoutRedirected {
+                    try await pipeline.transcribeLong(
+                        audio: samples,
+                        models: models,
+                        language: cohereLanguage,
+                        chunking: cohereLanguage == nil ? .pauseAligned() : .automatic
+                    )
+                }
+                finalText = result.text
+                duration = Float(samples.count) / 16_000
+                transcriptLanguage = cohereLanguage?.rawValue
             }
 
             if translateToEnglish {
@@ -2552,6 +2761,14 @@ struct ParakeetSidecar {
                 await manager.setLanguage("auto")
                 _ = try await manager.process(audioBuffer: buffer)
                 _ = try await manager.finish()
+            case .cohere:
+                guard let pipeline = coherePipeline, let models = cohereModels else {
+                    throw ASRError.notInitialized
+                }
+                _ = try await withLibraryStdoutRedirected {
+                    try await pipeline.transcribe(
+                        audio: Array(repeating: 0, count: 16_000), models: models, language: .english)
+                }
             case nil:
                 throw ASRError.notInitialized
             }
@@ -3324,6 +3541,9 @@ struct ParakeetSidecar {
         case "nemotron-multilingual-1120ms":
             return .nemotronMultilingual1120
         default:
+            if let model = CohereLocalModel.allCases.first(where: { $0.modelIdentifier == (modelId as? String)?.lowercased() }) {
+                return .cohere(model)
+            }
             return parseModelVersion(modelVersion).map(SupportedModel.tdt)
         }
     }

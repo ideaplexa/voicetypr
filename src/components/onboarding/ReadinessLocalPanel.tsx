@@ -16,6 +16,7 @@ export interface ReadinessLocalPanelProps {
   language: string;
   models: Record<string, ModelInfo>;
   downloadProgress: Record<string, number>;
+  downloadPhases?: Record<string, string>;
   verifyingModels: Set<string>;
   downloadErrors: Record<string, string>;
   currentModel: string | undefined;
@@ -63,6 +64,7 @@ export function ReadinessLocalPanel({
   language,
   models,
   downloadProgress,
+  downloadPhases,
   verifyingModels,
   downloadErrors,
   currentModel,
@@ -110,6 +112,8 @@ export function ReadinessLocalPanel({
                 <span className="flex w-[116px] items-center justify-end gap-2">
                   {ready ? (
                     <span className="text-[13.5px] text-muted-foreground">{currentModel === name ? "In use" : "Downloaded"}</span>
+                  ) : downloadPhases?.[name] === "preparing" && progress !== undefined ? (
+                    <span className="text-[13.5px] text-muted-foreground">Preparing…</span>
                   ) : progress !== undefined || verifying ? (
                     <>
                       <span
