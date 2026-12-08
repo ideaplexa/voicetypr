@@ -756,15 +756,26 @@ pub async fn save_settings(
 ) -> Result<(), String> {
     // Switching built-in Polish off takes effect before any other save or check
     // runs, so a dictation that ends meanwhile sends nothing.
+    // Under the lock a save stages in, so it never lands between that
+    // save's check and write below.
     if settings.builtin_polish_enabled == Some(false) {
         if let Ok(store) = app.store("settings") {
-            store.set(crate::ai::builtin::SETTING_KEY, json!(false));
+            crate::trigger::policy::with_recording_keys_lock(|| {
+                store.set(crate::ai::builtin::SETTING_KEY, json!(false));
+            });
         }
     }
     let _save_guard = SETTINGS_SAVE_LOCK.lock().await;
     let store = app.store("settings").map_err(|e| e.to_string())?;
     // Polish switched off by a later action while this save waits stays off.
     let builtin_polish_at_start = store.get(crate::ai::builtin::SETTING_KEY);
+    // Only the action that changed the Polish switch writes it, so a save
+    // made from an older copy never switches Polish back on.
+    let polish_changed = changed_keys
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .any(|key| key == "builtin_polish_enabled");
 
     // Check if model, recording mode, onboarding, and pill indicator mode changed
     let old_model = store
@@ -958,7 +969,9 @@ pub async fn save_settings(
             store.set("polish_keep_words", json!(settings.polish_keep_words));
             settings_store::save_polish_context(store, settings.polish_context_enabled);
             if let Some(enabled) = settings.builtin_polish_enabled {
-                if !enabled || store.get(crate::ai::builtin::SETTING_KEY) == builtin_polish_at_start
+                if !enabled
+                    || (polish_changed
+                        && store.get(crate::ai::builtin::SETTING_KEY) == builtin_polish_at_start)
                 {
                     store.set(crate::ai::builtin::SETTING_KEY, json!(enabled));
                 }
