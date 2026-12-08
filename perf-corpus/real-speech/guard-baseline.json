@@ -1432,8 +1432,6 @@
         "pt/1843/parakeet:parakeet-tdt-0.6b-v3:changed_content",
         "pt/1843/whisper:large-v3-turbo:changed_content",
         "pt/1856/parakeet:nemotron-multilingual-1120ms:changed_content",
-        "pt/1873/parakeet:nemotron-multilingual-1120ms:changed_sentences",
-        "pt/1873/parakeet:parakeet-tdt-0.6b-v3:changed_sentences",
         "pt/1890/parakeet:nemotron-multilingual-1120ms:changed_content",
         "pt/1890/parakeet:parakeet-tdt-0.6b-v3:changed_content",
         "pt/1890/whisper:large-v3:changed_content",
@@ -1491,7 +1489,7 @@
         "pt/2003/parakeet:nemotron-multilingual-1120ms:changed_content",
         "pt/2003/parakeet:parakeet-tdt-0.6b-v3:changed_content"
       ],
-      "hit": 131,
+      "hit": 129,
       "of": 262
     },
     "language_full": {

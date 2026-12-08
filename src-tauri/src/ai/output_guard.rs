@@ -916,12 +916,13 @@ fn content_changed(
     let (before, after) = (spaced(input), spaced(output));
     let (said, written) = (WordIndex::new(&before), WordIndex::new(&after));
     // The parts of a command, flag or file name written as one word
-    // ("rm-rf", "notes_v2.md"), however short.
+    // ("rm-rf", "-rf", "notes_v2.md"), however short.
     let compound: BTreeSet<String> = input
         .split_whitespace()
         .filter(|word| {
             let chars: Vec<char> = word.chars().collect();
-            chars.windows(3).any(|w| {
+            let flag = chars.len() > 1 && chars[0] == '-' && chars[1].is_alphanumeric();
+            flag || chars.windows(3).any(|w| {
                 w[0].is_alphanumeric()
                     && matches!(w[1], '-' | '.' | '/' | '\\' | '_')
                     && w[2].is_alphanumeric()
@@ -950,6 +951,10 @@ fn content_changed(
     // The words that lead the new wording carry it however small ("no just
     // the brief recap" restricts it): only function words, hesitations and
     // cues may go before its first word that says something.
+    // Which said word survived where a word is said twice ("just send … no
+    // just the brief recap"); counts stand in when the texts are too long.
+    let kept: Option<BTreeSet<usize>> =
+        align(&before, &after).map(|pairs| pairs.into_iter().map(|(i, _)| i).collect());
     let new_wording = taken.iter().flat_map(|&m| {
         before[m + 1..]
             .iter()
@@ -975,7 +980,11 @@ fn content_changed(
         })
         .filter(|&i| !(wrote_digits && (number(&before[i]) || is_ordinal_word(&before[i]))))
         .chain(new_wording.filter(|&i| {
-            !passing(&before[i]) && tally(&after, &before[i]) < tally(&before, &before[i])
+            !passing(&before[i])
+                && kept.as_ref().map_or_else(
+                    || tally(&after, &before[i]) < tally(&before, &before[i]),
+                    |kept| !kept.contains(&i),
+                )
         }))
         .collect::<BTreeSet<usize>>()
         .into_iter()
@@ -1087,6 +1096,10 @@ enum Mark {
 /// is "(" or a dash after a space. A line break before a lowercase word,
 /// "3.5", "10:30", "1,000" and an abbreviation before a lowercase word or a
 /// number ("etc. of", "No. 42") are not marks.
+/// A spoken sentence end that names nothing else, which Polish may write as
+/// the mark when spoken punctuation left it as a word ("Friday period we").
+const DICTATED_ENDS: &[&str] = &["period", "punkt", "kropka"];
+
 /// Abbreviations a dot ends inside a sentence.
 const ABBREVIATIONS: &[&str] = &["etc", "vs", "approx", "cf", "usw", "bzw", "ca", "no", "nr"];
 
@@ -1120,7 +1133,16 @@ fn clauses(text: &str) -> Vec<(&str, Mark)> {
                 .is_some_and(|c| c.is_lowercase() || c.is_ascii_digit())
         };
         let list_item = || {
+            let broken = c == '\n'
+                || chars[n + 1..]
+                    .iter()
+                    .map(|&(_, c)| c)
+                    .take_while(|&c| c.is_whitespace() || closing(c))
+                    .any(|c| c == '\n');
             let mut rest = next();
+            if !broken {
+                return false;
+            }
             match rest.next() {
                 Some('-' | '*' | '\u{2022}') => true,
                 Some(digit) if digit.is_ascii_digit() => rest
@@ -1308,10 +1330,11 @@ const DETERMINERS: &str = "the a an this that these those my your his her our th
     der die das den dem des ein eine einen einem le la les un une el los las una il lo gli uno \
     o os as um uma het een";
 
-/// The most words a list item between two new pauses has ("the draft test"):
+/// The most words a list item between two new pauses has ("the final release
+/// candidate test"):
 /// a longer stretch is a clause ("In Berlin, das eine der größten Städte
 /// ist, gibt es …").
-const LIST_ITEM_WORDS: usize = 3;
+const LIST_ITEM_WORDS: usize = 5;
 
 /// The words that join the last item of a list: "X, Y and Z".
 const LIST_JOINS: &str = "and or und oder et ou y o e ed i oraz lub albo";
@@ -1326,8 +1349,8 @@ const LIST_JOINS: &str = "and or und oder et ou y o e ed i oraz lub albo";
 ///   another sentence (VOIC-34: real long takes broke this way inside runs of
 ///   56 and 57 words, so no length is safe, and one turned "suwerenne,
 ///   stabilne państwo" into two sentences, so a comma is no proof either).
-///   It is fine where the speaker corrected themselves, and at the very end
-///   of the text.
+///   It is fine where the speaker corrected themselves or said the end
+///   ("period", "Punkt"), and at the very end of the text.
 /// - A list whose new commas or colons cut a word from the noun phrase after
 ///   it regroups the items ("fix: the header", "review, the draft test, the
 ///   export"): a list (its last item, after the last new pause, is joined by
@@ -1420,8 +1443,9 @@ fn structure_changed(input: &str, output: &str) -> Option<OutputGuardReason> {
         let (Some(left), Some(right)) = written_at.around(j) else {
             continue;
         };
-        let corrected = (left + 1..right).any(|x| TAKES_BACK.contains(&before[x]));
-        if !said.marks[left..right].contains(&Mark::End) && !corrected {
+        let corrected = (left..=right).any(|x| TAKES_BACK.contains(&before[x]));
+        let dictated = (left + 1..right).any(|x| DICTATED_ENDS.contains(&before[x].as_str()));
+        if !said.marks[left..right].contains(&Mark::End) && !corrected && !dictated {
             return Some(OutputGuardReason::ChangedSentences);
         }
     }
@@ -1794,11 +1818,13 @@ mod tests {
             "pick them up on saturday if they are ready the assistant said",
             "send the report to anna then book the room for friday",
             "Send the report to Anna, then book the room for Friday.",
+            "Check the boiler. 2. Top it up.",
         ] {
             let output = input
                 .replacen(" if", ". If", 1)
                 .replacen(" then", ". Then", 1)
-                .replacen(",. Then", ". Then", 1);
+                .replacen(",. Then", ". Then", 1)
+                .replacen("boiler. 2.", "boiler 2.", 1);
             assert_eq!(
                 check(input, &output),
                 Err(OutputGuardReason::ChangedSentences),
@@ -1811,6 +1837,10 @@ mod tests {
                 "Meet on Tuesday, then call Ben.",
             ),
             ("thanks see you tomorrow", "Thanks, see you tomorrow."),
+            (
+                "we meet friday period we agreed",
+                "We meet Friday. We agreed.",
+            ),
             (
                 "shopping list rice lentils and onions",
                 "Shopping list:\n- Rice\n- Lentils\n- Onions",
@@ -1826,6 +1856,13 @@ mod tests {
             check(
                 "my tasks are review the draft test the export and update the notes",
                 "My tasks are review, the draft test, the export and update the notes.",
+            ),
+            Err(OutputGuardReason::ChangedSentences)
+        );
+        assert_eq!(
+            check(
+                "my tasks are review the final release candidate test the export and update the notes",
+                "My tasks are review, the final release candidate test, the export and update the notes.",
             ),
             Err(OutputGuardReason::ChangedSentences)
         );
@@ -1911,6 +1948,7 @@ mod tests {
                 "run rm-rf on the build folder",
                 "Run rm on the build folder.",
             ),
+            ("run -rf on the build folder", "Run on the build folder."),
             (
                 "just send the lengthy recap no just the brief recap",
                 "Just send the brief recap.",
@@ -1929,6 +1967,10 @@ mod tests {
             ),
             (
                 "send the lengthy recap no just the brief recap",
+                "Send just the brief recap.",
+            ),
+            (
+                "just send the lengthy recap no just the brief recap",
                 "Send just the brief recap.",
             ),
             (
