@@ -742,7 +742,9 @@ mod tests {
                 .append(true)
                 .open("steps")
                 .unwrap();
-            writeln!(steps, "{what}").unwrap();
+            // One write per line: the forced relaunch and restore append side
+            // by side, and a split write interleaves on Windows.
+            steps.write_all(format!("{what}\n").as_bytes()).unwrap();
         }
         fn steps() -> String {
             std::fs::read_to_string("steps").unwrap_or_default()
