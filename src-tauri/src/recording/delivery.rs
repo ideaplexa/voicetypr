@@ -89,7 +89,6 @@ async fn paste(
     };
     let started = Instant::now();
     let result = insert.await;
-    let ms = elapsed_ms(started);
     match result {
         Ok(true) => {
             log::debug!("Paste posted at cursor");
@@ -100,11 +99,17 @@ async fn paste(
                 in_note_app,
                 Instant::now(),
             );
-            Delivery::Pasted { posted: true, ms }
+            Delivery::Pasted {
+                posted: true,
+                ms: elapsed_ms(started),
+            }
         }
         Ok(false) => {
             log::info!("Paste not posted; text left on clipboard (Copied)");
-            Delivery::Pasted { posted: false, ms }
+            Delivery::Pasted {
+                posted: false,
+                ms: elapsed_ms(started),
+            }
         }
         Err(e) => {
             log::error!("Failed to insert text: {}", e);
@@ -120,7 +125,9 @@ async fn paste(
                     },
                 );
             }
-            Delivery::PasteFailed { ms }
+            Delivery::PasteFailed {
+                ms: elapsed_ms(started),
+            }
         }
     }
 }
@@ -144,7 +151,6 @@ async fn copy(
     };
     let started = Instant::now();
     let result = copy.await;
-    let ms = elapsed_ms(started);
     match result {
         Ok(_) => {
             log::debug!("Text copied to clipboard (auto-paste disabled)");
@@ -155,7 +161,9 @@ async fn copy(
                 generation,
                 polished,
             );
-            Delivery::Copied { ms }
+            Delivery::Copied {
+                ms: elapsed_ms(started),
+            }
         }
         Err(e) => {
             log::error!("Failed to copy text to clipboard: {}", e);
@@ -167,7 +175,9 @@ async fn copy(
                     crate::outcome::Outcome::Delivered(crate::outcome::Delivered::CopyFailed),
                 );
             }
-            Delivery::CopyFailed { ms }
+            Delivery::CopyFailed {
+                ms: elapsed_ms(started),
+            }
         }
     }
 }
