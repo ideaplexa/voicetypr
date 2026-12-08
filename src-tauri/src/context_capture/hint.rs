@@ -37,8 +37,8 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
         let hint = crate::writing::capture_active_app_context();
         let state = app.state::<crate::state::AppState>();
         state.pending_start.with_active(&state, generation, || {
+            crate::insertion::send::pin_take(generation, enter_rules);
             if let Some(hint) = hint {
-                crate::insertion::send::pin_take(generation, &hint, enter_rules);
                 crate::insertion::agent_note::pin_take(generation, &hint, note_at_start);
                 state.set_recording_app_context_for(
                     crate::recording::take::TakeId::new(generation),

@@ -897,20 +897,35 @@ mod tests {
     mod send_on_stop {
         use super::super::note_queued_stop;
         use crate::insertion::send::{
-            for_take, mark_send_take, pin_take, SendRequest, SendSkipped,
+            for_take_with, mark_send_take, pin_take, SendRequest, SendSkipped,
         };
         use crate::recording::start_source::StartSource::{Hotkey, SendHotkey};
         use crate::writing::ContextHint;
 
-        fn take(generation: u64, app: &str, started_by_send: bool) {
+        fn lifecycle() -> std::sync::MutexGuard<'static, ()> {
+            crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// A take that started in `app`.
+        fn take(app: &str, started_by_send: bool) -> u64 {
+            let generation = crate::recording::queue::test_take().generation();
             let hint = ContextHint {
                 app_name: Some(app.into()),
                 ..ContextHint::default()
             };
-            pin_take(generation, &hint, vec![]);
+            crate::recording::queue::set_hint(generation, hint);
+            pin_take(generation, vec![]);
             if started_by_send {
                 mark_send_take(generation);
             }
+            generation
+        }
+
+        /// What the take asks for, with nothing known in front.
+        fn for_take(generation: u64) -> SendRequest {
+            for_take_with(generation, || None)
         }
 
         fn enter(app: &str) -> SendRequest {
@@ -921,52 +936,62 @@ mod tests {
 
         #[test]
         fn started_and_stopped_with_the_normal_shortcut_never_sends() {
-            take(9_301, "Slack", false);
-            note_queued_stop(Some(Hotkey), 9_301);
-            assert_eq!(for_take(9_301), SendRequest::Never);
+            let _lifecycle = lifecycle();
+            let slack = take("Slack", false);
+            note_queued_stop(Some(Hotkey), slack);
+            assert_eq!(for_take(slack), SendRequest::Never);
         }
 
         #[test]
         fn started_normally_and_stopped_with_send_sends() {
-            take(9_302, "Slack", false);
-            note_queued_stop(Some(SendHotkey), 9_302);
-            assert_eq!(for_take(9_302), enter("Slack"));
+            let _lifecycle = lifecycle();
+            let slack = take("Slack", false);
+            note_queued_stop(Some(SendHotkey), slack);
+            assert_eq!(for_take(slack), enter("Slack"));
         }
 
         #[test]
         fn started_with_send_and_stopped_normally_still_sends() {
-            take(9_303, "Slack", true);
-            note_queued_stop(Some(Hotkey), 9_303);
-            assert_eq!(for_take(9_303), enter("Slack"));
+            let _lifecycle = lifecycle();
+            let slack = take("Slack", true);
+            note_queued_stop(Some(Hotkey), slack);
+            assert_eq!(for_take(slack), enter("Slack"));
         }
 
         #[test]
         fn started_and_stopped_with_send_sends_once() {
-            take(9_304, "Slack", true);
-            note_queued_stop(Some(SendHotkey), 9_304);
-            assert_eq!(for_take(9_304), enter("Slack"));
-            assert_eq!(for_take(9_304), SendRequest::Never);
+            let _lifecycle = lifecycle();
+            let slack = take("Slack", true);
+            note_queued_stop(Some(SendHotkey), slack);
+            assert_eq!(for_take(slack), enter("Slack"));
+            assert_eq!(for_take(slack), SendRequest::Never);
         }
 
         #[test]
         fn a_send_stop_keeps_the_terminal_and_unknown_app_refusals() {
-            take(9_305, "Terminal", false);
-            note_queued_stop(Some(SendHotkey), 9_305);
-            assert_eq!(for_take(9_305), SendRequest::Refused(SendSkipped::Terminal));
-            note_queued_stop(Some(SendHotkey), 9_306);
+            let _lifecycle = lifecycle();
+            let terminal = take("Terminal", false);
+            note_queued_stop(Some(SendHotkey), terminal);
             assert_eq!(
-                for_take(9_306),
+                for_take(terminal),
+                SendRequest::Refused(SendSkipped::Terminal)
+            );
+            let unknown = crate::recording::queue::test_take().generation();
+            note_queued_stop(Some(SendHotkey), unknown);
+            assert_eq!(
+                for_take(unknown),
                 SendRequest::Refused(SendSkipped::UnknownApp)
             );
         }
 
         #[test]
         fn a_send_stop_marks_only_the_take_it_stops() {
-            take(9_307, "Slack", false);
-            take(9_308, "Slack", false);
-            note_queued_stop(Some(SendHotkey), 9_308);
-            assert_eq!(for_take(9_307), SendRequest::Never);
-            assert_eq!(for_take(9_308), enter("Slack"));
+            let _lifecycle = lifecycle();
+            let first = take("Slack", false);
+            let second = take("Slack", false);
+            note_queued_stop(Some(SendHotkey), second);
+            assert_eq!(for_take(first), SendRequest::Never);
+            assert_eq!(for_take(second), enter("Slack"));
         }
     }
 

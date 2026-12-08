@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use active_win_pos_rs::get_active_window;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 use tauri_plugin_store::StoreExt;
 
 use crate::ai::error::{persisted_message, AiProviderError};
@@ -239,25 +239,43 @@ fn read_pipeline_config_inputs(app: &AppHandle) -> Result<PipelineConfigInputs, 
     })
 }
 
-/// Only a take has a destination app: the one pinned when it started. A file,
-/// CLI or History job has none, whatever happens to be in front.
-fn destination_app(
-    take: Option<TakeId>,
-    pinned: impl FnOnce(TakeId) -> Option<ContextHint>,
+/// Which app a take is for: the app pinned on its queue record at start, read
+/// without consuming it. A take whose pin never landed (the lookup was busy or
+/// failed, or Secure Input was on) is for the app in front, where its text
+/// lands. Its stop decision, Polishing state, writing style, Polish and Enter
+/// all ask here, so they cannot disagree.
+pub(crate) fn take_app(
+    take: TakeId,
+    in_front: impl FnOnce() -> Option<ContextHint>,
 ) -> Option<ContextHint> {
-    take.and_then(pinned)
+    crate::recording::queue::hint(take.generation()).or_else(in_front)
 }
 
-/// The app a job belongs to. A take's is the app pinned on its queue record at
-/// start, read without consuming it; a take whose pin never landed (the lookup
-/// was busy or failed) falls back to the app in front, as before pins existed.
-/// A file job has none and never asks what is in front.
+/// The app a job belongs to: a take's [`take_app`]. A file, CLI or History job
+/// has none and never asks what is in front.
 fn job_app(
     take: Option<TakeId>,
     in_front: impl FnOnce() -> Option<ContextHint>,
 ) -> Option<ContextHint> {
-    let take = take?;
-    crate::recording::queue::hint(take.generation()).or_else(in_front)
+    take.and_then(|take| take_app(take, in_front))
+}
+
+/// A job's app and the writing config it shapes.
+fn app_and_config(
+    take: Option<TakeId>,
+    in_front: impl FnOnce() -> Option<ContextHint>,
+    settings: &WritingSettings,
+    inputs: PipelineConfigInputs,
+) -> (Option<ContextHint>, EffectiveConfig) {
+    let app = job_app(take, in_front);
+    let config = resolve_pipeline_config(
+        settings,
+        inputs.global_preset,
+        inputs.final_text_language,
+        app.as_ref(),
+        inputs.ai_state,
+    );
+    (app, config)
 }
 
 fn config_for_job(
@@ -266,13 +284,7 @@ fn config_for_job(
     settings: &WritingSettings,
     inputs: PipelineConfigInputs,
 ) -> EffectiveConfig {
-    resolve_pipeline_config(
-        settings,
-        inputs.global_preset,
-        inputs.final_text_language,
-        job_app(take, in_front).as_ref(),
-        inputs.ai_state,
-    )
+    app_and_config(take, in_front, settings, inputs).1
 }
 
 /// The writing config for a take (shaped by its start app) or a file job (no app).
@@ -660,17 +672,8 @@ async fn process_transcription_with_options(
     let settings = load_writing_settings(&app).map_err(WritingError::Config)?;
     let inputs = read_pipeline_config_inputs(&app).map_err(WritingError::Config)?;
     let ai_enabled = inputs.ai_state.stored_ai_enabled || inputs.ai_state.builtin_polish;
-    let mut active_app = destination_app(take, |take| {
-        app.try_state::<crate::state::AppState>()
-            .and_then(|state| state.take_recording_app_context_for(take))
-    });
-    let pipeline_config = resolve_pipeline_config(
-        &settings,
-        inputs.global_preset,
-        inputs.final_text_language,
-        active_app.as_ref(),
-        inputs.ai_state,
-    );
+    let (mut active_app, pipeline_config) =
+        app_and_config(take, capture_active_app_context, &settings, inputs);
     // Stamp resolved category for transparency (history badge).
     if let Some(hint) = &mut active_app {
         hint.category = pipeline_config.category_hint;
@@ -1932,21 +1935,24 @@ mod tests {
     #[test]
     fn a_file_job_has_no_destination_app_and_reads_no_pin() {
         assert_eq!(
-            destination_app(None, |_| panic!("a file job must not read any app")),
+            job_app(None, || panic!("a file job must not read any app")),
             None
         );
     }
 
     #[test]
     fn a_take_uses_the_app_pinned_at_its_start() {
+        let _lifecycle = crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let slack = ContextHint {
             app_name: Some("Slack".into()),
             ..ContextHint::default()
         };
-        let take = TakeId::new(7);
-        let found = destination_app(Some(take), |asked| {
-            assert_eq!(asked, take);
-            Some(slack.clone())
+        let take = crate::recording::queue::test_take();
+        crate::recording::queue::set_hint(take.generation(), slack.clone());
+        let found = job_app(Some(take), || {
+            panic!("a pinned take must not read the app in front")
         });
         assert_eq!(found, Some(slack));
     }
@@ -2073,6 +2079,45 @@ mod tests {
             );
             assert!(!config.personal_dictation());
             assert_eq!(config.category_hint, None);
+        }
+
+        #[test]
+        fn a_take_with_no_pin_is_written_in_the_style_of_the_app_in_front() {
+            let _lifecycle = lifecycle();
+            let settings = WritingSettings {
+                app_formatting_rules: vec![rule("slack", EnhancementPreset::PersonalDictation)],
+                ..WritingSettings::default()
+            };
+            let unpinned = crate::recording::queue::test_take();
+            let (app, config) = app_and_config(
+                Some(unpinned),
+                || Some(hint("Slack")),
+                &settings,
+                inputs(EnhancementPreset::Writing),
+            );
+            assert_eq!(app, Some(hint("Slack")));
+            assert_eq!(config.preset, EnhancementPreset::PersonalDictation);
+        }
+
+        #[test]
+        fn a_take_with_a_pin_never_reads_the_app_in_front() {
+            let _lifecycle = lifecycle();
+            let settings = WritingSettings {
+                app_formatting_rules: vec![rule("slack", EnhancementPreset::PersonalDictation)],
+                ..WritingSettings::default()
+            };
+            let take = started_in("Slack");
+            // Every writing run of a take (one per speaker) gets its start app.
+            for _ in 0..2 {
+                let (app, config) = app_and_config(
+                    Some(take),
+                    || panic!("a pinned take must not read the app in front"),
+                    &settings,
+                    inputs(EnhancementPreset::Writing),
+                );
+                assert_eq!(app, Some(hint("Slack")));
+                assert_eq!(config.preset, EnhancementPreset::PersonalDictation);
+            }
         }
 
         #[test]
