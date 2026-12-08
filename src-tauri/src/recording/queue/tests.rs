@@ -177,8 +177,9 @@ fn cancelling_a_waiting_take_lets_the_takes_behind_it_go_on() {
             .collect::<Vec<_>>(),
         [3]
     );
-    // A take already pasting cannot be cancelled into a half-delivered state.
+    // A take whose paste is being posted cannot be cancelled into a half-delivered state.
     queue.set_phase(3, Phase::Delivering);
+    assert_eq!(queue.commit(3, false, Verdict::Paste, 4), Commit::Paste);
     assert!(queue.cancel(9, 3).is_none());
 }
 
@@ -443,6 +444,13 @@ async fn a_waiting_takes_audio_is_in_the_kept_index_until_it_is_cancelled() {
         "never a path"
     );
     assert!(audio.exists(), "the take still reads its own file");
+    let held = settles_within(async {
+        while with_record(newer, |r| r.waiting.is_none()).unwrap_or(true) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(held.is_some(), "the take holds its entry while it waits");
     assert!(cancel(app.handle(), newer));
     assert!(!index.exists(), "a cancelled take is never recovered");
     assert!(!index.with_extension("wav").exists());
