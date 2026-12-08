@@ -421,12 +421,13 @@ impl WindowManager {
     }
 
     /// Hide the pill window (don't close it) with retry logic
-    pub async fn hide_pill_window(&self) -> Result<(), String> {
+    /// Hide the pill: `true` only when a shown pill was hidden by this call.
+    pub async fn hide_pill_window(&self) -> Result<bool, String> {
         if crate::commands::pill_feedback::pill_mode(&self.app_handle) == "never" {
             crate::commands::pill_feedback::release_feedback_ownership();
         }
         if crate::commands::pill_feedback::feedback_owned() {
-            return Ok(());
+            return Ok(false);
         }
         crate::pill::hit_test::stop(&self.app_handle);
         const MAX_RETRIES: u32 = 3;
@@ -452,13 +453,14 @@ impl WindowManager {
                         *pill_guard = None;
                         log::debug!("Pill window reference is stale during hide, cleared");
                     }
-                    return Ok(());
+                    return Ok(false);
                 }
 
+                let shown = crate::pill::native::is_shown(&window);
                 match crate::pill::native::hide(&window) {
                     Ok(_) => {
                         log::info!("Pill window hidden");
-                        return Ok(());
+                        return Ok(shown);
                     }
                     Err(e) => {
                         // Check if error is because window was closed
@@ -468,7 +470,7 @@ impl WindowManager {
                                 *pill_guard = None;
                                 log::debug!("Pill window was closed during hide attempt");
                             }
-                            return Ok(());
+                            return Ok(false);
                         }
 
                         if attempt < MAX_RETRIES {
@@ -489,11 +491,11 @@ impl WindowManager {
                 }
             } else {
                 // No window to hide
-                return Ok(());
+                return Ok(false);
             }
         }
 
-        Ok(())
+        Ok(false)
     }
 
     /// Close the pill window (actually destroy it)

@@ -3403,10 +3403,10 @@ mod tests {
 
     #[test]
     fn delivery_waits_for_focus_only_after_the_pill_hid() {
-        assert_eq!(focus_settle_after_hide(false), None);
+        assert_eq!(super::focus_settle_after_hide(false), None);
         assert_eq!(
-            focus_settle_after_hide(true),
-            Some(Duration::from_millis(20))
+            super::focus_settle_after_hide(true),
+            Some(std::time::Duration::from_millis(20))
         );
     }
 
@@ -7328,9 +7328,8 @@ pub(crate) async fn stop_take(
                         && !(should_deliver && crate::commands::pill_feedback::keep_visible_for_terminal(&app_for_process))
                     {
                         if let Some(window_manager) = app_state.get_window_manager() {
-                            let was_visible = window_manager.is_pill_visible();
                             match window_manager.hide_pill_window().await {
-                                Ok(_) => pill_hidden = was_visible && !window_manager.is_pill_visible(),
+                                Ok(hidden) => pill_hidden = hidden,
                                 Err(e) => log::error!("Failed to hide pill window: {}", e),
                             }
                         } else {
@@ -7401,7 +7400,7 @@ pub(crate) async fn stop_take(
                         }
                         Delivery::Held => (true, DictationPaste::Skipped, None),
                         Delivery::Pasted { posted, ms } => (true, if posted { DictationPaste::Succeeded } else { DictationPaste::Failed }, Some(("auto_paste", ms))),
-                        Delivery::NoPermission { ms } | Delivery::PasteFailed { ms, .. } => (false, DictationPaste::Failed, Some(("auto_paste", ms))),
+                        Delivery::NoPermission { ms } | Delivery::PasteFailed { ms } => (false, DictationPaste::Failed, Some(("auto_paste", ms))),
                         Delivery::Copied { ms } => (true, DictationPaste::Skipped, Some(("clipboard", ms))),
                         Delivery::CopyFailed { ms } => (false, DictationPaste::Skipped, Some(("clipboard", ms))),
                     };

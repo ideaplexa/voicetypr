@@ -270,15 +270,11 @@ fn golden() -> Vec<(Outcome, Vec<(&'static str, Value)>)> {
             notice("text_lost"),
         ),
         (
-            Outcome::Delivered(Delivered::PasteFailed(Fallback::InHistory)),
+            Outcome::Delivered(Delivered::PasteFailed { in_history: true }),
             notice("paste_failed"),
         ),
         (
-            Outcome::Delivered(Delivered::PasteFailed(Fallback::OnClipboard)),
-            notice("paste_copied"),
-        ),
-        (
-            Outcome::Delivered(Delivered::PasteFailed(Fallback::Lost)),
+            Outcome::Delivered(Delivered::PasteFailed { in_history: false }),
             notice("text_lost"),
         ),
         (

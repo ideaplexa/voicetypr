@@ -153,18 +153,14 @@ fn notify_when_pill_is_off<R: tauri::Runtime>(
             "Copy your transcription from History in Voicetypr.",
             None,
         ),
-        Outcome::Delivered(Delivered::PasteFailed(Fallback::InHistory)) => (
+        Outcome::Delivered(Delivered::PasteFailed { in_history: true }) => (
             "Couldn't paste",
             "Copy your transcription from History in Voicetypr.",
             None,
         ),
-        Outcome::Delivered(Delivered::PasteFailed(Fallback::OnClipboard)) => (
-            "Couldn't paste",
-            "Your transcription is on the clipboard. Paste it yourself.",
-            None,
-        ),
         Outcome::Delivered(
-            Delivered::CopyFailed { in_history: false } | Delivered::PasteFailed(Fallback::Lost),
+            Delivered::CopyFailed { in_history: false }
+            | Delivered::PasteFailed { in_history: false },
         ) => (
             "Your words were not saved",
             "Voicetypr could not paste, copy or save them. Please dictate again.",
@@ -411,12 +407,10 @@ fn notice_kind(outcome: &Outcome) -> Option<NoticeKind> {
             retry_from_history: false,
         }) => NoticeKind::TranscriptionFailed,
         Outcome::Delivered(Delivered::CopyFailed { in_history: true }) => NoticeKind::CopyFailed,
-        Outcome::Delivered(Delivered::PasteFailed(Fallback::InHistory)) => NoticeKind::PasteFailed,
-        Outcome::Delivered(Delivered::PasteFailed(Fallback::OnClipboard)) => {
-            NoticeKind::PasteCopied
-        }
+        Outcome::Delivered(Delivered::PasteFailed { in_history: true }) => NoticeKind::PasteFailed,
         Outcome::Delivered(
-            Delivered::CopyFailed { in_history: false } | Delivered::PasteFailed(Fallback::Lost),
+            Delivered::CopyFailed { in_history: false }
+            | Delivered::PasteFailed { in_history: false },
         ) => NoticeKind::TextLost,
         Outcome::Changed(Changed::PolishOn) => NoticeKind::PolishOn,
         Outcome::Changed(Changed::PolishOff) => NoticeKind::PolishOff,

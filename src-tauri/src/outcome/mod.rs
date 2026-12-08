@@ -149,17 +149,9 @@ pub enum Delivered {
     },
     /// The clipboard copy itself failed; \`in_history\` once History has the text.
     CopyFailed { in_history: bool },
-    /// The text was not pasted for a reason other than Accessibility.
-    PasteFailed(Fallback),
-}
-
-/// Where the text of a failed delivery can still be found.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Fallback {
-    OnClipboard,
-    InHistory,
-    /// Neither the clipboard nor History has it.
-    Lost,
+    /// The text was not pasted for a reason other than Accessibility;
+    /// `in_history` once History has the text.
+    PasteFailed { in_history: bool },
 }
 
 /// Why a take's text waits on a Paste here card instead of being pasted.

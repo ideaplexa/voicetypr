@@ -117,7 +117,7 @@ export const noticeCopy = {
   shortcuts_retired:'Formatting-mode shortcuts were retired', long_silence:'Still listening…',
   silence_stopped:'Stopped after 5 min of silence · using the audio we got', silence_discarded:'Stopped after 5 min of silence · no audio captured',
   recording_failed:'Recording failed', copy_failed:"Couldn't copy · copy it from History", paste_failed:"Couldn't paste · copy it from History",
-  paste_copied:"Couldn't paste · it's on your clipboard", text_lost:"Your words weren't saved · dictate again",
+  text_lost:"Your words weren't saved · dictate again",
   transcription_failed:'Transcription failed · try again', history_retry:'Transcription failed · retry from History',
   shortcut_throttled:'Hold on…', no_speech:'No speech heard',
   secure_input:'Secure Input is on',

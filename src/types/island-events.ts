@@ -55,7 +55,7 @@ export type IslandNavigateAction = "open_models" | "open_cloud_keys" | "choose_m
 export interface IslandNotice {
   kind: 'finishing' | 'polish_on' | 'polish_off' | 'polish_setup' | 'shortcuts_retired'
     | 'long_silence' | 'silence_stopped' | 'silence_discarded' | 'recording_failed'
-    | 'copy_failed' | 'paste_failed' | 'paste_copied' | 'text_lost' | 'transcription_failed' | 'history_retry'
+    | 'copy_failed' | 'paste_failed' | 'text_lost' | 'transcription_failed' | 'history_retry'
     | 'shortcut_throttled' | 'no_speech' | 'secure_input'
     | 'nothing_in_history' | 'copy_last_failed' | 'paste_last_failed' | 'paste_last_copied' | 'cancel_failed'
     | 'polish_toggle_failed' | 'open_dashboard_failed';
