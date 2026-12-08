@@ -63,7 +63,7 @@ pub async fn keyring_set(app: AppHandle, key: String, value: String) -> Result<(
     if key.starts_with("stt_api_key_") {
         crate::menu::runtime::refresh(&app);
     }
-    log::info!("Saved to secure store: {}", key);
+    log::info!("Saved a value to secure store");
     Ok(())
 }
 
@@ -92,7 +92,7 @@ pub async fn keyring_delete(app: AppHandle, key: String) -> Result<(), String> {
     if key.starts_with("stt_api_key_") {
         crate::menu::runtime::refresh(&app);
     }
-    log::info!("Deleted from secure store: {}", key);
+    log::info!("Deleted a value from secure store");
     Ok(())
 }
 

@@ -1,5 +1,5 @@
 name: GGML CPU baseline
-description: Pin the existing non-native whisper-rs-sys CPU baseline for Windows and Intel builds.
+description: Pin the existing non-native whisper-rs-sys CPU baseline for Windows and Intel builds, and optimise whisper.cpp on Windows.
 
 runs:
   using: composite
@@ -21,3 +21,16 @@ runs:
         GGML_AVX512_VNNI=OFF
         GGML_AVX512_BF16=OFF
         GGML_ENV
+
+    # cmake-rs rewrites CMAKE_<LANG>_FLAGS_RELEASE for the Visual Studio generator and
+    # drops every /O flag, so whisper.cpp was built at /Od without NDEBUG. whisper-rs-sys
+    # forwards CMAKE_* as -D; the CRT (-MT/-MD), /utf-8 and -nologo still come from
+    # CMAKE_<LANG>_FLAGS. scripts/check-whisper-release-flags.sh enforces the result.
+    - name: Optimise whisper.cpp Release on Windows
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        cat <<'MSVC_ENV' >> "$GITHUB_ENV"
+        CMAKE_C_FLAGS_RELEASE=/O2 /Ob2 /DNDEBUG
+        CMAKE_CXX_FLAGS_RELEASE=/O2 /Ob2 /DNDEBUG
+        MSVC_ENV

@@ -42,7 +42,7 @@ pub(crate) fn language_for_source<R: Runtime>(
         .unwrap_or_else(|| crate::whisper::languages::validate_language(Some(language)).to_string())
 }
 
-async fn is_remote<R: Runtime>(app: &AppHandle<R>) -> bool {
+pub(crate) async fn is_remote<R: Runtime>(app: &AppHandle<R>) -> bool {
     match app.try_state::<Mutex<RemoteSettings>>() {
         Some(state) => state.lock().await.get_active_connection().is_some(),
         None => false,
@@ -80,6 +80,12 @@ pub struct LanguageStatus {
     pub supported: Option<Vec<String>>,
     /// The selected source's name, as the Transcription page lists it.
     pub source_label: String,
+    /// On this device with nothing ready that honours the choice: the model the
+    /// router picks for the language, to download.
+    pub download: Option<LanguageAlternative>,
+    /// On this device with nothing ready that honours the choice, and no model
+    /// the router would pick for the language here either.
+    pub no_local_model: bool,
 }
 
 /// Picks among ready sources in the order of measured accuracy on real speech
@@ -209,6 +215,8 @@ pub async fn get_language_status(app: AppHandle) -> Result<LanguageStatus, Strin
             alternative: None,
             supported,
             source_label,
+            download: None,
+            no_local_model: false,
         });
     }
     let ready: Vec<(String, String, String, u8)> = local
@@ -231,11 +239,46 @@ pub async fn get_language_status(app: AppHandle) -> Result<LanguageStatus, Strin
         .collect();
     let on_device = !remote && matches!(engine, "whisper" | "parakeet");
     let alternative = best_alternative(resolution.requested(), on_device, &cloud_with_key, &ready);
+    let routed = if on_device && alternative.is_none() {
+        let requested = resolution.requested();
+        let spoken = super::settings::normalize_spoken_languages(
+            settings.spoken_languages.clone(),
+            requested,
+        );
+        Some(
+            crate::recognition::route_now(&app, requested, &spoken)
+                .await
+                .best,
+        )
+    } else {
+        None
+    };
+    let no_local_model = matches!(routed, Some(None));
+    // Only a model that is not here yet, and never the selected one.
+    let to_download = match routed.flatten() {
+        Some(choice)
+            if choice.model != settings.current_model
+                && !crate::recognition::is_downloaded(&app, choice.model).await =>
+        {
+            Some(choice)
+        }
+        _ => None,
+    };
+    let download = match to_download {
+        Some(choice) => Some(LanguageAlternative {
+            engine: choice.engine.to_string(),
+            model: choice.model.to_string(),
+            label: super::engine_switch::label(&app, choice.engine, choice.model).await,
+        }),
+        None => None,
+    };
     Ok(LanguageStatus {
         resolution,
         alternative,
         supported,
         source_label,
+        download,
+        no_local_model,
     })
 }
 

@@ -103,11 +103,31 @@ fn ensure_trailing_sentence_space(text: &str) -> String {
     format!("{} ", without_trailing_spaces)
 }
 
+/// An insert error that a missing Accessibility permission explains.
+pub(crate) fn needs_accessibility(error: &str) -> bool {
+    error.contains("accessibility") || error.contains("permission")
+}
+
 #[tauri::command]
 pub async fn insert_text(app: tauri::AppHandle, text: String) -> Result<(), String> {
-    insert_text_with_generation(app, text, None, false, SendRequest::Never)
-        .await
-        .map(|_| ())
+    paste_outside_take(app, text).await.map(|_| ())
+}
+
+/// Paste text that belongs to no take: `true` when the paste was posted,
+/// `false` when the text was left on the clipboard instead.
+pub(crate) async fn paste_outside_take(
+    app: tauri::AppHandle,
+    text: String,
+) -> Result<bool, String> {
+    insert_text_with_generation(app, text, None, false, SendRequest::Never).await
+}
+
+/// True when the paste was posted, false when the text was left on the clipboard.
+pub(crate) async fn insert_text_posted(
+    app: tauri::AppHandle,
+    text: String,
+) -> Result<bool, String> {
+    insert_text_with_generation(app, text, None, false, SendRequest::Never).await
 }
 
 /// True when the paste was posted, false when the text was left on the
@@ -236,8 +256,9 @@ pub(crate) async fn copy_dictation_text_to_clipboard(
         let state = app.state::<crate::AppState>();
         let mut clipboard = Clipboard::new().map_err(|_| "Clipboard unavailable".to_string())?;
         let current = || {
+            // This take's own token: a newer take's cancel never discards it.
             if crate::commands::audio::delivery_aborted(
-                state.is_cancellation_requested(),
+                state.cancellation_for(generation).is_cancelled(),
                 generation,
             ) {
                 Err("Dictation discarded".to_string())
@@ -424,7 +445,9 @@ fn insert_via_clipboard(
     let current = || {
         if let (Some(app), Some(generation)) = (&check_app, dictation_generation) {
             if crate::commands::audio::delivery_aborted(
-                app.state::<crate::AppState>().is_cancellation_requested(),
+                app.state::<crate::AppState>()
+                    .cancellation_for(generation)
+                    .is_cancelled(),
                 generation,
             ) {
                 return Err("Dictation discarded".to_string());

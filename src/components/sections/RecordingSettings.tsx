@@ -4,7 +4,11 @@ import { AudioFeedbackCard, AudioFeedbackDetailRows } from "./recording/AudioFee
 import { CaptureControlsCard } from "./recording/CaptureControlsCard";
 import { RecordingGuideDialog } from "./recording/RecordingGuideDialog";
 import { RecordingIndicatorCard } from "./recording/RecordingIndicatorCard";
-import { TranscriptHandlingCard, PauseMediaRow } from "./recording/TranscriptHandlingCard";
+import {
+  CliDictationRow,
+  PauseMediaRow,
+  TranscriptHandlingCard,
+} from "./recording/TranscriptHandlingCard";
 
 export function RecordingSettings() {
   const { settings } = useSettings();
@@ -25,6 +29,7 @@ export function RecordingSettings() {
       <SettingsCard title="More">
         <PauseMediaRow />
         <AudioFeedbackDetailRows />
+        <CliDictationRow />
       </SettingsCard>
     </SettingsPage>
   );

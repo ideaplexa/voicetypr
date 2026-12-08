@@ -6,8 +6,8 @@
 //! measured choice; every other case keeps the order today's auto-select uses,
 //! marked `Unproven`, so no default changes without a measurement.
 //!
-//! Nothing calls `route` yet: the "languages you speak" setting wires it in.
-#![allow(dead_code)]
+//! Callers: auto-select when nothing is selected, and the engine switch when the
+//! user picks a dictation language the selected model can't do.
 
 use std::collections::BTreeSet;
 
@@ -19,13 +19,12 @@ pub enum Machine {
     Other,
 }
 
-/// Whether Whisper runs on a graphics card. The caller folds the user's
-/// acceleration setting in: "cpu" is `None`, "gpu" is `Usable`.
+/// Whether Whisper runs on a graphics card: `Usable` only once the GPU sidecar
+/// has run on this PC and acceleration is not set to CPU.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gpu {
     Usable,
     None,
-    Unknown,
 }
 
 pub struct Facts<'a> {
@@ -61,6 +60,8 @@ pub enum Reason {
     MoreAccurateOnShortTakes,
     /// Usable now without a download.
     AlreadyDownloaded,
+    /// Slower than real time on this PC: listed, never chosen.
+    TooSlowHere,
     /// Listed for the user to pick.
     Alternative,
 }
@@ -97,6 +98,32 @@ const FLEURS_EN_V2: &str = "VOIC-25 FLEURS English with Parakeet V2, 7 Dec 2026"
 const V3: &str = "parakeet-tdt-0.6b-v3";
 const V2: &str = "parakeet-tdt-0.6b-v2";
 const TURBO: &str = "large-v3-turbo";
+const LARGE_V3: &str = "large-v3";
+/// Provisional: measured on a build whose whisper.cpp was compiled without
+/// optimisation (MOI-1322); every Windows row is re-measured on the fixed build.
+const WINDOWS_LAPTOP: &str =
+    "VOIC-25 Windows laptop FLEURS, 7 Dec 2026, provisional: unoptimised whisper.cpp (MOI-1322)";
+
+/// Windows x64 with Parakeet on the CPU and a proven GPU: per language, the
+/// measured order (Ryzen 7 5825U, Radeon iGPU). Turbo on the GPU is about half
+/// Parakeet V3's error rate on these short clips; Parakeet V3 on the CPU is six
+/// to seven times faster. The long-take rule keeps Parakeet V3 first.
+const WINDOWS_GPU_MEASURED: &[(&str, &[&str], Reason, &str)] = &[
+    ("en", &[TURBO, V3], Reason::MostAccurate, WINDOWS_LAPTOP),
+    ("de", &[TURBO, V3], Reason::MostAccurate, WINDOWS_LAPTOP),
+    ("es", &[TURBO, V3], Reason::MostAccurate, WINDOWS_LAPTOP),
+    ("pl", &[TURBO, V3], Reason::MostAccurate, WINDOWS_LAPTOP),
+];
+
+/// Whisper models slower than real time when they run on the CPU on Windows:
+/// Turbo did not finish 10 s of speech in 180 s on an 8-core Zen 3, and Large v3
+/// runs Turbo's encoder with a larger decoder. Provisional, like WINDOWS_LAPTOP:
+/// measured before the MOI-1322 optimisation fix.
+fn too_slow(machine: Machine, engine: &str, model: &str) -> bool {
+    matches!(machine, Machine::WindowsX64 { gpu: Gpu::None, .. })
+        && engine == "whisper"
+        && matches!(model, TURBO | LARGE_V3)
+}
 
 /// Apple Silicon: per language, the measured order and why the first wins.
 /// Turbo and Parakeet V3 are within the 1.5 s stop-to-text limit; Large v3 is not.
@@ -120,7 +147,7 @@ const APPLE_SILICON_MEASURED: &[(&str, &[&str], Reason, &str)] = &[
 /// (name, recommended, speed_score, accuracy_score, size).
 const WHISPER: &[(&str, bool, u8, u8, u64)] = &[
     ("base.en", false, 8, 5, 147_964_211),
-    ("large-v3", true, 2, 9, 3_095_033_483),
+    (LARGE_V3, true, 2, 9, 3_095_033_483),
     (TURBO, true, 7, 9, 1_624_555_275),
     ("small.en", false, 7, 6, 487_614_201),
 ];
@@ -194,14 +221,29 @@ fn todays_order(machine: Machine) -> Vec<(&'static str, &'static str)> {
 
 pub fn route(facts: &Facts) -> Route {
     let language = facts.language;
-    let local: Vec<_> = todays_order(facts.machine)
+    let (local, slow): (Vec<_>, Vec<_>) = todays_order(facts.machine)
         .into_iter()
         .filter(|(engine, model)| speaks(engine, model, language))
-        .collect();
-    let measured = APPLE_SILICON_MEASURED
+        .partition(|(engine, model)| !too_slow(facts.machine, engine, model));
+    let table = match facts.machine {
+        Machine::MacAppleSilicon => APPLE_SILICON_MEASURED,
+        Machine::WindowsX64 {
+            gpu: Gpu::Usable,
+            parakeet_cpu: true,
+        } => WINDOWS_GPU_MEASURED,
+        _ => &[],
+    };
+    let measured = table.iter().find(|(code, ..)| *code == language);
+    // On the CPU only Parakeet keeps up on Windows; measured on the same laptop.
+    let windows_cpu_measured = matches!(
+        facts.machine,
+        Machine::WindowsX64 {
+            gpu: Gpu::None,
+            parakeet_cpu: true,
+        }
+    ) && WINDOWS_GPU_MEASURED
         .iter()
-        .find(|(code, ..)| *code == language)
-        .filter(|_| facts.machine == Machine::MacAppleSilicon);
+        .any(|(code, ..)| *code == language);
 
     // The measured order first, then today's order for the rest.
     let mut ordered = local.clone();
@@ -227,6 +269,8 @@ pub fn route(facts: &Facts) -> Route {
             (Reason::CoversAllYourLanguages, Evidence::OnlyOption)
         } else if let Some((_, _, reason, source)) = measured {
             (*reason, Evidence::Measured(source))
+        } else if windows_cpu_measured && engine == "parakeet" {
+            (Reason::OnlyOption, Evidence::Measured(WINDOWS_LAPTOP))
         } else if facts.machine == Machine::MacAppleSilicon && (engine, model) == ("whisper", TURBO)
         {
             // Large v3 also speaks it but is over the speed limit (VOIC-25 MOI-929).
@@ -260,7 +304,13 @@ pub fn route(facts: &Facts) -> Route {
                 reason,
                 evidence,
             }
-        });
+        })
+        .chain(slow.into_iter().map(|(engine, model)| Choice {
+            engine,
+            model,
+            reason: Reason::TooSlowHere,
+            evidence: Evidence::Measured(WINDOWS_LAPTOP),
+        }));
     let cloud = CLOUD
         .iter()
         .filter(|id| {
@@ -278,6 +328,7 @@ pub fn route(facts: &Facts) -> Route {
     // long-take rule holds for what runs as it does for `best`.
     let runnable = |c: &&Choice| {
         matches!(c.engine, "parakeet" | "whisper")
+            && c.reason != Reason::TooSlowHere
             && facts.downloaded.contains(c.model)
             && (only_english || !english_only(c.engine, c.model))
     };
@@ -508,22 +559,83 @@ mod tests {
             parakeet_cpu: true,
         };
         assert_eq!(
-            best(cpu_parakeet, "de"),
+            best(cpu_parakeet, "sv"),
             (V3, Reason::TodaysChoice, Evidence::Unproven)
         );
+        assert_eq!(best(Machine::MacIntel, "en").0, TURBO);
+    }
+
+    const WINDOWS_CPU: Machine = Machine::WindowsX64 {
+        gpu: Gpu::None,
+        parakeet_cpu: true,
+    };
+    const WINDOWS_GPU: Machine = Machine::WindowsX64 {
+        gpu: Gpu::Usable,
+        parakeet_cpu: true,
+    };
+
+    #[test]
+    fn whisper_slower_than_real_time_on_a_windows_cpu_is_listed_but_never_chosen_or_run() {
         let cpu_only = Machine::WindowsX64 {
             gpu: Gpu::None,
             parakeet_cpu: false,
         };
+        for machine in [WINDOWS_CPU, cpu_only] {
+            for language in ["en", "de", "ja"] {
+                let r = route_for(machine, language, &[TURBO, LARGE_V3], &[]);
+                assert!(
+                    r.best.is_none_or(|b| !matches!(b.model, TURBO | LARGE_V3)),
+                    "{machine:?} {language}"
+                );
+                assert!(
+                    r.ready.is_none(),
+                    "{machine:?} {language}: nothing downloaded keeps up"
+                );
+                let slow = r.others.iter().find(|c| c.model == TURBO).unwrap();
+                assert_eq!(
+                    (slow.reason, slow.evidence),
+                    (Reason::TooSlowHere, Evidence::Measured(WINDOWS_LAPTOP))
+                );
+            }
+        }
         assert_eq!(
-            route_for(cpu_only, "en", &["base.en", "large-v3"], &[])
+            route_for(cpu_only, "en", &["base.en", LARGE_V3], &[])
                 .ready
                 .unwrap()
                 .model,
-            "large-v3",
-            "today's CPU order: recommended first, then speed"
+            "base.en"
         );
-        assert_eq!(best(Machine::MacIntel, "en").0, TURBO);
+    }
+
+    #[test]
+    fn on_windows_parakeet_on_the_cpu_wins_and_turbo_on_a_proven_gpu_is_the_short_take_option() {
+        for language in ["en", "de", "es", "pl"] {
+            assert_eq!(
+                best(WINDOWS_CPU, language),
+                (V3, Reason::OnlyOption, Evidence::Measured(WINDOWS_LAPTOP)),
+                "{language}"
+            );
+            let r = route_for(WINDOWS_GPU, language, &[TURBO], &[]);
+            let b = r.best.unwrap();
+            assert_eq!(
+                (b.model, b.reason),
+                (V3, Reason::KeepsLongDictations),
+                "{language}"
+            );
+            let turbo = r.others.iter().find(|c| c.model == TURBO).unwrap();
+            assert_eq!(
+                (turbo.reason, turbo.evidence),
+                (
+                    Reason::MoreAccurateOnShortTakes,
+                    Evidence::Measured(WINDOWS_LAPTOP)
+                )
+            );
+            assert_eq!(
+                r.ready.unwrap().model,
+                TURBO,
+                "{language}: downloaded and keeps up"
+            );
+        }
     }
 
     #[test]

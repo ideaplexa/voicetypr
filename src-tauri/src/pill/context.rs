@@ -241,6 +241,7 @@ impl Snapshot {
             self.payload.changed_since_last = last.as_ref() != Some(&key);
             *last = Some(key);
             self.payload.generation = generation;
+            crate::recording::queue::set_icon(generation, self.payload.app.icon_key.clone());
             self.payload.show_start_card =
                 show_start_card(&self.details, self.payload.changed_since_last);
             for (key, value) in [
@@ -278,10 +279,7 @@ pub fn effective_polish(app: &AppHandle) -> Option<EffectivePolish> {
     use tauri::Manager;
     let hint = app
         .state::<crate::AppState>()
-        .recording_app_context
-        .lock()
-        .ok()?
-        .clone()?;
+        .recording_app_context_for(crate::commands::audio::current_take())?;
     let store = app.store("settings").ok()?;
     let own_key_ok = crate::commands::ai::has_ai_model_and_key(app).unwrap_or(false);
     let builtin = crate::ai::builtin::active(app, own_key_ok);
