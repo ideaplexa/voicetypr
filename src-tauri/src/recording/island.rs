@@ -139,7 +139,9 @@ pub fn polish_reason(error: &crate::ai::error::AiProviderError) -> PolishReason 
             OutputGuardReason::ChangedNumber => PolishReason::ChangedNumber,
             OutputGuardReason::ChangedNegation => PolishReason::ChangedNegation,
             OutputGuardReason::ChangedLanguage => PolishReason::ChangedLanguage,
-            OutputGuardReason::ChangedContent => PolishReason::ChangedContent,
+            OutputGuardReason::ChangedContent
+            | OutputGuardReason::ChangedSentences
+            | OutputGuardReason::LongUnpunctuated => PolishReason::ChangedContent,
             OutputGuardReason::MetaReply | OutputGuardReason::Answered => PolishReason::Guard,
         },
         _ => PolishReason::Error,
@@ -434,6 +436,18 @@ mod tests {
             (
                 AiProviderError::OutputGuard(
                     crate::ai::output_guard::OutputGuardReason::ChangedContent,
+                ),
+                "changed_content",
+            ),
+            (
+                AiProviderError::OutputGuard(
+                    crate::ai::output_guard::OutputGuardReason::ChangedSentences,
+                ),
+                "changed_content",
+            ),
+            (
+                AiProviderError::OutputGuard(
+                    crate::ai::output_guard::OutputGuardReason::LongUnpunctuated,
                 ),
                 "changed_content",
             ),

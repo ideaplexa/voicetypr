@@ -21,6 +21,8 @@ pub(crate) enum FallbackReason {
     ChangedNegation,
     ChangedLanguage,
     ChangedContent,
+    ChangedSentences,
+    LongUnpunctuated,
     AgentCli,
 }
 impl FallbackReason {
@@ -43,6 +45,8 @@ impl FallbackReason {
             Self::ChangedNegation => "changed_negation",
             Self::ChangedLanguage => "changed_language",
             Self::ChangedContent => "changed_content",
+            Self::ChangedSentences => "changed_sentences",
+            Self::LongUnpunctuated => "long_unpunctuated",
             Self::AgentCli => "agent_cli",
         }
     }

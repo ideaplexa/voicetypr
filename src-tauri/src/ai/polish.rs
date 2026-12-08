@@ -159,6 +159,16 @@ pub(crate) async fn measure(
         || super::skip::should_skip(text, options.preset, language)
     {
         (text.to_string(), PolishOutcome::Skipped, None)
+    } else if super::output_guard::long_unpunctuated(text, false) {
+        (
+            raw_fallback(text),
+            PolishOutcome::FallbackRaw,
+            Some(
+                super::output_guard::OutputGuardReason::LongUnpunctuated
+                    .code()
+                    .to_string(),
+            ),
+        )
     } else {
         let prompt_start = Instant::now();
         let prompt = assemble_prompt(
