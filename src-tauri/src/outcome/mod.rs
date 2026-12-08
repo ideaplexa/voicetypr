@@ -44,6 +44,8 @@ pub enum Outcome {
     Changed(Changed),
     /// Live state of the running take.
     Live(Live),
+    /// A shortcut other than dictation could not do what it was asked.
+    ActionFailed(ActionFailed),
     /// Silent today. Each reason names one path that tells the user nothing.
     Unreported(Unreported),
 }
@@ -178,14 +180,24 @@ pub enum Unreported {
     StopError,
     /// The text could not be inserted for a reason other than Accessibility.
     InsertFailed,
-    /// The cancel shortcut returned an error.
-    CancelError,
-    /// Copy or paste of the last transcription found nothing or failed.
-    LastTranscriptionUnavailable,
-    /// The Polish on/off shortcut failed.
-    PolishToggleFailed,
-    /// The open-dashboard shortcut failed.
-    OpenDashboardFailed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionFailed {
+    /// Copy or paste last transcription found nothing in History.
+    NothingInHistory,
+    /// The last transcription could not reach the clipboard.
+    CopyLast,
+    /// The last transcription could not be pasted.
+    PasteLast,
+    /// The last transcription was left on the clipboard instead of pasted.
+    PasteLastCopied,
+    /// The take was cancelled, but the recorder reported an error stopping.
+    Cancel,
+    /// Polish could not be switched on or off.
+    PolishToggle,
+    /// The main window could not be opened.
+    OpenDashboard,
 }
 
 /// Who an outcome belongs to.

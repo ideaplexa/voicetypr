@@ -5538,6 +5538,7 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
                 start_permit.stop_post_roll(&app_handle, STOP_POST_ROLL),
                 stop_requested,
                 Some(recording_generation),
+                false,
             )
             .await
             {
@@ -5658,7 +5659,33 @@ pub(crate) async fn stop_recording_with_mode(
     post_roll: Duration,
     expected_generation: Option<u64>,
 ) -> Result<String, String> {
-    stop_recording_with_mode_at(app, state, post_roll, Instant::now(), expected_generation).await
+    stop_recording_with_mode_at(
+        app,
+        state,
+        post_roll,
+        Instant::now(),
+        expected_generation,
+        false,
+    )
+    .await
+}
+
+/// A stop by the "dictate and send" shortcut: the take this stop owns, or
+/// queues a stop for while it starts, becomes a send take.
+pub(crate) async fn stop_recording_to_send(
+    app: AppHandle,
+    state: State<'_, RecorderState>,
+    expected_generation: Option<u64>,
+) -> Result<String, String> {
+    stop_recording_with_mode_at(
+        app,
+        state,
+        STOP_POST_ROLL,
+        Instant::now(),
+        expected_generation,
+        true,
+    )
+    .await
 }
 
 async fn stop_recording_with_mode_at(
@@ -5667,6 +5694,7 @@ async fn stop_recording_with_mode_at(
     post_roll: Duration,
     stop_requested: Instant,
     expected_generation: Option<u64>,
+    send: bool,
 ) -> Result<String, String> {
     log_start("RECORDING_STOP");
     log_with_context(
@@ -5691,12 +5719,14 @@ async fn stop_recording_with_mode_at(
         expected_generation,
         state_before_queue,
         task_generation,
+        send,
     )
     .await
 }
 
 /// One stop owns one take: context capture, guard admission and the recorder
 /// stop all use the generation snapshotted at entry, never a later re-read.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn stop_take(
     app: AppHandle,
     state: State<'_, RecorderState>,
@@ -5705,6 +5735,7 @@ pub(crate) async fn stop_take(
     expected_generation: Option<u64>,
     state_before_queue: RecordingState,
     task_generation: u64,
+    send: bool,
 ) -> Result<String, String> {
     #[cfg(debug_assertions)]
     let stop_start = Instant::now();
@@ -5725,6 +5756,9 @@ pub(crate) async fn stop_take(
         || app_state.get_current_state(),
     ) {
         log::info!("stop_recording during Starting: queueing pending stop after start");
+        if send {
+            crate::insertion::send::mark_send_take(task_generation);
+        }
         return Ok(String::new());
     }
     let Some(stop_guard) =
@@ -5736,6 +5770,9 @@ pub(crate) async fn stop_take(
     let entry_state = app_state.get_current_state();
     if expected_generation.is_some_and(|expected| expected != task_generation) {
         return Ok(String::new());
+    }
+    if send {
+        crate::insertion::send::mark_send_take(task_generation);
     }
     let context_finish = crate::context_capture::Finish(task_generation);
 
@@ -7402,7 +7439,7 @@ pub(crate) async fn stop_take(
                                 dictation_telemetry.facts.paste = crate::product_analytics::DictationPaste::Failed;
                                 log::error!("Failed to insert text: {}", e);
                                 crate::telemetry::capture_error("paste_failed", crate::telemetry::ErrorContext { generation: Some(task_generation), ..Default::default() });
-                                crate::outcome::present(&app_for_process, crate::outcome::Scope::take(task_generation), if e.contains("accessibility") || e.contains("permission") {
+                                crate::outcome::present(&app_for_process, crate::outcome::Scope::take(task_generation), if crate::commands::text::needs_accessibility(&e) {
                                     crate::outcome::Outcome::Refused(crate::outcome::Refusal::AccessibilityOff)
                                 } else {
                                     crate::outcome::Outcome::Unreported(crate::outcome::Unreported::InsertFailed)

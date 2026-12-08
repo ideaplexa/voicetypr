@@ -103,11 +103,23 @@ fn ensure_trailing_sentence_space(text: &str) -> String {
     format!("{} ", without_trailing_spaces)
 }
 
+/// An insert error that a missing Accessibility permission explains.
+pub(crate) fn needs_accessibility(error: &str) -> bool {
+    error.contains("accessibility") || error.contains("permission")
+}
+
 #[tauri::command]
 pub async fn insert_text(app: tauri::AppHandle, text: String) -> Result<(), String> {
-    insert_text_with_generation(app, text, None, false, SendRequest::Never)
-        .await
-        .map(|_| ())
+    paste_outside_take(app, text).await.map(|_| ())
+}
+
+/// Paste text that belongs to no take: `true` when the paste was posted,
+/// `false` when the text was left on the clipboard instead.
+pub(crate) async fn paste_outside_take(
+    app: tauri::AppHandle,
+    text: String,
+) -> Result<bool, String> {
+    insert_text_with_generation(app, text, None, false, SendRequest::Never).await
 }
 
 /// True when the paste was posted, false when the text was left on the clipboard.
