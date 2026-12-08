@@ -358,6 +358,16 @@ enum PinnedModelFiles {
         }
     }
 
+    /// Voicetypr's own folder under FluidAudio's models directory, so another
+    /// FluidAudio app's copy at a different revision is never read, replaced
+    /// or deleted.
+    static func cacheDirectory(for version: SupportedModelVersion) -> URL {
+        AsrModels.defaultCacheDirectory(for: version.asrVersion)
+            .deletingLastPathComponent()
+            .appendingPathComponent("voicetypr", isDirectory: true)
+            .appendingPathComponent(version.repoFolderName, isDirectory: true)
+    }
+
     static func pinRevisions() {
         ModelRegistry.revisionOverrides[ultraRepo] = ultraRevision
     }
@@ -2097,7 +2107,7 @@ struct ParakeetSidecar {
                 }
                 deleteModelFiles(for: version)
                 if let pin = PinnedModelFiles.pin(for: version) {
-                    let directory = AsrModels.defaultCacheDirectory(for: version.asrVersion)
+                    let directory = PinnedModelFiles.cacheDirectory(for: version)
                     try await withLibraryStdoutRedirected {
                         try await PinnedModelFiles.download(pin, to: directory, progressHandler: progressHandler)
                     }
@@ -2128,7 +2138,7 @@ struct ParakeetSidecar {
                 let pin = PinnedModelFiles.pin(for: version)
                 if let pin,
                     PinnedModelFiles.firstMismatch(
-                        in: AsrModels.defaultCacheDirectory(for: version.asrVersion), manifest: pin.files) != nil
+                        in: PinnedModelFiles.cacheDirectory(for: version), manifest: pin.files) != nil
                 {
                     deleteModelFiles(for: version)
                     log("❌ Cached \(version.rawValue.uppercased()) files are missing or do not match their pinned checksums")
@@ -2142,7 +2152,10 @@ struct ParakeetSidecar {
                     models = try await withLibraryStdoutRedirected {
                         if pin != nil {
                             return try await PinnedModelFiles.withoutNetwork {
-                                try await AsrModels.loadFromCache(version: version.asrVersion, progressHandler: progressHandler)
+                                try await AsrModels.load(
+                                    from: PinnedModelFiles.cacheDirectory(for: version),
+                                    version: version.asrVersion,
+                                    progressHandler: progressHandler)
                             }
                         }
                         return try await AsrModels.loadFromCache(version: version.asrVersion, progressHandler: progressHandler)
@@ -2208,7 +2221,7 @@ struct ParakeetSidecar {
         let fileManager = FileManager.default
 
         let home = fileManager.homeDirectoryForCurrentUser
-        let targets: [URL] = [
+        let shared: [URL] = [
             home
                 .appendingPathComponent("Library/Application Support/FluidAudio/Models", isDirectory: true)
                 .appendingPathComponent(version.repoFolderName, isDirectory: true),
@@ -2219,6 +2232,8 @@ struct ParakeetSidecar {
                 .appendingPathComponent("Library/Caches/FluidAudio", isDirectory: true)
                 .appendingPathComponent(version.repoFolderName, isDirectory: true)
         ]
+        let targets = PinnedModelFiles.pin(for: version) == nil
+            ? shared : [PinnedModelFiles.cacheDirectory(for: version)]
 
         for path in targets {
             if fileManager.fileExists(atPath: path.path) {

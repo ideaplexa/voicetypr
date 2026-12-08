@@ -139,7 +139,7 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             id: "parakeet-ultra",
             display_name: "Parakeet Ultra",
             repo_id: "FluidInference/parakeet-ultra-coreml",
-            cache_subdir: "parakeet-ultra",
+            cache_subdir: "voicetypr/parakeet-ultra",
             description: "Parakeet V3 retrained by Moondream for higher accuracy",
             languages: &[
                 "en", "es", "fr", "de", "bg", "hr", "cs", "da", "nl", "et", "fi", "el", "hu", "it",

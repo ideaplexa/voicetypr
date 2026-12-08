@@ -54,4 +54,4 @@ export const MODEL_CREDITS: readonly ModelCredit[] = [
 ];
 
 export const MODEL_CREDITS_CHANGES =
-  "Voicetypr downloads converted copies of the Parakeet and Nemotron models: Core ML builds from FluidInference on Mac and ONNX builds from istupakov on Windows, some of them quantized. Nothing else is changed.";
+  "Voicetypr downloads converted copies of the Parakeet and Nemotron models: Core ML builds from FluidInference on Mac, and an ONNX build of Parakeet V3 from istupakov on Windows, some of them quantized. Nothing else is changed.";
