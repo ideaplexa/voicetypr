@@ -224,6 +224,7 @@ pub fn schema(name: &str) -> Option<Schema> {
                 "nothing_in_history",
                 "copy_last_failed",
                 "paste_last_failed",
+                "paste_last_copied",
                 "cancel_failed",
                 "polish_toggle_failed",
                 "open_dashboard_failed",

@@ -76,9 +76,13 @@ pub(super) fn action_failed_notification(failed: ActionFailed) -> (&'static str,
             "Couldn't paste",
             "Copy your last transcription from History in Voicetypr.",
         ),
+        ActionFailed::PasteLastCopied => (
+            "Couldn't paste",
+            "Your last transcription is on the clipboard. Paste it yourself.",
+        ),
         ActionFailed::Cancel => (
-            "Couldn't cancel",
-            "Stop the recording from Voicetypr instead.",
+            "Cancelled, but the mic may still be on",
+            "If its light stays on, restart Voicetypr.",
         ),
         ActionFailed::PolishToggle => (
             "Couldn't switch Polish",
@@ -152,6 +156,16 @@ fn notify_when_pill_is_off<R: tauri::Runtime>(
             let (title, body) = action_failed_notification(*failed);
             (title, body, None)
         }
+        Outcome::Refused(Refusal::AccessibilityOff) => (
+            "Allow Accessibility to paste",
+            "Your words are on the clipboard. Paste them yourself, or allow Voicetypr in Accessibility settings.",
+            None,
+        ),
+        Outcome::Changed(Changed::PolishNeedsSetup) => (
+            "Set up an AI model to use Polish",
+            "Choose an AI model in Voicetypr's Settings.",
+            None,
+        ),
         Outcome::Refused(Refusal::StillFinishing) => (
             "Still transcribing",
             "Your last dictation is still being transcribed. Press your shortcut again when it's done.",
@@ -366,6 +380,7 @@ fn notice_kind(outcome: &Outcome) -> Option<NoticeKind> {
             ActionFailed::NothingInHistory => NoticeKind::NothingInHistory,
             ActionFailed::CopyLast => NoticeKind::CopyLastFailed,
             ActionFailed::PasteLast => NoticeKind::PasteLastFailed,
+            ActionFailed::PasteLastCopied => NoticeKind::PasteLastCopied,
             ActionFailed::Cancel => NoticeKind::CancelFailed,
             ActionFailed::PolishToggle => NoticeKind::PolishToggleFailed,
             ActionFailed::OpenDashboard => NoticeKind::OpenDashboardFailed,

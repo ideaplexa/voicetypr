@@ -20,6 +20,7 @@ pub enum NoticeKind {
     NothingInHistory,
     CopyLastFailed,
     PasteLastFailed,
+    PasteLastCopied,
     CancelFailed,
     PolishToggleFailed,
     OpenDashboardFailed,
@@ -81,6 +82,7 @@ mod tests {
     notice_contract!(nothing_in_history, NothingInHistory, "nothing_in_history");
     notice_contract!(copy_last_failed, CopyLastFailed, "copy_last_failed");
     notice_contract!(paste_last_failed, PasteLastFailed, "paste_last_failed");
+    notice_contract!(paste_last_copied, PasteLastCopied, "paste_last_copied");
     notice_contract!(cancel_failed, CancelFailed, "cancel_failed");
     notice_contract!(
         polish_toggle_failed,

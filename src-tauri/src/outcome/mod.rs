@@ -180,7 +180,9 @@ pub enum ActionFailed {
     CopyLast,
     /// The last transcription could not be pasted.
     PasteLast,
-    /// The cancel shortcut could not cancel the take.
+    /// The last transcription was left on the clipboard instead of pasted.
+    PasteLastCopied,
+    /// The take was cancelled, but the recorder reported an error stopping.
     Cancel,
     /// Polish could not be switched on or off.
     PolishToggle,

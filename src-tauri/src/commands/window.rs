@@ -198,7 +198,8 @@ pub async fn focus_main_window(app: AppHandle) -> Result<(), String> {
 
         // Always set focus, even if already visible
         main_window.set_focus().map_err(|e| e.to_string())?;
+        Ok(())
+    } else {
+        Err("Main window unavailable".to_string())
     }
-
-    Ok(())
 }

@@ -291,6 +291,10 @@ fn golden() -> Vec<(Outcome, Vec<(&'static str, Value)>)> {
             notice("paste_last_failed"),
         ),
         (
+            Outcome::ActionFailed(ActionFailed::PasteLastCopied),
+            notice("paste_last_copied"),
+        ),
+        (
             Outcome::ActionFailed(ActionFailed::Cancel),
             notice("cancel_failed"),
         ),

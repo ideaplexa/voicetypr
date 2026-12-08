@@ -752,20 +752,26 @@ pub(crate) fn dispatch_action(
                                 );
                             }
                         };
-                    if let Err(error) =
-                        crate::commands::text::insert_text(app_handle.clone(), text).await
+                    match crate::commands::text::paste_outside_take(app_handle.clone(), text).await
                     {
-                        log::error!("Shortcut paste_last_transcription failed: {}", error);
-                        if crate::commands::text::needs_accessibility(&error) {
-                            // The blocker card carries the take watermark the pill checks.
-                            crate::outcome::present_now(
-                                &app_handle,
-                                crate::outcome::Outcome::Refused(
-                                    crate::outcome::Refusal::AccessibilityOff,
-                                ),
-                            );
-                        } else {
-                            action_failed(&app_handle, crate::outcome::ActionFailed::PasteLast);
+                        Ok(true) => {}
+                        Ok(false) => action_failed(
+                            &app_handle,
+                            crate::outcome::ActionFailed::PasteLastCopied,
+                        ),
+                        Err(error) => {
+                            log::error!("Shortcut paste_last_transcription failed: {}", error);
+                            if crate::commands::text::needs_accessibility(&error) {
+                                // The blocker card carries the take watermark the pill checks.
+                                crate::outcome::present_now(
+                                    &app_handle,
+                                    crate::outcome::Outcome::Refused(
+                                        crate::outcome::Refusal::AccessibilityOff,
+                                    ),
+                                );
+                            } else {
+                                action_failed(&app_handle, crate::outcome::ActionFailed::PasteLast);
+                            }
                         }
                     }
                 });
