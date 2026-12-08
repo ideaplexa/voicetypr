@@ -44,6 +44,9 @@ pub(super) fn revalidate(
         {
             // Each queued take keeps its own result and its own Paste here card.
             format!("take:{}", payload["generation"])
+        } else if event == "dictation-note" && payload["generation"].as_u64() != Some(generation) {
+            // An older take's note is its own card, not one per kind across takes.
+            format!("take:{}:{}", payload["generation"], payload["kind"])
         } else {
             payload["kind"].as_str().unwrap_or_default().to_owned()
         };

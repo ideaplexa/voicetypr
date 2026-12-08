@@ -342,3 +342,21 @@ fn every_held_take_replays_its_own_card_until_its_text_is_pasted_or_closed() {
     assert_eq!(replayed, vec![held(second)]);
     crate::recording::queue::take_held(second);
 }
+
+/// MOI-1309 (review #10): two queued takes' notes of one kind are two cards.
+#[test]
+fn older_takes_notes_of_one_kind_each_keep_their_own_card() {
+    let older = crate::recording::queue::test_take().generation();
+    let newer = crate::recording::queue::test_take().generation();
+    let replay = revalidate(
+        vec![note(older, "polish_skipped"), note(newer, "polish_skipped")],
+        newer + 1,
+        RecordingState::Recording,
+        None,
+        &[],
+    );
+    assert_eq!(
+        replay,
+        vec![note(newer, "polish_skipped"), note(older, "polish_skipped")]
+    );
+}
