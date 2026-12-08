@@ -108,7 +108,7 @@ export const noticeCopy = {
   finishing:'Finishing…', polish_on:'Polish on', polish_off:'· not polished', polish_setup:'Set up an AI model to use Polish',
   shortcuts_retired:'Formatting-mode shortcuts were retired', long_silence:'Still listening…',
   silence_stopped:'Stopped after 5 min of silence · using the audio we got', silence_discarded:'Stopped after 5 min of silence · no audio captured',
-  recording_failed:'Recording failed', copy_failed:'Copy failed',
+  recording_failed:'Recording failed', copy_failed:'Copy failed', paste_failed:"Couldn't paste · copy it from History",
   transcription_failed:'Transcription failed · try again', history_retry:'Transcription failed · retry from History',
   shortcut_throttled:'Hold on…', no_speech:'No speech heard',
   secure_input:'Secure Input is on',

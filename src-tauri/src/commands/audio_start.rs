@@ -235,16 +235,22 @@ pub(crate) fn abort_start<R: RecordingRuntime>(
     app: &AppHandle<R>,
     files: Option<&CaptureFiles>,
     generation: u64,
-) -> Result<(), String> {
+) -> Result<(), crate::outcome::Told> {
     let state = app.state::<AppState>();
     state
         .pending_start
-        .with_current(generation, || {
-            let result = stop_owned(app, files, generation);
-            if result.is_ok() {
+        .with_current(generation, || match stop_owned(app, files, generation) {
+            Ok(()) => {
                 crate::update_recording_state(app, RecordingState::Idle, None);
+                Ok(())
             }
-            result
+            // The recorder may still hold the microphone, so this start failed.
+            Err(error) => Err(crate::outcome::fail(
+                app,
+                crate::outcome::Scope::take(generation),
+                crate::outcome::Outcome::StartFailed(crate::outcome::StartFailure::Other),
+                error,
+            )),
         })
         .unwrap_or(Ok(()))
 }
@@ -255,7 +261,7 @@ pub(super) fn fail_start<R: RecordingRuntime>(
     generation: u64,
     error: String,
     microphone_error: bool,
-) -> Result<bool, String> {
+) -> Result<bool, crate::outcome::Told> {
     let state = app.state::<AppState>();
     state
         .pending_start
@@ -278,25 +284,21 @@ pub(super) fn fail_start<R: RecordingRuntime>(
                 crate::update_recording_state(app, RecordingState::Idle, None);
                 return Ok(false);
             }
-            // Headless runtimes never had microphone feedback; keep that.
-            let failure = if !microphone_error {
-                Some(crate::outcome::StartFailure::Other)
-            } else {
-                R::native(app).map(|_| {
-                    crate::outcome::StartFailure::Microphone(
-                        crate::outcome::MicFailure::from_start_error(&error),
-                    )
-                })
+            // Headless runtimes have no microphone settings to point at.
+            let failure = match R::native(app) {
+                Some(_) if microphone_error => crate::outcome::StartFailure::Microphone(
+                    crate::outcome::MicFailure::from_start_error(&error),
+                ),
+                _ => crate::outcome::StartFailure::Other,
             };
-            if let Some(failure) = failure {
-                crate::outcome::present(
-                    app,
-                    crate::outcome::Scope::take(generation),
-                    crate::outcome::Outcome::StartFailed(failure),
-                );
-            }
-            crate::update_recording_state(app, RecordingState::Error, Some(error.clone()));
-            Err(error)
+            let told = crate::outcome::fail(
+                app,
+                crate::outcome::Scope::take(generation),
+                crate::outcome::Outcome::StartFailed(failure),
+                error.clone(),
+            );
+            crate::update_recording_state(app, RecordingState::Error, Some(error));
+            Err(told)
         })
         .unwrap_or(Ok(false))
 }

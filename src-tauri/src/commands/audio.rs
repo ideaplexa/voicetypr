@@ -70,9 +70,6 @@ use uuid::Uuid;
 
 pub(crate) use crate::transcription::engines::*;
 
-pub(crate) const PTT_START_ABORTED_AFTER_RELEASE: &str =
-    "PTT key released before recording could start";
-
 /// Global media pause controller for pausing/resuming system media during recording
 static MEDIA_CONTROLLER: Lazy<MediaPauseController> = Lazy::new(MediaPauseController::new);
 
@@ -4810,7 +4807,9 @@ pub(crate) fn recording_license_state(
     }
 }
 /// Pre-recording validation using the readiness state
-pub(super) async fn validate_recording_requirements(app: &AppHandle) -> Result<(), String> {
+pub(super) async fn validate_recording_requirements(
+    app: &AppHandle,
+) -> Result<(), crate::outcome::Told> {
     // The licence answers first, so a press before any trial always gets the
     // trial ask, engine or not; the engine is checked once dictation is allowed.
     validate_recording_license(app).await?;
@@ -4838,14 +4837,14 @@ pub(super) async fn validate_recording_requirements(app: &AppHandle) -> Result<(
             "No speech recognition sources available. Please configure a source first."
         };
         // Keep the user in the target app; the island offers setup.
-        crate::outcome::present_now(
+        return Err(crate::outcome::fail_now(
             app,
             crate::outcome::Outcome::Refused(crate::outcome::Refusal::NoSource {
                 remote_unavailable,
                 cloud_key_missing,
             }),
-        );
-        return Err(error_text.to_string());
+            error_text,
+        ));
     }
 
     // Again after the readiness awaits, so a trial that ended meanwhile still stops this start.
@@ -5162,7 +5161,8 @@ pub async fn start_recording<R: RecordingRuntime>(
     source: Option<crate::recording::start_source::StartSource>,
 ) -> Result<bool, String> {
     let start_permit = crate::recording::secure_input::StartPermit::capture(&app);
-    start_recording_with_permit(app, state, source, start_permit).await
+    let started = start_recording_with_permit(app, state, source, start_permit).await;
+    started.map_err(String::from)
 }
 
 pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
@@ -5170,7 +5170,7 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
     _state: State<'_, RecorderState>,
     source: Option<crate::recording::start_source::StartSource>,
     start_permit: crate::recording::secure_input::StartPermit,
-) -> Result<bool, String> {
+) -> Result<bool, crate::outcome::Told> {
     if !start_permit.is_current(&app) {
         return Ok(false);
     }
@@ -5212,7 +5212,7 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
             );
         }
         Err(e) => {
-            log_failed("RECORDING_START", &e);
+            log_failed("RECORDING_START", e.reason());
             log_with_context(
                 log::Level::Debug,
                 "Validation failed",
@@ -5236,7 +5236,7 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
         let app_state = app.state::<AppState>();
         if ptt_key_released(&app_state, source) {
             log::info!("PTT: Key was released during validation; aborting recording start");
-            return Err(PTT_START_ABORTED_AFTER_RELEASE.to_string());
+            return Ok(false);
         }
     }
 
@@ -5468,11 +5468,7 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
     let released = ptt_key_released(&app_state, source);
     if released || !start_permit.is_current(&app) {
         start_cleanup::abort_start(&app, Some(&capture_files), recording_generation)?;
-        return if released && start_permit.is_current(&app) {
-            Err(PTT_START_ABORTED_AFTER_RELEASE.to_string())
-        } else {
-            Ok(false)
-        };
+        return Ok(false);
     }
 
     // Publication, capture registration, telemetry and pending-stop consumption
@@ -7321,14 +7317,14 @@ pub(crate) async fn stop_take(
                                 dictation_telemetry.facts.paste = crate::product_analytics::DictationPaste::Failed;
                                 log::error!("Failed to insert text: {}", e);
                                 crate::telemetry::capture_error("paste_failed", crate::telemetry::ErrorContext { generation: Some(task_generation), ..Default::default() });
-                                crate::outcome::present(&app_for_process, crate::outcome::Scope::take(task_generation), if crate::commands::text::needs_accessibility(&e) {
-                                    crate::outcome::Outcome::Refused(crate::outcome::Refusal::AccessibilityOff)
-                                } else {
-                                    crate::outcome::Outcome::Unreported(crate::outcome::Unreported::InsertFailed)
-                                });
-
-
-
+                                // A discarded take wants no text, so it is not told it got none.
+                                if !delivery_aborted(app_state.is_cancellation_requested(), task_generation) {
+                                    crate::outcome::present(&app_for_process, crate::outcome::Scope::take(task_generation), if crate::commands::text::needs_accessibility(&e) {
+                                        crate::outcome::Outcome::Refused(crate::outcome::Refusal::AccessibilityOff)
+                                    } else {
+                                        crate::outcome::Outcome::Delivered(crate::outcome::Delivered::PasteFailed)
+                                    });
+                                }
                             }
                         }
                         let insertion_ms = insertion_start

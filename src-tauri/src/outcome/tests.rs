@@ -18,10 +18,9 @@ fn name(outcome: &Outcome) -> &'static str {
         Outcome::Changed(_) => "changed",
         Outcome::Live(_) => "live",
         Outcome::ActionFailed(_) => "action_failed",
-        Outcome::Unreported(_) => "unreported",
     }
 }
-const VARIANTS: [&str; 13] = [
+const VARIANTS: [&str; 12] = [
     "ignored",
     "refused",
     "start_failed",
@@ -34,7 +33,6 @@ const VARIANTS: [&str; 13] = [
     "changed",
     "live",
     "action_failed",
-    "unreported",
 ];
 
 fn recovery() -> crate::recording::kept::Recovery {
@@ -249,6 +247,10 @@ fn golden() -> Vec<(Outcome, Vec<(&'static str, Value)>)> {
             notice("copy_failed"),
         ),
         (
+            Outcome::Delivered(Delivered::PasteFailed),
+            notice("paste_failed"),
+        ),
+        (
             Outcome::Note(Note::MicDropped { captured_ms: 1200 }),
             vec![(
                 "dictation-note",
@@ -275,9 +277,6 @@ fn golden() -> Vec<(Outcome, Vec<(&'static str, Value)>)> {
             notice("shortcuts_retired"),
         ),
         (Outcome::Live(Live::LongSilence), notice("long_silence")),
-        (Outcome::Unreported(Unreported::StartError), vec![]),
-        (Outcome::Unreported(Unreported::StopError), vec![]),
-        (Outcome::Unreported(Unreported::InsertFailed), vec![]),
         (
             Outcome::ActionFailed(ActionFailed::NothingInHistory),
             notice("nothing_in_history"),
@@ -329,11 +328,10 @@ fn each_outcome_maps_to_todays_pill_payload() {
 }
 
 #[test]
-fn only_unreported_outcomes_show_nothing() {
+fn every_outcome_shows_something() {
     for (outcome, _) in golden() {
-        assert_eq!(
-            pill_events(Scope::take(7), &outcome).is_empty(),
-            matches!(outcome, Outcome::Unreported(_)),
+        assert!(
+            !pill_events(Scope::take(7), &outcome).is_empty(),
             "{outcome:?}"
         );
     }
