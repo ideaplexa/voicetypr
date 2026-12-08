@@ -148,14 +148,26 @@ fn notify_when_pill_is_off<R: tauri::Runtime>(
             "Voicetypr could not start recording. Please try again.",
             None,
         ),
-        Outcome::Delivered(Delivered::CopyFailed) => (
-            "Copy failed",
+        Outcome::Delivered(Delivered::CopyFailed { in_history: true }) => (
+            "Couldn't copy",
             "Copy your transcription from History in Voicetypr.",
             None,
         ),
-        Outcome::Delivered(Delivered::PasteFailed) => (
+        Outcome::Delivered(Delivered::PasteFailed(Fallback::InHistory)) => (
             "Couldn't paste",
             "Copy your transcription from History in Voicetypr.",
+            None,
+        ),
+        Outcome::Delivered(Delivered::PasteFailed(Fallback::OnClipboard)) => (
+            "Couldn't paste",
+            "Your transcription is on the clipboard. Paste it yourself.",
+            None,
+        ),
+        Outcome::Delivered(
+            Delivered::CopyFailed { in_history: false } | Delivered::PasteFailed(Fallback::Lost),
+        ) => (
+            "Your words were not saved",
+            "Voicetypr could not paste, copy or save them. Please dictate again.",
             None,
         ),
         Outcome::Refused(Refusal::CloudKeyRejected) => (
@@ -398,8 +410,14 @@ fn notice_kind(outcome: &Outcome) -> Option<NoticeKind> {
         Outcome::TranscribeFailed(TranscribeFailed {
             retry_from_history: false,
         }) => NoticeKind::TranscriptionFailed,
-        Outcome::Delivered(Delivered::CopyFailed) => NoticeKind::CopyFailed,
-        Outcome::Delivered(Delivered::PasteFailed) => NoticeKind::PasteFailed,
+        Outcome::Delivered(Delivered::CopyFailed { in_history: true }) => NoticeKind::CopyFailed,
+        Outcome::Delivered(Delivered::PasteFailed(Fallback::InHistory)) => NoticeKind::PasteFailed,
+        Outcome::Delivered(Delivered::PasteFailed(Fallback::OnClipboard)) => {
+            NoticeKind::PasteCopied
+        }
+        Outcome::Delivered(
+            Delivered::CopyFailed { in_history: false } | Delivered::PasteFailed(Fallback::Lost),
+        ) => NoticeKind::TextLost,
         Outcome::Changed(Changed::PolishOn) => NoticeKind::PolishOn,
         Outcome::Changed(Changed::PolishOff) => NoticeKind::PolishOff,
         Outcome::Changed(Changed::PolishNeedsSetup) => NoticeKind::PolishSetup,

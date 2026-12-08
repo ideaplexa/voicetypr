@@ -14,6 +14,8 @@ pub enum NoticeKind {
     RecordingFailed,
     CopyFailed,
     PasteFailed,
+    PasteCopied,
+    TextLost,
     TranscriptionFailed,
     HistoryRetry,
     ShortcutThrottled,
@@ -45,7 +47,9 @@ mod tests {
         crate::outcome::present(
             app.handle(),
             crate::outcome::Scope::take(a),
-            crate::outcome::Outcome::Delivered(crate::outcome::Delivered::CopyFailed),
+            crate::outcome::Outcome::Delivered(crate::outcome::Delivered::CopyFailed {
+                in_history: true,
+            }),
         );
         let events = crate::product_analytics::take_test_captures();
         assert_eq!(events.len(), 1);
@@ -73,6 +77,8 @@ mod tests {
     notice_contract!(recording_failed, RecordingFailed, "recording_failed");
     notice_contract!(copy_failed, CopyFailed, "copy_failed");
     notice_contract!(paste_failed, PasteFailed, "paste_failed");
+    notice_contract!(paste_copied, PasteCopied, "paste_copied");
+    notice_contract!(text_lost, TextLost, "text_lost");
     notice_contract!(
         transcription_failed,
         TranscriptionFailed,

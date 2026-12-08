@@ -7401,7 +7401,7 @@ pub(crate) async fn stop_take(
                         }
                         Delivery::Held => (true, DictationPaste::Skipped, None),
                         Delivery::Pasted { posted, ms } => (true, if posted { DictationPaste::Succeeded } else { DictationPaste::Failed }, Some(("auto_paste", ms))),
-                        Delivery::PasteFailed { ms } => (false, DictationPaste::Failed, Some(("auto_paste", ms))),
+                        Delivery::NoPermission { ms } | Delivery::PasteFailed { ms, .. } => (false, DictationPaste::Failed, Some(("auto_paste", ms))),
                         Delivery::Copied { ms } => (true, DictationPaste::Skipped, Some(("clipboard", ms))),
                         Delivery::CopyFailed { ms } => (false, DictationPaste::Skipped, Some(("clipboard", ms))),
                     };
@@ -7438,7 +7438,7 @@ pub(crate) async fn stop_take(
                     super::ai_lifecycle::delivered_if_successful(&app_for_process, task_generation, delivery_journey.succeeded);
                     // 5. Save to history inside the take, before Idle, so the next
                     // take cannot make a delivered dictation's save stale.
-                    match save_transcription_with_recording_if_current(
+                    let saved = save_transcription_with_recording_if_current(
                         app_for_process.clone(),
                         task_generation,
                         final_text.clone(),
@@ -7446,8 +7446,11 @@ pub(crate) async fn stop_take(
                         &mut saved_copy,
                         writing_metadata.clone(),
                     )
-                    .await
-                    {
+                    .await;
+                    if let Some(saved) = &saved {
+                        crate::recording::delivery::present_failure(&app_for_process, task_generation, delivery, saved.is_ok());
+                    }
+                    match saved {
                         Some(Ok(())) => {
                             let _ = emit_to_window(&app_for_process, "main", "history-updated", ());
                             log::debug!("Transcription saved to history successfully");
