@@ -202,6 +202,9 @@ pub(crate) async fn run(app: &AppHandle, args: StopBenchArgs) -> Result<(), Box<
     if !matches!(args.strategy.as_str(), "batch" | "preview" | "spans") {
         return Err("--strategy must be batch, preview or spans".into());
     }
+    if args.strategy == "spans" && args.language == "auto" {
+        return Err("spans need an explicit --language: the writing pass uses it".into());
+    }
     if !matches!(args.detector.as_str(), "vad" | "energy") {
         return Err("--detector must be vad or energy".into());
     }
@@ -243,6 +246,10 @@ pub(crate) async fn run(app: &AppHandle, args: StopBenchArgs) -> Result<(), Box<
         batch_text(app, &args, first).await?;
     }
 
+    #[cfg(target_os = "windows")]
+    let acceleration = crate::transcription::engines::transcription_acceleration_mode(app).await;
+    #[cfg(not(target_os = "windows"))]
+    let acceleration = "platform default";
     let mut out = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -274,6 +281,7 @@ pub(crate) async fn run(app: &AppHandle, args: StopBenchArgs) -> Result<(), Box<
         row["model"] = json!(args.model);
         row["strategy"] = json!(args.strategy);
         row["config"] = config.clone();
+        row["acceleration"] = json!(acceleration);
         row["load_before"] = json!(load_before);
         row["load_after"] = json!(load_average());
         writeln!(out, "{}", serde_json::to_string(&row)?)?;
@@ -338,7 +346,7 @@ async fn run_cloud_stream(
             move |partial| log_partial(&log, started, partial.committed, partial.tentative),
         );
         for (index, chunk) in clip.pcm.chunks(FRAME_SAMPLES).enumerate() {
-            pace(started, (index + 1) * FRAME_SAMPLES).await;
+            pace(started, index * FRAME_SAMPLES + chunk.len()).await;
             handle.send_chunk(chunk).map_err(|e| format!("{e:?}"))?;
         }
         let text = handle.finalize().await.map_err(|e| format!("{e:?}"))?;
@@ -356,7 +364,7 @@ async fn run_cloud_stream(
         move |partial| log_partial(&log, started, partial.committed, partial.tentative),
     );
     for (index, chunk) in clip.pcm.chunks(FRAME_SAMPLES).enumerate() {
-        pace(started, (index + 1) * FRAME_SAMPLES).await;
+        pace(started, index * FRAME_SAMPLES + chunk.len()).await;
         handle.send_chunk(chunk).map_err(|e| format!("{e:?}"))?;
     }
     let text = handle.finalize().await.map_err(|e| format!("{e:?}"))?;
@@ -391,7 +399,7 @@ async fn run_preview(
         }));
     }
     let end = audio_end(started, clip);
-    let finalize: tokio::task::JoinHandle<bool>;
+    let finalize: tokio::task::JoinHandle<(bool, Instant)>;
     if args.engine == "whisper" {
         let transcriber = whisper_transcriber(app, &args.model).await?;
         let callback_log = log.clone();
@@ -407,10 +415,11 @@ async fn run_preview(
             },
         );
         for (index, chunk) in clip.pcm.chunks(FRAME_SAMPLES).enumerate() {
-            pace(started, (index + 1) * FRAME_SAMPLES).await;
+            pace(started, index * FRAME_SAMPLES + chunk.len()).await;
             handle.send_chunk(chunk);
         }
-        finalize = tokio::task::spawn_blocking(move || handle.finalize().is_some());
+        finalize =
+            tokio::task::spawn_blocking(move || (handle.finalize().is_some(), Instant::now()));
     } else {
         let manager = app.state::<ParakeetManager>();
         let engine = match args.model.as_str() {
@@ -448,23 +457,27 @@ async fn run_preview(
             .await
             .map_err(|error| format!("Failed to open Parakeet stream: {error}"))?;
         for (index, chunk) in clip.pcm.chunks(FRAME_SAMPLES).enumerate() {
-            pace(started, (index + 1) * FRAME_SAMPLES).await;
+            pace(started, index * FRAME_SAMPLES + chunk.len()).await;
             handle.send_chunk(chunk).map_err(|e| format!("{e:?}"))?;
         }
-        finalize = tokio::spawn(async move { handle.finalize().await.is_ok() });
+        finalize = tokio::spawn(async move { (handle.finalize().await.is_ok(), Instant::now()) });
     }
     // Like the app's stop: give the preview a short join, then start the final
     // pass whether or not the preview has finished.
     let mut finalize = finalize;
     let joined = tokio::time::timeout(PREVIEW_JOIN_WAIT, &mut finalize).await;
     let preview_joined = joined.is_ok();
-    let text = batch_text(app, args, &clip.path).await?;
+    let text = batch_text(app, args, &clip.path).await;
     let after_end_ms = ms(Instant::now().saturating_duration_since(end));
     let finalized = match joined {
-        Ok(result) => result.unwrap_or(false),
-        Err(_) => finalize.await.unwrap_or(false),
+        Ok(result) => result.ok(),
+        Err(_) => finalize.await.ok(),
     };
-    let finalize_ms = ms(Instant::now().saturating_duration_since(end));
+    let text = text?;
+    let (finalized, finalize_ms) = match finalized {
+        Some((ok, at)) => (ok, Some(ms(at.saturating_duration_since(end)))),
+        None => (false, None),
+    };
     let log = log.lock().map_err(|_| "preview log poisoned")?;
     Ok(json!({
         "after_end_ms": after_end_ms,
@@ -483,6 +496,9 @@ struct SpanJob {
     id: usize,
     end: usize,
     forced: bool,
+    /// Silero heard no speech from this point to `end`: when the span starts
+    /// there or later, commit it empty instead of decoding silence.
+    silent_from: Option<usize>,
 }
 
 #[derive(Default)]
@@ -539,6 +555,7 @@ fn spawn_span_worker(
                     .committed
                     .iter()
                     .map(|(_, _, text)| text.as_str())
+                    .filter(|text| !text.is_empty())
                     .collect::<Vec<_>>()
                     .join(" ");
                 (
@@ -550,6 +567,21 @@ fn spawn_span_worker(
             if skip {
                 if let Ok(mut state) = state.lock() {
                     state.skipped += 1;
+                    state
+                        .results
+                        .insert(job.id, (start, job.end, Ok(String::new())));
+                }
+                done.notify_waiters();
+                continue;
+            }
+            if job.silent_from.is_some_and(|from| start >= from) {
+                if let Ok(mut state) = state.lock() {
+                    state.skipped += 1;
+                    let is_final = state.final_id == Some(job.id);
+                    if !is_final && job.forced {
+                        state.committed.push((start, job.end, String::new()));
+                        state.committed_start = job.end;
+                    }
                     state
                         .results
                         .insert(job.id, (start, job.end, Ok(String::new())));
@@ -690,6 +722,14 @@ async fn run_spans(
         max_span_ms: args.max_span_ms,
         ..PauseSpanConfig::default()
     });
+    let silent_between = |from: usize, to: usize| {
+        vad.as_ref().is_some_and(|probabilities| {
+            let windows = from / frame..to.div_ceil(frame).min(probabilities.len());
+            probabilities[windows]
+                .iter()
+                .all(|p| *p < TAIL_SPEECH_PROBABILITY)
+        })
+    };
     let mut events = Vec::new();
     let mut next_id = 0usize;
     let mut last_pause_job: Option<(usize, usize)> = None;
@@ -706,13 +746,14 @@ async fn run_spans(
             None => spans.push(chunk, &mut events),
         }
         for event in &events {
-            if let SpanEvent::Pause { cut, firm, .. } = *event {
+            if let SpanEvent::Pause { start, cut, firm } = *event {
                 let id = next_id;
                 next_id += 1;
                 worker.jobs.send(SpanJob {
                     id,
                     end: cut,
                     forced: firm,
+                    silent_from: (firm && silent_between(start, cut)).then_some(start),
                 })?;
                 last_pause_job = Some((id, cut));
             }
@@ -726,13 +767,7 @@ async fn run_spans(
     let mut tail_job = false;
     // The last pause's decode is the final text only when Silero heard nothing
     // that could be a word after its cut; otherwise decode up to the end.
-    let silent_after = |cut: usize| {
-        vad.as_ref().is_some_and(|probabilities| {
-            probabilities[cut / frame..]
-                .iter()
-                .all(|p| *p < TAIL_SPEECH_PROBABILITY)
-        })
-    };
+    let silent_after = |cut: usize| silent_between(cut, samples.len());
     let final_id = match (spans.pending_cut(), last_pause_job) {
         (Some(cut), Some((id, job_cut))) if cut == job_cut && silent_after(cut) => id,
         _ => {
@@ -742,6 +777,7 @@ async fn run_spans(
                 id,
                 end: samples.len(),
                 forced: false,
+                silent_from: None,
             })?;
             id
         }

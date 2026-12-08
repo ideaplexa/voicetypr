@@ -62,7 +62,8 @@ pub(crate) struct PauseSpans {
     speech_end: Option<usize>,
     speech_in_span: bool,
     pending_cut: Option<usize>,
-    best_gap: Option<(usize, usize)>,
+    /// Gaps between words in the open span: (length in frames, cut point).
+    gaps: Vec<(usize, usize)>,
 }
 
 impl PauseSpans {
@@ -81,7 +82,7 @@ impl PauseSpans {
             speech_end: None,
             speech_in_span: false,
             pending_cut: None,
-            best_gap: None,
+            gaps: Vec::new(),
         }
     }
 
@@ -110,7 +111,7 @@ impl PauseSpans {
             return;
         }
         self.span_start = cut;
-        self.best_gap = self.best_gap.filter(|(_, gap_cut)| *gap_cut > cut);
+        self.drop_gaps_before(cut);
         self.speech_in_span = self.speech_end.is_some_and(|end| end > cut);
     }
 
@@ -178,8 +179,8 @@ impl PauseSpans {
         }
         if frame_end - self.span_start >= self.max_span_len() {
             let gap_cut = speech_end + self.quiet_run * self.frame_len / 2;
-            let cut = match self.best_gap {
-                Some((frames, cut)) if frames > self.quiet_run && cut > self.span_start => cut,
+            let cut = match self.longest_gap() {
+                Some((frames, cut)) if frames > self.quiet_run => cut,
                 _ => gap_cut,
             };
             self.force_cut(cut, events);
@@ -201,13 +202,20 @@ impl PauseSpans {
         let gap_frames = self.quiet_run;
         if let Some(previous_end) = self.speech_end {
             if gap_frames > 0 && self.speech_in_span {
-                let gap_cut = previous_end + gap_frames * self.frame_len / 2;
-                if self.best_gap.is_none_or(|(frames, _)| gap_frames >= frames) {
-                    self.best_gap = Some((gap_frames, gap_cut));
-                }
+                self.gaps
+                    .push((gap_frames, previous_end + gap_frames * self.frame_len / 2));
             }
         }
         self.quiet_run = 0;
+        if !self.speech_in_span && frame_end - self.span_start >= self.max_span_len() {
+            // Speech resumes after a silence that alone outlasts the span limit:
+            // close the silent span inside that silence, not inside the new word.
+            let speech_start = frame_end - self.loud_run * self.frame_len;
+            let cut = speech_start - (gap_frames * self.frame_len / 2).min(speech_start);
+            if cut > self.span_start {
+                self.force_cut(cut, events);
+            }
+        }
         let peak = self.loud_run_peak_db;
         self.level_db = Some(self.level_db.map_or(peak, |level| level.max(peak)));
 
@@ -218,13 +226,25 @@ impl PauseSpans {
         self.speech_end = Some(frame_end);
 
         if frame_end - self.span_start >= self.max_span_len() {
-            let cut = self
-                .best_gap
-                .map(|(_, cut)| cut)
-                .filter(|cut| *cut > self.span_start)
-                .unwrap_or(frame_end);
+            let cut = self.longest_gap().map_or(frame_end, |(_, cut)| cut);
             self.force_cut(cut, events);
         }
+    }
+
+    /// Forget gaps that start before `cut`: a cut inside a gap used it up.
+    fn drop_gaps_before(&mut self, cut: usize) {
+        let half = self.frame_len / 2;
+        self.gaps
+            .retain(|&(frames, gap_cut)| gap_cut - frames * half >= cut);
+    }
+
+    /// Longest gap in the open span; the later one wins a tie.
+    fn longest_gap(&self) -> Option<(usize, usize)> {
+        self.gaps
+            .iter()
+            .filter(|(_, cut)| *cut > self.span_start)
+            .copied()
+            .max_by_key(|(frames, _)| *frames)
     }
 
     fn max_span_len(&self) -> usize {
@@ -238,7 +258,7 @@ impl PauseSpans {
             firm: true,
         });
         self.span_start = cut;
-        self.best_gap = None;
+        self.drop_gaps_before(cut);
         self.pending_cut = None;
         self.speech_in_span = self.speech_end.is_some_and(|end| end > cut);
     }
@@ -413,7 +433,7 @@ mod tests {
     }
 
     #[test]
-    fn a_span_that_falls_silent_is_still_cut_at_its_maximum() {
+    fn a_span_that_falls_silent_is_closed_at_its_maximum() {
         let (spans, events) = decided(&[(true, 30), (false, 300)]);
         let forced: Vec<_> = events
             .iter()
@@ -446,6 +466,53 @@ mod tests {
         };
         assert!(firm);
         assert_eq!(cut, 94 * 512 + 30 * 512 / 2, "cut at the longer, later gap");
+    }
+
+    #[test]
+    fn speech_after_a_silence_longer_than_the_maximum_starts_in_that_silence() {
+        let (spans, events) = decided(&[(true, 30), (false, 400), (true, 10)]);
+        let forced: Vec<usize> = events
+            .iter()
+            .filter_map(|event| match *event {
+                SpanEvent::Pause {
+                    cut, firm: true, ..
+                } => Some(cut),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(forced.len(), 2, "{events:?}");
+        assert_eq!(forced[1], 430 * 512 - 400 * 512 / 2);
+        assert!(spans.speech_in_span());
+    }
+
+    #[test]
+    fn a_longer_gap_before_the_commit_does_not_hide_one_after_it() {
+        let (mut spans, events) = decided(&[
+            (true, 20),
+            (false, 30),
+            (true, 20),
+            (false, 14),
+            (true, 20),
+            (false, 20),
+            (true, 10),
+        ]);
+        let pauses: Vec<usize> = events
+            .iter()
+            .filter_map(|event| match *event {
+                SpanEvent::Pause { cut, .. } => Some(cut),
+                _ => None,
+            })
+            .collect();
+        spans.commit(pauses[1]);
+        let mut events = Vec::new();
+        for _ in 0..160 {
+            spans.push_decided_frame(true, &mut events);
+        }
+        let SpanEvent::Pause { cut, firm, .. } = events[0] else {
+            panic!("expected a forced cut, got {events:?}");
+        };
+        assert!(firm);
+        assert_eq!(cut, 104 * 512 + 20 * 512 / 2);
     }
 
     #[test]
