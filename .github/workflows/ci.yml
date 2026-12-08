@@ -151,7 +151,7 @@ jobs:
   # ===========================================
   runner-capacity:
     needs: native
-    if: ${{ !cancelled() && (needs.native.result == 'failure' || needs.native.result == 'cancelled') }}
+    if: ${{ always() && (needs.native.result == 'failure' || needs.native.result == 'cancelled') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
