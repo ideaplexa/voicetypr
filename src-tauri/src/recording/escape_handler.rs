@@ -67,14 +67,17 @@ pub async fn handle_escape_key_press<R: RecordingRuntime>(
     let current_state = get_recording_state(app_handle);
     log::debug!("Current recording state: {:?}", current_state);
 
-    // Only handle ESC during recording or transcribing
-    if !matches!(
-        current_state,
-        RecordingState::Recording
-            | RecordingState::Transcribing
-            | RecordingState::Starting
-            | RecordingState::Stopping
-    ) {
+    // Only handle ESC during recording or transcribing, or while takes wait
+    if crate::recording::queue::escape_target(app_state)
+        == crate::recording::queue::EscapeTarget::Nothing
+        && !matches!(
+            current_state,
+            RecordingState::Recording
+                | RecordingState::Transcribing
+                | RecordingState::Starting
+                | RecordingState::Stopping
+        )
+    {
         return;
     }
 
@@ -150,7 +153,13 @@ async fn handle_second_esc_press<R: RecordingRuntime>(
     // Reset ESC state
     app_state.esc_pressed_once.store(false, Ordering::SeqCst);
 
-    // Cancel recording
+    // Cancel the take on the mic first; otherwise the newest waiting take.
+    if let crate::recording::queue::EscapeTarget::Queued(generation) =
+        crate::recording::queue::escape_target(app_state)
+    {
+        crate::recording::queue::cancel(app_handle, generation);
+        return;
+    }
     let app_for_cancel = app_handle.clone();
     tauri::async_runtime::spawn(async move {
         if let Err(e) = cancel_recording(app_for_cancel).await {

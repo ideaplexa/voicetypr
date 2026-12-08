@@ -127,6 +127,7 @@ export interface AppSettings {
   hotkey: string;
   current_model: string;
   speech_language: string;
+  spoken_languages?: string[]; // languages the user declared, speech_language first; empty until they do
   transcription_task?: "transcribe" | "translate_to_english";
   final_text_language?: string;
   theme: string;
@@ -163,6 +164,8 @@ export interface AppSettings {
   pill_position?: [number, number] | null;
   // Pause system media during recording
   pause_media_during_recording?: boolean;
+  /** Lets `voicetypr dictate` start and stop a dictation. Off by default. */
+  allow_cli_dictation?: boolean;
   // Network sharing settings
   sharing_port?: number;
   sharing_password?: string;

@@ -621,7 +621,7 @@ impl Transcriber {
             params.set_translate(false);
         }
 
-        // Use most cores but leave one free to keep UI responsive
+        // One thread per physical core where known; see whisper::threads.
         let hw = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4);
@@ -642,8 +642,14 @@ impl Transcriber {
 
         #[cfg(not(all(target_os = "windows", target_arch = "aarch64")))]
         let threads = {
-            let t = std::cmp::max(1, hw.saturating_sub(1)) as i32;
-            log::info!("[PERFORMANCE] Using {} threads for transcription", t);
+            let physical = super::threads::physical_cores();
+            let t = super::threads::whisper_threads(physical, hw);
+            log::info!(
+                "[PERFORMANCE] Using {} threads for transcription ({:?} physical cores, {} logical)",
+                t,
+                physical,
+                hw
+            );
             t
         };
 

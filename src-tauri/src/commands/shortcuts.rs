@@ -778,7 +778,8 @@ fn prepare_shortcut_settings(
     }
 
     let mut prepared = Vec::with_capacity(settings.bindings.len());
-    let mut stored_enabled = Vec::new();
+    let mut single_keys = 0;
+    let mut new_single_keys = 0;
     for binding in settings.bindings {
         if binding.action == ShortcutAction::Unknown {
             continue;
@@ -806,22 +807,25 @@ fn prepare_shortcut_settings(
                 &mut seen_enabled,
                 kept,
             )?;
-            stored_enabled.push(stored_shortcut);
+            if !stored_shortcut.is_empty()
+                && is_single_key_shortcut(&normalize_shortcut_keys(&stored_shortcut))
+            {
+                single_keys += 1;
+                if !kept {
+                    new_single_keys += 1;
+                }
+            }
         }
         prepared.push(sanitized);
     }
 
-    let single_key_count = stored_enabled
-        .iter()
-        .filter(|shortcut| {
-            !shortcut.is_empty() && is_single_key_shortcut(&normalize_shortcut_keys(shortcut))
-        })
-        .count();
-    if single_key_count > MAX_SINGLE_KEY_BINDINGS {
+    // Rows saved before the limit existed stay as they are; only a new or
+    // changed single key is refused while the list is over the limit.
+    if new_single_keys > 0 && single_keys > MAX_SINGLE_KEY_BINDINGS {
         return Err(format!(
             "You can set at most {} single-key shortcuts -- you have {}. \
              Disable or remove some single-key bindings.",
-            MAX_SINGLE_KEY_BINDINGS, single_key_count
+            MAX_SINGLE_KEY_BINDINGS, single_keys
         ));
     }
 

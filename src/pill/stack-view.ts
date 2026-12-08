@@ -1,6 +1,7 @@
 import { FeedbackStack, type StackItem } from '@/pill/stack';
 import { Spring, clamp } from '@/pill/spring';
 import { icon } from '@/pill/icons';
+import { AppIcon } from '@/pill/app-icon';
 import { OutlineClock } from '@/pill/outline-clock';
 import { deleteErrorCard, retryErrorCard, type CardCommand, type FeedbackCard } from '@/pill/feedback';
 import type { PillGeometry } from '@/pill-geometry';
@@ -17,12 +18,19 @@ export class StackView {
   private handoff: string | undefined;
   private snapshot = '';
   private destroyed = false;
-  constructor(root: HTMLElement, private deps: {wake():void; changed():void; call(c:CardCommand):Promise<unknown>; announce(s:string):void; setTimeout:typeof window.setTimeout; clearTimeout(id:number):void}) {
+  constructor(root: HTMLElement, private deps: {wake():void; changed():void; call(c:CardCommand):Promise<unknown>; announce(s:string):void; setTimeout:typeof window.setTimeout; clearTimeout(id:number):void; icon?(key:string):Promise<unknown>}) {
     this.container=document.createElement('div'); this.container.className='feedback-stack';
     this.more=document.createElement('span');this.more.className='stack-more';this.more.hidden=true;
     this.container.append(this.more);root.prepend(this.container);
   }
   get present() { return this.views.size > 0; }
+  /** How far the displayed cards reach past their anchor, the deck behind the front card included. */
+  get reach() {
+    const shown=this.stack.displayed;
+    if(!shown.length || this.alpha===0)return 0;
+    const front=this.views.get(shown[shown.length-1].key);
+    return Number(front?.el.dataset.naturalHeight ?? 54)+Math.min(2,shown.length-1)*19;
+  }
   get active() { return this.stack.items.length > 0; }
   setGeometry(g:PillGeometry) { this.geometry=g; }
   push(c:FeedbackCard, origin?:Rect, announce = true) {
@@ -49,6 +57,10 @@ export class StackView {
   private fill(el:HTMLElement,item:StackItem): OutlineClock | undefined {
     el.className=`feedback-card ${item.tone}`;el.dataset.key=item.key;
     const glyph=document.createElement('span');glyph.className='card-glyph';glyph.innerHTML=icon(item.glyph ?? (item.key==='mic_dropped' || item.key==='mic_silent' ? 'mic-off' : item.key==='gpu_fallback' ? 'cpu' : item.key==='polish_skipped' ? 'star' : item.tone==='neutral' ? 'clock' : 'bang'),14);
+    if(item.app) {
+      const tile=document.createElement('div');tile.className='appico card-app';tile.setAttribute('aria-hidden','true');tile.innerHTML='<span class="letter"></span><img hidden alt="" />';
+      new AppIcon(tile).set(item.app.name,item.app.iconKey,this.deps.icon ?? (async () => null));glyph.replaceChildren(tile);
+    }
     const txt=document.createElement('span');txt.className='card-text';
     const title=document.createElement('span');title.className='card-title';title.textContent=item.title;title.title=item.title;
     if(item.title.endsWith(' · Recording kept')) {title.textContent=item.title.slice(0,-17);const kept=document.createElement('span');kept.className='dim';kept.textContent=' · Recording kept';title.append(kept);}
@@ -85,9 +97,13 @@ export class StackView {
         });
       };actions.append(button);
     }
-    const dismiss=document.createElement('button');dismiss.type='button';dismiss.className='round card-dismiss';dismiss.setAttribute('aria-label',item.closeLabel ?? 'Dismiss');dismiss.innerHTML=icon('close',12);dismiss.onclick=()=>this.remove(item.key);
+    const dismiss=document.createElement('button');dismiss.type='button';dismiss.className='round card-dismiss';dismiss.setAttribute('aria-label',item.closeLabel ?? 'Dismiss');dismiss.innerHTML=icon('close',12);dismiss.onclick=()=>{if(item.dismiss)void this.deps.call(item.dismiss).catch(()=>{});this.remove(item.key);};
     if(!item.sub && !item.actions.length) {
       el.classList.add('single-row');el.replaceChildren(glyph,txt,dismiss);
+    } else if(item.closeOnTitle) {
+      // The queue's cards: × on the title line, the reason and its one action on the line under the title.
+      el.classList.add('close-on-title');
+      const bottom=document.createElement('div');bottom.className='card-bottom';bottom.append(sub,actions);el.replaceChildren(glyph,txt,dismiss,bottom);
     } else {
       actions.append(dismiss);
       const bottom=document.createElement('div');bottom.className='card-bottom';bottom.append(sub,actions);el.replaceChildren(glyph,txt,bottom);
@@ -101,12 +117,12 @@ export class StackView {
     return undefined;
   }
   private sync() {
-    const signature=JSON.stringify(this.stack.items.map(i=>[i.key,i.count,i.title,i.sub,i.expiresAt,i.actions,i.closeLabel]));
+    const signature=JSON.stringify(this.stack.items.map(i=>[i.key,i.count,i.title,i.sub,i.expiresAt,i.actions,i.closeLabel,i.app]));
     if(signature===this.snapshot)return;this.snapshot=signature;
     for(const item of this.stack.items) {
       let v=this.views.get(item.key);
       if(!v) {const el=document.createElement('div');this.container.append(el);v={el,w:new Spring(300),h:new Spring(54),y:new Spring(8),scale:new Spring(.96),alpha:0,targetAlpha:1,key:item.key};this.views.set(item.key,v);}
-      const content=JSON.stringify([item.count,item.title,item.sub,item.expiresAt,item.actions,item.closeLabel]);
+      const content=JSON.stringify([item.count,item.title,item.sub,item.expiresAt,item.actions,item.closeLabel,item.app]);
       if(v.el.dataset.content!==content) {v.clock=this.fill(v.el,item);v.el.dataset.content=content;}
     }
     this.more.textContent=`+${this.stack.more}`;this.more.hidden=!this.stack.more;
