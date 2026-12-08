@@ -307,7 +307,7 @@ mod tests {
         };
         assert_eq!(start, 0);
         assert!(!firm);
-        assert!(cut >= 1_300 * MS && cut <= 1_520 * MS, "cut {cut}");
+        assert!((1_300 * MS..=1_520 * MS).contains(&cut), "cut {cut}");
         assert_eq!(spans.pending_cut(), Some(cut));
     }
 

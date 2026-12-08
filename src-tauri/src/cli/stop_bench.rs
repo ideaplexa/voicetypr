@@ -798,32 +798,33 @@ async fn run_spans(
         }
         notified.await;
     }
-    let state = worker.state.lock().map_err(|_| "poisoned")?;
-    let (final_start, final_end, final_result) = &state.results[&final_id];
-    let final_text = final_result
-        .as_ref()
-        .map_err(|error| format!("span decode failed: {error}"))?;
-    let mut parts: Vec<String> = state.committed.iter().map(|(_, _, t)| t.clone()).collect();
-    let mut span_log: Vec<serde_json::Value> = state
-        .committed
-        .iter()
-        .map(|(s, e, t)| json!({"start_ms": s * 1000 / SAMPLE_RATE, "end_ms": e * 1000 / SAMPLE_RATE, "text": t}))
-        .collect();
-    let final_is_committed = state
-        .committed
-        .last()
-        .is_some_and(|(_, e, _)| e == final_end && *final_start < *final_end);
-    if !final_is_committed {
-        parts.push(final_text.trim().to_string());
-        span_log.push(json!({"start_ms": final_start * 1000 / SAMPLE_RATE, "end_ms": final_end * 1000 / SAMPLE_RATE, "text": final_text, "final": true}));
-    }
-    let raw = parts
-        .into_iter()
-        .filter(|p| !p.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let (decodes, skipped, decode_ms) = (state.decodes, state.skipped, state.decode_ms);
-    drop(state);
+    let (raw, span_log, decodes, skipped, decode_ms) = {
+        let state = worker.state.lock().map_err(|_| "poisoned")?;
+        let (final_start, final_end, final_result) = &state.results[&final_id];
+        let final_text = final_result
+            .as_ref()
+            .map_err(|error| format!("span decode failed: {error}"))?;
+        let mut parts: Vec<String> = state.committed.iter().map(|(_, _, t)| t.clone()).collect();
+        let mut span_log: Vec<serde_json::Value> = state
+            .committed
+            .iter()
+            .map(|(s, e, t)| json!({"start_ms": s * 1000 / SAMPLE_RATE, "end_ms": e * 1000 / SAMPLE_RATE, "text": t}))
+            .collect();
+        let final_is_committed = state
+            .committed
+            .last()
+            .is_some_and(|(_, e, _)| e == final_end && *final_start < *final_end);
+        if !final_is_committed {
+            parts.push(final_text.trim().to_string());
+            span_log.push(json!({"start_ms": final_start * 1000 / SAMPLE_RATE, "end_ms": final_end * 1000 / SAMPLE_RATE, "text": final_text, "final": true}));
+        }
+        let raw = parts
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        (raw, span_log, state.decodes, state.skipped, state.decode_ms)
+    };
     let text = written_text(app, args, raw).await?;
     let after_end_ms = ms(Instant::now().saturating_duration_since(end));
     Ok(json!({
