@@ -41,6 +41,14 @@ const actionDefinitions: ShortcutActionDefinition[] = [
     allows_single_key: true,
   },
   {
+    action: "dictate_and_send",
+    label: "Dictate and send",
+    description: "Start or stop a dictation that presses Enter after pasting.",
+    section: "Recording",
+    recommended_trigger: "pressed",
+    allows_single_key: true,
+  },
+  {
     action: "cancel_recording",
     label: "Cancel Recording",
     description: "Cancel the current recording.",
@@ -94,6 +102,15 @@ function arrangeInvoke(
   invokeMock.mockImplementation((command: string, args?: unknown) => {
     if (command === "list_shortcut_actions") {
       return Promise.resolve(actionDefinitions);
+    }
+
+    if (command === "check_recording_shortcut") {
+      const { shortcut } = args as { shortcut: { kind: string; shortcut?: string } };
+      return Promise.resolve(
+        shortcut.kind === "combo" && shortcut.shortcut === "Escape"
+          ? { ok: false, reason: "reserved_escape", message: "Escape is reserved for recording cancellation", suggested: null }
+          : { ok: true },
+      );
     }
 
     if (command === "get_shortcut_settings") {
@@ -171,6 +188,36 @@ describe("ShortcutsSection", () => {
               trigger: "pressed",
               enabled: true,
               allow_risky_combo: false,
+            }),
+          ],
+        },
+      });
+    });
+  });
+
+  it("saves a dictate-and-send shortcut through the same save path as a pressed toggle", async () => {
+    const user = userEvent.setup();
+    render(<ShortcutsSection />);
+
+    const sendRow = await screen.findByRole("group", { name: "Dictate and send" });
+    await user.click(within(sendRow).getByRole("button", { name: "Set shortcut" }));
+    await user.keyboard("{Control>}{Alt>}s{/Alt}{/Control}");
+    await waitFor(() => expect(within(sendRow).getByRole("button", { name: "Save" })).toBeEnabled());
+    await user.click(within(sendRow).getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("check_recording_shortcut", {
+        shortcut: { kind: "combo", shortcut: "Control+Alt+S" },
+      });
+      expect(invoke).toHaveBeenCalledWith("update_shortcut_settings", {
+        expected: expect.anything(),
+        settings: {
+          bindings: [
+            expect.objectContaining({
+              action: "dictate_and_send",
+              shortcut: "Control+Alt+S",
+              trigger: "pressed",
+              enabled: true,
             }),
           ],
         },

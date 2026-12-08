@@ -28,6 +28,8 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
         if crate::commands::audio::recording_generation_is_stale(generation) {
             return;
         }
+        // Off the capture path, but before the slower app lookup.
+        let enter_rules = crate::insertion::send::rules_now(&app);
         #[cfg(target_os = "macos")]
         let hint = hint_for_process(pid);
         #[cfg(not(target_os = "macos"))]
@@ -35,6 +37,7 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
         let state = app.state::<crate::state::AppState>();
         state.pending_start.with_active(&state, generation, || {
             if let Some(hint) = hint {
+                crate::insertion::send::pin_take(generation, &hint, enter_rules);
                 state.set_recording_app_context_for(
                     crate::recording::take::TakeId::new(generation),
                     hint,

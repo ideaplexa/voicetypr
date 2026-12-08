@@ -79,13 +79,14 @@ export function EnhancementSettings({
       </section>
       <SettingsCard title="Per-app styles" className="min-w-0" action={
         <Button size="sm" variant="ghost" aria-label="Add override" disabled={writingSettingsDisabled}
-          onClick={() => onWritingSettingsChange({ app_formatting_rules: [...rules, { app_name: "", preset, enabled: true }] })}>
+          onClick={() => onWritingSettingsChange({ app_formatting_rules: [...rules, { app_name: "", preset, enabled: true, press_enter: false }] })}>
           <Plus className="size-4" /> Add
         </Button>
       }>
-        {rules.length === 0 ? <p className="mt-3 text-xs text-muted-foreground">No app overrides yet. Add an app to use a different style.</p> : null}
+        {rules.length === 0 ? <p className="mt-3 text-xs text-muted-foreground">No app overrides yet. Add an app to give it its own style or press Enter after pasting.</p> : null}
         <div className="mt-3 space-y-2">
-          {rules.map((rule, index) => <div key={index} className="flex items-center gap-2 rounded-[8px] bg-muted px-2.5 py-2">
+          {rules.map((rule, index) => <div key={index} className="rounded-[8px] bg-muted px-2.5 py-2">
+            <div className="flex items-center gap-2">
               <input aria-label={`App name ${index + 1}`} placeholder="App name, e.g. Slack" value={rule.app_name}
                 disabled={writingSettingsDisabled} onChange={(event) => updateRule(index, { app_name: event.target.value })}
                 className="w-0 min-w-0 flex-1 bg-transparent text-[13px] font-medium text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring" />
@@ -98,6 +99,12 @@ export function EnhancementSettings({
                 disabled={writingSettingsDisabled} onCheckedChange={(enabled) => updateRule(index, { enabled })} />
               <Button variant="ghost" size="icon-sm" aria-label={`Delete ${rule.app_name || `app ${index + 1}`} style`} disabled={writingSettingsDisabled}
                 onClick={() => onWritingSettingsChange({ app_formatting_rules: rules.filter((_, current) => current !== index) })}><Trash2 className="size-3.5" /></Button>
+            </div>
+            <div className="mt-1.5 flex items-center justify-between gap-2">
+              <span className="text-[13px] text-foreground">Press Enter after pasting</span>
+              <Switch aria-label={`Press Enter after pasting in ${rule.app_name || `app ${index + 1}`}`} checked={rule.press_enter}
+                disabled={writingSettingsDisabled} onCheckedChange={(press_enter) => updateRule(index, { press_enter })} />
+            </div>
           </div>)}
         </div>
         {!aiFormattingEnabled && rules.some((rule) => presetRequiresAiFormatting(rule.preset)) ?

@@ -68,7 +68,9 @@ impl RecordingShortcut {
     pub fn from_binding(binding: &ShortcutBinding) -> Option<Self> {
         if !matches!(
             binding.action,
-            ShortcutAction::HoldToRecord | ShortcutAction::ToggleRecording
+            ShortcutAction::HoldToRecord
+                | ShortcutAction::ToggleRecording
+                | ShortcutAction::DictateAndSend
         ) {
             return None;
         }
@@ -665,6 +667,18 @@ mod tests {
             side: SideKind::Right,
             gesture,
         }
+    }
+
+    #[test]
+    fn dictate_and_send_gets_the_recording_shortcut_checks() {
+        let mut binding = lone_binding("send", TriggerKind::IsolatedTap);
+        binding.action = ShortcutAction::DictateAndSend;
+        assert_eq!(
+            RecordingShortcut::from_binding(&binding),
+            Some(lone(Gesture::Tap))
+        );
+        binding.action = ShortcutAction::CopyLastTranscription;
+        assert_eq!(RecordingShortcut::from_binding(&binding), None);
     }
 
     fn reason(verdict: Verdict) -> Option<RefusalReason> {

@@ -64,6 +64,7 @@ if (root) {
     mic_dropped:{generation:1,kind:'mic_dropped',captured_ms:42000},mic_silent:{generation:1,kind:'mic_silent'},translate_failed:{generation:1,kind:'translate_failed'},model_fallback:{generation:1,kind:'model_fallback',engine_short:'Whisper Turbo',alt_engine_short:'Parakeet'},gpu_fallback:{generation:1,kind:'gpu_fallback',engine_short:'Whisper'},
     ...Object.fromEntries(['timeout','rate_limited','network','guard','changed_number','changed_negation','changed_language','error'].map(reason=>[`polish_skipped-${reason}`,{generation:1,kind:'polish_skipped',reason}])) as Record<string,DictationNote>,
     command_skipped:{generation:1,kind:'command_skipped',reason:'typed_since'},
+    send_skipped:{generation:1,kind:'send_skipped',reason:'typed_since'},
     parakeet_preparing:{generation:1,kind:'parakeet_preparing'},
   };
   if(state==='note-parakeet_preparing') emit('transcription-started');

@@ -14,6 +14,16 @@ use tauri::Manager;
 
 /// Handle toggle mode recording (click to start/stop)
 fn handle_toggle_mode(app: &tauri::AppHandle, app_state: &AppState, event_state: KeyPhase) {
+    handle_toggle_mode_from(app, app_state, event_state, None);
+}
+
+/// Toggle mode for a press from `source`; `None` is the recording hotkey.
+fn handle_toggle_mode_from(
+    app: &tauri::AppHandle,
+    app_state: &AppState,
+    event_state: KeyPhase,
+    source: Option<crate::recording::start_source::StartSource>,
+) {
     match event_state {
         KeyPhase::Released => {
             app_state.toggle_key_held.store(false, Ordering::SeqCst);
@@ -60,7 +70,7 @@ fn handle_toggle_mode(app: &tauri::AppHandle, app_state: &AppState, event_state:
     // Starting and must receive the normal queued stop, not another start.
     let (generation, current_state) = app_state.pending_start.current_take(app_state);
     match current_state {
-        RecordingState::Idle | RecordingState::Error => spawn_toggle_start(app, false),
+        RecordingState::Idle | RecordingState::Error => spawn_toggle_start(app, source, false),
         RecordingState::Starting | RecordingState::Recording
             if hotkey_stop_needs_dispatch(
                 current_state,
@@ -92,7 +102,7 @@ fn handle_toggle_mode(app: &tauri::AppHandle, app_state: &AppState, event_state:
         }
         RecordingState::Stopping | RecordingState::Transcribing => {
             if let Some(after_mic) = start_while_finishing(app, app_state) {
-                spawn_toggle_start(app, after_mic);
+                spawn_toggle_start(app, source, after_mic);
             }
         }
         _ => log::debug!("Toggle: Ignoring hotkey in state {:?}", current_state),
@@ -120,7 +130,11 @@ fn start_while_finishing(app: &tauri::AppHandle, app_state: &AppState) -> Option
     }
 }
 
-fn spawn_toggle_start(app: &tauri::AppHandle, after_mic: bool) {
+fn spawn_toggle_start(
+    app: &tauri::AppHandle,
+    source: Option<crate::recording::start_source::StartSource>,
+    after_mic: bool,
+) {
     crate::perf::hotkey_pressed();
     log::info!("Toggle: Starting recording via hotkey");
     let app_handle = app.clone();
@@ -133,7 +147,7 @@ fn spawn_toggle_start(app: &tauri::AppHandle, after_mic: bool) {
             return;
         }
         let recorder_state = app_handle.state::<RecorderState>();
-        match start_recording_with_permit(app_handle.clone(), recorder_state, None, permit).await {
+        match start_recording_with_permit(app_handle.clone(), recorder_state, source, permit).await {
             Ok(_) => log::info!("Toggle: Recording started successfully"),
             Err(e) => {
                 log::error!("Toggle: Error starting recording: {}", e);
@@ -640,7 +654,11 @@ fn should_dispatch_custom_pressed_binding(
     event_state: KeyPhase,
 ) -> bool {
     let should_run = pressed_shortcut_should_run(active_bindings, binding_id, event_state);
-    should_run || (action == ShortcutAction::ToggleRecording && event_state == KeyPhase::Released)
+    should_run
+        || (matches!(
+            action,
+            ShortcutAction::ToggleRecording | ShortcutAction::DictateAndSend
+        ) && event_state == KeyPhase::Released)
 }
 
 /// Dispatch a shortcut action by (id, action, trigger) through the native engine.
@@ -677,6 +695,14 @@ pub(crate) fn dispatch_action(
     match action {
         ShortcutAction::ToggleRecording => {
             handle_toggle_mode(app, app_state, event_state);
+        }
+        ShortcutAction::DictateAndSend => {
+            handle_toggle_mode_from(
+                app,
+                app_state,
+                event_state,
+                Some(crate::recording::start_source::StartSource::SendHotkey),
+            );
         }
         ShortcutAction::HoldToRecord => {
             if trigger != ShortcutTrigger::Hold {
@@ -1020,5 +1046,23 @@ mod tests {
             KeyPhase::Pressed,
         ));
         assert!(claim_toggle_press(&held));
+    }
+
+    #[test]
+    fn dictate_and_send_release_clears_its_held_state_like_the_toggle() {
+        let mut active_bindings = HashSet::new();
+        let binding_id = "send";
+        assert!(should_dispatch_custom_pressed_binding(
+            &mut active_bindings,
+            binding_id,
+            ShortcutAction::DictateAndSend,
+            KeyPhase::Pressed,
+        ));
+        assert!(should_dispatch_custom_pressed_binding(
+            &mut active_bindings,
+            binding_id,
+            ShortcutAction::DictateAndSend,
+            KeyPhase::Released,
+        ));
     }
 }
