@@ -89,6 +89,11 @@ pub(crate) async fn run<R: RecordingRuntime>(app: &AppHandle<R>, action: Dictate
     {
         return Reply::NotReady;
     }
+    // Checked here, in the app, so no other binary can skip it. Nothing happened
+    // on screen, so nothing is presented.
+    if !cli_dictation_allowed(app) {
+        return Reply::CliDictationOff;
+    }
     let (performed, shown) = crate::outcome::capture(perform(app, action)).await;
     if let Err(side) = performed {
         if shown.iter().all(|outcome| told_why(outcome).is_none()) {
@@ -103,6 +108,15 @@ pub(crate) async fn run<R: RecordingRuntime>(app: &AppHandle<R>, action: Dictate
         }
     }
     reply_for(performed, &shown)
+}
+
+fn cli_dictation_allowed<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
+    use tauri_plugin_store::StoreExt;
+    app.store("settings")
+        .ok()
+        .and_then(|store| store.get("allow_cli_dictation"))
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
 }
 
 async fn perform<R: RecordingRuntime>(

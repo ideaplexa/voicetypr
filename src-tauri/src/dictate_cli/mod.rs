@@ -145,6 +145,8 @@ pub enum Reply {
     Failed,
     /// The app is still setting itself up.
     NotReady,
+    /// "Start from the command line" is off in the app.
+    CliDictationOff,
     /// Decided by the CLI: no running app took the request.
     NotRunning,
     /// Decided by the CLI: the app took the request but never answered.
@@ -152,9 +154,9 @@ pub enum Reply {
 }
 
 #[cfg(test)]
-pub(crate) const REPLIES_FOR_TESTS: [Reply; 25] = REPLIES;
+pub(crate) const REPLIES_FOR_TESTS: [Reply; 26] = REPLIES;
 
-const REPLIES: [Reply; 25] = [
+const REPLIES: [Reply; 26] = [
     Reply::Started,
     Reply::Stopped,
     Reply::CancelledStart,
@@ -178,6 +180,7 @@ const REPLIES: [Reply; 25] = [
     Reply::MicrophoneMissing,
     Reply::Failed,
     Reply::NotReady,
+    Reply::CliDictationOff,
     Reply::NotRunning,
     Reply::NoAnswer,
 ];
@@ -208,6 +211,7 @@ impl Reply {
             Self::MicrophoneMissing => "microphone_missing",
             Self::Failed => "failed",
             Self::NotReady => "not_ready",
+            Self::CliDictationOff => "cli_dictation_off",
             Self::NotRunning => "not_running",
             Self::NoAnswer => "no_answer",
         }
@@ -268,6 +272,9 @@ impl Reply {
             Self::MicrophoneMissing => "Nothing started: no microphone was found.",
             Self::Failed => "Voicetypr could not do that. Check Voicetypr on screen.",
             Self::NotReady => "Voicetypr is still starting. Try again in a moment.",
+            Self::CliDictationOff => {
+                "Nothing happened: turn on \"Start from the command line\" in Voicetypr, under Recording."
+            }
             Self::NotRunning => "Voicetypr is not running. Open it, then try again.",
             Self::NoAnswer => {
                 "Voicetypr did not answer in time. Check it on screen; restart or update it if this keeps happening."

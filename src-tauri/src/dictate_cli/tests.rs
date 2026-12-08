@@ -18,8 +18,15 @@ fn args(values: &[&str]) -> Vec<String> {
 /// alive as long as the app.
 fn mock_app() -> (tempfile::TempDir, tauri::App<tauri::test::MockRuntime>) {
     let dir = tempfile::tempdir().unwrap();
+    let app = mock_app_in(dir.path());
+    allow_cli_dictation(&app, true);
+    (dir, app)
+}
+
+/// A mock app whose data folder is `dir`; a second one on the same folder is a relaunch.
+fn mock_app_in(dir: &std::path::Path) -> tauri::App<tauri::test::MockRuntime> {
     let mut context = tauri::test::mock_context(tauri::test::noop_assets());
-    context.config_mut().identifier = dir.path().to_str().unwrap().to_string();
+    context.config_mut().identifier = dir.to_str().unwrap().to_string();
     let app = tauri::test::mock_builder()
         .plugin(tauri_plugin_store::Builder::default().build())
         .build(context)
@@ -28,7 +35,14 @@ fn mock_app() -> (tempfile::TempDir, tauri::App<tauri::test::MockRuntime>) {
     app.manage(crate::commands::audio::RecorderState(
         std::sync::Mutex::new(crate::audio::recorder::AudioRecorder::new()),
     ));
-    (dir, app)
+    app
+}
+
+fn allow_cli_dictation(app: &tauri::App<tauri::test::MockRuntime>, allowed: bool) {
+    use tauri_plugin_store::StoreExt;
+    app.store("settings")
+        .unwrap()
+        .set("allow_cli_dictation", serde_json::json!(allowed));
 }
 
 fn license(status: LicenseState) -> RuntimeLicenseCache {
@@ -551,5 +565,76 @@ async fn a_request_before_setup_finished_answers_not_ready() {
     assert_eq!(
         super::app::run(app.handle(), DictateAction::Toggle).await,
         Reply::NotReady
+    );
+}
+
+#[tokio::test]
+async fn with_the_switch_off_every_action_is_refused_and_nothing_records() {
+    let (_dir, app) = mock_app();
+    allow_cli_dictation(&app, false);
+    let handle = app.handle().clone();
+    let state = app.state::<AppState>();
+    *state.license_cache.write().await = license(LicenseState::Licensed);
+    let pending = state
+        .pending_start
+        .claim(
+            &state,
+            crate::recording::start_source::StartSource::Cli,
+            crate::recording::secure_input::StartPermit::capture_state(&state),
+        )
+        .unwrap();
+    for action in [
+        DictateAction::Start,
+        DictateAction::Stop,
+        DictateAction::Toggle,
+    ] {
+        let reply = super::app::run(&handle, action).await;
+        assert_eq!(reply, Reply::CliDictationOff, "{action:?}");
+        assert_eq!(reply.exit_code(), 1);
+        assert!(reply.message().contains("Start from the command line"));
+    }
+    // Stop and toggle would have cancelled this start had they run.
+    assert!(state.pending_start.cancel(), "a refused request acted");
+    drop(pending);
+    assert_eq!(state.get_current_state(), RecordingState::Idle);
+
+    // An install that never saved the switch counts as off.
+    use tauri_plugin_store::StoreExt;
+    app.store("settings").unwrap().delete("allow_cli_dictation");
+    assert_eq!(
+        super::app::run(&handle, DictateAction::Toggle).await,
+        Reply::CliDictationOff
+    );
+}
+
+#[test]
+fn the_switch_off_answers_the_cli_with_its_name() {
+    let (_dir, app) = mock_app();
+    allow_cli_dictation(&app, false);
+    let handle = app.handle().clone();
+    let reply = request(
+        DictateAction::Toggle,
+        Duration::from_secs(10),
+        |forwarded| {
+            assert!(handle_second_instance(&handle, forwarded));
+            Ok(())
+        },
+    );
+    assert_eq!(reply, Reply::CliDictationOff);
+}
+
+#[tokio::test]
+async fn the_switch_survives_a_relaunch() {
+    use tauri_plugin_store::StoreExt;
+    let dir = tempfile::tempdir().unwrap();
+    let first = mock_app_in(dir.path());
+    allow_cli_dictation(&first, true);
+    first.store("settings").unwrap().save().unwrap();
+    drop(first);
+
+    let relaunched = mock_app_in(dir.path());
+    assert_eq!(
+        super::app::run(relaunched.handle(), DictateAction::Stop).await,
+        Reply::NotRecording
     );
 }
