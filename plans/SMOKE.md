@@ -174,6 +174,28 @@ real-speech pass before stable. Eight unchecked checks block stable:
 These are not identified as pre-stable gates by plan 087 §5. They remain
 unchecked, not passed; failures may still require release triage.
 
+## MOI-1279 — send-ready dictation (#274, #278, #279, #296; NEEDS-SMOKE)
+
+Only the OS key hook and focus need a person. Everything else is covered by
+`insertion::send`, `insertion::agent_note` and the `send_on_stop` tests.
+
+- [ ] **1279-S1 — macOS, Press Enter after pasting:** turn it on for TextEdit (a
+  throwaway document) in Polish → Per-app styles. A dictation pastes and then one
+  new line appears. Typing during the paste, or switching windows before the key,
+  means no Enter and the pill says why.
+- [ ] **1279-S2 — Real chat apps:** with the row on for Claude desktop, ChatGPT
+  desktop, Slack and a browser chat, the paste lands before Enter (is 150 ms
+  enough?), and the app name pinned at start matches the front window at paste.
+- [ ] **1279-S3 — Windows:** Enter after a held modifier shortcut is not swallowed.
+- [ ] **1279-S4 — Dictate and send:** all of these end with exactly one Enter:
+  Dictate and send to start and stop; Dictate and send to start and the ordinary
+  shortcut to stop; the ordinary shortcut to start and Dictate and send to stop.
+  The ordinary shortcut for both start and stop: no Enter. In Terminal with no
+  row: no Enter, and the pill says "Not sent · it's a terminal".
+- [ ] **1279-S5 — Note for AI apps:** with the note on, dictate into Claude desktop.
+  The line and a blank line come first. A second dictation within a minute has no
+  line. Start in Claude and switch to TextEdit before the paste: no line.
+
 ## 068 — Whisper callback correctness (beta.11 candidate, not released)
 
 - [ ] **068-S1 — Packaged desktop:** Base English on macOS Metal and Windows
