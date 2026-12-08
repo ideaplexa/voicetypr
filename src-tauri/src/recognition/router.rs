@@ -99,26 +99,28 @@ const V3: &str = "parakeet-tdt-0.6b-v3";
 const V2: &str = "parakeet-tdt-0.6b-v2";
 const TURBO: &str = "large-v3-turbo";
 const LARGE_V3: &str = "large-v3";
-/// Provisional: measured on a build whose whisper.cpp was compiled without
-/// optimisation (MOI-1322); every Windows row is re-measured on the fixed build.
+/// Ryzen 7 5825U with a Radeon iGPU. Accuracy: 25 FLEURS clips per language,
+/// 7 Dec. Speed: the optimised whisper.cpp build (MOI-1322), 8 Dec.
 const WINDOWS_LAPTOP: &str =
-    "VOIC-25 Windows laptop FLEURS, 7 Dec 2026, provisional: unoptimised whisper.cpp (MOI-1322)";
+    "VOIC-25 Windows laptop FLEURS, accuracy 7 Dec 2026, speed 8 Dec 2026 (MOI-1322 build)";
 
 /// Windows x64 with Parakeet on the CPU and a proven GPU: per language, the
-/// measured order (Ryzen 7 5825U, Radeon iGPU). Turbo on the GPU is about half
-/// Parakeet V3's error rate on these short clips; Parakeet V3 on the CPU is six
-/// to seven times faster. The long-take rule keeps Parakeet V3 first.
+/// measured order. Turbo on the GPU is more accurate in each language (paired
+/// bootstrap, at least 96%); Parakeet V3 on the CPU takes 0.11x the audio's
+/// length against Turbo's 0.69x (median, 0.43 to 1.07x). The long-take rule
+/// keeps Parakeet V3 first.
 const WINDOWS_GPU_MEASURED: &[(&str, &[&str], Reason, &str)] = &[
-    ("en", &[TURBO, V3], Reason::MostAccurate, WINDOWS_LAPTOP),
-    ("de", &[TURBO, V3], Reason::MostAccurate, WINDOWS_LAPTOP),
-    ("es", &[TURBO, V3], Reason::MostAccurate, WINDOWS_LAPTOP),
-    ("pl", &[TURBO, V3], Reason::MostAccurate, WINDOWS_LAPTOP),
+    // WER %, Turbo on the GPU / Parakeet V3 on the CPU.
+    ("en", &[TURBO, V3], Reason::MostAccurate, WINDOWS_LAPTOP), // 5.1 / 10.8
+    ("de", &[TURBO, V3], Reason::MostAccurate, WINDOWS_LAPTOP), // 5.5 / 8.2
+    ("es", &[TURBO, V3], Reason::MostAccurate, WINDOWS_LAPTOP), // 3.7 / 5.3
+    ("pl", &[TURBO, V3], Reason::MostAccurate, WINDOWS_LAPTOP), // 5.3 / 11.6
 ];
 
 /// Whisper models slower than real time when they run on the CPU on Windows:
-/// Turbo did not finish 10 s of speech in 180 s on an 8-core Zen 3, and Large v3
-/// runs Turbo's encoder with a larger decoder. Provisional, like WINDOWS_LAPTOP:
-/// measured before the MOI-1322 optimisation fix.
+/// Turbo takes 2.15x the audio's length on an 8-core Zen 3 with the optimised
+/// build, and Large v3 runs Turbo's encoder with a larger decoder. Base
+/// (English) keeps up there, at 0.14 to 0.16x.
 fn too_slow(machine: Machine, engine: &str, model: &str) -> bool {
     matches!(machine, Machine::WindowsX64 { gpu: Gpu::None, .. })
         && engine == "whisper"
@@ -234,7 +236,8 @@ pub fn route(facts: &Facts) -> Route {
         _ => &[],
     };
     let measured = table.iter().find(|(code, ..)| *code == language);
-    // On the CPU only Parakeet keeps up on Windows; measured on the same laptop.
+    // On a Windows CPU Turbo and Large v3 fall behind real time, while Parakeet V3
+    // and Base (English) keep up; measured on the same laptop.
     let windows_cpu_measured = matches!(
         facts.machine,
         Machine::WindowsX64 {
@@ -270,7 +273,14 @@ pub fn route(facts: &Facts) -> Route {
         } else if let Some((_, _, reason, source)) = measured {
             (*reason, Evidence::Measured(source))
         } else if windows_cpu_measured && engine == "parakeet" {
-            (Reason::OnlyOption, Evidence::Measured(WINDOWS_LAPTOP))
+            let whisper_keeps_up = |c: &(&str, &str)| LONG_TAKE_LOSS.contains(&c.0);
+            if ordered.iter().any(|c| whisper_keeps_up(c) && eligible(c)) {
+                (Reason::KeepsLongDictations, Evidence::Measured(LONG_TAKES))
+            } else if ordered.iter().any(whisper_keeps_up) {
+                (Reason::CoversAllYourLanguages, Evidence::OnlyOption)
+            } else {
+                (Reason::OnlyOption, Evidence::Measured(WINDOWS_LAPTOP))
+            }
         } else if facts.machine == Machine::MacAppleSilicon && (engine, model) == ("whisper", TURBO)
         {
             // Large v3 also speaks it but is over the speed limit (VOIC-25 MOI-929).
@@ -609,12 +619,41 @@ mod tests {
 
     #[test]
     fn on_windows_parakeet_on_the_cpu_wins_and_turbo_on_a_proven_gpu_is_the_short_take_option() {
-        for language in ["en", "de", "es", "pl"] {
+        for language in ["de", "es", "pl"] {
             assert_eq!(
                 best(WINDOWS_CPU, language),
                 (V3, Reason::OnlyOption, Evidence::Measured(WINDOWS_LAPTOP)),
                 "{language}"
             );
+        }
+        // Base (English) keeps up on the CPU too, but it is Whisper, which the
+        // long-take rule ranks below Parakeet, and it can't do German.
+        for (spoken, reason, evidence) in [
+            (
+                &["en"][..],
+                Reason::KeepsLongDictations,
+                Evidence::Measured(LONG_TAKES),
+            ),
+            (
+                &["en", "de"][..],
+                Reason::CoversAllYourLanguages,
+                Evidence::OnlyOption,
+            ),
+        ] {
+            for downloaded in [&["base.en"][..], &["base.en", V3][..]] {
+                let r = route_spoken(WINDOWS_CPU, "en", spoken, downloaded, &[]);
+                let b = r.best.unwrap();
+                assert_eq!(
+                    (b.model, b.reason, b.evidence),
+                    (V3, reason, evidence),
+                    "{spoken:?}"
+                );
+                if downloaded.contains(&V3) {
+                    assert_eq!(r.ready, Some(b), "{spoken:?}");
+                }
+            }
+        }
+        for language in ["en", "de", "es", "pl"] {
             let r = route_for(WINDOWS_GPU, language, &[TURBO], &[]);
             let b = r.best.unwrap();
             assert_eq!(
