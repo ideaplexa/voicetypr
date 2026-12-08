@@ -122,7 +122,7 @@ async function summarize() {
 
 // CI's push, dispatch and pull request runs of one branch can replace each other, so any newer run wins.
 async function whyNotRetry(request, run) {
-  if (run.status !== 'completed' || run.run_attempt !== 1 || run.conclusion !== 'failure') {
+  if (run.status !== 'completed' || run.run_attempt !== 1 || !['failure', 'cancelled'].includes(run.conclusion)) {
     return `Run ${run.id} is on attempt ${run.run_attempt} (${run.status}, ${run.conclusion}); nothing to retry.`;
   }
   const query = new URLSearchParams({ branch: run.head_branch, per_page: '1' });
