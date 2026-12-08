@@ -148,6 +148,7 @@ pub const ACTIONS: &[&str] = &[
     "open_mic_settings",
     "choose_mic",
     "open_accessibility",
+    "open_agent_note",
     "dictate",
     "stop",
     "cancel",
@@ -220,6 +221,13 @@ pub fn schema(name: &str) -> Option<Schema> {
                 "history_retry",
                 "shortcut_throttled",
                 "no_speech",
+                "nothing_in_history",
+                "copy_last_failed",
+                "paste_last_failed",
+                "paste_last_copied",
+                "cancel_failed",
+                "polish_toggle_failed",
+                "open_dashboard_failed",
             ],
         )],
         "dictation_blocked" => &[("kind", BLOCKED)],
@@ -607,7 +615,7 @@ mod tests {
 }
 
 pub const COMPLETION_SCHEMA: Schema = &[
-    ("start_source", &["hotkey", "pointer", "tray"]),
+    ("start_source", &["hotkey", "pointer", "tray", "cli"]),
     ("mode", &["hold", "toggle"]),
     ("start_card_shown", &[]),
     ("island_start_details", &["always", "changed", "never"]),

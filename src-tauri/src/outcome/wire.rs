@@ -4,6 +4,7 @@ use super::*;
 use crate::commands::pill_feedback;
 use crate::recording::island::RecoveryKind;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::{Emitter, Manager};
 
@@ -16,11 +17,12 @@ pub(super) fn show<R: tauri::Runtime>(app: &AppHandle<R>, scope: Scope, outcome:
         log::debug!("Outcome not shown to the user: {reason:?}");
         return;
     }
+    let outcome = finishing_press(outcome, || pill_feedback::pill_mode(app) == "never");
     if already_shown(&outcome, take, crate::recording::kept::has_generation) {
         log::debug!("Failure already shown by its kept recording");
         return;
     }
-    notify_when_pill_is_off(app, &outcome);
+    notify_when_pill_is_off(app, generation, &outcome);
     let blocked = blocked_kind(&outcome);
     match &outcome {
         Outcome::StartFailed(StartFailure::Microphone(_)) => crate::telemetry::capture_error(
@@ -38,13 +40,67 @@ pub(super) fn show<R: tauri::Runtime>(app: &AppHandle<R>, scope: Scope, outcome:
     }
     // A stale take loses its pill and tray feedback, never its dashboard message.
     let stale = (blocked.is_some() || matches!(outcome, Outcome::Note(_)))
-        && take.is_some_and(crate::commands::audio::recording_generation_is_stale);
+        && take.is_some_and(crate::recording::take::abandoned);
     if !stale {
         show_fresh(app, scope, generation, blocked, &outcome);
     }
     if let Some((event, payload)) = dashboard_event(&outcome) {
         let _ = emit_visible_main(app, event, payload);
     }
+}
+
+/// A press while the last take is still transcribing changes nothing. While
+/// the pill shows that work it stays quiet; with the pill off nothing on
+/// screen says so, so the press is refused with its reason.
+pub(super) fn finishing_press(outcome: Outcome, pill_off: impl FnOnce() -> bool) -> Outcome {
+    match outcome {
+        Outcome::Ignored(Ignored::StillFinishing) if pill_off() => {
+            Outcome::Refused(Refusal::StillFinishing)
+        }
+        outcome => outcome,
+    }
+}
+
+/// With the pill off, a shortcut that did nothing says why in a notification.
+pub(super) fn action_failed_notification(failed: ActionFailed) -> (&'static str, &'static str) {
+    match failed {
+        ActionFailed::NothingInHistory => (
+            "No transcription yet",
+            "Dictate something first, then the shortcut can copy or paste it.",
+        ),
+        ActionFailed::CopyLast => (
+            "Couldn't copy",
+            "Copy your last transcription from History in Voicetypr.",
+        ),
+        ActionFailed::PasteLast => (
+            "Couldn't paste",
+            "Copy your last transcription from History in Voicetypr.",
+        ),
+        ActionFailed::PasteLastCopied => (
+            "Couldn't paste",
+            "Your last transcription is on the clipboard. Paste it yourself.",
+        ),
+        ActionFailed::Cancel => (
+            "Cancelled, but the mic may still be on",
+            "If its light stays on, restart Voicetypr.",
+        ),
+        ActionFailed::PolishToggle => (
+            "Couldn't switch Polish",
+            "Turn Polish on or off in Voicetypr's Settings.",
+        ),
+        ActionFailed::OpenDashboard => (
+            "Couldn't open Voicetypr",
+            "Open it from its icon in the menu bar or system tray.",
+        ),
+    }
+}
+
+/// The take a still-transcribing notification was last sent for: one per
+/// take, however often the shortcut is pressed while it finishes.
+static FINISHING_NOTIFIED: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn first_for_take(last: &AtomicU64, generation: u64) -> bool {
+    last.swap(generation, Ordering::SeqCst) != generation
 }
 
 /// One failure, one card: when a failed take's recording was kept, its card
@@ -64,7 +120,11 @@ static NOTIFIED: Mutex<Option<(String, bool)>> = Mutex::new(None);
 
 /// With the pill turned off nothing on screen would say a take failed, so the
 /// failure becomes a system notification instead, once per failure.
-fn notify_when_pill_is_off<R: tauri::Runtime>(app: &AppHandle<R>, outcome: &Outcome) {
+fn notify_when_pill_is_off<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    generation: u64,
+    outcome: &Outcome,
+) {
     let (title, body, recovery) = match outcome {
         Outcome::Kept(recovery)
             if recovery.retry_failed()
@@ -92,12 +152,36 @@ fn notify_when_pill_is_off<R: tauri::Runtime>(app: &AppHandle<R>, outcome: &Outc
             "Your cloud key was rejected. Update it in Voicetypr's Settings.",
             None,
         ),
+        Outcome::ActionFailed(failed) => {
+            let (title, body) = action_failed_notification(*failed);
+            (title, body, None)
+        }
+        Outcome::Refused(Refusal::AccessibilityOff) => (
+            "Allow Accessibility to paste",
+            "Your words are on the clipboard. Paste them yourself, or allow Voicetypr in Accessibility settings.",
+            None,
+        ),
+        Outcome::Changed(Changed::PolishNeedsSetup) => (
+            "Set up an AI model to use Polish",
+            "Choose an AI model in Voicetypr's Settings.",
+            None,
+        ),
+        Outcome::Refused(Refusal::StillFinishing) => (
+            "Still transcribing",
+            "Your last dictation is still being transcribed. Press your shortcut again when it's done.",
+            None,
+        ),
         _ => return,
     };
     let Some(native) = native(app) else {
         return;
     };
     if pill_feedback::pill_mode(native) != "never" {
+        return;
+    }
+    if matches!(outcome, Outcome::Refused(Refusal::StillFinishing))
+        && !first_for_take(&FINISHING_NOTIFIED, generation)
+    {
         return;
     }
     if let Some(failure) = recovery {
@@ -116,6 +200,15 @@ fn notify_when_pill_is_off<R: tauri::Runtime>(app: &AppHandle<R>, outcome: &Outc
         .show()
     {
         log::warn!("Failure notification not shown: {error}");
+        if matches!(outcome, Outcome::Refused(Refusal::StillFinishing)) {
+            // Nothing was shown, so the next press for this take may try again.
+            let _ = FINISHING_NOTIFIED.compare_exchange(
+                generation,
+                0,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
+        }
     }
 }
 
@@ -243,6 +336,7 @@ fn blocked_kind(outcome: &Outcome) -> Option<(BlockedKind, IslandAction)> {
                 BlockedKind::AccessibilityOff,
                 IslandAction::OpenAccessibility,
             ),
+            Refusal::StillFinishing => return None,
         },
         Outcome::StartFailed(StartFailure::Microphone(mic)) => match mic {
             MicFailure::PermissionDenied => (
@@ -259,7 +353,9 @@ fn blocked_kind(outcome: &Outcome) -> Option<(BlockedKind, IslandAction)> {
 fn notice_kind(outcome: &Outcome) -> Option<NoticeKind> {
     Some(match outcome {
         Outcome::Ignored(Ignored::Throttled) => NoticeKind::ShortcutThrottled,
-        Outcome::Ignored(Ignored::StillFinishing) => NoticeKind::Finishing,
+        Outcome::Ignored(Ignored::StillFinishing) | Outcome::Refused(Refusal::StillFinishing) => {
+            NoticeKind::Finishing
+        }
         Outcome::Ignored(Ignored::SecureInput) => NoticeKind::SecureInput,
         Outcome::StartFailed(StartFailure::Other) => NoticeKind::RecordingFailed,
         Outcome::TakeEnded(TakeEnded::SilenceStopped) => NoticeKind::SilenceStopped,
@@ -280,6 +376,15 @@ fn notice_kind(outcome: &Outcome) -> Option<NoticeKind> {
         Outcome::Changed(Changed::PolishNeedsSetup) => NoticeKind::PolishSetup,
         Outcome::Changed(Changed::ShortcutsRetired) => NoticeKind::ShortcutsRetired,
         Outcome::Live(Live::LongSilence) => NoticeKind::LongSilence,
+        Outcome::ActionFailed(failed) => match failed {
+            ActionFailed::NothingInHistory => NoticeKind::NothingInHistory,
+            ActionFailed::CopyLast => NoticeKind::CopyLastFailed,
+            ActionFailed::PasteLast => NoticeKind::PasteLastFailed,
+            ActionFailed::PasteLastCopied => NoticeKind::PasteLastCopied,
+            ActionFailed::Cancel => NoticeKind::CancelFailed,
+            ActionFailed::PolishToggle => NoticeKind::PolishToggleFailed,
+            ActionFailed::OpenDashboard => NoticeKind::OpenDashboardFailed,
+        },
         _ => return None,
     })
 }
@@ -387,7 +492,8 @@ fn dashboard_event(outcome: &Outcome) -> Option<(&'static str, Value)> {
         Refusal::LicenseLoading
         | Refusal::CloudKeyRejected
         | Refusal::SonioxStorageFull
-        | Refusal::AccessibilityOff => return None,
+        | Refusal::AccessibilityOff
+        | Refusal::StillFinishing => return None,
     })
 }
 

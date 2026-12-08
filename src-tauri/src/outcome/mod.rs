@@ -42,6 +42,8 @@ pub enum Outcome {
     Changed(Changed),
     /// Live state of the running take.
     Live(Live),
+    /// A shortcut other than dictation could not do what it was asked.
+    ActionFailed(ActionFailed),
     /// Silent today. Each reason names one path that tells the user nothing.
     Unreported(Unreported),
 }
@@ -80,6 +82,9 @@ pub enum Refusal {
     CloudKeyRejected,
     SonioxStorageFull,
     AccessibilityOff,
+    /// The last take is still transcribing and the pill is off, so nothing on
+    /// screen says so. Presented from [`Ignored::StillFinishing`] in that mode.
+    StillFinishing,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,14 +170,24 @@ pub enum Unreported {
     StopError,
     /// The text could not be inserted for a reason other than Accessibility.
     InsertFailed,
-    /// The cancel shortcut returned an error.
-    CancelError,
-    /// Copy or paste of the last transcription found nothing or failed.
-    LastTranscriptionUnavailable,
-    /// The Polish on/off shortcut failed.
-    PolishToggleFailed,
-    /// The open-dashboard shortcut failed.
-    OpenDashboardFailed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionFailed {
+    /// Copy or paste last transcription found nothing in History.
+    NothingInHistory,
+    /// The last transcription could not reach the clipboard.
+    CopyLast,
+    /// The last transcription could not be pasted.
+    PasteLast,
+    /// The last transcription was left on the clipboard instead of pasted.
+    PasteLastCopied,
+    /// The take was cancelled, but the recorder reported an error stopping.
+    Cancel,
+    /// Polish could not be switched on or off.
+    PolishToggle,
+    /// The main window could not be opened.
+    OpenDashboard,
 }
 
 /// Who an outcome belongs to.
@@ -198,8 +213,32 @@ impl Scope {
     }
 }
 
+tokio::task_local! {
+    static CAPTURED: std::sync::Mutex<Vec<Outcome>>;
+}
+
+/// Run `work` and hand back, besides its output, every outcome it presented on
+/// this task, so a caller in another process hears what the user was shown.
+pub(crate) async fn capture<F: std::future::Future>(work: F) -> (F::Output, Vec<Outcome>) {
+    CAPTURED
+        .scope(std::sync::Mutex::new(Vec::new()), async move {
+            let output = work.await;
+            let shown = CAPTURED.with(|shown| {
+                std::mem::take(&mut *shown.lock().unwrap_or_else(|e| e.into_inner()))
+            });
+            (output, shown)
+        })
+        .await
+}
+
 /// The only way dictation feedback reaches the user.
 pub fn present<R: tauri::Runtime>(app: &AppHandle<R>, scope: Scope, outcome: Outcome) {
+    let _ = CAPTURED.try_with(|shown| {
+        shown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(outcome.clone())
+    });
     wire::show(app, scope, outcome);
 }
 

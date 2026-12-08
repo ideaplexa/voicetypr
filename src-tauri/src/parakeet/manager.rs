@@ -1162,24 +1162,24 @@ impl ParakeetManager {
         }
     }
 
+    /// Speaker labels for an upload. Setting `cancel` stops it: a wait for the
+    /// engine gives up, and a running diarization stops its sidecar.
     pub async fn diarize(
         &self,
         app: &AppHandle,
         audio_path: PathBuf,
+        cancel: Arc<AtomicBool>,
     ) -> Result<ParakeetResponse, ParakeetError> {
         let command = ParakeetCommand::Diarize {
             audio_path: audio_path.to_string_lossy().to_string(),
         };
-        // Speaker labels for an upload: whole-file work, after any dictation
-        // waiting for the engine.
-        let _turn = crate::transcription::engine_priority::ENGINE
-            .acquire(
-                crate::transcription::engine_priority::EngineUse::UploadWindow,
-                || false,
-            )
-            .await;
-
-        self.send_command(app, &command).await
+        let stop = cancel.clone();
+        diarize_in_turn(
+            &crate::transcription::engine_priority::ENGINE,
+            move || stop.load(Ordering::Relaxed),
+            || self.send_command_with_progress_and_cancel(app, &command, Some(cancel), |_, _| {}),
+        )
+        .await
     }
 
     /// Check if the Parakeet sidecar is healthy and can respond to commands
@@ -1269,6 +1269,36 @@ impl ParakeetManager {
     }
 }
 
+/// Speaker labels for an upload: whole-file work, run in the engine's turn
+/// after any dictation waiting for it.
+async fn diarize_in_turn<F, Fut>(
+    engine: &crate::transcription::engine_priority::EnginePriority,
+    should_cancel: impl Fn() -> bool,
+    request: F,
+) -> Result<ParakeetResponse, ParakeetError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<ParakeetResponse, ParakeetError>>,
+{
+    let Some(_turn) = engine
+        .acquire(
+            crate::transcription::engine_priority::EngineUse::UploadWindow,
+            should_cancel,
+        )
+        .await
+    else {
+        return Err(diarization_cancelled());
+    };
+    request().await
+}
+
+fn diarization_cancelled() -> ParakeetError {
+    ParakeetError::SidecarError {
+        code: "cancelled".to_string(),
+        message: "Cancelled by user".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
@@ -1279,6 +1309,96 @@ mod tests {
     use std::fs;
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     use tempfile::TempDir;
+
+    /// A stand-in sidecar diarization: runs until its cancel flag is set,
+    /// then stops, as the sidecar does by stopping its process.
+    async fn sidecar_until_cancelled(
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<super::ParakeetResponse, super::ParakeetError> {
+        while !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        Err(super::diarization_cancelled())
+    }
+
+    fn test_engine() -> &'static crate::transcription::engine_priority::EnginePriority {
+        Box::leak(Box::new(
+            crate::transcription::engine_priority::EnginePriority::new(),
+        ))
+    }
+
+    fn engine_is_free(engine: &crate::transcription::engine_priority::EnginePriority) -> bool {
+        use futures_util::FutureExt;
+        engine
+            .acquire(
+                crate::transcription::engine_priority::EngineUse::Dictation,
+                || true,
+            )
+            .now_or_never()
+            .flatten()
+            .is_some()
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_running_diarization_stops_it_promptly_and_frees_the_engine() {
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        let started = std::time::Instant::now();
+        let flag = cancel.clone();
+        let engine = test_engine();
+
+        let result = super::diarize_in_turn(
+            engine,
+            move || flag.load(std::sync::atomic::Ordering::Relaxed),
+            || sidecar_until_cancelled(cancel),
+        )
+        .await;
+
+        assert!(result.is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert!(engine_is_free(engine));
+    }
+
+    #[tokio::test]
+    async fn a_diarization_waiting_for_the_engine_stops_waiting_on_cancel() {
+        let engine = test_engine();
+        let dictation = engine
+            .acquire(
+                crate::transcription::engine_priority::EngineUse::Dictation,
+                || false,
+            )
+            .await
+            .unwrap();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        let ran = std::sync::atomic::AtomicBool::new(false);
+
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            super::diarize_in_turn(
+                engine,
+                move || cancel.load(std::sync::atomic::Ordering::Relaxed),
+                || async {
+                    ran.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Err(super::diarization_cancelled())
+                },
+            ),
+        )
+        .await
+        .expect("the wait for the engine did not stop on cancel");
+
+        assert!(result.is_err());
+        assert!(!ran.load(std::sync::atomic::Ordering::SeqCst));
+        drop(dictation);
+    }
 
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     #[test]

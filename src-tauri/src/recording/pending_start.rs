@@ -302,6 +302,9 @@ impl StartRequest<'_> {
                 *state.hold_take.lock().unwrap_or_else(|e| e.into_inner()) = (source
                     == crate::recording::start_source::StartSource::HoldHotkey)
                     .then_some(generation);
+                if source == crate::recording::start_source::StartSource::SendHotkey {
+                    crate::insertion::send::mark_send_take(generation);
+                }
                 generation
             };
             state.current_recording_path.begin(generation);

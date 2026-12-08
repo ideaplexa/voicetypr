@@ -1,4 +1,5 @@
 mod model_selection;
+pub mod router;
 
 pub use model_selection::{
     auto_select_model_if_needed, emit_recognition_availability,

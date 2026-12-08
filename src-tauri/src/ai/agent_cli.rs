@@ -650,7 +650,12 @@ impl Drop for ProcessGroupGuard {
     }
 }
 
-fn group_kill_is_settled(result: &std::io::Result<()>) -> bool {
+/// Call only after the group has been waited on. macOS answers a kill of a
+/// group whose members have all exited but are not yet reaped with EPERM,
+/// not ESRCH (a CLI that quits on stdin EOF before the kill), so EPERM counts
+/// as settled once a signal-0 probe finds the reaped group empty.
+#[cfg_attr(not(unix), allow(unused_variables))]
+fn group_kill_is_settled(result: &std::io::Result<()>, pgid: Option<u32>) -> bool {
     match result {
         Ok(()) => true,
         Err(error)
@@ -663,14 +668,25 @@ fn group_kill_is_settled(result: &std::io::Result<()>) -> bool {
         }
         #[cfg(unix)]
         Err(error) if error.raw_os_error() == Some(libc::ESRCH) => true,
+        #[cfg(unix)]
+        Err(error) if error.raw_os_error() == Some(libc::EPERM) => {
+            pgid.and_then(|pgid| libc::pid_t::try_from(pgid).ok())
+                .is_some_and(|pgid| {
+                    // SAFETY: signal 0 only checks whether the group exists.
+                    let probe = unsafe { libc::killpg(pgid, 0) };
+                    probe == -1
+                        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+                })
+        }
         Err(_) => false,
     }
 }
 
 async fn terminate_process_group(child: &mut ProcessGroupGuard) -> std::io::Result<()> {
+    let pgid = child.inner().id();
     let kill_result = child.start_kill();
     let wait_result = child.wait().await.map(|_| ());
-    if group_kill_is_settled(&kill_result) && wait_result.is_ok() {
+    if group_kill_is_settled(&kill_result, pgid) && wait_result.is_ok() {
         child.disarm();
     }
     wait_result
@@ -2245,9 +2261,10 @@ async fn terminate_model_list_child(
     child: &mut ProcessGroupGuard,
     deadline: tokio::time::Instant,
 ) -> ModelListCleanupStatus {
+    let pgid = child.inner().id();
     let kill_result = child.start_kill();
     match tokio::time::timeout_at(deadline, child.wait()).await {
-        Ok(Ok(_)) if group_kill_is_settled(&kill_result) => {
+        Ok(Ok(_)) if group_kill_is_settled(&kill_result, pgid) => {
             child.disarm();
             ModelListCleanupStatus::Complete
         }
@@ -3702,6 +3719,31 @@ not a json line\n";
         assert!(
             !marker.exists(),
             "a descendant survived after the outer future was dropped"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn model_list_cleanup_completes_when_the_cli_already_exited() {
+        let mut command = Command::new("/bin/sh");
+        command.arg("-c").arg("exit 0");
+        let mut child = ProcessGroupGuard::new(command.group_spawn().expect("spawn"));
+        let pid = libc::id_t::try_from(child.inner().id().expect("pid")).expect("pid fits");
+        // Leave the exited CLI unreaped, as it is when it quits on stdin EOF just
+        // before the kill; macOS then refuses the group kill with EPERM.
+        let exited = tokio::task::spawn_blocking(move || {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            // SAFETY: WNOWAIT observes the exit without reaping the child.
+            unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) }
+        })
+        .await
+        .expect("waitid task");
+        assert_eq!(exited, 0, "waitid failed");
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        assert_eq!(
+            terminate_model_list_child(&mut child, deadline).await,
+            ModelListCleanupStatus::Complete
         );
     }
 

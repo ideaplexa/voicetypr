@@ -227,20 +227,19 @@ fn safe_dictation_model(engine: EngineKind, model: &str) -> String {
         EngineKind::Whisper => matches!(
             model,
             "base.en" | "small.en" | "large-v3" | "large-v3-turbo"
-        ),
+        )
+        .then_some(model),
         EngineKind::Parakeet => crate::parakeet::models::AVAILABLE_MODELS
             .iter()
-            .any(|entry| entry.id == model),
+            .any(|entry| entry.id == model)
+            .then_some(model),
         EngineKind::Cloud => crate::cloud_stt::CloudProvider::ALL
             .iter()
-            .any(|provider| provider.model_by_id(model).is_some()),
-        EngineKind::Remote => false,
+            .find_map(|provider| provider.model_by_id(model))
+            .map(|entry| entry.id),
+        EngineKind::Remote => None,
     };
-    if known {
-        model.to_string()
-    } else {
-        "other".to_string()
-    }
+    known.unwrap_or("other").to_string()
 }
 
 impl PolishOutcome {
@@ -1087,6 +1086,17 @@ mod tests {
             insert_event_properties(&mut event, build_dictation_completed(facts));
             assert_eq!(event.properties()["outcome"], Value::from(outcome.as_str()));
             assert_eq!(event.properties()["model"], Value::from("other"));
+            assert!(validated_dynamic_properties(&event).is_some());
+        }
+        for (saved, reported) in [
+            (" cohere-transcribe-2.0-nano ", "cohere-transcribe-2.0-nano"),
+            ("cohere-transcribe-03-2026", "cohere-transcribe-2.0"),
+        ] {
+            let mut facts = dictation_facts();
+            facts.model = saved.to_string();
+            let mut event = Event::new("dictation_completed".to_string(), "install-id".to_string());
+            insert_event_properties(&mut event, build_dictation_completed(facts));
+            assert_eq!(event.properties()["model"], Value::from(reported));
             assert!(validated_dynamic_properties(&event).is_some());
         }
         assert_eq!(words_bucket(0), "0");

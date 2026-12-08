@@ -245,16 +245,31 @@ fn read_pipeline_config_inputs(app: &AppHandle) -> Result<PipelineConfigInputs, 
     })
 }
 
+/// Only a take has a destination app: the one pinned when it started. A file,
+/// CLI or History job has none, whatever happens to be in front.
+fn destination_app(
+    take: Option<TakeId>,
+    pinned: impl FnOnce(TakeId) -> Option<ContextHint>,
+) -> Option<ContextHint> {
+    take.and_then(pinned)
+}
+
+/// The config for a take being recorded now, shaped by the foreground app.
 pub fn effective_pipeline_config(app: &AppHandle) -> Result<EffectiveConfig, String> {
+    pipeline_config_for(app, capture_active_app_context().as_ref())
+}
+
+fn pipeline_config_for(
+    app: &AppHandle,
+    active_app: Option<&ContextHint>,
+) -> Result<EffectiveConfig, String> {
     let settings = load_writing_settings(app)?;
     let inputs = read_pipeline_config_inputs(app)?;
-    let active_app = capture_active_app_context();
-
     Ok(resolve_pipeline_config(
         &settings,
         inputs.global_preset,
         inputs.final_text_language,
-        active_app.as_ref(),
+        active_app,
         inputs.ai_state,
     ))
 }
@@ -263,6 +278,17 @@ pub fn effective_pipeline_config(app: &AppHandle) -> Result<EffectiveConfig, Str
 /// foreground app, using the same preset resolution as `process_transcription`.
 pub fn effective_personal_dictation_mode(app: &AppHandle) -> Result<bool, String> {
     Ok(effective_pipeline_config(app)?.preset == EnhancementPreset::PersonalDictation)
+}
+
+/// The same question for a job from a file: a kept retry asks its own take's
+/// app; any other file job has no app, so no app's rule may shape it.
+pub fn job_personal_dictation_mode(app: &AppHandle, take: Option<TakeId>) -> Result<bool, String> {
+    let active_app = destination_app(take, |take| {
+        app.try_state::<crate::state::AppState>()
+            .and_then(|state| state.recording_app_context_for(take))
+    });
+    Ok(pipeline_config_for(app, active_app.as_ref())?.preset
+        == EnhancementPreset::PersonalDictation)
 }
 
 /// Supported base code, optionally followed by an ISO region (two letters or three digits).
@@ -623,15 +649,10 @@ async fn process_transcription_with_options(
     let settings = load_writing_settings(&app).map_err(WritingError::Config)?;
     let inputs = read_pipeline_config_inputs(&app).map_err(WritingError::Config)?;
     let ai_enabled = inputs.ai_state.stored_ai_enabled || inputs.ai_state.builtin_polish;
-    // Only the owning take consumes its pinned app; generation 0 (CLI, remote)
-    // reads the foreground app itself, and a plain upload reads none.
-    let mut active_app = match take {
-        Some(take) => app
-            .try_state::<crate::state::AppState>()
-            .and_then(|state| state.take_recording_app_context_for(take)),
-        None if generation == 0 => capture_active_app_context(),
-        None => None,
-    };
+    let mut active_app = destination_app(take, |take| {
+        app.try_state::<crate::state::AppState>()
+            .and_then(|state| state.take_recording_app_context_for(take))
+    });
     let pipeline_config = resolve_pipeline_config(
         &settings,
         inputs.global_preset,
@@ -1279,6 +1300,7 @@ mod tests {
                 app_name: "slack".to_string(),
                 preset: EnhancementPreset::Message,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1565,11 +1587,13 @@ mod tests {
                     app_name: "slack".to_string(),
                     preset: EnhancementPreset::Message,
                     enabled: true,
+                    press_enter: false,
                 },
                 AppFormattingRule {
                     app_name: "slack".to_string(),
                     preset: EnhancementPreset::PersonalDictation,
                     enabled: true,
+                    press_enter: false,
                 },
             ],
             ..WritingSettings::default()
@@ -1610,6 +1634,7 @@ mod tests {
                 app_name: "cursor".to_string(),
                 preset: EnhancementPreset::Code,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1639,11 +1664,13 @@ mod tests {
                     app_name: "slack".to_string(),
                     preset: EnhancementPreset::Message,
                     enabled: false,
+                    press_enter: false,
                 },
                 AppFormattingRule {
                     app_name: "mail".to_string(),
                     preset: EnhancementPreset::Writing,
                     enabled: true,
+                    press_enter: false,
                 },
             ],
             ..WritingSettings::default()
@@ -1673,6 +1700,7 @@ mod tests {
                 app_name: "slack".to_string(),
                 preset: EnhancementPreset::Message,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1701,6 +1729,7 @@ mod tests {
                 app_name: "notes".to_string(),
                 preset: EnhancementPreset::PersonalDictation,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1729,6 +1758,7 @@ mod tests {
                 app_name: "slack".to_string(),
                 preset: EnhancementPreset::Message,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1768,6 +1798,7 @@ mod tests {
                 app_name: "slack".to_string(),
                 preset: EnhancementPreset::Message,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1791,6 +1822,7 @@ mod tests {
                 app_name: "slack".to_string(),
                 preset: EnhancementPreset::Message,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1822,6 +1854,7 @@ mod tests {
                 app_name: "slack".to_string(),
                 preset: EnhancementPreset::Message,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1883,5 +1916,27 @@ mod tests {
             PipelineAiState::from_validated_ai_enabled(true),
         );
         assert_eq!(effective.category_hint, None);
+    }
+
+    #[test]
+    fn a_file_job_has_no_destination_app_and_reads_no_pin() {
+        assert_eq!(
+            destination_app(None, |_| panic!("a file job must not read any app")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_take_uses_the_app_pinned_at_its_start() {
+        let slack = ContextHint {
+            app_name: Some("Slack".into()),
+            ..ContextHint::default()
+        };
+        let take = TakeId::new(7);
+        let found = destination_app(Some(take), |asked| {
+            assert_eq!(asked, take);
+            Some(slack.clone())
+        });
+        assert_eq!(found, Some(slack));
     }
 }

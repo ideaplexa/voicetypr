@@ -23,6 +23,8 @@ use enigo::{
     Enigo, Key, Keyboard, Settings,
 };
 
+use crate::insertion::send::{self, SendRequest};
+
 // Global flag to prevent concurrent text insertions
 static IS_INSERTING: AtomicBool = AtomicBool::new(false);
 
@@ -101,11 +103,23 @@ fn ensure_trailing_sentence_space(text: &str) -> String {
     format!("{} ", without_trailing_spaces)
 }
 
+/// An insert error that a missing Accessibility permission explains.
+pub(crate) fn needs_accessibility(error: &str) -> bool {
+    error.contains("accessibility") || error.contains("permission")
+}
+
 #[tauri::command]
 pub async fn insert_text(app: tauri::AppHandle, text: String) -> Result<(), String> {
-    insert_text_with_generation(app, text, None, false)
-        .await
-        .map(|_| ())
+    paste_outside_take(app, text).await.map(|_| ())
+}
+
+/// Paste text that belongs to no take: `true` when the paste was posted,
+/// `false` when the text was left on the clipboard instead.
+pub(crate) async fn paste_outside_take(
+    app: tauri::AppHandle,
+    text: String,
+) -> Result<bool, String> {
+    insert_text_with_generation(app, text, None, false, SendRequest::Never).await
 }
 
 /// True when the paste was posted, false when the text was left on the
@@ -115,8 +129,11 @@ pub(crate) async fn insert_dictation_text(
     text: String,
     generation: u64,
     polished: bool,
+    send_request: SendRequest,
 ) -> Result<bool, String> {
-    let result = insert_text_with_generation(app.clone(), text, Some(generation), polished).await;
+    let result =
+        insert_text_with_generation(app.clone(), text, Some(generation), polished, send_request)
+            .await;
     if result.is_err() {
         // A permission outcome already owns its 2.5 s timeout. Other errors
         // have no terminal feedback; release the window immediately.
@@ -130,6 +147,7 @@ async fn insert_text_with_generation(
     text: String,
     generation: Option<u64>,
     polished: bool,
+    send_request: SendRequest,
 ) -> Result<bool, String> {
     // Check if already inserting text
     if IS_INSERTING.swap(true, Ordering::SeqCst) {
@@ -177,6 +195,7 @@ async fn insert_text_with_generation(
                 Some(app),
                 keep_transcription_in_clipboard,
                 generation,
+                send_request,
             )
         };
         if let Some(generation) = generation {
@@ -411,6 +430,7 @@ fn insert_via_clipboard(
     app_handle: Option<tauri::AppHandle>,
     keep_transcription_in_clipboard: bool,
     dictation_generation: Option<u64>,
+    send_request: SendRequest,
 ) -> Result<PasteOutcome, String> {
     let check_app = app_handle.clone();
     let current = || {
@@ -518,8 +538,16 @@ fn insert_via_clipboard(
             .as_ref()
             .and_then(|app| crate::writing::load_writing_settings(app).ok())
             .is_some_and(|settings| settings.editing_commands);
+    let wants_enter = matches!(send_request, SendRequest::Enter { .. });
     crate::insertion::voice_keys::forget_insertion();
-    let before_paste = remember_for_commands.then(crate::insertion::voice_keys::before_paste);
+    let before_paste =
+        (remember_for_commands || wants_enter).then(crate::insertion::voice_keys::before_paste);
+    // Enter goes only into the app the take was started in, judged from the
+    // same window snapshot the after-paste checks compare against.
+    let in_take_app = match (&send_request, &before_paste) {
+        (SendRequest::Enter { app_name }, Some(before)) => send::is_take_app(app_name, before),
+        _ => false,
+    };
 
     #[cfg(target_os = "macos")]
     let outcome = {
@@ -545,8 +573,29 @@ fn insert_via_clipboard(
         keep_transcription_in_clipboard,
         current,
     )?;
-    if let Some(before_paste) = before_paste.filter(|_| outcome == PasteOutcome::Pasted) {
+    if let Some(before_paste) = before_paste
+        .clone()
+        .filter(|_| remember_for_commands && outcome == PasteOutcome::Pasted)
+    {
         crate::insertion::voice_keys::remember_insertion(before_paste);
+    }
+    let sent = match (&send_request, &before_paste, app_handle.as_ref()) {
+        (SendRequest::Refused(reason), _, _) => {
+            (outcome == PasteOutcome::Pasted).then_some(Err(*reason))
+        }
+        (_, Some(before), Some(app)) => {
+            press_enter_after_paste(app, outcome, wants_enter, in_take_app, before, &current)
+        }
+        _ => None,
+    };
+    if let (Some(Err(reason)), Some(app), Some(generation)) =
+        (sent, app_handle.as_ref(), dictation_generation)
+    {
+        crate::outcome::present(
+            app,
+            crate::outcome::Scope::take(generation),
+            crate::outcome::Outcome::Note(crate::outcome::Note::SendSkipped { reason }),
+        );
     }
     let play_completed_cue = paste_completed_cue_eligible(&outcome);
 
@@ -563,6 +612,50 @@ fn insert_via_clipboard(
     }
 
     Ok(outcome)
+}
+
+/// Enter after a dictation's paste, through the same key path as the "send"
+/// voice command; see `insertion::send` for when it may go.
+fn press_enter_after_paste(
+    app: &tauri::AppHandle,
+    outcome: PasteOutcome,
+    wants_enter: bool,
+    in_take_app: bool,
+    before: &crate::insertion::voice_keys::BeforePaste,
+    current: &dyn Fn() -> Result<(), String>,
+) -> Option<Result<(), send::SendSkipped>> {
+    use crate::insertion::{menu_tracking, voice_keys};
+    let watching = || app.state::<crate::AppState>().trigger_engine.is_running();
+    // Only the menu probe before the key: a probe after it could not tell
+    // whether Enter already went.
+    let mut press_enter = |ready: &dyn Fn() -> Result<(), String>| {
+        if keytrigger::backend::secure_input_enabled() || !menu_tracking::paste_ready(Some(app)) {
+            return Err("Enter can't be pressed now".to_string());
+        }
+        // `perform` calls this after its own waits, right before the key.
+        let key_ready = || {
+            ready()?;
+            if keytrigger::backend::secure_input_enabled() {
+                return Err("Secure Input is on".to_string());
+            }
+            Ok(())
+        };
+        voice_keys::perform(crate::writing::VoiceCommand::Send, watching(), &key_ready)
+            .map_err(|_| "Enter was not pressed".to_string())
+    };
+    send::after_paste(
+        outcome,
+        wants_enter,
+        in_take_app,
+        before,
+        send::Keys {
+            current,
+            wait: &mut thread::sleep,
+            observe: &voice_keys::before_paste,
+            watching: &watching,
+            press_enter: &mut press_enter,
+        },
+    )
 }
 
 fn try_paste_with_applescript(current: &dyn Fn() -> Result<(), String>) -> Result<(), String> {

@@ -251,3 +251,40 @@ fn a_validating_start_of_a_retired_hold_is_cancelled_even_if_another_hold_is_hel
     assert!(!state.pending_start.cancel_released_hold(&state));
     drop(request);
 }
+
+/// MOI-1249: a gap in the key stream (the Windows hook reinstalling, or input
+/// on the secure desktop) reports lost key-ups; a hold start still validating
+/// then never opens the mic, and a pointer start is left to finish.
+#[test]
+fn lost_key_ups_cancel_a_hold_start_that_is_still_validating() {
+    use crate::recording::{secure_input::StartPermit, start_source::StartSource};
+    let state = AppState::new();
+    install(&state, HOLD);
+    let (_, epoch) = hold_transition(&state, HOLD, KeyPhase::Pressed);
+    assert!(hold_press_admitted(&state, Some(epoch)));
+    let permit = StartPermit::capture_state(&state).for_hold(Some(epoch));
+    let validating = state
+        .pending_start
+        .claim(&state, StartSource::HoldHotkey, permit)
+        .expect("claimed");
+
+    assert_eq!(release_all_holds_without_key_up(&state), None);
+
+    assert!(!permit.is_current_state(&state));
+    assert!(!state.pending_start.cancel_released_hold(&state));
+    drop(validating);
+    let pointer = state
+        .pending_start
+        .claim(
+            &state,
+            StartSource::Pointer,
+            StartPermit::capture_state(&state),
+        )
+        .expect("the slot is free");
+    assert_eq!(release_all_holds_without_key_up(&state), None);
+    assert!(
+        state.pending_start.cancel(),
+        "the pointer start is still pending"
+    );
+    drop(pointer);
+}

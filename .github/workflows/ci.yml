@@ -147,6 +147,29 @@ jobs:
     uses: ./.github/workflows/native-ci.yml
 
   # ===========================================
+  # Runner capacity: name a job GitHub never started, and re-run it once
+  # ===========================================
+  runner-capacity:
+    needs: native
+    if: ${{ !cancelled() && (needs.native.result == 'failure' || needs.native.result == 'cancelled') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Tell runner capacity from real failures
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RETRY_REF: ${{ github.base_ref || github.ref_name }}
+        run: node .github/scripts/runner-capacity.mjs summarize
+
+  # ===========================================
   # Legacy Intel macOS lane (manual dispatch only; GitHub-hosted)
   # ===========================================
   build-macos-intel:
@@ -219,7 +242,7 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
           prefix-key: v0-rust-cpu-vad-v1
-          env-vars: GGML
+          env-vars: GGML CMAKE
           workspaces: src-tauri
 
       - name: Install dependencies

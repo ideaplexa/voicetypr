@@ -39,16 +39,52 @@ fn secure_set_optional(
     key: &str,
     value: Option<&str>,
 ) -> Result<Option<String>, String> {
-    match value {
-        Some(value) if !value.is_empty() => {
-            crate::secure_store::secure_set(app, key, value)?;
-            Ok(Some(value.to_string()))
-        }
-        _ => {
-            crate::secure_store::secure_delete(app, key)?;
-            Ok(None)
-        }
+    crate::secure_store::off_the_runtime(|| {
+        // Held across the write, so a save can't move a legacy copy in after it.
+        let mut unmoved = unmoved_legacy_passwords();
+        let saved = match value {
+            Some(value) if !value.is_empty() => {
+                crate::secure_store::secure_set(app, key, value)?;
+                Some(value.to_string())
+            }
+            _ => {
+                crate::secure_store::secure_delete(app, key)?;
+                None
+            }
+        };
+        forget_legacy_password(&mut unmoved, app, key);
+        Ok(saved)
+    })
+}
+
+/// Held for the whole of a change to a saved password, from reading the one
+/// it replaces to its rollback, so this app's changes never interleave.
+static PASSWORD_CHANGE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Puts back the password a failed change replaced, unless another change
+/// has saved a newer one since: only while `saved`, what this change wrote,
+/// is still the stored value.
+fn roll_back_password(
+    app: &AppHandle,
+    key: &str,
+    saved: Option<&str>,
+    previous: Option<&str>,
+) -> Result<(), String> {
+    let previous = previous.filter(|value| !value.is_empty());
+    if !crate::secure_store::secure_compare_and_set(app, key, saved, previous)? {
+        log::info!("Kept a newer password instead of rolling back a failed change");
     }
+    Ok(())
+}
+
+/// Saves a password found in an older settings format only if none is saved
+/// yet, so a password another process saved meanwhile is kept. Returns the
+/// password now saved. Runs on the main thread at startup, so it doesn't wait
+/// for another process: a busy store leaves the old record for next launch.
+fn migrate_password(app: &AppHandle, key: &str, legacy: &str) -> Result<Option<String>, String> {
+    crate::secure_store::secure_update_without_waiting(app, key, |current| {
+        current.or_else(|| (!legacy.is_empty()).then(|| legacy.to_string()))
+    })
 }
 
 fn set_connection_password(
@@ -64,7 +100,13 @@ fn get_connection_password(app: &AppHandle, server_id: &str) -> Result<Option<St
 }
 
 fn delete_connection_password(app: &AppHandle, server_id: &str) -> Result<(), String> {
-    crate::secure_store::secure_delete(app, &remote_connection_password_key(server_id))
+    let key = remote_connection_password_key(server_id);
+    crate::secure_store::off_the_runtime(|| {
+        let mut unmoved = unmoved_legacy_passwords();
+        crate::secure_store::secure_delete(app, &key)?;
+        forget_legacy_password(&mut unmoved, app, &key);
+        Ok(())
+    })
 }
 
 fn ensure_sharing_engine_supported(engine: &str) -> Result<(), String> {
@@ -203,6 +245,7 @@ pub async fn start_sharing(
     whisper_manager: State<'_, AsyncRwLock<WhisperManager>>,
     remote_settings: State<'_, AsyncMutex<RemoteSettings>>,
 ) -> Result<(), String> {
+    let _password_change = PASSWORD_CHANGE.lock().await;
     let port = port.unwrap_or(DEFAULT_PORT);
     let preserve_password = preserve_password.unwrap_or(false);
 
@@ -212,7 +255,8 @@ pub async fn start_sharing(
         model_control::set_model_control_enabled(settings.server_config.allow_model_control);
     }
 
-    let previous_password = secure_get_optional(&app, SHARING_PASSWORD_KEY)?;
+    let previous_password = secure_get_optional(&app, SHARING_PASSWORD_KEY)?
+        .or_else(|| unmoved_legacy_password(SHARING_PASSWORD_KEY));
     let password = if preserve_password {
         previous_password.clone()
     } else {
@@ -245,17 +289,19 @@ pub async fn start_sharing(
 
     // Get model path based on engine
     let (current_model, model_path, engine) = {
-        let manager = whisper_manager.read().await;
-
         // If no model explicitly selected, find first downloaded model (whisper only for auto-select)
         let model_name = if stored_model.is_empty() {
-            manager
+            whisper_manager
+                .read()
+                .await
                 .get_first_downloaded_model()
                 .ok_or("No model downloaded. Please download a model first.")?
         } else {
             stored_model
         };
 
+        // The read guard above is gone: taking a second one while a writer
+        // waits would deadlock.
         let (path, engine) =
             resolve_shareable_model_config(&app, &model_name, &stored_engine).await?;
 
@@ -276,12 +322,17 @@ pub async fn start_sharing(
         )
         .await?;
 
-    if !preserve_password {
-        if let Err(error) = secure_set_optional(&app, SHARING_PASSWORD_KEY, password.as_deref()) {
-            manager.stop().await;
-            return Err(error);
+    let saved_password = if preserve_password {
+        None
+    } else {
+        match secure_set_optional(&app, SHARING_PASSWORD_KEY, password.as_deref()) {
+            Ok(saved) => saved,
+            Err(error) => {
+                manager.stop().await;
+                return Err(error);
+            }
         }
-    }
+    };
 
     // Persist the sharing enabled state so it auto-starts on next launch
     let save_result = {
@@ -312,9 +363,12 @@ pub async fn start_sharing(
 
     if let Err(error) = save_result {
         if !preserve_password {
-            if let Err(rollback_error) =
-                secure_set_optional(&app, SHARING_PASSWORD_KEY, previous_password.as_deref())
-            {
+            if let Err(rollback_error) = roll_back_password(
+                &app,
+                SHARING_PASSWORD_KEY,
+                saved_password.as_deref(),
+                previous_password.as_deref(),
+            ) {
                 log::warn!(
                     "🌐 [SHARING] Failed to roll back sharing password after save failure: {}",
                     rollback_error
@@ -542,6 +596,7 @@ pub async fn remove_remote_server(
     remote_settings: State<'_, AsyncMutex<RemoteSettings>>,
     server_manager: State<'_, AsyncMutex<RemoteServerManager>>,
 ) -> Result<(), String> {
+    let _password_change = PASSWORD_CHANGE.lock().await;
     let was_active = {
         let mut settings = remote_settings.lock().await;
         if settings.get_connection(&server_id).is_none() {
@@ -646,6 +701,7 @@ pub async fn update_remote_server(
     name: Option<String>,
     remote_settings: State<'_, AsyncMutex<RemoteSettings>>,
 ) -> Result<SavedConnection, String> {
+    let _password_change = PASSWORD_CHANGE.lock().await;
     let existing = {
         let settings = remote_settings.lock().await;
         settings
@@ -664,6 +720,7 @@ pub async fn update_remote_server(
         None
     } else {
         get_connection_password(&app, &server_id)?
+            .or_else(|| unmoved_legacy_password(&remote_connection_password_key(&server_id)))
     };
     let resolved_password = if preserve_password {
         get_connection_password(&app, &server_id)?.or(existing.password.clone())
@@ -685,6 +742,9 @@ pub async fn update_remote_server(
     // Snapshot in-memory state so a failed save restores it symmetrically with
     // the keychain rollback below.
     let settings_snapshot = settings.clone();
+    let saved_password = (!preserve_password)
+        .then(|| resolved_password.clone())
+        .flatten();
     let connection = apply_server_update(
         &mut settings,
         &server_id,
@@ -704,9 +764,10 @@ pub async fn update_remote_server(
             // half-applied update.
             *settings = settings_snapshot;
             if !preserve_password {
-                if let Err(rollback_error) = secure_set_optional(
+                if let Err(rollback_error) = roll_back_password(
                     &app,
                     &remote_connection_password_key(&server_id),
+                    saved_password.as_deref(),
                     previous_password.as_deref(),
                 ) {
                     log::warn!(
@@ -1595,7 +1656,7 @@ pub async fn transcribe_remote(
         .and_then(|v| v.as_str().map(|s| s.to_string()));
     drop(store);
 
-    let uses_personal_dictation = crate::writing::effective_personal_dictation_mode(&app)?;
+    let uses_personal_dictation = crate::writing::job_personal_dictation_mode(&app, None)?;
     let transcription_task = if uses_personal_dictation {
         crate::commands::settings::TRANSCRIPTION_TASK_TRANSCRIBE.to_string()
     } else {
@@ -1664,14 +1725,90 @@ pub(crate) fn connection_status_for_remote_error(error: &RemoteClientError) -> C
     }
 }
 
+/// Plaintext passwords from an older settings format that startup couldn't
+/// move to secure storage, by secure storage key. They live only in the
+/// settings record until moved.
+static UNMOVED_LEGACY_PASSWORDS: std::sync::Mutex<Vec<(String, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn unmoved_legacy_passwords() -> std::sync::MutexGuard<'static, Vec<(String, String)>> {
+    UNMOVED_LEGACY_PASSWORDS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The legacy password still waiting to be moved for `key`: until it is, it
+/// is the password in effect.
+fn unmoved_legacy_password(key: &str) -> Option<String> {
+    crate::secure_store::off_the_runtime(|| {
+        unmoved_legacy_passwords()
+            .iter()
+            .find(|(pending, _)| pending == key)
+            .map(|(_, password)| password.clone())
+    })
+}
+
+/// The user set or removed this password, or it was moved, so its legacy
+/// copies are no longer ones to keep or move. The older settings copy is
+/// deleted without an explicit save; the store's autosave writes it, as it
+/// does for every settings change.
+fn forget_legacy_password(unmoved: &mut Vec<(String, String)>, app: &AppHandle, key: &str) {
+    unmoved.retain(|(pending, _)| pending != key);
+    if key == SHARING_PASSWORD_KEY {
+        if let Ok(settings_store) = app.store("settings") {
+            settings_store.delete("sharing_password");
+        }
+    }
+}
+
+/// Moves what it can of the legacy passwords to secure storage and writes the
+/// rest back into the record being saved, which otherwise keeps only whether
+/// a password is set.
+fn keep_unmoved_legacy_passwords(app: &AppHandle, record: &mut serde_json::Value) {
+    crate::secure_store::off_the_runtime(|| keep_unmoved_in(app, record));
+}
+
+fn keep_unmoved_in(app: &AppHandle, record: &mut serde_json::Value) {
+    let mut unmoved = unmoved_legacy_passwords();
+    let moved: Vec<String> = unmoved
+        .iter()
+        .filter(|(key, password)| migrate_password(app, key, password).is_ok())
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in moved {
+        forget_legacy_password(&mut unmoved, app, &key);
+    }
+    for (key, password) in unmoved.iter() {
+        let holder = if key == SHARING_PASSWORD_KEY {
+            record.get_mut("server_config")
+        } else {
+            record
+                .get_mut("saved_connections")
+                .and_then(|connections| connections.as_array_mut())
+                .and_then(|connections| {
+                    connections.iter_mut().find(|connection| {
+                        connection
+                            .get("id")
+                            .and_then(|id| id.as_str())
+                            .is_some_and(|id| remote_connection_password_key(id) == *key)
+                    })
+                })
+        };
+        if let Some(holder) = holder.and_then(|holder| holder.as_object_mut()) {
+            holder.insert("password".to_string(), password.clone().into());
+        }
+    }
+}
+
 /// Save remote settings to the store
 pub fn save_remote_settings(app: &AppHandle, settings: &RemoteSettings) -> Result<(), String> {
     let store = app
         .store("voicetypr-store.json")
         .map_err(|e| format!("Failed to access store: {}", e))?;
 
-    let settings_json = serde_json::to_value(settings)
+    let mut settings_json = serde_json::to_value(settings)
         .map_err(|e| format!("Failed to serialize settings: {}", e))?;
+    keep_unmoved_legacy_passwords(app, &mut settings_json);
 
     store.set("remote_settings", settings_json);
     store
@@ -1728,10 +1865,16 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();
     let mut migrated_legacy_secret = false;
+    // Saving the settings drops plaintext passwords from them, so it waits
+    // until every one of them is in secure storage.
+    unmoved_legacy_passwords().clear();
+    let mut unmoved = Vec::new();
 
+    let mut sharing_password_secured = false;
     match secure_get_optional(app, SHARING_PASSWORD_KEY) {
         Ok(Some(stored_password)) => {
             settings.server_config.password = Some(stored_password);
+            sharing_password_secured = true;
         }
         Ok(None)
             if settings
@@ -1740,13 +1883,14 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
                 .as_ref()
                 .is_some_and(|p| !p.is_empty()) =>
         {
-            match secure_set_optional(
-                app,
-                SHARING_PASSWORD_KEY,
-                settings.server_config.password.as_deref(),
-            ) {
-                Ok(_) => migrated_legacy_secret = true,
+            let legacy = settings.server_config.password.clone().unwrap_or_default();
+            match migrate_password(app, SHARING_PASSWORD_KEY, &legacy) {
+                Ok(saved) => {
+                    settings.server_config.password = saved;
+                    migrated_legacy_secret = true;
+                }
                 Err(error) => {
+                    unmoved.push((SHARING_PASSWORD_KEY.to_string(), legacy));
                     log::warn!(
                         "🔧 [REMOTE] Failed to migrate sharing password to secure store: {}",
                         error
@@ -1765,6 +1909,14 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
         }
         Ok(None) => {}
         Err(error) => {
+            if let Some(legacy) = settings
+                .server_config
+                .password
+                .clone()
+                .filter(|p| !p.is_empty())
+            {
+                unmoved.push((SHARING_PASSWORD_KEY.to_string(), legacy));
+            }
             log::warn!(
                 "🔧 [REMOTE] Failed to read sharing password from secure store: {}",
                 error
@@ -1782,24 +1934,40 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
                 .get("sharing_password")
                 .and_then(|v| v.as_str().map(|s| s.to_string()))
             {
-                match secure_set_optional(app, SHARING_PASSWORD_KEY, Some(&legacy_password)) {
-                    Ok(migrated) => {
-                        settings.server_config.password = migrated;
-                        settings_store.delete("sharing_password");
-                        let _ = settings_store.save();
-                        migrated_legacy_secret = true;
-                    }
-                    Err(error) => {
-                        log::warn!(
+                if legacy_password.is_empty() {
+                    settings_store.delete("sharing_password");
+                    let _ = settings_store.save();
+                    migrated_legacy_secret = true;
+                } else {
+                    match migrate_password(app, SHARING_PASSWORD_KEY, &legacy_password) {
+                        Ok(migrated) => {
+                            settings.server_config.password = migrated;
+                            settings_store.delete("sharing_password");
+                            let _ = settings_store.save();
+                            migrated_legacy_secret = true;
+                        }
+                        Err(error) => {
+                            log::warn!(
                             "🔧 [REMOTE] Failed to migrate legacy sharing password to secure store: {}; disabling auto-start to fail closed",
                             error
                         );
-                        settings.server_config.password = None;
-                        settings.server_config.enabled = false;
-                        settings.sharing_was_active = false;
-                        migrated_legacy_secret = true;
+                            unmoved.push((SHARING_PASSWORD_KEY.to_string(), legacy_password));
+                            settings.server_config.password = None;
+                            settings.server_config.enabled = false;
+                            settings.sharing_was_active = false;
+                            migrated_legacy_secret = true;
+                        }
                     }
                 }
+            }
+        }
+    }
+
+    // A legacy copy left behind when its move finished on a later save.
+    if sharing_password_secured {
+        if let Ok(settings_store) = app.store("settings") {
+            if settings_store.delete("sharing_password") {
+                let _ = settings_store.save();
             }
         }
     }
@@ -1810,9 +1978,18 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
                 connection.password = Some(stored_password);
             }
             Ok(None) if connection.password.as_ref().is_some_and(|p| !p.is_empty()) => {
-                match set_connection_password(app, &connection.id, connection.password.as_deref()) {
-                    Ok(_) => migrated_legacy_secret = true,
+                let legacy = connection.password.clone().unwrap_or_default();
+                match migrate_password(
+                    app,
+                    &remote_connection_password_key(&connection.id),
+                    &legacy,
+                ) {
+                    Ok(saved) => {
+                        connection.password = saved;
+                        migrated_legacy_secret = true;
+                    }
                     Err(error) => {
+                        unmoved.push((remote_connection_password_key(&connection.id), legacy));
                         log::warn!(
                             "🔧 [REMOTE] Failed to migrate password for saved connection '{}': {}",
                             connection.id,
@@ -1830,6 +2007,9 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
             }
             Ok(None) => {}
             Err(error) => {
+                if let Some(legacy) = connection.password.clone().filter(|p| !p.is_empty()) {
+                    unmoved.push((remote_connection_password_key(&connection.id), legacy));
+                }
                 log::warn!(
                     "🔧 [REMOTE] Failed to read password for saved connection '{}': {}",
                     connection.id,
@@ -1840,6 +2020,7 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
     }
 
     normalize_loaded_active_remote_status(&mut settings);
+    *unmoved_legacy_passwords() = unmoved;
     if migrated_legacy_secret {
         let _ = save_remote_settings(app, &settings);
     }

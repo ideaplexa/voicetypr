@@ -167,6 +167,15 @@ impl AppState {
         *owner = None;
         guard.take()
     }
+    /// Read the hint `take` owns without consuming it.
+    pub(crate) fn recording_app_context_for(&self, take: TakeId) -> Option<ContextHint> {
+        let guard = self.recording_app_context.lock().ok()?;
+        let owner = self
+            .recording_app_context_take
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        (*owner == Some(take)).then(|| guard.clone()).flatten()
+    }
     pub fn capture_recording_app_context(&self, capture: impl FnOnce() -> Option<ContextHint>) {
         let _ = self.take_recording_app_context();
         if let Some(hint) = capture() {
@@ -204,9 +213,7 @@ impl AppState {
     /// already-cancelled token of its own.
     pub(crate) fn cancellation_for(&self, generation: u64) -> CancellationToken {
         let current = self.take_cancellation();
-        if current.0 != generation
-            && crate::commands::audio::recording_generation_is_stale(generation)
-        {
+        if current.0 != generation && crate::recording::take::abandoned(generation) {
             let stale = CancellationToken::new();
             stale.cancel();
             return stale;
@@ -524,5 +531,27 @@ mod app_context_tests {
             Some("Live".into())
         );
         assert!(state.take_recording_app_context_for(live).is_none());
+    }
+    #[test]
+    fn a_retry_reads_its_pinned_app_and_leaves_it_for_its_writing() {
+        let state = AppState::new();
+        let retry = TakeId::new(9);
+        state.set_recording_app_context_for(
+            retry,
+            ContextHint {
+                app_name: Some("Notes".into()),
+                ..Default::default()
+            },
+        );
+        assert!(state.recording_app_context_for(TakeId::new(8)).is_none());
+        let app_name = |hint: Option<ContextHint>| hint.and_then(|hint| hint.app_name);
+        assert_eq!(
+            app_name(state.recording_app_context_for(retry)),
+            Some("Notes".into())
+        );
+        assert_eq!(
+            app_name(state.take_recording_app_context_for(retry)),
+            Some("Notes".into())
+        );
     }
 }

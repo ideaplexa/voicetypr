@@ -75,7 +75,9 @@ pub fn apply_engine_bindings<R: RecordingRuntime>(
         .filter(|b| {
             matches!(
                 b.action,
-                ShortcutAction::ToggleRecording | ShortcutAction::HoldToRecord
+                ShortcutAction::ToggleRecording
+                    | ShortcutAction::HoldToRecord
+                    | ShortcutAction::DictateAndSend
             )
         })
         .map(|b| b.engine_id.clone())
@@ -471,15 +473,17 @@ pub fn start_engine(app: &AppHandle) -> TriggerHealth {
 /// Restart after the source of engine `exited_epoch` exited on its own. The
 /// engine refuses it if anything started or stopped the engine since, or the
 /// app is exiting; only an admitted restart is charged to the budget.
-pub(crate) fn restart_engine(app: &AppHandle, exited_epoch: u64) {
+pub(crate) fn restart_engine(app: &AppHandle, exited_epoch: u64, exit: keytrigger::SourceExit) {
     let app_state = app.state::<AppState>();
     let (on_event, callbacks) = engine_callbacks(app);
-    match app_state.trigger_engine.restart_after_exit(
-        exited_epoch,
-        super::health::admit_restart,
-        on_event,
-        callbacks,
-    ) {
+    let admit = || match exit {
+        keytrigger::SourceExit::Reinstall => true,
+        keytrigger::SourceExit::Unexpected => super::health::admit_restart(),
+    };
+    match app_state
+        .trigger_engine
+        .restart_after_exit(exited_epoch, admit, on_event, callbacks)
+    {
         // Still exited from that start: the budget refused it.
         keytrigger::RestartOutcome::NotAdmitted
             if app_state.trigger_engine.health() == keytrigger::EngineHealth::Exited =>
@@ -519,8 +523,8 @@ fn engine_callbacks(
                 #[cfg(not(target_os = "macos"))]
                 let _ = (&status_handle, state);
             }),
-            on_source_exited: Box::new(move |epoch| {
-                super::health::source_exited(&exit_handle, epoch)
+            on_source_exited: Box::new(move |epoch, exit| {
+                super::health::source_exited(&exit_handle, epoch, exit)
             }),
             on_key_ups_lost: Box::new(move || {
                 crate::recording::hotkeys::key_ups_lost(&lost_handle)

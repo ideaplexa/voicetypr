@@ -1,6 +1,8 @@
 mod app_category;
 pub(crate) mod clipboard_transaction;
 mod corrections;
+#[cfg(test)]
+mod edge_case_bank_tests;
 mod format;
 mod library_rules;
 #[cfg(test)]
@@ -21,14 +23,15 @@ pub use app_category::{category_label, category_prompt_hint, classify, AppCatego
 #[allow(unused_imports)]
 pub use pipeline::{
     capture_active_app_context, effective_personal_dictation_mode, effective_pipeline_config,
-    process_transcription, process_transcription_at, resolve_pipeline_config, PipelineAiState,
+    job_personal_dictation_mode, process_transcription, process_transcription_at,
+    resolve_pipeline_config, PipelineAiState,
 };
 #[allow(unused_imports)]
 pub use settings::{
-    load_writing_settings, sanitize_writing_settings, save_writing_settings, AiExecutionMetadata,
-    AppFormattingRule, AppliedWritingOperation, ContextHint, CustomWord, Snippet,
-    TextReplacementRule, WritingError, WritingOperationKind, WritingProfile, WritingResult,
-    WritingSettings, WritingStageTimings, WritingWarning,
+    load_writing_settings, sanitize_writing_settings, save_writing_settings, AgentNote,
+    AiExecutionMetadata, AppFormattingRule, AppliedWritingOperation, ContextHint, CustomWord,
+    Snippet, TextReplacementRule, WritingError, WritingOperationKind, WritingProfile,
+    WritingResult, WritingSettings, WritingStageTimings, WritingWarning, DEFAULT_AGENT_NOTE,
 };
 #[allow(unused_imports)]
 pub use vocabulary::{

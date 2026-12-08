@@ -1,5 +1,6 @@
 //! ISO language sets for the curated engines; no provider calls while building menus.
-// Provider tables verified 2026-10-03:
+// Provider tables verified 2026-10-03 (Cohere 2026-12-07: Transcribe 2 and
+// Transcribe 2 Nano cover the same 14 languages as the first model):
 // https://soniox.com/docs/stt/concepts/supported-languages
 // https://docs.cohere.com/docs/transcribe
 // https://developers.deepgram.com/docs/models-languages-overview/
@@ -228,6 +229,25 @@ mod tests {
         assert!(!supported("cohere", "cohere", None)
             .iter()
             .any(|(code, _)| code == "hi"));
+        for model in ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"] {
+            let mut codes: Vec<String> = supported("cohere", "cohere", Some(model))
+                .into_iter()
+                .map(|(code, _)| code)
+                .collect();
+            codes.sort();
+            assert_eq!(
+                codes,
+                [
+                    "ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi",
+                    "zh"
+                ]
+            );
+            assert!(resolve("cohere", "cohere", Some(model), "el").honoured());
+            assert_eq!(
+                resolve("cohere", "cohere", Some(model), "auto").used(),
+                Some("en")
+            );
+        }
         assert!(supported("soniox", "soniox", None)
             .iter()
             .any(|(code, _)| code == "bn"));

@@ -19,9 +19,17 @@ pub async fn toggle_recording(
         ) {
             crate::recording::hotkeys::PressClaim::Won => {}
             crate::recording::hotkeys::PressClaim::Repeat
-                if !crate::recording::onboarding_try::step_in_front(&app)
-                    && crate::recording::hotkeys::defer_window_stop(&app, &state) =>
+                if !crate::recording::onboarding_try::step_in_front(&app) =>
             {
+                if !crate::recording::hotkeys::defer_window_stop(&app, &state, None)
+                    && crate::recording::hotkeys::window_repeat_ignored(state.get_current_state())
+                        == crate::outcome::Ignored::StillFinishing
+                {
+                    crate::outcome::present_now(
+                        &app,
+                        crate::outcome::Outcome::Ignored(crate::outcome::Ignored::StillFinishing),
+                    );
+                }
                 return Ok(ToggleRoute::NoChange);
             }
             _ => {
