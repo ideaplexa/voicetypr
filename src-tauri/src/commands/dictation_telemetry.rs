@@ -82,10 +82,9 @@ impl DictationCompletionGuard {
             })
             .unwrap_or_else(|| recording_route(remote_online, "whisper", String::new()));
         let app_category = app_state
-            .recording_app_context
-            .lock()
-            .ok()
-            .and_then(|guard| guard.as_ref().map(crate::writing::classify))
+            .recording_app_context_for(crate::recording::take::TakeId::new(generation))
+            .as_ref()
+            .map(crate::writing::classify)
             .unwrap_or(crate::writing::AppCategory::Other);
         let mut guard = Self::from_snapshot(
             stop_requested,
