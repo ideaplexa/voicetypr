@@ -116,6 +116,11 @@ fn forced_exit_cleanup(deadline: Instant, signals: &std::sync::mpsc::Receiver<Ex
     }
 }
 
+// `launch_replacement` and `renamed_bundle_binary` are adapted from Tauri's
+// `tauri::process::restart` (crates/tauri/src/process.rs, tauri 2.11.5).
+// Copyright 2019-2024 Tauri Programme within The Commons Conservancy;
+// Copyright (c) 2017 - Present Tauri Apps Contributors.
+// Licensed under MIT or Apache-2.0 (SPDX: MIT OR Apache-2.0).
 /// Launches a restart's replacement the way Tauri's `process::restart` does,
 /// without its exit, which would run the native teardown this path avoids.
 pub fn launch_replacement(env: &tauri::Env) -> std::io::Result<()> {
