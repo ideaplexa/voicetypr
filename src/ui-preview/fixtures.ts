@@ -114,6 +114,7 @@ export const demoDownloadProgress = {
 
 const PARAKEET_LANGUAGES: Record<string, readonly string[]> = {
   "parakeet-tdt-0.6b-v3": ["en", "es", "fr", "de", "bg", "hr", "cs", "da", "nl", "et", "fi", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "sv", "ru", "uk"],
+  "parakeet-ultra": ["en", "es", "fr", "de", "bg", "hr", "cs", "da", "nl", "et", "fi", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "sv", "ru", "uk"],
   "parakeet-tdt-0.6b-v2": ["en"],
   "parakeet-unified-640ms": ["en"],
   "nemotron-multilingual-1120ms": ["en", "ar", "bg", "cs", "da", "de", "es", "et", "fi", "fr", "hi", "hr", "hu", "it", "ja", "ko", "nl", "no", "pl", "pt", "ro", "ru", "sk", "sv", "tr", "uk", "vi", "zh"],
