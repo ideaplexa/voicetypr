@@ -69,7 +69,7 @@ mod tests {
                         model_id: model.model_id.clone(),
                         reasoning_level: selected.map(str::to_string),
                         fast_mode: false,
-                        input_text: "raw transcript".to_string(),
+                        input_text: "um polished".to_string(),
                         reference: None,
                         needs_output_language_transform: false,
                         prompt: "polish".to_string(),
@@ -531,7 +531,7 @@ mod tests {
 
     async fn sent_body(case: ProviderCase, input_text: &str) -> serde_json::Value {
         let server = MockServer::start().await;
-        mount_sequence(&server, case.id, vec![ok_response(case.id, "polished")]).await;
+        mount_sequence(&server, case.id, vec![ok_response(case.id, input_text)]).await;
         let executor = executor_for(case, &server, true, false);
         let mut polish_request = request(case, 1_000);
         polish_request.input_text = input_text.to_string();
@@ -550,7 +550,7 @@ mod tests {
         fast_mode: bool,
     ) -> (Request, serde_json::Value) {
         let server = MockServer::start().await;
-        mount_sequence(&server, case.id, vec![ok_response(case.id, "polished")]).await;
+        mount_sequence(&server, case.id, vec![ok_response(case.id, input_text)]).await;
         let executor = executor_for(case, &server, true, false);
         let mut polish_request = request(case, 1_000);
         polish_request.input_text = input_text.to_string();
@@ -1072,7 +1072,7 @@ mod tests {
                     model_id: "google/gemini-3.5-flash-lite".to_string(),
                     reasoning_level: None,
                     fast_mode: false,
-                    input_text: "raw transcript".to_string(),
+                    input_text: "um polished".to_string(),
                     reference: None,
                     needs_output_language_transform: false,
                     prompt: "polish the transcript".to_string(),
@@ -1211,7 +1211,7 @@ mod tests {
             case.id,
             vec![
                 ok_response(case.id, "I'm sorry, I can't help with that."),
-                ok_response(case.id, "Polished transcript here."),
+                ok_response(case.id, "Polished."),
             ],
         )
         .await;
@@ -1269,7 +1269,7 @@ mod tests {
             case.id,
             vec![
                 ok_response(case.id, &truncated),
-                ok_response(case.id, "Polished transcript here."),
+                ok_response(case.id, "Polished."),
             ],
         )
         .await;
@@ -1280,7 +1280,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(result.output_text, "Polished transcript here.");
+        assert_eq!(result.output_text, "Polished.");
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
     }
 
@@ -1389,8 +1389,8 @@ mod tests {
             &server,
             case.id,
             vec![
-                ok_response(case.id, "polished one"),
-                ok_response(case.id, "polished two"),
+                ok_response(case.id, "Polished."),
+                ok_response(case.id, "Polished!"),
             ],
         )
         .await;
@@ -1410,7 +1410,7 @@ mod tests {
             second_result.unwrap().output_text,
         ];
         outputs.sort();
-        assert_eq!(outputs, vec!["polished one", "polished two"]);
+        assert_eq!(outputs, vec!["Polished!", "Polished."]);
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
     }
 
@@ -1488,7 +1488,7 @@ mod tests {
             model_id: case.model.to_string(),
             reasoning_level: None,
             fast_mode: false,
-            input_text: "raw transcript".to_string(),
+            input_text: "um polished".to_string(),
             reference: None,
             needs_output_language_transform: false,
             prompt: "polish the transcript".to_string(),
@@ -1609,7 +1609,7 @@ mod tests {
             model_id: String::new(),
             reasoning_level: Some("low".to_string()),
             fast_mode: false,
-            input_text: "raw transcript".to_string(),
+            input_text: "um polished".to_string(),
             reference: None,
             needs_output_language_transform: false,
             prompt: "polish the transcript".to_string(),

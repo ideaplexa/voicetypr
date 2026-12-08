@@ -16,6 +16,7 @@ mod spoken_punctuation;
 #[cfg(test)]
 mod spoken_punctuation_controls_tests;
 mod vocabulary;
+pub(crate) use vocabulary::SPOKEN_FORM;
 mod voice_commands;
 
 #[allow(unused_imports)]

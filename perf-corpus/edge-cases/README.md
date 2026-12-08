@@ -41,7 +41,8 @@ Classes: `stt` punctuation_casing, numbers, names, dropped_words, misheard_words
 (a mechanical first guess from the words that differ; German skips names,
 since it capitalises every noun); `polish` the golden primary tags;
 `polish_guard` changed_number, changed_negation, changed_language, dropped_words
-(Polish left content out), good_edit;
+(Polish left content out), added_words (Polish wrote content nobody said), similar_word (a word swapped for
+one spelled alike that changes the meaning), good_edit;
 `spoken_punctuation` mark_name_as_word, dictated_command, recognizer_commas;
 `no_speech` non_speech_token, speech.
 

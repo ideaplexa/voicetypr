@@ -76,10 +76,11 @@ pub enum PolishReason {
     RateLimited,
     Network,
     Guard,
-    /// The polished text changed a number, a negation or the language.
+    /// The polished text changed a number, a negation, the language or what was said.
     ChangedNumber,
     ChangedNegation,
     ChangedLanguage,
+    ChangedContent,
     Error,
 }
 #[derive(Clone, Debug, Serialize)]
@@ -138,6 +139,7 @@ pub fn polish_reason(error: &crate::ai::error::AiProviderError) -> PolishReason 
             OutputGuardReason::ChangedNumber => PolishReason::ChangedNumber,
             OutputGuardReason::ChangedNegation => PolishReason::ChangedNegation,
             OutputGuardReason::ChangedLanguage => PolishReason::ChangedLanguage,
+            OutputGuardReason::ChangedContent => PolishReason::ChangedContent,
             OutputGuardReason::MetaReply | OutputGuardReason::Answered => PolishReason::Guard,
         },
         _ => PolishReason::Error,
@@ -419,6 +421,12 @@ mod tests {
                     crate::ai::output_guard::OutputGuardReason::ChangedLanguage,
                 ),
                 "changed_language",
+            ),
+            (
+                AiProviderError::OutputGuard(
+                    crate::ai::output_guard::OutputGuardReason::ChangedContent,
+                ),
+                "changed_content",
             ),
         ] {
             assert_eq!(serde_json::to_value(polish_reason(&error)).unwrap(), reason);

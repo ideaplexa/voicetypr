@@ -95,7 +95,7 @@ const sendSkipped = {
   unknown_app:"Not sent · couldn't tell the app",
 } satisfies Record<SendSkippedReason,string>;
 export function noteCard(e: DictationNote): FeedbackCard {
-  const reasons = {timeout:'Pasted unpolished · Polish timed out',rate_limited:'Pasted unpolished · Polish rate limited',network:'Pasted unpolished · Polish unavailable offline',guard:'Pasted unpolished · Polish kept the original',changed_number:'Kept your words: Polish changed a number',changed_negation:'Kept your words: Polish changed the meaning',changed_language:'Kept your words: Polish switched language',error:'Pasted unpolished · Polish failed'} satisfies Record<PolishSkippedReason,string>;
+  const reasons = {timeout:'Pasted unpolished · Polish timed out',rate_limited:'Pasted unpolished · Polish rate limited',network:'Pasted unpolished · Polish unavailable offline',guard:'Pasted unpolished · Polish kept the original',changed_number:'Kept your words: Polish changed a number',changed_negation:'Kept your words: Polish changed the meaning',changed_language:'Kept your words: Polish switched language',changed_content:'Kept your words: Polish changed what you said',error:'Pasted unpolished · Polish failed'} satisfies Record<PolishSkippedReason,string>;
   switch(e.kind) {
     case 'mic_dropped': return {...card(e.kind,`Mic disconnected · using the ${elapsed(Math.floor(e.captured_ms/1000))} we got`),micStatus:{generation:e.generation,resolves:'new_take'}};
     case 'storage_failed': return card(e.kind,"Couldn't keep the recording",'',5000,'amber');
