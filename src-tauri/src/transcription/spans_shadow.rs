@@ -64,6 +64,8 @@ const MIN_DECODE_SAMPLES: usize = SAMPLE_RATE / 2;
 const SCRATCH_DIR: &str = "spans-shadow";
 /// A replayed take is fed to the cutter in pieces of this many samples (20 ms).
 const REPLAY_CHUNK: usize = SAMPLE_RATE / 50;
+/// Longest take kept for replay (about 38 MB of audio); longer takes are given up.
+const MAX_REPLAY_SAMPLES: usize = 10 * 60 * SAMPLE_RATE;
 
 /// The newest take that started recording; older shadows stop decoding.
 static LATEST: AtomicU64 = AtomicU64::new(0);
@@ -465,6 +467,9 @@ struct Spans {
     /// When the engine is free again on the take's audio clock, in ms: a span
     /// decode starts at its pause, or when the one before it ends.
     free_at_ms: u64,
+    /// For a replay, where the take stopped: a span that could only start after
+    /// it is left to the tail, as the stop leaves it in a live take.
+    stop_ms: Option<u64>,
 }
 
 impl Spans {
@@ -477,6 +482,7 @@ impl Spans {
             base: 0,
             stats: Stats::default(),
             free_at_ms: 0,
+            stop_ms: None,
         }
     }
 
@@ -501,9 +507,15 @@ impl Spans {
             if cut <= start || cut > self.end() {
                 continue;
             }
-            let Some((text, ms)) =
+            let after_stop = self
+                .stop_ms
+                .is_some_and(|stop| self.free_at_ms.max(ms_at(self.end())) >= stop);
+            let decoded = if after_stop {
+                None
+            } else {
                 decode(&self.audio[start - self.base..cut - self.base], &self.book)
-            else {
+            };
+            let Some((text, ms)) = decoded else {
                 // The cutter has already moved past a forced cut, so a span after
                 // it would outgrow the limit being measured.
                 if firm {
@@ -587,6 +599,9 @@ fn run(
                     &mut resampler,
                 );
                 if replay {
+                    if take.len() + target.len() > MAX_REPLAY_SAMPLES {
+                        return skip("take_too_long");
+                    }
                     take.extend_from_slice(&target);
                     continue;
                 }
@@ -616,7 +631,10 @@ fn run(
         Some(Err(_)) => return skip("resampler"),
         None => {}
     }
-    let Some(batch) = wait_for_final(&finals, generation) else {
+    let app = session.app.clone();
+    let cancelled = move || app.state::<AppState>().is_take_cancelled(generation);
+    let dropped = move || superseded(generation) || cancelled();
+    let Some(batch) = wait_for_final(&finals, &dropped) else {
         return;
     };
     // Everything below waits until the take's result has been delivered; by then
@@ -631,23 +649,22 @@ fn run(
         }
         thread::sleep(POLL);
     }
-    let app = session.app.clone();
-    let cancelled = move || app.state::<AppState>().is_take_cancelled(generation);
-    let dropped = move || superseded(generation) || cancelled();
-    let mut next_take_waited_ms = 0;
+    let mut next_take_overlap_ms = 0;
     let mut after_delivery = |samples: &[f32], prompt: Option<&str>| {
         let started = clock_ms();
         let decoded = decode_after_delivery(&session, &scratch, samples, prompt, dropped.clone());
         let ended = clock_ms();
         let began = LATEST_AT_MS.load(Ordering::SeqCst);
-        if decoded.is_some() && LATEST.load(Ordering::SeqCst) > generation && began < ended {
-            // A newer take's preview may have waited behind this decode.
-            next_take_waited_ms = ended - began.max(started);
+        if LATEST.load(Ordering::SeqCst) > generation && began < ended {
+            // How long a newer take had been running while this decode still had
+            // the sidecar: the most its preview stream could have waited.
+            next_take_overlap_ms = ended - began.max(started);
         }
         decoded
     };
 
     if replay {
+        spans.stop_ms = Some(ms_at(take.len()));
         for chunk in take.chunks(REPLAY_CHUNK) {
             let fed = spans.feed(chunk, |samples, book| {
                 after_delivery(samples, prompt(base_prompt.as_deref(), book).as_deref())
@@ -681,7 +698,7 @@ fn run(
             "tail_gave_way"
         };
         log::info!(
-            "spans_shadow: skipped reason={reason} mode={} next_take_waited_ms={next_take_waited_ms}",
+            "spans_shadow: skipped reason={reason} mode={} next_take_overlap_ms={next_take_overlap_ms}",
             if replay { "replay" } else { "live" },
         );
         return;
@@ -698,7 +715,7 @@ fn run(
         .collect::<Vec<_>>()
         .join(",");
     log::info!(
-        "spans_shadow: engine={} mode={} audio_ms={audio_ms} committed_spans={} decodes={} skipped={} decode_ms={} decode_max_ms={} span_decode_ms={span_decode_ms} tail_audio_ms={} tail_ms={tail_ms} after_end_ms={after_end_ms} batch_ms={} batch_words={batch_words} word_edits={edits} next_take_waited_ms={next_take_waited_ms}",
+        "spans_shadow: engine={} mode={} audio_ms={audio_ms} committed_spans={} decodes={} skipped={} decode_ms={} decode_max_ms={} span_decode_ms={span_decode_ms} tail_audio_ms={} tail_ms={tail_ms} after_end_ms={after_end_ms} batch_ms={} batch_words={batch_words} word_edits={edits} next_take_overlap_ms={next_take_overlap_ms}",
         session.backend.label(),
         if replay { "replay" } else { "live" },
         spans.book.committed.len(),
@@ -768,13 +785,13 @@ fn parakeet_vocabulary(
         .unwrap_or_default()
 }
 
-fn wait_for_final(finals: &mpsc::Receiver<Final>, generation: u64) -> Option<Final> {
+fn wait_for_final(finals: &mpsc::Receiver<Final>, dropped: &impl Fn() -> bool) -> Option<Final> {
     let waiting = Instant::now();
     while waiting.elapsed() < FINAL_WAIT {
         match finals.recv_timeout(Duration::from_secs(1)) {
             Ok(batch) => return Some(batch),
             Err(mpsc::RecvTimeoutError::Disconnected) => return None,
-            Err(mpsc::RecvTimeoutError::Timeout) if superseded(generation) => return None,
+            Err(mpsc::RecvTimeoutError::Timeout) if dropped() => return None,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     }
@@ -841,6 +858,7 @@ fn decode(
                 &normalized,
                 session.language.clone(),
                 vocabulary,
+                move || !cancel(),
             ),
         }
     };
@@ -901,6 +919,7 @@ fn decode_parakeet(
     path: &Path,
     language: Option<String>,
     vocabulary: &[ParakeetVocabularyTerm],
+    proceed: impl Fn() -> bool,
 ) -> Result<String, Miss> {
     #[cfg(target_os = "macos")]
     {
@@ -910,6 +929,7 @@ fn decode_parakeet(
             path,
             language,
             vocabulary.to_vec(),
+            proceed,
         )) {
             Ok(Some(crate::parakeet::messages::ParakeetResponse::Transcription {
                 text, ..
@@ -920,7 +940,7 @@ fn decode_parakeet(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (app, model, path, language, vocabulary);
+        let _ = (app, model, path, language, vocabulary, proceed);
         Err(Miss::Failed)
     }
 }
