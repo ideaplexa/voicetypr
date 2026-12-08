@@ -247,14 +247,17 @@ const shortcutActions: ShortcutActionDefinition[] = [
   },
 ];
 
-export type OnboardingPreviewCase = "heard" | "polished" | "downloading" | "download-failed" | "mic-denied" | "ax-skipped" | "offline" | "key-error" | "expired" | "licensed" | "no-access" | "cloud" | "remote" | "mic-new" | "check-failed" | "email-used" | "rate-limited" | "no-words" | "no-model" | "language" | "language-none";
+export type OnboardingPreviewCase = "heard" | "polished" | "downloading" | "download-failed" | "mic-denied" | "ax-skipped" | "offline" | "key-error" | "expired" | "licensed" | "no-access" | "cloud" | "remote" | "mic-new" | "check-failed" | "email-used" | "rate-limited" | "no-words" | "no-model" | "language" | "language-none" | "language-none-downloading" | "language-switched";
 
 export function createFixtures(options: PreviewOptions) {
+  // After "Download Large v3 Turbo" from the Japanese notice: it finished and took over.
+  const switchedToTurbo = options.onboardingCase === "language-switched";
+  const languageUnsupported = options.onboardingCase?.startsWith("language") && !switchedToTurbo;
   const hotkey = options.platform === "macos" ? "Alt+Space" : "Control+Space";
   const settings: AppSettings = {
     hotkey,
-    current_model: options.onboardingCase === "cloud" ? "soniox" : options.onboardingCase === "no-model" ? "" : "parakeet-tdt-0.6b-v3",
-    current_model_engine: options.onboardingCase === "cloud" ? "soniox" : options.onboardingCase === "no-model" ? "whisper" : "parakeet",
+    current_model: options.onboardingCase === "cloud" ? "soniox" : options.onboardingCase === "no-model" ? "" : switchedToTurbo ? "large-v3-turbo" : "parakeet-tdt-0.6b-v3",
+    current_model_engine: options.onboardingCase === "cloud" ? "soniox" : options.onboardingCase === "no-model" || switchedToTurbo ? "whisper" : "parakeet",
     speech_language: options.onboardingCase?.startsWith("language") ? "ja" : options.engineSwitched ? "de" : "en",
     spoken_languages: options.engineSwitched ? ["de", "en"] : ["en"],
     theme: options.theme,
@@ -294,7 +297,9 @@ export function createFixtures(options: PreviewOptions) {
               downloaded: options.onboarding !== "promise" && !downloadCase,
             };
       })
-    : demoModels;
+    : switchedToTurbo
+      ? demoModels.map((model) => (model.name === "large-v3-turbo" ? { ...model, downloaded: true } : model))
+      : demoModels;
   const beforeTrial = options.onboarding !== "done" || options.onboardingCase === "no-access";
   const license: LicenseStatus = options.onboardingCase === "expired"
     ? { status: "expired" }
@@ -389,23 +394,42 @@ export function createFixtures(options: PreviewOptions) {
     "plugin:app|version": "2.1.0-beta.3",
     "plugin:log|log": null,
     get_settings: settings,
-    get_engine_switch: options.engineSwitched
+    get_engine_switch: switchedToTurbo
       ? {
-          language: "de",
-          from: { engine: "parakeet", model: "parakeet-tdt-0.6b-v2", label: "Parakeet V2" },
-          to: { engine: "parakeet", model: "parakeet-tdt-0.6b-v3", label: "Parakeet V3" },
-          reason: "as_accurate_and_faster",
+          language: "ja",
+          from_language: "en",
+          from: { engine: "parakeet", model: "parakeet-tdt-0.6b-v3", label: "Parakeet V3" },
+          to: { engine: "whisper", model: "large-v3-turbo", label: "Large v3 Turbo" },
+          reason: "only_option",
         }
-      : null,
-    get_language_status: options.onboardingCase?.startsWith("language")
+      : options.engineSwitched
+        ? {
+            language: "de",
+            from_language: "en",
+            from: { engine: "parakeet", model: "parakeet-tdt-0.6b-v2", label: "Parakeet V2" },
+            to: { engine: "parakeet", model: "parakeet-tdt-0.6b-v3", label: "Parakeet V3" },
+            reason: "as_accurate_and_faster",
+          }
+        : null,
+    get_language_status: languageUnsupported
       ? {
           resolution: { status: "unsupported", requested: "ja", used: "en" },
           // On this Mac with a Soniox key: a downloaded Large v3 is offered before the cloud.
           alternative: options.onboardingCase === "language" ? { engine: "whisper", model: "large-v3", label: "Large v3" } : null,
           source_label: "Parakeet V3",
           supported: ["bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it", "lt", "lv", "mt", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk"],
+          // Nothing downloaded does Japanese: the router's pick on Apple Silicon, to download.
+          download: options.onboardingCase === "language" ? null : { engine: "whisper", model: "large-v3-turbo", label: "Large v3 Turbo" },
+          no_local_model: false,
         }
-      : { resolution: { status: "honoured", language: settings.speech_language }, alternative: null, supported: null, source_label: "Parakeet V3" },
+      : {
+          resolution: { status: "honoured", language: settings.speech_language },
+          alternative: null,
+          supported: null,
+          source_label: switchedToTurbo ? "Large v3 Turbo" : "Parakeet V3",
+          download: null,
+          no_local_model: false,
+        },
     list_kept_dictations: [],
     get_microphone_permission_status: options.onboardingCase === "mic-denied" ? "denied"
       : options.onboardingCase === "mic-new" ? "not_determined"

@@ -96,16 +96,19 @@ export function useSpokenLanguage(supportedLanguages?: readonly string[]) {
     [runAndAdopt],
   );
 
-  const handleSpokenLanguagesChange = useCallback(
-    async (value: string[]) => {
+  /** The download the user starts from the language notice takes over when it
+   * finishes, unless they choose another language or model meanwhile. */
+  const awaitDownload = useCallback(
+    async (alternative: { engine: SpeechModelEngine; model: string }) => {
       try {
-        await updateSettings({ spoken_languages: value });
+        await (inSaveQueue ?? ((queued: () => Promise<void>) => queued()))(() =>
+          invoke<void>("switch_when_downloaded", { engine: alternative.engine, model: alternative.model }),
+        );
       } catch (error) {
-        log.error("Failed to update the languages you speak:", error);
-        toast.error("Failed to update the languages you speak");
+        log.error("Failed to remember the download for the language:", error);
       }
     },
-    [updateSettings],
+    [inSaveQueue],
   );
 
   /** Puts the replaced model back; a reason in the user's words when it can't. */
@@ -113,7 +116,11 @@ export function useSpokenLanguage(supportedLanguages?: readonly string[]) {
     try {
       await runAndAdopt(
         () => invoke<EngineSwitch>("undo_engine_switch"),
-        (change) => ({ current_model: change.from.model, current_model_engine: change.from.engine }),
+        (change) => ({
+          speech_language: change.from_language,
+          current_model: change.from.model,
+          current_model_engine: change.from.engine,
+        }),
       );
       return null;
     } catch (error) {
@@ -133,7 +140,7 @@ export function useSpokenLanguage(supportedLanguages?: readonly string[]) {
     isEnglishOnlyModel,
     handleLanguageChange,
     chooseLanguageOnDevice,
-    handleSpokenLanguagesChange,
+    awaitDownload,
     undoEngineSwitch,
   };
 }

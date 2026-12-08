@@ -1,6 +1,7 @@
 import { languages } from "@/components/languages";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { createLogger } from "@/lib/logger";
+import { isMacOS } from "@/lib/platform";
 import type { SpeechModelEngine } from "@/types";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -8,17 +9,19 @@ import { useCallback, useEffect, useRef, useState } from "react";
 const log = createLogger("engine-switch");
 
 /** Why the router chose a model (`recognition::router::Reason`). */
-export type RouteReason =
-  | "most_accurate"
-  | "as_accurate_and_faster"
-  | "only_option"
-  | "todays_choice"
-  | "keeps_long_dictations"
-  | "covers_all_your_languages"
-  | "more_accurate_on_short_takes"
-  | "already_downloaded"
-  | "too_slow_here"
-  | "alternative";
+export const ROUTE_REASONS = [
+  "most_accurate",
+  "as_accurate_and_faster",
+  "only_option",
+  "todays_choice",
+  "keeps_long_dictations",
+  "covers_all_your_languages",
+  "more_accurate_on_short_takes",
+  "already_downloaded",
+  "too_slow_here",
+  "alternative",
+] as const;
+export type RouteReason = (typeof ROUTE_REASONS)[number];
 
 export interface SwitchSource {
   engine: SpeechModelEngine;
@@ -29,33 +32,66 @@ export interface SwitchSource {
 /** A model switch the user has not dismissed yet (`commands::engine_switch`). */
 export interface EngineSwitch {
   language: string;
+  /** The language before the user picked `language`; Undo puts it back too. */
+  from_language: string;
   from: SwitchSource;
   to: SwitchSource;
   reason: RouteReason;
 }
 
-const REASONS: Record<RouteReason, (language: string) => string> = {
-  most_accurate: (language) => `It is the most accurate for ${language} on real speech.`,
-  as_accurate_and_faster: (language) => `It is as accurate as the others for ${language}, and faster.`,
-  only_option: (language) => `It is the only model here that does ${language} fast enough.`,
-  todays_choice: (language) => `It is the model Voicetypr picks for ${language} on this computer.`,
-  keeps_long_dictations: () => "It keeps long dictations whole.",
-  covers_all_your_languages: () => "It covers every language you speak.",
-  more_accurate_on_short_takes: (language) => `It is more accurate on short ${language} dictations.`,
-  already_downloaded: (language) => `It is the best downloaded model for ${language}.`,
-  too_slow_here: () => "It is too slow on this computer.",
-  alternative: (language) => `It does ${language}.`,
+export interface ReasonContext {
+  /** The dictation language, by name. */
+  language: string;
+  /** Every language the user speaks, by name, the dictation language first. */
+  languages: readonly string[];
+  machine: "Mac" | "PC";
+}
+
+const listed = (names: readonly string[]) =>
+  names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+
+/** What each Reason says of a model, once: a notice puts the model's name before
+ * it, and setup's row line is it on its own (the VOIC-4 router-setup frames). */
+const PREDICATES: Record<RouteReason, (context: ReasonContext) => string> = {
+  most_accurate: ({ language }) => `is the most accurate for ${language} on real speech`,
+  as_accurate_and_faster: ({ language }) => `is as accurate as any model for ${language}, and faster`,
+  only_option: ({ language }) => `is the only model here that does ${language} fast enough`,
+  todays_choice: ({ language, machine }) => `is the model Voicetypr picks for ${language} on this ${machine}`,
+  keeps_long_dictations: () => "keeps every word of long dictations",
+  covers_all_your_languages: ({ languages }) => `covers ${listed(languages)}`,
+  more_accurate_on_short_takes: () => "is more accurate on short takes, can drop parts of long ones",
+  already_downloaded: ({ machine }) => `is already on this ${machine}, ready to use`,
+  too_slow_here: ({ machine }) => `is too slow on this ${machine}`,
+  alternative: ({ language }) => `can transcribe ${language}`,
 };
+
+/** "Parakeet V3 is as accurate as any model for German, and faster." */
+export function reasonSentence(model: string, reason: RouteReason, context: ReasonContext): string {
+  return `${model} ${PREDICATES[reason](context)}.`;
+}
+
+/** The row line under a model in setup: "As accurate as any model for English, and faster". */
+export function reasonLine(reason: RouteReason, context: ReasonContext): string {
+  const predicate = PREDICATES[reason](context).replace(/^is /, "");
+  return predicate.charAt(0).toUpperCase() + predicate.slice(1);
+}
 
 export const languageName = (code: string) =>
   languages.find((entry) => entry.value === code)?.label ?? code;
 
-/** What changed and why, in the user's words. */
-export function engineSwitchNotice(change: EngineSwitch): { title: string; description: string } {
+export const machineName = (): ReasonContext["machine"] => (isMacOS ? "Mac" : "PC");
+
+/** What changed and why, in the user's words. `spoken`: the languages the user
+ * speaks, as codes. */
+export function engineSwitchNotice(
+  change: EngineSwitch,
+  spoken: readonly string[] = [],
+): { title: string; description: string } {
   const language = languageName(change.language);
+  const languages = [change.language, ...spoken.filter((code) => code !== change.language)].map(languageName);
   return {
     title: `Switched to ${change.to.label} for ${language}`,
-    description: `${change.from.label} can't transcribe ${language}. ${REASONS[change.reason](language)}`,
+    description: `${change.from.label} can't transcribe ${language}. ${reasonSentence(change.to.label, change.reason, { language, languages, machine: machineName() })}`,
   };
 }
 
@@ -86,5 +122,5 @@ export function useEngineSwitch() {
       log.error("Failed to dismiss the model switch:", error),
     );
   }, [show]);
-  return { change, show, dismiss };
+  return { change, show, reload, dismiss };
 }

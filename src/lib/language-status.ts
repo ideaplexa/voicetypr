@@ -1,5 +1,6 @@
 import { languages } from "@/components/languages";
 import { useSettings } from "@/contexts/SettingsContext";
+import { machineName, reasonSentence } from "@/lib/engine-switch";
 import { createLogger } from "@/lib/logger";
 import type { SpeechModelEngine } from "@/types";
 import { invoke } from "@tauri-apps/api/core";
@@ -27,6 +28,10 @@ export interface LanguageStatus {
   supported: string[] | null;
   /** The selected source's name, as the Transcription page lists it. */
   source_label: string;
+  /** On this device with nothing ready for the language: the router's pick to download. */
+  download: LanguageAlternative | null;
+  /** On this device, nothing ready and no model the router would pick for the language. */
+  no_local_model: boolean;
 }
 
 export interface LanguageNotice {
@@ -34,6 +39,8 @@ export interface LanguageNotice {
   description: string;
   /** The one action, when a ready source honours the language. */
   action: { label: string; alternative: LanguageAlternative } | null;
+  /** Otherwise, on this device: download the router's pick for the language. */
+  download?: { label: string; alternative: LanguageAlternative } | null;
 }
 
 const nameOf = (code: string) => languages.find((entry) => entry.value === code)?.label ?? code;
@@ -45,19 +52,31 @@ export function languageNotice(status: LanguageStatus | null): LanguageNotice | 
   const action = status.alternative
     ? { label: `Use ${status.alternative.label} for ${requested}`, alternative: status.alternative }
     : null;
-  const next = action ? "" : ` Download a model that supports ${requested}.`;
+  const download =
+    !action && status.download
+      ? { label: `Download ${status.download.label}`, alternative: status.download }
+      : null;
+  const next = action
+    ? ""
+    : download
+      ? ` ${reasonSentence(download.alternative.label, "alternative", { language: requested, languages: [requested], machine: machineName() })}`
+      : status.no_local_model
+        ? ` No model that runs on this ${machineName()} can transcribe ${requested}.`
+        : ` Download a model that supports ${requested}.`;
   const sourceName = status.source_label;
   if (status.resolution.status === "unsupported") {
     return {
       title: `${sourceName} can't transcribe ${requested}`,
       description: `It writes ${nameOf(status.resolution.used)} instead.${next}`,
       action,
+      download,
     };
   }
   return {
     title: `${sourceName} picks the language itself`,
     description: `On Windows it doesn't take your choice of ${requested} and may write another language.${next}`,
     action,
+    download,
   };
 }
 

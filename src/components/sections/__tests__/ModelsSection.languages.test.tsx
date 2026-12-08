@@ -1,9 +1,10 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ModelsSection } from "../ModelsSection";
 import type { AppSettings, ModelInfo } from "@/types";
 import type { EngineSwitch } from "@/lib/engine-switch";
+import type { LanguageStatus } from "@/lib/language-status";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn<(cmd: string, args?: Record<string, unknown>) => Promise<unknown>>(),
@@ -16,6 +17,7 @@ const mocks = vi.hoisted(() => ({
 let mockSettings: AppSettings;
 let pendingSwitch: EngineSwitch | null;
 let undoError: string | null;
+let languageStatus: LanguageStatus | null;
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (cmd: string, args?: Record<string, unknown>) => mocks.invoke(cmd, args),
@@ -41,7 +43,7 @@ vi.mock("@/components/LanguageSelection", () => ({
     onValueChange: (value: string) => void;
   }) => (
     <button data-testid="language-selection" onClick={() => onValueChange("de")}>
-      {supportedLanguages?.join(",")}
+      {supportedLanguages === undefined ? "every language" : supportedLanguages.join(",")}
     </button>
   ),
 }));
@@ -65,19 +67,22 @@ const v3: ModelInfo = { ...v2, name: "parakeet-tdt-0.6b-v3", display_name: "Para
 
 const toV3: EngineSwitch = {
   language: "de",
+  from_language: "en",
   from: { engine: "parakeet", model: v2.name, label: "Parakeet V2" },
   to: { engine: "parakeet", model: v3.name, label: "Parakeet V3" },
   reason: "as_accurate_and_faster",
 };
 
-function section(model: ModelInfo) {
+const onDownload = vi.fn();
+
+function section(model: ModelInfo, downloadProgress: Record<string, number> = {}) {
   return (
     <ModelsSection
       models={[[v2.name, v2], [v3.name, v3]]}
-      downloadProgress={{}}
+      downloadProgress={downloadProgress}
       verifyingModels={new Set<string>()}
       currentModel={model.name}
-      onDownload={vi.fn()}
+      onDownload={onDownload}
       onDelete={vi.fn()}
       onCancelDownload={vi.fn()}
       onSelect={vi.fn()}
@@ -91,11 +96,12 @@ function renderOn(model: ModelInfo) {
   return render(section(model));
 }
 
-describe("ModelsSection: the languages you speak", () => {
+describe("ModelsSection: a language the selected model can't do", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     pendingSwitch = null;
     undoError = null;
+    languageStatus = null;
     mockSettings = {
       hotkey: "CommandOrControl+Shift+Space",
       current_model: v2.name,
@@ -117,7 +123,7 @@ describe("ModelsSection: the languages you speak", () => {
           pendingSwitch = null;
           return toV3;
         case "get_language_status":
-          return null;
+          return languageStatus;
         case "get_active_stream_capabilities":
           return null;
         case "list_remote_servers":
@@ -128,10 +134,11 @@ describe("ModelsSection: the languages you speak", () => {
     });
   });
 
-  it("offers a language you speak that this model can't do, switches, and says so at once", async () => {
+  it("offers every language on an English-only local model, switches for one it can't do, and says so at once", async () => {
     const view = renderOn(v2);
     const picker = await screen.findByTestId("language-selection");
-    expect(picker).toHaveTextContent("en,de");
+    expect(picker).toHaveTextContent("every language");
+    expect(screen.queryByText("English only")).not.toBeInTheDocument();
     await userEvent.click(picker);
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("set_speech_language", { language: "de" }));
     expect(mocks.updateSettings).not.toHaveBeenCalledWith({ speech_language: "de" });
@@ -145,16 +152,20 @@ describe("ModelsSection: the languages you speak", () => {
     expect(await screen.findByText("Switched to Parakeet V3 for German")).toBeInTheDocument();
   });
 
-  it("says what was switched and why, and undoes it", async () => {
+  it("says what was switched and why, and Undo puts back the model and the language", async () => {
     pendingSwitch = toV3;
     renderOn(v3);
     expect(await screen.findByText("Switched to Parakeet V3 for German")).toBeInTheDocument();
     expect(
-      screen.getByText("Parakeet V2 can't transcribe German. It is as accurate as the others for German, and faster."),
+      screen.getByText("Parakeet V2 can't transcribe German. Parakeet V3 is as accurate as any model for German, and faster."),
     ).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Undo" }));
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("undo_engine_switch", undefined));
-    expect(mocks.adoptSaved).toHaveBeenCalledWith({ current_model: v2.name, current_model_engine: "parakeet" });
+    expect(mocks.adoptSaved).toHaveBeenCalledWith({
+      speech_language: "en",
+      current_model: v2.name,
+      current_model_engine: "parakeet",
+    });
     await waitFor(() => expect(screen.queryByTestId("engine-switch-notice")).not.toBeInTheDocument());
   });
 
@@ -194,5 +205,45 @@ describe("ModelsSection: the languages you speak", () => {
     await screen.findByTestId("model-options");
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("get_engine_switch", undefined));
     expect(screen.queryByTestId("engine-switch-notice")).not.toBeInTheDocument();
+  });
+
+  it("offers the router's pick for a language nothing here can do, and has it take over once downloaded", async () => {
+    const turbo = { engine: "whisper" as const, model: "large-v3-turbo", label: "Large v3 Turbo" };
+    mockSettings = { ...mockSettings, speech_language: "ja" };
+    languageStatus = {
+      resolution: { status: "unsupported", requested: "ja", used: "en" },
+      alternative: null,
+      supported: ["en", "de"],
+      source_label: "Parakeet V3",
+      download: turbo,
+      no_local_model: false,
+    };
+    const view = renderOn(v3);
+    expect(await screen.findByText("Parakeet V3 can't transcribe Japanese")).toBeInTheDocument();
+    expect(screen.getByText("It writes English instead. Large v3 Turbo can transcribe Japanese.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Download Large v3 Turbo" }));
+    await waitFor(() => expect(onDownload).toHaveBeenCalledWith("large-v3-turbo"));
+    const asked = mocks.invoke.mock.calls.findIndex(([cmd]) => cmd === "switch_when_downloaded");
+    expect(mocks.invoke.mock.calls[asked]).toEqual(["switch_when_downloaded", { engine: "whisper", model: "large-v3-turbo" }]);
+    // Asked before the download starts, so a fast download can't finish first.
+    expect(mocks.invoke.mock.invocationCallOrder[asked]).toBeLessThan(onDownload.mock.invocationCallOrder[0]);
+    view.rerender(section(v3, { "large-v3-turbo": 42 }));
+    expect(screen.getByRole("button", { name: "Downloading Large v3 Turbo · 42%" })).toBeDisabled();
+  });
+
+  it("says so when no model here can do the language, with nothing to press", async () => {
+    mockSettings = { ...mockSettings, speech_language: "ja" };
+    languageStatus = {
+      resolution: { status: "unsupported", requested: "ja", used: "en" },
+      alternative: null,
+      supported: ["en", "de"],
+      source_label: "Parakeet V3",
+      download: null,
+      no_local_model: true,
+    };
+    renderOn(v3);
+    const notice = await screen.findByTestId("language-notice");
+    expect(notice).toHaveTextContent("No model that runs on this Mac can transcribe Japanese.");
+    expect(within(notice).queryByRole("button")).not.toBeInTheDocument();
   });
 });

@@ -1352,6 +1352,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::engine_switch::get_engine_switch,
             commands::engine_switch::dismiss_engine_switch,
             commands::engine_switch::undo_engine_switch,
+            commands::engine_switch::switch_when_downloaded,
             set_model_from_tray,
             update_tray_menu,
             get_tray_status,

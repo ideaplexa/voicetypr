@@ -118,15 +118,11 @@ export function ModelsSection({
       : getModelDisplayName(currentModel, Object.fromEntries(models)) ||
         (currentModel ? humanizeModelId(currentModel) : "No model selected");
   const activeSourceFamily = sourceCards.find((source) => source.value === trackedSource)?.label;
-  // On a local model, the languages you speak are offered too: picking one this
-  // model can't do switches to a downloaded model that can, with Undo.
+  // On a local model every language is offered: picking one this model can't do
+  // switches to a downloaded model that can (with Undo), or offers the download.
   const onDevice =
     !remotes.activeRemoteServer && (language.currentEngine === "whisper" || language.currentEngine === "parakeet");
-  const modelLanguages = languageStatus?.supported ?? language.supportedLanguages;
-  const pickerLanguages =
-    onDevice && modelLanguages
-      ? [...new Set([...modelLanguages, ...language.spokenLanguages])]
-      : modelLanguages;
+  const pickerLanguages = onDevice ? undefined : (languageStatus?.supported ?? language.supportedLanguages);
   const shownSwitch =
     engineSwitch.change && engineSwitch.change.to.model === language.currentModelName
       ? engineSwitch.change
@@ -134,14 +130,19 @@ export function ModelsSection({
   const switchNotice = undoProblem
     ? { title: "Couldn't go back", description: undoProblem, canUndo: false }
     : shownSwitch
-      ? { ...engineSwitchNotice(shownSwitch), canUndo: true }
+      ? { ...engineSwitchNotice(shownSwitch, language.spokenLanguages), canUndo: true }
       : null;
+  const notice = languageNotice(languageStatus);
+  const noticeDownload = notice?.download?.alternative.model;
+  const languageDownloadProgress =
+    noticeDownload === undefined ? null : (downloadProgress[noticeDownload] ?? null);
   const selectedOptions = (
     <ModelOptions
       engine={language.currentEngine}
       modelName={language.currentModelName}
       languageValue={language.languageValue}
       isEnglishOnlyModel={language.isEnglishOnlyModel}
+      offersEveryLanguage={onDevice}
       supportedLanguages={pickerLanguages}
       onLanguageChange={
         onDevice
@@ -149,13 +150,16 @@ export function ModelsSection({
               void language.chooseLanguageOnDevice(value).then((change) => {
                 setUndoProblem(null);
                 if (change) engineSwitch.show(change);
+                else engineSwitch.reload();
               })
           : language.handleLanguageChange
       }
-      languageNotice={languageNotice(languageStatus)}
+      languageNotice={notice}
       onUseAlternative={(alternative) => selectModel(alternative.model)}
-      spokenLanguages={onDevice ? language.spokenLanguages : undefined}
-      onSpokenLanguagesChange={(value) => void language.handleSpokenLanguagesChange(value)}
+      onDownloadForLanguage={(alternative) =>
+        void language.awaitDownload(alternative).then(() => onDownload(alternative.model))
+      }
+      languageDownloadProgress={languageDownloadProgress}
       engineSwitch={switchNotice}
       onUndoEngineSwitch={() =>
         void language.undoEngineSwitch().then((problem) => {

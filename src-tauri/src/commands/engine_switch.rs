@@ -17,6 +17,8 @@ pub struct Source {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct EngineSwitch {
     pub language: String,
+    /// The language before the user picked `language`; Undo puts it back too.
+    pub from_language: String,
     pub from: Source,
     pub to: Source,
     pub reason: Reason,
@@ -24,10 +26,62 @@ pub struct EngineSwitch {
 
 static LAST_SWITCH: std::sync::Mutex<Option<EngineSwitch>> = std::sync::Mutex::new(None);
 
+/// The last language the user picked here and the one it replaced, so a switch
+/// made later for it (after a download) can put both back.
+static LANGUAGE_BEFORE: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+
+fn language_before() -> std::sync::MutexGuard<'static, Option<(String, String)>> {
+    LANGUAGE_BEFORE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// What `language` replaced when the user picked it, or itself when unknown.
+fn replaced_language(language: &str) -> String {
+    match &*language_before() {
+        Some((picked, before)) if picked == language => before.clone(),
+        _ => language.to_string(),
+    }
+}
+
 fn last_switch() -> std::sync::MutexGuard<'static, Option<EngineSwitch>> {
     LAST_SWITCH
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// A download the user started from the "can't transcribe" notice: once it
+/// finishes, it takes over if the same language and model are still selected.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AwaitedDownload {
+    language: String,
+    language_before: String,
+    selected: (String, String),
+    target: (String, String),
+}
+
+static AWAITED: std::sync::Mutex<Option<AwaitedDownload>> = std::sync::Mutex::new(None);
+
+fn awaited() -> std::sync::MutexGuard<'static, Option<AwaitedDownload>> {
+    AWAITED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The awaited download for `model`, taken so it can act only once.
+fn take_awaited(model: &str) -> Option<AwaitedDownload> {
+    take_matching(&mut awaited(), model)
+}
+
+fn take_matching(slot: &mut Option<AwaitedDownload>, model: &str) -> Option<AwaitedDownload> {
+    if slot
+        .as_ref()
+        .is_some_and(|awaited| awaited.target.1 == model)
+    {
+        slot.take()
+    } else {
+        None
+    }
 }
 
 /// The model to switch to, if any: only away from a local model that can't do
@@ -46,7 +100,7 @@ fn switch_target(
         .filter(|choice| (choice.engine, choice.model) != current)
 }
 
-async fn label(app: &AppHandle, engine: &str, model: &str) -> String {
+pub(crate) async fn label(app: &AppHandle, engine: &str, model: &str) -> String {
     let found = match engine {
         "whisper" => match app
             .try_state::<tauri::async_runtime::RwLock<crate::whisper::manager::WhisperManager>>()
@@ -87,8 +141,44 @@ pub(crate) fn forget() {
 }
 
 /// Called by the settings save once a model change is stored, under its lock.
+/// A download awaited from the notice no longer takes over: the model changed.
 pub(crate) fn remember(switch: Option<EngineSwitch>) {
     *last_switch() = switch;
+    *awaited() = None;
+}
+
+/// Saves under the selection guard. `Ok(false)`: another model or source was
+/// chosen meanwhile and nothing was saved. Once the switched-to model is stored,
+/// a failing step after it still counts as saved.
+async fn save_guarded(
+    app: &AppHandle,
+    next: super::settings::Settings,
+    change: super::settings::GuardedModelChange,
+) -> Result<bool, String> {
+    let to = change.remember.as_ref().map(|switch| switch.to.clone());
+    match super::settings::save_settings_guarded(app.clone(), next, change).await {
+        Ok(stored) => Ok(stored),
+        Err(error) => {
+            let Some(to) = to else {
+                return Err(error);
+            };
+            if !is_selected(app, &to).await? {
+                return Err(error);
+            }
+            log::warn!(
+                "Model switched, but a step after saving failed: {}",
+                crate::utils::ring_log::redact_all_paths(&error)
+            );
+            Ok(true)
+        }
+    }
+}
+
+async fn announce(app: &AppHandle, switch: &EngineSwitch) {
+    let _ = app.emit("engine-switched", switch);
+    if let Err(error) = super::settings::update_tray_menu(app.clone()).await {
+        log::warn!("Tray menu not refreshed after a model switch: {error}");
+    }
 }
 
 /// Saves the dictation language. When the selected local model can't do it and a
@@ -100,7 +190,13 @@ pub async fn set_speech_language(
     language: String,
 ) -> Result<Option<EngineSwitch>, String> {
     let language = crate::whisper::languages::validate_language(Some(&language)).to_string();
+    *awaited() = None;
     let settings = super::settings::get_settings(app.clone()).await?;
+    if language != settings.speech_language {
+        *language_before() = Some((language.clone(), settings.speech_language.clone()));
+        // A switch made for the previous language no longer applies.
+        *last_switch() = None;
+    }
     let expected = (
         settings.current_model_engine.clone(),
         settings.current_model.clone(),
@@ -116,6 +212,7 @@ pub async fn set_speech_language(
     let switch = match target {
         Some(target) => Some(EngineSwitch {
             language: language.clone(),
+            from_language: settings.speech_language.clone(),
             from: source(&app, engine, model).await,
             to: source(&app, target.engine, target.model).await,
             reason: target.reason,
@@ -133,37 +230,124 @@ pub async fn set_speech_language(
         expected: expected.clone(),
         remember: switch.clone(),
     };
-    match super::settings::save_settings_guarded(app.clone(), next, change).await {
-        Ok(true) => {}
-        Ok(false) => {
-            // Another model or source was chosen meanwhile: keep it, save the language alone.
-            let mut fresh = super::settings::get_settings(app.clone()).await?;
-            fresh.speech_language = language;
-            super::settings::save_settings(app.clone(), fresh, None, None).await?;
-            return Ok(None);
-        }
-        Err(error) => {
-            // The model is stored before save_settings' follow-up steps; once it is
-            // the new one, the switch happened and is remembered for Undo.
-            let Some(switch) = &switch else {
-                return Err(error);
-            };
-            if !is_selected(&app, &switch.to).await? {
-                return Err(error);
-            }
-            log::warn!(
-                "Model switched, but a step after saving failed: {}",
-                crate::utils::ring_log::redact_all_paths(&error)
-            );
-        }
+    if !save_guarded(&app, next, change).await? {
+        // Another model or source was chosen meanwhile: keep it, save the language alone.
+        let mut fresh = super::settings::get_settings(app.clone()).await?;
+        fresh.speech_language = language;
+        super::settings::save_settings(app.clone(), fresh, None, None).await?;
+        return Ok(None);
     }
     let Some(switch) = switch else {
         return Ok(None);
     };
-    let _ = app.emit("engine-switched", &switch);
-    if let Err(error) = super::settings::update_tray_menu(app.clone()).await {
-        log::warn!("Tray menu not refreshed after a model switch: {error}");
+    announce(&app, &switch).await;
+    Ok(Some(switch))
+}
+
+/// The user started downloading `model` from the notice that the selected model
+/// can't do their language: when it finishes, it takes over, unless they chose
+/// another language, model or source meanwhile.
+#[tauri::command]
+pub async fn switch_when_downloaded(
+    app: AppHandle,
+    engine: String,
+    model: String,
+) -> Result<(), String> {
+    let settings = super::settings::get_settings(app.clone()).await?;
+    *awaited() = Some(AwaitedDownload {
+        language_before: replaced_language(&settings.speech_language),
+        language: settings.speech_language,
+        selected: (settings.current_model_engine, settings.current_model),
+        target: (engine, model),
+    });
+    Ok(())
+}
+
+/// A download that failed or was cancelled never takes over later.
+pub(crate) fn download_stopped(model: &str) {
+    take_awaited(model);
+}
+
+/// Called once a model download is verified: switches to it when the user asked
+/// for that and nothing changed since, with the same notice and Undo.
+pub(crate) async fn model_downloaded(app: &AppHandle, model: &str) {
+    let Some(awaited) = take_awaited(model) else {
+        return;
+    };
+    if let Err(error) = switch_to_downloaded(app, awaited).await {
+        log::warn!(
+            "Downloaded model not switched to: {}",
+            crate::utils::ring_log::redact_all_paths(&error)
+        );
     }
+}
+
+/// Whether the selection is still the one the download was asked from.
+fn still_awaited(
+    awaited: &AwaitedDownload,
+    language: &str,
+    selected: (&str, &str),
+    on_device: bool,
+) -> bool {
+    on_device
+        && awaited.language == language
+        && (awaited.selected.0.as_str(), awaited.selected.1.as_str()) == selected
+}
+
+async fn switch_to_downloaded(
+    app: &AppHandle,
+    awaited: AwaitedDownload,
+) -> Result<Option<EngineSwitch>, String> {
+    let settings = super::settings::get_settings(app.clone()).await?;
+    let selected = (
+        settings.current_model_engine.clone(),
+        settings.current_model.clone(),
+    );
+    let on_device = !super::speech_language::is_remote(app).await;
+    if !still_awaited(
+        &awaited,
+        &settings.speech_language,
+        (&selected.0, &selected.1),
+        on_device,
+    ) {
+        return Ok(None);
+    }
+    let language = settings.speech_language.clone();
+    let resolution =
+        super::speech_language::resolve_for_active_source(app, &selected.0, &selected.1, &language)
+            .await;
+    let spoken =
+        super::settings::normalize_spoken_languages(settings.spoken_languages.clone(), &language);
+    let route = crate::recognition::route_now(app, &language, &spoken).await;
+    let Some(target) = switch_target(
+        (&selected.0, &selected.1),
+        on_device,
+        resolution.honoured(),
+        &route,
+    )
+    .filter(|choice| {
+        (choice.engine, choice.model) == (awaited.target.0.as_str(), awaited.target.1.as_str())
+    }) else {
+        return Ok(None);
+    };
+    let switch = EngineSwitch {
+        language,
+        from_language: awaited.language_before.clone(),
+        from: source(app, &selected.0, &selected.1).await,
+        to: source(app, target.engine, target.model).await,
+        reason: target.reason,
+    };
+    let mut next = settings;
+    next.current_model = switch.to.model.clone();
+    next.current_model_engine = switch.to.engine.clone();
+    let change = super::settings::GuardedModelChange {
+        expected: selected,
+        remember: Some(switch.clone()),
+    };
+    if !save_guarded(app, next, change).await? {
+        return Ok(None);
+    }
+    announce(app, &switch).await;
     Ok(Some(switch))
 }
 
@@ -180,11 +364,10 @@ pub fn get_engine_switch() -> Option<EngineSwitch> {
 
 #[tauri::command]
 pub fn dismiss_engine_switch() {
-    forget();
+    *last_switch() = None;
 }
 
-/// Puts back the model the last switch replaced. The language stays, so the
-/// Models section then says again that this model can't do it.
+/// Puts back the model the last switch replaced and the language picked before it.
 #[tauri::command]
 pub async fn undo_engine_switch(app: AppHandle) -> Result<EngineSwitch, String> {
     let Some(switch) = last_switch().clone() else {
@@ -210,6 +393,9 @@ pub async fn undo_engine_switch(app: AppHandle) -> Result<EngineSwitch, String> 
     let mut next = super::settings::get_settings(app.clone()).await?;
     next.current_model = switch.from.model.clone();
     next.current_model_engine = switch.from.engine.clone();
+    if next.speech_language == switch.language {
+        next.speech_language = switch.from_language.clone();
+    }
     let change = super::settings::GuardedModelChange {
         expected: (switch.to.engine.clone(), switch.to.model.clone()),
         remember: None,
@@ -269,6 +455,35 @@ mod tests {
         assert!(switch_target(V2, true, true, &route(Some(V3))).is_none());
         assert!(switch_target(V2, true, false, &route(None)).is_none());
         assert!(switch_target(V3, true, false, &route(Some(V3))).is_none());
+    }
+
+    fn awaiting_turbo() -> AwaitedDownload {
+        AwaitedDownload {
+            language: "ja".into(),
+            language_before: "en".into(),
+            selected: (V3.0.into(), V3.1.into()),
+            target: ("whisper".into(), "large-v3-turbo".into()),
+        }
+    }
+
+    #[test]
+    fn a_finished_download_takes_over_only_while_language_model_and_device_are_unchanged() {
+        let awaited = awaiting_turbo();
+        assert!(still_awaited(&awaited, "ja", V3, true));
+        assert!(!still_awaited(&awaited, "de", V3, true));
+        assert!(!still_awaited(&awaited, "ja", V2, true));
+        assert!(!still_awaited(&awaited, "ja", V3, false));
+    }
+
+    #[test]
+    fn an_awaited_download_acts_once_and_only_for_its_own_model() {
+        let mut slot = Some(awaiting_turbo());
+        assert!(take_matching(&mut slot, "large-v3").is_none());
+        assert_eq!(
+            take_matching(&mut slot, "large-v3-turbo"),
+            Some(awaiting_turbo())
+        );
+        assert!(take_matching(&mut slot, "large-v3-turbo").is_none());
     }
 
     #[test]

@@ -31,6 +31,10 @@ const options: PreviewOptions = {
 document.cookie = `sidebar_state=${options.sidebar !== "rail"}; path=/`;
 installPreviewPlatform(options.platform);
 const fixtures = createFixtures(options);
+const undoProblem = {
+  "not-downloaded": "Parakeet V2 is no longer downloaded. Download it in the list to go back.",
+  changed: "You picked another model or source since. Pick Parakeet V2 in the list to go back.",
+}[query.get("undo") ?? ""];
 const unknown = new Set<string>();
 mockWindows("main");
 mockIPC(
@@ -46,6 +50,8 @@ mockIPC(
     if (command === "activate_license" && onboardingCase === "key-error") throw "Invalid license key";
     if (command === "check_license_status" && onboardingCase === "check-failed") throw "error sending request";
     if (command === "stop_onboarding_try" && onboardingCase === "no-words") return { heard: "" };
+    // Undo on the switch notice, when it can't go back (engine_switch.rs's two reasons).
+    if (command === "undo_engine_switch" && undoProblem) throw undoProblem;
     if (Object.prototype.hasOwnProperty.call(fixtures, command)) return fixtures[command];
     if (!unknown.has(command)) {
       unknown.add(command);
@@ -63,9 +69,12 @@ mockIPC(
 await import("@/main");
 
 // Let the app register its listeners before seeding a visible in-progress model.
-window.setTimeout(() => {
-  void emit("download-progress", demoDownloadProgress);
-}, 1200);
+// The Japanese notice's case shows its button before that download starts.
+if (onboardingCase !== "language-none" && onboardingCase !== "language-switched") {
+  window.setTimeout(() => {
+    void emit("download-progress", demoDownloadProgress);
+  }, 1200);
+}
 
 // Direct modal fixtures use the same app event path as tray/deep-link navigation.
 const shot = query.get("screen");

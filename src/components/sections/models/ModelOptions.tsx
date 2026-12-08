@@ -1,5 +1,4 @@
 import { LanguageSelection } from "@/components/LanguageSelection";
-import { SpokenLanguagesSelection } from "@/components/SpokenLanguagesSelection";
 import { Button } from "@/components/settings/SettingsButton";
 import { Switch } from "@/components/settings/SettingsSwitch";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -60,14 +59,16 @@ interface ModelOptionsProps {
   modelName: string;
   languageValue: string;
   isEnglishOnlyModel: boolean;
+  /** A local model: the select offers every language, even on an English-only model. */
+  offersEveryLanguage?: boolean;
   supportedLanguages?: readonly string[];
   onLanguageChange: (value: string) => void;
   /** Why the selected source can't honour the language, and the one fix. */
   languageNotice?: LanguageNotice | null;
   onUseAlternative?: (alternative: LanguageAlternative) => void;
-  /** Every language the user speaks; shown for on-device models, which it drives. */
-  spokenLanguages?: readonly string[];
-  onSpokenLanguagesChange?: (value: string[]) => void;
+  /** Starts the language notice's download; its progress while one runs. */
+  onDownloadForLanguage?: (alternative: LanguageAlternative) => void;
+  languageDownloadProgress?: number | null;
   /** What the last model switch changed and why, until undone or dismissed. */
   engineSwitch?: { title: string; description: string; canUndo: boolean } | null;
   onUndoEngineSwitch?: () => void;
@@ -80,12 +81,13 @@ export function ModelOptions({
   modelName,
   languageValue,
   isEnglishOnlyModel,
+  offersEveryLanguage = false,
   supportedLanguages,
   onLanguageChange,
   languageNotice,
   onUseAlternative,
-  spokenLanguages,
-  onSpokenLanguagesChange,
+  onDownloadForLanguage,
+  languageDownloadProgress = null,
   engineSwitch,
   onUndoEngineSwitch,
   onDismissEngineSwitch,
@@ -112,27 +114,13 @@ export function ModelOptions({
       data-testid="model-options"
       className="col-span-full divide-y divide-sage/15 border-t border-sage/15 pl-7"
     >
-      {spokenLanguages && onSpokenLanguagesChange ? (
-        <OptionRow
-          title="Languages you speak"
-          description="Offered under Language. If this model can't do one you pick, a downloaded model that can takes over"
-          control={
-            <SpokenLanguagesSelection
-              className="h-auto w-auto min-w-[100px] rounded-[10px] px-2.5 py-2 text-[13px] leading-[normal]"
-              value={spokenLanguages}
-              locked={languageValue}
-              onValueChange={onSpokenLanguagesChange}
-            />
-          }
-        />
-      ) : null}
       <OptionRow
         title="Language"
         description={
           isEnglishOnlyModel ? "This model speaks English only." : "What you'll speak with this model"
         }
         control={
-          isEnglishOnlyModel && !languageNotice && (spokenLanguages ?? ["en"]).every((code) => code === "en") ? (
+          isEnglishOnlyModel && !languageNotice && !offersEveryLanguage ? (
             <span className="rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground">
               English only
             </span>
@@ -181,6 +169,21 @@ export function ModelOptions({
                 }}
               >
                 {languageNotice.action.label}
+              </Button>
+            ) : null}
+            {languageNotice.download ? (
+              <Button
+                variant="outline"
+                size="sm"
+                className="mt-2 w-fit"
+                disabled={languageDownloadProgress !== null}
+                onClick={() => {
+                  if (languageNotice.download) onDownloadForLanguage?.(languageNotice.download.alternative);
+                }}
+              >
+                {languageDownloadProgress !== null
+                  ? `Downloading ${languageNotice.download.alternative.label} · ${Math.round(languageDownloadProgress)}%`
+                  : languageNotice.download.label}
               </Button>
             ) : null}
           </AlertDescription>
