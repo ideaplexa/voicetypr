@@ -45,6 +45,15 @@ export class TakeQueue {
   }
   /** The queue listed this take: an older take's own card or note, not a stale one. */
   knows(generation: number) { return this.known.has(generation); }
+  /** Takes that were in the queue together with another, the take on the mic included: their notes keep their own card. */
+  private together = new Set<number>();
+  overlap(generations: readonly number[]) {
+    const all = new Set(generations);
+    if (all.size < 2) return;
+    for (const generation of all) { this.together.delete(generation); this.together.add(generation); }
+    while (this.together.size > 20) this.together.delete(this.together.values().next().value as number);
+  }
+  overlapped(generation: number) { return this.together.has(generation); }
   /** Its card is tucked while the mic is on: the take keeps a quiet Not pasted row until the mic stops. */
   need(generation: number, now: number) {
     const app = this.known.get(generation);

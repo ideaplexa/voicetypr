@@ -106,3 +106,17 @@ it("keeps the newest take's note as its own card once another take is in the que
   expect(card('polish_skipped')?.hidden).toBe(false);
   expect(card('polish_skipped:2')?.hidden).toBe(false);
 });
+
+it("keeps the note of a take that shared the queue as its own card after the other take finished", async () => {
+  h = pillHarness(); await h.settle(0);
+  await recording(1); state('transcribing', 1);
+  h.emit('take-queue', { takes: [take(1, 'polishing')] }); await h.settle(50);
+  h.emit('dictation-note', { generation: 1, kind: 'polish_skipped', reason: 'timeout' }); await h.settle(50);
+  await recording(2);
+  h.emit('take-queue', { takes: [take(1, 'polishing')] }); await h.settle(50);
+  state('transcribing', 2);
+  h.emit('take-queue', { takes: [take(2, 'polishing')] }); await h.settle(50);
+  h.emit('dictation-note', { generation: 2, kind: 'polish_skipped', reason: 'network' }); await h.settle(400);
+  expect(card('polish_skipped')?.hidden).toBe(false);
+  expect(card('polish_skipped:2')?.hidden).toBe(false);
+});

@@ -692,8 +692,8 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
       const card = noteCard(value), own = card.key.endsWith(`:${value.generation}`) ? card : {...card,key:`${card.key}:${value.generation}`};
       // An older queued take's note is its own card, not the newest take's.
       if (value.generation < Math.max(machine.takeGeneration,machine.latestRecordingGeneration) && (takes.knows(value.generation) || value.queued_take)) this.feedback(own, false);
-      // While more than one take is in the queue, the newest take's note is its own card too.
-      else if (machine.observeGeneration(value.generation)) this.feedback(takes.unfinished + (machine.recording ? 1 : 0) > 1 ? own : card, false);
+      // A take that has shared the queue with another keeps its note as its own card too.
+      else if (machine.observeGeneration(value.generation)) this.feedback(takes.unfinished + (machine.recording ? 1 : 0) > 1 || takes.overlapped(value.generation) ? own : card, false);
     },
     tooShort(value: RecordingTooShort) { if (machine.observeGeneration(value.generation)) this.feedback(shortCard(value)); },
     notice(value: IslandNotice) {
@@ -770,6 +770,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     takeQueue(value: TakeQueueEvent) {
       const now = performance.now();
       takes.update(value.takes ?? [], now);
+      takes.overlap([...(value.takes ?? []).map(take => take.generation), ...(machine.recording ? [machine.takeGeneration] : [])]);
       // The limit card lasts until you close it or one take finishes.
       if (queueFullAt !== undefined && takes.unfinished < queueFullAt) { queueFullAt = undefined; stack.remove('queue_full'); }
       followQueue(now); scheduleRows(); wake();
