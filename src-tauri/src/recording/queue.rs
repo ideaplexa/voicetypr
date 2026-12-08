@@ -896,18 +896,98 @@ async fn kept_in_order(
     kind: crate::recording::island::RecoveryKind,
     mic_silent: bool,
 ) {
-    let kept = app.clone();
-    // The capture stays on disk until its card has it, however long it waits.
-    let capture = crate::recording::storage::CaptureFiles::for_path(&path);
+    settle_in_order(
+        app,
+        generation,
+        ticket,
+        &path,
+        move |app, path| async move {
+            if mic_silent {
+                let note = crate::outcome::Outcome::Note(crate::outcome::Note::MicSilent);
+                crate::outcome::present(&app, crate::outcome::Scope::take(generation), note);
+            }
+            crate::recording::kept::handoff(&app, generation, &path, kind).await;
+        },
+    )
+    .await;
+}
+
+/// The one way a take that ends at its stop reports: in start order, through
+/// [`report_in_order`]. The capture stays on disk until the report has it,
+/// however long it waits.
+pub(crate) async fn settle_in_order<R, F, Fut>(
+    app: &AppHandle<R>,
+    generation: u64,
+    ticket: Option<Ticket>,
+    audio: &std::path::Path,
+    report: F,
+) where
+    R: RecordingRuntime,
+    F: FnOnce(AppHandle<R>, PathBuf) -> Fut,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let capture = crate::recording::storage::CaptureFiles::for_path(audio);
+    let report = report(app.clone(), audio.to_owned());
     report_in_order(app, generation, ticket, async move {
         let _capture = capture;
-        if mic_silent {
-            let note = crate::outcome::Outcome::Note(crate::outcome::Note::MicSilent);
-            crate::outcome::present(&kept, crate::outcome::Scope::take(generation), note);
-        }
-        crate::recording::kept::handoff(&kept, generation, &path, kind).await;
+        report.await;
     })
     .await;
+}
+
+/// A take that stops with no engine to transcribe it (no model, no key, the
+/// remote offline): its audio is kept and the refusal says what is missing,
+/// in start order.
+pub(crate) async fn refuse_missing_engine(
+    app: &AppHandle,
+    audio_path: &std::path::Path,
+    generation: u64,
+    log_message: &str,
+    user_message: &str,
+    ticket: Option<Ticket>,
+) -> Result<String, String> {
+    use crate::state::app_state::update_recording_state_for;
+    if crate::recording::take::abandoned(generation) {
+        return Err("Dictation discarded".into());
+    }
+    log::error!("{}", log_message);
+    let take = Some(TakeId::new(generation));
+    let message = user_message.to_string();
+    update_recording_state_for(app, take, RecordingState::Error, Some(message.clone()));
+    let kind = if log_message == "Selected remote unavailable" {
+        crate::recording::island::RecoveryKind::RemoteOffline
+    } else {
+        crate::recording::island::RecoveryKind::ModelMissing
+    };
+    let cloud_key_missing = log_message.contains("key not configured");
+    settle_in_order(
+        app,
+        generation,
+        ticket,
+        audio_path,
+        move |app, path| async move {
+            crate::recording::kept::handoff(&app, generation, &path, kind).await;
+            crate::outcome::present(
+                &app,
+                crate::outcome::Scope::take(generation),
+                crate::outcome::Outcome::Refused(crate::outcome::Refusal::EngineMissing {
+                    cloud_key_missing,
+                    message,
+                }),
+            );
+            if owns_pill(generation)
+                && crate::commands::audio::should_hide_pill(&app).await
+                && !crate::recording::kept::has_generation(generation)
+            {
+                if let Err(e) = crate::commands::window::hide_pill_widget(app.clone()).await {
+                    log::error!("Failed to hide pill window: {}", e);
+                }
+            }
+        },
+    )
+    .await;
+    update_recording_state_for(app, take, RecordingState::Idle, None);
+    Err(log_message.to_string())
 }
 
 /// The take's window left the front at the paste itself: its text is held for
