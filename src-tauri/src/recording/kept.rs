@@ -13,6 +13,7 @@ mod completion;
 mod durable;
 #[path = "kept_persistent.rs"]
 mod persistent;
+pub(crate) use persistent::WaitingAudio;
 #[path = "kept_retry_work.rs"]
 mod retry_work;
 #[path = "kept_selection.rs"]

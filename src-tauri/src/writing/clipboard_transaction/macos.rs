@@ -140,6 +140,18 @@ impl Transactions {
         pending.original.is_some()
     }
 
+    /// A take held at the paste boundary pasted nothing: its original comes
+    /// back at once, unless someone copied since.
+    fn abandon(&mut self, board: &NSPasteboard, generation: u64) -> bool {
+        let Some(pending) = self.pending.take_if(|p| p.generation == generation) else {
+            return false;
+        };
+        pending
+            .original
+            .as_ref()
+            .is_some_and(|original| restore(board, original, pending.change_count))
+    }
+
     fn poll(&mut self, board: &NSPasteboard, generation: u64, now: Instant) -> &'static str {
         let Some(pending) = self.pending.as_ref().filter(|p| p.generation == generation) else {
             return "superseded";
@@ -197,6 +209,15 @@ pub(crate) fn finish(generation: u64, pasted: bool) {
                 );
             });
         });
+}
+
+pub(crate) fn abandon(generation: u64) {
+    objc2::rc::autoreleasepool(|_| {
+        TRANSACTIONS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .abandon(&NSPasteboard::generalPasteboard(), generation);
+    });
 }
 
 /// Uses real native pasteboard data on a private board, not the user's clipboard.

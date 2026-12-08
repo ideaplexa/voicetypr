@@ -7,7 +7,7 @@ export const shortCopy = (context: DictationContext) => `Too short — ${context
 
 /** The dictation queue's rows and cards (MOI-1284). */
 export const queueCopy = {
-  waiting: 'Waiting', ready: 'Ready', transcribing: 'Transcribing', polishing: 'Polishing', pasted: 'Pasted',
+  waiting: 'Waiting', ready: 'Ready', transcribing: 'Transcribing', polishing: 'Polishing', pasted: 'Pasted', need: 'Not pasted',
   words: (words: number) => ` · ${words} words`,
   more: (count: number) => `+${count} more`,
   cancel: 'Cancel this dictation',

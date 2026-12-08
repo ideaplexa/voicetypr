@@ -92,10 +92,14 @@ pub(super) fn early_pill_unneeded(mode: &str, state: RecordingState, feedback_ow
         && matches!(state, RecordingState::Idle | RecordingState::Error)
 }
 
-pub(super) fn hide_unneeded_early_pill<R: RecordingRuntime>(app: &AppHandle<R>) {
+pub(crate) fn hide_unneeded_early_pill<R: RecordingRuntime>(app: &AppHandle<R>) {
     let hide_app = app.clone();
     // Decide on the native UI thread, serialized with a replacement's show.
     let _ = app.run_on_main_thread(move || {
+        // An older take still finishing keeps the pill it shows.
+        if crate::recording::queue::older_unfinished(&hide_app.state::<crate::AppState>()) {
+            return;
+        }
         if !early_pill_unneeded(
             &crate::commands::pill_feedback::pill_mode(&hide_app),
             crate::get_recording_state(&hide_app),
