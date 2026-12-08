@@ -31,6 +31,9 @@ pub enum Msg {
 pub enum Control {
     SecureInput(bool),
     ReconfigureFallback,
+    /// These registered shortcuts were replaced or removed: release them if
+    /// held. Other registrations, and holds made through them, carry on.
+    ReleaseFallback(Vec<TriggerId>),
     /// Event stream had a gap (tap re-enabled / session transition): reset the
     /// matcher, synthesizing `Released` for any active trigger.
     ReEnable,
@@ -443,6 +446,12 @@ impl TriggerEngine {
         }
     }
 
+    pub fn release_fallback(&self, ids: Vec<TriggerId>) {
+        if let Some(inner) = self.inner.lock().as_ref() {
+            let _ = inner.tx.send(Msg::Control(Control::ReleaseFallback(ids)));
+        }
+    }
+
     pub fn start_with_secure_input(
         &self,
         on_event: impl Fn(TriggerEvent) + Send + 'static,
@@ -721,6 +730,9 @@ impl TriggerEngine {
                                 matcher.reset(&mut filtered);
                                 gate.release_all(&mut filtered);
                             }
+                        }
+                        Msg::Control(Control::ReleaseFallback(ids)) => {
+                            gate.release(&ids, &mut filtered);
                         }
                         Msg::Control(Control::SetBindings(b)) => {
                             bindings_consume = ConsumeSet::from_bindings(&b);
