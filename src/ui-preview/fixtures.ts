@@ -111,6 +111,7 @@ export const demoDownloadProgress = {
 export const demoModels: ModelInfo[] = [
   ...([
     ["parakeet-tdt-0.6b-v3", "Parakeet V3", "parakeet", true, true, 500_000_000, 9, 9],
+    ["parakeet-ultra", "Parakeet Ultra", "parakeet", false, false, 632_162_964, 9, 10],
     ["parakeet-tdt-0.6b-v2", "Parakeet V2 (English)", "parakeet", false, false, 480_000_000, 9, 8],
     ["parakeet-unified-640ms", "Parakeet Unified (English)", "parakeet", false, false, 620_000_000, 9, 10],
     ["nemotron-multilingual-1120ms", "Nemotron 3.5", "parakeet", false, false, 665_000_000, 8, 9],

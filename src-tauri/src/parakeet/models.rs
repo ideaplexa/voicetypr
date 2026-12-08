@@ -6,6 +6,7 @@ use once_cell::sync::Lazy;
 pub enum ParakeetModelKind {
     TdtV2,
     TdtV3,
+    TdtUltra,
     UnifiedEnglish640,
     NemotronMultilingual1120,
 }
@@ -132,6 +133,40 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             ],
             estimated_size: 500_000_000,
             kind: ParakeetModelKind::TdtV3,
+            apple_silicon_only: false,
+        },
+        ParakeetModelDefinition {
+            id: "parakeet-ultra",
+            display_name: "Parakeet Ultra",
+            repo_id: "FluidInference/parakeet-ultra-coreml",
+            cache_subdir: "parakeet-ultra",
+            description: "Parakeet V3 retrained by Moondream for higher accuracy",
+            languages: &[
+                "en", "es", "fr", "de", "bg", "hr", "cs", "da", "nl", "et", "fi", "el", "hu", "it",
+                "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "sv", "ru", "uk",
+            ],
+            recommended: false,
+            speed_score: 9,
+            accuracy_score: 10,
+            files: &[
+                ParakeetModelFile {
+                    filename: "Preprocessor.mlmodelc",
+                },
+                ParakeetModelFile {
+                    filename: "Encoder.mlmodelc",
+                },
+                ParakeetModelFile {
+                    filename: "Decoder.mlmodelc",
+                },
+                ParakeetModelFile {
+                    filename: "JointDecisionv3.mlmodelc",
+                },
+                ParakeetModelFile {
+                    filename: "parakeet_vocab.json",
+                },
+            ],
+            estimated_size: 632_162_964,
+            kind: ParakeetModelKind::TdtUltra,
             apple_silicon_only: false,
         },
         ParakeetModelDefinition {

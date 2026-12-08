@@ -849,6 +849,17 @@ titlebar traffic-light/toggle alignment measured at 0.0px delta. Full
       at Minimal succeeds end-to-end (contract covered by
       `agent_cli` unit tests; the real-binary round-trip is ignored in CI).
 
+## MOI-1342 — Parakeet Ultra on Apple Silicon (NEEDS-SMOKE)
+
+- [ ] 1342-S1 Packaged Apple Silicon build: Models → download Parakeet Ultra
+      (about 600 MB, revision `95eaa59a`); the row shows it as downloaded after
+      the download, select it, dictate a sentence with a real microphone, and
+      text arrives at the cursor. Switch back to Parakeet V3 and dictate again;
+      V3 still works and was never replaced or re-selected on its own. (The
+      checksum check against the pinned files is covered by the sidecar's
+      `--verify-pinned-harness`; the real download, Core ML load and
+      microphone round-trip are the residue.)
+
 ## Release rule
 
 015 + 016 + 046 smoke are ship gates for the AI-polish release; 004/008 smoke
