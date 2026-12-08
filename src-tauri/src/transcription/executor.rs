@@ -56,6 +56,7 @@ pub async fn transcribe_with_app(
     request: TranscriptionRequest,
 ) -> Result<TranscriptionResult, TranscriptionError> {
     let source = request.source;
+    let started = Instant::now();
 
     let active = resolve_active(app, &request.engine, source).await?;
     let job = TranscriptionJob {
@@ -98,6 +99,15 @@ pub async fn transcribe_with_app(
         }
     }
 
+    if let (Ok(result), QueueWait::Take(generation)) = (&outcome, request.queue_wait) {
+        if source == TranscriptionSource::DesktopRecording && job.engine == "whisper" {
+            crate::transcription::spans_shadow::observe_final(
+                generation,
+                &result.raw_text,
+                started.elapsed(),
+            );
+        }
+    }
     outcome
 }
 

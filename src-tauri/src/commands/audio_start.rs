@@ -21,6 +21,8 @@ pub(super) struct PreviewSettings {
     pub tap: bool,
     pub engine: bool,
     pub live: bool,
+    /// Whisper spans in shadow mode (hidden store flag, measurement only).
+    pub spans_shadow: bool,
 }
 
 pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option<PreviewSettings> {
@@ -59,6 +61,7 @@ pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option
             tap: live || enabled("streaming_tap_enabled"),
             engine: live || enabled("streaming_engine_enabled"),
             live,
+            spans_shadow: enabled(crate::transcription::spans_shadow::STORE_FLAG),
         }
     })
 }
@@ -114,7 +117,8 @@ pub(super) fn construct(
                     .unwrap_or(ProviderEngine::Remote),
             )
             .supports_streaming;
-            let tap = (setup.preview.tap || realtime) && supported;
+            let spans_shadow = setup.preview.spans_shadow && config.current_engine == "whisper";
+            let tap = (setup.preview.tap || realtime || spans_shadow) && supported;
             let engine = (setup.preview.engine || realtime) && supported;
             let factory = match config.current_engine.as_str() {
                 "soniox" | "deepgram" if setup.remote_online => None,
@@ -126,13 +130,23 @@ pub(super) fn construct(
                     setup.preview.live,
                     setup.generation,
                 ),
-                "whisper" => build_whisper_stream_sink_factory(
-                    app,
-                    config,
-                    tap,
-                    engine,
-                    setup.preview.live,
-                    setup.generation,
+                "whisper" => crate::transcription::spans_shadow::tee(
+                    build_whisper_stream_sink_factory(
+                        app,
+                        config,
+                        tap,
+                        engine,
+                        setup.preview.live,
+                        setup.generation,
+                    ),
+                    crate::transcription::spans_shadow::sink_factory(
+                        app,
+                        spans_shadow,
+                        &config.current_engine,
+                        &config.current_model,
+                        &config.speech_language,
+                        setup.generation,
+                    ),
                 ),
                 "soniox" => build_soniox_stream_sink_factory(
                     app,

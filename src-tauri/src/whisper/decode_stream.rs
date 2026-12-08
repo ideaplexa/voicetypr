@@ -103,7 +103,7 @@ where
 /// Convert an interleaved device-rate i16 chunk to 16 kHz mono f32, feeding the
 /// stateful resampler. Returns an empty vec on resampler error (logged) so one bad
 /// chunk never kills the preview.
-fn to_target_mono_f32(
+pub(crate) fn to_target_mono_f32(
     samples: &[i16],
     channels: u16,
     resampler: &mut Option<StreamingResampler>,
