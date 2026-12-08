@@ -1166,10 +1166,15 @@ async fn transcribe_via_remote(
         .await
         .map_err(std::io::Error::other)?;
     let audio_data = std::fs::read(normalized_file.path())?;
+    let transcription_task = if crate::writing::job_personal_dictation_mode(app, None)? {
+        crate::commands::settings::TRANSCRIPTION_TASK_TRANSCRIBE.to_string()
+    } else {
+        settings.transcription_task.clone()
+    };
     let request = TranscriptionRequest::new(audio_data, TranscriptionSource::Upload)
         .with_language_and_task(
             Some(settings.speech_language.clone()),
-            Some(settings.transcription_task.clone()),
+            Some(transcription_task.clone()),
         );
     let timeout_ms = client::timeout_ms_for_wav_file(
         normalized_file.path().to_string_lossy().as_ref(),
@@ -1183,8 +1188,7 @@ async fn transcribe_via_remote(
         "remote",
         response.model.clone(),
         Some(settings.speech_language.clone()),
-        settings.transcription_task
-            == crate::commands::settings::TRANSCRIPTION_TASK_TRANSLATE_TO_ENGLISH,
+        transcription_task == crate::commands::settings::TRANSCRIPTION_TASK_TRANSLATE_TO_ENGLISH,
     );
     let transcription = TranscriptionResult::new(&job, response.text)
         .with_transcript_language(response.transcript_language)
