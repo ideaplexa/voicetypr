@@ -110,7 +110,7 @@ impl PauseSpans {
             return;
         }
         self.span_start = cut;
-        self.best_gap = None;
+        self.best_gap = self.best_gap.filter(|(_, gap_cut)| *gap_cut > cut);
         self.speech_in_span = self.speech_end.is_some_and(|end| end > cut);
     }
 
@@ -176,6 +176,15 @@ impl PauseSpans {
         if !self.speech_in_span {
             return;
         }
+        if frame_end - self.span_start >= self.max_span_len() {
+            let gap_cut = speech_end + self.quiet_run * self.frame_len / 2;
+            let cut = match self.best_gap {
+                Some((frames, cut)) if frames > self.quiet_run && cut > self.span_start => cut,
+                _ => gap_cut,
+            };
+            self.force_cut(cut, events);
+            return;
+        }
         let pause_frames = self.ms_to_frames(self.cfg.min_pause_ms);
         if self.quiet_run == pause_frames && self.pending_cut.is_none() {
             let cut = (speech_end + pause_frames * self.frame_len / 2).min(frame_end);
@@ -208,21 +217,30 @@ impl PauseSpans {
         self.speech_in_span = true;
         self.speech_end = Some(frame_end);
 
-        let max_len = self.cfg.max_span_ms * SAMPLE_RATE / 1000;
-        if frame_end - self.span_start >= max_len {
+        if frame_end - self.span_start >= self.max_span_len() {
             let cut = self
                 .best_gap
                 .map(|(_, cut)| cut)
                 .filter(|cut| *cut > self.span_start)
                 .unwrap_or(frame_end);
-            events.push(SpanEvent::Pause {
-                start: self.span_start,
-                cut,
-                firm: true,
-            });
-            self.span_start = cut;
-            self.best_gap = None;
+            self.force_cut(cut, events);
         }
+    }
+
+    fn max_span_len(&self) -> usize {
+        self.cfg.max_span_ms * SAMPLE_RATE / 1000
+    }
+
+    fn force_cut(&mut self, cut: usize, events: &mut Vec<SpanEvent>) {
+        events.push(SpanEvent::Pause {
+            start: self.span_start,
+            cut,
+            firm: true,
+        });
+        self.span_start = cut;
+        self.best_gap = None;
+        self.pending_cut = None;
+        self.speech_in_span = self.speech_end.is_some_and(|end| end > cut);
     }
 }
 
@@ -378,6 +396,56 @@ mod tests {
             panic!("expected a pause");
         };
         assert_eq!(cut, 40 * 512 + 12 * 512 / 2);
+    }
+
+    fn decided(frames: &[(bool, usize)]) -> (PauseSpans, Vec<SpanEvent>) {
+        let mut spans = PauseSpans::new(PauseSpanConfig {
+            frame_ms: 32,
+            ..cfg()
+        });
+        let mut events = Vec::new();
+        for &(speech, count) in frames {
+            for _ in 0..count {
+                spans.push_decided_frame(speech, &mut events);
+            }
+        }
+        (spans, events)
+    }
+
+    #[test]
+    fn a_span_that_falls_silent_is_still_cut_at_its_maximum() {
+        let (spans, events) = decided(&[(true, 30), (false, 300)]);
+        let forced: Vec<_> = events
+            .iter()
+            .filter(|event| matches!(event, SpanEvent::Pause { firm: true, .. }))
+            .collect();
+        assert_eq!(forced.len(), 1, "{events:?}");
+        let SpanEvent::Pause { start, cut, .. } = *forced[0] else {
+            unreachable!()
+        };
+        assert_eq!(start, 0);
+        assert!(cut > 30 * 512 && cut <= 188 * 512, "cut {cut}");
+        assert!(!spans.speech_in_span());
+        assert_eq!(spans.span_start(), cut);
+    }
+
+    #[test]
+    fn a_late_commit_keeps_a_longer_gap_found_after_it() {
+        let (mut spans, events) =
+            decided(&[(true, 40), (false, 14), (true, 40), (false, 30), (true, 10)]);
+        let SpanEvent::Pause { cut: first_cut, .. } = events[0] else {
+            panic!("expected a pause");
+        };
+        spans.commit(first_cut);
+        let mut events = Vec::new();
+        for _ in 0..120 {
+            spans.push_decided_frame(true, &mut events);
+        }
+        let SpanEvent::Pause { cut, firm, .. } = events[0] else {
+            panic!("expected a forced cut, got {events:?}");
+        };
+        assert!(firm);
+        assert_eq!(cut, 94 * 512 + 30 * 512 / 2, "cut at the longer, later gap");
     }
 
     #[test]

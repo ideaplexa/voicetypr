@@ -25,6 +25,12 @@ use crate::whisper::transcriber::Transcriber;
 
 const FRAME_SAMPLES: usize = SAMPLE_RATE / 50;
 const PROMPT_CHARS: usize = 600;
+/// How long the app's stop waits for the live preview before the final pass
+/// starts (`STREAM_TAP_JOIN_TIMEOUT` in `audio/recorder.rs`).
+const PREVIEW_JOIN_WAIT: Duration = Duration::from_millis(100);
+/// Silero speech probability at or above which the audio after the last pause
+/// is decoded at stop rather than trusted to be silence.
+const TAIL_SPEECH_PROBABILITY: f32 = 0.35;
 
 #[derive(Args, Debug, Clone)]
 pub(crate) struct StopBenchArgs {
@@ -110,6 +116,11 @@ fn ms(duration: Duration) -> u64 {
     duration.as_millis() as u64
 }
 
+/// When the last sample of the replayed clip was due: the user's key release.
+fn audio_end(started: Instant, clip: &Clip) -> Instant {
+    started + Duration::from_secs_f64(clip.seconds())
+}
+
 async fn pace(started: Instant, samples_sent: usize) {
     let due = started + Duration::from_secs_f64(samples_sent as f64 / SAMPLE_RATE as f64);
     tokio::time::sleep_until(tokio::time::Instant::from_std(due)).await;
@@ -131,6 +142,31 @@ async fn batch_text(
     )
     .await?;
     Ok(result.text)
+}
+
+/// The app's writing pass (cleanup, spoken punctuation, library rules) on the
+/// joined span text, the same pass the batch arm's text goes through.
+async fn written_text(
+    app: &AppHandle,
+    args: &StopBenchArgs,
+    raw: String,
+) -> Result<String, Box<dyn Error>> {
+    let job = crate::transcription::TranscriptionJob {
+        source: crate::transcription::TranscriptionSource::AudioFile,
+        engine: args.engine.clone(),
+        model: args.model.clone(),
+        spoken_language: Some(args.language.clone()),
+        task: crate::transcription::TranscriptionTask::from_translate_to_english(false),
+    };
+    let result = crate::writing::process_upload_transcription_at(
+        app.clone(),
+        crate::transcription::TranscriptionResult::new(&job, raw),
+        crate::commands::audio::current_recording_generation(),
+        None,
+    )
+    .await
+    .map_err(|_| "writing pass failed")?;
+    Ok(result.final_text)
 }
 
 async fn whisper_model_path(app: &AppHandle, model: &str) -> Result<PathBuf, Box<dyn Error>> {
@@ -166,11 +202,19 @@ pub(crate) async fn run(app: &AppHandle, args: StopBenchArgs) -> Result<(), Box<
     if !matches!(args.strategy.as_str(), "batch" | "preview" | "spans") {
         return Err("--strategy must be batch, preview or spans".into());
     }
+    if !matches!(args.detector.as_str(), "vad" | "energy") {
+        return Err("--detector must be vad or energy".into());
+    }
+    if crate::writing::polish_enabled(app)? {
+        return Err("turn Polish off first: stop-bench times recognition and formatting, and must not send transcripts to an AI provider".into());
+    }
     std::fs::create_dir_all(&args.scratch)?;
+    let config = run_config(&args);
     let done: HashSet<String> = std::fs::read_to_string(&args.out)
         .unwrap_or_default()
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|row| row["config"] == config)
         .filter_map(|row| row["file"].as_str().map(str::to_string))
         .collect();
     let files: Vec<PathBuf> = std::fs::read_to_string(&args.list)?
@@ -229,12 +273,28 @@ pub(crate) async fn run(app: &AppHandle, args: StopBenchArgs) -> Result<(), Box<
         row["engine"] = json!(args.engine);
         row["model"] = json!(args.model);
         row["strategy"] = json!(args.strategy);
+        row["config"] = config.clone();
         row["load_before"] = json!(load_before);
         row["load_after"] = json!(load_average());
         writeln!(out, "{}", serde_json::to_string(&row)?)?;
         out.flush()?;
     }
     Ok(())
+}
+
+/// Everything that changes what a row measures; rows from another config are not reused.
+fn run_config(args: &StopBenchArgs) -> serde_json::Value {
+    json!({
+        "engine": args.engine,
+        "model": args.model,
+        "strategy": args.strategy,
+        "language": args.language,
+        "detector": args.detector,
+        "min_pause_ms": args.min_pause_ms,
+        "min_span_ms": args.min_span_ms,
+        "max_span_ms": args.max_span_ms,
+        "compare_batch": args.compare_batch,
+    })
 }
 
 fn is_cloud(engine: &str) -> bool {
@@ -278,11 +338,11 @@ async fn run_cloud_stream(
             move |partial| log_partial(&log, started, partial.committed, partial.tentative),
         );
         for (index, chunk) in clip.pcm.chunks(FRAME_SAMPLES).enumerate() {
-            handle.send_chunk(chunk).map_err(|e| format!("{e:?}"))?;
             pace(started, (index + 1) * FRAME_SAMPLES).await;
+            handle.send_chunk(chunk).map_err(|e| format!("{e:?}"))?;
         }
-        let stop = Instant::now();
-        return Ok((handle.finalize().await.map_err(|e| format!("{e:?}"))?, stop));
+        let text = handle.finalize().await.map_err(|e| format!("{e:?}"))?;
+        return Ok((text, audio_end(started, clip)));
     }
     let handle = crate::cloud_stt::deepgram_ws::open(
         crate::cloud_stt::deepgram_ws::DeepgramStreamConfig {
@@ -296,11 +356,11 @@ async fn run_cloud_stream(
         move |partial| log_partial(&log, started, partial.committed, partial.tentative),
     );
     for (index, chunk) in clip.pcm.chunks(FRAME_SAMPLES).enumerate() {
-        handle.send_chunk(chunk).map_err(|e| format!("{e:?}"))?;
         pace(started, (index + 1) * FRAME_SAMPLES).await;
+        handle.send_chunk(chunk).map_err(|e| format!("{e:?}"))?;
     }
-    let stop = Instant::now();
-    Ok((handle.finalize().await.map_err(|e| format!("{e:?}"))?, stop))
+    let text = handle.finalize().await.map_err(|e| format!("{e:?}"))?;
+    Ok((text, audio_end(started, clip)))
 }
 
 #[derive(Default)]
@@ -319,8 +379,8 @@ async fn run_preview(
     let log = Arc::new(Mutex::new(PreviewLog::default()));
     let started = Instant::now();
     if is_cloud(&args.engine) {
-        let (text, stop) = run_cloud_stream(args, clip, log.clone(), started).await?;
-        let after_end_ms = ms(stop.elapsed());
+        let (text, end) = run_cloud_stream(args, clip, log.clone(), started).await?;
+        let after_end_ms = ms(Instant::now().saturating_duration_since(end));
         let log = log.lock().map_err(|_| "preview log poisoned")?;
         return Ok(json!({
             "after_end_ms": after_end_ms,
@@ -330,8 +390,8 @@ async fn run_preview(
             "text": text,
         }));
     }
-    let finalize_started;
-    let finalize_ms;
+    let end = audio_end(started, clip);
+    let finalize: tokio::task::JoinHandle<bool>;
     if args.engine == "whisper" {
         let transcriber = whisper_transcriber(app, &args.model).await?;
         let callback_log = log.clone();
@@ -347,12 +407,10 @@ async fn run_preview(
             },
         );
         for (index, chunk) in clip.pcm.chunks(FRAME_SAMPLES).enumerate() {
-            handle.send_chunk(chunk);
             pace(started, (index + 1) * FRAME_SAMPLES).await;
+            handle.send_chunk(chunk);
         }
-        finalize_started = Instant::now();
-        tokio::task::spawn_blocking(move || handle.finalize()).await?;
-        finalize_ms = ms(finalize_started.elapsed());
+        finalize = tokio::task::spawn_blocking(move || handle.finalize().is_some());
     } else {
         let manager = app.state::<ParakeetManager>();
         let engine = match args.model.as_str() {
@@ -390,18 +448,28 @@ async fn run_preview(
             .await
             .map_err(|error| format!("Failed to open Parakeet stream: {error}"))?;
         for (index, chunk) in clip.pcm.chunks(FRAME_SAMPLES).enumerate() {
-            handle.send_chunk(chunk).map_err(|e| format!("{e:?}"))?;
             pace(started, (index + 1) * FRAME_SAMPLES).await;
+            handle.send_chunk(chunk).map_err(|e| format!("{e:?}"))?;
         }
-        finalize_started = Instant::now();
-        let _ = handle.finalize().await;
-        finalize_ms = ms(finalize_started.elapsed());
+        finalize = tokio::spawn(async move { handle.finalize().await.is_ok() });
     }
+    // Like the app's stop: give the preview a short join, then start the final
+    // pass whether or not the preview has finished.
+    let mut finalize = finalize;
+    let joined = tokio::time::timeout(PREVIEW_JOIN_WAIT, &mut finalize).await;
+    let preview_joined = joined.is_ok();
     let text = batch_text(app, args, &clip.path).await?;
-    let after_end_ms = ms(finalize_started.elapsed());
+    let after_end_ms = ms(Instant::now().saturating_duration_since(end));
+    let finalized = match joined {
+        Ok(result) => result.unwrap_or(false),
+        Err(_) => finalize.await.unwrap_or(false),
+    };
+    let finalize_ms = ms(Instant::now().saturating_duration_since(end));
     let log = log.lock().map_err(|_| "preview log poisoned")?;
     Ok(json!({
         "after_end_ms": after_end_ms,
+        "preview_joined": preview_joined,
+        "preview_finalized": finalized,
         "finalize_ms": finalize_ms,
         "first_partial_ms": log.first_partial_ms,
         "partials": log.partials,
@@ -490,18 +558,25 @@ fn spawn_span_worker(
                 continue;
             }
             let started = Instant::now();
-            let path = scratch.join(format!("span-{}-{}.wav", std::process::id(), job.id));
-            let text = decode_span(
-                &app,
-                &model,
-                &language,
-                &path,
-                &samples[start..job.end],
-                whisper.clone(),
-                &prompt,
-            )
-            .await;
-            let _ = std::fs::remove_file(&path);
+            let text = match tempfile::Builder::new()
+                .prefix("span-")
+                .suffix(".wav")
+                .tempfile_in(&scratch)
+            {
+                Ok(file) => {
+                    decode_span(
+                        &app,
+                        &model,
+                        &language,
+                        file.path(),
+                        &samples[start..job.end],
+                        whisper.clone(),
+                        &prompt,
+                    )
+                    .await
+                }
+                Err(error) => Err(error.to_string()),
+            };
             if let Ok(mut state) = state.lock() {
                 state.decode_ms += ms(started.elapsed());
                 state.decodes += 1;
@@ -599,11 +674,15 @@ async fn run_spans(
     };
     let samples = Arc::new(clip.samples.clone());
     let worker = spawn_span_worker(app, args, samples.clone(), whisper);
+    // Silero is causal, so deciding every window up front gives the same answers
+    // the live tap would; its cost is reported as vad_ms instead of being timed.
+    let vad_started = Instant::now();
     let vad = if args.detector == "vad" {
         Some(crate::audio::silero_vad::speech_probabilities(&samples)?)
     } else {
         None
     };
+    let vad_ms = ms(vad_started.elapsed());
     let frame = if vad.is_some() { 512 } else { FRAME_SAMPLES };
     let mut spans = PauseSpans::new(PauseSpanConfig {
         frame_ms: frame * 1000 / SAMPLE_RATE,
@@ -617,6 +696,7 @@ async fn run_spans(
     let started = Instant::now();
 
     for (index, chunk) in samples.chunks(frame).enumerate() {
+        pace(started, index * frame + chunk.len()).await;
         events.clear();
         match &vad {
             Some(probabilities) if chunk.len() == frame => {
@@ -639,13 +719,22 @@ async fn run_spans(
         }
         let committed_start = worker.state.lock().map_err(|_| "poisoned")?.committed_start;
         spans.commit(committed_start);
-        pace(started, (index + 1) * frame).await;
     }
 
-    let stop = Instant::now();
+    let end = audio_end(started, clip);
+    let stop_late_ms = ms(Instant::now().saturating_duration_since(end));
     let mut tail_job = false;
+    // The last pause's decode is the final text only when Silero heard nothing
+    // that could be a word after its cut; otherwise decode up to the end.
+    let silent_after = |cut: usize| {
+        vad.as_ref().is_some_and(|probabilities| {
+            probabilities[cut / frame..]
+                .iter()
+                .all(|p| *p < TAIL_SPEECH_PROBABILITY)
+        })
+    };
     let final_id = match (spans.pending_cut(), last_pause_job) {
-        (Some(cut), Some((id, job_cut))) if cut == job_cut => id,
+        (Some(cut), Some((id, job_cut))) if cut == job_cut && silent_after(cut) => id,
         _ => {
             let id = next_id;
             tail_job = true;
@@ -673,7 +762,6 @@ async fn run_spans(
         }
         notified.await;
     }
-    let after_end_ms = ms(stop.elapsed());
     let state = worker.state.lock().map_err(|_| "poisoned")?;
     let (final_start, final_end, final_result) = &state.results[&final_id];
     let final_text = final_result
@@ -693,15 +781,26 @@ async fn run_spans(
         parts.push(final_text.trim().to_string());
         span_log.push(json!({"start_ms": final_start * 1000 / SAMPLE_RATE, "end_ms": final_end * 1000 / SAMPLE_RATE, "text": final_text, "final": true}));
     }
+    let raw = parts
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let (decodes, skipped, decode_ms) = (state.decodes, state.skipped, state.decode_ms);
+    drop(state);
+    let text = written_text(app, args, raw).await?;
+    let after_end_ms = ms(Instant::now().saturating_duration_since(end));
     Ok(json!({
         "after_end_ms": after_end_ms,
-        "text": parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" "),
+        "stop_late_ms": stop_late_ms,
+        "vad_ms": vad_ms,
+        "text": text,
         "jobs": next_id + usize::from(tail_job),
-        "decodes": state.decodes,
-        "skipped_jobs": state.skipped,
+        "decodes": decodes,
+        "skipped_jobs": skipped,
         "spans": span_log.len(),
         "tail_job": tail_job,
-        "decode_ms_total": state.decode_ms,
+        "decode_ms_total": decode_ms,
         "span_log": span_log,
     }))
 }
