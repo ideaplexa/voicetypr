@@ -1,11 +1,14 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { relative } from "node:path";
 import { pathToFileURL } from "node:url";
+import { validateRun, validateRunPair } from "./run-validation.mjs";
 
 const readRows = (file) => readFileSync(file, "utf8").trim().split("\n").map(JSON.parse);
 
 try {
-  const [score, corpus, manifestFile, baselineFile, resultFile, comparisonFile] = process.argv.slice(2);
+  const [score, corpus, manifestFile, baselineFile, resultFile, comparisonFile, mode = "decoder"] = process.argv.slice(2);
+  const hasComparison = comparisonFile && comparisonFile !== "-";
+  if (hasComparison && realpathSync(resultFile) === realpathSync(comparisonFile)) throw new Error();
   const { normalizeWords, scoreClip, rateWithInterval, pairedComparison } = await import(pathToFileURL(score));
   const manifest = readRows(manifestFile);
   const corpusRows = readRows(`${corpus}/manifest.jsonl`);
@@ -14,10 +17,10 @@ try {
     .filter((r) => r.engine === "parakeet" && r.model === "parakeet-tdt-0.6b-v3" && r.status === "OK" && r.rep === 1)
     .map((r) => [r.file, r]));
   const results = readRows(resultFile);
-  const compare = comparisonFile ? new Map(readRows(comparisonFile).map((r) => [r.id, r])) : null;
-  if (manifest.length !== 100 || results.length !== 100 || new Set(results.map((r) => r.id)).size !== 100) {
-    throw new Error();
-  }
+  validateRun(manifest, results);
+  const comparison = hasComparison ? readRows(comparisonFile) : null;
+  if (comparison) validateRunPair(manifest, results, comparison, mode);
+  const compare = comparison ? new Map(comparison.map((r) => [r.id, r])) : null;
   const scored = results.map((r) => {
     const entry = manifest.find((m) => m.id === r.id);
     const file = relative(corpus, entry.wav);

@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     ffi::{c_char, c_void, CString},
     fs::File,
-    io::{BufRead, BufReader, BufWriter, Write},
+    io::{BufRead, BufReader, BufWriter, Read, Write},
     marker::PhantomData,
     path::Path,
     ptr::NonNull,
@@ -29,6 +30,7 @@ extern "C" {
 }
 
 type Result<T> = std::result::Result<T, &'static str>;
+const MODEL_SHA256: &str = "833bffc9513b2cae867ee9e51633cfd11e4d51aaa5597c8ac02159385a2b426f";
 
 struct Session {
     native: NonNull<c_void>,
@@ -81,7 +83,7 @@ impl Session {
     }
 
     fn transcribe(&mut self, samples: &[f32], native: bool) -> Result<Vec<i32>> {
-        if samples.is_empty()
+        if samples.len() < 320
             || samples.len() > 16000 * 60
             || samples.iter().any(|v| !v.is_finite())
         {
@@ -210,6 +212,7 @@ struct Row {
     id: u32,
     engine: &'static str,
     model: &'static str,
+    model_sha256: &'static str,
     backend: String,
     decoder: String,
     file: String,
@@ -219,6 +222,7 @@ struct Row {
     tokens: Vec<i32>,
     text: String,
     audio_ms: f64,
+    audio_sha256: String,
     audio_seconds: f64,
     wall_ms: f64,
     processing_ms: f64,
@@ -273,6 +277,122 @@ fn host_load() -> Option<f64> {
     None
 }
 
+fn private_output(path: &str) -> Result<File> {
+    #[cfg(not(windows))]
+    {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(path).map_err(|_| "OUTPUT_OPEN")
+    }
+    #[cfg(windows)]
+    unsafe {
+        use std::os::windows::{ffi::OsStrExt, io::FromRawHandle};
+        use windows_sys::Win32::{
+            Foundation::{CloseHandle, LocalFree, GENERIC_WRITE, INVALID_HANDLE_VALUE},
+            Security::{
+                Authorization::{
+                    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+                },
+                SECURITY_ATTRIBUTES,
+            },
+            Storage::FileSystem::{
+                CreateFileW, GetVolumeInformationByHandleW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
+            },
+        };
+        const FILE_PERSISTENT_ACLS: u32 = 0x0000_0008;
+        let sddl: Vec<u16> = "D:P(A;;FA;;;OW)\0".encode_utf16().collect();
+        let mut descriptor = std::ptr::null_mut();
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        ) == 0
+        {
+            return Err("OUTPUT_SECURITY");
+        }
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor,
+            bInheritHandle: 0,
+        };
+        let wide: Vec<u16> = std::ffi::OsStr::new(path)
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        let handle = CreateFileW(
+            wide.as_ptr(),
+            GENERIC_WRITE,
+            0,
+            &attributes,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        );
+        LocalFree(descriptor);
+        if handle == INVALID_HANDLE_VALUE {
+            return Err("OUTPUT_OPEN");
+        }
+        let mut flags = 0_u32;
+        if GetVolumeInformationByHandleW(
+            handle,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut flags,
+            std::ptr::null_mut(),
+            0,
+        ) == 0
+            || flags & FILE_PERSISTENT_ACLS == 0
+        {
+            CloseHandle(handle);
+            return Err("OUTPUT_ACL_UNSUPPORTED");
+        }
+        Ok(File::from_raw_handle(handle))
+    }
+}
+
+fn verify_model(path: &str) -> Result<()> {
+    let mut input = File::open(path).map_err(|_| "MODEL_OPEN")?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0_u8; 65536];
+    loop {
+        let count = input.read(&mut buffer).map_err(|_| "MODEL_READ")?;
+        if count == 0 {
+            break;
+        }
+        digest.update(&buffer[..count]);
+    }
+    if format!("{:x}", digest.finalize()) != MODEL_SHA256 {
+        return Err("MODEL_HASH");
+    }
+    Ok(())
+}
+
+fn median(sorted: &[f64]) -> f64 {
+    let middle = sorted.len() / 2;
+    if sorted.len() % 2 == 0 {
+        (sorted[middle - 1] + sorted[middle]) / 2.0
+    } else {
+        sorted[middle]
+    }
+}
+
+fn audio_digest(samples: &[f32]) -> String {
+    let mut digest = Sha256::new();
+    digest.update(b"pcm-f32le-16000-mono-v1\0");
+    for sample in samples {
+        digest.update(sample.to_le_bytes());
+    }
+    format!("{:x}", digest.finalize())
+}
+
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     if args.len() != 6
@@ -291,16 +411,13 @@ fn run() -> Result<()> {
     if clips.is_empty() || clips.len() > 100 {
         return Err("MANIFEST_COUNT");
     }
-    let mut output_options = std::fs::OpenOptions::new();
-    output_options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        output_options.mode(0o600);
-    }
-    let mut output = BufWriter::new(output_options.open(&args[5]).map_err(|_| "OUTPUT_OPEN")?);
+    let mut output = BufWriter::new(private_output(&args[5])?);
     let start = Instant::now();
+    verify_model(&args[3])?;
+    let verification_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let native_start = Instant::now();
     let mut session = Session::load(&args[3], args[1] == "metal")?;
+    let native_load_ms = native_start.elapsed().as_secs_f64() * 1000.0;
     let load_ms = start.elapsed().as_secs_f64() * 1000.0;
     let mut times = Vec::new();
     let mut timing_valid = true;
@@ -311,6 +428,7 @@ fn run() -> Result<()> {
         }
         let wall_start = Instant::now();
         let samples = audio(Path::new(&clip.wav))?;
+        let audio_sha256 = audio_digest(&samples);
         let load_before = host_load();
         let start = Instant::now();
         let tokens = session.transcribe(&samples, args[2] == "native")?;
@@ -323,6 +441,7 @@ fn run() -> Result<()> {
             id: clip.id,
             engine: "voicetypr-speech",
             model: "parakeet-tdt-0.6b-v3-f16",
+            model_sha256: MODEL_SHA256,
             backend: args[1].clone(),
             decoder: args[2].clone(),
             file: clip.file.clone(),
@@ -332,6 +451,7 @@ fn run() -> Result<()> {
             tokens,
             text,
             audio_ms: samples.len() as f64 / 16.0,
+            audio_sha256,
             audio_seconds: samples.len() as f64 / 16000.0,
             wall_ms: wall_start.elapsed().as_secs_f64() * 1000.0,
             processing_ms: inference_ms,
@@ -344,16 +464,24 @@ fn run() -> Result<()> {
         output.flush().map_err(|_| "OUTPUT_WRITE")?;
     }
     let first_ms = times[0];
+    let warm_median_ms = if times.len() > 1 {
+        let mut warm = times[1..].to_vec();
+        warm.sort_by(f64::total_cmp);
+        Some(median(&warm))
+    } else {
+        None
+    };
     times.sort_by(f64::total_cmp);
-    let median_ms = times[times.len() / 2];
+    let median_ms = median(&times);
     let p95_ms = times[((times.len() as f64 * 0.95).ceil() as usize - 1).min(times.len() - 1)];
     println!(
         "{}",
         serde_json::json!({
             "status": "OK", "clips": clips.len(), "backend": args[1], "decoder": args[2],
             "threads": 3, "load_ms": load_ms, "first_inference_ms": first_ms,
+            "verification_ms": verification_ms, "native_load_ms": native_load_ms,
             "median_ms": median_ms, "p95_ms": p95_ms, "peak_rss_bytes": peak_rss_bytes(),
-            "timing_valid_load": timing_valid
+            "warm_median_ms": warm_median_ms, "load_endpoints_below_four": timing_valid
         })
     );
     Ok(())

@@ -15,6 +15,12 @@ fn main() {
         "45acbbae461c975622bdb6093176b6ddabd1b9ff",
         "UPSTREAM_REVISION_MISMATCH"
     );
+    let clean = Command::new("git")
+        .args(["diff", "--quiet", "HEAD", "--", "src", "include", "ggml"])
+        .current_dir(&source)
+        .status()
+        .expect("UPSTREAM_UNAVAILABLE");
+    assert!(clean.success(), "UPSTREAM_DIRTY");
     let target = env::var("TARGET").unwrap();
     let apple = target.contains("apple");
     let metal = env::var_os("CARGO_FEATURE_METAL").is_some() && apple;
@@ -46,6 +52,7 @@ fn main() {
         .include(source.join("ggml/include"))
         .file("native/bridge.cpp")
         .define("PARAKEET_VERSION", "\"voic36-pinned\"")
+        .define("NDEBUG", None)
         .warnings(false)
         .compile("voic36_bridge");
     println!(

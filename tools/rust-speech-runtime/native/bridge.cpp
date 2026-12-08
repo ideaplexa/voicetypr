@@ -1,5 +1,8 @@
 #include "parakeet.cpp"
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <exception>
 
 static void discard_log(enum ggml_log_level, const char *, void *) {}
 
@@ -7,6 +10,14 @@ extern "C" {
 void * vs_load(const char * file, int gpu) {
     try {
         parakeet_log_set(discard_log, nullptr);
+        ggml_set_abort_callback([](const char *) {
+            std::fputs("NATIVE_ABORT\n", stderr);
+            std::_Exit(3);
+        });
+        std::set_terminate([]() {
+            std::fputs("NATIVE_TERMINATE\n", stderr);
+            std::_Exit(4);
+        });
         auto params = parakeet_context_default_params();
         params.use_gpu = gpu != 0;
         auto * ctx = parakeet_init_from_file_with_params(file, params);

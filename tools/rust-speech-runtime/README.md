@@ -46,6 +46,9 @@ model, input manifest, **new** private output file. The output JSONL contains
 transcripts and token IDs for local scoring; it is a data artifact, never a log.
 Stdout contains numeric aggregates only. Errors are closed codes, not paths.
 The native backend's logging callback is disabled before model loading.
+The model's exact SHA-256 is verified before native loading. Rows also carry a
+SHA-256 of the actual decoded mono 16 kHz F32-LE samples (domain prefix
+`pcm-f32le-16000-mono-v1\0`), not merely a caller-supplied clip label.
 
 ```sh
 W=/Volumes/1tb-drive/developer/oss/.voic36
@@ -53,6 +56,20 @@ B=/Volumes/1tb-drive/developer/oss/.crew-target/release/voicetypr-speech-spike
 /usr/bin/lockf -k /Volumes/1tb-drive/developer/oss/.crew-gpu.lock \
   "$B" metal rust "$W/parakeet-v3-f16.bin" "$W/manifest.jsonl" "$W/metal-rust.jsonl"
 ```
+
+`probe.py` is the instrumented equivalent: it acquires a BSD flock, verified
+against macOS `/usr/bin/lockf` (held: exit 75; released: exit 0), samples host load
+and the shared quiet-window marker every 250 ms, and reports conditions separately
+from timings. It kills and waits only its own child on timeout or interruption.
+`compare-timing.py` provides the non-quiet fallback: 12 fixed router clips,
+rotating engine order, one warmup per clip/engine, second-call timings, ratios
+only. Its Core ML sidecar is a separate benchmark instance, never the installed
+app; Whisper is Homebrew whisper.cpp 1.9.6, Turbo F16, Metal, beam 5/best-of 5.
+
+`evaluate.mjs` validates a single run for WER or an explicit decoder/backend pair
+for token parity. Run `node --test run-validation.test.mjs` for the three
+regression cases. A comparison cannot reuse the same file or substitute another
+decoder, model, clip label, or decoded audio digest.
 
 Run `native` on the same model/inputs to check token identity of the Rust walk,
 then CPU and Metal against each other and the existing Core ML V3 row. That
@@ -62,12 +79,18 @@ is filesystem-cache warm, not a true cold-boot measurement.
 
 | Explicit limitations | Consequence |
 |---|---|
-| No production model validation / admission | Only the hash-verified self-converted artifact may be supplied |
+| No general model parser / app admission | Only the exact hash-pinned self-converted artifact is accepted |
 | No cancellation or long-form streaming API | Not suitable for the app yet |
 | Graph can partition between GPU and CPU | `metal` verifies a GPU is present, not every operation resident on it |
 | CPU uses three threads, BLAS off | Result describes this conservative profile, not maximum CPU performance |
 | Windows cross-build has no Metal | Use `--no-default-features`; execution and GPU validation belong to the laptop thread |
+| Windows output privacy | Protected owner-rights DACL on creation; actual volume must support persistent ACLs, otherwise fail before writing data |
 | Native internals may change | Pin exactly; replace with a supported step ABI before production |
 | No Cohere/Q4 implementation | This spike cannot establish the 2B memory or WER gate |
 
 The design and measured results belong in the Captain's `reports/VOIC-36.md`.
+
+The upstream Parakeet frontend has a known final-frame discrepancy from current
+NeMo (extra STFT frame normalization/masking). Native/Rust identity on this graph
+is therefore implementation parity, **not NVIDIA numerical parity**. Keep that
+independent oracle gate for the own-kernel stage.
