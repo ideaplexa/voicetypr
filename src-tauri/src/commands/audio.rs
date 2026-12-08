@@ -1158,7 +1158,7 @@ pub(crate) fn persist_if_current<R>(
 /// newer recording. Used at every delivery checkpoint so a cancel/stale that
 /// arrives AFTER the outer task's pre-delivery gate is still caught.
 pub(crate) fn delivery_aborted(cancelled: bool, captured_generation: u64) -> bool {
-    cancelled || recording_generation_is_stale(captured_generation)
+    cancelled || crate::recording::take::abandoned(captured_generation)
 }
 
 /// Delete a recording file previously persisted into `recordings_dir`. Used to
@@ -4646,7 +4646,7 @@ async fn abort_due_to_missing_model(
     log_message: &str,
     user_message: &str,
 ) -> Result<String, String> {
-    if recording_generation_is_stale(generation) {
+    if crate::recording::take::abandoned(generation) {
         return Err("Dictation discarded".into());
     }
     log::error!("{}", log_message);
@@ -6831,7 +6831,7 @@ pub(crate) async fn stop_take(
         // flags before the (synchronous) copy so a cancel already in effect
         // skips the write.
         let pre_discard =
-            app_state.is_take_cancelled(task_generation) || recording_generation_is_stale(task_generation);
+            app_state.is_take_cancelled(task_generation) || crate::recording::take::abandoned(task_generation);
         // A voice command is decided here, before any audio is saved, so a
         // command's recording is never written.
         let voice_utterance = match &transcription_result {
@@ -6913,7 +6913,7 @@ pub(crate) async fn stop_take(
                 // generation result slip through and paste during a newer
                 // recording.
                 let cancelled = app_state.is_take_cancelled(task_generation);
-                let stale = recording_generation_is_stale(task_generation);
+                let stale = crate::recording::take::abandoned(task_generation);
                 if cancelled || stale {
                     log::info!(
                         "Transcription result discarded (cancelled={}, stale_generation={})",
@@ -7270,12 +7270,17 @@ pub(crate) async fn stop_take(
 
                     if auto_paste {
                         // Auto-paste enabled: insert text at cursor
+                        let agent_note = crate::insertion::agent_note::for_take(task_generation);
+                        let in_note_app = crate::insertion::agent_note::in_app(&agent_note);
+                        let text_to_paste = crate::insertion::agent_note::text_for(&agent_note, in_note_app, &final_text, Instant::now())
+                            .unwrap_or_else(|| final_text.clone());
                         let insert_result = persist_if_current(&app_state, task_generation, || {
                             crate::commands::text::insert_dictation_text(
                                 app_for_process.clone(),
-                                final_text.clone(),
+                                text_to_paste,
                                 task_generation,
                                 writing_metadata.as_ref().is_some_and(|m| m.get("original_text").is_some()),
+                                crate::insertion::send::for_take(task_generation),
                             )
                         });
                         let Some(insert_future) = insert_result else {
@@ -7297,6 +7302,7 @@ pub(crate) async fn stop_take(
                                 dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Delivered;
                                 dictation_telemetry.facts.paste = crate::product_analytics::DictationPaste::Succeeded;
                                 log::debug!("Paste posted at cursor");
+                                crate::insertion::agent_note::pasted(&app_for_process, task_generation, &agent_note, in_note_app, Instant::now());
                             }
                             Ok(false) => {
                                 delivery_journey.mark_succeeded();

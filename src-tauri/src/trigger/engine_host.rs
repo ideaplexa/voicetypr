@@ -75,7 +75,9 @@ pub fn apply_engine_bindings<R: RecordingRuntime>(
         .filter(|b| {
             matches!(
                 b.action,
-                ShortcutAction::ToggleRecording | ShortcutAction::HoldToRecord
+                ShortcutAction::ToggleRecording
+                    | ShortcutAction::HoldToRecord
+                    | ShortcutAction::DictateAndSend
             )
         })
         .map(|b| b.engine_id.clone())

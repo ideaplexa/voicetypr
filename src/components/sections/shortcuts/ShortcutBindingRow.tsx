@@ -39,7 +39,8 @@ export function ShortcutBindingRow({
   editingDisabled,
   isCapturing,
   showRecordingCheckbox = action.action === "toggle_recording" ||
-    action.action === "hold_to_record",
+    action.action === "hold_to_record" ||
+    action.action === "dictate_and_send",
   startEditing,
   saveEdit,
   cancelEdit,

@@ -169,11 +169,13 @@ export const demoWriting: WritingSettings = {
     },
   ],
   app_formatting_rules: [
-    { app_name: "Slack", preset: "Message", enabled: true },
-    { app_name: "Cursor", preset: "Code", enabled: true },
+    { app_name: "Slack", preset: "Message", enabled: true, press_enter: false },
+    { app_name: "Cursor", preset: "Code", enabled: true, press_enter: false },
+    { app_name: "Claude", preset: "CleanDictation", enabled: false, press_enter: true },
   ],
   spoken_punctuation: false,
   editing_commands: false,
+  agent_note: { enabled: false, line: "Dictated by voice, so a few words may be mis-heard. If something looks off, ask me." },
 };
 
 const shortcutActions: ShortcutActionDefinition[] = [
@@ -192,6 +194,14 @@ const shortcutActions: ShortcutActionDefinition[] = [
     section: "Recording",
     recommended_trigger: "hold",
     allows_single_key: false,
+  },
+  {
+    action: "dictate_and_send",
+    label: "Dictate and send",
+    description: "Start or stop a dictation that presses Enter after pasting.",
+    section: "Recording",
+    recommended_trigger: "pressed",
+    allows_single_key: true,
   },
   {
     action: "cancel_recording",
