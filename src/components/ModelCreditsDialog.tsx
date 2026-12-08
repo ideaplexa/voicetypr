@@ -19,10 +19,11 @@ async function openCreditLink(url: string) {
   }
 }
 
-function CreditLink({ href, children }: { href: string; children: string }) {
+function CreditLink({ href, label, children }: { href: string; label: string; children: string }) {
   return (
     <a
       href={href}
+      aria-label={label}
       className="underline decoration-muted-foreground underline-offset-[3px] hover:text-foreground"
       onClick={(event) => {
         event.preventDefault();
@@ -48,9 +49,11 @@ export function ModelCreditsDialog({ open, onClose }: { open: boolean; onClose()
               <span className="font-medium text-foreground">{credit.models}</span>
               <span className="text-muted-foreground">
                 {" "}by {credit.maker}.{" "}
-                <CreditLink href={credit.sourceUrl}>Source</CreditLink>
+                <CreditLink href={credit.sourceUrl} label={`${credit.models} source`}>Source</CreditLink>
                 {" · "}
-                <CreditLink href={credit.licenceUrl}>{credit.licence}</CreditLink>
+                <CreditLink href={credit.licenceUrl} label={`${credit.models} license, ${credit.licence}`}>
+                  {credit.licence}
+                </CreditLink>
               </span>
             </li>
           ))}

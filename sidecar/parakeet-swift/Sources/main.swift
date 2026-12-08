@@ -345,15 +345,46 @@ enum PinnedModelFiles {
         "parakeet_vocab.json": "7ec60e05f1b24480736ec0eed40900f4626bce1fa9a60fd700ec7e2a59198735",
     ]
 
-    static func manifest(for version: SupportedModelVersion) -> [String: String]? {
+    struct Pin {
+        let repo: Repo
+        let revision: String
+        let files: [String: String]
+    }
+
+    static func pin(for version: SupportedModelVersion) -> Pin? {
         switch version {
-        case .ultra: return ultra
+        case .ultra: return Pin(repo: .parakeetUltra, revision: ultraRevision, files: ultra)
         case .v2, .v3: return nil
         }
     }
 
     static func pinRevisions() {
         ModelRegistry.revisionOverrides[ultraRepo] = ultraRevision
+    }
+
+    /// Fetches the pinned files without opening them, so Core ML only ever
+    /// loads files that passed `firstMismatch`.
+    @MainActor
+    static func download(_ pin: Pin, to directory: URL, progressHandler: ProgressHandler?) async throws {
+        try await ModelHub.download(
+            pin.repo, to: directory.deletingLastPathComponent(), progressHandler: progressHandler)
+        let vocabularyName = ModelNames.ASR.vocabularyFile
+        let vocabulary = directory.appendingPathComponent(vocabularyName)
+        if !FileManager.default.fileExists(atPath: vocabulary.path) {
+            let url = try ModelRegistry.resolveModel(pin.repo.remotePath, vocabularyName, revision: pin.revision)
+            let data: Data = try await ModelHub.fetchFile(from: url, description: vocabularyName)
+            try data.write(to: vocabulary, options: Data.WritingOptions.atomic)
+        }
+    }
+
+    /// Runs a load with FluidAudio's network access off: on a failed load it
+    /// otherwise purges the cache and loads a fresh, unverified download.
+    @MainActor
+    static func withoutNetwork<T>(_ operation: @MainActor () async throws -> T) async throws -> T {
+        let previous = ModelHub.offlineMode
+        ModelHub.offlineMode = true
+        defer { ModelHub.offlineMode = previous }
+        return try await operation()
     }
 
     /// The first file, in path order, that is missing or whose digest differs.
@@ -1628,10 +1659,10 @@ struct ParakeetSidecar {
         if let index = CommandLine.arguments.firstIndex(of: "--verify-pinned-harness"),
             CommandLine.arguments.count > index + 2,
             let version = SupportedModelVersion(rawValue: CommandLine.arguments[index + 1]),
-            let manifest = PinnedModelFiles.manifest(for: version)
+            let pin = PinnedModelFiles.pin(for: version)
         {
             let directory = URL(fileURLWithPath: CommandLine.arguments[index + 2], isDirectory: true)
-            let mismatch = PinnedModelFiles.firstMismatch(in: directory, manifest: manifest)
+            let mismatch = PinnedModelFiles.firstMismatch(in: directory, manifest: pin.files)
             log(mismatch.map { "pinned files: mismatch at \($0)" } ?? "pinned files: match")
             exit(mismatch == nil ? 0 : 1)
         }
@@ -2065,30 +2096,56 @@ struct ParakeetSidecar {
                     await unloadModel()
                 }
                 deleteModelFiles(for: version)
-                let directory = try await withLibraryStdoutRedirected {
-                    try await AsrModels.download(version: version.asrVersion, progressHandler: progressHandler)
-                }
-                if let manifest = PinnedModelFiles.manifest(for: version),
-                    PinnedModelFiles.firstMismatch(in: directory, manifest: manifest) != nil
-                {
-                    deleteModelFiles(for: version)
-                    log("❌ Downloaded \(version.rawValue.uppercased()) files do not match their pinned checksums")
-                    sendError(
-                        "model_checksum_mismatch",
-                        message: "The downloaded model files did not match their expected checksums, so they were removed. Try the download again.",
-                        encoder: encoder)
-                    return
-                }
-                models = try await withLibraryStdoutRedirected {
-                    try await AsrModels.load(from: directory, version: version.asrVersion, progressHandler: progressHandler)
+                if let pin = PinnedModelFiles.pin(for: version) {
+                    let directory = AsrModels.defaultCacheDirectory(for: version.asrVersion)
+                    try await withLibraryStdoutRedirected {
+                        try await PinnedModelFiles.download(pin, to: directory, progressHandler: progressHandler)
+                    }
+                    if PinnedModelFiles.firstMismatch(in: directory, manifest: pin.files) != nil {
+                        deleteModelFiles(for: version)
+                        log("❌ Downloaded \(version.rawValue.uppercased()) files do not match their pinned checksums")
+                        sendError(
+                            "model_checksum_mismatch",
+                            message: "The downloaded model files did not match their expected checksums, so they were removed. Try the download again.",
+                            encoder: encoder)
+                        return
+                    }
+                    models = try await withLibraryStdoutRedirected {
+                        try await PinnedModelFiles.withoutNetwork {
+                            try await AsrModels.load(
+                                from: directory, version: version.asrVersion, progressHandler: progressHandler)
+                        }
+                    }
+                } else {
+                    models = try await withLibraryStdoutRedirected {
+                        try await AsrModels.downloadAndLoad(version: version.asrVersion, progressHandler: progressHandler)
+                    }
                 }
                 downloadedVersions.insert(version)
                 log("✅ Download complete for \(version.rawValue.uppercased())")
             } else {
                 log("🔍 Attempting to load Parakeet \(version.rawValue.uppercased()) from cache...")
+                let pin = PinnedModelFiles.pin(for: version)
+                if let pin,
+                    PinnedModelFiles.firstMismatch(
+                        in: AsrModels.defaultCacheDirectory(for: version.asrVersion), manifest: pin.files) != nil
+                {
+                    deleteModelFiles(for: version)
+                    log("❌ Cached \(version.rawValue.uppercased()) files are missing or do not match their pinned checksums")
+                    sendError(
+                        "model_not_downloaded",
+                        message: "Parakeet \(version.rawValue.uppercased()) is not fully downloaded. Please download it again.",
+                        encoder: encoder)
+                    return
+                }
                 do {
                     models = try await withLibraryStdoutRedirected {
-                        try await AsrModels.loadFromCache(version: version.asrVersion, progressHandler: progressHandler)
+                        if pin != nil {
+                            return try await PinnedModelFiles.withoutNetwork {
+                                try await AsrModels.loadFromCache(version: version.asrVersion, progressHandler: progressHandler)
+                            }
+                        }
+                        return try await AsrModels.loadFromCache(version: version.asrVersion, progressHandler: progressHandler)
                     }
                     downloadedVersions.insert(version)
                     log("✅ Loaded Parakeet \(version.rawValue.uppercased()) from cache")

@@ -10,11 +10,18 @@ const CC_BY_4 = "https://creativecommons.org/licenses/by/4.0/";
 
 export const MODEL_CREDITS: readonly ModelCredit[] = [
   {
-    models: "Parakeet V2 and Parakeet V3",
+    models: "Parakeet V3",
     maker: "NVIDIA",
     licence: "CC BY 4.0",
     licenceUrl: CC_BY_4,
     sourceUrl: "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3",
+  },
+  {
+    models: "Parakeet V2",
+    maker: "NVIDIA",
+    licence: "CC BY 4.0",
+    licenceUrl: CC_BY_4,
+    sourceUrl: "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2",
   },
   {
     models: "Parakeet Ultra",
@@ -26,8 +33,8 @@ export const MODEL_CREDITS: readonly ModelCredit[] = [
   {
     models: "Parakeet Unified (English)",
     maker: "NVIDIA",
-    licence: "CC BY 4.0",
-    licenceUrl: CC_BY_4,
+    licence: "NVIDIA Open Model License",
+    licenceUrl: "https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/",
     sourceUrl: "https://huggingface.co/nvidia/parakeet-unified-en-0.6b",
   },
   {
@@ -47,4 +54,4 @@ export const MODEL_CREDITS: readonly ModelCredit[] = [
 ];
 
 export const MODEL_CREDITS_CHANGES =
-  "Voicetypr downloads converted copies of these models: Core ML builds from FluidInference on Mac and ONNX builds from istupakov on Windows, some of them quantised. Nothing else is changed.";
+  "Voicetypr downloads converted copies of the Parakeet and Nemotron models: Core ML builds from FluidInference on Mac and ONNX builds from istupakov on Windows, some of them quantized. Nothing else is changed.";
