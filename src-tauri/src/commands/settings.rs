@@ -855,8 +855,7 @@ async fn save_settings_with(
         .iter()
         .any(|key| key == "builtin_polish_enabled");
 
-    let mut remember = None;
-    if let Some(change) = guarded {
+    let stored_selection = || {
         let defaults = Settings::default();
         let stored = |key: &str, default: String| {
             store
@@ -864,10 +863,23 @@ async fn save_settings_with(
                 .and_then(|v| v.as_str().map(str::to_owned))
                 .unwrap_or(default)
         };
-        let current = (
+        (
             stored("current_model_engine", defaults.current_model_engine),
             stored("current_model", defaults.current_model),
-        );
+        )
+    };
+    // As get_settings reads it, so an unchanged legacy value is not a new language.
+    let stored_speech_language = || {
+        store
+            .get("speech_language")
+            .or_else(|| store.get("language"))
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_else(|| Settings::default().speech_language)
+    };
+    let mut remember = None;
+    let mut guarded_selection = None;
+    if let Some(change) = guarded {
+        let current = stored_selection();
         let fresh = get_settings(app.clone()).await?;
         if !change.holds(&current, &fresh.speech_language)
             || crate::commands::speech_language::is_remote(&app).await
@@ -876,13 +888,9 @@ async fn save_settings_with(
         }
         settings = change.applied(settings, fresh);
         remember = change.remember;
+        guarded_selection = Some(current);
     }
-    // As get_settings reads it, so an unchanged legacy value is not a new language.
-    let old_speech_language = store
-        .get("speech_language")
-        .or_else(|| store.get("language"))
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .unwrap_or_else(|| Settings::default().speech_language);
+    let old_speech_language = stored_speech_language();
 
     // Check if model, recording mode, onboarding, and pill indicator mode changed
     let old_model = store
@@ -968,184 +976,199 @@ async fn save_settings_with(
     let consent_guard = crate::commands::telemetry::CONSENT_MUTATION_LOCK
         .lock()
         .await;
+    // A guarded change is checked again with nothing left to wait on before
+    // staging: a model, language or source chosen while this save waited voids it.
+    let still_holds = match &guarded_selection {
+        Some(selection) => {
+            !crate::commands::speech_language::is_remote(&app).await
+                && stored_selection() == *selection
+                && stored_speech_language() == old_speech_language
+        }
+        None => true,
+    };
     let validated_speech_language = validate_language(Some(&settings.speech_language));
-    let committed = crate::trigger::policy::write_recording_keys_with(
-        &app,
-        next_recording_keys,
-        |store| {
-            store.set("current_model", json!(settings.current_model));
-            store.set("current_model_engine", json!(settings.current_model_engine));
+    let committed = still_holds.then(|| {
+        crate::trigger::policy::write_recording_keys_with(
+            &app,
+            next_recording_keys,
+            |store| {
+                store.set("current_model", json!(settings.current_model));
+                store.set("current_model_engine", json!(settings.current_model_engine));
 
-            let normalized_transcription_task =
-                normalize_transcription_task(Some(&settings.transcription_task), false);
-            let normalized_final_text_language = normalize_final_text_language(
-                Some(&settings.final_text_language),
-                &normalized_transcription_task,
-            );
-            store.set("speech_language", json!(validated_speech_language));
-            // Empty until the user sets them, so a default never reads as a language they declared.
-            if !settings.spoken_languages.is_empty() {
+                let normalized_transcription_task =
+                    normalize_transcription_task(Some(&settings.transcription_task), false);
+                let normalized_final_text_language = normalize_final_text_language(
+                    Some(&settings.final_text_language),
+                    &normalized_transcription_task,
+                );
+                store.set("speech_language", json!(validated_speech_language));
+                // Empty until the user sets them, so a default never reads as a language they declared.
+                if !settings.spoken_languages.is_empty() {
+                    store.set(
+                        "spoken_languages",
+                        json!(normalize_spoken_languages(
+                            settings.spoken_languages.clone(),
+                            validated_speech_language
+                        )),
+                    );
+                }
+                store.set("transcription_task", json!(normalized_transcription_task));
+                store.set("final_text_language", json!(normalized_final_text_language));
+                // Keep legacy keys in sync during migration.
+                store.set("language", json!(validated_speech_language));
                 store.set(
-                    "spoken_languages",
-                    json!(normalize_spoken_languages(
-                        settings.spoken_languages.clone(),
-                        validated_speech_language
+                    "translate_to_english",
+                    json!(task_uses_translate_to_english(
+                        &normalized_transcription_task
                     )),
                 );
-            }
-            store.set("transcription_task", json!(normalized_transcription_task));
-            store.set("final_text_language", json!(normalized_final_text_language));
-            // Keep legacy keys in sync during migration.
-            store.set("language", json!(validated_speech_language));
-            store.set(
-                "translate_to_english",
-                json!(task_uses_translate_to_english(
-                    &normalized_transcription_task
-                )),
-            );
 
-            store.set("theme", json!(settings.theme));
-            store.set(
-                "settings_mode",
-                json!(normalize_settings_mode(Some(&settings.settings_mode))),
-            );
-            store.set(
-                "transcription_cleanup_days",
-                json!(settings.transcription_cleanup_days),
-            );
-            store.set("launch_at_startup", json!(settings.launch_at_startup));
-            store.set("onboarding_completed", json!(settings.onboarding_completed));
-            store.set(
-                "check_updates_automatically",
-                json!(settings.check_updates_automatically),
-            );
-            store.set("selected_microphone", json!(settings.selected_microphone));
-            match crate::ai::starting_style::normalize(settings.starting_polish_style.as_deref()) {
-                Some(style) => store.set(crate::ai::starting_style::KEY, json!(style)),
-                None => {
-                    store.delete(crate::ai::starting_style::KEY);
+                store.set("theme", json!(settings.theme));
+                store.set(
+                    "settings_mode",
+                    json!(normalize_settings_mode(Some(&settings.settings_mode))),
+                );
+                store.set(
+                    "transcription_cleanup_days",
+                    json!(settings.transcription_cleanup_days),
+                );
+                store.set("launch_at_startup", json!(settings.launch_at_startup));
+                store.set("onboarding_completed", json!(settings.onboarding_completed));
+                store.set(
+                    "check_updates_automatically",
+                    json!(settings.check_updates_automatically),
+                );
+                store.set("selected_microphone", json!(settings.selected_microphone));
+                match crate::ai::starting_style::normalize(
+                    settings.starting_polish_style.as_deref(),
+                ) {
+                    Some(style) => store.set(crate::ai::starting_style::KEY, json!(style)),
+                    None => {
+                        store.delete(crate::ai::starting_style::KEY);
+                    }
                 }
-            }
 
-            store.set(
-                "keep_transcription_in_clipboard",
-                json!(settings.keep_transcription_in_clipboard),
-            );
-            store.set(
-                "play_sound_on_recording",
-                json!(settings.play_sound_on_recording),
-            );
-            store.set(
-                "play_sound_on_transcription_complete",
-                json!(settings.play_sound_on_transcription_complete),
-            );
-            store.set(
-                "play_sound_on_paste_success",
-                json!(settings.play_sound_on_paste_success),
-            );
-            store.delete("play_sound_on_recording_end");
-            save_pill_indicator_mode(store, &settings.pill_indicator_mode);
-            store.set(
-                "island_start_details",
-                json!(normalize_island_start_details(
-                    &settings.island_start_details
-                )),
-            );
-            store.set("island_live_words", json!(settings.island_live_words));
-            // Retired "first 5 dictations" counter (Smart now reacts to changes only).
-            store.delete("island_start_details_shown");
-            store.set(
-                "pill_indicator_style",
-                json!(resolve_pill_indicator_style(Some(
-                    settings.pill_indicator_style.clone()
-                ))),
-            );
-            store.set(
-                "pill_indicator_position",
-                json!(settings.pill_indicator_position),
-            );
-            store.set(
-                "pill_indicator_offset",
-                json!(settings
-                    .pill_indicator_offset
-                    .clamp(MIN_INDICATOR_OFFSET, MAX_INDICATOR_OFFSET)),
-            );
-            store.set(
-                "pause_media_during_recording",
-                json!(settings.pause_media_during_recording),
-            );
-            store.set("allow_cli_dictation", json!(settings.allow_cli_dictation));
-            store.set(
-                "auto_paste_transcription",
-                json!(settings.auto_paste_transcription),
-            );
-            store.set(
-                "transcription_acceleration",
-                json!(&normalized_transcription_acceleration),
-            );
-            store.set("polish_keep_words", json!(settings.polish_keep_words));
-            settings_store::save_polish_context(store, settings.polish_context_enabled);
-            if let Some(enabled) = settings.builtin_polish_enabled {
-                if !enabled
-                    || (polish_changed
-                        && store.get(crate::ai::builtin::SETTING_KEY) == builtin_polish_at_start)
-                {
-                    store.set(crate::ai::builtin::SETTING_KEY, json!(enabled));
+                store.set(
+                    "keep_transcription_in_clipboard",
+                    json!(settings.keep_transcription_in_clipboard),
+                );
+                store.set(
+                    "play_sound_on_recording",
+                    json!(settings.play_sound_on_recording),
+                );
+                store.set(
+                    "play_sound_on_transcription_complete",
+                    json!(settings.play_sound_on_transcription_complete),
+                );
+                store.set(
+                    "play_sound_on_paste_success",
+                    json!(settings.play_sound_on_paste_success),
+                );
+                store.delete("play_sound_on_recording_end");
+                save_pill_indicator_mode(store, &settings.pill_indicator_mode);
+                store.set(
+                    "island_start_details",
+                    json!(normalize_island_start_details(
+                        &settings.island_start_details
+                    )),
+                );
+                store.set("island_live_words", json!(settings.island_live_words));
+                // Retired "first 5 dictations" counter (Smart now reacts to changes only).
+                store.delete("island_start_details_shown");
+                store.set(
+                    "pill_indicator_style",
+                    json!(resolve_pill_indicator_style(Some(
+                        settings.pill_indicator_style.clone()
+                    ))),
+                );
+                store.set(
+                    "pill_indicator_position",
+                    json!(settings.pill_indicator_position),
+                );
+                store.set(
+                    "pill_indicator_offset",
+                    json!(settings
+                        .pill_indicator_offset
+                        .clamp(MIN_INDICATOR_OFFSET, MAX_INDICATOR_OFFSET)),
+                );
+                store.set(
+                    "pause_media_during_recording",
+                    json!(settings.pause_media_during_recording),
+                );
+                store.set("allow_cli_dictation", json!(settings.allow_cli_dictation));
+                store.set(
+                    "auto_paste_transcription",
+                    json!(settings.auto_paste_transcription),
+                );
+                store.set(
+                    "transcription_acceleration",
+                    json!(&normalized_transcription_acceleration),
+                );
+                store.set("polish_keep_words", json!(settings.polish_keep_words));
+                settings_store::save_polish_context(store, settings.polish_context_enabled);
+                if let Some(enabled) = settings.builtin_polish_enabled {
+                    if !enabled
+                        || (polish_changed
+                            && store.get(crate::ai::builtin::SETTING_KEY)
+                                == builtin_polish_at_start)
+                    {
+                        store.set(crate::ai::builtin::SETTING_KEY, json!(enabled));
+                    }
                 }
-            }
-            store.set("whisper_speed_mode", json!(settings.whisper_speed_mode));
-            store.set("transcription_mode", json!(&normalized_transcription_mode));
-            store.set(
-                "transcript_paragraphs",
-                json!(settings.transcript_paragraphs),
-            );
-            store.set(
-                "transcript_remove_fillers",
-                json!(settings.transcript_remove_fillers),
-            );
-            match update_channel_to_persist(
-                stored_update_channel.as_deref(),
-                stored_update_channel_explicit,
-                update_channel_explicit.unwrap_or(false),
-                normalized_update_channel,
-            ) {
-                Some(channel) => {
-                    store.set("update_channel", json!(channel.as_str()));
-                    store.set(UPDATE_CHANNEL_EXPLICIT_KEY, json!(true));
+                store.set("whisper_speed_mode", json!(settings.whisper_speed_mode));
+                store.set("transcription_mode", json!(&normalized_transcription_mode));
+                store.set(
+                    "transcript_paragraphs",
+                    json!(settings.transcript_paragraphs),
+                );
+                store.set(
+                    "transcript_remove_fillers",
+                    json!(settings.transcript_remove_fillers),
+                );
+                match update_channel_to_persist(
+                    stored_update_channel.as_deref(),
+                    stored_update_channel_explicit,
+                    update_channel_explicit.unwrap_or(false),
+                    normalized_update_channel,
+                ) {
+                    Some(channel) => {
+                        store.set("update_channel", json!(channel.as_str()));
+                        store.set(UPDATE_CHANNEL_EXPLICIT_KEY, json!(true));
+                    }
+                    None => {
+                        store.delete("update_channel");
+                        store.delete(UPDATE_CHANNEL_EXPLICIT_KEY);
+                    }
                 }
-                None => {
-                    store.delete("update_channel");
-                    store.delete(UPDATE_CHANNEL_EXPLICIT_KEY);
+
+                // Network sharing settings
+                if let Some(port) = settings.sharing_port {
+                    store.set("sharing_port", json!(port));
                 }
-            }
+                if drop_legacy_sharing_password {
+                    store.delete("sharing_password");
+                }
 
-            // Network sharing settings
-            if let Some(port) = settings.sharing_port {
-                store.set("sharing_port", json!(port));
-            }
-            if drop_legacy_sharing_password {
-                store.delete("sharing_password");
-            }
+                // Recording persistence settings
+                recording_settings::save(store, &settings);
+                store.set(
+                    "recording_retention_days",
+                    recording_retention_days_to_value(settings.recording_retention_days),
+                );
 
-            // Recording persistence settings
-            recording_settings::save(store, &settings);
-            store.set(
-                "recording_retention_days",
-                recording_retention_days_to_value(settings.recording_retention_days),
-            );
+                // Save pill position if provided
+                if let Some((x, y)) = settings.pill_position {
+                    store.set("pill_position", json!([x, y]));
+                }
 
-            // Save pill position if provided
-            if let Some((x, y)) = settings.pill_position {
-                store.set("pill_position", json!([x, y]));
-            }
-
-            stage_generic_migrations(store);
-            Ok(())
-        },
-        SETTINGS_NOT_SAVED,
-    );
+                stage_generic_migrations(store);
+                Ok(())
+            },
+            SETTINGS_NOT_SAVED,
+        )
+    });
     drop(consent_guard);
-    if let Err(error) = committed {
+    if !matches!(committed, Some(Ok(_))) {
         // Put back the port this save wrote, unless a later change replaced it.
         if let (Some((previous, written)), Some(remote_state)) = (
             remote_port_change,
@@ -1159,7 +1182,8 @@ async fn save_settings_with(
                 }
             }
         }
-        return Err(error);
+        // None: the guarded change no longer holds, so nothing was saved.
+        return committed.map_or(Ok(false), |result| result.map(|_| false));
     }
     crate::commands::ai_lifecycle::invalidate();
     // The save is committed: a switch it made is remembered for Undo, any other
