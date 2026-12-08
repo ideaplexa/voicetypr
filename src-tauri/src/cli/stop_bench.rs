@@ -647,7 +647,8 @@ async fn decode_span(
         sample_format: hound::SampleFormat::Int,
     };
     let mut writer = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
-    for sample in samples {
+    let padding = (SAMPLE_RATE / 2).saturating_sub(samples.len());
+    for sample in samples.iter().chain(std::iter::repeat_n(&0.0, padding)) {
         writer
             .write_sample((sample * 32767.0).clamp(-32768.0, 32767.0) as i16)
             .map_err(|e| e.to_string())?;
