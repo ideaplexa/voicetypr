@@ -2,6 +2,7 @@ import Foundation
 import Darwin
 @preconcurrency import AVFoundation
 import FluidAudio
+import CryptoKit
 
 // Keep a duplicate of the real protocol stdout so progress events still reach
 // Tauri while native library calls temporarily redirect STDOUT_FILENO.
@@ -295,11 +296,13 @@ struct WarmedResponse: Encodable {
 enum SupportedModelVersion: String, CaseIterable {
     case v2
     case v3
+    case ultra
 
     var asrVersion: AsrModelVersion {
         switch self {
         case .v2: return .v2
         case .v3: return .v3
+        case .ultra: return .ultra
         }
     }
 
@@ -307,11 +310,115 @@ enum SupportedModelVersion: String, CaseIterable {
         switch self {
         case .v2: return "parakeet-tdt-0.6b-v2"
         case .v3: return "parakeet-tdt-0.6b-v3"
+        case .ultra: return "parakeet-ultra"
         }
     }
 
     var repoFolderName: String {
         modelIdentifier
+    }
+}
+
+/// Model files pinned to one Hugging Face revision and checked against
+/// SHA-256 digests after download, before Core ML loads them.
+enum PinnedModelFiles {
+    static let ultraRepo = "FluidInference/parakeet-ultra-coreml"
+    static let ultraRevision = "95eaa59a39d4394f047a4dc5cce480388a60d1b6"
+    static let ultra: [String: String] = [
+        "Decoder.mlmodelc/analytics/coremldata.bin": "fe92b6cfaa012abd5248c0bc877832f19807015abffc60d87b8ccc8ccb48b3b5",
+        "Decoder.mlmodelc/coremldata.bin": "3b06e66768f0df7e21795f50e2b29300e33eeb1a2579dc42c695279c2d308497",
+        "Decoder.mlmodelc/model.mil": "956f600207f88396017ca5c96cfa3acd5bfee60835a5b44b762e033a8fb28955",
+        "Decoder.mlmodelc/weights/weight.bin": "02a0d219f281b9665bc10c8768649403b2eebbbf4b44c627041d948e0de11bb4",
+        "Encoder.mlmodelc/analytics/coremldata.bin": "d87101d824d6723cf95304da33755c3c60e762663b9ef2b0c4bd0aa166a09a0d",
+        "Encoder.mlmodelc/coremldata.bin": "397a84a4062f563cbc5f56077c674f09a61d85be5090f61d2f1932afb92ac0fe",
+        "Encoder.mlmodelc/model.mil": "f5d601568a4171d99a314c0fe3f6bc67715da2623732a3fb566e050ea83e5848",
+        "Encoder.mlmodelc/weights/weight.bin": "315ba01f33cadbf601d43ac7f5c86208b7aa75fdaa34705c9869d5abe3521c9b",
+        "JointDecisionv3.mlmodelc/analytics/coremldata.bin": "68d38ca646aebafa7a9329e2efda50f5767c49e89fdb5f77f212072bb66f97c4",
+        "JointDecisionv3.mlmodelc/coremldata.bin": "5e3af5a4ce686f6c237cadbd9284e10d333bc0e1546633cd0e430e6194044bc4",
+        "JointDecisionv3.mlmodelc/model.mil": "791b3c3cf3eb2079c84623fc880f6bba008d1366e5f8b03e9a8ed8bd4d7194a0",
+        "JointDecisionv3.mlmodelc/weights/weight.bin": "3f310b85b82341c53ec383025ab094a4e462ee1c592e1ad7c6bfe39cff66ca25",
+        "Preprocessor.mlmodelc/analytics/coremldata.bin": "c9beeb989c8d66f8be11df59bc6df277ec76cee404f6865b46243835ef562f6d",
+        "Preprocessor.mlmodelc/coremldata.bin": "dbde3f2300842c1fd51ef3ff948a0bcffe65ffd2dca10707f2509f32c1d65b1d",
+        "Preprocessor.mlmodelc/metadata.json": "2a98699e22d279dd37fa1d238aeb1c6db1df0d6fad687775324157689d8f3acf",
+        "Preprocessor.mlmodelc/model.mil": "4b8518a956450fec57f06c2a21bdffc26973f7f1fa6842fb38fe917f896b6b93",
+        "Preprocessor.mlmodelc/weights/weight.bin": "129b76e3aeafa8afa3ea76d995b964b145fe83700d579f6ff42c4c38fa0968ea",
+        "parakeet_vocab.json": "7ec60e05f1b24480736ec0eed40900f4626bce1fa9a60fd700ec7e2a59198735",
+    ]
+
+    struct Pin {
+        let repo: Repo
+        let revision: String
+        let files: [String: String]
+    }
+
+    static func pin(for version: SupportedModelVersion) -> Pin? {
+        switch version {
+        case .ultra: return Pin(repo: .parakeetUltra, revision: ultraRevision, files: ultra)
+        case .v2, .v3: return nil
+        }
+    }
+
+    /// Voicetypr's own folder under FluidAudio's models directory, so another
+    /// FluidAudio app's copy at a different revision is never read, replaced
+    /// or deleted.
+    static func cacheDirectory(for version: SupportedModelVersion) -> URL {
+        AsrModels.defaultCacheDirectory(for: version.asrVersion)
+            .deletingLastPathComponent()
+            .appendingPathComponent("voicetypr", isDirectory: true)
+            .appendingPathComponent(version.repoFolderName, isDirectory: true)
+    }
+
+    static func pinRevisions() {
+        ModelRegistry.revisionOverrides[ultraRepo] = ultraRevision
+    }
+
+    /// Fetches the pinned files without opening them, so Core ML only ever
+    /// loads files that passed `firstMismatch`.
+    @MainActor
+    static func download(_ pin: Pin, to directory: URL, progressHandler: ProgressHandler?) async throws {
+        try await ModelHub.download(
+            pin.repo, to: directory.deletingLastPathComponent(), progressHandler: progressHandler)
+        let vocabularyName = ModelNames.ASR.vocabularyFile
+        let vocabulary = directory.appendingPathComponent(vocabularyName)
+        if !FileManager.default.fileExists(atPath: vocabulary.path) {
+            let url = try ModelRegistry.resolveModel(pin.repo.remotePath, vocabularyName, revision: pin.revision)
+            let data: Data = try await ModelHub.fetchFile(from: url, description: vocabularyName)
+            try data.write(to: vocabulary, options: Data.WritingOptions.atomic)
+        }
+    }
+
+    /// Runs a load with FluidAudio's network access off: on a failed load it
+    /// otherwise purges the cache and loads a fresh, unverified download.
+    @MainActor
+    static func withoutNetwork<T>(_ operation: @MainActor () async throws -> T) async throws -> T {
+        let previous = ModelHub.offlineMode
+        ModelHub.offlineMode = true
+        defer { ModelHub.offlineMode = previous }
+        return try await operation()
+    }
+
+    /// The first file, in path order, that is missing or whose digest differs.
+    static func firstMismatch(in directory: URL, manifest: [String: String]) -> String? {
+        manifest.keys.sorted().first { path in
+            sha256Hex(of: directory.appendingPathComponent(path)) != manifest[path]
+        }
+    }
+
+    static func sha256Hex(of url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk: Data?
+            do {
+                chunk = try handle.read(upToCount: 4 << 20)
+            } catch {
+                return nil
+            }
+            guard let chunk, !chunk.isEmpty else { break }
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 }
 enum SupportedModel: Hashable {
@@ -1557,7 +1664,18 @@ struct ParakeetSidecar {
             exit(1)
         }
         logSystemInfo()
+        PinnedModelFiles.pinRevisions()
 
+        if let index = CommandLine.arguments.firstIndex(of: "--verify-pinned-harness"),
+            CommandLine.arguments.count > index + 2,
+            let version = SupportedModelVersion(rawValue: CommandLine.arguments[index + 1]),
+            let pin = PinnedModelFiles.pin(for: version)
+        {
+            let directory = URL(fileURLWithPath: CommandLine.arguments[index + 2], isDirectory: true)
+            let mismatch = PinnedModelFiles.firstMismatch(in: directory, manifest: pin.files)
+            log(mismatch.map { "pinned files: mismatch at \($0)" } ?? "pinned files: match")
+            exit(mismatch == nil ? 0 : 1)
+        }
         if CommandLine.arguments.contains("--decode-ahead-token-harness") {
             DecodeAheadTokenNormalizationHarness.run()
             return
@@ -1988,16 +2106,59 @@ struct ParakeetSidecar {
                     await unloadModel()
                 }
                 deleteModelFiles(for: version)
-                models = try await withLibraryStdoutRedirected {
-                    try await AsrModels.downloadAndLoad(version: version.asrVersion, progressHandler: progressHandler)
+                if let pin = PinnedModelFiles.pin(for: version) {
+                    let directory = PinnedModelFiles.cacheDirectory(for: version)
+                    try await withLibraryStdoutRedirected {
+                        try await PinnedModelFiles.download(pin, to: directory, progressHandler: progressHandler)
+                    }
+                    if PinnedModelFiles.firstMismatch(in: directory, manifest: pin.files) != nil {
+                        deleteModelFiles(for: version)
+                        log("❌ Downloaded \(version.rawValue.uppercased()) files do not match their pinned checksums")
+                        sendError(
+                            "model_checksum_mismatch",
+                            message: "The downloaded model files did not match their expected checksums, so they were removed. Try the download again.",
+                            encoder: encoder)
+                        return
+                    }
+                    models = try await withLibraryStdoutRedirected {
+                        try await PinnedModelFiles.withoutNetwork {
+                            try await AsrModels.load(
+                                from: directory, version: version.asrVersion, progressHandler: progressHandler)
+                        }
+                    }
+                } else {
+                    models = try await withLibraryStdoutRedirected {
+                        try await AsrModels.downloadAndLoad(version: version.asrVersion, progressHandler: progressHandler)
+                    }
                 }
                 downloadedVersions.insert(version)
                 log("✅ Download complete for \(version.rawValue.uppercased())")
             } else {
                 log("🔍 Attempting to load Parakeet \(version.rawValue.uppercased()) from cache...")
+                let pin = PinnedModelFiles.pin(for: version)
+                if let pin,
+                    PinnedModelFiles.firstMismatch(
+                        in: PinnedModelFiles.cacheDirectory(for: version), manifest: pin.files) != nil
+                {
+                    deleteModelFiles(for: version)
+                    log("❌ Cached \(version.rawValue.uppercased()) files are missing or do not match their pinned checksums")
+                    sendError(
+                        "model_not_downloaded",
+                        message: "Parakeet \(version.rawValue.uppercased()) is not fully downloaded. Please download it again.",
+                        encoder: encoder)
+                    return
+                }
                 do {
                     models = try await withLibraryStdoutRedirected {
-                        try await AsrModels.loadFromCache(version: version.asrVersion, progressHandler: progressHandler)
+                        if pin != nil {
+                            return try await PinnedModelFiles.withoutNetwork {
+                                try await AsrModels.load(
+                                    from: PinnedModelFiles.cacheDirectory(for: version),
+                                    version: version.asrVersion,
+                                    progressHandler: progressHandler)
+                            }
+                        }
+                        return try await AsrModels.loadFromCache(version: version.asrVersion, progressHandler: progressHandler)
                     }
                     downloadedVersions.insert(version)
                     log("✅ Loaded Parakeet \(version.rawValue.uppercased()) from cache")
@@ -2060,7 +2221,7 @@ struct ParakeetSidecar {
         let fileManager = FileManager.default
 
         let home = fileManager.homeDirectoryForCurrentUser
-        let targets: [URL] = [
+        let shared: [URL] = [
             home
                 .appendingPathComponent("Library/Application Support/FluidAudio/Models", isDirectory: true)
                 .appendingPathComponent(version.repoFolderName, isDirectory: true),
@@ -2071,6 +2232,8 @@ struct ParakeetSidecar {
                 .appendingPathComponent("Library/Caches/FluidAudio", isDirectory: true)
                 .appendingPathComponent(version.repoFolderName, isDirectory: true)
         ]
+        let targets = PinnedModelFiles.pin(for: version) == nil
+            ? shared : [PinnedModelFiles.cacheDirectory(for: version)]
 
         for path in targets {
             if fileManager.fileExists(atPath: path.path) {
@@ -3165,6 +3328,8 @@ struct ParakeetSidecar {
             return .v2
         case "v3":
             return .v3
+        case "ultra":
+            return .ultra
         default:
             return nil
         }

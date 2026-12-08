@@ -248,6 +248,7 @@ impl ParakeetManager {
         match definition.kind {
             ParakeetModelKind::TdtV2 => "v2",
             ParakeetModelKind::TdtV3 => "v3",
+            ParakeetModelKind::TdtUltra => "ultra",
             ParakeetModelKind::UnifiedEnglish640 => "unified_640",
             ParakeetModelKind::NemotronMultilingual1120 => "nemotron_multilingual_1120",
         }

@@ -369,6 +369,9 @@ pub fn engine_short_name(model: &str, engine: &str) -> String {
     if model.ends_with("-v2") && model.starts_with("parakeet") {
         return "Parakeet V2".into();
     }
+    if model == "parakeet-ultra" {
+        return "Parakeet Ultra".into();
+    }
     if engine == "parakeet" || model.starts_with("parakeet") {
         return "Parakeet".into();
     }
