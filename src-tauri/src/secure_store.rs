@@ -248,6 +248,28 @@ pub(crate) fn secure_update_without_waiting<R: Runtime>(
     update_within(app, key, std::time::Duration::ZERO, next).map_err(|(_, error)| error)
 }
 
+/// Sets `key` to `next` only while its saved value is still `expected`, in
+/// one change, so a value another change saved meanwhile is kept. `None` is
+/// no value; `next` of `None` removes the key. Returns whether it was set.
+pub(crate) fn secure_compare_and_set<R: Runtime>(
+    app: &AppHandle<R>,
+    key: &str,
+    expected: Option<&str>,
+    next: Option<&str>,
+) -> Result<bool, String> {
+    let mut set = false;
+    secure_update_checked(app, key, |current| {
+        if current.as_deref() == expected {
+            set = true;
+            next.map(str::to_string)
+        } else {
+            current
+        }
+    })
+    .map_err(|(_, error)| error)?;
+    Ok(set)
+}
+
 fn update_within<R: Runtime>(
     app: &AppHandle<R>,
     key: &str,
@@ -438,6 +460,37 @@ mod tests {
             dir.join(SECURE_STORE_FILE)
         );
         (app, plugin)
+    }
+
+    #[test]
+    fn compare_and_set_restores_a_value_only_while_it_is_still_the_expected_one() {
+        initialize_encryption_key().unwrap();
+        let dir = TempDir::new().unwrap();
+        let (app, _plugin) = mock_store_app(&dir);
+        let app = app.handle();
+
+        secure_set(app, "password", "mine").unwrap();
+        assert!(secure_compare_and_set(app, "password", Some("mine"), Some("before")).unwrap());
+        assert_eq!(
+            secure_get(app, "password").unwrap().as_deref(),
+            Some("before")
+        );
+
+        secure_set(app, "password", "mine").unwrap();
+        secure_set(app, "password", "newer").unwrap();
+        assert!(!secure_compare_and_set(app, "password", Some("mine"), Some("before")).unwrap());
+        assert_eq!(
+            secure_get(app, "password").unwrap().as_deref(),
+            Some("newer")
+        );
+
+        secure_delete(app, "password").unwrap();
+        assert!(!secure_compare_and_set(app, "password", Some("mine"), Some("before")).unwrap());
+        assert_eq!(secure_get(app, "password").unwrap(), None);
+
+        assert!(secure_compare_and_set(app, "password", None, Some("before")).unwrap());
+        assert!(secure_compare_and_set(app, "password", Some("before"), None).unwrap());
+        assert_eq!(secure_get(app, "password").unwrap(), None);
     }
 
     #[test]
