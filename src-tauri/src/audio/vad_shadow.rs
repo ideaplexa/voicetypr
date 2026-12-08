@@ -134,6 +134,22 @@ impl Drop for WorkerLease<'_> {
     }
 }
 
+/// Admission for long-lived native VAD work (the hands-free shadow listener).
+/// The holder must drop it within the drain budget once [`native_stopping`]
+/// turns true; quit then drains it with every other VAD job.
+pub(crate) struct NativeLease(#[allow(dead_code)] WorkerLease<'static>);
+
+pub(crate) fn admit_native() -> Option<NativeLease> {
+    if !prepare_watchdog() {
+        return None; // No native work without a ready exit watchdog.
+    }
+    WORKERS.enter().map(NativeLease)
+}
+
+pub(crate) fn native_stopping() -> bool {
+    WORKERS.stopping()
+}
+
 /// Arm before any exit teardown, so native VAD cannot stall an earlier stage
 /// through a shared native lock. Drain is still performed in the required order.
 pub fn begin_shutdown() -> QuitDrain {

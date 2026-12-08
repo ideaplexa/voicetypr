@@ -19,6 +19,7 @@ pub mod cli;
 mod cloud_stt;
 mod commands;
 mod context_capture;
+mod hands_free;
 mod insertion;
 mod license;
 mod media;
@@ -1083,6 +1084,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             tauri::async_runtime::spawn(async move {
                 audio::device_watcher::try_start_device_watcher_if_ready(&app_handle_for_watcher).await;
             });
+
+            hands_free::start_if_armed(app.app_handle());
 
             // Create display watcher to reposition pill on monitor changes
             let display_watcher = utils::display_watcher::DisplayWatcher::new(app.app_handle().clone());
