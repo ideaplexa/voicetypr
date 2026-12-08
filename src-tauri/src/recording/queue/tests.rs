@@ -559,12 +559,13 @@ async fn a_take_that_ends_at_its_stop_reports_after_the_older_takes() {
 
 /// Review #10: every take that ends at its stop (too short, no engine, audio
 /// that would not decode, a kept card) settles through one ordered helper: its
-/// report waits for the older takes, and its audio outlives the stop until then.
+/// report waits for the older takes, and its audio outlives the stop until
+/// then, in the kept index so a quit or a crash leaves it recoverable.
 #[tokio::test]
 async fn a_take_that_ends_at_its_stop_keeps_its_audio_until_it_reports_in_order() {
     let app = app(MAX_LIMIT);
-    let data = tempfile::tempdir().unwrap();
-    let files = crate::recording::storage::CaptureFiles::create(data.path()).unwrap();
+    let data = app.path().app_data_dir().unwrap();
+    let files = crate::recording::storage::CaptureFiles::create(&data).unwrap();
     let audio = files.audio_path();
     std::fs::write(&audio, b"take").unwrap();
     files.writer_stopped(false);
@@ -588,6 +589,16 @@ async fn a_take_that_ends_at_its_stop_keeps_its_audio_until_it_reports_in_order(
         "its card waits while the older take finishes"
     );
     assert!(audio.exists(), "the stop's own cleanup leaves its audio");
+    let indexed = settles_within(async {
+        while with_record(newer, |r| r.waiting.is_none()).unwrap_or(true) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(
+        indexed.is_some(),
+        "its audio is in the kept index while it waits"
+    );
     drop(older_ticket);
     assert_eq!(
         settles_within(&mut on_report).await.map(Result::ok),

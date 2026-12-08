@@ -635,7 +635,9 @@ pub(crate) async fn wait_to_transcribe<R: RecordingRuntime>(
         return true; // A take outside the queue (no record) runs as it always did.
     }
     if queue().transcribe_turn(generation) == Turn::Wait {
-        index_waiting(app, generation).await;
+        if let Some(audio) = with_record(generation, |r| r.audio.clone()).flatten() {
+            index_audio(app, generation, audio, Phase::Waiting).await;
+        }
     }
     let go = wait_for(|| queue().transcribe_turn(generation)).await;
     // Transcribing now (or cancelled): its audio leaves the kept index.
@@ -649,11 +651,14 @@ pub(crate) async fn wait_to_transcribe<R: RecordingRuntime>(
 
 /// A take that has to wait puts its audio in the kept index, so a quit or a
 /// crash leaves it recoverable (design note (a)). Only where failed recordings
-/// may be kept on disk, as the kept card's own clips are.
-async fn index_waiting<R: RecordingRuntime>(app: &AppHandle<R>, generation: u64) {
-    let Some(audio) = with_record(generation, |r| r.audio.clone()).flatten() else {
-        return;
-    };
+/// may be kept on disk, as the kept card's own clips are. The entry is the
+/// take's only while it still waits in \`phase\`.
+async fn index_audio<R: RecordingRuntime>(
+    app: &AppHandle<R>,
+    generation: u64,
+    audio: PathBuf,
+    phase: Phase,
+) {
     let on_disk = app.store("settings").ok().is_some_and(|store| {
         let setting =
             |key: &str, default: bool| store.get(key).and_then(|v| v.as_bool()).unwrap_or(default);
@@ -676,7 +681,7 @@ async fn index_waiting<R: RecordingRuntime>(app: &AppHandle<R>, generation: u64)
     };
     let mut slot = Some(indexed);
     with_record(generation, |r| {
-        if r.alive() && r.phase == Phase::Waiting {
+        if r.alive() && r.phase == phase {
             r.waiting = slot.take();
         }
     });
@@ -839,14 +844,7 @@ pub(crate) async fn report_in_order<R, F>(
     R: RecordingRuntime,
     F: std::future::Future<Output = ()> + Send + 'static,
 {
-    let behind = {
-        let queue = queue();
-        queue
-            .takes
-            .get(&generation)
-            .is_some_and(|r| queue.older_alive(r.owner, generation).next().is_some())
-    };
-    if !behind {
+    if !waits_for_older(generation) {
         report.await;
         drop(ticket);
         return;
@@ -855,7 +853,10 @@ pub(crate) async fn report_in_order<R, F>(
     set_phase(app, generation, Phase::Ready);
     let app = app.clone();
     let task = tokio::spawn(async move {
-        if wait_to_land(&app, generation, Landing::Outcome).await {
+        // A cancel that came before this task was the take's own still wins.
+        if wait_to_land(&app, generation, Landing::Outcome).await
+            && !app.state::<AppState>().is_take_cancelled(generation)
+        {
             report.await;
         }
         drop(ticket);
@@ -864,6 +865,16 @@ pub(crate) async fn report_in_order<R, F>(
     if let Err(task) = track_task(generation, task) {
         task.abort();
     }
+}
+
+/// While an older take is unfinished, a take that ends at its stop reports
+/// only at its turn.
+pub(crate) fn waits_for_older(generation: u64) -> bool {
+    let queue = queue();
+    queue
+        .takes
+        .get(&generation)
+        .is_some_and(|r| queue.older_alive(r.owner, generation).next().is_some())
 }
 
 /// [`report_in_order`] for a take kept at its stop: its kept card.
@@ -933,6 +944,10 @@ pub(crate) async fn settle_in_order<R, F, Fut>(
         report.await;
     })
     .await;
+    // Still waiting for its turn: a quit or a crash meanwhile leaves it recoverable.
+    if is_alive(generation) {
+        index_audio(app, generation, audio.to_owned(), Phase::Ready).await;
+    }
 }
 
 /// A take that stops with no engine to transcribe it (no model, no key, the
@@ -953,7 +968,10 @@ pub(crate) async fn refuse_missing_engine(
     log::error!("{}", log_message);
     let take = Some(TakeId::new(generation));
     let message = user_message.to_string();
-    update_recording_state_for(app, take, RecordingState::Error, Some(message.clone()));
+    // Behind an older take, the card alone says it at the take's turn.
+    if !waits_for_older(generation) {
+        update_recording_state_for(app, take, RecordingState::Error, Some(message.clone()));
+    }
     let kind = if log_message == "Selected remote unavailable" {
         crate::recording::island::RecoveryKind::RemoteOffline
     } else {

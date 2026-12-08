@@ -6391,12 +6391,14 @@ pub(crate) async fn stop_take(
                             dictation_telemetry.facts.outcome =
                                 crate::product_analytics::DictationOutcome::Failed;
                             log::error!("Audio normalization (decode) failed");
-                            update_recording_state_for(
-                                &app,
-                                Some(TakeId::new(task_generation)),
-                                RecordingState::Error,
-                                Some("Audio normalization failed".to_string()),
-                            );
+                            if !crate::recording::queue::waits_for_older(task_generation) {
+                                update_recording_state_for(
+                                    &app,
+                                    Some(TakeId::new(task_generation)),
+                                    RecordingState::Error,
+                                    Some("Audio normalization failed".to_string()),
+                                );
+                            }
                             let kind = RecoveryKind::Integrity;
                             keep_in_order(&app, task_generation, ticket, &audio_path, kind).await;
                             let _ = std::fs::remove_file(&out_path);
