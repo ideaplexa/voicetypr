@@ -2544,7 +2544,12 @@ struct ParakeetSidecar {
                 let samples = try AudioConverter().resampleAudioFile(fileURL)
                 let cohereLanguage = voiceTyprLanguageCode(language).flatMap(CohereAsrConfig.Language.init(rawValue:))
                 let result = try await withLibraryStdoutRedirected {
-                    try await pipeline.transcribeLong(audio: samples, models: models, language: cohereLanguage)
+                    try await pipeline.transcribeLong(
+                        audio: samples,
+                        models: models,
+                        language: cohereLanguage,
+                        chunking: cohereLanguage == nil ? .pauseAligned() : .automatic
+                    )
                 }
                 finalText = result.text
                 duration = Float(samples.count) / 16_000
