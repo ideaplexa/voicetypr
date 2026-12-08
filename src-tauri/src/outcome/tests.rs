@@ -17,10 +17,11 @@ fn name(outcome: &Outcome) -> &'static str {
         Outcome::Note(_) => "note",
         Outcome::Changed(_) => "changed",
         Outcome::Live(_) => "live",
+        Outcome::ActionFailed(_) => "action_failed",
         Outcome::Unreported(_) => "unreported",
     }
 }
-const VARIANTS: [&str; 12] = [
+const VARIANTS: [&str; 13] = [
     "ignored",
     "refused",
     "start_failed",
@@ -32,6 +33,7 @@ const VARIANTS: [&str; 12] = [
     "note",
     "changed",
     "live",
+    "action_failed",
     "unreported",
 ];
 
@@ -276,13 +278,30 @@ fn golden() -> Vec<(Outcome, Vec<(&'static str, Value)>)> {
         (Outcome::Unreported(Unreported::StartError), vec![]),
         (Outcome::Unreported(Unreported::StopError), vec![]),
         (Outcome::Unreported(Unreported::InsertFailed), vec![]),
-        (Outcome::Unreported(Unreported::CancelError), vec![]),
         (
-            Outcome::Unreported(Unreported::LastTranscriptionUnavailable),
-            vec![],
+            Outcome::ActionFailed(ActionFailed::NothingInHistory),
+            notice("nothing_in_history"),
         ),
-        (Outcome::Unreported(Unreported::PolishToggleFailed), vec![]),
-        (Outcome::Unreported(Unreported::OpenDashboardFailed), vec![]),
+        (
+            Outcome::ActionFailed(ActionFailed::CopyLast),
+            notice("copy_last_failed"),
+        ),
+        (
+            Outcome::ActionFailed(ActionFailed::PasteLast),
+            notice("paste_last_failed"),
+        ),
+        (
+            Outcome::ActionFailed(ActionFailed::Cancel),
+            notice("cancel_failed"),
+        ),
+        (
+            Outcome::ActionFailed(ActionFailed::PolishToggle),
+            notice("polish_toggle_failed"),
+        ),
+        (
+            Outcome::ActionFailed(ActionFailed::OpenDashboard),
+            notice("open_dashboard_failed"),
+        ),
     ]
 }
 

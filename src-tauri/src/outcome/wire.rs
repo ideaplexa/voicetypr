@@ -61,6 +61,36 @@ pub(super) fn finishing_press(outcome: Outcome, pill_off: impl FnOnce() -> bool)
     }
 }
 
+/// With the pill off, a shortcut that did nothing says why in a notification.
+pub(super) fn action_failed_notification(failed: ActionFailed) -> (&'static str, &'static str) {
+    match failed {
+        ActionFailed::NothingInHistory => (
+            "No transcription yet",
+            "Dictate something first, then the shortcut can copy or paste it.",
+        ),
+        ActionFailed::CopyLast => (
+            "Couldn't copy",
+            "Copy your last transcription from History in Voicetypr.",
+        ),
+        ActionFailed::PasteLast => (
+            "Couldn't paste",
+            "Copy your last transcription from History in Voicetypr.",
+        ),
+        ActionFailed::Cancel => (
+            "Couldn't cancel",
+            "Stop the recording from Voicetypr instead.",
+        ),
+        ActionFailed::PolishToggle => (
+            "Couldn't switch Polish",
+            "Turn Polish on or off in Voicetypr's Settings.",
+        ),
+        ActionFailed::OpenDashboard => (
+            "Couldn't open Voicetypr",
+            "Open it from its icon in the menu bar or system tray.",
+        ),
+    }
+}
+
 /// The take a still-transcribing notification was last sent for: one per
 /// take, however often the shortcut is pressed while it finishes.
 static FINISHING_NOTIFIED: AtomicU64 = AtomicU64::new(0);
@@ -118,6 +148,10 @@ fn notify_when_pill_is_off<R: tauri::Runtime>(
             "Your cloud key was rejected. Update it in Voicetypr's Settings.",
             None,
         ),
+        Outcome::ActionFailed(failed) => {
+            let (title, body) = action_failed_notification(*failed);
+            (title, body, None)
+        }
         Outcome::Refused(Refusal::StillFinishing) => (
             "Still transcribing",
             "Your last dictation is still being transcribed. Press your shortcut again when it's done.",
@@ -328,6 +362,14 @@ fn notice_kind(outcome: &Outcome) -> Option<NoticeKind> {
         Outcome::Changed(Changed::PolishNeedsSetup) => NoticeKind::PolishSetup,
         Outcome::Changed(Changed::ShortcutsRetired) => NoticeKind::ShortcutsRetired,
         Outcome::Live(Live::LongSilence) => NoticeKind::LongSilence,
+        Outcome::ActionFailed(failed) => match failed {
+            ActionFailed::NothingInHistory => NoticeKind::NothingInHistory,
+            ActionFailed::CopyLast => NoticeKind::CopyLastFailed,
+            ActionFailed::PasteLast => NoticeKind::PasteLastFailed,
+            ActionFailed::Cancel => NoticeKind::CancelFailed,
+            ActionFailed::PolishToggle => NoticeKind::PolishToggleFailed,
+            ActionFailed::OpenDashboard => NoticeKind::OpenDashboardFailed,
+        },
         _ => return None,
     })
 }

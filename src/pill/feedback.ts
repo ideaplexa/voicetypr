@@ -112,5 +112,8 @@ export const noticeCopy = {
   transcription_failed:'Transcription failed · try again', history_retry:'Transcription failed · retry from History',
   shortcut_throttled:'Hold on…', no_speech:'No speech heard',
   secure_input:'Secure Input is on',
+  nothing_in_history:'No transcription yet · dictate first', copy_last_failed:"Couldn't copy · copy it from History",
+  paste_last_failed:"Couldn't paste · copy it from History", cancel_failed:"Couldn't cancel · stop from the pill",
+  polish_toggle_failed:"Couldn't switch Polish · use Settings", open_dashboard_failed:"Couldn't open Voicetypr",
 } satisfies Record<IslandNotice['kind'],string>;
-export function noticeCard(e: IslandNotice) { return card(`notice:${e.kind}`,noticeCopy[e.kind],e.kind === 'secure_input' ? 'If your shortcut is unavailable, start from the tray or mic. Use the island to stop or cancel.' : '',e.kind === 'finishing' ? 600 : e.kind === 'long_silence' ? null : 3500); }
+export function noticeCard(e: IslandNotice) { return card(`notice:${e.kind}`,noticeCopy[e.kind],e.kind === 'secure_input' ? 'If your shortcut is unavailable, start from the tray or mic. Use the island to stop or cancel.' : e.kind === 'open_dashboard_failed' ? 'Open it from its menu bar or tray icon' : '',e.kind === 'finishing' ? 600 : e.kind === 'long_silence' ? null : 3500); }

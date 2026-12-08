@@ -104,6 +104,11 @@ fn ensure_trailing_sentence_space(text: &str) -> String {
 }
 
 #[tauri::command]
+/// An insert error that a missing Accessibility permission explains.
+pub(crate) fn needs_accessibility(error: &str) -> bool {
+    error.contains("accessibility") || error.contains("permission")
+}
+
 pub async fn insert_text(app: tauri::AppHandle, text: String) -> Result<(), String> {
     insert_text_with_generation(app, text, None, false, SendRequest::Never)
         .await

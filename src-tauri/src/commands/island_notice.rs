@@ -17,6 +17,12 @@ pub enum NoticeKind {
     HistoryRetry,
     ShortcutThrottled,
     NoSpeech,
+    NothingInHistory,
+    CopyLastFailed,
+    PasteLastFailed,
+    CancelFailed,
+    PolishToggleFailed,
+    OpenDashboardFailed,
     // macOS-only, kept everywhere so the island event contract is the same.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     SecureInput,
@@ -72,4 +78,18 @@ mod tests {
     notice_contract!(history_retry, HistoryRetry, "history_retry");
     notice_contract!(shortcut_throttled, ShortcutThrottled, "shortcut_throttled");
     notice_contract!(no_speech, NoSpeech, "no_speech");
+    notice_contract!(nothing_in_history, NothingInHistory, "nothing_in_history");
+    notice_contract!(copy_last_failed, CopyLastFailed, "copy_last_failed");
+    notice_contract!(paste_last_failed, PasteLastFailed, "paste_last_failed");
+    notice_contract!(cancel_failed, CancelFailed, "cancel_failed");
+    notice_contract!(
+        polish_toggle_failed,
+        PolishToggleFailed,
+        "polish_toggle_failed"
+    );
+    notice_contract!(
+        open_dashboard_failed,
+        OpenDashboardFailed,
+        "open_dashboard_failed"
+    );
 }
