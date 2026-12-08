@@ -663,11 +663,6 @@ fn group_kill_is_settled(result: &std::io::Result<()>) -> bool {
         }
         #[cfg(unix)]
         Err(error) if error.raw_os_error() == Some(libc::ESRCH) => true,
-        // macOS refuses to signal a group whose processes have all exited
-        // but are not yet reaped (Linux signals the zombies). Our children
-        // never change credentials, so a refusal means nothing is left alive.
-        #[cfg(target_os = "macos")]
-        Err(error) if error.raw_os_error() == Some(libc::EPERM) => true,
         Err(_) => false,
     }
 }
@@ -2443,36 +2438,21 @@ fn pi_response_is_present(output: &[u8]) -> bool {
 mod tests {
     use super::*;
 
-    /// MOI-1272: a model-list CLI that has already exited by the time its
-    /// group is killed (pi exits on stdin EOF) is cleaned up, not reported
-    /// as an internal failure. The exit is a fence, not a sleep: `waitid`
-    /// with `WNOWAIT` returns once the child has exited, without reaping it.
+    /// MOI-1272: a model-list CLI that exits on stdin EOF, as pi does, is
+    /// killed while its stdin is still open, so its cleanup never races its
+    /// own exit (macOS refuses to signal a group of unreaped zombies).
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_model_list_cli_that_already_exited_is_cleaned_up() {
+    async fn a_model_list_cli_is_killed_before_its_stdin_closes() {
         let mut command = Command::new("/bin/sh");
-        command.args(["-c", "exit 0"]);
+        command.args(["-c", "exec cat >/dev/null"]);
+        command.stdin(Stdio::piped());
         let mut child = ProcessGroupGuard::new(command.group_spawn().unwrap());
-        let pid = child.inner().id().unwrap();
-        let exited = tokio::task::spawn_blocking(move || {
-            // SAFETY: zeroed siginfo is a valid out-parameter for waitid.
-            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            unsafe {
-                libc::waitid(
-                    libc::P_PID,
-                    pid as libc::id_t,
-                    &mut info,
-                    libc::WEXITED | libc::WNOWAIT,
-                )
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(exited, 0);
+        let stdin = child.inner().stdin.take().unwrap();
 
         let deadline = tokio::time::Instant::now() + MODEL_LIST_TIMEOUT;
         assert_eq!(
-            terminate_model_list_child(&mut child, deadline, None).await,
+            terminate_model_list_child(&mut child, deadline, Some(stdin)).await,
             ModelListCleanupStatus::Complete
         );
     }
