@@ -163,6 +163,8 @@ export interface AppSettings {
   pill_position?: [number, number] | null;
   // Pause system media during recording
   pause_media_during_recording?: boolean;
+  /** Lets `voicetypr dictate` start and stop a dictation. Off by default. */
+  allow_cli_dictation?: boolean;
   // Network sharing settings
   sharing_port?: number;
   sharing_password?: string;

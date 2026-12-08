@@ -119,7 +119,7 @@ Events belonging to a take include dictation_id when a trace exists.
 | pill_native_error | code (panel_conversion/positioning/show/hit_testing), dictation_id? | Native operation fails; capped at 3/code/session | Native overlay reliability |
 | $exception | code, fixed AppError/panic value, fingerprint/level, sanitized stack, provider?, provider_code?, dictation_id? | Coded failure/panic, max 3/code/session | Error Tracking issue diagnosis |
 
-Completion vocabularies: start_source=hotkey/pointer/tray; mode=hold/toggle;
+Completion vocabularies: start_source=hotkey/pointer/tray/cli; mode=hold/toggle;
 details=always/changed/never; words buckets=0/1_5/6_20/21_60/61_200/gt_200;
 guard=meta_reply/answered/none; style=off/clean/writing/notes/message/code.
 Polish skip_used measures the existing conservative zero-wait skip decision.

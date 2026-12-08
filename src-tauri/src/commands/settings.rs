@@ -142,6 +142,10 @@ pub struct Settings {
     pub pill_indicator_offset: u32,
     // Pause system media during recording
     pub pause_media_during_recording: bool,
+    /// Lets `voicetypr dictate` start and stop a dictation. Off by default: any
+    /// program running as the user could otherwise open the microphone.
+    #[serde(default)]
+    pub allow_cli_dictation: bool,
     // Automatically paste transcription text into the active window
     pub auto_paste_transcription: bool,
     // Network sharing settings
@@ -210,10 +214,11 @@ impl Default for Settings {
             pill_indicator_position: "bottom-center".to_string(), // Default to bottom center of screen
             pill_indicator_offset: DEFAULT_INDICATOR_OFFSET,
             pause_media_during_recording: false, // Default to off; user opts in
-            auto_paste_transcription: true,      // Default to auto-pasting transcription
-            sharing_port: Some(47842),           // Default network sharing port
-            sharing_password: None,              // No password by default
-            save_recordings: false,              // Successful takes are not kept by default
+            allow_cli_dictation: false,
+            auto_paste_transcription: true, // Default to auto-pasting transcription
+            sharing_port: Some(47842),      // Default network sharing port
+            sharing_password: None,         // No password by default
+            save_recordings: false,         // Successful takes are not kept by default
             save_failed_recordings: true,
             recording_retention_days: Some(30), // Default cleanup period when saving is enabled
             transcription_acceleration: "auto".to_string(),
@@ -630,6 +635,10 @@ pub async fn get_settings(app: AppHandle) -> Result<Settings, String> {
             .get("pause_media_during_recording")
             .and_then(|v| v.as_bool())
             .unwrap_or_else(|| Settings::default().pause_media_during_recording),
+        allow_cli_dictation: store
+            .get("allow_cli_dictation")
+            .and_then(|v| v.as_bool())
+            .unwrap_or_else(|| Settings::default().allow_cli_dictation),
         auto_paste_transcription: store
             .get("auto_paste_transcription")
             .and_then(|v| v.as_bool())
@@ -891,6 +900,7 @@ pub async fn save_settings(
         "pause_media_during_recording",
         json!(settings.pause_media_during_recording),
     );
+    store.set("allow_cli_dictation", json!(settings.allow_cli_dictation));
     store.set(
         "auto_paste_transcription",
         json!(settings.auto_paste_transcription),
