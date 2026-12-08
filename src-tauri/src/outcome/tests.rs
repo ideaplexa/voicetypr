@@ -22,7 +22,7 @@ fn name(outcome: &Outcome) -> &'static str {
         Outcome::Held(_) => "held",
     }
 }
-const VARIANTS: [&str; 13] = [
+const VARIANTS: [&str; 14] = [
     "ignored",
     "refused",
     "start_failed",
