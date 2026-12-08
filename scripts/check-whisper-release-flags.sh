@@ -9,6 +9,19 @@ set -euo pipefail
 if [ "$#" -eq 0 ]; then echo "::error::No build directories given"; exit 1; fi
 
 status=0
+
+check_project() {
+  local project=$1 release optimization runtime options
+  if [ ! -f "$project" ]; then echo "::error::$project not found"; status=1; return; fi
+  release=$(tr -d '\r' < "$project" | awk 'index($0, "<ItemDefinitionGroup") && index($0, "Release|x64") { inside = 1 } inside { print } inside && index($0, "</ItemDefinitionGroup>") { inside = 0 }')
+  optimization=$(printf '%s\n' "$release" | sed -n 's/.*<Optimization>\(.*\)<\/Optimization>.*/\1/p' | head -n 1)
+  runtime=$(printf '%s\n' "$release" | sed -n 's/.*<RuntimeLibrary>\(.*\)<\/RuntimeLibrary>.*/\1/p' | head -n 1)
+  options=$(printf '%s\n' "$release" | sed -n 's/.*<AdditionalOptions>%(AdditionalOptions) \(.*\)<\/AdditionalOptions>.*/\1/p' | head -n 1)
+  echo "$project Release: Optimization=$optimization RuntimeLibrary=$runtime AdditionalOptions=$options"
+  if [ "$optimization" != "MaxSpeed" ]; then echo "::error::$project: Release Optimization is '$optimization', not MaxSpeed"; status=1; fi
+  if ! printf '%s\n' "$release" | grep -q ';NDEBUG;'; then echo "::error::$project: Release does not define NDEBUG"; status=1; fi
+}
+
 for root in "$@"; do
   found=0
   for build in "$root"/whisper-rs-sys-*/out/build; do
@@ -21,15 +34,8 @@ for root in "$@"; do
       case " $flags " in *" /O2 "*) ;; *) echo "::error::$build: CMAKE_${lang}_FLAGS_RELEASE lacks /O2"; status=1 ;; esac
       case " $flags " in *" /DNDEBUG "*) ;; *) echo "::error::$build: CMAKE_${lang}_FLAGS_RELEASE lacks /DNDEBUG"; status=1 ;; esac
     done
-    project="$build/ggml/src/ggml-cpu.vcxproj"
-    if [ ! -f "$project" ]; then echo "::error::$build: ggml-cpu.vcxproj not found"; status=1; continue; fi
-    release=$(tr -d '\r' < "$project" | awk 'index($0, "<ItemDefinitionGroup") && index($0, "Release|x64") { inside = 1 } inside { print } inside && index($0, "</ItemDefinitionGroup>") { inside = 0 }')
-    optimization=$(printf '%s\n' "$release" | sed -n 's/.*<Optimization>\(.*\)<\/Optimization>.*/\1/p' | head -n 1)
-    runtime=$(printf '%s\n' "$release" | sed -n 's/.*<RuntimeLibrary>\(.*\)<\/RuntimeLibrary>.*/\1/p' | head -n 1)
-    options=$(printf '%s\n' "$release" | sed -n 's/.*<AdditionalOptions>%(AdditionalOptions) \(.*\)<\/AdditionalOptions>.*/\1/p' | head -n 1)
-    echo "$project Release: Optimization=$optimization RuntimeLibrary=$runtime AdditionalOptions=$options"
-    if [ "$optimization" != "MaxSpeed" ]; then echo "::error::$project: Release Optimization is '$optimization', not MaxSpeed"; status=1; fi
-    if ! printf '%s\n' "$release" | grep -q ';NDEBUG;'; then echo "::error::$project: Release does not define NDEBUG"; status=1; fi
+    check_project "$build/ggml/src/ggml-cpu.vcxproj"
+    check_project "$build/src/whisper.vcxproj"
   done
   if [ "$found" -eq 0 ]; then echo "::error::No whisper.cpp build found under $root"; status=1; fi
 done
