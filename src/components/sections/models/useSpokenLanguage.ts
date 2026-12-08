@@ -3,7 +3,7 @@ import { createLogger } from "@/lib/logger";
 import type { EngineSwitch } from "@/lib/engine-switch";
 import type { AppSettings, SpeechModelEngine } from "@/types";
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { toast } from "sonner";
 
 const log = createLogger("models");
@@ -13,7 +13,9 @@ type ModelKeys = Pick<AppSettings, "speech_language" | "current_model" | "curren
 export function useSpokenLanguage(supportedLanguages?: readonly string[]) {
   const { settings, updateSettings, inSaveQueue, adoptSaved } = useSettings();
   const latest = useRef(settings);
-  latest.current = settings;
+  useLayoutEffect(() => {
+    latest.current = settings;
+  }, [settings]);
   const currentEngine = (settings?.current_model_engine ?? "whisper") as SpeechModelEngine;
   const currentModelName = settings?.current_model ?? "";
   const languageValue = settings?.speech_language ?? "en";
