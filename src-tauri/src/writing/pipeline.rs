@@ -458,10 +458,7 @@ async fn run_smart_formatting(
     // rejects a sentence end it adds there; the speaker's words stay without
     // spending the call.
     if !request.needs_output_language_transform
-        && crate::ai::output_guard::long_unpunctuated(
-            request.text,
-            request.settings.spoken_punctuation,
-        )
+        && crate::ai::output_guard::long_unpunctuated(request.text)
     {
         let reason = crate::ai::output_guard::OutputGuardReason::LongUnpunctuated;
         crate::observability::update(

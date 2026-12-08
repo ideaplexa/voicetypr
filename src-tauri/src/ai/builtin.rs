@@ -542,7 +542,11 @@ pub(crate) async fn first_try_with<R: tauri::Runtime>(
 ) -> Option<String> {
     let store = app.store("settings").ok()?;
     let switch_on = || setting_on(&store);
-    if !switch_on() || identity.own_provider_ready || text.trim().is_empty() {
+    if !switch_on()
+        || identity.own_provider_ready
+        || text.trim().is_empty()
+        || crate::ai::output_guard::long_unpunctuated(text)
+    {
         return None;
     }
     let entitled = {

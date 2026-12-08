@@ -159,7 +159,7 @@ pub(crate) async fn measure(
         || super::skip::should_skip(text, options.preset, language)
     {
         (text.to_string(), PolishOutcome::Skipped, None)
-    } else if super::output_guard::long_unpunctuated(text, false) {
+    } else if super::output_guard::long_unpunctuated(text) {
         (
             raw_fallback(text),
             PolishOutcome::FallbackRaw,

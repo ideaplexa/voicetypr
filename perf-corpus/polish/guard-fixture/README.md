@@ -1,7 +1,9 @@
 # Guard fixture (VOIC-34 rounds 2 and 3)
 
 Every (input, output) pair the fine-tuned LFM2.5-350M Polish model produced in
-VOIC-34's rounds 2 and 3, 524 per round, each read by hand and judged
+VOIC-34's rounds 2 and 3, 524 per round (`r2.jsonl`, `r3.jsonl`), and round 3
+on 88 real long takes (`vox.jsonl`: 44 VoxPopuli recordings, CC0, decoded by
+Parakeet V3 and Nemotron, with an `engine` column), each read by hand and judged
 `same_meaning`, `changed_meaning` or `borderline` (counts either way).
 `src-tauri/src/ai/guard_fixture_tests.rs` runs them through what the app does
 with an output, with no model: no `changed_meaning` output may reach the user,

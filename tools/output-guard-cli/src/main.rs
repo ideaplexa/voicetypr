@@ -1,7 +1,6 @@
 //! Applies the app's own Polish output guard to text pairs, for offline
 //! dataset tools: one JSON object {"input", "output"} per stdin line in, with
-//! the user's known terms in an optional "terms" and `"hosted": true` for a
-//! hosted provider (no long-unpunctuated rule, as in the app), one
+//! the user's known terms in an optional "terms", one
 //! {"ok": true} or {"ok": false, "reason": "<code>"} per stdout line out.
 
 #[allow(dead_code)]
@@ -22,8 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let input = pair["input"].as_str().unwrap_or_default();
         let output = pair["output"].as_str().unwrap_or_default();
         let terms = pair["terms"].as_str().unwrap_or_default();
-        let local = !pair["hosted"].as_bool().unwrap_or_default();
-        let verdict = match if local && output_guard::long_unpunctuated(input, false) {
+        let verdict = match if output_guard::long_unpunctuated(input) {
             Err(output_guard::OutputGuardReason::LongUnpunctuated)
         } else {
             output_guard::check_with_terms(input, output, false, terms)
