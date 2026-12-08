@@ -12,8 +12,13 @@ type App = tauri::App<MockRuntime>;
 fn app(limit: usize) -> App {
     static ROOT: std::sync::LazyLock<tempfile::TempDir> =
         std::sync::LazyLock::new(|| tempfile::tempdir().unwrap());
+    app_in(limit, ROOT.path())
+}
+
+/// An app whose data folder no other test writes to.
+fn app_in(limit: usize, root: &std::path::Path) -> App {
     let mut context = tauri::test::mock_context(tauri::test::noop_assets());
-    context.config_mut().identifier = ROOT.path().to_str().unwrap().into();
+    context.config_mut().identifier = root.to_str().unwrap().into();
     tauri::test::mock_builder()
         .plugin(tauri_plugin_store::Builder::default().build())
         .manage(AppState::new().with_take_limit(limit))
@@ -398,7 +403,9 @@ fn a_kept_retry_waits_while_an_older_take_still_finishes() {
 /// kept index, so a quit or crash leaves it recoverable; a cancel removes it.
 #[tokio::test]
 async fn a_waiting_takes_audio_is_in_the_kept_index_until_it_is_cancelled() {
-    let app = app(MAX_LIMIT);
+    // Other tests' waiting takes index into the shared folder at the same time.
+    let root = tempfile::tempdir().unwrap();
+    let app = app_in(MAX_LIMIT, root.path());
     let data = app.path().app_data_dir().unwrap();
     let (_older, _older_ticket) = stopped_take(&app);
     let (newer, _ticket) = stopped_take(&app);

@@ -336,11 +336,13 @@ fn another_start_never_takes_a_cancelled_handover_for_its_own() {
     let id = deferred.defer();
     assert!(deferred.claim(id));
     assert!(deferred.cancel(), "a press takes the waiting start back");
+    let other = claim(&state);
     assert!(
-        claim(&state).is_some(),
+        other.is_some(),
         "another route's start is not refused for it"
     );
     assert!(state.pending_start.cancel());
+    drop(other);
     assert!(
         as_deferred(id, || claim(&state)).is_none(),
         "the cancelled start still never registers"
