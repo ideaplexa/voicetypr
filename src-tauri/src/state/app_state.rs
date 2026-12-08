@@ -522,4 +522,28 @@ mod app_context_tests {
         );
         assert!(state.take_recording_app_context_for(live).is_none());
     }
+    #[test]
+    fn a_retry_reads_its_pinned_app_and_leaves_it_for_its_writing() {
+        let state = AppState::new();
+        let retry = crate::recording::queue::test_take();
+        state.set_recording_app_context_for(
+            retry,
+            ContextHint {
+                app_name: Some("Notes".into()),
+                ..Default::default()
+            },
+        );
+        assert!(state
+            .recording_app_context_for(TakeId::new(retry.generation() + 1_000_000))
+            .is_none());
+        let app_name = |hint: Option<ContextHint>| hint.and_then(|hint| hint.app_name);
+        assert_eq!(
+            app_name(state.recording_app_context_for(retry)),
+            Some("Notes".into())
+        );
+        assert_eq!(
+            app_name(state.take_recording_app_context_for(retry)),
+            Some("Notes".into())
+        );
+    }
 }

@@ -110,7 +110,7 @@ pub(crate) fn window_exists(focus: &Focus) -> bool {
     let Ok(id) = focus.window_id.parse::<u32>() else {
         return false;
     };
-    copy_window_info(kCGWindowListOptionIncludingWindow, id).is_some_and(|list| list.len() > 0)
+    copy_window_info(kCGWindowListOptionIncludingWindow, id).is_some_and(|list| !list.is_empty())
 }
 
 #[cfg(target_os = "windows")]

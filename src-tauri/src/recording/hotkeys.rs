@@ -51,7 +51,7 @@ fn handle_toggle_mode_from(
         return;
     }
     if claim == PressClaim::Repeat {
-        if defer_window_stop(app, app_state) {
+        if defer_window_stop(app, app_state, source) {
             return;
         }
         log::info!("Toggle: Ignoring a repeat press inside the toggle window");
@@ -87,7 +87,17 @@ fn handle_toggle_mode_from(
             let app_handle = app.clone();
             tauri::async_runtime::spawn(async move {
                 let recorder_state = app_handle.state::<RecorderState>();
-                match stop_recording(app_handle.clone(), recorder_state).await {
+                let stopped = if is_send(source) {
+                    crate::commands::audio::stop_recording_to_send(
+                        app_handle.clone(),
+                        recorder_state,
+                        None,
+                    )
+                    .await
+                } else {
+                    stop_recording(app_handle.clone(), recorder_state).await
+                };
+                match stopped {
                     Ok(_) => log::info!("Toggle: Recording stopped successfully"),
                     Err(e) => {
                         log::error!("Toggle: Error stopping recording: {}", e);
@@ -103,6 +113,7 @@ fn handle_toggle_mode_from(
         }
         RecordingState::Starting => {
             log::info!("Toggle: stop requested while starting; will stop after start completes");
+            note_queued_stop(source, generation);
         }
         RecordingState::Stopping | RecordingState::Transcribing => {
             if let Some(after_mic) = start_while_finishing(app, app_state, generation) {
@@ -202,6 +213,18 @@ fn start_failed(app: &tauri::AppHandle, error: String) {
     );
 }
 
+fn is_send(source: Option<crate::recording::start_source::StartSource>) -> bool {
+    source == Some(crate::recording::start_source::StartSource::SendHotkey)
+}
+
+/// The send shortcut queued the stop of this starting take: start completion
+/// stops exactly this generation, so it becomes a send take.
+fn note_queued_stop(source: Option<crate::recording::start_source::StartSource>, generation: u64) {
+    if is_send(source) {
+        crate::insertion::send::mark_send_take(generation);
+    }
+}
+
 const TOGGLE_WINDOW: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Why a repeat inside the toggle window with nothing to stop changed nothing:
@@ -224,7 +247,11 @@ fn still_finishing(state: RecordingState) -> bool {
 
 /// A stop pressed inside the toggle window is honoured when the window ends,
 /// against the take it was pressed for and never a newer one.
-pub(crate) fn defer_window_stop(app: &tauri::AppHandle, app_state: &AppState) -> bool {
+pub(crate) fn defer_window_stop(
+    app: &tauri::AppHandle,
+    app_state: &AppState,
+    source: Option<crate::recording::start_source::StartSource>,
+) -> bool {
     let Some(target) = app_state.pending_start.stop_target(app_state) else {
         return false;
     };
@@ -240,12 +267,16 @@ pub(crate) fn defer_window_stop(app: &tauri::AppHandle, app_state: &AppState) ->
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(window_left).await;
-        stop_window_take(&app, &target);
+        stop_window_take(&app, &target, source);
     });
     true
 }
 
-fn stop_window_take(app: &tauri::AppHandle, target: &StopTarget) {
+fn stop_window_take(
+    app: &tauri::AppHandle,
+    target: &StopTarget,
+    source: Option<crate::recording::start_source::StartSource>,
+) {
     let app_state = app.state::<AppState>();
     let target = match app_state.pending_start.resolve_stop(target) {
         ResolvedStop::Take(generation) => generation,
@@ -256,24 +287,37 @@ fn stop_window_take(app: &tauri::AppHandle, target: &StopTarget) {
         ResolvedStop::Gone => return,
     };
     let (generation, state) = app_state.pending_start.current_take(&app_state);
-    if generation != target
-        || !hotkey_stop_needs_dispatch(state, &app_state.pending_stop_requested, generation, || {
-            app_state.get_current_state()
-        })
-    {
+    if generation != target {
+        return;
+    }
+    if !hotkey_stop_needs_dispatch(state, &app_state.pending_stop_requested, generation, || {
+        app_state.get_current_state()
+    }) {
+        if state == RecordingState::Starting {
+            note_queued_stop(source, generation);
+        }
         return;
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let recorder_state = app.state::<RecorderState>();
-        if let Err(e) = crate::commands::audio::stop_recording_with_mode(
-            app.clone(),
-            recorder_state,
-            crate::audio::recorder::STOP_POST_ROLL,
-            Some(generation),
-        )
-        .await
-        {
+        let stopped = if is_send(source) {
+            crate::commands::audio::stop_recording_to_send(
+                app.clone(),
+                recorder_state,
+                Some(generation),
+            )
+            .await
+        } else {
+            crate::commands::audio::stop_recording_with_mode(
+                app.clone(),
+                recorder_state,
+                crate::audio::recorder::STOP_POST_ROLL,
+                Some(generation),
+            )
+            .await
+        };
+        if let Err(e) = stopped {
             log::error!("Toggle: Error stopping recording: {}", e);
             crate::outcome::present_now(
                 &app,
@@ -681,6 +725,15 @@ fn handle_ptt_mode(
     }
 }
 
+/// A non-dictation shortcut that did nothing says why; it belongs to no take.
+fn action_failed(app: &tauri::AppHandle, failed: crate::outcome::ActionFailed) {
+    crate::outcome::present(
+        app,
+        crate::outcome::Scope::Session,
+        crate::outcome::Outcome::ActionFailed(failed),
+    );
+}
+
 fn should_dispatch_custom_pressed_binding(
     active_bindings: &mut std::collections::HashSet<String>,
     binding_id: &str,
@@ -752,12 +805,7 @@ pub(crate) fn dispatch_action(
                         crate::commands::audio::cancel_recording(app_handle.clone()).await
                     {
                         log::error!("Shortcut cancel_recording failed: {}", error);
-                        crate::outcome::present_now(
-                            &app_handle,
-                            crate::outcome::Outcome::Unreported(
-                                crate::outcome::Unreported::CancelError,
-                            ),
-                        );
+                        action_failed(&app_handle, crate::outcome::ActionFailed::Cancel);
                     }
                 });
             }
@@ -766,40 +814,23 @@ pub(crate) fn dispatch_action(
             if event_state == KeyPhase::Pressed {
                 let app_handle = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    match shortcuts::latest_copyable_transcription_text(&app_handle).await {
-                        Ok(Some(text)) => {
-                            if let Err(error) =
-                                crate::commands::text::copy_text_to_clipboard(text).await
-                            {
+                    let outcome = match shortcuts::latest_copyable_transcription_text(&app_handle)
+                        .await
+                    {
+                        Ok(Some(text)) => crate::commands::text::copy_text_to_clipboard(text)
+                            .await
+                            .map_err(|error| {
                                 log::error!("Shortcut copy_last_transcription failed: {}", error);
-                                crate::outcome::present_now(
-                                    &app_handle,
-                                    crate::outcome::Outcome::Unreported(
-                                        crate::outcome::Unreported::LastTranscriptionUnavailable,
-                                    ),
-                                );
-                            }
-                        }
-                        Ok(None) => {
-                            log::debug!(
-                                "Shortcut copy_last_transcription found no copyable history item"
-                            );
-                            crate::outcome::present_now(
-                                &app_handle,
-                                crate::outcome::Outcome::Unreported(
-                                    crate::outcome::Unreported::LastTranscriptionUnavailable,
-                                ),
-                            );
-                        }
+                                crate::outcome::ActionFailed::CopyLast
+                            }),
+                        Ok(None) => Err(crate::outcome::ActionFailed::NothingInHistory),
                         Err(error) => {
                             log::error!("Shortcut copy_last_transcription failed: {}", error);
-                            crate::outcome::present_now(
-                                &app_handle,
-                                crate::outcome::Outcome::Unreported(
-                                    crate::outcome::Unreported::LastTranscriptionUnavailable,
-                                ),
-                            );
+                            Err(crate::outcome::ActionFailed::CopyLast)
                         }
+                    };
+                    if let Err(failed) = outcome {
+                        action_failed(&app_handle, failed);
                     }
                 });
             }
@@ -808,39 +839,43 @@ pub(crate) fn dispatch_action(
             if event_state == KeyPhase::Pressed {
                 let app_handle = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    match shortcuts::latest_copyable_transcription_text(&app_handle).await {
-                        Ok(Some(text)) => {
-                            if let Err(error) =
-                                crate::commands::text::insert_text(app_handle.clone(), text).await
-                            {
-                                log::error!("Shortcut paste_last_transcription failed: {}", error);
-                                crate::outcome::present_now(
+                    let text =
+                        match shortcuts::latest_copyable_transcription_text(&app_handle).await {
+                            Ok(Some(text)) => text,
+                            Ok(None) => {
+                                return action_failed(
                                     &app_handle,
-                                    crate::outcome::Outcome::Unreported(
-                                        crate::outcome::Unreported::LastTranscriptionUnavailable,
-                                    ),
+                                    crate::outcome::ActionFailed::NothingInHistory,
+                                )
+                            }
+                            Err(error) => {
+                                log::error!("Shortcut paste_last_transcription failed: {}", error);
+                                return action_failed(
+                                    &app_handle,
+                                    crate::outcome::ActionFailed::PasteLast,
                                 );
                             }
-                        }
-                        Ok(None) => {
-                            log::debug!(
-                                "Shortcut paste_last_transcription found no copyable history item"
-                            );
-                            crate::outcome::present_now(
-                                &app_handle,
-                                crate::outcome::Outcome::Unreported(
-                                    crate::outcome::Unreported::LastTranscriptionUnavailable,
-                                ),
-                            );
-                        }
+                        };
+                    match crate::commands::text::paste_outside_take(app_handle.clone(), text).await
+                    {
+                        Ok(true) => {}
+                        Ok(false) => action_failed(
+                            &app_handle,
+                            crate::outcome::ActionFailed::PasteLastCopied,
+                        ),
                         Err(error) => {
                             log::error!("Shortcut paste_last_transcription failed: {}", error);
-                            crate::outcome::present_now(
-                                &app_handle,
-                                crate::outcome::Outcome::Unreported(
-                                    crate::outcome::Unreported::LastTranscriptionUnavailable,
-                                ),
-                            );
+                            if crate::commands::text::needs_accessibility(&error) {
+                                // The blocker card carries the take watermark the pill checks.
+                                crate::outcome::present_now(
+                                    &app_handle,
+                                    crate::outcome::Outcome::Refused(
+                                        crate::outcome::Refusal::AccessibilityOff,
+                                    ),
+                                );
+                            } else {
+                                action_failed(&app_handle, crate::outcome::ActionFailed::PasteLast);
+                            }
                         }
                     }
                 });
@@ -852,12 +887,7 @@ pub(crate) fn dispatch_action(
                 tauri::async_runtime::spawn(async move {
                     if let Err(e) = shortcuts::toggle_ai_formatting(app_handle.clone()).await {
                         log::error!("Shortcut toggle_ai_formatting failed: {e}");
-                        crate::outcome::present_now(
-                            &app_handle,
-                            crate::outcome::Outcome::Unreported(
-                                crate::outcome::Unreported::PolishToggleFailed,
-                            ),
-                        );
+                        action_failed(&app_handle, crate::outcome::ActionFailed::PolishToggle);
                     }
                 });
             }
@@ -870,12 +900,7 @@ pub(crate) fn dispatch_action(
                         crate::commands::window::focus_main_window(app_handle.clone()).await
                     {
                         log::error!("Shortcut open_dashboard failed: {}", error);
-                        crate::outcome::present_now(
-                            &app_handle,
-                            crate::outcome::Outcome::Unreported(
-                                crate::outcome::Unreported::OpenDashboardFailed,
-                            ),
-                        );
+                        action_failed(&app_handle, crate::outcome::ActionFailed::OpenDashboard);
                     }
                 });
             }
@@ -890,6 +915,82 @@ mod hold_release_tests;
 
 #[cfg(test)]
 mod tests {
+    mod send_on_stop {
+        use super::super::note_queued_stop;
+        use crate::insertion::send::{
+            for_take, mark_send_take, pin_take, SendRequest, SendSkipped,
+        };
+        use crate::recording::start_source::StartSource::{Hotkey, SendHotkey};
+        use crate::writing::ContextHint;
+
+        fn take(generation: u64, app: &str, started_by_send: bool) {
+            let hint = ContextHint {
+                app_name: Some(app.into()),
+                ..ContextHint::default()
+            };
+            pin_take(generation, &hint, vec![]);
+            if started_by_send {
+                mark_send_take(generation);
+            }
+        }
+
+        fn enter(app: &str) -> SendRequest {
+            SendRequest::Enter {
+                app_name: app.into(),
+            }
+        }
+
+        #[test]
+        fn started_and_stopped_with_the_normal_shortcut_never_sends() {
+            take(9_301, "Slack", false);
+            note_queued_stop(Some(Hotkey), 9_301);
+            assert_eq!(for_take(9_301), SendRequest::Never);
+        }
+
+        #[test]
+        fn started_normally_and_stopped_with_send_sends() {
+            take(9_302, "Slack", false);
+            note_queued_stop(Some(SendHotkey), 9_302);
+            assert_eq!(for_take(9_302), enter("Slack"));
+        }
+
+        #[test]
+        fn started_with_send_and_stopped_normally_still_sends() {
+            take(9_303, "Slack", true);
+            note_queued_stop(Some(Hotkey), 9_303);
+            assert_eq!(for_take(9_303), enter("Slack"));
+        }
+
+        #[test]
+        fn started_and_stopped_with_send_sends_once() {
+            take(9_304, "Slack", true);
+            note_queued_stop(Some(SendHotkey), 9_304);
+            assert_eq!(for_take(9_304), enter("Slack"));
+            assert_eq!(for_take(9_304), SendRequest::Never);
+        }
+
+        #[test]
+        fn a_send_stop_keeps_the_terminal_and_unknown_app_refusals() {
+            take(9_305, "Terminal", false);
+            note_queued_stop(Some(SendHotkey), 9_305);
+            assert_eq!(for_take(9_305), SendRequest::Refused(SendSkipped::Terminal));
+            note_queued_stop(Some(SendHotkey), 9_306);
+            assert_eq!(
+                for_take(9_306),
+                SendRequest::Refused(SendSkipped::UnknownApp)
+            );
+        }
+
+        #[test]
+        fn a_send_stop_marks_only_the_take_it_stops() {
+            take(9_307, "Slack", false);
+            take(9_308, "Slack", false);
+            note_queued_stop(Some(SendHotkey), 9_308);
+            assert_eq!(for_take(9_307), SendRequest::Never);
+            assert_eq!(for_take(9_308), enter("Slack"));
+        }
+    }
+
     #[test]
     fn a_press_seen_by_both_routes_toggles_once() {
         use super::{PressClaim, PressRoute};

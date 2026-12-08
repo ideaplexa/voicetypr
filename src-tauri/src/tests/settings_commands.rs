@@ -189,6 +189,7 @@ mod tests {
             transcript_remove_fillers: false,
             update_channel: "stable".to_string(),
             first_week: Default::default(),
+            allow_cli_dictation: false,
         };
 
         // Test serialization
@@ -290,6 +291,7 @@ mod tests {
             transcript_remove_fillers: false,
             update_channel: "beta".to_string(),
             first_week: Default::default(),
+            allow_cli_dictation: false,
         };
 
         let cloned = settings.clone();
@@ -584,6 +586,25 @@ mod tests {
         // PORT-S4: pause-media-during-recording defaults OFF; users opt in.
         let settings = Settings::default();
         assert!(!settings.pause_media_during_recording);
+    }
+
+    #[test]
+    fn cli_dictation_is_off_by_default_and_for_old_settings() {
+        assert!(!Settings::default().allow_cli_dictation);
+        let mut old = serde_json::to_value(Settings::default()).unwrap();
+        old.as_object_mut().unwrap().remove("allow_cli_dictation");
+        let restored: Settings = serde_json::from_value(old).unwrap();
+        assert!(!restored.allow_cli_dictation);
+        let on = Settings {
+            allow_cli_dictation: true,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&on).unwrap();
+        assert!(
+            serde_json::from_str::<Settings>(&json)
+                .unwrap()
+                .allow_cli_dictation
+        );
     }
 
     #[test]
@@ -1075,6 +1096,7 @@ mod tests {
             transcript_remove_fillers: false,
             update_channel: "beta".to_string(),
             first_week: Default::default(),
+            allow_cli_dictation: false,
         };
 
         let json = serde_json::to_string(&original).unwrap();

@@ -12,19 +12,26 @@ pub enum StartSource {
     SendHotkey,
     Pointer,
     Tray,
+    /// `voicetypr dictate`, forwarded to the running app.
+    #[serde(skip)]
+    Cli,
 }
 impl StartSource {
     pub fn blocked_after_release(self, push_to_talk: bool, key_held: bool) -> bool {
         !self.is_toggle() && (push_to_talk || self == Self::HoldHotkey) && !key_held
     }
     pub fn is_toggle(self) -> bool {
-        matches!(self, Self::Pointer | Self::Tray | Self::SendHotkey)
+        matches!(
+            self,
+            Self::Pointer | Self::Tray | Self::SendHotkey | Self::Cli
+        )
     }
     pub fn telemetry_label(self) -> &'static str {
         match self {
             Self::Hotkey | Self::HoldHotkey | Self::SendHotkey => "hotkey",
             Self::Pointer => "pointer",
             Self::Tray => "tray",
+            Self::Cli => "cli",
         }
     }
 }
