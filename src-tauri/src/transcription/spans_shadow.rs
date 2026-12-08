@@ -241,10 +241,7 @@ pub(crate) fn sink_factory(
                 replay: preview_stream,
             }
         } else {
-            // Weak at once: quit drains leased decodes only, so nothing else may hold it.
-            let Some(transcriber) =
-                loaded_transcriber(&app, &model).map(|model| Arc::downgrade(&model))
-            else {
+            let Some(transcriber) = loaded_transcriber(&app, &model) else {
                 skip("model_not_loaded");
                 return None;
             };
@@ -264,7 +261,10 @@ pub(crate) fn sink_factory(
     }))
 }
 
-fn loaded_transcriber(app: &AppHandle, model: &str) -> Option<Arc<Transcriber>> {
+/// Invariant 5: quit drains leased decodes only, so the shadow never holds a
+/// strong model reference outside one. Downgrading under the cache lock means
+/// the exit teardown's cache clear always drops the last strong reference.
+fn loaded_transcriber(app: &AppHandle, model: &str) -> Option<Weak<Transcriber>> {
     let model_path = app
         .state::<AsyncRwLock<WhisperManager>>()
         .try_read()
@@ -273,7 +273,12 @@ fn loaded_transcriber(app: &AppHandle, model: &str) -> Option<Arc<Transcriber>> 
     let speed_mode = crate::commands::settings::read_whisper_speed_mode(app);
     let cache = app.state::<AsyncMutex<TranscriberCache>>();
     let mut cache = cache.try_lock().ok()?;
-    cache.get_loaded(&model_path, speed_mode)
+    let transcriber = cache
+        .get_loaded(&model_path, speed_mode)
+        .as_ref()
+        .map(Arc::downgrade);
+    drop(cache);
+    transcriber
 }
 
 /// Both sinks get every frame; the first one's final text is the tap's result.
