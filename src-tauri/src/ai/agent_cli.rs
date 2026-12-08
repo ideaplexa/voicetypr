@@ -3763,7 +3763,7 @@ not a json line\n";
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         assert_eq!(
-            terminate_model_list_child(&mut child, deadline).await,
+            terminate_model_list_child(&mut child, deadline, None).await,
             ModelListCleanupStatus::Complete
         );
     }
