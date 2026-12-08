@@ -1970,6 +1970,13 @@ mod tests {
             }
         }
 
+        /// `test_take` advances the global recording generation, which lifecycle tests assert on.
+        fn lifecycle() -> std::sync::MutexGuard<'static, ()> {
+            crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+        }
+
         /// A take whose queue record holds `app` as its start app.
         fn started_in(app: &str) -> TakeId {
             let take = crate::recording::queue::test_take();
@@ -1998,6 +2005,7 @@ mod tests {
 
         #[test]
         fn transcribe_or_translate_at_stop_follows_the_start_app_not_the_one_in_front() {
+            let _lifecycle = lifecycle();
             let settings = WritingSettings {
                 app_formatting_rules: vec![rule("slack", EnhancementPreset::PersonalDictation)],
                 ..WritingSettings::default()
@@ -2014,6 +2022,7 @@ mod tests {
 
         #[test]
         fn the_enhancing_state_follows_the_start_app_not_the_one_in_front() {
+            let _lifecycle = lifecycle();
             let settings = WritingSettings {
                 app_formatting_rules: vec![rule("slack", EnhancementPreset::PersonalDictation)],
                 ..WritingSettings::default()
@@ -2025,6 +2034,7 @@ mod tests {
 
         #[test]
         fn the_polish_prefetch_prompt_follows_the_start_app_not_the_one_in_front() {
+            let _lifecycle = lifecycle();
             let settings = WritingSettings::default();
             let global = EnhancementPreset::CleanDictation;
             let config = decided(Some(started_in("Slack")), "Cursor", &settings, global);
@@ -2034,6 +2044,7 @@ mod tests {
 
         #[test]
         fn a_take_whose_pin_never_landed_reads_the_app_in_front_as_before() {
+            let _lifecycle = lifecycle();
             let settings = WritingSettings {
                 app_formatting_rules: vec![rule("slack", EnhancementPreset::PersonalDictation)],
                 ..WritingSettings::default()
@@ -2066,6 +2077,7 @@ mod tests {
 
         #[test]
         fn reading_the_start_app_leaves_it_for_the_take_s_writing() {
+            let _lifecycle = lifecycle();
             let take = started_in("Slack");
             assert_eq!(job_app(Some(take), || None), Some(hint("Slack")));
             assert_eq!(
