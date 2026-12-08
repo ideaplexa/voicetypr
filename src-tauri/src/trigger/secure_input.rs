@@ -15,13 +15,16 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 
-static DESIRED: Mutex<Vec<(String, Trigger)>> = Mutex::new(Vec::new());
+/// A recording shortcut as registered: its engine id and its chord.
+type Binding = (String, Trigger);
+
+static DESIRED: Mutex<Vec<Binding>> = Mutex::new(Vec::new());
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 struct Registered {
     manager: GlobalHotKeyManager,
     epoch: u64,
-    desired: Vec<(String, Trigger)>,
-    keys: Vec<(HotKey, String)>,
+    desired: Vec<Binding>,
+    keys: Vec<(HotKey, Binding)>,
     /// Ids pressed and not yet released through this registration.
     down: HashSet<String>,
     /// Cut back for a capturing hotkey field to the chords still held down.
@@ -52,10 +55,10 @@ enum Registration {
 /// Takes out the registrations a capture can drop now: every chord not held
 /// down. A chord pressed before the capture keeps its registration, so its real
 /// release still arrives and a hold-to-record lasts until then.
-fn suspend<K>(keys: &mut Vec<(K, String)>, down: &HashSet<String>) -> Vec<K> {
+fn suspend<K>(keys: &mut Vec<(K, Binding)>, down: &HashSet<String>) -> Vec<K> {
     let (kept, dropped): (Vec<_>, Vec<_>) = std::mem::take(keys)
         .into_iter()
-        .partition(|(_, id)| down.contains(id));
+        .partition(|(_, (id, _))| down.contains(id));
     *keys = kept;
     dropped.into_iter().map(|(key, _)| key).collect()
 }
@@ -80,45 +83,43 @@ impl Registrar for GlobalHotKeyManager {
     }
 }
 
-/// Moves the registrations from `before` to `desired` the way the tap engine
-/// moves its bindings: a shortcut that keeps its id and chord keeps its
-/// registration, so a hold made through it lasts until its real key-up. A
-/// replaced or removed one is unregistered first, so it can send nothing
-/// more; then `release` ends it if it was held; only then can a replacement
-/// on the same id register and send its own press.
+/// Moves the registrations to `desired` the way the tap engine moves its
+/// bindings: each desired shortcut keeps a registration of the same id and
+/// chord, so a hold made through it lasts until its real key-up. The rest are
+/// unregistered first, so they send nothing more; then `release` ends the ids
+/// no registration is left for, if held; only then can a replacement on the
+/// same id register and send its own press.
 fn rebind<R: Registrar>(
     registrar: &R,
-    keys: &mut Vec<(R::Key, String)>,
+    keys: &mut Vec<(R::Key, Binding)>,
     down: &mut HashSet<String>,
-    before: &[(String, Trigger)],
-    desired: &[(String, Trigger)],
+    desired: &[Binding],
     release: impl FnOnce(Vec<String>),
 ) {
-    let unchanged = |id: &String| {
-        before
-            .iter()
-            .find(|(old, _)| old == id)
-            .is_some_and(|binding| desired.contains(binding))
-    };
-    let (kept, retired): (Vec<_>, Vec<_>) = std::mem::take(keys)
-        .into_iter()
-        .partition(|(_, id)| unchanged(id));
+    let mut unclaimed: Vec<Option<&Binding>> = desired.iter().map(Some).collect();
+    let (kept, retired): (Vec<_>, Vec<_>) =
+        std::mem::take(keys).into_iter().partition(|(_, binding)| {
+            unclaimed
+                .iter_mut()
+                .find(|wanted| **wanted == Some(binding))
+                .and_then(Option::take)
+                .is_some()
+        });
     *keys = kept;
-    let mut ids = Vec::with_capacity(retired.len());
-    for (key, id) in retired {
+    let mut ids = Vec::new();
+    for (key, (id, _)) in retired {
         registrar.unregister(key);
-        down.remove(&id);
-        ids.push(id);
+        if !keys.iter().any(|(_, (kept, _))| *kept == id) && !ids.contains(&id) {
+            down.remove(&id);
+            ids.push(id);
+        }
     }
     if !ids.is_empty() {
         release(ids);
     }
-    for (id, trigger) in desired {
-        if keys.iter().any(|(_, kept)| kept == id) {
-            continue;
-        }
-        if let Some(key) = registrar.register(*trigger) {
-            keys.push((key, id.clone()));
+    for binding in unclaimed.into_iter().flatten() {
+        if let Some(key) = registrar.register(binding.1) {
+            keys.push((key, binding.clone()));
         }
     }
 }
@@ -144,7 +145,7 @@ fn registration(state: keytrigger::SecureInputState, held: bool) -> Registration
     }
 }
 
-pub(crate) fn bindings(app: &AppHandle, triggers: &[(String, Trigger)]) {
+pub(crate) fn bindings(app: &AppHandle, triggers: &[Binding]) {
     let desired: Vec<_> = triggers
         .iter()
         .filter(|(_, t)| hotkey(*t).is_some())
@@ -154,6 +155,8 @@ pub(crate) fn bindings(app: &AppHandle, triggers: &[(String, Trigger)]) {
     if *previous == desired {
         return;
     }
+    // From here a registration whose shortcut is no longer desired sends
+    // nothing, until the main thread replaces it.
     *previous = desired;
     drop(previous);
     refresh(app);
@@ -269,7 +272,7 @@ fn reconcile(app: &AppHandle) {
                     suspended,
                     ..
                 } = old;
-                rebind(&*manager, keys, down, before, &desired, |ids| {
+                rebind(&*manager, keys, down, &desired, |ids| {
                     engine.release_fallback(ids)
                 });
                 *before = desired;
@@ -287,11 +290,21 @@ fn reconcile(app: &AppHandle) {
                 let Some(registered) = slot.as_mut() else {
                     return false;
                 };
-                let Some((_, id)) = registered.keys.iter().find(|(key, _)| key.id() == event.id)
+                let Some((_, binding)) =
+                    registered.keys.iter().find(|(key, _)| key.id() == event.id)
                 else {
                     return false;
                 };
-                let id = id.clone();
+                // A shortcut retired by a save never fires, even before the
+                // main thread unregisters it.
+                if !DESIRED
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(binding)
+                {
+                    return false;
+                }
+                let id = binding.0.clone();
                 let phase = if event.state == HotKeyState::Pressed {
                     registered.down.insert(id.clone());
                     KeyPhase::Pressed
@@ -320,7 +333,7 @@ fn reconcile(app: &AppHandle) {
         };
         let keys = desired
             .iter()
-            .filter_map(|(id, trigger)| Some((register(&manager, *trigger)?, id.clone())))
+            .filter_map(|binding| Some((register(&manager, binding.1)?, binding.clone())))
             .collect();
         *slot = Some(Registered {
             manager,
@@ -360,14 +373,15 @@ mod tests {
 
     #[test]
     fn a_capture_keeps_only_the_chords_still_held_down() {
+        let binding = |id: &str, key| (id.to_string(), chord(key));
         let mut keys = vec![
-            (1, "primary".to_string()),
-            (2, "copy".to_string()),
-            (3, "dashboard".to_string()),
+            (1, binding("primary", NamedKey::Space)),
+            (2, binding("copy", NamedKey::C)),
+            (3, binding("dashboard", NamedKey::D)),
         ];
         let down = HashSet::from(["primary".to_string()]);
         assert_eq!(suspend(&mut keys, &down), vec![2, 3]);
-        assert_eq!(keys, vec![(1, "primary".to_string())]);
+        assert_eq!(keys, vec![(1, binding("primary", NamedKey::Space))]);
         assert_eq!(suspend(&mut keys, &HashSet::new()), vec![1]);
         assert!(keys.is_empty());
     }
@@ -410,7 +424,7 @@ mod tests {
         ];
         let mut keys = vec![];
         let mut down = HashSet::new();
-        rebind(&carbon, &mut keys, &mut down, &[], &before, |_| {
+        rebind(&carbon, &mut keys, &mut down, &before, |_| {
             panic!("nothing was registered before")
         });
         down.insert("hold#1".to_string());
@@ -421,7 +435,7 @@ mod tests {
             ("hold#1".to_string(), chord(NamedKey::Space)),
             ("copy".to_string(), chord(NamedKey::K)),
         ];
-        rebind(&carbon, &mut keys, &mut down, &before, &desired, |ids| {
+        rebind(&carbon, &mut keys, &mut down, &desired, |ids| {
             carbon.calls.borrow_mut().push(format!("release {ids:?}"))
         });
 
@@ -435,11 +449,38 @@ mod tests {
             ],
             "the held chord is never unregistered, and the replaced one is gone before its replacement registers"
         );
-        assert_eq!(
-            keys,
-            vec![(1, "hold#1".to_string()), (4, "copy".to_string())]
-        );
+        assert_eq!(keys, vec![(1, desired[0].clone()), (4, desired[1].clone())]);
         assert_eq!(down, HashSet::from(["hold#1".to_string()]));
+    }
+
+    #[test]
+    fn two_shortcuts_on_one_id_are_rebound_by_their_chords() {
+        let carbon = FakeCarbon::default();
+        let custom = ("primary".to_string(), chord(NamedKey::P));
+        let before = vec![
+            custom.clone(),
+            ("primary".to_string(), chord(NamedKey::Space)),
+        ];
+        let mut keys = vec![];
+        let mut down = HashSet::from(["primary".to_string()]);
+        rebind(&carbon, &mut keys, &mut down, &before, |_| {});
+        carbon.calls.borrow_mut().clear();
+
+        let desired = vec![custom.clone(), ("primary".to_string(), chord(NamedKey::K))];
+        rebind(&carbon, &mut keys, &mut down, &desired, |ids| {
+            carbon.calls.borrow_mut().push(format!("release {ids:?}"))
+        });
+
+        assert_eq!(
+            *carbon.calls.borrow(),
+            vec![
+                "unregister 2".to_string(),
+                format!("register 3 {:?}", chord(NamedKey::K)),
+            ],
+            "the retired chord is unregistered, its replacement registered, and the id still held is not released"
+        );
+        assert_eq!(keys, vec![(1, custom), (3, desired[1].clone())]);
+        assert!(down.contains("primary"));
     }
 
     #[test]
