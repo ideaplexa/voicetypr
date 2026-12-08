@@ -554,9 +554,7 @@ fn insert_via_clipboard(
 
     // Set when the last check right before the paste key holds the take.
     let held_at_key = std::cell::Cell::new(None);
-    // Only the non-macOS path mutates the captured clipboard handle.
-    #[cfg_attr(target_os = "macos", allow(unused_mut))]
-    let mut post = || {
+    let post = || {
         // A registered hotkey never authorizes injection into a protected field.
         // Keep words for deliberate manual paste, with no automatic restore.
         if keytrigger::backend::secure_input_enabled() {
