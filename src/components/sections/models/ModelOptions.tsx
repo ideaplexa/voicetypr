@@ -59,11 +59,20 @@ interface ModelOptionsProps {
   modelName: string;
   languageValue: string;
   isEnglishOnlyModel: boolean;
+  /** A local model: the select offers every language, even on an English-only model. */
+  offersEveryLanguage?: boolean;
   supportedLanguages?: readonly string[];
   onLanguageChange: (value: string) => void;
   /** Why the selected source can't honour the language, and the one fix. */
   languageNotice?: LanguageNotice | null;
   onUseAlternative?: (alternative: LanguageAlternative) => void;
+  /** Starts the language notice's download; its progress while one runs. */
+  onDownloadForLanguage?: (alternative: LanguageAlternative) => void;
+  languageDownloadProgress?: number | null;
+  /** What the last model switch changed and why, until undone or dismissed. */
+  engineSwitch?: { title: string; description: string; canUndo: boolean } | null;
+  onUndoEngineSwitch?: () => void;
+  onDismissEngineSwitch?: () => void;
 }
 
 /** Options for the selected model, shown only where the model supports them. */
@@ -72,10 +81,16 @@ export function ModelOptions({
   modelName,
   languageValue,
   isEnglishOnlyModel,
+  offersEveryLanguage = false,
   supportedLanguages,
   onLanguageChange,
   languageNotice,
   onUseAlternative,
+  onDownloadForLanguage,
+  languageDownloadProgress = null,
+  engineSwitch,
+  onUndoEngineSwitch,
+  onDismissEngineSwitch,
 }: ModelOptionsProps) {
   const { settings, updateSettings } = useSettings();
   const realtime = useRealtimeWords(engine, modelName);
@@ -102,10 +117,14 @@ export function ModelOptions({
       <OptionRow
         title="Language"
         description={
-          isEnglishOnlyModel ? "This model speaks English only." : "What you'll speak with this model"
+          isEnglishOnlyModel
+            ? offersEveryLanguage
+              ? "English only. Another language switches the model."
+              : "This model speaks English only."
+            : "What you'll speak with this model"
         }
         control={
-          isEnglishOnlyModel && !languageNotice ? (
+          isEnglishOnlyModel && !languageNotice && !offersEveryLanguage ? (
             <span className="rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground">
               English only
             </span>
@@ -119,6 +138,25 @@ export function ModelOptions({
           )
         }
       />
+      {engineSwitch ? (
+        <Alert data-testid="engine-switch-notice" className="my-2.5">
+          <Languages />
+          <AlertTitle>{engineSwitch.title}</AlertTitle>
+          <AlertDescription className="text-muted-foreground">
+            <p>{engineSwitch.description}</p>
+            <span className="mt-2 flex gap-2">
+              {engineSwitch.canUndo ? (
+                <Button variant="outline" size="sm" className="w-fit" onClick={() => onUndoEngineSwitch?.()}>
+                  Undo
+                </Button>
+              ) : null}
+              <Button variant="ghost" size="sm" className="w-fit" onClick={() => onDismissEngineSwitch?.()}>
+                Got it
+              </Button>
+            </span>
+          </AlertDescription>
+        </Alert>
+      ) : null}
       {languageNotice ? (
         <Alert data-testid="language-notice" className="my-2.5">
           <Languages />
@@ -135,6 +173,21 @@ export function ModelOptions({
                 }}
               >
                 {languageNotice.action.label}
+              </Button>
+            ) : null}
+            {languageNotice.download ? (
+              <Button
+                variant="outline"
+                size="sm"
+                className="mt-2 w-fit"
+                disabled={languageDownloadProgress !== null}
+                onClick={() => {
+                  if (languageNotice.download) onDownloadForLanguage?.(languageNotice.download.alternative);
+                }}
+              >
+                {languageDownloadProgress !== null
+                  ? `Downloading ${languageNotice.download.alternative.label} · ${Math.round(languageDownloadProgress)}%`
+                  : languageNotice.download.label}
               </Button>
             ) : null}
           </AlertDescription>

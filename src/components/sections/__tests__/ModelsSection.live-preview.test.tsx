@@ -54,7 +54,7 @@ vi.mock("@/components/LanguageSelection", () => ({
     onValueChange: (value: string) => void;
   }) => (
     <button data-testid="language-selection" onClick={() => onValueChange("ja")}>
-      {supportedLanguages?.join(",")}
+      {supportedLanguages === undefined ? "every language" : supportedLanguages.join(",")}
     </button>
   ),
 }));
@@ -219,7 +219,7 @@ describe("ModelsSection per-model options", () => {
     renderSection();
 
     expect(await screen.findByRole("switch", { name: "Real-time words" })).toBeEnabled();
-    expect(screen.getByText("en,ja,vi")).toBeInTheDocument();
+    expect(screen.getByTestId("language-selection")).toHaveTextContent("every language");
     expect(screen.getByText("Transcribe while you talk — final text arrives faster")).toBeInTheDocument();
   });
 
@@ -236,13 +236,13 @@ describe("ModelsSection per-model options", () => {
     expect(screen.queryByRole("switch", { name: "Remove filler words" })).not.toBeInTheDocument();
   });
 
-  it("hides paragraphs for the unified Parakeet model and shows the English only tag", async () => {
+  it("hides paragraphs for the unified Parakeet model and offers every language, not an English only tag", async () => {
     const unified: ModelInfo = { ...parakeetModel, name: "parakeet-unified-640ms", supported_languages: ["en"] };
     mockSettings = { ...mockSettings, current_model: unified.name };
     render(<ModelsSection {...baseProps} models={[[unified.name, unified]]} currentModel={unified.name} />);
     await screen.findByTestId("model-options");
-    expect(screen.getByText("English only")).toBeInTheDocument();
-    expect(screen.queryByTestId("language-selection")).not.toBeInTheDocument();
+    expect(screen.queryByText("English only")).not.toBeInTheDocument();
+    expect(screen.getByTestId("language-selection")).toHaveTextContent("every language");
     expect(screen.queryByRole("switch", { name: "Paragraphs at long pauses" })).not.toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "Remove filler words" })).toBeInTheDocument();
   });

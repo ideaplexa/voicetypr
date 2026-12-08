@@ -7,6 +7,7 @@ pub mod clipboard;
 pub mod device;
 pub(crate) mod dictation_telemetry;
 pub mod distribution;
+pub(crate) mod engine_switch;
 pub mod file_transcription_cancel;
 pub mod first_week;
 pub mod history_index;

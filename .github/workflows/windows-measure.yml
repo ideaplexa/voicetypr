@@ -60,7 +60,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
-          env-vars: GGML
+          env-vars: GGML CMAKE
           shared-key: windows-x64-build-vk${{ env.VULKAN_RUNTIME_VERSION }}
           save-if: false
           workspaces: |
@@ -113,6 +113,10 @@ jobs:
           Set-Content -Path measure.conf.json -Value $overlay -Encoding utf8NoBOM
           pnpm tauri build --no-bundle --ci --config src-tauri/tauri.windows.conf.json --config measure.conf.json
           if ($LASTEXITCODE -ne 0) { throw "Tauri build failed: $LASTEXITCODE" }
+
+      - name: Check whisper.cpp was built optimised (/O2, NDEBUG)
+        shell: bash
+        run: bash scripts/check-whisper-release-flags.sh D:/b/app/release/build D:/b/vulkan/release/build
 
       - name: Assemble the portable folder
         shell: pwsh

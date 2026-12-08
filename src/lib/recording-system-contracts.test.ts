@@ -14,12 +14,13 @@ describe("recording system ownership contracts", () => {
       'tauri::RunEvent::Reopen',
     );
     const steps = [
+      "audio::vad_shadow::set_exit_cleanup(",
       "audio::vad_shadow::begin_shutdown()",
       "cache.lock().await.clear()",
       "parakeet.shutdown().await",
       "vad_quit.drain()",
       "remote.lock().await.stop().await",
-      "cleanup_media_pause_on_exit()",
+      "audio::vad_shadow::restore_media_once()",
       "recording::kept::cleanup()",
       "ai_lifecycle::cancel_recording()",
       "product_analytics::shutdown()",
