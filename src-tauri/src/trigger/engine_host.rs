@@ -226,7 +226,9 @@ fn rebuild_bindings<R: RecordingRuntime>(app: &AppHandle<R>, generation: Option<
     } else {
         RecordingMode::Toggle
     };
-    let escape_cancel_active = escape_cancel_eligible(crate::get_recording_state(app));
+    // Takes still finishing keep Esc after the newest one was cancelled.
+    let escape_cancel_active = escape_cancel_eligible(crate::get_recording_state(app))
+        || crate::recording::queue::older_unfinished(&app.state::<AppState>());
     let report = crate::trigger::validity::StoredShortcutReport::of(
         &keys,
         crate::commands::shortcuts::stored_unreadable_rows(app),

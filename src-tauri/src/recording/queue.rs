@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
+use tauri_plugin_store::StoreExt;
 
 use crate::commands::recording_runtime::RecordingRuntime;
 use tokio::sync::watch;
@@ -45,6 +46,9 @@ const LIMIT_VAR: &str = "VOICETYPR_TAKE_QUEUE_LIMIT";
 const RECHECK: Duration = Duration::from_millis(50);
 /// A start pressed while the mic is stopping waits at most this long for it.
 const MIC_FREE_DEADLINE: Duration = Duration::from_secs(12);
+/// Audio still waiting to be transcribed, across every take: at this total a
+/// new start is refused (design note (a)). A take on the mic is never cut.
+pub(crate) const WAITING_AUDIO_CAP_MS: u64 = 10 * 60 * 1000;
 
 pub(crate) fn configured_limit() -> usize {
     static LIMIT: LazyLock<usize> =
@@ -114,6 +118,12 @@ pub(crate) struct Record {
     destination: Destination,
     task: Option<tokio::task::JoinHandle<()>>,
     audio: Option<PathBuf>,
+    /// How long the take's audio is, once it stopped.
+    audio_ms: u64,
+    /// Its audio in the kept index while it waits behind older takes.
+    waiting: Option<crate::recording::kept::WaitingAudio>,
+    /// Its paste passed the last check and is being posted: too late to cancel.
+    committed: bool,
 }
 
 impl Record {
@@ -225,6 +235,21 @@ impl Queue {
             .count()
     }
 
+    fn older_unfinished(&self, owner: u64, current: u64) -> bool {
+        self.takes
+            .range(..current)
+            .any(|(_, r)| r.owner == owner && r.alive())
+    }
+
+    /// Audio of this owner's takes not transcribed yet, in milliseconds.
+    fn waiting_audio_ms(&self, owner: u64) -> u64 {
+        self.takes
+            .values()
+            .filter(|r| r.owner == owner && r.alive() && !r.phase.transcribed())
+            .map(|r| r.audio_ms)
+            .sum()
+    }
+
     fn older_alive(&self, owner: u64, generation: u64) -> impl Iterator<Item = &Record> {
         self.takes
             .range(..generation)
@@ -283,17 +308,47 @@ impl Queue {
             .collect()
     }
 
+    /// A take can be cancelled until its paste is committed, Delivering included:
+    /// the × the user saw before the phase changed still works.
     fn cancel(&mut self, owner: u64, generation: u64) -> Option<Cancelled> {
-        let record = self
-            .takes
-            .get_mut(&generation)
-            .filter(|r| r.owner == owner && r.alive() && r.phase < Phase::Delivering)?;
+        let record = self.takes.get_mut(&generation).filter(|r| {
+            r.owner == owner
+                && r.alive()
+                && (r.phase < Phase::Delivering || (r.phase == Phase::Delivering && !r.committed))
+        })?;
         record.cancelled = true;
         Some(Cancelled {
             token: record.cancellation.clone(),
             task: record.task.take(),
             audio: record.audio.take(),
+            _waiting: record.waiting.take(),
         })
+    }
+
+    /// The paste boundary. `judged_newest` and `verdict` were read outside the
+    /// lock; a take that began since then makes the take judge its window again.
+    fn commit(&mut self, generation: u64, judged_newest: bool, verdict: Verdict) -> Commit {
+        let Some(record) = self.takes.get(&generation) else {
+            return verdict.into();
+        };
+        if record.cancelled {
+            return Commit::Cancelled;
+        }
+        let owner = record.owner;
+        if judged_newest
+            && self
+                .takes
+                .range(generation + 1..)
+                .any(|(_, r)| r.owner == owner)
+        {
+            return Commit::Rejudge;
+        }
+        if verdict == Verdict::Paste {
+            if let Some(record) = self.takes.get_mut(&generation) {
+                record.committed = true;
+            }
+        }
+        verdict.into()
     }
 }
 
@@ -301,6 +356,26 @@ struct Cancelled {
     token: Option<CancellationToken>,
     task: Option<tokio::task::JoinHandle<()>>,
     audio: Option<PathBuf>,
+    _waiting: Option<crate::recording::kept::WaitingAudio>,
+}
+
+/// What the paste boundary decided for a take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Commit {
+    Paste,
+    Hold(HeldReason),
+    Cancelled,
+    /// A newer take began after the take was judged the newest.
+    Rejudge,
+}
+
+impl From<Verdict> for Commit {
+    fn from(verdict: Verdict) -> Self {
+        match verdict {
+            Verdict::Paste => Self::Paste,
+            Verdict::Hold(reason) => Self::Hold(reason),
+        }
+    }
 }
 
 /// One take as the pill's row shows it: id, phase and the app it started in.
@@ -418,6 +493,10 @@ pub(crate) fn stopped<R: RecordingRuntime>(app: &AppHandle<R>, generation: u64) 
         notify: Box::new(move || {
             publish(&notify_app);
             crate::trigger::engine_host::rebuild_engine_bindings(&notify_app);
+            // An older take that outlived a cancelled newest one: nothing else hides the pill.
+            if !newest(generation) {
+                crate::commands::audio::start_pill::hide_unneeded_early_pill(&notify_app);
+            }
         }),
     })
 }
@@ -454,7 +533,7 @@ pub(crate) fn admission(state: &AppState) -> Admission {
 
 fn admission_at(queue: &Queue, owner: u64, limit: usize) -> Admission {
     let finishing = queue.unfinished(owner);
-    if finishing < limit {
+    if finishing < limit && queue.waiting_audio_ms(owner) < WAITING_AUDIO_CAP_MS {
         Admission::Open
     } else {
         Admission::Full(finishing)
@@ -544,11 +623,57 @@ pub(crate) async fn wait_to_transcribe<R: RecordingRuntime>(
     if !is_alive(generation) {
         return true; // A take outside the queue (no record) runs as it always did.
     }
+    if queue().transcribe_turn(generation) == Turn::Wait {
+        index_waiting(app, generation).await;
+    }
     let go = wait_for(|| queue().transcribe_turn(generation)).await;
+    // Transcribing now (or cancelled): its audio leaves the kept index.
+    let waiting = with_record(generation, |r| r.waiting.take()).flatten();
+    drop(waiting);
     if go {
         set_phase(app, generation, Phase::Transcribing);
     }
     go
+}
+
+/// A take that has to wait puts its audio in the kept index, so a quit or a
+/// crash leaves it recoverable (design note (a)). Only where failed recordings
+/// may be kept on disk, as the kept card's own clips are.
+async fn index_waiting<R: RecordingRuntime>(app: &AppHandle<R>, generation: u64) {
+    let Some(audio) = with_record(generation, |r| r.audio.clone()).flatten() else {
+        return;
+    };
+    let on_disk = app.store("settings").ok().is_some_and(|store| {
+        let setting =
+            |key: &str, default: bool| store.get(key).and_then(|v| v.as_bool()).unwrap_or(default);
+        setting("save_recordings", false) || setting("save_failed_recordings", true)
+    });
+    let Ok(data) = app.path().app_data_dir() else {
+        return;
+    };
+    if !on_disk {
+        return;
+    }
+    let indexed = tauri::async_runtime::spawn_blocking(move || {
+        crate::recording::kept::WaitingAudio::index(&data, &audio)
+    })
+    .await
+    .ok()
+    .flatten();
+    let Some(indexed) = indexed else {
+        return;
+    };
+    let mut slot = Some(indexed);
+    with_record(generation, |r| {
+        if r.alive() && r.phase == Phase::Waiting {
+            r.waiting = slot.take();
+        }
+    });
+    if slot.is_none() {
+        log::debug!("take {generation} audio kept while it waits");
+    }
+    // Cancelled or moved on meanwhile: the entry goes again at once, outside the lock.
+    drop(slot);
 }
 
 /// What a take is about to land.
@@ -662,6 +787,116 @@ pub(crate) fn destination_verdict(generation: u64) -> Verdict {
     )
 }
 
+/// The last check before a take's paste is posted, at the insertion itself: a
+/// cancelled take, or an older take whose window is no longer in front, never
+/// pastes. A take that passes can no longer be cancelled.
+pub(crate) fn commit_delivery(generation: u64) -> Commit {
+    let mut judged_newest = newest(generation);
+    loop {
+        let judged = if judged_newest {
+            Verdict::Paste
+        } else {
+            let Some(started) = with_record(generation, |r| r.destination.focus.clone()) else {
+                return Commit::Paste; // Not a queued take: it pastes as it always did.
+            };
+            verdict(
+                false,
+                started.as_ref(),
+                crate::insertion::voice_keys::frontmost().as_ref(),
+                crate::insertion::voice_keys::window_exists,
+            )
+        };
+        match queue().commit(generation, judged_newest, judged) {
+            Commit::Rejudge => judged_newest = false,
+            commit => return commit,
+        }
+    }
+}
+
+/// A take that ends at its stop (no audio, no speech, no settings) still
+/// reports in start order: while an older take is unfinished its card waits,
+/// and the take keeps its place. Alone, it reports at once, as before the queue.
+pub(crate) async fn report_in_order<R, F>(
+    app: &AppHandle<R>,
+    generation: u64,
+    ticket: Option<Ticket>,
+    report: F,
+) where
+    R: RecordingRuntime,
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    let behind = {
+        let queue = queue();
+        queue
+            .takes
+            .get(&generation)
+            .is_some_and(|r| queue.older_alive(r.owner, generation).next().is_some())
+    };
+    if !behind {
+        report.await;
+        drop(ticket);
+        return;
+    }
+    // Nothing to transcribe: the takes behind it need not wait for it.
+    set_phase(app, generation, Phase::Ready);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if wait_to_land(&app, generation, Landing::Outcome).await {
+            report.await;
+        }
+        drop(ticket);
+    });
+}
+
+/// [`report_in_order`] for a take kept at its stop: its kept card.
+pub(crate) async fn keep_in_order(
+    app: &AppHandle,
+    generation: u64,
+    ticket: Option<Ticket>,
+    path: &std::path::Path,
+    kind: crate::recording::island::RecoveryKind,
+) {
+    kept_in_order(app, generation, ticket, path.to_owned(), kind, false).await;
+}
+
+/// [`keep_in_order`] when the mic sent only silence: the note, then the card.
+pub(crate) async fn keep_silent_in_order(
+    app: &AppHandle,
+    generation: u64,
+    ticket: Option<Ticket>,
+    path: &std::path::Path,
+    kind: crate::recording::island::RecoveryKind,
+) {
+    kept_in_order(app, generation, ticket, path.to_owned(), kind, true).await;
+}
+
+async fn kept_in_order(
+    app: &AppHandle,
+    generation: u64,
+    ticket: Option<Ticket>,
+    path: PathBuf,
+    kind: crate::recording::island::RecoveryKind,
+    mic_silent: bool,
+) {
+    let kept = app.clone();
+    report_in_order(app, generation, ticket, async move {
+        if mic_silent {
+            let note = crate::outcome::Outcome::Note(crate::outcome::Note::MicSilent);
+            crate::outcome::present(&kept, crate::outcome::Scope::take(generation), note);
+        }
+        crate::recording::kept::handoff(&kept, generation, &path, kind).await;
+    })
+    .await;
+}
+
+/// The take's window left the front at the paste itself: its text is held for
+/// Paste here, nothing was pasted or copied.
+pub(crate) fn hold_at_paste(app: &AppHandle, generation: u64, text: String, reason: HeldReason) {
+    hold(app, generation, text);
+    let held = crate::outcome::Outcome::Held(crate::outcome::Held { reason });
+    crate::outcome::present(app, crate::outcome::Scope::take(generation), held);
+}
+
 /// Why this take's text must be held instead of pasted, if it must.
 pub(crate) fn held_reason(generation: u64, pasting: bool) -> Option<HeldReason> {
     match destination_verdict(generation) {
@@ -765,11 +1000,38 @@ pub(crate) fn language(take: TakeId) -> Option<LanguageResolution> {
 
 /// The audio a waiting or transcribing take owns, deleted if it is cancelled.
 pub(crate) fn set_audio(generation: u64, path: PathBuf) {
+    let audio_ms = wav_ms(&path);
     with_record(generation, |r| {
         if r.alive() {
             r.audio = Some(path);
+            r.audio_ms = audio_ms;
         }
     });
+}
+
+/// How long a PCM WAV is, from its header's format and the file's length.
+fn wav_ms(path: &std::path::Path) -> u64 {
+    use std::io::Read;
+    let mut header = [0u8; 44];
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return 0;
+    };
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return 0;
+    };
+    if file.read_exact(&mut header).is_err() {
+        return 0;
+    }
+    let field = |at: usize, width: usize| {
+        header[at..at + width]
+            .iter()
+            .rev()
+            .fold(0u64, |value, byte| (value << 8) | u64::from(*byte))
+    };
+    let bytes_per_second = field(24, 4) * field(22, 2) * field(34, 2) / 8;
+    (len.saturating_sub(44) * 1000)
+        .checked_div(bytes_per_second)
+        .unwrap_or(0)
 }
 
 /// Track a take's transcription task on its own record. A take that is no
@@ -869,6 +1131,14 @@ fn escape_target_at(
 #[cfg(test)]
 pub(crate) fn has_unfinished(state: &AppState) -> bool {
     queue().unfinished(state.take_owner) > 0
+}
+
+/// A take older than the newest one is still finishing (the newest was
+/// cancelled or ended first): Esc stays bound, the pill stays up and a kept
+/// retry waits. Never true for a lone take, so the shipped limit is unchanged.
+pub(crate) fn older_unfinished(state: &AppState) -> bool {
+    let current = crate::commands::audio::current_recording_generation();
+    queue().older_unfinished(state.take_owner, current)
 }
 
 /// A take may hide the pill only when it is the newest take and no other take

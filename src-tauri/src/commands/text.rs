@@ -108,22 +108,33 @@ pub async fn insert_text(app: tauri::AppHandle, text: String) -> Result<(), Stri
         .map(|_| ())
 }
 
+/// What became of a dictation's text at the insertion itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Inserted {
+    Posted,
+    /// Left on the clipboard (the Copied card).
+    Copied,
+    /// An older take's window was not in front at the last check: nothing was
+    /// pasted or copied, the text is the caller's to hold.
+    Held(crate::recording::queue::HeldReason),
+}
+
 /// True when the paste was posted, false when the text was left on the clipboard.
 pub(crate) async fn insert_text_posted(
     app: tauri::AppHandle,
     text: String,
 ) -> Result<bool, String> {
-    insert_text_with_generation(app, text, None, false).await
+    insert_text_with_generation(app, text, None, false)
+        .await
+        .map(|inserted| inserted == Inserted::Posted)
 }
 
-/// True when the paste was posted, false when the text was left on the
-/// clipboard (the Copied card).
 pub(crate) async fn insert_dictation_text(
     app: tauri::AppHandle,
     text: String,
     generation: u64,
     polished: bool,
-) -> Result<bool, String> {
+) -> Result<Inserted, String> {
     let result = insert_text_with_generation(app.clone(), text, Some(generation), polished).await;
     if result.is_err() {
         // A permission outcome already owns its 2.5 s timeout. Other errors
@@ -138,7 +149,7 @@ async fn insert_text_with_generation(
     text: String,
     generation: Option<u64>,
     polished: bool,
-) -> Result<bool, String> {
+) -> Result<Inserted, String> {
     // Check if already inserting text
     if IS_INSERTING.swap(true, Ordering::SeqCst) {
         log::warn!("Text insertion already in progress, skipping duplicate request");
@@ -188,15 +199,29 @@ async fn insert_text_with_generation(
             )
         };
         if let Some(generation) = generation {
+            // The paste boundary: a cancel or a window change up to here still wins.
+            use crate::recording::queue::Commit;
+            match crate::recording::queue::commit_delivery(generation) {
+                Commit::Paste => {}
+                Commit::Hold(reason) => return Ok(Err(reason)),
+                Commit::Cancelled | Commit::Rejudge => {
+                    return Err("Dictation discarded".to_string())
+                }
+            }
             let state = outcome_app_for_commit.state::<crate::AppState>();
             crate::commands::audio::persist_if_current(&state, generation, commit)
                 .ok_or_else(|| "Dictation discarded".to_string())?
+                .map(Ok)
         } else {
-            commit()
+            commit().map(Ok)
         }
     })
     .await
     .map_err(|e| format!("Task failed: {}", e))??;
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(reason) => return Ok(Inserted::Held(reason)),
+    };
     crate::outcome::present(
         &outcome_app,
         generation.map_or(crate::outcome::Scope::Session, crate::outcome::Scope::take),
@@ -209,7 +234,11 @@ async fn insert_text_with_generation(
     if outcome == PasteOutcome::NoPermission {
         return Err("No accessibility permission - text copied to clipboard. Please paste manually or grant accessibility permission.".to_string());
     }
-    Ok(outcome == PasteOutcome::Pasted)
+    Ok(if outcome == PasteOutcome::Pasted {
+        Inserted::Posted
+    } else {
+        Inserted::Copied
+    })
 }
 
 /// Copy plain text to the system clipboard without attempting to paste

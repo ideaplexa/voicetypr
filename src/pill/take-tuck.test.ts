@@ -69,3 +69,13 @@ it("shows an older take's notes, one card per take", async () => {
   expect(card('polish_skipped:1')?.hidden).toBe(false);
   expect(card('polish_skipped:2')?.hidden).toBe(false);
 });
+
+it('keeps an older take on the capsule when the newest take is cancelled, then rests when it finishes', async () => {
+  h = pillHarness(); await h.settle(0);
+  await recording(2);
+  h.emit('take-queue', { takes: [take(1, 'transcribing', 'Slack')] }); await h.settle(50);
+  state('idle', 2); await h.settle(400);
+  expect(h.get('.pill-root').dataset.state).toBe('transcribing');
+  h.emit('take-queue', { takes: [] }); await h.settle(400);
+  expect(h.get('.pill-root').dataset.state).toBe('idle');
+});

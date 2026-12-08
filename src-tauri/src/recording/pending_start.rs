@@ -161,10 +161,12 @@ impl StartRequests {
         setup: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
         let mut requests = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        // A take still finishing after the newest was cancelled lands first.
         if !matches!(
             state.get_current_state(),
             RecordingState::Idle | RecordingState::Error
-        ) {
+        ) || crate::recording::queue::older_unfinished(state)
+        {
             return Err("Dictation is busy".into());
         }
         let retry = setup()?;

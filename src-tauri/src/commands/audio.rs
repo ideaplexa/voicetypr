@@ -4,6 +4,7 @@ use crate::recording::island::{
     self, plan_translation_failure, polish_was_guarded, recovery_for_failure,
     validate_recording_license, DesktopWritingSuccessPlan, Note, PolishReason, RecoveryKind,
 };
+use crate::recording::queue::{keep_in_order, keep_silent_in_order};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
@@ -5110,7 +5111,7 @@ mod start_cleanup;
 #[path = "audio_start_tests.rs"]
 mod start_command_tests;
 #[path = "audio_start_pill.rs"]
-mod start_pill;
+pub(crate) mod start_pill;
 #[path = "audio_start_prefetch.rs"]
 mod start_prefetch;
 #[cfg(test)]
@@ -5879,13 +5880,8 @@ pub(crate) async fn stop_take(
             ) {
                 let _ = std::fs::remove_file(path);
             } else {
-                crate::recording::kept::handoff(
-                    &app,
-                    task_generation,
-                    &path,
-                    RecoveryKind::Integrity,
-                )
-                .await;
+                let kind = RecoveryKind::Integrity;
+                keep_in_order(&app, task_generation, ticket, &path, kind).await;
             }
         }
         start_cleanup::update_state(&app, task_generation, RecordingState::Idle, None);
@@ -5953,17 +5949,12 @@ pub(crate) async fn stop_take(
         if meta.len() <= 44 {
             dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Empty;
 
-            crate::recording::kept::handoff(
-                &app,
-                task_generation,
-                &audio_path,
-                if mic_dropped {
-                    RecoveryKind::MicDroppedEmpty
-                } else {
-                    RecoveryKind::NoSpeech
-                },
-            )
-            .await;
+            let kind = if mic_dropped {
+                RecoveryKind::MicDroppedEmpty
+            } else {
+                RecoveryKind::NoSpeech
+            };
+            keep_in_order(&app, task_generation, ticket, &audio_path, kind).await;
             // Frontend will hide pill after showing feedback
             update_recording_state_for(
                 &app,
@@ -6009,13 +6000,8 @@ pub(crate) async fn stop_take(
             log::info!(
                 "Skipping speech engine: capture below calibrated no-speech floor (no sustained speech, negligible energy)"
             );
-            crate::recording::kept::handoff(
-                &app,
-                task_generation,
-                &audio_path,
-                RecoveryKind::NoSpeech,
-            )
-            .await;
+            let kind = RecoveryKind::NoSpeech;
+            keep_in_order(&app, task_generation, ticket, &audio_path, kind).await;
             update_recording_state_for(
                 &app,
                 Some(TakeId::new(task_generation)),
@@ -6030,22 +6016,12 @@ pub(crate) async fn stop_take(
         speech_evidence_attempt.set_outcome(SpeechEvidenceOutcome::SkippedNoInput);
         dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Empty;
         log::info!("Skipping speech engine: capture contained only exact digital zero samples");
-        crate::outcome::present(
-            &app,
-            crate::outcome::Scope::take(task_generation),
-            crate::outcome::Outcome::Note(Note::MicSilent),
-        );
-        crate::recording::kept::handoff(
-            &app,
-            task_generation,
-            &audio_path,
-            if mic_dropped {
-                RecoveryKind::MicDroppedEmpty
-            } else {
-                RecoveryKind::NoSpeech
-            },
-        )
-        .await;
+        let kind = if mic_dropped {
+            RecoveryKind::MicDroppedEmpty
+        } else {
+            RecoveryKind::NoSpeech
+        };
+        keep_silent_in_order(&app, task_generation, ticket, &audio_path, kind).await;
         update_recording_state_for(
             &app,
             Some(TakeId::new(task_generation)),
@@ -6061,13 +6037,8 @@ pub(crate) async fn stop_take(
         Ok(config) => config,
         Err(_) => {
             dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Failed;
-            crate::recording::kept::handoff(
-                &app,
-                task_generation,
-                &audio_path,
-                RecoveryKind::Integrity,
-            )
-            .await;
+            let kind = RecoveryKind::Integrity;
+            keep_in_order(&app, task_generation, ticket, &audio_path, kind).await;
             update_recording_state_for(
                 &app,
                 Some(TakeId::new(task_generation)),
@@ -7373,13 +7344,19 @@ pub(crate) async fn stop_take(
                         };
                         let insertion_start = Instant::now();
                         match insert_future.await {
-                            Ok(true) => {
+                            Ok(crate::commands::text::Inserted::Held(reason)) => {
+                                crate::recording::queue::hold_at_paste(&app_for_process, task_generation, final_text.clone(), reason);
+                                delivery_journey.mark_succeeded();
+                                dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Delivered;
+                                dictation_telemetry.facts.paste = crate::product_analytics::DictationPaste::Skipped;
+                            }
+                            Ok(crate::commands::text::Inserted::Posted) => {
                                 delivery_journey.mark_succeeded();
                                 dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Delivered;
                                 dictation_telemetry.facts.paste = crate::product_analytics::DictationPaste::Succeeded;
                                 log::debug!("Paste posted at cursor");
                             }
-                            Ok(false) => {
+                            Ok(crate::commands::text::Inserted::Copied) => {
                                 delivery_journey.mark_succeeded();
                                 dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Delivered;
                                 dictation_telemetry.facts.paste = crate::product_analytics::DictationPaste::Failed;

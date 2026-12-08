@@ -480,6 +480,63 @@ pub(super) fn expire() {
         .expire(Instant::now());
 }
 
+/// A waiting take's audio in this index, so a quit or a crash leaves it
+/// recoverable as a kept card on the next launch (design note (a)). The audio
+/// stays where the take reads it; dropping this takes the entry out again.
+pub(crate) struct WaitingAudio(PathBuf);
+
+impl WaitingAudio {
+    /// `audio` must be an app-owned capture; the entry names only its id.
+    pub(crate) fn index(data: &Path, audio: &Path) -> Option<Self> {
+        let dir = data.join(DIRECTORY);
+        let id = audio.parent()?.file_name()?.to_str()?.to_owned();
+        if std::fs::symlink_metadata(&dir).is_ok_and(|m| !m.is_dir() || alias(&m)) {
+            return None;
+        }
+        std::fs::create_dir_all(&dir).ok()?;
+        if capture_source(&dir, &id)? != audio {
+            return None;
+        }
+        let disk = DiskClip::new(&dir, &id);
+        let entry = Entry::new(
+            disk.expires_at_ms,
+            Recovery {
+                generation: u64::MAX,
+                id: id.clone(),
+                kind: RecoveryKind::Unknown,
+                engine_short: "Unknown".into(),
+                alt_engine_short: None,
+                alt_engine_id: None,
+                expires_in_ms: TTL_MS,
+                retry_ready: true,
+                retry_failed: false,
+            },
+            None,
+            Some(id),
+        );
+        // Audio first, then its name, then the synced index, as every clip.
+        durable::sync_file(audio).ok()?;
+        durable::sync_parent(audio).ok()?;
+        durable::sync_parent(audio.parent()?).ok()?;
+        let mut file = tempfile::Builder::new()
+            .prefix(".index-")
+            .tempfile_in(&dir)
+            .ok()?;
+        serde_json::to_writer(&mut file, &entry).ok()?;
+        file.flush().ok()?;
+        durable::replace_index(file, &disk.index).ok()?;
+        Some(Self(disk.index))
+    }
+}
+
+impl Drop for WaitingAudio {
+    fn drop(&mut self) {
+        if std::fs::remove_file(&self.0).is_ok() {
+            let _ = durable::sync_parent(&self.0);
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "kept_persistent_tests.rs"]
 mod tests;

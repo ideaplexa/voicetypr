@@ -396,7 +396,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
 
   };
   const foldStart = () => { if (startTimer !== undefined) deps.clearTimeout(startTimer); startTimer = deps.setTimeout(() => { startTimer = undefined; if (!pick) machine.foldStart(); sync(); }, 800); };
-  const rest = () => { endTake(); stack.dropLive(); pick = undefined; timers(); machine.rest(); cancelPending = stopPending = false; sync(); };
+  const rest = () => { endTake(); stack.dropLive(); pick = undefined; timers(); machine.rest(); cancelPending = stopPending = false; sync(); followQueue(performance.now()); };
   const flash = (kind: 'too_short' | 'nospeech' | 'error', message = '') => {
     endTake(); machine.pending = false; stack.dropLive();
     if (machine.state === kind && machine.error === message) return;
@@ -461,16 +461,21 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
   /** With no take on the mic the capsule shows the oldest unfinished take; one take alone is today's capsule. */
   const followQueue = (now: number) => {
     const oldest = machine.recording ? undefined : takes.layout(undefined).capsule;
+    // The newest take ended first (cancelled): an older take still finishing takes the capsule back from rest.
+    const older = oldest !== undefined && oldest.generation < machine.takeGeneration;
     // The last take left after a queue keeps following its own phase until its events take over again.
-    if (oldest && machine.processing && (takes.unfinished > 1 || queueFace !== undefined)) {
+    if (oldest && (machine.processing || older && machine.state === 'rest') && (takes.unfinished > 1 || queueFace !== undefined || older)) {
       const state = oldest.phase === 'polishing' ? 'polishing' : 'transcribing';
       if (machine.state !== state) { machine.work(state, now); sync(); }
     }
-    if (oldest && takes.unfinished > 1 && machine.processing) {
+    if (oldest && (takes.unfinished > 1 || older) && machine.processing) {
       if (queueFace !== oldest.generation) { queueFace = oldest.generation; appIcon.set(oldest.app.name, oldest.app.icon_key, deps.icon); }
     } else if (queueFace !== undefined) {
+      const followed = queueFace;
       queueFace = undefined;
       appIcon.set(machine.context.app.name, machine.context.app.icon_key, deps.icon);
+      // That older take finished and no newer take's events will rest the capsule.
+      if (!oldest && machine.processing && followed < machine.takeGeneration) rest();
     }
   };
   /** An older take's card is tucked while the mic is on: the take keeps a Not pasted row until the mic stops (frames 20, 21, 23). */
