@@ -56,6 +56,10 @@ fn handle_toggle_mode(app: &tauri::AppHandle, app_state: &AppState, event_state:
         log::info!("Toggle: Cancelled a start that was still validating");
         return;
     }
+    if super::deferred_start::cancel() {
+        log::info!("Toggle: Cancelled a start that was waiting for the mic");
+        return;
+    }
     // Commit and cancellation are serialized; a just-committed request is now
     // Starting and must receive the normal queued stop, not another start.
     let (generation, current_state) = app_state.pending_start.current_take(app_state);
@@ -125,9 +129,17 @@ fn spawn_toggle_start(app: &tauri::AppHandle, after_mic: bool) {
     log::info!("Toggle: Starting recording via hotkey");
     let app_handle = app.clone();
     let permit = super::secure_input::StartPermit::capture(app);
+    let deferred = after_mic.then(super::deferred_start::defer);
     tauri::async_runtime::spawn(async move {
-        if after_mic && !mic_freed(&app_handle).await {
-            return;
+        if let Some(id) = deferred {
+            let freed = mic_freed(&app_handle).await;
+            if !super::deferred_start::claim(id) {
+                log::info!("Toggle: a later press cancelled the start waiting for the mic");
+                return;
+            }
+            if !freed {
+                return;
+            }
         }
         if !permit.is_current(&app_handle) {
             return;
