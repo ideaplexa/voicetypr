@@ -118,6 +118,8 @@ const PARAKEET_LANGUAGES: Record<string, readonly string[]> = {
   "parakeet-tdt-0.6b-v2": ["en"],
   "parakeet-unified-640ms": ["en"],
   "nemotron-multilingual-1120ms": ["en", "ar", "bg", "cs", "da", "de", "es", "et", "fi", "fr", "hi", "hr", "hu", "it", "ja", "ko", "nl", "no", "pl", "pt", "ro", "ru", "sk", "sv", "tr", "uk", "vi", "zh"],
+  "cohere-transcribe-2-nano-8bit": ["en", "fr", "de", "es", "it", "pt", "nl", "pl", "el", "ar", "ja", "zh", "vi", "ko"],
+  "cohere-transcribe-2-nano-full": ["en", "fr", "de", "es", "it", "pt", "nl", "pl", "el", "ar", "ja", "zh", "vi", "ko"],
 };
 
 export const demoModels: ModelInfo[] = [
