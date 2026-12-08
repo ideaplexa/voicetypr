@@ -237,7 +237,7 @@ async fn every_way_a_take_ends_takes_it_out_of_the_queue() {
     assert!(cancel(app.handle(), cancelled));
     assert!(state.is_take_cancelled(cancelled));
     for _ in 0..50 {
-        if queue().takes.get(&cancelled).is_none() {
+        if !queue().takes.contains_key(&cancelled) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
