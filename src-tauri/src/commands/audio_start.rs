@@ -117,13 +117,15 @@ pub(super) fn construct(
                     .unwrap_or(ProviderEngine::Remote),
             )
             .supports_streaming;
+            let tap = (setup.preview.tap || realtime) && supported;
             // Parakeet's live preview stream owns the one sidecar for the whole take,
             // so its shadow runs only without preview, on a tap of its own.
             let parakeet_shadow = setup.preview.spans_shadow
                 && !setup.preview.live
                 && config.current_engine == "parakeet"
-                && cfg!(target_os = "macos");
-            let tap = (setup.preview.tap || realtime || parakeet_shadow) && supported;
+                && cfg!(target_os = "macos")
+                && supported;
+            let tap = tap || parakeet_shadow;
             // Measurement only: rides on the take's tap, and only where the batch
             // pass is this machine's own engine transcribing.
             let spans_shadow = setup.preview.spans_shadow
