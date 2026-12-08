@@ -31,7 +31,43 @@ function Require-File($Path) {
         exit 1
     }
 }
+
+# cmake-rs drops every /O flag from CMAKE_<LANG>_FLAGS_RELEASE under the Visual Studio
+# generator, which left whisper.cpp at /Od without NDEBUG (MOI-1322). whisper-rs-sys
+# forwards CMAKE_* from the environment, but does not rerun its build script when they
+# change, so its old builds are removed before building.
+function Set-WhisperReleaseFlags {
+    $env:CMAKE_C_FLAGS_RELEASE = "/O2 /Ob2 /DNDEBUG"
+    $env:CMAKE_CXX_FLAGS_RELEASE = "/O2 /Ob2 /DNDEBUG"
+}
+
+function Remove-StaleWhisperBuilds([string[]]$ProfileDirs) {
+    foreach ($profileDir in $ProfileDirs) {
+        foreach ($sub in "build", ".fingerprint") {
+            Get-ChildItem (Join-Path $profileDir $sub) -Directory -Filter "whisper-rs-sys-*" -Force -ErrorAction SilentlyContinue |
+                Remove-Item -Recurse -Force
+        }
+    }
+}
+
+function Assert-WhisperReleaseFlags([string[]]$BuildDirs) {
+    $git = Get-Command git -ErrorAction SilentlyContinue
+    $bash = @(
+        (Join-Path $env:ProgramFiles "Git\bin\bash.exe"),
+        $(if ($git) { Join-Path (Split-Path (Split-Path $git.Source)) "bin\bash.exe" })
+    ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    if (-not $bash) { throw "Git for Windows bash.exe not found; it runs scripts/check-whisper-release-flags.sh" }
+    $dirs = @($BuildDirs | ForEach-Object {
+        if (-not (Test-Path $_)) { throw "Build directory not found: $_" }
+        (Resolve-Path $_).Path.Replace('\', '/')
+    })
+    $check = (Join-Path $PSScriptRoot "check-whisper-release-flags.sh").Replace('\', '/')
+    & $bash $check @dirs
+    if ($LASTEXITCODE -ne 0) { throw "whisper.cpp was not built with /O2 and NDEBUG" }
+}
+
 function Assert-ReleaseArtifacts($Installer, $MainExe, $MapPath) {
+    Assert-WhisperReleaseFlags $WhisperBuildDirs
     Require-File $Installer
     Require-File $MainExe
     Require-File $MapPath
@@ -109,6 +145,14 @@ if ([string]::IsNullOrWhiteSpace($AppTargetDir)) {
 $MainExe = Join-Path $AppTargetDir "$WindowsTarget\release\voicetypr.exe"
 $MapPath = Join-Path ([IO.Path]::GetFullPath($AppTargetDir)) "voicetypr.map"
 $InstallerDir = Join-Path $AppTargetDir "$WindowsTarget\release\bundle\nsis"
+$SidecarTargetDir = $env:CARGO_TARGET_DIR
+if ([string]::IsNullOrWhiteSpace($SidecarTargetDir)) {
+    $SidecarTargetDir = "sidecar\whisper-vulkan\target"
+}
+$WhisperBuildDirs = @(
+    (Join-Path $AppTargetDir "$WindowsTarget\release\build"),
+    (Join-Path $SidecarTargetDir "$WindowsTarget\release\build")
+)
 
 
 if (-not $SkipBuild) {
@@ -139,9 +183,14 @@ if (-not $SkipBuild) {
     $env:GGML_AVX512_VBMI = "OFF"
     $env:GGML_AVX512_VNNI = "OFF"
     $env:GGML_AVX512_BF16 = "OFF"
+    Set-WhisperReleaseFlags
 
     cargo clean --manifest-path src-tauri\Cargo.toml
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    Remove-StaleWhisperBuilds @(
+        (Join-Path $AppTargetDir "release"), (Join-Path $AppTargetDir "$WindowsTarget\release"),
+        (Join-Path $SidecarTargetDir "release"), (Join-Path $SidecarTargetDir "$WindowsTarget\release")
+    )
 
     # App-local Visual C++ runtime: CRT + OpenMP DLLs from the Visual Studio redist
     # folder, bundled into the installer and copied beside voicetypr.exe by the
@@ -155,10 +204,6 @@ if (-not $SkipBuild) {
         exit 1
     }
     Write-Info "Building Whisper Vulkan sidecar (x86_64 only)..."
-    $SidecarTargetDir = $env:CARGO_TARGET_DIR
-    if ([string]::IsNullOrWhiteSpace($SidecarTargetDir)) {
-        $SidecarTargetDir = "sidecar\whisper-vulkan\target"
-    }
 
     $env:RUSTFLAGS = "-C target-feature=+crt-static"
     cargo build --manifest-path sidecar\whisper-vulkan\Cargo.toml --release --target $WindowsTarget
