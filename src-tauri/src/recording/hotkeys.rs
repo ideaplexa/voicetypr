@@ -46,6 +46,10 @@ fn handle_toggle_mode_from(
         return;
     }
 
+    if takes_back_waiting_start(app_state, claim) {
+        log::info!("Toggle: Cancelled a start that was waiting for the mic");
+        return;
+    }
     if claim == PressClaim::OtherRoute {
         log::debug!("Toggle: press already handled in the window");
         return;
@@ -64,10 +68,6 @@ fn handle_toggle_mode_from(
 
     if app_state.pending_start.cancel() {
         log::info!("Toggle: Cancelled a start that was still validating");
-        return;
-    }
-    if super::deferred_start::cancel() {
-        log::info!("Toggle: Cancelled a start that was waiting for the mic");
         return;
     }
     // Commit and cancellation are serialized; a just-committed request is now
@@ -162,18 +162,18 @@ fn spawn_toggle_start(
     log::info!("Toggle: Starting recording via hotkey");
     let app_handle = app.clone();
     let permit = super::secure_input::StartPermit::capture(app);
-    let deferred = after_mic.then(super::deferred_start::defer);
+    let deferred = after_mic.then(|| super::deferred_start::defer(app));
     tauri::async_runtime::spawn(async move {
-        if let Some(id) = deferred {
-            let freed = mic_freed(&app_handle).await;
-            if !super::deferred_start::claim(id) {
-                log::info!("Toggle: a later press cancelled the start waiting for the mic");
-                return;
+        let _handover = match deferred {
+            Some(id) => {
+                let freed = mic_freed(&app_handle);
+                match super::deferred_start::wait_for_mic(&app_handle, id, freed).await {
+                    Some(handover) => Some(handover),
+                    None => return,
+                }
             }
-            if !freed {
-                return;
-            }
-        }
+            None => None,
+        };
         if !permit.is_current(&app_handle) {
             return;
         }
@@ -187,6 +187,12 @@ fn spawn_toggle_start(
             }
         }
     });
+}
+
+/// Any real press, a repeat inside the toggle window included, first takes
+/// back a start still waiting for the mic; the other route's copy never does.
+fn takes_back_waiting_start(app_state: &AppState, claim: PressClaim) -> bool {
+    claim != PressClaim::OtherRoute && app_state.pending_start.deferred().cancel()
 }
 
 /// A press while the mic stops is deferred until its stream drops, never lost.
@@ -1041,6 +1047,37 @@ mod tests {
                 PressClaim::Repeat
             );
         }
+    }
+
+    #[test]
+    fn a_repeat_inside_the_window_takes_back_a_start_waiting_for_the_mic() {
+        use super::{PressClaim, PressRoute};
+        let state = crate::AppState::new();
+        let start = std::time::Instant::now();
+        let mut last = None;
+        assert_eq!(
+            super::claim_toggle_at(&mut last, start, PressRoute::Hook),
+            PressClaim::Won
+        );
+        let waiting = state.pending_start.deferred().defer();
+        let repeat = super::claim_toggle_at(
+            &mut last,
+            start + std::time::Duration::from_millis(120),
+            PressRoute::Hook,
+        );
+        assert_eq!(repeat, PressClaim::Repeat);
+        assert!(super::takes_back_waiting_start(&state, repeat));
+        assert!(
+            !state.pending_start.deferred().claim(waiting),
+            "the mic never opens for the start the repeat took back"
+        );
+
+        let waiting = state.pending_start.deferred().defer();
+        assert!(!super::takes_back_waiting_start(
+            &state,
+            PressClaim::OtherRoute
+        ));
+        assert!(state.pending_start.deferred().claim(waiting));
     }
 
     #[test]

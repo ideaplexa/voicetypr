@@ -1,39 +1,134 @@
 //! A toggle start pressed while the mic is stopping waits for the mic to free.
-//! Until then the next toggle press cancels it, rather than queueing a second
-//! start, so the mic never opens against the user's last press.
+//! Until its start request is registered the next toggle press cancels it,
+//! rather than queueing a second start, so the mic never opens against the
+//! user's last press.
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Mutex, MutexGuard,
 };
+use tauri::{AppHandle, Manager};
 
-static WAITING: Mutex<Option<u64>> = Mutex::new(None);
-
-fn waiting() -> MutexGuard<'static, Option<u64>> {
-    WAITING.lock().unwrap_or_else(|e| e.into_inner())
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slot {
+    Waiting(u64),
+    /// The mic freed; the start is on its way to register its request.
+    Handing(u64),
+    /// A press cancelled the start while it was handing over.
+    Cancelled(u64),
 }
 
-/// A start now waits for the mic. At most one waits; a newer one replaces it.
-pub(crate) fn defer() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    *waiting() = Some(id);
-    id
-}
+/// The one start waiting for the mic, kept beside the start requests so the
+/// handover to a registered request is serialized with a press's cancel.
+#[derive(Default)]
+pub(crate) struct DeferredStart(Mutex<Option<Slot>>);
 
-/// A toggle press while a start waits: that start is cancelled. True if one was.
-pub(crate) fn cancel() -> bool {
-    waiting().take().is_some()
-}
-
-/// The wait is over: true if this start may go on (no press cancelled it).
-pub(crate) fn claim(id: u64) -> bool {
-    let mut waiting = waiting();
-    if *waiting == Some(id) {
-        *waiting = None;
-        true
-    } else {
-        false
+impl DeferredStart {
+    fn slot(&self) -> MutexGuard<'_, Option<Slot>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    /// A start now waits for the mic. At most one waits; a newer one replaces it.
+    pub(crate) fn defer(&self) -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        *self.slot() = Some(Slot::Waiting(id));
+        id
+    }
+
+    /// A toggle press while a start waits or hands over: that start is
+    /// cancelled. True if one was.
+    pub(crate) fn cancel(&self) -> bool {
+        let mut slot = self.slot();
+        match *slot {
+            Some(Slot::Waiting(_)) => {
+                *slot = None;
+                true
+            }
+            Some(Slot::Handing(id)) => {
+                *slot = Some(Slot::Cancelled(id));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The wait is over: true if this start may go on (no press cancelled it).
+    pub(crate) fn claim(&self, id: u64) -> bool {
+        let mut slot = self.slot();
+        if *slot == Some(Slot::Waiting(id)) {
+            *slot = Some(Slot::Handing(id));
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Called in the start-request lock as a request registers: false when a
+    /// press cancelled the start that is handing over, so it never registers.
+    pub(crate) fn hand_over(&self) -> bool {
+        let mut slot = self.slot();
+        match *slot {
+            Some(Slot::Handing(_)) => {
+                *slot = None;
+                true
+            }
+            Some(Slot::Cancelled(_)) => {
+                *slot = None;
+                false
+            }
+            _ => true,
+        }
+    }
+
+    fn forget(&self, id: u64) {
+        let mut slot = self.slot();
+        if matches!(*slot, Some(Slot::Handing(held) | Slot::Cancelled(held)) if held == id) {
+            *slot = None;
+        }
+    }
+}
+
+fn deferred(app: &AppHandle) -> &DeferredStart {
+    app.state::<crate::AppState>()
+        .inner()
+        .pending_start
+        .deferred()
+}
+
+/// A start pressed while the mic stops: it waits, cancellable by the next press.
+pub(crate) fn defer(app: &AppHandle) -> u64 {
+    deferred(app).defer()
+}
+
+/// Held by a start that left the wait until it is over, registered or not.
+pub(crate) struct Handover {
+    app: AppHandle,
+    id: u64,
+}
+
+impl Drop for Handover {
+    fn drop(&mut self) {
+        deferred(&self.app).forget(self.id);
+    }
+}
+
+/// Wait for the mic to free: the start goes on only if it freed and no press
+/// cancelled the start. Hold the handover until the start is over.
+pub(crate) async fn wait_for_mic(
+    app: &AppHandle,
+    id: u64,
+    freed: impl std::future::Future<Output = bool>,
+) -> Option<Handover> {
+    let freed = freed.await;
+    if !deferred(app).claim(id) {
+        log::info!("Toggle: a later press cancelled the start waiting for the mic");
+        return None;
+    }
+    let handover = Handover {
+        app: app.clone(),
+        id,
+    };
+    freed.then_some(handover)
 }
 
 #[cfg(test)]
@@ -42,14 +137,19 @@ mod tests {
 
     #[test]
     fn a_second_toggle_cancels_a_start_still_waiting_for_the_mic() {
-        let first = defer();
-        assert!(cancel(), "the second press finds the waiting start");
+        let deferred = DeferredStart::default();
+        let first = deferred.defer();
         assert!(
-            !claim(first),
+            deferred.cancel(),
+            "the second press finds the waiting start"
+        );
+        assert!(
+            !deferred.claim(first),
             "once the mic frees, the cancelled start stays cancelled"
         );
-        let next = defer();
-        assert!(claim(next), "an uncancelled start goes on");
-        assert!(!cancel(), "nothing waits after it went on");
+        let next = deferred.defer();
+        assert!(deferred.claim(next), "an uncancelled start goes on");
+        assert!(deferred.hand_over(), "and registers its request");
+        assert!(!deferred.cancel(), "nothing waits after it went on");
     }
 }

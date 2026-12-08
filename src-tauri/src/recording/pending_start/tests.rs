@@ -301,3 +301,26 @@ fn a_window_stop_has_no_target_without_a_start_or_take() {
     let state = AppState::new();
     assert!(state.pending_start.stop_target(&state).is_none());
 }
+
+#[test]
+fn a_press_while_a_waiting_start_hands_over_keeps_the_mic_shut() {
+    let state = AppState::new();
+    let deferred = state.pending_start.deferred();
+    let id = deferred.defer();
+    assert!(deferred.claim(id), "the mic freed");
+    assert!(deferred.cancel(), "the press takes the start back");
+    assert!(claim(&state).is_none(), "the start never registers");
+    assert!(claim(&state).is_some(), "the next start is not refused");
+}
+
+#[test]
+fn a_press_after_a_waiting_start_registered_cancels_its_request() {
+    let state = AppState::new();
+    let deferred = state.pending_start.deferred();
+    let id = deferred.defer();
+    assert!(deferred.claim(id));
+    let request = claim(&state).expect("the start registers its request");
+    assert!(!deferred.cancel(), "nothing waits any more");
+    assert!(state.pending_start.cancel(), "the press finds the request");
+    assert!(request.commit(|| ()).is_none(), "the mic never opens");
+}
