@@ -139,6 +139,9 @@ describe("ModelsSection: a language the selected model can't do", () => {
     const picker = await screen.findByTestId("language-selection");
     expect(picker).toHaveTextContent("every language");
     expect(screen.queryByText("English only")).not.toBeInTheDocument();
+    expect(screen.getByText("English only. Another language switches the model.")).toBeInTheDocument();
+    // The list's subtitle follows the model's languages.
+    expect(screen.getByText(/^English only · /)).toBeInTheDocument();
     await userEvent.click(picker);
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("set_speech_language", { language: "de" }));
     expect(mocks.updateSettings).not.toHaveBeenCalledWith({ speech_language: "de" });

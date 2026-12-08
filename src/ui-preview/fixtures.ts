@@ -112,6 +112,13 @@ export const demoDownloadProgress = {
   phase: "downloading",
 };
 
+const PARAKEET_LANGUAGES: Record<string, readonly string[]> = {
+  "parakeet-tdt-0.6b-v3": ["en", "es", "fr", "de", "bg", "hr", "cs", "da", "nl", "et", "fi", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "sv", "ru", "uk"],
+  "parakeet-tdt-0.6b-v2": ["en"],
+  "parakeet-unified-640ms": ["en"],
+  "nemotron-multilingual-1120ms": ["en", "ar", "bg", "cs", "da", "de", "es", "et", "fi", "fr", "hi", "hr", "hu", "it", "ja", "ko", "nl", "no", "pl", "pt", "ro", "ru", "sk", "sv", "tr", "uk", "vi", "zh"],
+};
+
 export const demoModels: ModelInfo[] = [
   ...([
     ["parakeet-tdt-0.6b-v3", "Parakeet V3", "parakeet", true, true, 500_000_000, 9, 9],
@@ -135,6 +142,8 @@ export const demoModels: ModelInfo[] = [
     sha256: "",
     speed_score,
     accuracy_score,
+    // As the Parakeet catalog lists them (parakeet/models.rs); Whisper sends none.
+    ...(engine === "parakeet" ? { supported_languages: [...PARAKEET_LANGUAGES[name]] } : {}),
   })),
   ...(["soniox", "deepgram", "openai", "groq", "cohere"] as const).map((engine): ModelInfo => ({
     name: engine,

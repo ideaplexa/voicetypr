@@ -117,7 +117,11 @@ export function ModelOptions({
       <OptionRow
         title="Language"
         description={
-          isEnglishOnlyModel ? "This model speaks English only." : "What you'll speak with this model"
+          isEnglishOnlyModel
+            ? offersEveryLanguage
+              ? "English only. Another language switches the model."
+              : "This model speaks English only."
+            : "What you'll speak with this model"
         }
         control={
           isEnglishOnlyModel && !languageNotice && !offersEveryLanguage ? (
