@@ -119,7 +119,9 @@ pub(crate) async fn paste_outside_take(
     app: tauri::AppHandle,
     text: String,
 ) -> Result<bool, String> {
-    insert_text_with_generation(app, text, None, false, SendRequest::Never).await
+    insert_text_with_generation(app, text, None, false, SendRequest::Never)
+        .await
+        .map(|inserted| inserted == Inserted::Posted)
 }
 
 /// What became of a dictation's text at the insertion itself.
