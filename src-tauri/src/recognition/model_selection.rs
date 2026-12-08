@@ -352,16 +352,36 @@ async fn pick_best_whisper_model(
 }
 
 /// This machine, for the router.
+/// The GPU sidecar has run Whisper on this PC and acceleration is not set to CPU.
+/// Until then Whisper counts as running on the CPU, where Turbo can't keep up.
+async fn gpu_proven(app: &tauri::AppHandle) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        if crate::transcription::engines::transcription_acceleration_mode(app).await == "cpu" {
+            return false;
+        }
+        match app.try_state::<whisper::gpu_sidecar::GpuSidecarClient>() {
+            Some(client) => client.status().await.gpu_available == Some(true),
+            None => false,
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+        false
+    }
+}
+
 async fn current_machine(app: &tauri::AppHandle) -> super::router::Machine {
     use super::router::{Gpu, Machine};
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => Machine::MacAppleSilicon,
         ("macos", _) => Machine::MacIntel,
         ("windows", "x86_64") => Machine::WindowsX64 {
-            gpu: if should_prefer_cpu_whisper_models(app).await {
-                Gpu::None
-            } else {
+            gpu: if gpu_proven(app).await {
                 Gpu::Usable
+            } else {
+                Gpu::None
             },
             parakeet_cpu: crate::onnx_runtime::require_cpu().is_ok(),
         },
@@ -389,14 +409,12 @@ async fn downloaded_local_models(
     }
     if whisper_available {
         if let Some(manager) = app.try_state::<AsyncRwLock<whisper::manager::WhisperManager>>() {
+            let manager = manager.read().await;
             downloaded.extend(
                 manager
-                    .read()
-                    .await
                     .get_models_status()
-                    .into_iter()
-                    .filter(|(_, info)| info.downloaded)
-                    .map(|(name, _)| name),
+                    .into_keys()
+                    .filter(|name| manager.get_model_path(name).is_some_and(|p| p.exists())),
             );
         }
     }
@@ -463,15 +481,15 @@ pub async fn auto_select_model_if_needed(
         availability.whisper_available,
     )
     .await;
-    let mut selection: Option<(String, String)> = route_with(
-        app,
+    let spoken = crate::commands::settings::normalize_spoken_languages(
+        settings.spoken_languages.clone(),
         &settings.speech_language,
-        &settings.spoken_languages,
-        &downloaded,
-    )
-    .await
-    .ready
-    .map(|choice| (choice.engine.to_string(), choice.model.to_string()));
+    );
+    let mut selection: Option<(String, String)> =
+        route_with(app, &settings.speech_language, &spoken, &downloaded)
+            .await
+            .ready
+            .map(|choice| (choice.engine.to_string(), choice.model.to_string()));
 
     if selection.is_none() && availability.parakeet_available {
         if let Some(parakeet_manager) = app.try_state::<parakeet::ParakeetManager>() {

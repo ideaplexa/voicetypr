@@ -17,6 +17,7 @@ export type RouteReason =
   | "covers_all_your_languages"
   | "more_accurate_on_short_takes"
   | "already_downloaded"
+  | "too_slow_here"
   | "alternative";
 
 export interface SwitchSource {
@@ -42,6 +43,7 @@ const REASONS: Record<RouteReason, (language: string) => string> = {
   covers_all_your_languages: () => "It covers every language you speak.",
   more_accurate_on_short_takes: (language) => `It is more accurate on short ${language} dictations.`,
   already_downloaded: (language) => `It is the best downloaded model for ${language}.`,
+  too_slow_here: () => "It is too slow on this computer.",
   alternative: (language) => `It does ${language}.`,
 };
 
@@ -68,7 +70,7 @@ export function useEngineSwitch() {
     setChange(value);
   }, []);
   const reload = useCallback(() => {
-    const started = version.current;
+    const started = ++version.current;
     invoke<EngineSwitch | null>("get_engine_switch")
       .then((value) => {
         if (version.current === started) setChange(value ?? null);

@@ -115,7 +115,7 @@ export function ModelOptions({
       {spokenLanguages && onSpokenLanguagesChange ? (
         <OptionRow
           title="Languages you speak"
-          description="Offered under Language. Picking one switches to a model that does it"
+          description="Offered under Language. If this model can't do one you pick, a downloaded model that can takes over"
           control={
             <SpokenLanguagesSelection
               className="h-auto w-auto min-w-[100px] rounded-[10px] px-2.5 py-2 text-[13px] leading-[normal]"

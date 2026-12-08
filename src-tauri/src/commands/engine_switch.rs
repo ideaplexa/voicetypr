@@ -81,80 +81,95 @@ async fn source(app: &AppHandle, engine: &str, model: &str) -> Source {
     }
 }
 
-/// Forgets the last switch: any later model change makes its notice and Undo stale.
+/// Forgets the last switch: any later model or source change makes its notice and Undo stale.
 pub(crate) fn forget() {
-    *last_switch() = None;
+    remember(None);
+}
+
+/// Called by the settings save once a model change is stored, under its lock.
+pub(crate) fn remember(switch: Option<EngineSwitch>) {
+    *last_switch() = switch;
 }
 
 /// Saves the dictation language. When the selected local model can't do it and a
 /// downloaded one can, selects that one in the same save and returns what changed
-/// and why. A source the user selects meanwhile is never overwritten.
+/// and why. A model or source the user selects meanwhile is never overwritten.
 #[tauri::command]
 pub async fn set_speech_language(
     app: AppHandle,
     language: String,
 ) -> Result<Option<EngineSwitch>, String> {
     let language = crate::whisper::languages::validate_language(Some(&language)).to_string();
-    let before = super::settings::get_settings(app.clone()).await?;
-    let current = (
-        before.current_model_engine.clone(),
-        before.current_model.clone(),
+    let settings = super::settings::get_settings(app.clone()).await?;
+    let expected = (
+        settings.current_model_engine.clone(),
+        settings.current_model.clone(),
     );
-    let (engine, model) = (current.0.as_str(), current.1.as_str());
+    let (engine, model) = (expected.0.as_str(), expected.1.as_str());
     let spoken =
-        super::settings::normalize_spoken_languages(before.spoken_languages.clone(), &language);
+        super::settings::normalize_spoken_languages(settings.spoken_languages.clone(), &language);
     let resolution =
         super::speech_language::resolve_for_active_source(&app, engine, model, &language).await;
     let on_device = !super::speech_language::is_remote(&app).await;
     let route = crate::recognition::route_now(&app, &language, &spoken).await;
     let target = switch_target((engine, model), on_device, resolution.honoured(), &route);
-    let from = source(&app, engine, model).await;
-
-    let mut settings = super::settings::get_settings(app.clone()).await?;
-    let unchanged = (
-        settings.current_model_engine.as_str(),
-        settings.current_model.as_str(),
-    ) == (engine, model)
-        && !super::speech_language::is_remote(&app).await;
-    let target = target.filter(|_| unchanged);
-    settings.speech_language = language.clone();
-    if let Some(target) = target {
-        settings.current_model = target.model.to_string();
-        settings.current_model_engine = target.engine.to_string();
-    }
-    let saved = super::settings::save_settings(app.clone(), settings, None, None).await;
-    let Some(target) = target else {
-        return saved.map(|()| None);
+    let switch = match target {
+        Some(target) => Some(EngineSwitch {
+            language: language.clone(),
+            from: source(&app, engine, model).await,
+            to: source(&app, target.engine, target.model).await,
+            reason: target.reason,
+        }),
+        None => None,
     };
-    // The model is stored before save_settings' follow-up steps; once it is the
-    // new one, the switch happened and the user gets its notice and Undo.
-    if let Err(error) = saved {
-        let now = super::settings::get_settings(app.clone()).await?;
-        if (
-            now.current_model_engine.as_str(),
-            now.current_model.as_str(),
-        ) != (target.engine, target.model)
-        {
-            return Err(error);
+
+    let mut next = settings.clone();
+    next.speech_language = language.clone();
+    if let Some(switch) = &switch {
+        next.current_model = switch.to.model.clone();
+        next.current_model_engine = switch.to.engine.clone();
+    }
+    let change = super::settings::GuardedModelChange {
+        expected: expected.clone(),
+        remember: switch.clone(),
+    };
+    match super::settings::save_settings_guarded(app.clone(), next, change).await {
+        Ok(true) => {}
+        Ok(false) => {
+            // Another model or source was chosen meanwhile: keep it, save the language alone.
+            let mut fresh = super::settings::get_settings(app.clone()).await?;
+            fresh.speech_language = language;
+            super::settings::save_settings(app.clone(), fresh, None, None).await?;
+            return Ok(None);
         }
-        log::warn!(
-            "Model switched, but a step after saving failed: {}",
-            crate::utils::ring_log::redact_all_paths(&error)
-        );
+        Err(error) => {
+            // The model is stored before save_settings' follow-up steps; once it is
+            // the new one, the switch happened and is remembered for Undo.
+            let Some(switch) = &switch else {
+                return Err(error);
+            };
+            if !is_selected(&app, &switch.to).await? {
+                return Err(error);
+            }
+            log::warn!(
+                "Model switched, but a step after saving failed: {}",
+                crate::utils::ring_log::redact_all_paths(&error)
+            );
+        }
     }
-
-    let switch = EngineSwitch {
-        language,
-        from,
-        to: source(&app, target.engine, target.model).await,
-        reason: target.reason,
+    let Some(switch) = switch else {
+        return Ok(None);
     };
-    *last_switch() = Some(switch.clone());
     let _ = app.emit("engine-switched", &switch);
     if let Err(error) = super::settings::update_tray_menu(app.clone()).await {
         log::warn!("Tray menu not refreshed after a model switch: {error}");
     }
     Ok(Some(switch))
+}
+
+async fn is_selected(app: &AppHandle, source: &Source) -> Result<bool, String> {
+    let now = super::settings::get_settings(app.clone()).await?;
+    Ok(now.current_model_engine == source.engine && now.current_model == source.model)
 }
 
 /// The switch the user has not dismissed yet.
@@ -175,13 +190,15 @@ pub async fn undo_engine_switch(app: AppHandle) -> Result<EngineSwitch, String> 
     let Some(switch) = last_switch().clone() else {
         return Err("This model switch can no longer be undone.".to_string());
     };
-    let mut settings = super::settings::get_settings(app.clone()).await?;
-    if settings.current_model != switch.to.model {
-        forget();
-        return Err(format!(
-            "The model changed since. Pick {} in the list to go back.",
+    let changed_since = || {
+        format!(
+            "You picked another model or source since. Pick {} in the list to go back.",
             switch.from.label
-        ));
+        )
+    };
+    if !is_selected(&app, &switch.to).await? {
+        forget();
+        return Err(changed_since());
     }
     if !crate::recognition::is_downloaded(&app, &switch.from.model).await {
         forget();
@@ -190,9 +207,29 @@ pub async fn undo_engine_switch(app: AppHandle) -> Result<EngineSwitch, String> 
             switch.from.label
         ));
     }
-    settings.current_model = switch.from.model.clone();
-    settings.current_model_engine = switch.from.engine.clone();
-    super::settings::save_settings(app.clone(), settings, None, None).await?;
+    let mut next = super::settings::get_settings(app.clone()).await?;
+    next.current_model = switch.from.model.clone();
+    next.current_model_engine = switch.from.engine.clone();
+    let change = super::settings::GuardedModelChange {
+        expected: (switch.to.engine.clone(), switch.to.model.clone()),
+        remember: None,
+    };
+    match super::settings::save_settings_guarded(app.clone(), next, change).await {
+        Ok(true) => {}
+        Ok(false) => {
+            forget();
+            return Err(changed_since());
+        }
+        Err(error) => {
+            if !is_selected(&app, &switch.from).await? {
+                return Err(error);
+            }
+            log::warn!(
+                "Model switched back, but a step after saving failed: {}",
+                crate::utils::ring_log::redact_all_paths(&error)
+            );
+        }
+    }
     forget();
     if let Err(error) = super::settings::update_tray_menu(app.clone()).await {
         log::warn!("Tray menu not refreshed after undoing a model switch: {error}");

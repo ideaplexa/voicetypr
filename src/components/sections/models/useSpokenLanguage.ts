@@ -17,8 +17,9 @@ export function useSpokenLanguage(supportedLanguages?: readonly string[]) {
   const currentEngine = (settings?.current_model_engine ?? "whisper") as SpeechModelEngine;
   const currentModelName = settings?.current_model ?? "";
   const languageValue = settings?.speech_language ?? "en";
+  // Empty until the user declares them; the dictation language is always first.
   const spokenLanguages = useMemo(
-    () => settings?.spoken_languages ?? [languageValue],
+    () => [languageValue, ...(settings?.spoken_languages ?? []).filter((code) => code !== languageValue)],
     [settings?.spoken_languages, languageValue],
   );
 
@@ -37,22 +38,27 @@ export function useSpokenLanguage(supportedLanguages?: readonly string[]) {
   }, [currentEngine, currentModelName, settings, supportedLanguages]);
 
   /** Runs in the settings save queue, then takes in what the backend saved, so no
-   * queued snapshot puts back the model it just switched. A key the user changed
-   * again meanwhile keeps the newer value. */
+   * queued snapshot puts back the model it just switched. What the user changed
+   * after asking keeps the newer value; model and engine count as one choice. */
   const runAndAdopt = useCallback(
-    async <T,>(work: () => Promise<T>, saved: (result: T) => Partial<ModelKeys>): Promise<T> =>
-      (inSaveQueue ?? ((queued: () => Promise<T>) => queued()))(async () => {
-        const started = latest.current;
+    async <T,>(work: () => Promise<T>, saved: (result: T) => Partial<ModelKeys>): Promise<T> => {
+      const asked = latest.current;
+      return (inSaveQueue ?? ((queued: () => Promise<T>) => queued()))(async () => {
         const result = await work();
-        const values = saved(result) as Record<string, unknown>;
-        const now = latest.current as unknown as Record<string, unknown> | null;
-        const then = started as unknown as Record<string, unknown> | null;
-        const untouched = Object.fromEntries(
-          Object.entries(values).filter(([key]) => now?.[key] === then?.[key]),
-        );
-        adoptSaved?.(untouched as Partial<AppSettings>);
+        const { speech_language, ...model } = saved(result);
+        const now = latest.current;
+        const keep: Partial<ModelKeys> = {};
+        if (speech_language !== undefined && now?.speech_language === asked?.speech_language) {
+          keep.speech_language = speech_language;
+        }
+        const sameModel =
+          now?.current_model === asked?.current_model &&
+          now?.current_model_engine === asked?.current_model_engine;
+        if (model.current_model !== undefined && sameModel) Object.assign(keep, model);
+        adoptSaved?.(keep);
         return result;
-      }),
+      });
+    },
     [inSaveQueue, adoptSaved],
   );
 

@@ -158,6 +158,24 @@ describe("ModelsSection: the languages you speak", () => {
     await waitFor(() => expect(screen.queryByTestId("engine-switch-notice")).not.toBeInTheDocument());
   });
 
+  it("keeps a model the user picks while the switch is in flight", async () => {
+    let answer: (value: EngineSwitch) => void = () => {};
+    mocks.invoke.mockImplementation(async (cmd) => {
+      if (cmd === "set_speech_language") return new Promise<EngineSwitch>((resolve) => (answer = resolve));
+      return cmd === "list_remote_servers" ? [] : null;
+    });
+    const view = renderOn(v2);
+    await userEvent.click(await screen.findByTestId("language-selection"));
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("set_speech_language", { language: "de" }));
+    // Same engine, other model: the pair stays the user's, never their model with the switch's engine.
+    mockSettings = { ...mockSettings, current_model: "parakeet-unified-640ms" };
+    view.rerender(section(v2));
+    answer({ ...toV3, to: { engine: "whisper", model: "large-v3", label: "Large v3" } });
+    await waitFor(() => expect(mocks.adoptSaved).toHaveBeenCalledWith({ speech_language: "de" }));
+    expect(mockSettings.current_model).toBe("parakeet-unified-640ms");
+    expect(mockSettings.current_model_engine).toBe("parakeet");
+  });
+
   it("says why Undo can't go back, until the user has seen it", async () => {
     pendingSwitch = toV3;
     undoError = "Parakeet V2 is no longer downloaded. Download it in the list to go back.";
