@@ -22,9 +22,8 @@ mod voice_commands;
 pub use app_category::{category_label, category_prompt_hint, classify, AppCategory};
 #[allow(unused_imports)]
 pub use pipeline::{
-    capture_active_app_context, effective_personal_dictation_mode, effective_pipeline_config,
-    job_personal_dictation_mode, process_transcription, process_transcription_at,
-    resolve_pipeline_config, PipelineAiState,
+    capture_active_app_context, job_pipeline_config, process_transcription,
+    process_transcription_at, resolve_pipeline_config, PipelineAiState,
 };
 #[allow(unused_imports)]
 pub use settings::{

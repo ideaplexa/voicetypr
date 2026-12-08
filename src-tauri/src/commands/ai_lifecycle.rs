@@ -254,7 +254,10 @@ pub(crate) async fn prefetch(app: AppHandle, expected_generation: u64) {
         &settings.speech_language,
     )
     .await;
-    let Ok(config) = crate::writing::effective_pipeline_config(&app) else {
+    let Ok(config) = crate::writing::job_pipeline_config(
+        &app,
+        Some(crate::recording::take::TakeId::new(generation)),
+    ) else {
         return;
     };
     let Ok(writing) = crate::writing::load_writing_settings(&app) else {

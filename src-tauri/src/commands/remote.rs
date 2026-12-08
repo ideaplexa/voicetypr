@@ -1656,7 +1656,8 @@ pub async fn transcribe_remote(
         .and_then(|v| v.as_str().map(|s| s.to_string()));
     drop(store);
 
-    let uses_personal_dictation = crate::writing::job_personal_dictation_mode(&app, None)?;
+    let uses_personal_dictation =
+        crate::writing::job_pipeline_config(&app, None)?.personal_dictation();
     let transcription_task = if uses_personal_dictation {
         crate::commands::settings::TRANSCRIPTION_TASK_TRANSCRIBE.to_string()
     } else {

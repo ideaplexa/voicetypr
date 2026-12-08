@@ -248,41 +248,49 @@ fn destination_app(
     take.and_then(pinned)
 }
 
-/// The config for a take being recorded now, shaped by the foreground app.
-pub fn effective_pipeline_config(app: &AppHandle) -> Result<EffectiveConfig, String> {
-    pipeline_config_for(app, capture_active_app_context().as_ref())
+/// The app a job belongs to: a take's app pinned at its start, read without
+/// consuming it; a file job's is none. Every recording-time decision reads this,
+/// never the app in front when it runs.
+fn job_app(state: Option<&crate::state::AppState>, take: Option<TakeId>) -> Option<ContextHint> {
+    destination_app(take, |take| state?.recording_app_context_for(take))
 }
 
-fn pipeline_config_for(
+fn config_for_job(
+    state: Option<&crate::state::AppState>,
+    take: Option<TakeId>,
+    settings: &WritingSettings,
+    inputs: PipelineConfigInputs,
+) -> EffectiveConfig {
+    resolve_pipeline_config(
+        settings,
+        inputs.global_preset,
+        inputs.final_text_language,
+        job_app(state, take).as_ref(),
+        inputs.ai_state,
+    )
+}
+
+/// The writing config for a take (shaped by its start app) or a file job (no app).
+pub fn job_pipeline_config(
     app: &AppHandle,
-    active_app: Option<&ContextHint>,
+    take: Option<TakeId>,
 ) -> Result<EffectiveConfig, String> {
     let settings = load_writing_settings(app)?;
     let inputs = read_pipeline_config_inputs(app)?;
-    Ok(resolve_pipeline_config(
-        &settings,
-        inputs.global_preset,
-        inputs.final_text_language,
-        active_app,
-        inputs.ai_state,
-    ))
+    let state = app.try_state::<crate::state::AppState>();
+    Ok(config_for_job(state.as_deref(), take, &settings, inputs))
 }
 
-/// Resolves whether the effective writing mode is Personal Dictation for the current
-/// foreground app, using the same preset resolution as `process_transcription`.
-pub fn effective_personal_dictation_mode(app: &AppHandle) -> Result<bool, String> {
-    Ok(effective_pipeline_config(app)?.preset == EnhancementPreset::PersonalDictation)
-}
+impl EffectiveConfig {
+    /// Personal Dictation keeps the speaker's words, so it never asks the engine to translate.
+    pub fn personal_dictation(&self) -> bool {
+        self.preset == EnhancementPreset::PersonalDictation
+    }
 
-/// The same question for a job from a file: a kept retry asks its own take's
-/// app; any other file job has no app, so no app's rule may shape it.
-pub fn job_personal_dictation_mode(app: &AppHandle, take: Option<TakeId>) -> Result<bool, String> {
-    let active_app = destination_app(take, |take| {
-        app.try_state::<crate::state::AppState>()
-            .and_then(|state| state.recording_app_context_for(take))
-    });
-    Ok(pipeline_config_for(app, active_app.as_ref())?.preset
-        == EnhancementPreset::PersonalDictation)
+    /// Whether Polish will run, which the pill shows as "enhancing".
+    pub fn polishes(&self) -> bool {
+        self.preset.requires_ai_formatting() && self.ai_effective
+    }
 }
 
 /// Supported base code, optionally followed by an ISO region (two letters or three digits).
@@ -1932,5 +1940,103 @@ mod tests {
             Some(slack.clone())
         });
         assert_eq!(found, Some(slack));
+    }
+
+    mod take_app {
+        use super::*;
+        use crate::state::AppState;
+
+        const TAKE: u64 = 41;
+
+        fn hint(name: &str) -> ContextHint {
+            ContextHint {
+                app_name: Some(name.into()),
+                ..ContextHint::default()
+            }
+        }
+
+        fn rule(app: &str, preset: EnhancementPreset) -> AppFormattingRule {
+            AppFormattingRule {
+                app_name: app.into(),
+                preset,
+                enabled: true,
+                press_enter: false,
+            }
+        }
+
+        /// A take pinned to `app` at its start; no decision may ask what is in front now.
+        fn started_in(app: &str) -> AppState {
+            let state = AppState::new();
+            state.set_recording_app_context_for(TakeId::new(TAKE), hint(app));
+            state
+        }
+
+        fn inputs(global_preset: EnhancementPreset) -> PipelineConfigInputs {
+            PipelineConfigInputs {
+                global_preset,
+                final_text_language: FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT.into(),
+                ai_state: PipelineAiState::from_validated_ai_enabled(true),
+            }
+        }
+
+        fn config(
+            state: &AppState,
+            settings: &WritingSettings,
+            global: EnhancementPreset,
+        ) -> EffectiveConfig {
+            config_for_job(
+                Some(state),
+                Some(TakeId::new(TAKE)),
+                settings,
+                inputs(global),
+            )
+        }
+
+        #[test]
+        fn transcribe_or_translate_at_stop_follows_the_start_app() {
+            let settings = WritingSettings {
+                app_formatting_rules: vec![rule("slack", EnhancementPreset::PersonalDictation)],
+                ..WritingSettings::default()
+            };
+            let slack = config(&started_in("Slack"), &settings, EnhancementPreset::Writing);
+            assert!(slack.personal_dictation());
+            let notes = config(&started_in("Notes"), &settings, EnhancementPreset::Writing);
+            assert!(!notes.personal_dictation());
+        }
+
+        #[test]
+        fn the_enhancing_state_follows_the_start_app() {
+            let settings = WritingSettings {
+                app_formatting_rules: vec![rule("slack", EnhancementPreset::Message)],
+                ..WritingSettings::default()
+            };
+            let global = EnhancementPreset::PersonalDictation;
+            assert!(config(&started_in("Slack"), &settings, global).polishes());
+            assert!(!config(&started_in("Notes"), &settings, global).polishes());
+        }
+
+        #[test]
+        fn the_polish_prefetch_prompt_follows_the_start_app() {
+            let settings = WritingSettings::default();
+            let global = EnhancementPreset::CleanDictation;
+            let slack = config(&started_in("Slack"), &settings, global);
+            assert_eq!(slack.category_hint, Some(classify(&hint("Slack"))));
+            assert_ne!(slack.category_hint, Some(classify(&hint("Cursor"))));
+        }
+
+        #[test]
+        fn reading_the_start_app_leaves_it_for_the_take_and_gives_a_file_job_none() {
+            let state = started_in("Slack");
+            assert_eq!(job_app(Some(&state), None), None);
+            assert_eq!(job_app(Some(&state), Some(TakeId::new(TAKE + 1))), None);
+            assert_eq!(
+                job_app(Some(&state), Some(TakeId::new(TAKE))),
+                Some(hint("Slack"))
+            );
+            assert_eq!(
+                state.take_recording_app_context_for(TakeId::new(TAKE)),
+                Some(hint("Slack"))
+            );
+        }
     }
 }

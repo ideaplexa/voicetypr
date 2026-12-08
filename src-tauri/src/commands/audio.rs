@@ -6581,17 +6581,20 @@ pub(crate) async fn stop_take(
                 .to_string(),
         )
     };
-    let transcription_task = crate::writing::effective_personal_dictation_mode(&app)
-        .and_then(|personal| {
-            resolve_transcription_task_for_audio(
-                personal,
-                false,
-                Some(config.transcription_task.as_str()),
-            )
-        })
-        .inspect_err(|_| {
-            dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Failed;
-        })?;
+    let transcription_task =
+        crate::writing::job_pipeline_config(&app, Some(TakeId::new(task_generation)))
+            .map(|config| config.personal_dictation())
+            .and_then(|personal| {
+                resolve_transcription_task_for_audio(
+                    personal,
+                    false,
+                    Some(config.transcription_task.as_str()),
+                )
+            })
+            .inspect_err(|_| {
+                dictation_telemetry.facts.outcome =
+                    crate::product_analytics::DictationOutcome::Failed;
+            })?;
     let translate_to_english = task_uses_translate_to_english(&transcription_task);
 
     let engine_label = engine_selection.engine_name().to_string();
@@ -7056,10 +7059,11 @@ pub(crate) async fn stop_take(
                     }
                 };
 
-                let should_emit_enhancing =
-                    crate::writing::effective_pipeline_config(&app_for_task)
-                        .map(|config| config.preset.requires_ai_formatting() && config.ai_effective)
-                        .unwrap_or(false);
+                let should_emit_enhancing = crate::writing::job_pipeline_config(
+                    &app_for_task,
+                    Some(TakeId::new(task_generation)),
+                )
+                .is_ok_and(|config| config.polishes());
 
                 if should_emit_enhancing {
                     let _ = app_for_task.emit("enhancing-started", ());
@@ -8342,7 +8346,8 @@ pub(crate) async fn transcribe_upload_audio(
         .get("transcription_task")
         .and_then(|v| v.as_str().map(|s| s.to_string()));
     let transcription_task = resolve_transcription_task_for_audio(
-        crate::writing::job_personal_dictation_mode(app, retry_generation.map(TakeId::new))?,
+        crate::writing::job_pipeline_config(app, retry_generation.map(TakeId::new))?
+            .personal_dictation(),
         legacy_translate_to_english,
         stored_transcription_task.as_deref(),
     )?;
