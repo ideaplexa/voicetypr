@@ -1,16 +1,20 @@
 //! Whisper "spans" in shadow mode (VOIC-31, MOI-1285). While the user speaks, the
 //! accurate engine decodes each span that ends at a pause, and a span is committed
 //! once the engine ends a sentence there (or the span reaches its maximum length):
-//! the strategy `stop-bench --strategy spans` measures. After the take's batch pass
-//! has delivered, the open tail is decoded and one log line compares the two, in
+//! the strategy `stop-bench --strategy spans` measures. After the take's result has
+//! been delivered, the open tail is decoded and one log line compares the two, in
 //! numbers only. Nothing here reaches the paste, the pill or history.
 //!
-//! The final pass goes first: a span decode never starts while a dictation holds
-//! or waits for the engine, and one in flight is cancelled when that happens or
-//! when the recording stops. Off unless the hidden `spans_shadow_enabled` store
+//! The final pass goes first: every decode takes the engine priority lock as a
+//! background window, so a waiting dictation is admitted ahead of it, and a decode
+//! in flight is cancelled when a dictation waits, the recording stops, a newer take
+//! starts or the app quits. Each decode holds a quit lease, so exit drains it before
+//! native teardown (invariant 5). The shadow only rides on a stream tap that live
+//! preview already runs, and is off unless the hidden `spans_shadow_enabled` store
 //! flag is set.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -20,11 +24,13 @@ use tauri::{AppHandle, Manager};
 
 use crate::audio::resampler::StreamingResampler;
 use crate::audio::stream_tap::{StreamTapSink, StreamTapSinkFactory};
-use crate::transcription::engine_priority::ENGINE;
+use crate::audio::vad_shadow;
+use crate::transcription::engine_priority::{EngineTurn, EngineUse, ENGINE};
 use crate::transcription::pause_spans::{PauseSpanConfig, PauseSpans, SpanEvent, SAMPLE_RATE};
 use crate::whisper::cache::TranscriberCache;
 use crate::whisper::manager::WhisperManager;
 use crate::whisper::transcriber::Transcriber;
+use crate::{AppState, RecordingState};
 
 /// Hidden settings-store flag that turns the shadow on.
 pub(crate) const STORE_FLAG: &str = "spans_shadow_enabled";
@@ -32,16 +38,35 @@ pub(crate) const STORE_FLAG: &str = "spans_shadow_enabled";
 const MIN_COMMIT_MS: usize = 5_000;
 /// Committed text handed to the next span as its prompt.
 const PROMPT_CHARS: usize = 600;
+/// Audio the shadow may fall behind the tap before it gives up the take.
+const MAX_BEHIND_SECS: usize = 20;
 /// How long a stopped take waits for its batch result.
 const FINAL_WAIT: Duration = Duration::from_secs(120);
-/// How long the tail waits for the engine to be free after the batch result.
+/// How long the tail waits for delivery, then for the engine.
 const ENGINE_WAIT: Duration = Duration::from_secs(30);
-const ENGINE_POLL: Duration = Duration::from_millis(50);
+const POLL: Duration = Duration::from_millis(50);
+/// The transcriber rejects shorter audio; shorter spans are padded with silence.
+const MIN_DECODE_SAMPLES: usize = SAMPLE_RATE / 2;
+const SCRATCH_DIR: &str = "voicetypr-spans-shadow";
 
-/// The newest take that started a shadow; older sessions stop decoding.
+/// The newest take that started recording; older shadows stop decoding.
 static LATEST: AtomicU64 = AtomicU64::new(0);
 /// Takes waiting for their batch result.
 static FINALS: Mutex<Vec<(u64, mpsc::Sender<Final>)>> = Mutex::new(Vec::new());
+
+/// Called when any take starts recording, whatever its engine, so an older take's
+/// shadow stops decoding. Generations only grow, so a late caller cannot go back.
+pub(crate) fn begin_take(generation: u64) {
+    LATEST.fetch_max(generation, Ordering::SeqCst);
+}
+
+fn superseded(generation: u64) -> bool {
+    LATEST.load(Ordering::SeqCst) != generation || vad_shadow::quitting()
+}
+
+fn skip(reason: &str) {
+    log::info!("spans_shadow: skipped reason={reason}");
+}
 
 struct Final {
     raw_text: String,
@@ -146,17 +171,17 @@ pub(crate) fn word_edits(reference: &str, hypothesis: &str) -> (usize, usize) {
     (previous[b.len()], a.len())
 }
 
-/// Factory for the take's shadow sink, or `None` when the shadow is off, the engine
-/// is not Whisper, or the model is not already loaded (it is never loaded here).
+/// Factory for the take's shadow sink, or `None` when the shadow is off. Making the
+/// sink never waits: a model that is not loaded in this process (being loaded, or
+/// only in the Windows Vulkan sidecar) means no shadow for the take.
 pub(crate) fn sink_factory(
     app: &AppHandle,
     enabled: bool,
-    engine: &str,
     model: &str,
     language: &str,
     generation: u64,
 ) -> Option<StreamTapSinkFactory> {
-    if !enabled || engine != "whisper" || model.is_empty() {
+    if !enabled || model.is_empty() {
         return None;
     }
     let app = app.clone();
@@ -165,31 +190,37 @@ pub(crate) fn sink_factory(
         .filter(|language| !language.is_empty())
         .map(str::to_string);
     Some(Arc::new(move |sample_rate, channels| {
-        let transcriber = loaded_transcriber(&app, &model)?;
+        if superseded(generation) {
+            return None;
+        }
+        let Some(transcriber) = loaded_transcriber(&app, &model) else {
+            skip("model_not_loaded");
+            return None;
+        };
         start(Session {
+            app: app.clone(),
             generation,
             transcriber: Arc::downgrade(&transcriber),
             language: language.clone(),
             input_rate: sample_rate,
             channels,
             stopped: Arc::new(AtomicBool::new(false)),
+            overflowed: Arc::new(AtomicBool::new(false)),
         })
         .map(|sink| Box::new(sink) as Box<dyn StreamTapSink>)
     }))
 }
 
 fn loaded_transcriber(app: &AppHandle, model: &str) -> Option<Arc<Transcriber>> {
-    tauri::async_runtime::block_on(async {
-        let model_path = app
-            .state::<AsyncRwLock<WhisperManager>>()
-            .read()
-            .await
-            .get_model_path(model)?;
-        let speed_mode = crate::commands::settings::read_whisper_speed_mode(app);
-        let cache = app.state::<AsyncMutex<TranscriberCache>>();
-        let mut cache = cache.lock().await;
-        cache.get_loaded(&model_path, speed_mode)
-    })
+    let model_path = app
+        .state::<AsyncRwLock<WhisperManager>>()
+        .try_read()
+        .ok()?
+        .get_model_path(model)?;
+    let speed_mode = crate::commands::settings::read_whisper_speed_mode(app);
+    let cache = app.state::<AsyncMutex<TranscriberCache>>();
+    let mut cache = cache.try_lock().ok()?;
+    cache.get_loaded(&model_path, speed_mode)
 }
 
 /// Both sinks get every frame; the first one's final text is the tap's result.
@@ -234,6 +265,7 @@ enum Control {
 }
 
 struct Session {
+    app: AppHandle,
     generation: u64,
     /// Weak between decodes, so the shadow never keeps a model the cache let go.
     transcriber: Weak<Transcriber>,
@@ -241,21 +273,29 @@ struct Session {
     input_rate: u32,
     channels: u16,
     stopped: Arc<AtomicBool>,
+    overflowed: Arc<AtomicBool>,
 }
 
-impl Session {
-    fn superseded(&self) -> bool {
-        LATEST.load(Ordering::SeqCst) != self.generation
-    }
-}
-
+/// Forwards tap frames to the shadow's thread, at most [`MAX_BEHIND_SECS`] of audio
+/// ahead of it; past that the take is given up rather than queued.
 struct ShadowSink {
     tx: mpsc::Sender<Control>,
     stopped: Arc<AtomicBool>,
+    overflowed: Arc<AtomicBool>,
+    queued: Arc<AtomicUsize>,
+    max_queued: usize,
 }
 
 impl StreamTapSink for ShadowSink {
     fn send_frame(&mut self, samples: &[i16]) {
+        if self.overflowed.load(Ordering::SeqCst) {
+            return;
+        }
+        if self.queued.fetch_add(samples.len(), Ordering::SeqCst) + samples.len() > self.max_queued
+        {
+            self.overflowed.store(true, Ordering::SeqCst);
+            return;
+        }
         let _ = self.tx.send(Control::Chunk(samples.to_vec()));
     }
 
@@ -285,18 +325,26 @@ impl Drop for Registration {
 fn start(session: Session) -> Option<ShadowSink> {
     let (tx, rx) = mpsc::channel();
     let (final_tx, final_rx) = mpsc::channel();
-    let stopped = session.stopped.clone();
-    LATEST.store(session.generation, Ordering::SeqCst);
+    let queued = Arc::new(AtomicUsize::new(0));
+    let sink = ShadowSink {
+        tx,
+        stopped: session.stopped.clone(),
+        overflowed: session.overflowed.clone(),
+        queued: queued.clone(),
+        max_queued: session.input_rate as usize
+            * usize::from(session.channels.max(1))
+            * MAX_BEHIND_SECS,
+    };
     FINALS.lock().ok()?.push((session.generation, final_tx));
     let registration = Registration(session.generation);
     thread::Builder::new()
         .name("spans-shadow".into())
         .spawn(move || {
             let _registration = registration;
-            run(session, rx, final_rx);
+            run(session, rx, queued, final_rx);
         })
         .ok()?;
-    Some(ShadowSink { tx, stopped })
+    Some(sink)
 }
 
 #[derive(Default)]
@@ -306,13 +354,29 @@ struct Stats {
     decode_ms: u64,
 }
 
-fn run(session: Session, rx: mpsc::Receiver<Control>, finals: mpsc::Receiver<Final>) {
+/// The engine as a background window: admitted only while no dictation holds or
+/// waits for it, waiting until `give_up` reports true.
+fn engine_turn(give_up: impl Fn() -> bool) -> Option<EngineTurn<'static>> {
+    tauri::async_runtime::block_on(ENGINE.acquire(EngineUse::UploadWindow, give_up))
+}
+
+fn run(
+    session: Session,
+    rx: mpsc::Receiver<Control>,
+    queued: Arc<AtomicUsize>,
+    finals: mpsc::Receiver<Final>,
+) {
     let mut resampler = (session.input_rate != SAMPLE_RATE as u32)
         .then(|| StreamingResampler::new(session.input_rate as usize).ok())
         .flatten();
     if session.input_rate != SAMPLE_RATE as u32 && resampler.is_none() {
-        return;
+        return skip("resampler");
     }
+    let scratch = scratch_dir();
+    let base_prompt = crate::commands::audio::compile_whisper_initial_prompt(
+        &session.app,
+        session.language.as_deref(),
+    );
     // `audio[0]` is sample `base` of the take; audio before the committed text is dropped.
     let mut audio: Vec<f32> = Vec::new();
     let mut base = 0usize;
@@ -320,10 +384,15 @@ fn run(session: Session, rx: mpsc::Receiver<Control>, finals: mpsc::Receiver<Fin
     let mut book = SpanBook::default();
     let mut events = Vec::new();
     let mut stats = Stats::default();
+    let generation = session.generation;
 
     let dropped_frames = loop {
+        if session.overflowed.load(Ordering::SeqCst) {
+            return skip("fell_behind");
+        }
         match rx.recv() {
             Ok(Control::Chunk(samples)) => {
+                queued.fetch_sub(samples.len(), Ordering::SeqCst);
                 let target = crate::whisper::decode_stream::to_target_mono_f32(
                     &samples,
                     session.channels,
@@ -336,27 +405,42 @@ fn run(session: Session, rx: mpsc::Receiver<Control>, finals: mpsc::Receiver<Fin
                         continue;
                     };
                     let start = book.committed_start();
-                    if cut <= start || cut > base + audio.len() {
-                        continue;
-                    }
-                    if session.stopped.load(Ordering::SeqCst) || ENGINE.dictation_pending() {
-                        stats.skipped += 1;
+                    // After the stop the rest of the take is the tail.
+                    if cut <= start
+                        || cut > base + audio.len()
+                        || session.stopped.load(Ordering::SeqCst)
+                    {
                         continue;
                     }
                     let stopped = session.stopped.clone();
-                    let generation = session.generation;
+                    let overflowed = session.overflowed.clone();
                     let busy = move || {
                         stopped.load(Ordering::SeqCst)
+                            || overflowed.load(Ordering::SeqCst)
                             || ENGINE.dictation_pending()
-                            || LATEST.load(Ordering::SeqCst) != generation
+                            || superseded(generation)
                     };
-                    let Some(text) = decode(
-                        &session,
-                        &audio[start - base..cut - base],
-                        &book.prompt(),
-                        busy,
-                        &mut stats,
-                    ) else {
+                    let text = if busy() {
+                        None
+                    } else {
+                        engine_turn(|| true).and_then(|_turn| {
+                            decode(
+                                &session,
+                                &scratch,
+                                &audio[start - base..cut - base],
+                                prompt(base_prompt.as_deref(), &book).as_deref(),
+                                busy,
+                                &mut stats,
+                            )
+                        })
+                    };
+                    let Some(text) = text else {
+                        // The cutter has already moved past a forced cut, so a span
+                        // after it would outgrow the limit being measured.
+                        if firm {
+                            return skip("forced_span_not_decoded");
+                        }
+                        stats.skipped += 1;
                         continue;
                     };
                     if book.offer(cut, firm, &text) {
@@ -370,34 +454,50 @@ fn run(session: Session, rx: mpsc::Receiver<Control>, finals: mpsc::Receiver<Fin
             Ok(Control::Cancel) | Err(_) => return,
         }
     };
-    let audio_ms = (base + audio.len()) * 1000 / SAMPLE_RATE;
     if dropped_frames > 0 {
-        log::info!("spans_shadow: skipped, the tap dropped {dropped_frames} frames");
-        return;
+        return skip("tap_dropped_frames");
     }
-    let Ok(batch) = finals.recv_timeout(FINAL_WAIT) else {
+    if let Some(Ok(rest)) = resampler.take().map(StreamingResampler::finish) {
+        audio.extend_from_slice(&rest);
+    }
+    let audio_ms = (base + audio.len()) * 1000 / SAMPLE_RATE;
+    let Some(batch) = wait_for_final(&finals, generation) else {
         return;
     };
-    let waiting = Instant::now();
-    while ENGINE.dictation_pending() {
-        if session.superseded() || waiting.elapsed() > ENGINE_WAIT {
-            log::info!("spans_shadow: skipped, the engine stayed busy");
-            return;
+    // The tail waits until the take's result has been delivered.
+    let delivering = Instant::now();
+    while matches!(
+        session.app.state::<AppState>().get_current_state(),
+        RecordingState::Stopping | RecordingState::Transcribing
+    ) {
+        if superseded(generation) || delivering.elapsed() > ENGINE_WAIT {
+            return skip("not_delivered");
         }
-        thread::sleep(ENGINE_POLL);
+        thread::sleep(POLL);
     }
-    let generation = session.generation;
-    let busy = move || ENGINE.dictation_pending() || LATEST.load(Ordering::SeqCst) != generation;
+    let waiting = Instant::now();
+    let Some(turn) = engine_turn(|| superseded(generation) || waiting.elapsed() > ENGINE_WAIT)
+    else {
+        return skip("engine_busy");
+    };
+    let busy = move || ENGINE.dictation_pending() || superseded(generation);
     let tail_started = Instant::now();
     let tail_audio_ms = audio.len() * 1000 / SAMPLE_RATE;
     let tail = if audio.is_empty() {
         Some(String::new())
     } else {
-        decode(&session, &audio, &book.prompt(), busy, &mut stats)
+        decode(
+            &session,
+            &scratch,
+            &audio,
+            prompt(base_prompt.as_deref(), &book).as_deref(),
+            busy,
+            &mut stats,
+        )
     };
+    drop(turn);
     let Some(tail) = tail else {
-        log::info!("spans_shadow: skipped, the tail decode gave way");
-        return;
+        return skip("tail_gave_way");
     };
     let tail_ms = tail_started.elapsed().as_millis() as u64;
     let (edits, batch_words) = word_edits(&batch.raw_text, &book.text_with(&tail));
@@ -411,20 +511,56 @@ fn run(session: Session, rx: mpsc::Receiver<Control>, finals: mpsc::Receiver<Fin
     );
 }
 
-/// Decodes 16 kHz mono `samples` with the batch pass's settings and `prompt`.
-/// `None` when the model is gone, `cancel` stopped it, or the decode failed.
+fn wait_for_final(finals: &mpsc::Receiver<Final>, generation: u64) -> Option<Final> {
+    let waiting = Instant::now();
+    while waiting.elapsed() < FINAL_WAIT {
+        match finals.recv_timeout(Duration::from_secs(1)) {
+            Ok(batch) => return Some(batch),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+            Err(mpsc::RecvTimeoutError::Timeout) if superseded(generation) => return None,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+    None
+}
+
+/// The batch pass's vocabulary and style prompt with the committed text before it,
+/// composed like an upload window's.
+fn prompt(base: Option<&str>, book: &SpanBook) -> Option<String> {
+    crate::transcription::upload_windows::window_prompt(base, &book.prompt())
+}
+
+/// Span audio files live in one folder of their own; a crash's leftovers are
+/// removed when the next shadow starts.
+fn scratch_dir() -> PathBuf {
+    let dir = std::env::temp_dir().join(SCRATCH_DIR);
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+/// Decodes 16 kHz mono `samples` the way the batch pass decodes a take: the same
+/// normalization, transcriber call and prompt. `None` when the model is gone, the
+/// app is quitting, `cancel` stopped it, or the decode failed.
 fn decode(
     session: &Session,
+    scratch: &Path,
     samples: &[f32],
-    prompt: &str,
+    prompt: Option<&str>,
     cancel: impl Fn() -> bool + Clone + Send + 'static,
     stats: &mut Stats,
 ) -> Option<String> {
+    // Declared first so it is released last, after the model reference below.
+    let _lease = vad_shadow::native_lease()?;
     let transcriber = session.transcriber.upgrade()?;
     let file = tempfile::Builder::new()
-        .prefix("vt-span-")
+        .prefix("span-")
         .suffix(".wav")
-        .tempfile()
+        .tempfile_in(scratch)
         .ok()?;
     let spec = hound::WavSpec {
         channels: 1,
@@ -433,24 +569,29 @@ fn decode(
         sample_format: hound::SampleFormat::Int,
     };
     let mut writer = hound::WavWriter::create(file.path(), spec).ok()?;
-    for sample in samples {
+    let padding = MIN_DECODE_SAMPLES.saturating_sub(samples.len());
+    for sample in samples
+        .iter()
+        .copied()
+        .chain(std::iter::repeat_n(0.0, padding))
+    {
         writer
             .write_sample((sample * 32767.0).clamp(-32768.0, 32767.0) as i16)
             .ok()?;
     }
     writer.finalize().ok()?;
-    // Only this decode holds the model: the cache let it go (exit or eviction).
-    let model = session.transcriber.clone();
-    let cancel = move || cancel() || model.strong_count() <= 1;
+    let normalized =
+        crate::audio::normalizer::normalize_to_whisper_wav(file.path(), scratch).ok()?;
     let started = Instant::now();
     let result = transcriber.transcribe_with_metadata_with_prompt(
-        file.path(),
+        &normalized,
         session.language.as_deref(),
         false,
-        (!prompt.is_empty()).then_some(prompt),
+        prompt,
         None,
         cancel,
     );
+    let _ = std::fs::remove_file(&normalized);
     stats.decodes += 1;
     stats.decode_ms += started.elapsed().as_millis() as u64;
     result.ok().map(|output| output.raw_text)
@@ -511,6 +652,24 @@ mod tests {
         assert!(ends_sentence("He said \"stop.\""));
         assert!(ends_sentence("Really?"));
         assert!(!ends_sentence("and so"));
+    }
+
+    #[test]
+    fn a_shadow_that_falls_behind_gives_up_instead_of_queuing() {
+        let (tx, rx) = mpsc::channel();
+        let overflowed = Arc::new(AtomicBool::new(false));
+        let mut sink = ShadowSink {
+            tx,
+            stopped: Arc::new(AtomicBool::new(false)),
+            overflowed: overflowed.clone(),
+            queued: Arc::new(AtomicUsize::new(0)),
+            max_queued: 4,
+        };
+        sink.send_frame(&[1, 2, 3]);
+        sink.send_frame(&[4, 5]);
+        sink.send_frame(&[6]);
+        assert!(overflowed.load(Ordering::SeqCst));
+        assert_eq!(rx.try_iter().count(), 1, "nothing is queued past the bound");
     }
 
     #[test]

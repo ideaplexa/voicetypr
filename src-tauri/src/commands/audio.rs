@@ -2344,7 +2344,10 @@ pub fn compile_remote_request_context(
     )
 }
 
-fn compile_whisper_initial_prompt(app: &AppHandle, language: Option<&str>) -> Option<String> {
+pub(crate) fn compile_whisper_initial_prompt(
+    app: &AppHandle,
+    language: Option<&str>,
+) -> Option<String> {
     crate::writing::with_whisper_style_hint(
         compile_remote_request_context(app, language),
         language,

@@ -117,8 +117,14 @@ pub(super) fn construct(
                     .unwrap_or(ProviderEngine::Remote),
             )
             .supports_streaming;
-            let spans_shadow = setup.preview.spans_shadow && config.current_engine == "whisper";
-            let tap = (setup.preview.tap || realtime || spans_shadow) && supported;
+            crate::transcription::spans_shadow::begin_take(setup.generation);
+            let tap = (setup.preview.tap || realtime) && supported;
+            // Measurement only: rides on a tap that already runs, and only where the
+            // batch pass is this machine's in-process Whisper transcribing.
+            let spans_shadow = setup.preview.spans_shadow
+                && tap
+                && !setup.remote_online
+                && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE;
             let engine = (setup.preview.engine || realtime) && supported;
             let factory = match config.current_engine.as_str() {
                 "soniox" | "deepgram" if setup.remote_online => None,
@@ -142,7 +148,6 @@ pub(super) fn construct(
                     crate::transcription::spans_shadow::sink_factory(
                         app,
                         spans_shadow,
-                        &config.current_engine,
                         &config.current_model,
                         &config.speech_language,
                         setup.generation,
