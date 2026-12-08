@@ -400,7 +400,10 @@ fn a_refused_start_answers_with_the_reason_the_user_was_shown() {
         ),
         (Outcome::StartFailed(StartFailure::Other), Reply::Failed),
     ] {
-        assert_eq!(reply_for(Err(Failed::Start), &[shown.clone()]), expected);
+        assert_eq!(
+            reply_for(Err(Failed::Start), std::slice::from_ref(&shown)),
+            expected
+        );
         assert_eq!(reply_for(Ok(Performed::NoChange), &[shown]), expected);
     }
     // A failed licence call is never reported as an ended trial.
