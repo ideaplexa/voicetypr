@@ -1180,7 +1180,8 @@ async fn transcribe_via_remote(
         .await
         .map_err(std::io::Error::other)?;
     let audio_data = std::fs::read(normalized_file.path())?;
-    let transcription_task = if crate::writing::job_personal_dictation_mode(app, None)? {
+    let transcription_task = if crate::writing::job_pipeline_config(app, None)?.personal_dictation()
+    {
         crate::commands::settings::TRANSCRIPTION_TASK_TRANSCRIBE.to_string()
     } else {
         settings.transcription_task.clone()
