@@ -42,7 +42,8 @@ export CARGO_BUILD_JOBS=3
 ```
 
 Arguments: backend (`cpu` or `metal`), decoder (`rust` or upstream `native`),
-model, input manifest, **new** private output file. The output JSONL contains
+model, input manifest, **new** private output file, optionally `--threads N`
+(1–64; default 3). Each row records the selected thread count. The output JSONL contains
 transcripts and token IDs for local scoring; it is a data artifact, never a log.
 Stdout contains numeric aggregates only. Errors are closed codes, not paths.
 The native backend's logging callback is disabled before model loading.
@@ -82,8 +83,8 @@ is filesystem-cache warm, not a true cold-boot measurement.
 | No general model parser / app admission | Only the exact hash-pinned self-converted artifact is accepted |
 | No cancellation or long-form streaming API | Not suitable for the app yet |
 | Graph can partition between GPU and CPU | `metal` verifies a GPU is present, not every operation resident on it |
-| CPU uses three threads, BLAS off | Result describes this conservative profile, not maximum CPU performance |
-| Windows cross-build has no Metal | Use `--no-default-features`; execution and GPU validation belong to the laptop thread |
+| CPU defaults to three threads, BLAS off | Select `--threads N` explicitly for a different profile |
+| Windows x64 requires AVX2/FMA/F16C, no Metal | Build with `RUSTFLAGS="-C target-feature=+crt-static"` and `--no-default-features`; C/C++ runtime is static, never `-march=native`; execution belongs to the laptop thread |
 | Windows output privacy | Protected owner-rights DACL on creation; actual volume must support persistent ACLs, otherwise fail before writing data |
 | Native internals may change | Pin exactly; replace with a supported step ABI before production |
 | No Cohere/Q4 implementation | This spike cannot establish the 2B memory or WER gate |

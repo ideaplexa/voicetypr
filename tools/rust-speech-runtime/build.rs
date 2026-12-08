@@ -23,6 +23,7 @@ fn main() {
     assert!(clean.success(), "UPSTREAM_DIRTY");
     let target = env::var("TARGET").unwrap();
     let apple = target.contains("apple");
+    let windows = target.contains("windows");
     let metal = env::var_os("CARGO_FEATURE_METAL").is_some() && apple;
     let mut config = cmake::Config::new("native");
     config
@@ -39,12 +40,34 @@ fn main() {
         .define("GGML_BUILD_EXAMPLES", "OFF")
         .define("GGML_BACKEND_DL", "OFF");
     if target.starts_with("x86_64") {
-        for feature in ["AVX", "AVX2", "AVX512", "FMA", "F16C", "BMI2"] {
+        for feature in ["AVX", "AVX2", "FMA", "F16C"] {
+            config.define(
+                format!("GGML_{feature}"),
+                if windows { "ON" } else { "OFF" },
+            );
+        }
+        for feature in ["AVX512", "BMI2"] {
             config.define(format!("GGML_{feature}"), "OFF");
         }
     }
+    if windows {
+        assert!(
+            env::var("CARGO_CFG_TARGET_FEATURE")
+                .unwrap_or_default()
+                .split(',')
+                .any(|feature| feature == "crt-static"),
+            "WINDOWS_REQUIRES_STATIC_CRT"
+        );
+        config
+            .static_crt(true)
+            .define("CMAKE_MSVC_RUNTIME_LIBRARY", "MultiThreaded");
+    }
     let dst = config.build();
-    cc::Build::new()
+    let mut bridge = cc::Build::new();
+    if windows {
+        bridge.static_crt(true);
+    }
+    bridge
         .cpp(true)
         .std("c++17")
         .include(source.join("src"))

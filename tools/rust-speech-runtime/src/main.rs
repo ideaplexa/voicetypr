@@ -11,6 +11,8 @@ use std::{
     time::Instant,
 };
 
+mod cli;
+
 extern "C" {
     fn vs_load(file: *const c_char, gpu: i32) -> *mut c_void;
     fn vs_free(ctx: *mut c_void);
@@ -34,6 +36,7 @@ const MODEL_SHA256: &str = "833bffc9513b2cae867ee9e51633cfd11e4d51aaa5597c8ac021
 
 struct Session {
     native: NonNull<c_void>,
+    threads: i32,
     blank: usize,
     symbol_limit: usize,
     durations: Vec<usize>,
@@ -47,12 +50,13 @@ impl Drop for Session {
 }
 
 impl Session {
-    fn load(path: &str, gpu: bool) -> Result<Self> {
+    fn load(path: &str, gpu: bool, threads: i32) -> Result<Self> {
         let file = CString::new(path).map_err(|_| "MODEL_ARGUMENT")?;
         let native = NonNull::new(unsafe { vs_load(file.as_ptr(), i32::from(gpu)) })
             .ok_or("MODEL_OR_BACKEND_UNAVAILABLE")?;
         let mut session = Self {
             native,
+            threads,
             blank: 0,
             symbol_limit: 0,
             durations: Vec::new(),
@@ -76,7 +80,7 @@ impl Session {
     }
 
     fn predict(&mut self, token: usize) -> Result<()> {
-        if unsafe { vs_predict(self.native.as_ptr(), token as i32, 3) } != 0 {
+        if unsafe { vs_predict(self.native.as_ptr(), token as i32, self.threads) } != 0 {
             return Err("PREDICT_FAILED");
         }
         Ok(())
@@ -96,7 +100,7 @@ impl Session {
                     self.native.as_ptr(),
                     samples.as_ptr(),
                     samples.len() as i32,
-                    3,
+                    self.threads,
                     tokens.as_mut_ptr(),
                     tokens.len() as i32,
                 )
@@ -112,7 +116,7 @@ impl Session {
                 self.native.as_ptr(),
                 samples.as_ptr(),
                 samples.len() as i32,
-                3,
+                self.threads,
             )
         };
         if frames <= 0 {
@@ -128,7 +132,7 @@ impl Session {
                 vs_joint(
                     self.native.as_ptr(),
                     frame as i32,
-                    3,
+                    self.threads,
                     logits.as_mut_ptr(),
                     logits.len() as i32,
                 )
@@ -215,6 +219,7 @@ struct Row {
     model_sha256: &'static str,
     backend: String,
     decoder: String,
+    threads: i32,
     file: String,
     lang: String,
     rep: u8,
@@ -395,11 +400,13 @@ fn audio_digest(samples: &[f32]) -> String {
 
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
-    if args.len() != 6
-        || !["cpu", "metal"].contains(&args[1].as_str())
-        || !["rust", "native"].contains(&args[2].as_str())
+    let threads = cli::threads(&args)?;
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    if !std::is_x86_feature_detected!("avx2")
+        || !std::is_x86_feature_detected!("fma")
+        || !std::is_x86_feature_detected!("f16c")
     {
-        return Err("ARGUMENTS");
+        return Err("CPU_UNSUPPORTED");
     }
     let manifest = BufReader::new(File::open(&args[4]).map_err(|_| "MANIFEST_OPEN")?);
     let clips: Vec<Clip> = manifest
@@ -416,7 +423,7 @@ fn run() -> Result<()> {
     verify_model(&args[3])?;
     let verification_ms = start.elapsed().as_secs_f64() * 1000.0;
     let native_start = Instant::now();
-    let mut session = Session::load(&args[3], args[1] == "metal")?;
+    let mut session = Session::load(&args[3], args[1] == "metal", threads)?;
     let native_load_ms = native_start.elapsed().as_secs_f64() * 1000.0;
     let load_ms = start.elapsed().as_secs_f64() * 1000.0;
     let mut times = Vec::new();
@@ -444,6 +451,7 @@ fn run() -> Result<()> {
             model_sha256: MODEL_SHA256,
             backend: args[1].clone(),
             decoder: args[2].clone(),
+            threads,
             file: clip.file.clone(),
             lang: clip.lang.clone(),
             rep: 1,
@@ -478,7 +486,7 @@ fn run() -> Result<()> {
         "{}",
         serde_json::json!({
             "status": "OK", "clips": clips.len(), "backend": args[1], "decoder": args[2],
-            "threads": 3, "load_ms": load_ms, "first_inference_ms": first_ms,
+            "threads": threads, "load_ms": load_ms, "first_inference_ms": first_ms,
             "verification_ms": verification_ms, "native_load_ms": native_load_ms,
             "median_ms": median_ms, "p95_ms": p95_ms, "peak_rss_bytes": peak_rss_bytes(),
             "warm_median_ms": warm_median_ms, "load_endpoints_below_four": timing_valid
