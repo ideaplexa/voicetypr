@@ -29,6 +29,8 @@ fn expected_transition_validity(from: RecordingState, to: RecordingState) -> boo
                 | (RecordingState::Stopping, RecordingState::Error)
                 | (RecordingState::Stopping, RecordingState::Idle)
                 | (RecordingState::Transcribing, RecordingState::Idle)
+                // The dictation queue (MOI-1284): a new take starts while the last one transcribes.
+                | (RecordingState::Transcribing, RecordingState::Starting)
                 | (RecordingState::Transcribing, RecordingState::Error)
                 | (RecordingState::Error, RecordingState::Idle)
         )

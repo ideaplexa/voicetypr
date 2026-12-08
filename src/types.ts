@@ -127,6 +127,7 @@ export interface AppSettings {
   hotkey: string;
   current_model: string;
   speech_language: string;
+  spoken_languages?: string[]; // languages the user declared, speech_language first; empty until they do
   transcription_task?: "transcribe" | "translate_to_english";
   final_text_language?: string;
   theme: string;
