@@ -7,6 +7,9 @@ pub enum StartSource {
     // Native hold bindings are hold-to-talk even when the primary is a toggle.
     #[serde(skip)]
     HoldHotkey,
+    /// The "dictate and send" shortcut: a toggle whose take ends with Enter.
+    #[serde(skip)]
+    SendHotkey,
     Pointer,
     Tray,
 }
@@ -15,11 +18,11 @@ impl StartSource {
         !self.is_toggle() && (push_to_talk || self == Self::HoldHotkey) && !key_held
     }
     pub fn is_toggle(self) -> bool {
-        matches!(self, Self::Pointer | Self::Tray)
+        matches!(self, Self::Pointer | Self::Tray | Self::SendHotkey)
     }
     pub fn telemetry_label(self) -> &'static str {
         match self {
-            Self::Hotkey | Self::HoldHotkey => "hotkey",
+            Self::Hotkey | Self::HoldHotkey | Self::SendHotkey => "hotkey",
             Self::Pointer => "pointer",
             Self::Tray => "tray",
         }
@@ -57,6 +60,8 @@ mod tests {
             assert!(StartSource::HoldHotkey.blocked_after_release(ptt, false));
             assert!(!StartSource::HoldHotkey.blocked_after_release(ptt, true));
             assert!(!StartSource::HoldHotkey.is_toggle());
+            assert!(!StartSource::SendHotkey.blocked_after_release(ptt, false));
+            assert!(StartSource::SendHotkey.is_toggle());
         }
     }
 }
