@@ -209,9 +209,11 @@ impl PauseSpans {
         self.quiet_run = 0;
         if !self.speech_in_span && frame_end - self.span_start >= self.max_span_len() {
             // Speech resumes after a silence that alone outlasts the span limit:
-            // close the silent span inside that silence, not inside the new word.
+            // close the silent span just before the new word, keeping the lead a
+            // pause cut leaves, so the new span does not open with that silence.
             let speech_start = frame_end - self.loud_run * self.frame_len;
-            let cut = speech_start - (gap_frames * self.frame_len / 2).min(speech_start);
+            let lead_frames = gap_frames.min(self.ms_to_frames(self.cfg.min_pause_ms));
+            let cut = speech_start - (lead_frames * self.frame_len / 2).min(speech_start);
             if cut > self.span_start {
                 self.force_cut(cut, events);
             }
@@ -480,8 +482,8 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(forced.len(), 2, "{events:?}");
-        assert_eq!(forced[1], 430 * 512 - 400 * 512 / 2);
+        assert_eq!(forced.len(), 2, "no cut inside the new word: {events:?}");
+        assert_eq!(forced[1], 430 * 512 - 12 * 512 / 2);
         assert!(spans.speech_in_span());
     }
 
