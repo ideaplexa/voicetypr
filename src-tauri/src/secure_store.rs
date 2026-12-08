@@ -280,7 +280,7 @@ fn update_within<R: Runtime>(
     windows_identity::ensure_persisted(key).map_err(|error| (None, error))?;
     let mut damaged = false;
     let updated = change_within(app, wait, |entries| {
-        let current = decrypt_raw_entry(key, entries.get(key)).inspect_err(|_| damaged = true)?;
+        let current = decrypt_raw_entry(entries.get(key)).inspect_err(|_| damaged = true)?;
         let saved = next(current);
         match &saved {
             Some(value) => {
@@ -349,29 +349,24 @@ fn read_store(path: &Path) -> Result<Option<StoreMap>, (ReadFailure, String)> {
 /// Decrypt a raw stored entry. Read failures never mutate anything: the saved
 /// record stays exactly as-is for recovery (re-entering the value, activation,
 /// or an explicit reset).
-fn decrypt_raw_entry(key: &str, raw: Option<&serde_json::Value>) -> Result<Option<String>, String> {
+fn decrypt_raw_entry(raw: Option<&serde_json::Value>) -> Result<Option<String>, String> {
     let encrypted = match raw {
         None => return Ok(None),
         Some(value) => value.as_str().ok_or_else(|| {
             log::error!(
-                "Stored value for key '{}' has an unexpected format (expected encrypted text). The saved entry was preserved.",
-                key
+                "A saved secret has an unexpected format (expected encrypted text). The saved entry was preserved."
             );
-            format!(
-                "Stored value for '{}' has an unexpected format; the saved entry was preserved",
-                key
-            )
+            "A saved secret has an unexpected format; the saved entry was preserved".to_string()
         })?,
     };
     decrypt_value(encrypted).map(Some).map_err(|e| {
         log::error!(
-            "Stored value for key '{}' could not be decrypted: {}. The saved entry was preserved.",
-            key,
+            "A saved secret could not be decrypted: {}. The saved entry was preserved.",
             e
         );
         format!(
-            "Stored value for '{}' could not be decrypted ({}); the saved entry was preserved",
-            key, e
+            "A saved secret could not be decrypted ({}); the saved entry was preserved",
+            e
         )
     })
 }
@@ -408,7 +403,7 @@ fn read_entry<R: Runtime>(
         // No file yet: fresh installation, nothing stored.
         None => Ok(None),
         Some(disk) => {
-            decrypt_raw_entry(key, disk.get(key)).map_err(|error| (ReadFailure::Damaged, error))
+            decrypt_raw_entry(disk.get(key)).map_err(|error| (ReadFailure::Damaged, error))
         }
     }
 }
@@ -547,9 +542,7 @@ mod tests {
         plugin.on_event(app.handle(), &tauri::RunEvent::Exit);
         let disk = read_store_file(&path).unwrap().unwrap();
         assert_eq!(
-            decrypt_raw_entry("license", disk.get("license"))
-                .unwrap()
-                .as_deref(),
+            decrypt_raw_entry(disk.get("license")).unwrap().as_deref(),
             Some("recovered-license")
         );
 
@@ -1008,6 +1001,34 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_secret_is_reported_without_naming_its_key() {
+        initialize_encryption_key().unwrap();
+        let key = "stt_api_key_soniox";
+        let tampered = tamper_ciphertext(&encrypt_value("secret").unwrap());
+        for saved in [serde_json::json!(tampered), serde_json::json!(42)] {
+            let dir = TempDir::new().unwrap();
+            write_store_file(&dir, &serde_json::json!({ key: saved }));
+            let (app, _plugin) = mock_store_app(&dir);
+
+            let errors = [
+                secure_get(app.handle(), key).unwrap_err(),
+                secure_update_checked(app.handle(), key, |current| current)
+                    .unwrap_err()
+                    .1,
+                secure_update_without_waiting(app.handle(), key, |current| current).unwrap_err(),
+            ];
+            for error in errors {
+                assert!(
+                    error.contains("saved secret"),
+                    "unexpected message: {error}"
+                );
+                assert!(!error.contains(key), "key named in error: {error}");
+                assert!(!error.contains("soniox"), "key named in error: {error}");
+            }
+        }
+    }
+
+    #[test]
     fn corrupt_value_read_preserves_saved_record_and_reports_error() {
         initialize_encryption_key().unwrap();
         let dir = TempDir::new().unwrap();
@@ -1016,7 +1037,7 @@ mod tests {
         let before = read_back(&path);
 
         let disk = read_store_file(&path).unwrap().expect("file parses");
-        let result = decrypt_raw_entry("license", disk.get("license"));
+        let result = decrypt_raw_entry(disk.get("license"));
 
         assert!(result.is_err(), "corrupt value must not read as absent");
         let message = result.unwrap_err();
@@ -1037,9 +1058,9 @@ mod tests {
         let before = read_back(&path);
 
         let first_disk = read_store_file(&path).unwrap().expect("file parses");
-        let first = decrypt_raw_entry("license", first_disk.get("license")).unwrap_err();
+        let first = decrypt_raw_entry(first_disk.get("license")).unwrap_err();
         let second_disk = read_store_file(&path).unwrap().expect("file parses");
-        let second = decrypt_raw_entry("license", second_disk.get("license")).unwrap_err();
+        let second = decrypt_raw_entry(second_disk.get("license")).unwrap_err();
 
         assert_eq!(first, second);
         assert_eq!(read_back(&path), before);
@@ -1052,7 +1073,7 @@ mod tests {
         let before = read_back(&path);
 
         let disk = read_store_file(&path).unwrap().expect("file parses");
-        let result = decrypt_raw_entry("license", disk.get("license"));
+        let result = decrypt_raw_entry(disk.get("license"));
 
         assert!(result.is_err(), "invalid type must not read as absent");
         assert!(result.unwrap_err().contains("unexpected format"));
@@ -1069,13 +1090,10 @@ mod tests {
         let disk = read_store_file(&path).unwrap().expect("file parses");
 
         assert_eq!(
-            decrypt_raw_entry("license", disk.get("license")).unwrap(),
+            decrypt_raw_entry(disk.get("license")).unwrap(),
             Some("VTLICENSE-ABCD-1234".to_string())
         );
         // A key that is not in the file reads as absent, not as an error.
-        assert_eq!(
-            decrypt_raw_entry("other_key", disk.get("other_key")).unwrap(),
-            None
-        );
+        assert_eq!(decrypt_raw_entry(disk.get("other_key")).unwrap(), None);
     }
 }

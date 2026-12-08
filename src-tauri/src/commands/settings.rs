@@ -89,6 +89,10 @@ pub struct Settings {
     pub current_model: String,
     pub current_model_engine: String,
     pub speech_language: String,
+    /// Every language the user speaks, `speech_language` included. The router
+    /// keeps a model that covers them all when it switches engine.
+    #[serde(default)]
+    pub spoken_languages: Vec<String>,
     pub transcription_task: String,
     pub final_text_language: String,
     pub theme: String,
@@ -185,6 +189,7 @@ impl Default for Settings {
             current_model: "".to_string(), // Empty means auto-select
             current_model_engine: "whisper".to_string(),
             speech_language: "en".to_string(),
+            spoken_languages: Vec::new(),
             transcription_task: TRANSCRIPTION_TASK_TRANSCRIBE.to_string(),
             final_text_language: FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT.to_string(),
             theme: "system".to_string(),
@@ -452,6 +457,19 @@ pub fn normalize_speech_language_for_model(
         .unwrap_or_else(|| validate_language(Some(speech_language)).to_string())
 }
 
+/// Known codes only, each once: the dictation language first (choosing a
+/// language to dictate means you speak it), then the others in the user's order.
+pub fn normalize_spoken_languages(spoken: Vec<String>, speech_language: &str) -> Vec<String> {
+    let speech_language = validate_language(Some(speech_language));
+    let mut normalized: Vec<String> = Vec::new();
+    for code in std::iter::once(speech_language.to_string()).chain(spoken) {
+        if crate::whisper::languages::is_language_supported(&code) && !normalized.contains(&code) {
+            normalized.push(code);
+        }
+    }
+    normalized
+}
+
 #[tauri::command]
 pub async fn get_settings(app: AppHandle) -> Result<Settings, String> {
     let _guard = crate::commands::telemetry::CONSENT_MUTATION_LOCK
@@ -511,6 +529,12 @@ pub async fn get_settings(app: AppHandle) -> Result<Settings, String> {
             .get("current_model_engine")
             .and_then(|v| v.as_str().map(|s| s.to_string()))
             .unwrap_or_else(|| Settings::default().current_model_engine.clone()),
+        spoken_languages: store
+            .get("spoken_languages")
+            .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
+            .filter(|spoken| !spoken.is_empty())
+            .map(|spoken| normalize_spoken_languages(spoken, &speech_language))
+            .unwrap_or_default(),
         speech_language,
         transcription_task,
         final_text_language,
@@ -736,6 +760,37 @@ async fn sync_running_sharing_server_to_model(
     }
 }
 
+/// A model change decided from one selection: it is saved only if that
+/// selection is still the current one, checked under the save lock.
+pub(crate) struct GuardedModelChange {
+    /// The engine and model the change was decided from.
+    pub expected: (String, String),
+    /// The dictation language it was decided for, when another one voids it.
+    pub language: Option<String>,
+    /// The switch to remember for Undo once the model is stored; None forgets the last one.
+    pub remember: Option<crate::commands::engine_switch::EngineSwitch>,
+}
+
+impl GuardedModelChange {
+    /// Whether the selection and language it was decided from are still the stored ones.
+    pub(crate) fn holds(&self, selected: &(String, String), language: &str) -> bool {
+        *selected == self.expected && self.language.as_deref().is_none_or(|l| l == language)
+    }
+
+    /// Only the model, its engine and the language come from the change; the rest
+    /// is what is stored now, so a snapshot read before the decision puts nothing back.
+    /// Built-in Polish is left alone: an opt-out saved meanwhile is never undone.
+    pub(crate) fn applied(&self, decided: Settings, stored: Settings) -> Settings {
+        Settings {
+            current_model: decided.current_model,
+            current_model_engine: decided.current_model_engine,
+            speech_language: decided.speech_language,
+            builtin_polish_enabled: None,
+            ..stored
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn save_settings(
     app: AppHandle,
@@ -743,15 +798,67 @@ pub async fn save_settings(
     update_channel_explicit: Option<bool>,
     changed_keys: Option<Vec<String>>,
 ) -> Result<(), String> {
+    save_settings_with(app, settings, update_channel_explicit, changed_keys, None)
+        .await
+        .map(|_| ())
+}
+
+/// Saves `settings` only while the selection is still `change.expected` and no
+/// remote source is active. `Ok(false)`: the user chose something else meanwhile,
+/// nothing was saved.
+pub(crate) async fn save_settings_guarded(
+    app: AppHandle,
+    settings: Settings,
+    change: GuardedModelChange,
+) -> Result<bool, String> {
+    save_settings_with(app, settings, None, None, Some(change)).await
+}
+
+async fn save_settings_with(
+    app: AppHandle,
+    mut settings: Settings,
+    update_channel_explicit: Option<bool>,
+    changed_keys: Option<Vec<String>>,
+    guarded: Option<GuardedModelChange>,
+) -> Result<bool, String> {
     // Switching built-in Polish off takes effect before any other save or check
     // runs, so a dictation that ends meanwhile sends nothing.
-    if settings.builtin_polish_enabled == Some(false) {
+    if guarded.is_none() && settings.builtin_polish_enabled == Some(false) {
         if let Ok(store) = app.store("settings") {
             store.set(crate::ai::builtin::SETTING_KEY, json!(false));
         }
     }
     let _save_guard = SETTINGS_SAVE_LOCK.lock().await;
     let store = app.store("settings").map_err(|e| e.to_string())?;
+
+    let mut remember = None;
+    if let Some(change) = guarded {
+        let defaults = Settings::default();
+        let stored = |key: &str, default: String| {
+            store
+                .get(key)
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or(default)
+        };
+        let current = (
+            stored("current_model_engine", defaults.current_model_engine),
+            stored("current_model", defaults.current_model),
+        );
+        let fresh = get_settings(app.clone()).await?;
+        if !change.holds(&current, &fresh.speech_language)
+            || crate::commands::speech_language::is_remote(&app).await
+        {
+            return Ok(false);
+        }
+        settings = change.applied(settings, fresh);
+        remember = change.remember;
+    }
+    // As get_settings reads it, so an unchanged legacy value is not a new language.
+    let old_speech_language = store
+        .get("speech_language")
+        .or_else(|| store.get("language"))
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_else(|| Settings::default().speech_language);
 
     // Check if model, recording mode, onboarding, and pill indicator mode changed
     let old_model = store
@@ -819,6 +926,16 @@ pub async fn save_settings(
         &normalized_transcription_task,
     );
     store.set("speech_language", json!(validated_speech_language));
+    // Empty until the user sets them, so a default never reads as a language they declared.
+    if !settings.spoken_languages.is_empty() {
+        store.set(
+            "spoken_languages",
+            json!(normalize_spoken_languages(
+                settings.spoken_languages.clone(),
+                validated_speech_language
+            )),
+        );
+    }
     store.set("transcription_task", json!(normalized_transcription_task));
     store.set("final_text_language", json!(normalized_final_text_language));
     // Keep legacy keys in sync during migration.
@@ -979,6 +1096,14 @@ pub async fn save_settings(
     }
 
     persist_generic_settings(&store).await?;
+    // The model is stored: a switch made by this save is remembered for Undo, any
+    // other model change makes the last one stale.
+    // A new language alone voids it too.
+    if old_model != settings.current_model {
+        crate::commands::engine_switch::remember(remember);
+    } else if old_speech_language != validated_speech_language {
+        crate::commands::engine_switch::remember(None);
+    }
     crate::trigger::policy::write_recording_keys(&app, next_recording_keys)?;
 
     crate::trigger::engine_host::rebuild_engine_bindings(&app);
@@ -1024,7 +1149,10 @@ pub async fn save_settings(
                     app_clone.state::<AsyncRwLock<crate::whisper::manager::WhisperManager>>();
                 match preload_model(app_clone.clone(), model_name.clone(), whisper_state).await {
                     Ok(_) => log::info!("Successfully preloaded new model: {}", model_name),
-                    Err(e) => log::warn!("Failed to preload new model: {}", e),
+                    Err(e) => log::warn!(
+                        "Failed to preload new model: {}",
+                        crate::utils::ring_log::redact_all_paths(&e)
+                    ),
                 }
             });
         } else {
@@ -1158,7 +1286,7 @@ pub async fn save_settings(
         log::warn!("Failed to emit settings-changed event: {}", e);
     }
 
-    Ok(())
+    Ok(true)
 }
 
 /// The recording keys after a settings save that changed `changed` (settings

@@ -5,7 +5,9 @@ mod hint;
 mod macos;
 mod session;
 
-pub(crate) use session::{begin, cancel, discard, reference_for_polish, reset, scope, stop};
+pub(crate) use session::{
+    begin, cancel, discard, reference_for_polish, reset, scope, stop, Session,
+};
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]

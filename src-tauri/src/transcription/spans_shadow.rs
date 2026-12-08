@@ -44,7 +44,7 @@ use crate::transcription::pause_spans::{PauseSpanConfig, PauseSpans, SpanEvent, 
 use crate::whisper::cache::TranscriberCache;
 use crate::whisper::manager::WhisperManager;
 use crate::whisper::transcriber::Transcriber;
-use crate::{AppState, RecordingState};
+use crate::AppState;
 
 /// Hidden settings-store flag that turns the shadow on.
 pub(crate) const STORE_FLAG: &str = "spans_shadow_enabled";
@@ -637,13 +637,11 @@ fn run(
     let Some(batch) = wait_for_final(&finals, &dropped) else {
         return;
     };
-    // Everything below waits until the take's result has been delivered; by then
-    // a live preview stream has closed and given the sidecar back.
+    // Everything below waits until the take has left the dictation queue
+    // (delivered, held, kept or cancelled); by then a live preview stream has
+    // closed and given the sidecar back.
     let delivering = Instant::now();
-    while matches!(
-        session.app.state::<AppState>().get_current_state(),
-        RecordingState::Stopping | RecordingState::Transcribing
-    ) {
+    while crate::recording::queue::is_alive(generation) {
         if superseded(generation) || delivering.elapsed() > ENGINE_WAIT {
             return skip("not_delivered");
         }
@@ -761,14 +759,14 @@ fn decode_after_delivery(
     }
 }
 
-/// Whether the take's stop has begun: from then on no span starts.
+/// Whether the take's stop has begun: from then on no span starts. The take's own
+/// queue record, not the app-wide state, which an older take may still hold.
 fn stop_begun(app: &AppHandle, generation: u64) -> bool {
-    let state = app.state::<AppState>();
-    state.stop_in_flight.load(Ordering::SeqCst) == generation
-        || matches!(
-            state.get_current_state(),
-            RecordingState::Stopping | RecordingState::Transcribing
-        )
+    app.state::<AppState>()
+        .stop_in_flight
+        .load(Ordering::SeqCst)
+        == generation
+        || crate::recording::queue::is_alive(generation)
 }
 
 /// The custom vocabulary the batch pass hands Parakeet for this model.

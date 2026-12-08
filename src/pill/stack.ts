@@ -29,7 +29,7 @@ export class FeedbackStack {
   resolveMicStatus(stage: 'new_take' | 'recording', generation?: number, pending: (key: string) => boolean = () => false) {
     this.items = this.items.filter(i => !i.micStatus || pending(i.key) || i.micStatus.resolves !== stage || generation !== undefined && (stage === 'new_take' ? i.micStatus.generation >= generation : i.micStatus.generation > generation));
   }
-  get displayed() { return this.items.filter(i => !this.tucked || i.liveGeneration !== undefined); }
+  get displayed() { return this.items.filter(i => !this.tucked || i.liveGeneration !== undefined || i.stays); }
   get visible() { return this.items.slice(-3).reverse(); }
   get more() { return Math.max(0,this.items.length-3); }
   get nextDelay() {
