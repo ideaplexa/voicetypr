@@ -10,6 +10,12 @@
   check). Native
   jobs skip draft PRs; `windows-check.yml` is a faster Windows lane you can
   dispatch on any branch.
+- Runner capacity: GitHub cancels a hosted job it cannot give a runner within
+  about 15 minutes ("not acquired by Runner", no steps). When a native job
+  fails, CI's `runner-capacity` job names each failed job in the run summary as
+  runner capacity or a real failure. If every failure was runner capacity, it
+  dispatches `ci-runner-retry.yml`, which waits for the run to finish and
+  re-runs its failed jobs once. A second miss is left for a person.
 
 ## Releasing
 

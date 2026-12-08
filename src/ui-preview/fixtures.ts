@@ -175,6 +175,7 @@ export const demoWriting: WritingSettings = {
   ],
   spoken_punctuation: false,
   editing_commands: false,
+  agent_note: { enabled: false, line: "Dictated by voice, so a few words may be mis-heard. If something looks off, ask me." },
 };
 
 const shortcutActions: ShortcutActionDefinition[] = [

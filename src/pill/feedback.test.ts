@@ -28,6 +28,7 @@ const notes: Array<[DictationNote,string]> = [
   [{generation:1,kind:'send_skipped',reason:'key_failed'},"Enter may not have gone through"],
   [{generation:1,kind:'send_skipped',reason:'terminal'},"Not sent · it's a terminal"],
   [{generation:1,kind:'send_skipped',reason:'unknown_app'},"Not sent · couldn't tell the app"],
+  [{generation:1,kind:'agent_note_offer'},"Tell AI apps this was dictated?"],
 ];
 const fixture=(key:string,duration:number|null=1000):FeedbackCard=>({key,title:key,sub:'',tone:'neutral',duration,actions:[]});
 describe('feedback stack rules',()=>{

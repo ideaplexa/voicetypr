@@ -2318,11 +2318,11 @@ fn plan_desktop_writing_success(
 }
 
 fn resolve_transcription_task_for_audio(
-    app: &AppHandle,
+    uses_personal_dictation: bool,
     legacy_translate_to_english: bool,
     stored_transcription_task: Option<&str>,
 ) -> Result<String, String> {
-    if crate::writing::effective_personal_dictation_mode(app)? {
+    if uses_personal_dictation {
         Ok(TRANSCRIPTION_TASK_TRANSCRIBE.to_string())
     } else {
         Ok(normalize_transcription_task(
@@ -6544,12 +6544,17 @@ pub(crate) async fn stop_take(
                 .to_string(),
         )
     };
-    let transcription_task =
-        resolve_transcription_task_for_audio(&app, false, Some(config.transcription_task.as_str()))
-            .inspect_err(|_| {
-                dictation_telemetry.facts.outcome =
-                    crate::product_analytics::DictationOutcome::Failed;
-            })?;
+    let transcription_task = crate::writing::effective_personal_dictation_mode(&app)
+        .and_then(|personal| {
+            resolve_transcription_task_for_audio(
+                personal,
+                false,
+                Some(config.transcription_task.as_str()),
+            )
+        })
+        .inspect_err(|_| {
+            dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Failed;
+        })?;
     let translate_to_english = task_uses_translate_to_english(&transcription_task);
 
     let engine_label = engine_selection.engine_name().to_string();
@@ -7270,10 +7275,14 @@ pub(crate) async fn stop_take(
 
                     if auto_paste {
                         // Auto-paste enabled: insert text at cursor
+                        let agent_note = crate::insertion::agent_note::for_take(task_generation);
+                        let in_note_app = crate::insertion::agent_note::in_app(&agent_note);
+                        let text_to_paste = crate::insertion::agent_note::text_for(&agent_note, in_note_app, &final_text, Instant::now())
+                            .unwrap_or_else(|| final_text.clone());
                         let insert_result = persist_if_current(&app_state, task_generation, || {
                             crate::commands::text::insert_dictation_text(
                                 app_for_process.clone(),
-                                final_text.clone(),
+                                text_to_paste,
                                 task_generation,
                                 writing_metadata.as_ref().is_some_and(|m| m.get("original_text").is_some()),
                                 crate::insertion::send::for_take(task_generation),
@@ -7298,6 +7307,7 @@ pub(crate) async fn stop_take(
                                 dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Delivered;
                                 dictation_telemetry.facts.paste = crate::product_analytics::DictationPaste::Succeeded;
                                 log::debug!("Paste posted at cursor");
+                                crate::insertion::agent_note::pasted(&app_for_process, task_generation, &agent_note, in_note_app, Instant::now());
                             }
                             Ok(false) => {
                                 delivery_journey.mark_succeeded();
@@ -8295,7 +8305,7 @@ pub(crate) async fn transcribe_upload_audio(
         .get("transcription_task")
         .and_then(|v| v.as_str().map(|s| s.to_string()));
     let transcription_task = resolve_transcription_task_for_audio(
-        app,
+        crate::writing::job_personal_dictation_mode(app, retry_generation.map(TakeId::new))?,
         legacy_translate_to_english,
         stored_transcription_task.as_deref(),
     )?;

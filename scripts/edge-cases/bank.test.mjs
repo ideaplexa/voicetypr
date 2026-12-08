@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
@@ -71,6 +71,9 @@ test("a recording enters the private bank once, stored by its hash", () => {
 
 test("the bank refuses a folder or an existing file inside a Git worktree", () => {
   expect(() => refuseInsideGit(IMPORTED, "--out")).toThrow(/outside every Git worktree/);
+  const link = join(mkdtempSync(join(tmpdir(), "link-")), "pool.jsonl");
+  symlinkSync(join(IMPORTED, "..", "not-yet-there.jsonl"), link);
+  expect(() => refuseInsideGit(link, "--out")).toThrow(/outside every Git worktree/);
   expect(() => refuseInsideGit(join(tmpdir(), "bank-out", "pairs.jsonl"), "--out")).not.toThrow();
   expect(() => refuseInsideGit("/somewhere", "--out", () => ({ error: new Error("spawn git ENOENT") }))).toThrow(/Git could not check/);
   expect(() => refuseInsideGit("/somewhere", "--out", () => ({ status: 128, stdout: "", stderr: "fatal: detected dubious ownership" }))).toThrow(/Git could not check/);

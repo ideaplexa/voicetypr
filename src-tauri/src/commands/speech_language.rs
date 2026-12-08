@@ -303,7 +303,7 @@ mod tests {
         let only_cohere = vec![(
             "cohere".to_string(),
             "Cohere".to_string(),
-            "cohere-transcribe-03-2026".to_string(),
+            "cohere-transcribe-2.0".to_string(),
         )];
         assert_eq!(
             super::best_alternative("hi", false, &only_cohere, &[]),

@@ -5,7 +5,7 @@
 // or an antonym ("approved" to "opposed") is never flagged.
 import { detectLanguage, normalizeWords } from "../perf-harness/score.mjs";
 
-const NEGATIONS = {
+export const NEGATIONS = {
   en: ["not", "never", "no", "nothing", "nobody", "none", "cannot", "dont", "doesnt", "didnt", "isnt", "arent", "wasnt", "werent", "wont", "cant", "couldnt", "shouldnt", "wouldnt"],
   de: ["nicht", "nie", "niemals", "kein", "keine", "keinen", "keinem", "keiner", "keines", "nichts", "niemand"],
   // "ne" is left out: spoken French drops it and cleanup may restore it.
