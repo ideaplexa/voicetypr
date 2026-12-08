@@ -8305,7 +8305,7 @@ pub(crate) async fn transcribe_upload_audio(
         .get("transcription_task")
         .and_then(|v| v.as_str().map(|s| s.to_string()));
     let transcription_task = resolve_transcription_task_for_audio(
-        crate::writing::file_job_personal_dictation_mode(app)?,
+        crate::writing::job_personal_dictation_mode(app, retry_generation.map(TakeId::new))?,
         legacy_translate_to_english,
         stored_transcription_task.as_deref(),
     )?;

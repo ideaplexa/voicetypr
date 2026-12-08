@@ -274,9 +274,15 @@ pub fn effective_personal_dictation_mode(app: &AppHandle) -> Result<bool, String
     Ok(effective_pipeline_config(app)?.preset == EnhancementPreset::PersonalDictation)
 }
 
-/// The same question for a file job, which no app's rule may shape.
-pub fn file_job_personal_dictation_mode(app: &AppHandle) -> Result<bool, String> {
-    Ok(pipeline_config_for(app, None)?.preset == EnhancementPreset::PersonalDictation)
+/// The same question for a job from a file: a kept retry asks its own take's
+/// app; any other file job has no app, so no app's rule may shape it.
+pub fn job_personal_dictation_mode(app: &AppHandle, take: Option<TakeId>) -> Result<bool, String> {
+    let active_app = destination_app(take, |take| {
+        app.try_state::<crate::state::AppState>()
+            .and_then(|state| state.recording_app_context_for(take))
+    });
+    Ok(pipeline_config_for(app, active_app.as_ref())?.preset
+        == EnhancementPreset::PersonalDictation)
 }
 
 /// Supported base code, optionally followed by an ISO region (two letters or three digits).
