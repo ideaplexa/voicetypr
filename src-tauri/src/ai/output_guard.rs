@@ -16,6 +16,9 @@ pub enum OutputGuardReason {
     /// The text, or its second half, switched to another language.
     #[error("changed_language")]
     ChangedLanguage,
+    /// A word that was said is gone, or a word nobody said was added.
+    #[error("changed_content")]
+    ChangedContent,
 }
 impl OutputGuardReason {
     pub fn code(self) -> &'static str {
@@ -25,6 +28,7 @@ impl OutputGuardReason {
             Self::ChangedNumber => "changed_number",
             Self::ChangedNegation => "changed_negation",
             Self::ChangedLanguage => "changed_language",
+            Self::ChangedContent => "changed_content",
         }
     }
 }
@@ -172,6 +176,18 @@ pub fn check_with_intent(
     output: &str,
     translation: bool,
 ) -> Result<(), OutputGuardReason> {
+    check_with_terms(input, output, translation, "")
+}
+
+/// As `check_with_intent`, where Polish may also write a word of
+/// `known_terms` (the user's dictionary, the text around the cursor) in place
+/// of a misheard word.
+pub fn check_with_terms(
+    input: &str,
+    output: &str,
+    translation: bool,
+    known_terms: &str,
+) -> Result<(), OutputGuardReason> {
     let source = normalize(input);
     let target = normalize(output);
     if META_SIGNALS
@@ -207,7 +223,7 @@ pub fn check_with_intent(
     if translation {
         return Ok(());
     }
-    meaning_changed(input, output).map_or(Ok(()), Err)
+    meaning_changed(input, output, known_terms).map_or(Ok(()), Err)
 }
 
 // Meaning checks, measured on real engine output in
@@ -374,12 +390,43 @@ const NEGATIONS: &[(&str, &str)] = &[
     ("pl", "nie nigdy nic nikt żaden żadna żadne"),
 ];
 
+/// Text too short for its function words to name a language (fewer than two)
+/// may still show it in its letters: "ł" is Polish, "ñ" Spanish, "ã"
+/// Portuguese, "ß" German. "no quiero ir mañana" is Spanish, so its "no"
+/// negates; "no dobra, wpisz hasło" is Polish, where "no" is a filler.
+fn short_text_hint(text: &str, scores: &[usize]) -> Option<&'static str> {
+    if scores.iter().copied().max().unwrap_or(0) >= 2 {
+        return None;
+    }
+    let has = |letters: &str| text.to_lowercase().chars().any(|c| letters.contains(c));
+    [
+        ("pl", "łąęśćźżń"),
+        ("es", "ñ¿¡"),
+        ("pt", "ãõ"),
+        ("de", "ßäöü"),
+    ]
+    .iter()
+    .find(|(_, letters)| has(letters))
+    .map(|(code, _)| *code)
+}
+
+/// The language of the input: the lead of its function words, or for short
+/// text the hint of its letters.
+fn language_of(text: &str, scores: &[usize]) -> &'static str {
+    short_text_hint(text, scores)
+        .or_else(|| leading_language(scores).map(|index| FUNCTION_WORDS[index].0))
+        .unwrap_or("")
+}
+
 /// "no" said on its own to take something back, and the words that make that
 /// explicit after it: "Tuesday, no wait, Wednesday" (ai/prompts.rs: last
 /// intent wins).
-const CORRECTION_NO: &[&str] = &["no", "nao", "nie"];
+const CORRECTION_NO: &[&str] = &["no", "nao", "nie", "nein", "nee", "non"];
+/// The "no" that only answers or takes back, never negates a verb, so a bare
+/// one whose preceding word is gone is a correction ("um 3 nein um 4").
+const BARE_NO: &[&str] = &["no", "nein", "nee"];
 const CORRECTION_CUES: &str =
-    "wait sorry mean actually rather scratch espera digo quer queria czekaj znaczy";
+    "wait sorry mean actually rather scratch espera digo quer queria czekaj znaczy pardon plutot scusa";
 
 fn word_set(words: &str) -> BTreeSet<String> {
     plain_words(words).into_iter().collect()
@@ -407,7 +454,7 @@ fn corrections(input: &[String], output: &[String], language: &str) -> Vec<usize
             CORRECTION_NO.contains(&input[index].as_str())
                 && (input.get(index + 1).is_some_and(|next| CUES.contains(next))
                     || (language != "es"
-                        && input[index] == "no"
+                        && BARE_NO.contains(&input[index].as_str())
                         && count(output, &input[index - 1]) < count(input, &input[index - 1])))
         })
         .collect()
@@ -430,14 +477,17 @@ fn negation_count(words: &[String], lists: &[&BTreeSet<String>]) -> usize {
 fn negation_changed(input: &str, output: &str, scores: &[usize]) -> bool {
     static LISTS: std::sync::LazyLock<Vec<BTreeSet<String>>> =
         std::sync::LazyLock::new(|| NEGATIONS.iter().map(|(_, words)| word_set(words)).collect());
+    let hinted = short_text_hint(input, scores);
     let lists: Vec<&BTreeSet<String>> = NEGATIONS
         .iter()
         .enumerate()
-        .filter(|(_, (code, _))| leans_to(code, scores, 1))
+        .filter(|(_, (code, _))| {
+            hinted.map_or_else(|| leans_to(code, scores, 1), |hint| *code == hint)
+        })
         .map(|(index, _)| &LISTS[index])
         .collect();
     let (before, after) = (negation_words(input), negation_words(output));
-    let language = leading_language(scores).map_or("", |index| FUNCTION_WORDS[index].0);
+    let language = language_of(input, scores);
     let said = negation_count(&before, &lists);
     let taken_back = corrections(&before, &after, language).len();
     let kept = negation_count(&after, &lists);
@@ -508,10 +558,10 @@ fn second_half(text: &str) -> String {
 
 /// A cleanup that changed what was said rather than how it is written. Text
 /// with no function words of a known language is not checked for a switch.
-fn meaning_changed(input: &str, output: &str) -> Option<OutputGuardReason> {
+fn meaning_changed(input: &str, output: &str, known_terms: &str) -> Option<OutputGuardReason> {
     let scores = language_scores(input);
     let (before, after) = (plain_words(input), plain_words(output));
-    let language = leading_language(&scores).map_or("", |index| FUNCTION_WORDS[index].0);
+    let language = language_of(input, &scores);
     static CUES: std::sync::LazyLock<BTreeSet<String>> =
         std::sync::LazyLock::new(|| word_set(CORRECTION_CUES));
     let took_back = !corrections(&before, &after, language).is_empty();
@@ -525,7 +575,147 @@ fn meaning_changed(input: &str, output: &str) -> Option<OutputGuardReason> {
     if negation_changed(input, output, &scores) {
         return Some(OutputGuardReason::ChangedNegation);
     }
-    None
+    content_changed(input, output, language, known_terms)
+}
+
+/// Hesitations as engines write them; a cleanup removes them.
+const HESITATIONS: &str =
+    "um umm uh uhh erm er hmm mm äh ähm öhm euh heu eh em ehm hum ahn yyy eee";
+/// Words that carry no content of their own beyond the function words of
+/// FUNCTION_WORDS: pronouns, auxiliaries, the stems English contractions
+/// leave ("don" of "don't"), discourse fillers a cleanup may drop, and the
+/// names of marks a cleanup writes as marks ("comma" becomes ",").
+const NOT_CONTENT: &str = "you your yours we our us they them she he her him its me myself mine \
+    will would shall should could can may might must have had did done does doing being been am \
+    let ll ve re don doesn didn isn aren wasn weren won couldn shouldn wouldn haven hasn hadn \
+    just really basically like then well okay yeah hey also very quite \
+    comma period dot colon semicolon dash hyphen slash question exclamation mark quote \
+    komma punkt doppelpunkt virgule point coma punto virgola ponto vírgula punt przecinek kropka";
+/// How far back a correction may take words: "send it to John no actually
+/// to Mary" drops "John" five words before the cue.
+const TAKEN_BACK_WINDOW: usize = 8;
+
+/// Lowercase words without accents, split at apostrophes ("l'hôpital" is
+/// "l" and "hopital"), with "No." before a number read as "number".
+fn content_tokens(text: &str) -> Vec<String> {
+    use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+    static ABBREVIATION: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\bno\.\s*([0-9])").unwrap());
+    ABBREVIATION
+        .replace_all(text, "number $1")
+        .to_lowercase()
+        .nfkd()
+        .filter(|c| !is_combining_mark(*c))
+        .collect::<String>()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// A word that carries what was said: three letters or more, no digit, and
+/// not a function word of a known language, a hesitation, a correction cue,
+/// a number word or a negation (negation_changed counts those, so "do not"
+/// and "don't" agree).
+fn is_content(word: &str) -> bool {
+    static SKIP: std::sync::LazyLock<BTreeSet<String>> = std::sync::LazyLock::new(|| {
+        FUNCTION_WORDS
+            .iter()
+            .flat_map(|(_, words)| plain_words(words))
+            .chain(plain_words(HESITATIONS))
+            .chain(plain_words(CORRECTION_CUES))
+            .chain(plain_words(NOT_CONTENT))
+            .chain(
+                NUMBER_WORDS
+                    .iter()
+                    .flat_map(|(_, words, _)| number_words(words)),
+            )
+            .chain(NEGATIONS.iter().flat_map(|(_, words)| plain_words(words)))
+            .collect()
+    });
+    word.chars().count() >= 3
+        && !word.chars().any(|c| c.is_ascii_digit())
+        && !SKIP.contains(&word.replace('ß', "ss"))
+        && !SKIP.contains(word)
+}
+
+/// The word is in `words`, as itself or joined or split ("chat gpt" and
+/// "chatgpt").
+fn found_in(word: &str, at: usize, own: &[String], words: &[String]) -> bool {
+    if words.iter().any(|w| w == word) {
+        return true;
+    }
+    let joined = |list: &[String], from: usize, len: usize| list[from..from + len].concat();
+    for len in 2..=3 {
+        if (0..words.len().saturating_sub(len - 1)).any(|i| joined(words, i, len) == word) {
+            return true;
+        }
+        for start in at.saturating_sub(len - 1)..=at {
+            if start + len <= own.len() && words.iter().any(|w| *w == joined(own, start, len)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Every content word that was said survives, unless the speaker took it
+/// back (up to a few words before "no wait", "sorry", "nein"...), and every
+/// content word of the output was said: it is in the input, the known terms
+/// or the text around the cursor. A misheard word is put right only from the
+/// known terms: letter similarity cannot tell "summarise" put right as
+/// "summarize" from "Christina" changed to "Christine" (both 0.89; MOI-1319).
+/// Numbers and negations survive exactly (changed_number, changed_negation).
+/// Numbers written as words ("21" as "einundzwanzig",
+/// "1st" as "first", "19" as "XIX") may each bring two words, and a known term
+/// written for a misheard word may replace three.
+/// A whole switch of function words reads as a changed language.
+fn content_changed(
+    input: &str,
+    output: &str,
+    language: &str,
+    known_terms: &str,
+) -> Option<OutputGuardReason> {
+    static CUES: std::sync::LazyLock<BTreeSet<String>> =
+        std::sync::LazyLock::new(|| word_set(CORRECTION_CUES));
+    let (before, after) = (content_tokens(input), content_tokens(output));
+    let markers: Vec<usize> = corrections(&before, &after, language)
+        .into_iter()
+        .chain((0..before.len()).filter(|&i| CUES.contains(&before[i])))
+        .collect();
+    let taken_back = |i: usize| {
+        markers
+            .iter()
+            .any(|&m| i <= m + 1 && i + TAKEN_BACK_WINDOW >= m)
+    };
+    let digits = |words: &[String]| {
+        words
+            .iter()
+            .filter(|w| w.chars().any(|c| c.is_ascii_digit()))
+            .count()
+    };
+    let spelled_out = digits(&before).saturating_sub(digits(&after)) * 2;
+    let written_as_digits = digits(&after).saturating_sub(digits(&before)) * 2;
+    let lost = (0..before.len())
+        .filter(|&i| {
+            is_content(&before[i]) && !taken_back(i) && !found_in(&before[i], i, &before, &after)
+        })
+        .count();
+    let terms = content_tokens(known_terms);
+    let (from_terms, added): (Vec<usize>, Vec<usize>) = (0..after.len())
+        .filter(|&j| is_content(&after[j]) && !found_in(&after[j], j, &after, &before))
+        .partition(|&j| found_in(&after[j], j, &after, &terms));
+    if lost <= written_as_digits + 3 * from_terms.len()
+        && from_terms.len() <= lost
+        && added.len() <= spelled_out
+    {
+        return None;
+    }
+    let lead = |words: &[String]| leading_language(&language_scores(&words.join(" ")));
+    if lead(&before).is_some() && lead(&after).is_some() && lead(&before) != lead(&after) {
+        return Some(OutputGuardReason::ChangedLanguage);
+    }
+    Some(OutputGuardReason::ChangedContent)
 }
 
 #[cfg(test)]
@@ -550,15 +740,46 @@ mod tests {
             check("translate this to French", "Bonjour."),
             Err(OutputGuardReason::Answered)
         );
-        assert!(check("hello", &"é".repeat(34)).is_ok());
+        assert_eq!(
+            check("hello", &"é".repeat(34)),
+            Err(OutputGuardReason::ChangedContent)
+        );
         assert_eq!(
             check("hello", &"é".repeat(35)),
             Err(OutputGuardReason::Answered)
         );
-        assert!(check("please send draft tomorrow", "Send draft.").is_ok());
+        assert_eq!(
+            check("please send draft tomorrow", "Send draft."),
+            Err(OutputGuardReason::ChangedContent)
+        );
         assert_eq!(
             check("please send draft tomorrow", "Draft."),
             Err(OutputGuardReason::Answered)
+        );
+    }
+
+    #[test]
+    fn a_known_term_may_only_replace_the_words_it_was_misheard_as() {
+        let (said, fixed) = ("check the cube cuttle config", "Check the kubectl config.");
+        assert_eq!(check(said, fixed), Err(OutputGuardReason::ChangedContent));
+        assert!(check_with_terms(said, fixed, false, "kubectl, Voicetypr").is_ok());
+        assert_eq!(
+            check_with_terms(
+                "call me tomorrow",
+                "Call me tomorrow, Voicetypr.",
+                false,
+                "Voicetypr"
+            ),
+            Err(OutputGuardReason::ChangedContent)
+        );
+        let prompt = super::super::prompts::build_enhancement_prompt(
+            Some("kubectl, Voicetypr"),
+            &super::super::prompts::EnhancementOptions::default_for_ai_enabled(true),
+            Some("en"),
+        ) + super::super::context_reference::CONTEXT_REFERENCE_INSTRUCTIONS;
+        assert_eq!(
+            super::super::prompts::known_terms(&prompt),
+            "kubectl, Voicetypr"
         );
     }
 

@@ -133,6 +133,7 @@ impl AiExecutor {
                             &cleaned,
                             &request.input_text,
                             request.needs_output_language_transform,
+                            &known_words(&request),
                         )
                     };
                     timings.validate += super::polish::elapsed_ms(validate_start);
@@ -265,15 +266,29 @@ fn should_retry(error: &AiProviderError) -> bool {
     )
 }
 
+/// Words Polish may write for a misheard word: the user's known terms and the
+/// text around the cursor it may match spelling against.
+fn known_words(request: &AiPolishRequest) -> String {
+    let mut words = super::prompts::known_terms(&request.prompt).to_string();
+    if let Some(reference) = &request.reference {
+        for text in [&reference.before_cursor, &reference.selection] {
+            words.push('\n');
+            words.push_str(text);
+        }
+    }
+    words
+}
+
 #[cfg(test)]
 fn validate_ai_output(output: &str, input: &str) -> Result<String, AiProviderError> {
-    validate_ai_output_with_intent(output, input, false)
+    validate_ai_output_with_intent(output, input, false, "")
 }
 
 fn validate_ai_output_with_intent(
     output: &str,
     input: &str,
     translation: bool,
+    known_terms: &str,
 ) -> Result<String, AiProviderError> {
     let output = strip_wrapping_quotes(strip_markdown_fence(output).trim(), input);
     let output = strip_known_preamble(output, input);
@@ -283,7 +298,7 @@ fn validate_ai_output_with_intent(
     if cleaned.is_empty() {
         return Err(AiProviderError::BadResponse);
     }
-    super::output_guard::check_with_intent(input, &cleaned, translation)
+    super::output_guard::check_with_terms(input, &cleaned, translation, known_terms)
         .map_err(AiProviderError::OutputGuard)?;
 
     if super::output_guard::starts_with_refusal_or_commentary(&cleaned, input)
