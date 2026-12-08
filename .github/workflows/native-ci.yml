@@ -1,9 +1,15 @@
 name: Native CI
 
-# Reusable native lanes. Every job runs on a literal GitHub-hosted runner
-# label; callers cannot inject a runner label, matrix, timeout, or checkout
-# ref. The original caller `github` context (event, ref, sha) is retained,
-# so checkout lands on the caller's revision.
+# Reusable native lanes. Runner labels and timeouts are fixed here; callers
+# cannot inject a runner label, matrix, timeout, or checkout ref. The original
+# caller `github` context (event, ref, sha) is retained, so checkout lands on
+# the caller's revision.
+#
+# Trusted events (pushes, dispatches, pull requests from this repository) run
+# on Depot's managed runners (plan 064, founder 8 Dec). A fork pull request
+# runs on the matching GitHub-hosted label with its read-only token, so
+# untrusted code never reaches the Depot runner group. To fall back to
+# GitHub-hosted runners, replace the Depot label in a job with its GitHub twin.
 
 on:
   workflow_call:
@@ -19,7 +25,13 @@ jobs:
   # Build macOS (Apple Silicon)
   # ===========================================
   build-macos:
-    runs-on: macos-26
+    runs-on: >-
+      ${{
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) &&
+      'depot-macos-26' ||
+      'macos-26'
+      }}
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v5
@@ -118,7 +130,13 @@ jobs:
   # Build Windows (CPU-safe app + Vulkan sidecar)
   # ===========================================
   build-windows:
-    runs-on: windows-2022
+    runs-on: >-
+      ${{
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) &&
+      'depot-windows-2022-16' ||
+      'windows-2022'
+      }}
     timeout-minutes: 150
     env:
       # Keep Windows paths short to avoid MSBuild/FileTracker failures on deep dependency trees.

@@ -25,13 +25,14 @@ not regenerate `CHANGELOG.md`; released sections are curated by hand on main.
 
 ### CI compute policy
 
-GitHub Actions is the workflow and release control plane, and every workflow
-in this repository runs exclusively on GitHub-hosted standard runners.
-`ci.yml` calls the same repository's reusable `native-ci.yml` with no
-inputs; that callee pins Apple Silicon macOS to `macos-14` and Windows x64
-to `windows-2022` with fixed 90/120-minute timeouts, and callers cannot
-inject a runner label, matrix, timeout, trust boolean, or checkout ref.
-There are no runner-routing variables or dispatch inputs.
+GitHub Actions is the workflow and release control plane. `ci.yml` calls the
+same repository's reusable `native-ci.yml` with no inputs; that callee fixes
+the runner labels and the 90/120-minute timeouts, and callers cannot inject a
+runner label, matrix, timeout, trust boolean, or checkout ref. Since 8 Dec the
+two native lanes run on Depot (`depot-macos-26`, `depot-windows-2022-16`) for
+trusted events, and a fork pull request runs on GitHub-hosted `macos-26` and
+`windows-2022`. Every other job, and all of `release.yml`, runs on
+GitHub-hosted runners. There are no runner-routing variables or dispatch inputs.
 
 - Regular PR CI omits Intel. Use the CI workflow's manual `include_intel`
   option for an on-demand compatibility build; every release still produces
@@ -44,11 +45,7 @@ There are no runner-routing variables or dispatch inputs.
   Windows packaging job runs, so only reviewed commits on main can be packaged.
   Its single Windows job runs on GitHub-hosted `windows-2022`.
 
-Depot's managed runners were evaluated as an acceleration lane and rejected
-for routine use: warm GitHub CI achieves practical parity with the measured
-Depot pilots, and free standard runners are sufficient. Depot's own CI
-product was separately rejected because it is Linux-only. Depot remains an
-external service unused by this repository. See
+Depot's own CI product stays rejected because it is Linux-only. See
 `plans/064-depot-runners-intel-legacy.md`.
 
 **Manual (local scripts):** the per-platform scripts below.

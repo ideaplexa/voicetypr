@@ -1,12 +1,11 @@
 # Plan 064 — Depot runners and Intel legacy support
 
-Status: COMPLETE — Depot runners were evaluated end to end and deliberately
-rejected for routine use: warm GitHub CI achieved practical parity and the
-free standard runners are sufficient. Every workflow in this repository runs
-exclusively on GitHub-hosted standard runners; Depot remains an external,
-unused service. The repository transfer and canonical URL cutover landed on
-PR #140, and the chronology below records how the Depot lanes were proven —
-and why they were still not adopted. No release action is authorized here.
+Status: AMENDED 8 Dec 2026: the two native CI lanes (`native / build-macos`,
+`native / build-windows`) run on Depot again for trusted events, by the
+founder's decision (see "Native lanes re-enabled, founder 8 Dec" below).
+Everything else, including all of `release.yml`, stays GitHub-hosted. The
+chronology below records the original evaluation and why routine Depot was
+first rejected. No release action is authorized here.
 Base: `e9a022fc` (portable pilot head `e9a022fc94a4978fc41218b177af368389bc9cb7`).
 Depends on: 042 (cache correctness), 062 (cheap-check gates and cancellation).
 
@@ -35,6 +34,48 @@ Intel macOS becomes legacy/best-effort: no automatic PR lane and no required
 merge check. It remains a separate x86_64 artifact in the explicit release
 workflow and may be requested by a maintainer in a manual full CI dispatch.
 Do not remove `darwin-x86_64` from `latest.json` or strand installed Intel users.
+
+## Native lanes re-enabled, founder 8 Dec
+
+The founder re-enabled Depot for the two native CI lanes ("We have Depot
+credits, and it should be faster than GitHub"). The GitHub-hosted macOS queue
+had become the crew's bottleneck. Evidence from 8 Dec:
+
+- Batch run 48119346189: `native / build-macos` waited 17:36 to 18:19Z and was
+  then cancelled by GitHub with "not acquired by Runner". `native /
+  build-windows` was still running 75 minutes after it started.
+- Batch run 48126245334: `native / build-macos` waited 22 minutes (18:11 to
+  18:33Z) for a runner.
+- Push run 48059721828 on 5a5e231f9: macOS took 67 minutes and Windows 103
+  minutes on GitHub-hosted runners.
+- At 18:52Z, 4 CI runs were queued and 6 were in progress.
+
+What changed, inside the trusted `native-ci.yml` callee only:
+
+- `build-macos` runs on `depot-macos-26` (M4, macOS 26, Xcode 26). It
+  replaces the pilot's `depot-macos-14`, which Depot no longer lists. The lane
+  has been on GitHub's `macos-26` since 68e165af3, and the Swift sidecar with
+  FluidAudio 0.18.x (swift-tools 6.0) builds with any Xcode 26.
+- `build-windows` runs on `depot-windows-2022-16`, the label the pilot proved.
+  The unsuffixed two-core tier was cancelled at 100 % CPU in the pilot.
+- A fork pull request still resolves to the literal GitHub labels (`macos-26`,
+  `windows-2022`) with its read-only token. Labels and timeouts stay fixed in
+  the callee. There is no DEPOT_TOKEN, no routing variable, no dispatch trust
+  input and no runner-group dependency in any workflow.
+- Unchanged and GitHub-hosted: `changes`, `workflow`, `frontend`,
+  `runner-capacity`, the Intel lane, Store MSIX, `windows-check`,
+  `windows-measure` (its numbers are compared with earlier `windows-2022`
+  measurements), and all of `release.yml` (signing and publishing never move).
+- Caches: the Depot lanes use Depot's own cache backend for `actions/cache` and
+  `Swatinem/rust-cache`, so their first runs start cold.
+
+Prerequisite only the founder can confirm: Depot's Default runner group must
+allow this repository and list `native-ci.yml` among its selected workflows.
+Without that, both jobs queue with no runner. Depot's macOS pool is fixed in
+size and can queue at peak, so we watch queue behaviour for a week. The
+fallback is to swap a Depot label back to its GitHub twin in `native-ci.yml`.
+The first lever if credits run short is to move `build-windows` back to
+`windows-2022`, because the 16-core tier is the expensive one.
 
 ## Evaluation context (historical record)
 
