@@ -15,15 +15,19 @@
 //! dictation waits, the take stops, a newer take begins or the app quits, and each
 //! one holds a quit lease, so exit drains it before native teardown (invariant 5).
 //!
-//! Parakeet uses the one macOS sidecar, only when it already holds the take's model
-//! (asked once; the shadow never loads one). Its live preview stream owns that
-//! sidecar for the whole take, so the Parakeet shadow runs on takes without
-//! preview, on a tap of its own. A span already sent runs to its end, so a final
-//! waits for at most that one span.
+//! Parakeet uses the one macOS sidecar, and a span is sent only when the sidecar
+//! is idle that instant and already holds the take's model: the shadow never
+//! waits in its queue, spawns it or loads a model. A span already sent runs to its
+//! end, so a final waits for at most that one span. With live preview off the
+//! spans decode during the take (`mode=live`, on a tap of its own). With preview
+//! on, the preview stream owns the sidecar for the whole take, so the take's audio
+//! is kept and, once its result is delivered, the same cutter replays it and the
+//! spans decode one at a time (`mode=replay`); `after_end_ms` then places those
+//! decode times on the take's audio clock instead of measuring them live.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex, Weak};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -33,8 +37,8 @@ use tauri::{AppHandle, Manager};
 use crate::audio::resampler::StreamingResampler;
 use crate::audio::stream_tap::{StreamTapSink, StreamTapSinkFactory};
 use crate::audio::vad_shadow;
-use crate::parakeet::manager::{ParakeetManager, ParakeetTranscriptionOptions};
-use crate::parakeet::messages::{ParakeetResponse, ParakeetVocabularyTerm};
+use crate::parakeet::manager::ParakeetManager;
+use crate::parakeet::messages::ParakeetVocabularyTerm;
 use crate::transcription::engine_priority::{EngineTurn, EngineUse, ENGINE};
 use crate::transcription::pause_spans::{PauseSpanConfig, PauseSpans, SpanEvent, SAMPLE_RATE};
 use crate::whisper::cache::TranscriberCache;
@@ -58,6 +62,8 @@ const POLL: Duration = Duration::from_millis(50);
 /// The transcriber rejects shorter audio; shorter spans are padded with silence.
 const MIN_DECODE_SAMPLES: usize = SAMPLE_RATE / 2;
 const SCRATCH_DIR: &str = "spans-shadow";
+/// A replayed take is fed to the cutter in pieces of this many samples (20 ms).
+const REPLAY_CHUNK: usize = SAMPLE_RATE / 50;
 
 /// The newest take that started recording; older shadows stop decoding.
 static LATEST: AtomicU64 = AtomicU64::new(0);
@@ -67,7 +73,17 @@ static FINALS: Mutex<Vec<(u64, mpsc::Sender<Final>)>> = Mutex::new(Vec::new());
 /// Called when any take begins, whatever its engine, so an older take's shadow
 /// stops decoding. Generations only grow, so a late caller cannot go back.
 pub(crate) fn begin_take(generation: u64) {
-    LATEST.fetch_max(generation, Ordering::SeqCst);
+    if LATEST.fetch_max(generation, Ordering::SeqCst) < generation {
+        LATEST_AT_MS.store(clock_ms(), Ordering::SeqCst);
+    }
+}
+
+/// When the newest take began, on [`clock_ms`].
+static LATEST_AT_MS: AtomicU64 = AtomicU64::new(0);
+static EPOCH: OnceLock<Instant> = OnceLock::new();
+
+fn clock_ms() -> u64 {
+    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
 fn superseded(generation: u64) -> bool {
@@ -191,6 +207,7 @@ pub(crate) fn sink_factory(
     engine: &str,
     model: &str,
     language: &str,
+    preview_stream: bool,
     generation: u64,
 ) -> Option<StreamTapSinkFactory> {
     if !enabled || model.is_empty() {
@@ -219,6 +236,7 @@ pub(crate) fn sink_factory(
             Backend::Parakeet {
                 model: model.clone(),
                 vocabulary: Vec::new(),
+                replay: preview_stream,
             }
         } else {
             // Weak at once: quit drains leased decodes only, so nothing else may hold it.
@@ -301,10 +319,13 @@ enum Control {
 enum Backend {
     /// Weak between decodes, so the shadow never keeps a model the cache let go.
     Whisper(Weak<Transcriber>),
-    /// The take's model, already in the sidecar, and the batch's vocabulary for it.
+    /// The take's model, decoded only when the sidecar already holds it, and the
+    /// batch's vocabulary for it. `replay` when the take's live preview stream
+    /// owns the sidecar: the spans are then decoded after delivery.
     Parakeet {
         model: String,
         vocabulary: Vec<ParakeetVocabularyTerm>,
+        replay: bool,
     },
 }
 
@@ -314,6 +335,10 @@ impl Backend {
             Self::Whisper(_) => "whisper",
             Self::Parakeet { .. } => "parakeet",
         }
+    }
+
+    fn replays(&self) -> bool {
+        matches!(self, Self::Parakeet { replay: true, .. })
     }
 }
 
@@ -405,12 +430,115 @@ struct Stats {
     skipped: usize,
     decode_ms: u64,
     decode_max_ms: u64,
+    /// Each span decode, in order.
+    span_ms: Vec<u64>,
+}
+
+impl Stats {
+    fn record(&mut self, ms: u64) {
+        self.decodes += 1;
+        self.decode_ms += ms;
+        self.decode_max_ms = self.decode_max_ms.max(ms);
+    }
 }
 
 /// The engine as a background window: admitted only while no dictation holds or
 /// waits for it, waiting until `give_up` reports true.
 fn engine_turn(give_up: impl Fn() -> bool) -> Option<EngineTurn<'static>> {
     tauri::async_runtime::block_on(ENGINE.acquire(EngineUse::UploadWindow, give_up))
+}
+
+fn ms_at(sample: usize) -> u64 {
+    (sample * 1000 / SAMPLE_RATE) as u64
+}
+
+/// One take's span strategy: the cutter, the committed spans and the audio after
+/// them, with each span decode placed on the take's audio clock.
+struct Spans {
+    cutter: PauseSpans,
+    book: SpanBook,
+    events: Vec<SpanEvent>,
+    /// `audio[0]` is sample `base` of the take; audio before the committed text is dropped.
+    audio: Vec<f32>,
+    base: usize,
+    stats: Stats,
+    /// When the engine is free again on the take's audio clock, in ms: a span
+    /// decode starts at its pause, or when the one before it ends.
+    free_at_ms: u64,
+}
+
+impl Spans {
+    fn new() -> Self {
+        Self {
+            cutter: PauseSpans::new(PauseSpanConfig::default()),
+            book: SpanBook::default(),
+            events: Vec::new(),
+            audio: Vec::new(),
+            base: 0,
+            stats: Stats::default(),
+            free_at_ms: 0,
+        }
+    }
+
+    fn end(&self) -> usize {
+        self.base + self.audio.len()
+    }
+
+    /// Takes the next 16 kHz samples. Each span a pause ends goes to `decode`,
+    /// which returns its text and decode time, or `None` when it cannot run now.
+    fn feed(
+        &mut self,
+        samples: &[f32],
+        mut decode: impl FnMut(&[f32], &SpanBook) -> Option<(String, u64)>,
+    ) -> Result<(), &'static str> {
+        self.audio.extend_from_slice(samples);
+        self.cutter.push(samples, &mut self.events);
+        for event in std::mem::take(&mut self.events) {
+            let SpanEvent::Pause { cut, firm, .. } = event else {
+                continue;
+            };
+            let start = self.book.committed_start();
+            if cut <= start || cut > self.end() {
+                continue;
+            }
+            let Some((text, ms)) =
+                decode(&self.audio[start - self.base..cut - self.base], &self.book)
+            else {
+                // The cutter has already moved past a forced cut, so a span after
+                // it would outgrow the limit being measured.
+                if firm {
+                    return Err("forced_span_not_decoded");
+                }
+                self.stats.skipped += 1;
+                continue;
+            };
+            self.stats.record(ms);
+            self.stats.span_ms.push(ms);
+            self.free_at_ms = self.free_at_ms.max(ms_at(self.end())) + ms;
+            if self.book.offer(cut, firm, &text) {
+                self.cutter.commit(cut);
+                self.audio.drain(..cut - self.base);
+                self.base = cut;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether a span may not start during the take: it stopped or fell behind, a
+/// dictation holds or waits for the engine, a newer take began or the app quits.
+fn live_busy(session: &Session) -> impl Fn() -> bool + Clone + Send + 'static {
+    let stopped = session.stopped.clone();
+    let overflowed = session.overflowed.clone();
+    let app = session.app.clone();
+    let generation = session.generation;
+    move || {
+        stopped.load(Ordering::SeqCst)
+            || overflowed.load(Ordering::SeqCst)
+            || ENGINE.dictation_pending()
+            || superseded(generation)
+            || stop_begun(&app, generation)
+    }
 }
 
 fn run(
@@ -429,31 +557,22 @@ fn run(
         return skip("scratch_dir");
     };
     let generation = session.generation;
+    let replay = session.backend.replays();
     let base_prompt = match &mut session.backend {
         Backend::Whisper(_) => crate::commands::audio::compile_whisper_initial_prompt(
             &session.app,
             session.language.as_deref(),
         ),
-        Backend::Parakeet { model, vocabulary } => {
-            let stopped = session.stopped.clone();
-            let app = session.app.clone();
-            let give_up = move || {
-                stopped.load(Ordering::SeqCst) || superseded(generation) || stop_begun(&app)
-            };
-            if !parakeet_ready(&session.app, model, give_up) {
-                return skip("model_not_loaded");
-            }
+        Backend::Parakeet {
+            model, vocabulary, ..
+        } => {
             *vocabulary = parakeet_vocabulary(&session.app, model, session.language.as_deref());
             None
         }
     };
-    // `audio[0]` is sample `base` of the take; audio before the committed text is dropped.
-    let mut audio: Vec<f32> = Vec::new();
-    let mut base = 0usize;
-    let mut cutter = PauseSpans::new(PauseSpanConfig::default());
-    let mut book = SpanBook::default();
-    let mut events = Vec::new();
-    let mut stats = Stats::default();
+    let mut spans = Spans::new();
+    // A replayed take keeps all of its audio until its result has been delivered.
+    let mut take: Vec<f32> = Vec::new();
 
     let dropped_frames = loop {
         if session.overflowed.load(Ordering::SeqCst) {
@@ -467,62 +586,21 @@ fn run(
                     session.channels,
                     &mut resampler,
                 );
-                audio.extend_from_slice(&target);
-                cutter.push(&target, &mut events);
-                for event in std::mem::take(&mut events) {
-                    let SpanEvent::Pause { cut, firm, .. } = event else {
-                        continue;
-                    };
-                    let start = book.committed_start();
-                    if cut <= start || cut > base + audio.len() {
-                        continue;
+                if replay {
+                    take.extend_from_slice(&target);
+                    continue;
+                }
+                let fed = spans.feed(&target, |samples, book| {
+                    let busy = live_busy(&session);
+                    if busy() {
+                        return None;
                     }
-                    // After the stop the rest of the take is the tail, unless that
-                    // would swallow a forced cut the strategy decodes on its own.
-                    if session.stopped.load(Ordering::SeqCst) {
-                        if firm {
-                            return skip("forced_span_after_stop");
-                        }
-                        continue;
-                    }
-                    let stopped = session.stopped.clone();
-                    let overflowed = session.overflowed.clone();
-                    let app = session.app.clone();
-                    let busy = move || {
-                        stopped.load(Ordering::SeqCst)
-                            || overflowed.load(Ordering::SeqCst)
-                            || ENGINE.dictation_pending()
-                            || superseded(generation)
-                            || stop_begun(&app)
-                    };
-                    let text = if busy() {
-                        None
-                    } else {
-                        engine_turn(|| true).and_then(|_turn| {
-                            decode(
-                                &session,
-                                &scratch,
-                                &audio[start - base..cut - base],
-                                prompt(base_prompt.as_deref(), &book).as_deref(),
-                                busy,
-                                &mut stats,
-                            )
-                        })
-                    };
-                    let Some(text) = text else {
-                        // The cutter has already moved past a forced cut, so a span
-                        // after it would outgrow the limit being measured.
-                        if firm {
-                            return skip("forced_span_not_decoded");
-                        }
-                        stats.skipped += 1;
-                        continue;
-                    };
-                    if book.offer(cut, firm, &text) {
-                        cutter.commit(cut);
-                        audio.drain(..cut - base);
-                        base = cut;
-                    }
+                    let _turn = engine_turn(|| true)?;
+                    let prompt = prompt(base_prompt.as_deref(), book);
+                    decode(&session, &scratch, samples, prompt.as_deref(), busy).ok()
+                });
+                if let Err(reason) = fed {
+                    return skip(reason);
                 }
             }
             Ok(Control::Stop { dropped_frames }) => break dropped_frames,
@@ -533,15 +611,16 @@ fn run(
         return skip("tap_dropped_frames");
     }
     match resampler.take().map(StreamingResampler::finish) {
-        Some(Ok(rest)) => audio.extend_from_slice(&rest),
+        Some(Ok(rest)) if replay => take.extend_from_slice(&rest),
+        Some(Ok(rest)) => spans.audio.extend_from_slice(&rest),
         Some(Err(_)) => return skip("resampler"),
         None => {}
     }
-    let audio_ms = (base + audio.len()) * 1000 / SAMPLE_RATE;
     let Some(batch) = wait_for_final(&finals, generation) else {
         return;
     };
-    // The tail waits until the take's result has been delivered.
+    // Everything below waits until the take's result has been delivered; by then
+    // a live preview stream has closed and given the sidecar back.
     let delivering = Instant::now();
     while matches!(
         session.app.state::<AppState>().get_current_state(),
@@ -554,70 +633,125 @@ fn run(
     }
     let app = session.app.clone();
     let cancelled = move || app.state::<AppState>().is_take_cancelled(generation);
-    if cancelled() {
-        return skip("cancelled");
+    let dropped = move || superseded(generation) || cancelled();
+    let mut next_take_waited_ms = 0;
+    let mut after_delivery = |samples: &[f32], prompt: Option<&str>| {
+        let started = clock_ms();
+        let decoded = decode_after_delivery(&session, &scratch, samples, prompt, dropped.clone());
+        let ended = clock_ms();
+        let began = LATEST_AT_MS.load(Ordering::SeqCst);
+        if decoded.is_some() && LATEST.load(Ordering::SeqCst) > generation && began < ended {
+            // A newer take's preview may have waited behind this decode.
+            next_take_waited_ms = ended - began.max(started);
+        }
+        decoded
+    };
+
+    if replay {
+        for chunk in take.chunks(REPLAY_CHUNK) {
+            let fed = spans.feed(chunk, |samples, book| {
+                after_delivery(samples, prompt(base_prompt.as_deref(), book).as_deref())
+            });
+            if dropped() {
+                break;
+            }
+            if let Err(reason) = fed {
+                return skip(reason);
+            }
+        }
     }
-    let waiting = Instant::now();
-    let Some(turn) = engine_turn(|| superseded(generation) || waiting.elapsed() > ENGINE_WAIT)
-    else {
-        return skip("engine_busy");
-    };
-    let busy = move || ENGINE.dictation_pending() || superseded(generation) || cancelled();
-    let tail_started = Instant::now();
-    let tail_audio_ms = audio.len() * 1000 / SAMPLE_RATE;
-    let tail = if audio.is_empty() {
-        Some(String::new())
+    let tail = if dropped() {
+        None
+    } else if spans.audio.is_empty() {
+        Some((String::new(), 0))
     } else {
-        decode(
-            &session,
-            &scratch,
-            &audio,
-            prompt(base_prompt.as_deref(), &book).as_deref(),
-            busy,
-            &mut stats,
-        )
+        let prompt = prompt(base_prompt.as_deref(), &spans.book);
+        after_delivery(&spans.audio, prompt.as_deref())
     };
-    drop(turn);
-    let Some(tail) = tail else {
-        return skip("tail_gave_way");
+    let Some((tail, tail_ms)) = tail else {
+        let reason = if vad_shadow::quitting() {
+            "quit"
+        } else if dropped() {
+            if LATEST.load(Ordering::SeqCst) > generation {
+                "newer_take"
+            } else {
+                "cancelled"
+            }
+        } else {
+            "tail_gave_way"
+        };
+        log::info!(
+            "spans_shadow: skipped reason={reason} mode={} next_take_waited_ms={next_take_waited_ms}",
+            if replay { "replay" } else { "live" },
+        );
+        return;
     };
-    let tail_ms = tail_started.elapsed().as_millis() as u64;
-    let (edits, batch_words) = word_edits(&batch.raw_text, &book.text_with(&tail));
+    spans.stats.record(tail_ms);
+    let audio_ms = ms_at(spans.end());
+    let after_end_ms = spans.free_at_ms.max(audio_ms) + tail_ms - audio_ms;
+    let (edits, batch_words) = word_edits(&batch.raw_text, &spans.book.text_with(&tail));
+    let span_decode_ms = spans
+        .stats
+        .span_ms
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
     log::info!(
-        "spans_shadow: engine={} audio_ms={audio_ms} committed_spans={} decodes={} skipped={} decode_ms={} decode_max_ms={} tail_audio_ms={tail_audio_ms} tail_ms={tail_ms} batch_ms={} batch_words={batch_words} word_edits={edits}",
+        "spans_shadow: engine={} mode={} audio_ms={audio_ms} committed_spans={} decodes={} skipped={} decode_ms={} decode_max_ms={} span_decode_ms={span_decode_ms} tail_audio_ms={} tail_ms={tail_ms} after_end_ms={after_end_ms} batch_ms={} batch_words={batch_words} word_edits={edits} next_take_waited_ms={next_take_waited_ms}",
         session.backend.label(),
-        book.committed.len(),
-        stats.decodes,
-        stats.skipped,
-        stats.decode_ms,
-        stats.decode_max_ms,
+        if replay { "replay" } else { "live" },
+        spans.book.committed.len(),
+        spans.stats.decodes,
+        spans.stats.skipped,
+        spans.stats.decode_ms,
+        spans.stats.decode_max_ms,
+        ms_at(spans.audio.len()),
         batch.batch_ms,
     );
 }
 
-/// Whether the take's stop has begun: from then on no span is sent.
-fn stop_begun(app: &AppHandle) -> bool {
-    matches!(
-        app.state::<AppState>().get_current_state(),
-        RecordingState::Stopping | RecordingState::Transcribing
-    )
+/// Decodes one span or the tail once the take's result has been delivered: waits
+/// for the engine as a background window and, for Parakeet, for an idle sidecar,
+/// one decode at a time. `None` when `dropped` reports true, the wait passes
+/// [`ENGINE_WAIT`], or the decode fails.
+fn decode_after_delivery(
+    session: &Session,
+    scratch: &Path,
+    samples: &[f32],
+    prompt: Option<&str>,
+    dropped: impl Fn() -> bool + Clone + Send + 'static,
+) -> Option<(String, u64)> {
+    let waiting = Instant::now();
+    let give_up = || dropped() || waiting.elapsed() > ENGINE_WAIT;
+    loop {
+        let turn = engine_turn(give_up)?;
+        let busy = {
+            let dropped = dropped.clone();
+            move || dropped() || ENGINE.dictation_pending()
+        };
+        match decode(session, scratch, samples, prompt, busy) {
+            Ok(decoded) => return Some(decoded),
+            Err(Miss::Failed) => return None,
+            Err(Miss::Busy) => {
+                drop(turn);
+                if give_up() {
+                    return None;
+                }
+                thread::sleep(POLL);
+            }
+        }
+    }
 }
 
-/// Whether the sidecar already holds `model`. Asked once per take, as a background
-/// window; the shadow never loads a model.
-fn parakeet_ready(app: &AppHandle, model: &str, give_up: impl Fn() -> bool) -> bool {
-    let manager = app.state::<ParakeetManager>();
-    let Some(definition) = manager.get_model_definition(model) else {
-        return false;
-    };
-    let Some(_turn) = engine_turn(give_up) else {
-        return false;
-    };
-    matches!(
-        tauri::async_runtime::block_on(manager.status(app)),
-        Ok(ParakeetResponse::Status { loaded_model: Some(loaded), .. })
-            if loaded.starts_with(definition.id)
-    )
+/// Whether the take's stop has begun: from then on no span starts.
+fn stop_begun(app: &AppHandle, generation: u64) -> bool {
+    let state = app.state::<AppState>();
+    state.stop_in_flight.load(Ordering::SeqCst) == generation
+        || matches!(
+            state.get_current_state(),
+            RecordingState::Stopping | RecordingState::Transcribing
+        )
 }
 
 /// The custom vocabulary the batch pass hands Parakeet for this model.
@@ -666,17 +800,56 @@ fn scratch_dir(app: &AppHandle) -> Option<PathBuf> {
     Some(dir)
 }
 
+/// Why a span was not decoded.
+enum Miss {
+    /// The Parakeet sidecar was in use or held another model; nothing was sent.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Busy,
+    Failed,
+}
+
 /// Decodes 16 kHz mono `samples` the way the batch pass decodes a take: the same
-/// normalization, transcriber call and prompt. `None` when the model is gone, the
-/// app is quitting, `cancel` stopped it, or the decode failed.
+/// normalization, engine call and prompt or vocabulary. Returns the text and the
+/// decode time. `cancel` is checked last before the engine is called, and stops a
+/// Whisper decode in flight.
 fn decode(
     session: &Session,
     scratch: &Path,
     samples: &[f32],
     prompt: Option<&str>,
     cancel: impl Fn() -> bool + Clone + Send + 'static,
-    stats: &mut Stats,
-) -> Option<String> {
+) -> Result<(String, u64), Miss> {
+    let normalized = span_wav(scratch, samples).ok_or(Miss::Failed)?;
+    let started = Instant::now();
+    let text = if cancel() {
+        Err(Miss::Failed)
+    } else {
+        match &session.backend {
+            Backend::Whisper(model) => decode_whisper(
+                model,
+                &normalized,
+                session.language.as_deref(),
+                prompt,
+                cancel,
+            )
+            .ok_or(Miss::Failed),
+            Backend::Parakeet {
+                model, vocabulary, ..
+            } => decode_parakeet(
+                &session.app,
+                model,
+                &normalized,
+                session.language.clone(),
+                vocabulary,
+            ),
+        }
+    };
+    let _ = std::fs::remove_file(&normalized);
+    text.map(|text| (text, started.elapsed().as_millis() as u64))
+}
+
+/// The span as the batch's normalized engine input, padded to the engine's minimum.
+fn span_wav(scratch: &Path, samples: &[f32]) -> Option<PathBuf> {
     let file = tempfile::Builder::new()
         .prefix("span-")
         .suffix(".wav")
@@ -700,31 +873,7 @@ fn decode(
             .ok()?;
     }
     writer.finalize().ok()?;
-    let normalized =
-        crate::audio::normalizer::normalize_to_whisper_wav(file.path(), scratch).ok()?;
-    let started = Instant::now();
-    let text = match &session.backend {
-        Backend::Whisper(model) => decode_whisper(
-            model,
-            &normalized,
-            session.language.as_deref(),
-            prompt,
-            cancel,
-        ),
-        Backend::Parakeet { model, vocabulary } => decode_parakeet(
-            &session.app,
-            model,
-            &normalized,
-            session.language.clone(),
-            vocabulary,
-        ),
-    };
-    let _ = std::fs::remove_file(&normalized);
-    let elapsed = started.elapsed().as_millis() as u64;
-    stats.decodes += 1;
-    stats.decode_ms += elapsed;
-    stats.decode_max_ms = stats.decode_max_ms.max(elapsed);
-    text
+    crate::audio::normalizer::normalize_to_whisper_wav(file.path(), scratch).ok()
 }
 
 fn decode_whisper(
@@ -743,30 +892,36 @@ fn decode_whisper(
         .map(|output| output.raw_text)
 }
 
-/// Runs to its end once sent: the sidecar's cancel stops the whole process, so
-/// callers send a span only while no dictation holds or waits for the engine.
+/// Sent only to an idle sidecar already holding `model`, and never cancelled once
+/// sent (the sidecar's cancel retires the whole process), so a final waits for at
+/// most this one span.
 fn decode_parakeet(
     app: &AppHandle,
     model: &str,
     path: &Path,
     language: Option<String>,
     vocabulary: &[ParakeetVocabularyTerm],
-) -> Option<String> {
-    let manager = app.state::<ParakeetManager>();
-    let response = tauri::async_runtime::block_on(manager.transcribe_with_custom_vocabulary(
-        app,
-        model,
-        path.to_path_buf(),
-        ParakeetTranscriptionOptions {
+) -> Result<String, Miss> {
+    #[cfg(target_os = "macos")]
+    {
+        let manager = app.state::<ParakeetManager>();
+        match tauri::async_runtime::block_on(manager.transcribe_if_idle(
+            model,
+            path,
             language,
-            translate: false,
-            custom_vocabulary: vocabulary.to_vec(),
-            cancel_flag: None,
-        },
-    ));
-    match response {
-        Ok(ParakeetResponse::Transcription { text, .. }) => Some(text),
-        _ => None,
+            vocabulary.to_vec(),
+        )) {
+            Ok(Some(crate::parakeet::messages::ParakeetResponse::Transcription {
+                text, ..
+            })) => Ok(text),
+            Ok(None) => Err(Miss::Busy),
+            _ => Err(Miss::Failed),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, model, path, language, vocabulary);
+        Err(Miss::Failed)
     }
 }
 
@@ -843,6 +998,46 @@ mod tests {
         sink.send_frame(&[6]);
         assert!(overflowed.load(Ordering::SeqCst));
         assert_eq!(rx.try_iter().count(), 1, "nothing is queued past the bound");
+    }
+
+    fn speech(ms: usize) -> Vec<f32> {
+        (0..ms * SAMPLE_RATE / 1000)
+            .map(|i| if i % 2 == 0 { 0.3 } else { -0.3 })
+            .collect()
+    }
+
+    fn feed_all(spans: &mut Spans, audio: &[f32], text: &str, ms: u64) -> Result<(), &'static str> {
+        for chunk in audio.chunks(REPLAY_CHUNK) {
+            spans.feed(chunk, |_, _| Some((text.to_string(), ms)))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_span_decode_waits_for_the_one_before_it_on_the_audio_clock() {
+        let mut spans = Spans::new();
+        let silence = vec![0.0; SAMPLE_RATE];
+        let take = [speech(6_000), silence.clone(), speech(6_000), silence].concat();
+        feed_all(&mut spans, &take, "It rained.", 9_000).unwrap();
+        assert_eq!(spans.stats.span_ms, vec![9_000, 9_000]);
+        assert_eq!(spans.book.committed.len(), 2);
+        // The first pause is found about 6.4 s in; the second span, found at about
+        // 13.4 s, starts only when the first decode ends at about 15.4 s.
+        let expected = 6_400 + 2 * 9_000;
+        assert!(
+            (expected - 60..=expected + 60).contains(&spans.free_at_ms),
+            "{}",
+            spans.free_at_ms
+        );
+    }
+
+    #[test]
+    fn a_forced_span_that_cannot_be_decoded_gives_up_the_take() {
+        let mut spans = Spans::new();
+        let result = speech(30_000)
+            .chunks(REPLAY_CHUNK)
+            .try_for_each(|chunk| spans.feed(chunk, |_, _| None));
+        assert_eq!(result, Err("forced_span_not_decoded"));
     }
 
     #[test]

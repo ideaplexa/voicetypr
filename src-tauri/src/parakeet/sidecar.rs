@@ -686,6 +686,32 @@ impl ParakeetClient {
         .await
     }
 
+    /// Shadow work: runs `command` only when the sidecar is already running and
+    /// its slot is free this instant. It never waits behind another request or a
+    /// live stream and never spawns a child (a child that dies is replaced by the
+    /// next ordinary request). `Ok(None)` when it did not run.
+    #[cfg(target_os = "macos")]
+    pub async fn send_if_idle(
+        &self,
+        command: &ParakeetCommand,
+    ) -> Result<Option<ParakeetResponse>, ParakeetError> {
+        let Ok(guard) = self.inner.clone().try_write_owned() else {
+            return Ok(None);
+        };
+        if guard.is_none() {
+            return Ok(None);
+        }
+        self.run_holding(
+            guard,
+            command,
+            None,
+            |_, _| {},
+            || async { Err(ParakeetError::Terminated) },
+        )
+        .await
+        .map(Some)
+    }
+
     /// Runs one request while owning the sidecar slot. The slot is held
     /// outside the deadline-bounded attempts (see [`HeldSlot`]), so a request
     /// that ends without a clean reply, whether by timeout, cancel, crash,
@@ -705,9 +731,6 @@ impl ParakeetClient {
         S: Fn() -> SFut,
         SFut: std::future::Future<Output = Result<ParakeetSidecar, ParakeetError>>,
     {
-        // The progress callback is shared across the (at most two) sequential
-        // attempts; the two attempts never overlap, so the lock is uncontended.
-        let progress = Arc::new(tokio::sync::Mutex::new(progress_callback));
         // Admission: wait for the slot (given up on cancel) before any attempt's
         // deadline starts, so an admitted command always gets its full execution
         // budget. A cancellable transcription request waits as long as its user
@@ -734,6 +757,27 @@ impl ParakeetClient {
                 }
             }
         };
+        self.run_holding(guard, command, cancel_flag, progress_callback, spawn)
+            .await
+    }
+
+    /// Runs one request in the slot `guard` holds; see [`Self::send_holding_slot`].
+    async fn run_holding<F, S, SFut>(
+        &self,
+        guard: OwnedRwLockWriteGuard<Option<ParakeetSidecar>>,
+        command: &ParakeetCommand,
+        cancel_flag: Option<Arc<AtomicBool>>,
+        progress_callback: F,
+        spawn: S,
+    ) -> Result<ParakeetResponse, ParakeetError>
+    where
+        F: FnMut(f32, Option<&str>),
+        S: Fn() -> SFut,
+        SFut: std::future::Future<Output = Result<ParakeetSidecar, ParakeetError>>,
+    {
+        // The progress callback is shared across the (at most two) sequential
+        // attempts; the two attempts never overlap, so the lock is uncontended.
+        let progress = Arc::new(tokio::sync::Mutex::new(progress_callback));
         let held = Arc::new(tokio::sync::Mutex::new(Some(HeldSlot {
             loading: matches!(command, ParakeetCommand::LoadModel { .. })
                 .then(|| LoadingModel::start(&self.loading_model)),

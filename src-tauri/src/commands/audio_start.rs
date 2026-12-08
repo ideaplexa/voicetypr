@@ -118,20 +118,18 @@ pub(super) fn construct(
             )
             .supports_streaming;
             let tap = (setup.preview.tap || realtime) && supported;
-            // Parakeet's live preview stream owns the one sidecar for the whole take,
-            // so its shadow runs only without preview, on a tap of its own.
-            let parakeet_shadow = setup.preview.spans_shadow
-                && !setup.preview.live
+            // Measurement only, and only where the batch pass is this machine's own
+            // engine transcribing. Whisper rides on the preview's tap; Parakeet on
+            // macOS gets a tap of its own when preview is off.
+            let eligible = setup.preview.spans_shadow
+                && !setup.remote_online
+                && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE;
+            let parakeet_shadow = eligible
                 && config.current_engine == "parakeet"
                 && cfg!(target_os = "macos")
                 && supported;
             let tap = tap || parakeet_shadow;
-            // Measurement only: rides on the take's tap, and only where the batch
-            // pass is this machine's own engine transcribing.
-            let spans_shadow = setup.preview.spans_shadow
-                && tap
-                && !setup.remote_online
-                && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE;
+            let spans_shadow = eligible && tap;
             let engine = (setup.preview.engine || realtime) && supported;
             let factory = match config.current_engine.as_str() {
                 "soniox" | "deepgram" if setup.remote_online => None,
@@ -150,6 +148,7 @@ pub(super) fn construct(
                         &config.current_engine,
                         &config.current_model,
                         &config.speech_language,
+                        setup.preview.live,
                         setup.generation,
                     ),
                 ),
@@ -168,6 +167,7 @@ pub(super) fn construct(
                         &config.current_engine,
                         &config.current_model,
                         &config.speech_language,
+                        setup.preview.live,
                         setup.generation,
                     ),
                 ),
