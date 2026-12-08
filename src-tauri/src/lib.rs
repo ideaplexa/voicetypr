@@ -1568,7 +1568,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             Box::new(e)
         })?
         .run_return(|app_handle, event| match event {
-            #[cfg(windows)]
             tauri::RunEvent::ExitRequested { code, .. } => audio::vad_shadow::note_exit_request(code),
             // #28: unload every in-process Whisper model (and its Metal GPU buffers) before
             // the process tears down. On Apple Silicon the ggml-metal device destructor
@@ -1578,6 +1577,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             // strong-host remote server's cache, dropped by stopping/joining its tasks.
             tauri::RunEvent::Exit => {
                 recording::onboarding_try::forget_on_exit();
+                let env = app_handle.env();
+                audio::vad_shadow::set_exit_cleanup(audio::vad_shadow::ExitCleanup {
+                    #[cfg(target_os = "macos")]
+                    restore_media: Box::new(crate::commands::audio::cleanup_media_pause_on_exit),
+                    #[cfg(not(target_os = "macos"))]
+                    restore_media: Box::new(|| {}),
+                    relaunch: Box::new(move || audio::vad_shadow::launch_replacement(&env)),
+                });
                 let mut vad_quit = audio::vad_shadow::begin_shutdown();
                 // No hook restart during teardown. Lock-free; the engine itself
                 // is not stopped here (it never was): process exit ends its threads.
@@ -1600,12 +1607,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         remote.lock().await.stop().await;
                     }
                 });
-                #[cfg(target_os = "macos")]
-                crate::commands::audio::cleanup_media_pause_on_exit();
+                audio::vad_shadow::restore_media_once();
                 recording::kept::cleanup();
                 crate::commands::ai_lifecycle::cancel_recording();
                 product_analytics::shutdown();
-                #[cfg(windows)]
                 vad_quit.finish_restart(app_handle);
                 vad_quit.finish();
             }
