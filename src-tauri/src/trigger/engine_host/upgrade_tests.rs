@@ -974,3 +974,55 @@ fn a_saved_row_clashes_by_the_key_it_installs() {
     assert!(installed(&app).contains(&"open-home".to_string()));
     assert!(save_primary(&app, "Control+Shift+Space").is_err());
 }
+
+#[test]
+fn six_saved_single_keys_still_save_but_a_seventh_is_refused() {
+    let row = |id: &str, shortcut: &str| {
+        json!({
+            "id": id,
+            "action": "open_dashboard",
+            "shortcut": shortcut,
+            "trigger": "pressed",
+            "enabled": true,
+            "allow_risky_combo": true,
+            "trigger_kind": "combo",
+            "modifier": null,
+        })
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    let store = app.store("settings").unwrap();
+    store.set(
+        SHORTCUT_BINDINGS_KEY,
+        Value::Array(
+            (13..=18)
+                .map(|n| row(&format!("f{n}"), &format!("F{n}")))
+                .collect(),
+        ),
+    );
+
+    save_primary(&app, "Control+Shift+Space").expect("the recovery save keeps the saved rows");
+    crate::trigger::policy::write_recording_keys(app.handle(), |saved| {
+        Ok(crate::trigger::policy::RecordingKeys {
+            recording_mode: "push_to_talk".to_string(),
+            ..saved.clone()
+        })
+    })
+    .expect("a save that changes no key keeps the saved rows");
+
+    let refused = crate::trigger::policy::write_recording_keys(app.handle(), |saved| {
+        let mut next = saved.clone();
+        next.bindings
+            .push(serde_json::from_value(row("f19", "F19")).unwrap());
+        Ok(next)
+    })
+    .unwrap_err();
+    assert!(
+        refused.contains("at most 5 single-key shortcuts"),
+        "{refused}"
+    );
+    assert_eq!(
+        load_shortcut_settings(app.handle()).unwrap().bindings.len(),
+        6
+    );
+}
