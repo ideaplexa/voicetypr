@@ -58,10 +58,10 @@ pub enum SendSkipped {
     UnknownApp,
 }
 
-/// Takes the "dictate and send" shortcut started, by recording generation.
+/// Takes the "dictate and send" shortcut started or stopped, by recording generation.
 static SEND_TAKES: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
-/// Mark the take that the "dictate and send" shortcut started.
+/// Mark a take the "dictate and send" shortcut started or stopped.
 pub(crate) fn mark_send_take(generation: u64) {
     let mut takes = SEND_TAKES.lock().unwrap_or_else(|e| e.into_inner());
     takes.retain(|take| *take != generation);
@@ -126,7 +126,7 @@ pub(crate) fn for_take(generation: u64) -> SendRequest {
     decide(pinned, send_take)
 }
 
-/// `send_take`: the "dictate and send" shortcut started the take.
+/// `send_take`: the "dictate and send" shortcut started or stopped the take.
 fn decide(pinned: Option<PinnedTake>, send_take: bool) -> SendRequest {
     let Some(take) = pinned.filter(|take| take.app.app_name.is_some()) else {
         return if send_take {

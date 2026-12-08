@@ -47,7 +47,10 @@ impl Outbox {
     /// Only generation-scoped mic statuses/blockers need retained publication
     /// metadata. Recovery ownership always comes from the live kept store.
     pub fn remember(&mut self, event: &'static str, payload: &Value) {
+        // A held take's Paste here card outlives a renderer that closed; replay
+        // drops it once the text is pasted or closed.
         if event != "dictation-blocked"
+            && event != "dictation-held"
             && !(event == "dictation-note"
                 && payload["kind"]
                     .as_str()
