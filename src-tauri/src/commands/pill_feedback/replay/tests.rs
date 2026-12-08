@@ -308,3 +308,37 @@ fn a_paste_behind_a_newer_take_only_retires_the_copied_card() {
     );
     assert!(!produces_ui("paste-retire"));
 }
+
+#[test]
+fn every_held_take_replays_its_own_card_until_its_text_is_pasted_or_closed() {
+    let first = crate::recording::queue::test_take().generation();
+    let second = crate::recording::queue::test_take().generation();
+    crate::recording::queue::test_hold(first);
+    crate::recording::queue::test_hold(second);
+    let held = |generation: u64| {
+        (
+            "dictation-held",
+            json!({"generation": generation, "reason": "window_closed", "app": {"name": "App", "icon_key": null}}),
+        )
+    };
+    let current = second + 100;
+    let replayed = revalidate(
+        vec![held(first), held(second)],
+        current,
+        RecordingState::Idle,
+        None,
+        &[],
+    );
+    assert_eq!(replayed, vec![held(first), held(second)]);
+    // Closed: the card never comes back, even though the take landed.
+    crate::recording::queue::take_held(first);
+    let replayed = revalidate(
+        vec![held(first), held(second)],
+        current,
+        RecordingState::Idle,
+        None,
+        &[],
+    );
+    assert_eq!(replayed, vec![held(second)]);
+    crate::recording::queue::take_held(second);
+}

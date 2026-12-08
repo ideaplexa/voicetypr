@@ -1,5 +1,6 @@
 import type { QuickOptions } from '@/pill/quick-settings';
-import type { DictationBlocked, DictationRecovery, DictationNote, RecordingTooShort, EscapeHint, IslandNotice } from '@/types/island-events';
+import type { DictationBlocked, DictationRecovery, DictationNote, DictationHeld, RecordingTooShort, EscapeHint, IslandNotice, QueueFull } from '@/types/island-events';
+import type { TakeQueueEvent } from '@/pill/take-rows';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { isMacOS } from '@/lib/platform';
@@ -80,7 +81,10 @@ export function createRecordingPill(root: HTMLElement, deps: RecordingPillDeps =
       stop: () => { action('stop'); return call('stop_recording'); },
       cancel: () => { action('cancel'); return call('cancel_recording'); }, dismiss: () => call('hide_pill_widget'),
       original: () => { action('copy'); return call('copy_last_original'); },
-      card: c => { if(c.command !== 'island_action') action(c.command === 'discard_kept_dictation' ? 'discard' : 'retry'); return call(c.command, c.command === 'island_action' ? {action:c.action} : c.command === 'retry_kept_dictation' ? {id:c.id,engine:c.engine} : {id:c.id}); },
+      card: c => {
+        if ('generation' in c) return call(c.command, { generation: c.generation });
+        if(c.command !== 'island_action') action(c.command === 'discard_kept_dictation' ? 'discard' : 'retry'); return call(c.command, c.command === 'island_action' ? {action:c.action} : c.command === 'retry_kept_dictation' ? {id:c.id,engine:c.engine} : {id:c.id}); },
+      cancelTake: generation => call('cancel_dictation_take', { generation }),
       feedbackChanged: visible => { renderedFeedback = visible; void syncFeedbackVisibility(); },
       quickSet: async (kind, id) => { await call('island_quick_set', { kind, id }); await readQuick(); },
       openSettings: () => call('island_action', { action: 'open_settings' }),
@@ -220,6 +224,9 @@ export function createRecordingPill(root: HTMLElement, deps: RecordingPillDeps =
   subscribeFeedback<{id:string}>('kept-dictation-expired', value => island.expired(value.id));
   subscribeFeedback<{kind: IslandNotice['kind']}>('island-notice-clear', value => island.clearNotice(value.kind));
   subscribeFeedback<PasteOutcomePayload>('paste-outcome', value => island.outcome(value));
+  subscribeFeedback<TakeQueueEvent>('take-queue', value => island.takeQueue(value));
+  subscribeFeedback<QueueFull>('queue-full', value => island.queueFull(value));
+  subscribeFeedback<DictationHeld>('dictation-held', value => island.held(value));
   subscribeFeedback<{generation:number}>('paste-retire', value => island.retirePasted(value.generation));
   subscribe('settings-changed', () => { void readSettings(); void readQuick(); });
   for (const event of ['model-changed', 'audio-device-changed', 'polish-options-changed', 'ai-enabled-changed', 'sharing-status-changed', 'shortcut-settings-changed', 'microphone-granted', 'audio-devices-updated']) subscribe(event, () => { void readQuick(); });

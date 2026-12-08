@@ -102,6 +102,7 @@ tauri-plugin-macos-permissions = "2"
 core-graphics = "0.24"
 coreaudio-sys = "0.2"
 media-remote = "0.3"
+plist = "1"
 objc2 = "0.6.4"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSBitmapImageRep", "NSButton", "NSControl", "NSCursor", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSPasteboardItem", "NSView", "NSWindow", "NSWorkspace"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSData", "NSDictionary", "NSString", "NSGeometry"] }
@@ -136,6 +137,7 @@ windows = { version = "0.62", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_Threading",
+    "Win32_System_SystemInformation",
     "Win32_System_DataExchange",
 ] }
 winreg = "0.52"

@@ -1285,6 +1285,7 @@ pub async fn set_active_remote_server(
 
         if let Some(id) = &server_id {
             settings.set_active_connection(Some(id.clone()))?;
+            crate::commands::engine_switch::forget();
             log::info!("🔧 [REMOTE] Active remote server set to: {}", id);
         } else {
             settings.set_active_connection(None)?;

@@ -36,6 +36,8 @@ pub enum Outcome {
     Kept(Box<crate::recording::kept::Recovery>),
     /// What happened to the finished text.
     Delivered(Delivered),
+    /// The text was kept for Paste here: its take's window is gone or not in front.
+    Held(Held),
     /// A fact about a take that otherwise went through.
     Note(Note),
     /// Something the user changed by shortcut.
@@ -54,6 +56,8 @@ pub enum Ignored {
     Throttled,
     /// The last take is still transcribing.
     StillFinishing,
+    /// The dictation queue is full: this many takes are still finishing.
+    QueueFull { unfinished: usize },
     /// macOS Secure Input took the shortcut; the fallback may not cover it.
     // macOS-only producer; kept everywhere so the variant set is the same.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -149,6 +153,12 @@ pub enum Delivered {
     CopyFailed,
 }
 
+/// Why a take's text waits on a Paste here card instead of being pasted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Held {
+    pub reason: crate::recording::queue::HeldReason,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Changed {
     PolishOn,
@@ -240,6 +250,15 @@ pub fn present<R: tauri::Runtime>(app: &AppHandle<R>, scope: Scope, outcome: Out
             .push(outcome.clone())
     });
     wire::show(app, scope, outcome);
+}
+
+/// Every unfinished take's phase for the pill, in start order. Live state, not
+/// an outcome: it carries take ids and phases only.
+pub(crate) fn show_queue<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    rows: &[crate::recording::queue::Row],
+) {
+    wire::show_queue(app, rows);
 }
 
 /// Present an outcome for the take the app is on now.

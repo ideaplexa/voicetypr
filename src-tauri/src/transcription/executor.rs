@@ -232,7 +232,11 @@ async fn route_once(
             let loaded = if cfg!(target_os = "macos")
                 && matches!(source, TranscriptionSource::DesktopRecording)
             {
-                let generation = crate::commands::audio::current_recording_generation();
+                // The take this request belongs to, not whichever take is newest.
+                let generation = match request.queue_wait {
+                    QueueWait::Take(generation) => generation,
+                    _ => crate::commands::audio::current_recording_generation(),
+                };
                 tell_if_slow(load, PARAKEET_PREPARING_AFTER, || manager.is_loading_model(), || {
                     crate::outcome::present(
                         app,
