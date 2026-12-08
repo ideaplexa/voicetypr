@@ -231,8 +231,13 @@ fn fixture_cards(args: &EvalArgs, golden: &[GoldenCase]) -> EvalResult<Vec<Score
         .map(|((p, m), rows)| summarize(p, m, golden, rows, 0))
         .collect())
 }
+/// Stored outputs are judged as the built-in model's, the strictest guard.
 fn apply_fixture_guard(case: &GoldenCase, response: &mut Response) {
-    if let Err(reason) = super::output_guard::check(&case.input, &response.output) {
+    if let Err(reason) = super::output_guard::check(
+        &case.input,
+        &response.output,
+        super::output_guard::Author::BuiltIn,
+    ) {
         response.output = case.input.clone();
         response.outcome = Some(PolishOutcome::FallbackRaw);
         response.fallback_reason = Some(

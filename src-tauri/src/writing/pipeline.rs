@@ -453,11 +453,11 @@ async fn run_smart_formatting(
             )
         })
     });
-    // Any Polish, hosted or local, would have to guess where a long
-    // unpunctuated stretch splits into sentences, and the output guard
-    // rejects a sentence end it adds there; the speaker's words stay without
-    // spending the call.
-    if !request.needs_output_language_transform
+    // The built-in model would have to guess where a long unpunctuated
+    // stretch splits into sentences, and the guard rejects every end it adds
+    // there; the speaker's words stay without spending the call.
+    if request.config.builtin_polish
+        && !request.needs_output_language_transform
         && crate::ai::output_guard::long_unpunctuated(request.text)
     {
         let reason = crate::ai::output_guard::OutputGuardReason::LongUnpunctuated;

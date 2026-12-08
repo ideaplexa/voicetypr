@@ -3,8 +3,9 @@
 //! per round, and round 3 on 88 real long takes (44 VoxPopuli recordings
 //! through Parakeet V3 and Nemotron), each judged `same_meaning`,
 //! `changed_meaning` or `borderline` (which counts either way). Each row goes
-//! through what the app does with it: long unpunctuated input is kept as
-//! spoken, anything else is pasted only if `output_guard::check` passes it.
+//! through what the app does with the built-in model's output: long
+//! unpunctuated input is kept as spoken, anything else is pasted only if
+//! `output_guard::check` passes it as `Author::BuiltIn`.
 //!
 //! No changed-meaning output may reach the user. The correct outputs the app
 //! throws away are pinned by id, so a guard change that throws away more, or
@@ -26,7 +27,8 @@ fn pasted(row: &Row) -> Result<(), &'static str> {
     if output_guard::long_unpunctuated(&row.input) {
         return Err(output_guard::OutputGuardReason::LongUnpunctuated.code());
     }
-    output_guard::check(&row.input, &row.output).map_err(|reason| reason.code())
+    output_guard::check(&row.input, &row.output, output_guard::Author::BuiltIn)
+        .map_err(|reason| reason.code())
 }
 
 fn rows(round: &str) -> Vec<Row> {

@@ -177,26 +177,31 @@ pub(crate) fn starts_with_refusal_or_commentary(output: &str, input: &str) -> bo
         .any(|phrase| output.starts_with(phrase) && !input.starts_with(phrase))
 }
 
-pub fn check(input: &str, output: &str) -> Result<(), OutputGuardReason> {
-    check_with_intent(input, output, false)
+/// Who wrote the output the guard judges. Only the built-in small model is
+/// held to "no sentence end the speaker did not make": every boundary error in
+/// VOIC-34's fixture (rounds 2 and 3, and 88 real long takes) is its output.
+/// A hosted model may add sentence ends to text that had none; how well it
+/// does that on long unpunctuated takes is unmeasured (MOI-930). Every other
+/// check applies to both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Author {
+    BuiltIn,
+    Hosted,
 }
 
-pub fn check_with_intent(
-    input: &str,
-    output: &str,
-    translation: bool,
-) -> Result<(), OutputGuardReason> {
-    check_with_terms(input, output, translation, "")
+pub fn check(input: &str, output: &str, author: Author) -> Result<(), OutputGuardReason> {
+    check_with_terms(input, output, false, "", author)
 }
 
-/// As `check_with_intent`, where Polish may also write a word of
-/// `known_terms` (the user's dictionary, the text around the cursor) in place
-/// of a misheard word.
+/// As `check`, where the output may be a translation, and where Polish may
+/// also write a word of `known_terms` (the user's dictionary, the text around
+/// the cursor) in place of a misheard word.
 pub fn check_with_terms(
     input: &str,
     output: &str,
     translation: bool,
     known_terms: &str,
+    author: Author,
 ) -> Result<(), OutputGuardReason> {
     let source = normalize(input);
     let target = normalize(output);
@@ -233,7 +238,7 @@ pub fn check_with_terms(
     if translation {
         return Ok(());
     }
-    meaning_changed(input, output, known_terms).map_or(Ok(()), Err)
+    meaning_changed(input, output, known_terms, author).map_or(Ok(()), Err)
 }
 
 // Meaning checks, measured on real engine output in
@@ -631,7 +636,12 @@ fn second_half(text: &str) -> String {
 
 /// A cleanup that changed what was said rather than how it is written. Text
 /// with no function words of a known language is not checked for a switch.
-fn meaning_changed(input: &str, output: &str, known_terms: &str) -> Option<OutputGuardReason> {
+fn meaning_changed(
+    input: &str,
+    output: &str,
+    known_terms: &str,
+    author: Author,
+) -> Option<OutputGuardReason> {
     let scores = language_scores(input);
     let (before, after) = (plain_words(input), plain_words(output));
     let language = language_of(input, &scores);
@@ -649,7 +659,7 @@ fn meaning_changed(input: &str, output: &str, known_terms: &str) -> Option<Outpu
         return Some(OutputGuardReason::ChangedNegation);
     }
     content_changed(input, output, language, known_terms)
-        .or_else(|| structure_changed(input, output))
+        .or_else(|| structure_changed(input, output, author))
 }
 
 /// Hesitations as engines write them; a cleanup removes them.
@@ -1222,10 +1232,10 @@ fn marked_words(text: &str) -> MarkedWords {
 }
 
 /// The text has more than LONG_UNPUNCTUATED_WORDS words with no sentence end
-/// between them (spoken punctuation is already written as marks), so Polish
-/// would have to guess where each sentence ends, and the guard rejects every
-/// end it adds there. Such text is not sent to Polish: the speaker's words
-/// are kept. The whole take is kept, not only the long stretch: Polish
+/// between them (spoken punctuation is already written as marks), so the
+/// built-in model would have to guess where each sentence ends, and the guard
+/// rejects every end it adds there. Such text is not sent to it: the
+/// speaker's words are kept. The whole take is kept, not only the long stretch: Polish
 /// styles, keep-words and the cursor context work on the take as one text.
 pub fn long_unpunctuated(text: &str) -> bool {
     marked_words(text)
@@ -1344,8 +1354,8 @@ const LIST_JOINS: &str = "and or und oder et ou y o e ed i oraz lub albo";
 ///   words), as an end or at least a pause ("Er kam. Sie ging." may become
 ///   "Er kam, sie ging."), unless all the words on one side of it, up to the
 ///   next end, were dropped, or a correction there took words back.
-/// - A new sentence end where the speaker's text has none is a guess at
-///   their structure, and a wrong guess moves a condition, subject or step to
+/// - Output of the built-in model (`Author::BuiltIn`): a new sentence end
+///   where the speaker's text has none is a guess at their structure, and a wrong guess moves a condition, subject or step to
 ///   another sentence (VOIC-34: real long takes broke this way inside runs of
 ///   56 and 57 words, so no length is safe, and one turned "suwerenne,
 ///   stabilne państwo" into two sentences, so a comma is no proof either).
@@ -1362,7 +1372,7 @@ const LIST_JOINS: &str = "and or und oder et ou y o e ed i oraz lub albo";
 ///   notebook" is a list of things).
 /// - A function word replaced by one of another language only ("pero"
 ///   written as "but") is a changed language.
-fn structure_changed(input: &str, output: &str) -> Option<OutputGuardReason> {
+fn structure_changed(input: &str, output: &str, author: Author) -> Option<OutputGuardReason> {
     static SETS: std::sync::LazyLock<Vec<BTreeSet<String>>> = std::sync::LazyLock::new(|| {
         FUNCTION_WORDS
             .iter()
@@ -1439,7 +1449,12 @@ fn structure_changed(input: &str, output: &str) -> Option<OutputGuardReason> {
             return Some(OutputGuardReason::ChangedSentences);
         }
     }
-    for j in (0..after.len().saturating_sub(1)).filter(|&j| written.marks[j] == Mark::End) {
+    let new_ends = if author == Author::BuiltIn {
+        0..after.len().saturating_sub(1)
+    } else {
+        0..0
+    };
+    for j in new_ends.filter(|&j| written.marks[j] == Mark::End) {
         let (Some(left), Some(right)) = written_at.around(j) else {
             continue;
         };
@@ -1485,6 +1500,12 @@ fn structure_changed(input: &str, output: &str) -> Option<OutputGuardReason> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The built-in model's guard, the strictest; hosted cases say so.
+    fn check(input: &str, output: &str) -> Result<(), OutputGuardReason> {
+        super::check(input, output, Author::BuiltIn)
+    }
+
     #[test]
     fn signals_are_new_case_insensitive_and_whitespace_normalized() {
         for signal in META_SIGNALS {
@@ -1760,10 +1781,12 @@ mod tests {
     #[test]
     fn a_translation_may_change_the_language() {
         assert_eq!(
-            check_with_intent(
+            check_with_terms(
                 "the meeting is on monday and the report is due on friday",
                 "Das Treffen ist am Montag und der Bericht ist am Freitag fällig.",
-                true
+                true,
+                "",
+                Author::Hosted,
             ),
             Ok(())
         );
@@ -1848,6 +1871,39 @@ mod tests {
         ] {
             assert_eq!(check(input, output), Ok(()), "{output}");
         }
+    }
+
+    #[test]
+    fn a_hosted_model_may_add_sentence_ends_but_not_move_the_speakers() {
+        let hosted = |input: &str, output: &str| super::check(input, output, Author::Hosted);
+        let long = "we start at nine and anna brings the slides ".repeat(8);
+        let split = long.trim_end().replacen("slides we", "slides. We", 3);
+        assert_eq!(
+            check(&long, &split),
+            Err(OutputGuardReason::ChangedSentences)
+        );
+        assert_eq!(hosted(&long, &split), Ok(()));
+        assert_eq!(
+            hosted(
+                "please find the draft attached let me know if anything needs changing",
+                "Please find the draft attached. Let me know if anything needs changing.",
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            hosted(
+                "Check the boiler. If it reads below one bar top it up.",
+                "Check the boiler if it reads below one bar. Top it up.",
+            ),
+            Err(OutputGuardReason::ChangedSentences)
+        );
+        assert_eq!(
+            hosted(
+                "my tasks are review the draft test the export and update the notes",
+                "My tasks are review, the draft test, the export and update the notes.",
+            ),
+            Err(OutputGuardReason::ChangedSentences)
+        );
     }
 
     #[test]

@@ -23,7 +23,7 @@ export interface DictationRecovery {
   retry_failed?: boolean;
 }
 export interface DictationBlocked { generation: number; kind: BlockedKind; action: IslandAction }
-export type PolishSkippedReason = "timeout" | "rate_limited" | "network" | "guard" | "changed_number" | "changed_negation" | "changed_language" | "changed_content" | "error";
+export type PolishSkippedReason = "timeout" | "rate_limited" | "network" | "guard" | "changed_number" | "changed_negation" | "changed_language" | "changed_content" | "long_unpunctuated" | "error";
 export type CommandSkippedReason = "nothing_to_delete" | "typed_since" | "focus_changed" | "too_late" | "not_watching";
 export type SendSkippedReason = "typed_since" | "focus_changed" | "not_watching" | "key_failed" | "terminal" | "unknown_app";
 export type DictationNote = { generation: number } & (

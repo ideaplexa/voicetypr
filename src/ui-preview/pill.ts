@@ -62,7 +62,7 @@ if (root) {
   if(state.startsWith('recovery-') || state==='morph-end') {const kind=state==='morph-end' ? 'cloud_failed' : state.slice(9) as RecoveryKind;emit('transcription-started');emit('dictation-recovery',{generation:1,id:'preview',kind,engine_short:'Soniox',alt_engine_short:'Parakeet',expires_in_ms:kind==='no_speech' ? 30000 : 600000});}
   const notes: Record<string,DictationNote> = {
     mic_dropped:{generation:1,kind:'mic_dropped',captured_ms:42000},mic_silent:{generation:1,kind:'mic_silent'},translate_failed:{generation:1,kind:'translate_failed'},model_fallback:{generation:1,kind:'model_fallback',engine_short:'Whisper Turbo',alt_engine_short:'Parakeet'},gpu_fallback:{generation:1,kind:'gpu_fallback',engine_short:'Whisper'},
-    ...Object.fromEntries(['timeout','rate_limited','network','guard','changed_number','changed_negation','changed_language','changed_content','error'].map(reason=>[`polish_skipped-${reason}`,{generation:1,kind:'polish_skipped',reason}])) as Record<string,DictationNote>,
+    ...Object.fromEntries(['timeout','rate_limited','network','guard','changed_number','changed_negation','changed_language','changed_content','long_unpunctuated','error'].map(reason=>[`polish_skipped-${reason}`,{generation:1,kind:'polish_skipped',reason}])) as Record<string,DictationNote>,
     command_skipped:{generation:1,kind:'command_skipped',reason:'typed_since'},
     send_skipped:{generation:1,kind:'send_skipped',reason:'typed_since'},
     parakeet_preparing:{generation:1,kind:'parakeet_preparing'},

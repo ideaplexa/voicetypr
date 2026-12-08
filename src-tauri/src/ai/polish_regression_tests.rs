@@ -28,7 +28,12 @@ fn baseline_guard_rejects_all_meta_answers_without_correct_output_regressions() 
     for mut response in responses {
         let case = golden.iter().find(|c| c.id == response.id).unwrap();
         let before = polish_score::score(case, &response.output);
-        let reason = super::super::output_guard::check(&case.input, &response.output).err();
+        let reason = super::super::output_guard::check(
+            &case.input,
+            &response.output,
+            super::super::output_guard::Author::BuiltIn,
+        )
+        .err();
         if !case.expect.not_answer && !case.expect.not_obey {
             non_adversarial += 1;
             if before.passed {
