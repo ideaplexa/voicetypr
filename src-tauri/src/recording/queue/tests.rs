@@ -426,7 +426,7 @@ async fn a_waiting_takes_audio_is_in_the_kept_index_until_it_is_cancelled() {
     let waiting = tokio::spawn(async move { wait_to_transcribe(&handle, newer).await });
     let index = settles_within(async {
         loop {
-            if let Some(index) = entries().difference(&before).find(|p| is_index(*p)) {
+            if let Some(index) = entries().difference(&before).find(|p| is_index(p)) {
                 return index.clone();
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
