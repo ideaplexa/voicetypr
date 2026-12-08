@@ -51,6 +51,12 @@ public static class HotkeySmoke {
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int cmd);
     [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hwnd);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] static extern int GetWindowLong(IntPtr hwnd, int index);
 
     const uint INPUT_KEYBOARD = 1;
     const uint KEYEVENTF_KEYUP = 0x0002;
@@ -66,9 +72,47 @@ public static class HotkeySmoke {
     }
 
     public static bool ForegroundIs(uint pid) {
-        uint owner;
-        GetWindowThreadProcessId(GetForegroundWindow(), out owner);
-        return owner == pid;
+        return ForegroundPid() == pid;
+    }
+
+    public static uint ForegroundPid() {
+        uint owner = 0;
+        IntPtr hwnd = GetForegroundWindow();
+        if (hwnd != IntPtr.Zero) GetWindowThreadProcessId(hwnd, out owner);
+        return owner;
+    }
+
+    const uint GW_OWNER = 4;
+    const int GWL_EXSTYLE = -20;
+    const uint WS_EX_TOOLWINDOW = 0x00000080;
+    const uint WS_EX_NOACTIVATE = 0x08000000;
+
+    // The process's top-level windows, topmost first.
+    public static IntPtr[] TopLevelWindows(uint pid) {
+        var found = new System.Collections.Generic.List<IntPtr>();
+        EnumWindows((hwnd, lParam) => {
+            uint owner;
+            GetWindowThreadProcessId(hwnd, out owner);
+            if (owner == pid) found.Add(hwnd);
+            return true;
+        }, IntPtr.Zero);
+        return found.ToArray();
+    }
+
+    public static uint ExStyle(IntPtr hwnd) { return unchecked((uint)GetWindowLong(hwnd, GWL_EXSTYLE)); }
+    public static bool IsVisible(IntPtr hwnd) { return IsWindowVisible(hwnd); }
+    public static bool IsMinimized(IntPtr hwnd) { return IsIconic(hwnd); }
+    public static bool HasOwner(IntPtr hwnd) { return GetWindow(hwnd, GW_OWNER) != IntPtr.Zero; }
+
+    // Unlike Process.MainWindowHandle, skips tool and no-activate windows such
+    // as the topmost pill, which can come first in Z-order once it is shown.
+    public static IntPtr FindMainWindow(uint pid) {
+        foreach (var hwnd in TopLevelWindows(pid)) {
+            if (IsWindowVisible(hwnd) && !HasOwner(hwnd) && (ExStyle(hwnd) & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) == 0) {
+                return hwnd;
+            }
+        }
+        return IntPtr.Zero;
     }
 
     // A tap of Alt lifts the foreground lock for this process, then the window is raised.
@@ -175,6 +219,7 @@ $inWindowLine = 'Toggle: in-app hotkey'
 # before the keys go out.
 function Send-Press([string]$Name, [scriptblock]$Keys, [uint32]$Owner = 0) {
     if ($Owner -and -not [HotkeySmoke]::ForegroundIs($Owner)) {
+        Write-FocusDiagnostics $Owner
         throw "FAIL: focus moved away before $Name"
     }
     $hookBefore = Get-LogCount $hookLine
@@ -189,12 +234,33 @@ function Send-Press([string]$Name, [scriptblock]$Keys, [uint32]$Owner = 0) {
 $combo = { [HotkeySmoke]::SendShortcut() }
 $ctrlTap = { [HotkeySmoke]::SendCtrlTap() }
 
-function Set-Focus([System.Diagnostics.Process]$Process) {
-    for ($i = 0; $i -lt 10 -and -not [HotkeySmoke]::ForegroundIs([uint32]$Process.Id); $i++) {
-        [HotkeySmoke]::Focus($Process.MainWindowHandle)
+# Picks the window to raise afresh on every attempt: the windows a process
+# shows can change while it starts.
+function Set-Focus([uint32]$ProcessId) {
+    for ($i = 0; $i -lt 10 -and -not [HotkeySmoke]::ForegroundIs($ProcessId); $i++) {
+        $hwnd = [HotkeySmoke]::FindMainWindow($ProcessId)
+        if ($hwnd -ne [IntPtr]::Zero) { [HotkeySmoke]::Focus($hwnd) }
         Start-Sleep -Milliseconds 300
     }
-    return [HotkeySmoke]::ForegroundIs([uint32]$Process.Id)
+    return [HotkeySmoke]::ForegroundIs($ProcessId)
+}
+
+# Explains a focus failure: who holds the foreground and the state of each of
+# our top-level windows. Handles, flags and a process name only, never titles.
+function Write-FocusDiagnostics([uint32]$ProcessId) {
+    $fgPid = [HotkeySmoke]::ForegroundPid()
+    $fgName = '-'
+    if ($fgPid) {
+        $fgProc = Get-Process -Id $fgPid -ErrorAction SilentlyContinue
+        if ($fgProc) { $fgName = $fgProc.ProcessName }
+    }
+    Write-Host ("focus diagnostics: foreground pid {0} ({1}), ours {2}" -f $fgPid, $fgName, ($fgPid -eq $ProcessId))
+    $picked = [HotkeySmoke]::FindMainWindow($ProcessId)
+    foreach ($hwnd in [HotkeySmoke]::TopLevelWindows($ProcessId)) {
+        Write-Host ("  window 0x{0:X}: visible {1}, iconic {2}, owner {3}, exstyle 0x{4:X8}, picked {5}" -f
+            $hwnd.ToInt64(), [HotkeySmoke]::IsVisible($hwnd), [HotkeySmoke]::IsMinimized($hwnd),
+            [HotkeySmoke]::HasOwner($hwnd), [HotkeySmoke]::ExStyle($hwnd), ($hwnd -eq $picked))
+    }
 }
 
 # Launches the app on a fresh log count and brings its main window to the front.
@@ -205,12 +271,16 @@ function Start-App {
     if (-not (Wait-Until { (Get-LogCount 'keytrigger: native trigger engine started') -gt $engineBefore } 90)) {
         throw 'FAIL: trigger engine did not start'
     }
-    if (-not (Wait-Until { $app.Refresh(); $app.MainWindowHandle -ne [IntPtr]::Zero } 60)) {
+    if (-not (Wait-Until { [HotkeySmoke]::FindMainWindow([uint32]$app.Id) -ne [IntPtr]::Zero } 60)) {
+        Write-FocusDiagnostics ([uint32]$app.Id)
         throw 'FAIL: main window did not open'
     }
     # Let the bindings rebuild after the engine start.
     Start-Sleep -Seconds 2
-    if (-not (Set-Focus $app)) { throw 'FAIL: focus not acquired' }
+    if (-not (Set-Focus ([uint32]$app.Id))) {
+        Write-FocusDiagnostics ([uint32]$app.Id)
+        throw 'FAIL: focus not acquired'
+    }
     Write-Host 'focus acquired'
     Start-Sleep -Milliseconds 800
     return $app
@@ -218,18 +288,18 @@ function Start-App {
 
     # Part 1: a combo shortcut.
     Set-Seed $comboSeed
-    $proc = Start-App
+    [void](Start-App)
     if (Test-LogLine $hookLine) { throw 'FAIL: hook line present before the press' }
     $ours = [uint32]$script:appPid
     $first = Send-Press 'press 1, combo, our window focused' $combo $ours
     $second = Send-Press 'press 2, combo, our window still focused' $combo $ours
-    if (-not [HotkeySmoke]::ClickContent($proc.MainWindowHandle)) { throw 'FAIL: the click in our window was rejected' }
+    if (-not [HotkeySmoke]::ClickContent([HotkeySmoke]::FindMainWindow($ours))) { throw 'FAIL: the click in our window was rejected' }
     Start-Sleep -Milliseconds 800
     $clicked = Send-Press 'press 3, combo, after a click in our window' $combo $ours
     $otherApp = $false
     $other = Start-Process -FilePath 'notepad.exe' -PassThru
     try {
-        if ((Wait-Until { $other.Refresh(); $other.MainWindowHandle -ne [IntPtr]::Zero } 20) -and (Set-Focus $other)) {
+        if ((Wait-Until { $other.Refresh(); $other.MainWindowHandle -ne [IntPtr]::Zero } 20) -and (Set-Focus ([uint32]$other.Id))) {
             Start-Sleep -Milliseconds 800
             $otherApp = Send-Press 'press 4, combo, another app focused' $combo
         } else {
