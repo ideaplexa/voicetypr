@@ -151,6 +151,7 @@ mod tests {
             current_model: "base".to_string(),
             current_model_engine: "whisper".to_string(),
             speech_language: "es".to_string(),
+            spoken_languages: vec!["es".to_string()],
             transcription_task: TRANSCRIPTION_TASK_TRANSCRIBE.to_string(),
             final_text_language: FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT.to_string(),
             theme: "dark".to_string(),
@@ -253,6 +254,7 @@ mod tests {
             current_model: "tiny".to_string(),
             current_model_engine: "whisper".to_string(),
             speech_language: "fr".to_string(),
+            spoken_languages: vec!["fr".to_string()],
             transcription_task: TRANSCRIPTION_TASK_TRANSLATE_TO_ENGLISH.to_string(),
             final_text_language: "en".to_string(),
             theme: "light".to_string(),
@@ -1045,6 +1047,60 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_guarded_model_change_writes_only_its_model_and_language_and_yields_to_newer_choices() {
+        use crate::commands::settings::{GuardedModelChange, Settings};
+        let change = GuardedModelChange {
+            expected: ("parakeet".into(), "parakeet-tdt-0.6b-v3".into()),
+            language: Some("ja".into()),
+            remember: None,
+        };
+        let v3 = ("parakeet".to_string(), "parakeet-tdt-0.6b-v3".to_string());
+        assert!(change.holds(&v3, "ja"));
+        assert!(!change.holds(&v3, "de"));
+        assert!(!change.holds(&("whisper".into(), "large-v3".into()), "ja"));
+
+        // Decided from a snapshot taken while Polish was on; the user turned it off since.
+        let decided = Settings {
+            current_model: "large-v3-turbo".into(),
+            current_model_engine: "whisper".into(),
+            speech_language: "ja".into(),
+            builtin_polish_enabled: Some(true),
+            theme: "light".into(),
+            ..Settings::default()
+        };
+        let stored = Settings {
+            builtin_polish_enabled: Some(false),
+            theme: "dark".into(),
+            ..Settings::default()
+        };
+        let saved = change.applied(decided, stored);
+        assert_eq!(saved.current_model, "large-v3-turbo");
+        assert_eq!(saved.current_model_engine, "whisper");
+        assert_eq!(saved.speech_language, "ja");
+        // Left alone: the stored opt-out stays whatever it is at write time.
+        assert_eq!(saved.builtin_polish_enabled, None);
+        assert_eq!(saved.theme, "dark");
+    }
+
+    #[test]
+    fn the_languages_you_speak_always_hold_the_dictation_language_first() {
+        use crate::commands::settings::normalize_spoken_languages;
+        let spoken = |codes: &[&str]| codes.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            normalize_spoken_languages(spoken(&["de", "xx", "de", "en"]), "fr"),
+            spoken(&["fr", "de", "en"])
+        );
+        assert_eq!(
+            normalize_spoken_languages(Vec::new(), "es"),
+            spoken(&["es"])
+        );
+        assert_eq!(
+            normalize_spoken_languages(spoken(&["en", "de"]), "de"),
+            spoken(&["de", "en"])
+        );
+    }
+
     // ==================== Complete Settings Round-Trip Tests ====================
 
     #[test]
@@ -1058,6 +1114,7 @@ mod tests {
             current_model: "large-v3".to_string(),
             current_model_engine: "whisper".to_string(),
             speech_language: "ja".to_string(),
+            spoken_languages: vec!["ja".to_string(), "en".to_string()],
             transcription_task: TRANSCRIPTION_TASK_TRANSLATE_TO_ENGLISH.to_string(),
             final_text_language: "en".to_string(),
             theme: "dark".to_string(),
@@ -1111,6 +1168,7 @@ mod tests {
         assert_eq!(restored.builtin_polish_enabled, Some(true));
         assert_eq!(restored.current_model_engine, original.current_model_engine);
         assert_eq!(restored.speech_language, original.speech_language);
+        assert_eq!(restored.spoken_languages, original.spoken_languages);
         assert_eq!(restored.transcription_task, original.transcription_task);
         assert_eq!(restored.final_text_language, original.final_text_language);
         assert_eq!(restored.theme, original.theme);

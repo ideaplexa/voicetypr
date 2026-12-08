@@ -2260,9 +2260,11 @@ enum ModelListCleanupStatus {
 async fn terminate_model_list_child(
     child: &mut ProcessGroupGuard,
     deadline: tokio::time::Instant,
+    stdin: Option<tokio::process::ChildStdin>,
 ) -> ModelListCleanupStatus {
     let pgid = child.inner().id();
     let kill_result = child.start_kill();
+    drop(stdin);
     match tokio::time::timeout_at(deadline, child.wait()).await {
         Ok(Ok(_)) if group_kill_is_settled(&kill_result, pgid) => {
             child.disarm();
@@ -2311,7 +2313,7 @@ async fn run_pi_model_listing(binary_path: &Path) -> Result<Vec<u8>, MappedAiPro
     let mut stderr = match child.inner().stderr.take() {
         Some(stderr) => stderr,
         None => {
-            let cleanup = terminate_model_list_child(&mut child, deadline).await;
+            let cleanup = terminate_model_list_child(&mut child, deadline, None).await;
             return Err(MappedAiProviderError::new(
                 if matches!(cleanup, ModelListCleanupStatus::TimedOut) {
                     AiProviderError::Timeout
@@ -2324,7 +2326,7 @@ async fn run_pi_model_listing(binary_path: &Path) -> Result<Vec<u8>, MappedAiPro
     let mut stdout = match child.inner().stdout.take() {
         Some(stdout) => stdout,
         None => {
-            let cleanup = terminate_model_list_child(&mut child, deadline).await;
+            let cleanup = terminate_model_list_child(&mut child, deadline, None).await;
             return Err(MappedAiProviderError::new(
                 if matches!(cleanup, ModelListCleanupStatus::TimedOut) {
                     AiProviderError::Timeout
@@ -2341,7 +2343,7 @@ async fn run_pi_model_listing(binary_path: &Path) -> Result<Vec<u8>, MappedAiPro
     let mut stdin = match child.inner().stdin.take() {
         Some(stdin) => stdin,
         None => {
-            let child_cleanup = terminate_model_list_child(&mut child, deadline).await;
+            let child_cleanup = terminate_model_list_child(&mut child, deadline, None).await;
             let (stdout_cleanup, _) = finish_model_list_task(stdout_task, deadline).await;
             let (stderr_cleanup, _) = finish_model_list_task(stderr_task, deadline).await;
             let timed_out = matches!(child_cleanup, ModelListCleanupStatus::TimedOut)
@@ -2369,10 +2371,10 @@ async fn run_pi_model_listing(binary_path: &Path) -> Result<Vec<u8>, MappedAiPro
     .await;
 
     // RPC mode is intentionally persistent until its matching response (or
-    // timeout). Close stdin only during teardown, then explicitly terminate and
-    // reap the child; it is never retained as a session.
-    drop(stdin);
-    let child_cleanup = terminate_model_list_child(&mut child, deadline).await;
+    // timeout). Terminate it while stdin still holds it open, then close stdin
+    // and reap it; it is never retained as a session. Closing stdin first
+    // would let pi exit on EOF before the group kill.
+    let child_cleanup = terminate_model_list_child(&mut child, deadline, Some(stdin)).await;
     let (stdout_cleanup, _) = if stdout_consumed {
         (ModelListCleanupStatus::Complete, None)
     } else {
@@ -2452,6 +2454,25 @@ fn pi_response_is_present(output: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MOI-1272: a model-list CLI that exits on stdin EOF, as pi does, is
+    /// killed while its stdin is still open, so its cleanup never races its
+    /// own exit (macOS refuses to signal a group of unreaped zombies).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_model_list_cli_is_killed_before_its_stdin_closes() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exec cat >/dev/null"]);
+        command.stdin(Stdio::piped());
+        let mut child = ProcessGroupGuard::new(command.group_spawn().unwrap());
+        let stdin = child.inner().stdin.take().unwrap();
+
+        let deadline = tokio::time::Instant::now() + MODEL_LIST_TIMEOUT;
+        assert_eq!(
+            terminate_model_list_child(&mut child, deadline, Some(stdin)).await,
+            ModelListCleanupStatus::Complete
+        );
+    }
 
     #[test]
     fn every_agent_cli_uses_the_full_cold_spawn_budget() {
