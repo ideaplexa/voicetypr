@@ -1001,7 +1001,12 @@ fn six_saved_single_keys_still_save_but_a_seventh_is_refused() {
         ),
     );
 
+    let stored = || load_shortcut_settings(app.handle()).unwrap().bindings;
+    let six = stored();
+    assert_eq!(six.iter().filter(|row| row.enabled).count(), 6);
+
     save_primary(&app, "Control+Shift+Space").expect("the recovery save keeps the saved rows");
+    assert_eq!(stored(), six);
     crate::trigger::policy::write_recording_keys(app.handle(), |saved| {
         Ok(crate::trigger::policy::RecordingKeys {
             recording_mode: "push_to_talk".to_string(),
@@ -1009,6 +1014,7 @@ fn six_saved_single_keys_still_save_but_a_seventh_is_refused() {
         })
     })
     .expect("a save that changes no key keeps the saved rows");
+    assert_eq!(stored(), six);
 
     let refused = crate::trigger::policy::write_recording_keys(app.handle(), |saved| {
         let mut next = saved.clone();
@@ -1021,8 +1027,5 @@ fn six_saved_single_keys_still_save_but_a_seventh_is_refused() {
         refused.contains("at most 5 single-key shortcuts"),
         "{refused}"
     );
-    assert_eq!(
-        load_shortcut_settings(app.handle()).unwrap().bindings.len(),
-        6
-    );
+    assert_eq!(stored(), six);
 }
