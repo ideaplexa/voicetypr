@@ -106,7 +106,7 @@ const WINDOWS_LAPTOP: &str =
 
 /// Windows x64 with Parakeet on the CPU and a proven GPU: per language, the
 /// measured order. Turbo on the GPU is more accurate in each language (paired
-/// bootstrap, at least 97%); Parakeet V3 on the CPU takes 0.11x the audio's
+/// bootstrap, at least 96%); Parakeet V3 on the CPU takes 0.11x the audio's
 /// length against Turbo's 0.69x (median, 0.43 to 1.07x). The long-take rule
 /// keeps Parakeet V3 first.
 const WINDOWS_GPU_MEASURED: &[(&str, &[&str], Reason, &str)] = &[
@@ -273,8 +273,11 @@ pub fn route(facts: &Facts) -> Route {
         } else if let Some((_, _, reason, source)) = measured {
             (*reason, Evidence::Measured(source))
         } else if windows_cpu_measured && engine == "parakeet" {
-            if ordered.iter().any(|(e, _)| LONG_TAKE_LOSS.contains(e)) {
+            let whisper_keeps_up = |c: &&(&str, &str)| LONG_TAKE_LOSS.contains(&c.0);
+            if ordered.iter().filter(whisper_keeps_up).any(eligible) {
                 (Reason::KeepsLongDictations, Evidence::Measured(LONG_TAKES))
+            } else if ordered.iter().any(whisper_keeps_up) {
+                (Reason::CoversAllYourLanguages, Evidence::OnlyOption)
             } else {
                 (Reason::OnlyOption, Evidence::Measured(WINDOWS_LAPTOP))
             }
@@ -623,20 +626,32 @@ mod tests {
                 "{language}"
             );
         }
-        // Base (English) keeps up on the CPU too, but drops parts of long takes.
-        for spoken in [&["en"][..], &["en", "de"]] {
-            let b = route_spoken(WINDOWS_CPU, "en", spoken, &["base.en"], &[])
-                .best
-                .unwrap();
-            assert_eq!(
-                (b.model, b.reason, b.evidence),
-                (
-                    V3,
-                    Reason::KeepsLongDictations,
-                    Evidence::Measured(LONG_TAKES)
-                ),
-                "{spoken:?}"
-            );
+        // Base (English) keeps up on the CPU too, but it is Whisper, which the
+        // long-take rule ranks below Parakeet, and it can't do German.
+        for (spoken, reason, evidence) in [
+            (
+                &["en"][..],
+                Reason::KeepsLongDictations,
+                Evidence::Measured(LONG_TAKES),
+            ),
+            (
+                &["en", "de"][..],
+                Reason::CoversAllYourLanguages,
+                Evidence::OnlyOption,
+            ),
+        ] {
+            for downloaded in [&["base.en"][..], &["base.en", V3][..]] {
+                let r = route_spoken(WINDOWS_CPU, "en", spoken, downloaded, &[]);
+                let b = r.best.unwrap();
+                assert_eq!(
+                    (b.model, b.reason, b.evidence),
+                    (V3, reason, evidence),
+                    "{spoken:?}"
+                );
+                if downloaded.contains(&V3) {
+                    assert_eq!(r.ready, Some(b), "{spoken:?}");
+                }
+            }
         }
         for language in ["en", "de", "es", "pl"] {
             let r = route_for(WINDOWS_GPU, language, &[TURBO], &[]);
