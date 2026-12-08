@@ -244,15 +244,25 @@ pub(crate) fn abort_start<R: RecordingRuntime>(
                 crate::update_recording_state(app, RecordingState::Idle, None);
                 Ok(())
             }
-            // The recorder may still hold the microphone, so this start failed.
-            Err(error) => Err(crate::outcome::fail(
-                app,
-                crate::outcome::Scope::take(generation),
-                crate::outcome::Outcome::StartFailed(crate::outcome::StartFailure::Other),
-                error,
-            )),
+            Err(error) => Err(cleanup_failed(app, generation, error)),
         })
         .unwrap_or(Ok(()))
+}
+
+/// The recorder did not stop for a start that ended, so the microphone may still be on.
+fn cleanup_failed<R: RecordingRuntime>(
+    app: &AppHandle<R>,
+    generation: u64,
+    error: String,
+) -> crate::outcome::Told {
+    let told = crate::outcome::fail(
+        app,
+        crate::outcome::Scope::take(generation),
+        crate::outcome::Outcome::ActionFailed(crate::outcome::ActionFailed::Cancel),
+        error.clone(),
+    );
+    crate::update_recording_state(app, RecordingState::Error, Some(error));
+    told
 }
 
 pub(super) fn fail_start<R: RecordingRuntime>(
@@ -277,12 +287,18 @@ pub(super) fn fail_start<R: RecordingRuntime>(
             // failure can never stop or reset a replacement.
             let interrupted = !state.capture_interrupts.is_active(generation)
                 || state.is_take_cancelled(generation);
-            if let Err(stop_error) = stop_owned(app, files, generation) {
+            let cleanup = stop_owned(app, files, generation);
+            if let Err(stop_error) = &cleanup {
                 log::warn!("Recorder cleanup after start failure: {stop_error}");
             }
             if interrupted {
-                crate::update_recording_state(app, RecordingState::Idle, None);
-                return Ok(false);
+                return match cleanup {
+                    Ok(()) => {
+                        crate::update_recording_state(app, RecordingState::Idle, None);
+                        Ok(false)
+                    }
+                    Err(stop_error) => Err(cleanup_failed(app, generation, stop_error)),
+                };
             }
             // Headless runtimes have no microphone settings to point at.
             let failure = match R::native(app) {

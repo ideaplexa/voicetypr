@@ -7377,7 +7377,9 @@ pub(crate) async fn stop_take(
                                 log::error!("Failed to copy text to clipboard: {}", e);
                                 crate::telemetry::capture_error("paste_failed", crate::telemetry::ErrorContext { generation: Some(task_generation), ..Default::default() });
                                 crate::commands::pill_feedback::schedule_terminal_hide(&app_for_process, task_generation, "failed");
-                                crate::outcome::present(&app_for_process, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::Delivered(crate::outcome::Delivered::CopyFailed));
+                                if !delivery_aborted(app_state.is_cancellation_requested(), task_generation) {
+                                    crate::outcome::present(&app_for_process, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::Delivered(crate::outcome::Delivered::CopyFailed));
+                                }
                             }
                         }
                         let insertion_ms = insertion_start
