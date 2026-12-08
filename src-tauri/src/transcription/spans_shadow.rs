@@ -1,17 +1,25 @@
-//! Whisper "spans" in shadow mode (VOIC-31, MOI-1285). While the user speaks, the
-//! accurate engine decodes each span that ends at a pause, and a span is committed
-//! once the engine ends a sentence there (or the span reaches its maximum length):
-//! the strategy `stop-bench --strategy spans` measures. After the take's result has
-//! been delivered, the open tail is decoded and one log line compares the two, in
-//! numbers only. Nothing here reaches the paste, the pill or history.
+//! "Spans" in shadow mode for Whisper and, on macOS, Parakeet (VOIC-31, MOI-1285).
+//! While the user speaks, the batch engine decodes each span that ends at a pause,
+//! and a span is committed once the engine ends a sentence there (or the span
+//! reaches its maximum length): the strategy `stop-bench --strategy spans`
+//! measures. After the take's result has been delivered, the open tail is decoded
+//! and one log line compares the two, in numbers only. Nothing here reaches the
+//! paste, the pill or history. Off unless the hidden `spans_shadow_enabled` store
+//! flag is set.
 //!
 //! The final pass goes first: every decode takes the engine priority lock as a
-//! background window, so a waiting dictation is admitted ahead of it, and a decode
-//! in flight is cancelled when a dictation waits, the recording stops, a newer take
-//! starts or the app quits. Each decode holds a quit lease, so exit drains it before
-//! native teardown (invariant 5). The shadow only rides on a stream tap that live
-//! preview already runs, and is off unless the hidden `spans_shadow_enabled` store
-//! flag is set.
+//! background window, so a waiting dictation is admitted ahead of it, and no span
+//! is started once the take's stop begins.
+//!
+//! Whisper rides on the live preview's tap. A decode in flight is cancelled when a
+//! dictation waits, the take stops, a newer take begins or the app quits, and each
+//! one holds a quit lease, so exit drains it before native teardown (invariant 5).
+//!
+//! Parakeet uses the one macOS sidecar, only when it already holds the take's model
+//! (asked once; the shadow never loads one). Its live preview stream owns that
+//! sidecar for the whole take, so the Parakeet shadow runs on takes without
+//! preview, on a tap of its own. A span already sent runs to its end, so a final
+//! waits for at most that one span.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -25,6 +33,8 @@ use tauri::{AppHandle, Manager};
 use crate::audio::resampler::StreamingResampler;
 use crate::audio::stream_tap::{StreamTapSink, StreamTapSinkFactory};
 use crate::audio::vad_shadow;
+use crate::parakeet::manager::{ParakeetManager, ParakeetTranscriptionOptions};
+use crate::parakeet::messages::{ParakeetResponse, ParakeetVocabularyTerm};
 use crate::transcription::engine_priority::{EngineTurn, EngineUse, ENGINE};
 use crate::transcription::pause_spans::{PauseSpanConfig, PauseSpans, SpanEvent, SAMPLE_RATE};
 use crate::whisper::cache::TranscriberCache;
@@ -171,12 +181,14 @@ pub(crate) fn word_edits(reference: &str, hypothesis: &str) -> (usize, usize) {
     (previous[b.len()], a.len())
 }
 
-/// Factory for the take's shadow sink, or `None` when the shadow is off. Making the
-/// sink never waits: a model that is not loaded in this process (being loaded, or
-/// only in the Windows Vulkan sidecar) means no shadow for the take.
+/// Factory for the take's shadow sink, or `None` when the shadow is off or the
+/// engine has none. Making the sink never waits: a Whisper model that is not loaded
+/// in this process (being loaded, or only in the Windows Vulkan sidecar), or a
+/// Parakeet model still loading, means no shadow for the take.
 pub(crate) fn sink_factory(
     app: &AppHandle,
     enabled: bool,
+    engine: &str,
     model: &str,
     language: &str,
     generation: u64,
@@ -184,6 +196,12 @@ pub(crate) fn sink_factory(
     if !enabled || model.is_empty() {
         return None;
     }
+    let parakeet = match engine {
+        "whisper" => false,
+        // The macOS sidecar only: one process, and the model it already holds.
+        "parakeet" if cfg!(target_os = "macos") => true,
+        _ => return None,
+    };
     let app = app.clone();
     let model = model.to_string();
     let language = Some(language.trim())
@@ -193,17 +211,29 @@ pub(crate) fn sink_factory(
         if superseded(generation) {
             return None;
         }
-        // Weak at once: quit drains leased decodes only, so nothing else may hold it.
-        let Some(transcriber) =
-            loaded_transcriber(&app, &model).map(|model| Arc::downgrade(&model))
-        else {
-            skip("model_not_loaded");
-            return None;
+        let backend = if parakeet {
+            if app.state::<ParakeetManager>().is_loading_model() {
+                skip("model_loading");
+                return None;
+            }
+            Backend::Parakeet {
+                model: model.clone(),
+                vocabulary: Vec::new(),
+            }
+        } else {
+            // Weak at once: quit drains leased decodes only, so nothing else may hold it.
+            let Some(transcriber) =
+                loaded_transcriber(&app, &model).map(|model| Arc::downgrade(&model))
+            else {
+                skip("model_not_loaded");
+                return None;
+            };
+            Backend::Whisper(transcriber)
         };
         start(Session {
             app: app.clone(),
             generation,
-            transcriber,
+            backend,
             language: language.clone(),
             input_rate: sample_rate,
             channels,
@@ -267,11 +297,30 @@ enum Control {
     Cancel,
 }
 
+/// The batch pass's own engine.
+enum Backend {
+    /// Weak between decodes, so the shadow never keeps a model the cache let go.
+    Whisper(Weak<Transcriber>),
+    /// The take's model, already in the sidecar, and the batch's vocabulary for it.
+    Parakeet {
+        model: String,
+        vocabulary: Vec<ParakeetVocabularyTerm>,
+    },
+}
+
+impl Backend {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Whisper(_) => "whisper",
+            Self::Parakeet { .. } => "parakeet",
+        }
+    }
+}
+
 struct Session {
     app: AppHandle,
     generation: u64,
-    /// Weak between decodes, so the shadow never keeps a model the cache let go.
-    transcriber: Weak<Transcriber>,
+    backend: Backend,
     language: Option<String>,
     input_rate: u32,
     channels: u16,
@@ -355,6 +404,7 @@ struct Stats {
     decodes: usize,
     skipped: usize,
     decode_ms: u64,
+    decode_max_ms: u64,
 }
 
 /// The engine as a background window: admitted only while no dictation holds or
@@ -364,7 +414,7 @@ fn engine_turn(give_up: impl Fn() -> bool) -> Option<EngineTurn<'static>> {
 }
 
 fn run(
-    session: Session,
+    mut session: Session,
     rx: mpsc::Receiver<Control>,
     queued: Arc<AtomicUsize>,
     finals: mpsc::Receiver<Final>,
@@ -378,10 +428,25 @@ fn run(
     let Some(scratch) = scratch_dir(&session.app) else {
         return skip("scratch_dir");
     };
-    let base_prompt = crate::commands::audio::compile_whisper_initial_prompt(
-        &session.app,
-        session.language.as_deref(),
-    );
+    let generation = session.generation;
+    let base_prompt = match &mut session.backend {
+        Backend::Whisper(_) => crate::commands::audio::compile_whisper_initial_prompt(
+            &session.app,
+            session.language.as_deref(),
+        ),
+        Backend::Parakeet { model, vocabulary } => {
+            let stopped = session.stopped.clone();
+            let app = session.app.clone();
+            let give_up = move || {
+                stopped.load(Ordering::SeqCst) || superseded(generation) || stop_begun(&app)
+            };
+            if !parakeet_ready(&session.app, model, give_up) {
+                return skip("model_not_loaded");
+            }
+            *vocabulary = parakeet_vocabulary(&session.app, model, session.language.as_deref());
+            None
+        }
+    };
     // `audio[0]` is sample `base` of the take; audio before the committed text is dropped.
     let mut audio: Vec<f32> = Vec::new();
     let mut base = 0usize;
@@ -389,7 +454,6 @@ fn run(
     let mut book = SpanBook::default();
     let mut events = Vec::new();
     let mut stats = Stats::default();
-    let generation = session.generation;
 
     let dropped_frames = loop {
         if session.overflowed.load(Ordering::SeqCst) {
@@ -423,11 +487,13 @@ fn run(
                     }
                     let stopped = session.stopped.clone();
                     let overflowed = session.overflowed.clone();
+                    let app = session.app.clone();
                     let busy = move || {
                         stopped.load(Ordering::SeqCst)
                             || overflowed.load(Ordering::SeqCst)
                             || ENGINE.dictation_pending()
                             || superseded(generation)
+                            || stop_begun(&app)
                     };
                     let text = if busy() {
                         None
@@ -518,13 +584,54 @@ fn run(
     let tail_ms = tail_started.elapsed().as_millis() as u64;
     let (edits, batch_words) = word_edits(&batch.raw_text, &book.text_with(&tail));
     log::info!(
-        "spans_shadow: audio_ms={audio_ms} committed_spans={} decodes={} skipped={} decode_ms={} tail_audio_ms={tail_audio_ms} tail_ms={tail_ms} batch_ms={} batch_words={batch_words} word_edits={edits}",
+        "spans_shadow: engine={} audio_ms={audio_ms} committed_spans={} decodes={} skipped={} decode_ms={} decode_max_ms={} tail_audio_ms={tail_audio_ms} tail_ms={tail_ms} batch_ms={} batch_words={batch_words} word_edits={edits}",
+        session.backend.label(),
         book.committed.len(),
         stats.decodes,
         stats.skipped,
         stats.decode_ms,
+        stats.decode_max_ms,
         batch.batch_ms,
     );
+}
+
+/// Whether the take's stop has begun: from then on no span is sent.
+fn stop_begun(app: &AppHandle) -> bool {
+    matches!(
+        app.state::<AppState>().get_current_state(),
+        RecordingState::Stopping | RecordingState::Transcribing
+    )
+}
+
+/// Whether the sidecar already holds `model`. Asked once per take, as a background
+/// window; the shadow never loads a model.
+fn parakeet_ready(app: &AppHandle, model: &str, give_up: impl Fn() -> bool) -> bool {
+    let manager = app.state::<ParakeetManager>();
+    let Some(definition) = manager.get_model_definition(model) else {
+        return false;
+    };
+    let Some(_turn) = engine_turn(give_up) else {
+        return false;
+    };
+    matches!(
+        tauri::async_runtime::block_on(manager.status(app)),
+        Ok(ParakeetResponse::Status { loaded_model: Some(loaded), .. })
+            if loaded.starts_with(definition.id)
+    )
+}
+
+/// The custom vocabulary the batch pass hands Parakeet for this model.
+fn parakeet_vocabulary(
+    app: &AppHandle,
+    model: &str,
+    language: Option<&str>,
+) -> Vec<ParakeetVocabularyTerm> {
+    if !model.starts_with("parakeet-tdt-") {
+        return Vec::new();
+    }
+    crate::writing::load_writing_settings(app)
+        .map(|settings| crate::writing::compile_parakeet_custom_vocabulary(&settings, language))
+        .unwrap_or_default()
 }
 
 fn wait_for_final(finals: &mpsc::Receiver<Final>, generation: u64) -> Option<Final> {
@@ -570,9 +677,6 @@ fn decode(
     cancel: impl Fn() -> bool + Clone + Send + 'static,
     stats: &mut Stats,
 ) -> Option<String> {
-    // Declared first so it is released last, after the model reference below.
-    let _lease = vad_shadow::native_lease()?;
-    let transcriber = session.transcriber.upgrade()?;
     let file = tempfile::Builder::new()
         .prefix("span-")
         .suffix(".wav")
@@ -599,18 +703,71 @@ fn decode(
     let normalized =
         crate::audio::normalizer::normalize_to_whisper_wav(file.path(), scratch).ok()?;
     let started = Instant::now();
-    let result = transcriber.transcribe_with_metadata_with_prompt(
-        &normalized,
-        session.language.as_deref(),
-        false,
-        prompt,
-        None,
-        cancel,
-    );
+    let text = match &session.backend {
+        Backend::Whisper(model) => decode_whisper(
+            model,
+            &normalized,
+            session.language.as_deref(),
+            prompt,
+            cancel,
+        ),
+        Backend::Parakeet { model, vocabulary } => decode_parakeet(
+            &session.app,
+            model,
+            &normalized,
+            session.language.clone(),
+            vocabulary,
+        ),
+    };
     let _ = std::fs::remove_file(&normalized);
+    let elapsed = started.elapsed().as_millis() as u64;
     stats.decodes += 1;
-    stats.decode_ms += started.elapsed().as_millis() as u64;
-    result.ok().map(|output| output.raw_text)
+    stats.decode_ms += elapsed;
+    stats.decode_max_ms = stats.decode_max_ms.max(elapsed);
+    text
+}
+
+fn decode_whisper(
+    model: &Weak<Transcriber>,
+    path: &Path,
+    language: Option<&str>,
+    prompt: Option<&str>,
+    cancel: impl Fn() -> bool + Clone + Send + 'static,
+) -> Option<String> {
+    // Declared first so it is released last, after the model reference below.
+    let _lease = vad_shadow::native_lease()?;
+    let transcriber = model.upgrade()?;
+    transcriber
+        .transcribe_with_metadata_with_prompt(path, language, false, prompt, None, cancel)
+        .ok()
+        .map(|output| output.raw_text)
+}
+
+/// Runs to its end once sent: the sidecar's cancel stops the whole process, so
+/// callers send a span only while no dictation holds or waits for the engine.
+fn decode_parakeet(
+    app: &AppHandle,
+    model: &str,
+    path: &Path,
+    language: Option<String>,
+    vocabulary: &[ParakeetVocabularyTerm],
+) -> Option<String> {
+    let manager = app.state::<ParakeetManager>();
+    let response = tauri::async_runtime::block_on(manager.transcribe_with_custom_vocabulary(
+        app,
+        model,
+        path.to_path_buf(),
+        ParakeetTranscriptionOptions {
+            language,
+            translate: false,
+            custom_vocabulary: vocabulary.to_vec(),
+            cancel_flag: None,
+        },
+    ));
+    match response {
+        Ok(ParakeetResponse::Transcription { text, .. }) => Some(text),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

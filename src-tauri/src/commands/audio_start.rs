@@ -117,9 +117,15 @@ pub(super) fn construct(
                     .unwrap_or(ProviderEngine::Remote),
             )
             .supports_streaming;
-            let tap = (setup.preview.tap || realtime) && supported;
-            // Measurement only: rides on a tap that already runs, and only where the
-            // batch pass is this machine's in-process Whisper transcribing.
+            // Parakeet's live preview stream owns the one sidecar for the whole take,
+            // so its shadow runs only without preview, on a tap of its own.
+            let parakeet_shadow = setup.preview.spans_shadow
+                && !setup.preview.live
+                && config.current_engine == "parakeet"
+                && cfg!(target_os = "macos");
+            let tap = (setup.preview.tap || realtime || parakeet_shadow) && supported;
+            // Measurement only: rides on the take's tap, and only where the batch
+            // pass is this machine's own engine transcribing.
             let spans_shadow = setup.preview.spans_shadow
                 && tap
                 && !setup.remote_online
@@ -127,13 +133,23 @@ pub(super) fn construct(
             let engine = (setup.preview.engine || realtime) && supported;
             let factory = match config.current_engine.as_str() {
                 "soniox" | "deepgram" if setup.remote_online => None,
-                "parakeet" => build_parakeet_stream_sink_factory(
-                    app,
-                    config,
-                    tap,
-                    engine,
-                    setup.preview.live,
-                    setup.generation,
+                "parakeet" => crate::transcription::spans_shadow::tee(
+                    build_parakeet_stream_sink_factory(
+                        app,
+                        config,
+                        tap,
+                        engine,
+                        setup.preview.live,
+                        setup.generation,
+                    ),
+                    crate::transcription::spans_shadow::sink_factory(
+                        app,
+                        spans_shadow,
+                        &config.current_engine,
+                        &config.current_model,
+                        &config.speech_language,
+                        setup.generation,
+                    ),
                 ),
                 "whisper" => crate::transcription::spans_shadow::tee(
                     build_whisper_stream_sink_factory(
@@ -147,6 +163,7 @@ pub(super) fn construct(
                     crate::transcription::spans_shadow::sink_factory(
                         app,
                         spans_shadow,
+                        &config.current_engine,
                         &config.current_model,
                         &config.speech_language,
                         setup.generation,
