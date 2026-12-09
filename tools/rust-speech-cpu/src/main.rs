@@ -1,0 +1,425 @@
+use std::{
+    collections::HashSet,
+    env,
+    ffi::OsStr,
+    fs::File,
+    io::{self, BufWriter, Read, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::{Duration, Instant},
+};
+
+use rust_speech_cpu::{digest, Backend, Frontend, LoadOptions, Model, Precision, Step, SEMANTICS};
+use serde::{Deserialize, Serialize};
+
+const F32_SHA: &str = "3cace5a1c52bbe7316f0ebdc5bdd91261d6f42970a55dc618198d8ea2866269d";
+const Q8_SHA: &str = "c909799d578c3840bf2ec160bde26641a658d912e80ece2f85d6bb25b8b7dd93";
+const MAX_MODEL_BYTES: u64 = 3 << 30;
+const MAX_MANIFEST_BYTES: u64 = 8 << 20;
+const MAX_ROW_BYTES: usize = 16 << 10;
+const MAX_ROWS: usize = 10_000;
+const MAX_SAMPLES: u32 = 16_000 * 60;
+const MAX_WAV_BYTES: u64 = MAX_SAMPLES as u64 * 4 + (64 << 10);
+
+const ARGUMENTS: u32 = 1001;
+const MODEL_READ: u32 = 1002;
+const MODEL_HASH: u32 = 1003;
+const MANIFEST: u32 = 1004;
+const AUDIO: u32 = 1005;
+const PCM_HASH: u32 = 1006;
+const OUTPUT: u32 = 1007;
+const PANIC: u32 = 1008;
+
+type Result<T> = std::result::Result<T, u32>;
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum ClipId {
+    Text(String),
+    Number(u64),
+}
+
+#[derive(Deserialize)]
+struct Clip {
+    runtime_id: u32,
+    clip_id: ClipId,
+    language: String,
+    file: PathBuf,
+    samples: u32,
+    pcm_sha256: String,
+}
+
+#[derive(Serialize)]
+struct Row<'a, T> {
+    runtime_id: u32,
+    clip_id: &'a ClipId,
+    language: &'a str,
+    samples: u32,
+    pcm_sha256: String,
+    model_sha256: &'a str,
+    precision: &'a str,
+    frontend: &'a str,
+    semantics: T,
+    math_policy: &'static str,
+    backend: &'a str,
+    threads: u32,
+    generation: u64,
+    tokens: &'a [u32],
+    text: &'a str,
+    steps: &'a [Step],
+    stage_ns: [u64; 3],
+    model_read_hash_ms: f64,
+    model_load_ms: f64,
+    inference_ms: f64,
+    wall_ms: f64,
+    audio_seconds: f64,
+}
+
+fn bounded_bytes(path: &Path, cap: u64, error: u32) -> Result<Vec<u8>> {
+    let mut file = File::open(path).map_err(|_| error)?;
+    let meta = file.metadata().map_err(|_| error)?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > cap {
+        return Err(error);
+    }
+    let len = usize::try_from(meta.len()).map_err(|_| error)?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(len).map_err(|_| error)?;
+    (&mut file)
+        .take(meta.len())
+        .read_to_end(&mut bytes)
+        .map_err(|_| error)?;
+    if bytes.len() != len || file.read(&mut [0]).map_err(|_| error)? != 0 {
+        return Err(error);
+    }
+    Ok(bytes)
+}
+
+fn hex_digest(bytes: &[u8]) -> String {
+    const HEX: &[u8] = b"0123456789abcdef";
+    let mut result = String::with_capacity(64);
+    for byte in digest(bytes) {
+        result.push(HEX[(byte >> 4) as usize] as char);
+        result.push(HEX[(byte & 15) as usize] as char);
+    }
+    result
+}
+
+fn manifest(path: &Path) -> Result<Vec<Clip>> {
+    let bytes = bounded_bytes(path, MAX_MANIFEST_BYTES, MANIFEST)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| MANIFEST)?;
+    let mut rows = Vec::new();
+    let mut ids = HashSet::new();
+    for line in text.lines() {
+        if rows.len() == MAX_ROWS || line.len() > MAX_ROW_BYTES {
+            return Err(MANIFEST);
+        }
+        let row: Clip = serde_json::from_str(line).map_err(|_| MANIFEST)?;
+        if !ids.insert(row.runtime_id)
+            || matches!(&row.clip_id, ClipId::Text(id) if id.is_empty())
+            || row.language.is_empty()
+            || row.file.as_os_str().is_empty()
+            || row.file.is_absolute()
+            || !(1..=MAX_SAMPLES).contains(&row.samples)
+            || row.pcm_sha256.len() != 64
+            || !row
+                .pcm_sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(MANIFEST);
+        }
+        rows.push(row);
+    }
+    if rows.is_empty() {
+        return Err(MANIFEST);
+    }
+    Ok(rows)
+}
+
+fn audio(root: &Path, clip: &Clip) -> Result<(Vec<f32>, String)> {
+    let path = root.join(&clip.file).canonicalize().map_err(|_| AUDIO)?;
+    if !path.starts_with(root) {
+        return Err(AUDIO);
+    }
+    let bytes = bounded_bytes(&path, MAX_WAV_BYTES, AUDIO)?;
+    let mut wav = hound::WavReader::new(bytes.as_slice()).map_err(|_| AUDIO)?;
+    let spec = wav.spec();
+    if spec.channels != 1
+        || spec.sample_rate != 16_000
+        || spec.bits_per_sample != 32
+        || spec.sample_format != hound::SampleFormat::Float
+        || wav.len() != clip.samples
+    {
+        return Err(AUDIO);
+    }
+    let mut samples = Vec::with_capacity(clip.samples as usize);
+    const PCM_DOMAIN: &[u8] = b"pcm-f32le-16000-mono-v1\0";
+    let mut pcm = Vec::with_capacity(PCM_DOMAIN.len() + clip.samples as usize * 4);
+    pcm.extend_from_slice(PCM_DOMAIN);
+    for sample in wav.samples::<f32>() {
+        let value = sample.map_err(|_| AUDIO)?;
+        if !value.is_finite() {
+            return Err(AUDIO);
+        }
+        samples.push(value);
+        pcm.extend_from_slice(&value.to_le_bytes());
+    }
+    let actual_sha = hex_digest(&pcm);
+    if samples.len() != clip.samples as usize || actual_sha != clip.pcm_sha256 {
+        return Err(PCM_HASH);
+    }
+    Ok((samples, actual_sha))
+}
+
+#[cfg(unix)]
+fn private_output(path: &Path) -> Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|_| OUTPUT)
+}
+
+#[cfg(windows)]
+fn private_output(path: &Path) -> Result<File> {
+    use std::os::windows::{ffi::OsStrExt, io::FromRawHandle};
+    use windows_sys::Win32::{
+        Foundation::{LocalFree, GENERIC_WRITE, INVALID_HANDLE_VALUE},
+        Security::{
+            Authorization::{
+                ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+            },
+            SECURITY_ATTRIBUTES,
+        },
+        Storage::FileSystem::{
+            CreateFileW, GetVolumeInformationByHandleW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
+        },
+    };
+    const FILE_PERSISTENT_ACLS: u32 = 8;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let sddl: Vec<u16> = "D:P(A;;FA;;;OW)\0".encode_utf16().collect();
+    let mut descriptor = std::ptr::null_mut();
+    unsafe {
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        ) == 0
+        {
+            return Err(OUTPUT);
+        }
+        let attrs = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor,
+            bInheritHandle: 0,
+        };
+        let handle = CreateFileW(
+            wide.as_ptr(),
+            GENERIC_WRITE,
+            0,
+            &attrs,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        );
+        LocalFree(descriptor);
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(OUTPUT);
+        }
+        let file = File::from_raw_handle(handle);
+        let mut flags = 0;
+        if GetVolumeInformationByHandleW(
+            handle,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut flags,
+            std::ptr::null_mut(),
+            0,
+        ) == 0
+            || flags & FILE_PERSISTENT_ACLS == 0
+        {
+            return Err(OUTPUT);
+        }
+        Ok(file)
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn private_output(_: &Path) -> Result<File> {
+    Err(OUTPUT)
+}
+
+fn ms(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1_000.0
+}
+
+fn threads_arg(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<u32> {
+    match args.next() {
+        None => Ok(1),
+        Some(flag) if flag == "--threads" => {
+            let count = match args.next().as_deref().and_then(OsStr::to_str) {
+                Some("1") => 1,
+                Some("2") => 2,
+                Some("4") => 4,
+                Some("8") => 8,
+                _ => return Err(ARGUMENTS),
+            };
+            if args.next().is_some() {
+                return Err(ARGUMENTS);
+            }
+            Ok(count)
+        }
+        _ => Err(ARGUMENTS),
+    }
+}
+
+fn run() -> Result<()> {
+    let mut args = env::args_os().skip(1);
+    let model_path = args.next().ok_or(ARGUMENTS)?;
+    let precision_arg = args.next().ok_or(ARGUMENTS)?;
+    let frontend_arg = args.next().ok_or(ARGUMENTS)?;
+    let manifest_path = PathBuf::from(args.next().ok_or(ARGUMENTS)?);
+    let output_path = args.next().ok_or(ARGUMENTS)?;
+    let threads = threads_arg(args)?;
+    let (precision, precision_name, expected_sha) = match precision_arg.to_str() {
+        Some("f32") => (Precision::F32, "f32", F32_SHA),
+        Some("rowq8") => (Precision::RowQ8, "rowq8", Q8_SHA),
+        _ => return Err(ARGUMENTS),
+    };
+    let (frontend, frontend_name) = match frontend_arg.to_str() {
+        Some("ggml-pinned") => (Frontend::GgmlPinned, "ggml-pinned"),
+        Some("nemo240") => (Frontend::Nemo240, "nemo240"),
+        _ => return Err(ARGUMENTS),
+    };
+    if !cfg!(any(unix, windows)) {
+        return Err(OUTPUT);
+    }
+    let clips = manifest(&manifest_path)?;
+    let root = manifest_path
+        .parent()
+        .filter(|p| p.as_os_str() != OsStr::new(""))
+        .unwrap_or_else(|| Path::new("."))
+        .canonicalize()
+        .map_err(|_| MANIFEST)?;
+    let verified_at = Instant::now();
+    let bytes = bounded_bytes(Path::new(&model_path), MAX_MODEL_BYTES, MODEL_READ)?;
+    let actual_sha = hex_digest(&bytes);
+    if actual_sha != expected_sha {
+        return Err(MODEL_HASH);
+    }
+    let verify_ms = ms(verified_at.elapsed());
+    let load_at = Instant::now();
+    let model = Model::load(
+        &bytes,
+        LoadOptions {
+            precision,
+            frontend,
+            backend: Backend::Auto,
+            max_samples: MAX_SAMPLES,
+            threads,
+        },
+    )
+    .map_err(|e| e as u32)?;
+    drop(bytes);
+    let load_ms = ms(load_at.elapsed());
+    let backend = format!("{:?}", model.backend());
+    let mut writer = BufWriter::new(private_output(Path::new(&output_path))?);
+    for (index, clip) in clips.iter().enumerate() {
+        let start = Instant::now();
+        let (samples, pcm_sha256) = audio(&root, clip)?;
+        let generation = index as u64 + 1;
+        let inference_at = Instant::now();
+        let session = model.session(generation).map_err(|e| e as u32)?;
+        session.feed(&samples, true).map_err(|e| e as u32)?;
+        let output = session.result().map_err(|e| e as u32)?;
+        let inference = inference_at.elapsed();
+        let row = Row {
+            runtime_id: clip.runtime_id,
+            clip_id: &clip.clip_id,
+            language: &clip.language,
+            samples: clip.samples,
+            pcm_sha256,
+            model_sha256: &actual_sha,
+            precision: precision_name,
+            frontend: frontend_name,
+            semantics: SEMANTICS,
+            math_policy: "libm-0.2.16-soft-selected-v1",
+            backend: &backend,
+            threads,
+            generation,
+            tokens: &output.tokens,
+            text: &output.text,
+            steps: &output.steps,
+            stage_ns: output.stage_ns,
+            model_read_hash_ms: verify_ms,
+            model_load_ms: load_ms,
+            inference_ms: ms(inference),
+            wall_ms: ms(start.elapsed()),
+            audio_seconds: f64::from(clip.samples) / 16_000.0,
+        };
+        serde_json::to_writer(&mut writer, &row).map_err(|_| OUTPUT)?;
+        writer.write_all(b"\n").map_err(|_| OUTPUT)?;
+        writer.flush().map_err(|_| OUTPUT)?;
+        let [front, encoder, decoder] = row.stage_ns;
+        let _ = writeln!(
+            io::stderr().lock(),
+            "{} {} {} {} {}",
+            generation,
+            inference.as_nanos(),
+            front,
+            encoder,
+            decoder
+        );
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    std::panic::set_hook(Box::new(|_| {
+        let _ = writeln!(io::stderr().lock(), "{PANIC}");
+    }));
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(code) => {
+            let _ = writeln!(io::stderr().lock(), "{code}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn threads_option_reports_only_the_one_executed_thread() {
+        for args in [vec![], vec!["--threads", "1"]] {
+            assert_eq!(threads_arg(args.into_iter().map(Into::into)), Ok(1));
+        }
+        for args in [
+            vec!["--threads"],
+            vec!["--threads", "0"],
+            vec!["--threads", "1", "extra"],
+            vec!["--threads", "1", "--threads", "1"],
+            vec!["--threads=1"],
+            vec!["--threads", "01"],
+            vec!["extra"],
+        ] {
+            assert_eq!(
+                threads_arg(args.into_iter().map(Into::into)),
+                Err(ARGUMENTS)
+            );
+        }
+        for n in [2, 4, 8] {
+            assert_eq!(
+                threads_arg(["--threads".into(), n.to_string().into()].into_iter()),
+                Ok(n)
+            );
+        }
+    }
+}

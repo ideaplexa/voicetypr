@@ -1,0 +1,988 @@
+use crate::frontend::{Config as FrontendConfig, Frontend, ReferenceMode};
+use crate::kernels::{matmul, ops};
+use crate::weights::{TensorData, Weights};
+use std::sync::Arc;
+
+pub const WIDTH: usize = 1024;
+pub const HIDDEN: usize = 640;
+pub const VOCAB: usize = 8192;
+pub const BLANK: usize = VOCAB;
+pub const MAX_SYMBOLS: usize = 10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    Weights,
+    Shape,
+    Numerical,
+    Frontend,
+    Cancelled,
+    State,
+    Limit,
+    UnsupportedBackend,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Weights => "parakeet_weights",
+            Self::Shape => "parakeet_shape",
+            Self::Numerical => "parakeet_numerical",
+            Self::Frontend => "parakeet_frontend",
+            Self::Cancelled => "parakeet_cancelled",
+            Self::State => "parakeet_state",
+            Self::Limit => "parakeet_limit",
+            Self::UnsupportedBackend => "parakeet_unsupported_backend",
+        })
+    }
+}
+impl std::error::Error for Error {}
+impl From<ops::Error> for Error {
+    fn from(_: ops::Error) -> Self {
+        Self::Numerical
+    }
+}
+impl From<matmul::Error> for Error {
+    fn from(error: matmul::Error) -> Self {
+        match error {
+            matmul::Error::UnsupportedBackend => Self::UnsupportedBackend,
+            matmul::Error::Allocation => Self::Limit,
+            _ => Self::Numerical,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Precision {
+    F32,
+    RowQ8WeightsAndActivationsExperimental,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Options {
+    pub precision: Precision,
+    pub backend: matmul::Backend,
+    pub frontend: ReferenceMode,
+    pub max_samples: usize,
+    pub max_weight_bytes: usize,
+}
+
+pub struct Model {
+    weights: Weights,
+    options: Options,
+    #[cfg(feature = "host")]
+    executor: Option<crate::executor::Executor>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Encoded {
+    pub data: Vec<f32>,
+    pub frames: usize,
+    pub valid_frames: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct PredictorState {
+    pub hidden: [Vec<f32>; 2],
+    pub cell: [Vec<f32>; 2],
+}
+impl Default for PredictorState {
+    fn default() -> Self {
+        Self {
+            hidden: std::array::from_fn(|_| vec![0.0; HIDDEN]),
+            cell: std::array::from_fn(|_| vec![0.0; HIDDEN]),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct StepMargin {
+    pub frame: usize,
+    pub token: usize,
+    pub token_runner_up: usize,
+    pub token_margin: f32,
+    pub duration: usize,
+    pub duration_runner_up: usize,
+    pub duration_margin: f32,
+    pub advanced_frames: usize,
+    pub forced_symbol_limit: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DecodeResult {
+    pub tokens: Vec<u32>,
+    pub timestamps: Vec<usize>,
+    pub durations: Vec<usize>,
+    pub steps: Vec<StepMargin>,
+}
+
+fn add_scaled(x: &mut [f32], y: &[f32], factor: f32) -> Result<(), Error> {
+    if x.len() != y.len() {
+        return Err(Error::Shape);
+    }
+    for (a, b) in x.iter_mut().zip(y) {
+        *a += factor * b;
+    }
+    Ok(())
+}
+
+pub fn winning_margin(values: &[f32]) -> Result<(usize, usize, f32), Error> {
+    if values.len() < 2 || values.iter().any(|x| !x.is_finite()) {
+        return Err(Error::Numerical);
+    }
+    let mut first = 0;
+    for i in 1..values.len() {
+        if values[i] > values[first] {
+            first = i;
+        }
+    }
+    let mut second = if first == 0 { 1 } else { 0 };
+    for i in 0..values.len() {
+        if i != first && values[i] > values[second] {
+            second = i;
+        }
+    }
+    Ok((first, second, values[first] - values[second]))
+}
+
+pub fn relative_position_index(frames: usize, query: usize, key: usize) -> Result<usize, Error> {
+    if frames == 0 || query >= frames || key >= frames {
+        return Err(Error::Shape);
+    }
+    Ok(frames - 1 - query + key)
+}
+
+impl Model {
+    pub fn load(bytes: &[u8], options: Options) -> Result<Self, Error> {
+        if !options.backend.is_supported() {
+            return Err(Error::UnsupportedBackend);
+        }
+        if options.max_samples < 320 || options.max_samples > 16_000 * 60 * 30 {
+            return Err(Error::Limit);
+        }
+        let weights =
+            Weights::load(bytes, options.max_weight_bytes).map_err(|error| match error {
+                crate::weights::Error::Limit | crate::weights::Error::Allocation => Error::Limit,
+                _ => Error::Weights,
+            })?;
+        weights.validate_parakeet().map_err(|_| Error::Weights)?;
+        if weights.has_q8()
+            != (options.precision == Precision::RowQ8WeightsAndActivationsExperimental)
+        {
+            return Err(Error::Weights);
+        }
+        Ok(Self {
+            weights,
+            options,
+            #[cfg(feature = "host")]
+            executor: None,
+        })
+    }
+
+    pub fn set_threads(&mut self, count: u32) -> Result<(), Error> {
+        if count == 1 {
+            #[cfg(feature = "host")]
+            {
+                self.executor = None;
+            }
+            return Ok(());
+        }
+        #[cfg(feature = "host")]
+        {
+            self.executor = Some(crate::executor::Executor::new(count).map_err(|_| Error::Limit)?);
+            Ok(())
+        }
+        #[cfg(not(feature = "host"))]
+        {
+            Err(Error::UnsupportedBackend)
+        }
+    }
+
+    pub fn options(&self) -> Options {
+        self.options
+    }
+    pub fn metadata(&self, name: &str) -> Option<&[u8]> {
+        self.weights.metadata(name)
+    }
+
+    fn f32(&self, name: &str) -> Result<&[f32], Error> {
+        self.weights.f32(name).map_err(|_| Error::Weights)
+    }
+
+    fn linear(
+        &self,
+        name: &str,
+        input: &[f32],
+        rows: usize,
+        bias: bool,
+    ) -> Result<Vec<f32>, Error> {
+        self.linear_with_q8(name, input, rows, bias, None)
+    }
+
+    fn linear_with_q8(
+        &self,
+        name: &str,
+        input: &[f32],
+        rows: usize,
+        bias: bool,
+        quantized: Option<&matmul::Q8Rows>,
+    ) -> Result<Vec<f32>, Error> {
+        let tensor = self
+            .weights
+            .tensor(&format!("{name}.weight"))
+            .map_err(|_| Error::Weights)?;
+        let output_width = tensor.shape[0];
+        let input_width = tensor.shape[1..]
+            .iter()
+            .try_fold(1usize, |a, &b| a.checked_mul(b))
+            .ok_or(Error::Shape)?;
+        let output_len = rows.checked_mul(output_width).ok_or(Error::Shape)?;
+        if input.len() != rows.checked_mul(input_width).ok_or(Error::Shape)? {
+            return Err(Error::Shape);
+        }
+        if let Some(q) = quantized {
+            if q.rows != rows
+                || q.cols != input_width
+                || q.values.len() != input.len()
+                || q.scales.len() != rows
+            {
+                return Err(Error::Shape);
+            }
+        }
+        let bias = if bias {
+            Some(self.f32(&format!("{name}.bias"))?)
+        } else {
+            None
+        };
+        #[cfg(feature = "host")]
+        if rows >= 2 {
+            if let Some(executor) = &self.executor {
+                let input: Arc<[f32]> = input.into();
+                let bias: Option<Arc<[f32]>> = bias.map(Into::into);
+                let backend = self.options.backend;
+                let values = match &tensor.data {
+                    TensorData::F32(weights) => {
+                        let weights = weights.clone();
+                        executor.run(move |index, count| {
+                            let tiles = rows.div_ceil(2);
+                            let start = (tiles * index / count) * 2;
+                            let end = ((tiles * (index + 1) / count) * 2).min(rows);
+                            let mut out = vec![0.; (end - start) * output_width];
+                            matmul::linear_f32_weights(
+                                &input[start * input_width..end * input_width],
+                                end - start,
+                                &weights,
+                                output_width,
+                                input_width,
+                                bias.as_deref(),
+                                &mut out,
+                                backend,
+                            )?;
+                            Ok::<_, matmul::Error>(out)
+                        })
+                    }
+                    TensorData::RowQ8(weights) => {
+                        let weights = weights.clone();
+                        let q = Arc::new(if let Some(q) = quantized {
+                            q.clone()
+                        } else {
+                            matmul::quantize_rows(&input, rows, input_width)?
+                        });
+                        executor.run(move |index, count| {
+                            let tiles = rows.div_ceil(2);
+                            let start = (tiles * index / count) * 2;
+                            let end = ((tiles * (index + 1) / count) * 2).min(rows);
+                            let a = matmul::Q8Rows {
+                                rows: end - start,
+                                cols: input_width,
+                                values: q.values[start * input_width..end * input_width].to_vec(),
+                                scales: q.scales[start..end].to_vec(),
+                            };
+                            let mut out = vec![0.; (end - start) * output_width];
+                            matmul::linear_q8_weights(
+                                &a,
+                                &weights,
+                                bias.as_deref(),
+                                &mut out,
+                                backend,
+                            )?;
+                            Ok::<_, matmul::Error>(out)
+                        })
+                    }
+                    TensorData::I64(_) => return Err(Error::Weights),
+                }
+                .map_err(|e| match e {
+                    crate::executor::RunError::Job(e) => Error::from(e),
+                    crate::executor::RunError::Worker => Error::State,
+                })?;
+                return Ok(values.into_iter().flatten().collect());
+            }
+        }
+        let mut output = vec![0.0; output_len];
+        match &tensor.data {
+            TensorData::F32(weights) => matmul::linear_f32_weights(
+                input,
+                rows,
+                weights,
+                output_width,
+                input_width,
+                bias,
+                &mut output,
+                self.options.backend,
+            )?,
+            TensorData::RowQ8(weights) => {
+                let owned;
+                let activations = if let Some(q) = quantized {
+                    q
+                } else {
+                    owned = matmul::quantize_rows(input, rows, input_width)?;
+                    &owned
+                };
+                matmul::linear_q8_weights(
+                    activations,
+                    weights,
+                    bias,
+                    &mut output,
+                    self.options.backend,
+                )?;
+            }
+            TensorData::I64(_) => return Err(Error::Weights),
+        }
+        Ok(output)
+    }
+
+    fn norm(&self, name: &str, input: &[f32]) -> Result<Vec<f32>, Error> {
+        Ok(ops::layer_norm(
+            input,
+            WIDTH,
+            self.f32(&format!("{name}.weight"))?,
+            self.f32(&format!("{name}.bias"))?,
+            1e-5,
+        )?)
+    }
+
+    pub fn frontend(&self, samples: &[f32]) -> Result<crate::frontend::Features, Error> {
+        if !crate::math::environment_supported() {
+            return Err(Error::Numerical);
+        }
+        if samples.len() > self.options.max_samples {
+            return Err(Error::Limit);
+        }
+        let mut frontend = Frontend::new(
+            FrontendConfig::parakeet(self.options.frontend),
+            self.f32("preprocessor.featurizer.window")?,
+            self.f32("preprocessor.featurizer.fb")?,
+        )
+        .map_err(|_| Error::Frontend)?;
+        frontend.process(samples).map_err(|_| Error::Frontend)
+    }
+
+    pub fn subsample(
+        &self,
+        features: &[f32],
+        frames: usize,
+        valid: usize,
+    ) -> Result<Encoded, Error> {
+        if frames == 0
+            || valid == 0
+            || valid > frames
+            || features.len() != frames.checked_mul(128).ok_or(Error::Shape)?
+            || frames > self.options.max_samples / 160 + 1
+        {
+            return Err(Error::Shape);
+        }
+        let mut x = features.to_vec();
+        let mut shape = ops::Shape2d {
+            time: frames,
+            frequency: 128,
+            channels: 1,
+        };
+        for index in [0, 2, 3, 5, 6] {
+            let depthwise = index == 2 || index == 5;
+            let strided = index == 0 || depthwise;
+            let config = ops::Conv2d {
+                kernel: if strided { [3, 3] } else { [1, 1] },
+                stride: if strided { [2, 2] } else { [1, 1] },
+                padding: if strided {
+                    [[1, 1], [1, 1]]
+                } else {
+                    [[0, 0], [0, 0]]
+                },
+            };
+            let bias = self.f32(&format!("encoder.pre_encode.conv.{index}.bias"))?;
+            let weights = self.f32(&format!("encoder.pre_encode.conv.{index}.weight"))?;
+            x = if depthwise {
+                ops::depthwise_conv2d(&x, shape, weights, Some(bias), config)?
+            } else {
+                ops::conv2d(&x, shape, weights, Some(bias), 256, config)?
+            };
+            shape = config.output_shape(shape, 256)?;
+            if !depthwise {
+                for value in &mut x {
+                    *value = value.max(0.0);
+                }
+            }
+        }
+        let mut flattened = vec![0.0; x.len()];
+        for t in 0..shape.time {
+            for c in 0..256 {
+                for f in 0..16 {
+                    flattened[t * 4096 + c * 16 + f] = x[(t * 16 + f) * 256 + c];
+                }
+            }
+        }
+        Ok(Encoded {
+            data: self.linear("encoder.pre_encode.out", &flattened, shape.time, true)?,
+            frames: shape.time,
+            valid_frames: valid.div_ceil(8),
+        })
+    }
+
+    pub fn encode(
+        &self,
+        features: &[f32],
+        frames: usize,
+        valid: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Encoded, Error> {
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let mut encoded = self.subsample(features, frames, valid)?;
+        let positions = position_encoding(encoded.frames)?;
+        for layer in 0..24 {
+            if cancelled() {
+                return Err(Error::Cancelled);
+            }
+            encoded.data = self.encoder_layer(layer, &encoded, &positions, cancelled)?;
+        }
+        Ok(encoded)
+    }
+
+    pub fn encoder_layer(
+        &self,
+        layer: usize,
+        input: &Encoded,
+        positions: &[f32],
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<f32>, Error> {
+        if layer >= 24
+            || input.frames == 0
+            || input.valid_frames == 0
+            || input.valid_frames > input.frames
+            || input.data.len() != input.frames.checked_mul(WIDTH).ok_or(Error::Shape)?
+            || positions.len() != (2 * input.frames - 1) * WIDTH
+        {
+            return Err(Error::Shape);
+        }
+        let prefix = format!("encoder.layers.{layer}");
+        let mut x = input.data.clone();
+        let y = self.norm(&format!("{prefix}.norm_feed_forward1"), &x)?;
+        let y = self.ffn(&format!("{prefix}.feed_forward1"), &y, input.frames)?;
+        add_scaled(&mut x, &y, 0.5)?;
+        let y = self.norm(&format!("{prefix}.norm_self_att"), &x)?;
+        let y = self.attention(
+            &prefix,
+            &y,
+            input.frames,
+            input.valid_frames,
+            positions,
+            cancelled,
+        )?;
+        add_scaled(&mut x, &y, 1.0)?;
+        let y = self.norm(&format!("{prefix}.norm_conv"), &x)?;
+        let y = self.linear(
+            &format!("{prefix}.conv.pointwise_conv1"),
+            &y,
+            input.frames,
+            false,
+        )?;
+        let mut y = ops::glu(&y, WIDTH * 2)?;
+        y[input.valid_frames * WIDTH..].fill(0.0);
+        let y = ops::depthwise_conv1d(
+            &y,
+            input.frames,
+            WIDTH,
+            self.f32(&format!("{prefix}.conv.depthwise_conv.weight"))?,
+            None,
+            ops::Conv1d {
+                kernel: 9,
+                stride: 1,
+                padding: [4, 4],
+            },
+        )?;
+        let bn = format!("{prefix}.conv.batch_norm");
+        let mut y = ops::batch_norm(
+            &y,
+            WIDTH,
+            self.f32(&format!("{bn}.weight"))?,
+            self.f32(&format!("{bn}.bias"))?,
+            self.f32(&format!("{bn}.running_mean"))?,
+            self.f32(&format!("{bn}.running_var"))?,
+            1e-5,
+        )?;
+        for value in &mut y {
+            *value = ops::silu(*value);
+        }
+        let y = self.linear(
+            &format!("{prefix}.conv.pointwise_conv2"),
+            &y,
+            input.frames,
+            false,
+        )?;
+        add_scaled(&mut x, &y, 1.0)?;
+        let y = self.norm(&format!("{prefix}.norm_feed_forward2"), &x)?;
+        let y = self.ffn(&format!("{prefix}.feed_forward2"), &y, input.frames)?;
+        add_scaled(&mut x, &y, 0.5)?;
+        self.norm(&format!("{prefix}.norm_out"), &x)
+    }
+
+    fn ffn(&self, name: &str, x: &[f32], frames: usize) -> Result<Vec<f32>, Error> {
+        let mut hidden = self.linear(&format!("{name}.linear1"), x, frames, false)?;
+        for value in &mut hidden {
+            *value = ops::silu(*value);
+        }
+        self.linear(&format!("{name}.linear2"), &hidden, frames, false)
+    }
+
+    fn attention(
+        &self,
+        prefix: &str,
+        x: &[f32],
+        frames: usize,
+        valid: usize,
+        positions: &[f32],
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<f32>, Error> {
+        let name = format!("{prefix}.self_attn");
+        let quantized =
+            if self.options.precision == Precision::RowQ8WeightsAndActivationsExperimental {
+                Some(matmul::quantize_rows(x, frames, WIDTH)?)
+            } else {
+                None
+            };
+        let q = self.linear_with_q8(
+            &format!("{name}.linear_q"),
+            x,
+            frames,
+            false,
+            quantized.as_ref(),
+        )?;
+        let k = self.linear_with_q8(
+            &format!("{name}.linear_k"),
+            x,
+            frames,
+            false,
+            quantized.as_ref(),
+        )?;
+        let v = self.linear_with_q8(
+            &format!("{name}.linear_v"),
+            x,
+            frames,
+            false,
+            quantized.as_ref(),
+        )?;
+        let p = self.linear(
+            &format!("{name}.linear_pos"),
+            positions,
+            frames * 2 - 1,
+            false,
+        )?;
+        let u = self.f32(&format!("{name}.pos_bias_u"))?;
+        let b = self.f32(&format!("{name}.pos_bias_v"))?;
+        let mut context = vec![0.0; frames * WIDTH];
+        let mut scores = vec![-10000.0; frames];
+        let mut probabilities = vec![0.0; frames];
+        let mut kt = vec![0.0; k.len()];
+        let mut pt = vec![0.0; p.len()];
+        for d in 0..WIDTH {
+            for s in 0..frames {
+                kt[d * frames + s] = k[s * WIDTH + d];
+            }
+            for s in 0..frames * 2 - 1 {
+                pt[d * (frames * 2 - 1) + s] = p[s * WIDTH + d];
+            }
+        }
+        let mut ac = vec![0.0; valid];
+        let mut bd = vec![0.0; valid];
+        for t in 0..valid {
+            if cancelled() {
+                return Err(Error::Cancelled);
+            }
+            for head in 0..8 {
+                let start = head * 128;
+                ac.fill(0.0);
+                bd.fill(0.0);
+                for d in start..start + 128 {
+                    let qa = q[t * WIDTH + d] + u[d];
+                    let qb = q[t * WIDTH + d] + b[d];
+                    let ks = &kt[d * frames..d * frames + valid];
+                    let ps = &pt[d * (frames * 2 - 1) + frames - 1 - t
+                        ..d * (frames * 2 - 1) + frames - 1 - t + valid];
+                    for s in 0..valid {
+                        ac[s] += qa * ks[s];
+                        bd[s] += qb * ps[s];
+                    }
+                }
+                for s in 0..valid {
+                    scores[s] = (ac[s] + bd[s]) / (128.0_f32).sqrt();
+                }
+                ops::softmax_into(&scores, frames, &mut probabilities)?;
+                let dst = &mut context[t * WIDTH + start..t * WIDTH + start + 128];
+                for s in 0..valid {
+                    let src = &v[s * WIDTH + start..s * WIDTH + start + 128];
+                    for d in 0..128 {
+                        dst[d] += probabilities[s] * src[d];
+                    }
+                }
+            }
+        }
+        self.linear(&format!("{name}.linear_out"), &context, frames, false)
+    }
+
+    pub fn predict(
+        &self,
+        token: usize,
+        state: &PredictorState,
+    ) -> Result<(Vec<f32>, PredictorState), Error> {
+        if token > BLANK
+            || state
+                .hidden
+                .iter()
+                .chain(&state.cell)
+                .any(|x| x.len() != HIDDEN)
+        {
+            return Err(Error::Shape);
+        }
+        if state
+            .hidden
+            .iter()
+            .chain(&state.cell)
+            .flatten()
+            .any(|x| !x.is_finite())
+        {
+            return Err(Error::Numerical);
+        }
+        let embedding = self.f32("decoder.prediction.embed.weight")?;
+        let mut x = embedding[token * HIDDEN..(token + 1) * HIDDEN].to_vec();
+        let mut next = state.clone();
+        for layer in 0..2 {
+            let prefix = "decoder.prediction.dec_rnn.lstm";
+            let mut gates = vec![0.0; 4 * HIDDEN];
+            let mut recurrent = vec![0.0; 4 * HIDDEN];
+            self.lstm_linear(
+                &format!("{prefix}.weight_ih_l{layer}"),
+                &format!("{prefix}.bias_ih_l{layer}"),
+                &x,
+                &mut gates,
+            )?;
+            self.lstm_linear(
+                &format!("{prefix}.weight_hh_l{layer}"),
+                &format!("{prefix}.bias_hh_l{layer}"),
+                &state.hidden[layer],
+                &mut recurrent,
+            )?;
+            for i in 0..HIDDEN {
+                let input = ops::sigmoid(gates[i] + recurrent[i]);
+                let forget = ops::sigmoid(gates[HIDDEN + i] + recurrent[HIDDEN + i]);
+                let candidate =
+                    crate::math::tanhf(gates[2 * HIDDEN + i] + recurrent[2 * HIDDEN + i]);
+                let output = ops::sigmoid(gates[3 * HIDDEN + i] + recurrent[3 * HIDDEN + i]);
+                next.cell[layer][i] = forget * state.cell[layer][i] + input * candidate;
+                next.hidden[layer][i] = output * crate::math::tanhf(next.cell[layer][i]);
+            }
+            x.clone_from(&next.hidden[layer]);
+        }
+        Ok((x, next))
+    }
+
+    fn lstm_linear(
+        &self,
+        weight: &str,
+        bias: &str,
+        input: &[f32],
+        output: &mut [f32],
+    ) -> Result<(), Error> {
+        let tensor = self.weights.tensor(weight).map_err(|_| Error::Weights)?;
+        let bias = Some(self.f32(bias)?);
+        match &tensor.data {
+            TensorData::F32(w) => matmul::linear_f32_weights(
+                input,
+                1,
+                w,
+                4 * HIDDEN,
+                HIDDEN,
+                bias,
+                output,
+                self.options.backend,
+            )?,
+            TensorData::RowQ8(w) => matmul::linear_q8_weights(
+                &matmul::quantize_rows(input, 1, HIDDEN)?,
+                w,
+                bias,
+                output,
+                self.options.backend,
+            )?,
+            TensorData::I64(_) => return Err(Error::Weights),
+        }
+        Ok(())
+    }
+
+    pub fn joint(&self, encoder: &[f32], predictor: &[f32]) -> Result<Vec<f32>, Error> {
+        let encoder = self.linear("joint.enc", encoder, 1, true)?;
+        let predictor = self.linear("joint.pred", predictor, 1, true)?;
+        self.joint_projected(&encoder, &predictor)
+    }
+
+    fn joint_projected(&self, encoder: &[f32], predictor: &[f32]) -> Result<Vec<f32>, Error> {
+        let input: Vec<f32> = encoder
+            .iter()
+            .zip(predictor)
+            .map(|(a, b)| (a + b).max(0.0))
+            .collect();
+        self.linear("joint.joint_net.2", &input, 1, true)
+    }
+
+    pub fn decode(
+        &self,
+        encoded: &Encoded,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<DecodeResult, Error> {
+        if encoded.valid_frames > encoded.frames
+            || encoded.data.len() != encoded.frames.checked_mul(WIDTH).ok_or(Error::Shape)?
+        {
+            return Err(Error::Shape);
+        }
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let encoder = self.linear("joint.enc", &encoded.data, encoded.frames, true)?;
+        let (prediction, mut state) = self.predict(BLANK, &PredictorState::default())?;
+        let mut prediction = self.linear("joint.pred", &prediction, 1, true)?;
+        let mut walk = GreedyWalk::default();
+        let mut result = DecodeResult::default();
+        while walk.frame < encoded.valid_frames {
+            if cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let logits = self.joint_projected(
+                &encoder[walk.frame * HIDDEN..(walk.frame + 1) * HIDDEN],
+                &prediction,
+            )?;
+            let (token, runner, margin) = winning_margin(&logits[..=BLANK])?;
+            let (duration, duration_runner, duration_margin) =
+                winning_margin(&logits[BLANK + 1..])?;
+            let frame = walk.frame;
+            let (advanced, forced) = walk.advance(token, duration)?;
+            result.steps.push(StepMargin {
+                frame,
+                token,
+                token_runner_up: runner,
+                token_margin: margin,
+                duration,
+                duration_runner_up: duration_runner,
+                duration_margin,
+                advanced_frames: advanced,
+                forced_symbol_limit: forced,
+            });
+            if token != BLANK {
+                result.tokens.push(token as u32);
+                result.timestamps.push(frame);
+                result.durations.push(duration);
+                let (next_prediction, next_state) = self.predict(token, &state)?;
+                state = next_state;
+                prediction = self.linear("joint.pred", &next_prediction, 1, true)?;
+            }
+        }
+        Ok(result)
+    }
+}
+
+pub fn position_encoding(frames: usize) -> Result<Vec<f32>, Error> {
+    if frames == 0 {
+        return Err(Error::Shape);
+    }
+    let count = frames
+        .checked_mul(2)
+        .and_then(|x| x.checked_sub(1))
+        .and_then(|x| x.checked_mul(WIDTH))
+        .ok_or(Error::Shape)?;
+    let mut result = vec![0.0; count];
+    for (p, row) in result.chunks_exact_mut(WIDTH).enumerate() {
+        let position = frames as f32 - 1.0 - p as f32;
+        for d in (0..WIDTH).step_by(2) {
+            let angle = position * crate::math::expf(d as f32 * -(10000.0_f32.ln() / WIDTH as f32));
+            row[d] = crate::math::sinf(angle);
+            row[d + 1] = crate::math::cosf(angle);
+        }
+    }
+    Ok(result)
+}
+
+#[derive(Default, Debug)]
+pub struct GreedyWalk {
+    pub frame: usize,
+    last_label_frame: Option<usize>,
+    same_frame_labels: usize,
+}
+impl GreedyWalk {
+    pub fn advance(&mut self, token: usize, duration: usize) -> Result<(usize, bool), Error> {
+        if token > BLANK || duration > 4 {
+            return Err(Error::Shape);
+        }
+        let old = self.frame;
+        let mut advance = duration;
+        if token == BLANK {
+            advance = advance.max(1);
+        } else if self.last_label_frame == Some(old) {
+            self.same_frame_labels += 1;
+        } else {
+            self.same_frame_labels = 1;
+            self.last_label_frame = Some(old);
+        }
+        let forced = token != BLANK && advance == 0 && self.same_frame_labels >= MAX_SYMBOLS;
+        if forced {
+            advance = 1;
+        }
+        self.frame = self.frame.checked_add(advance).ok_or(Error::Limit)?;
+        Ok((advance, forced))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionStatus {
+    Feeding,
+    Complete,
+    Cancelled,
+    Failed,
+}
+
+pub struct Session {
+    model: Arc<Model>,
+    samples: Vec<f32>,
+    status: SessionStatus,
+    result: Option<DecodeResult>,
+}
+impl Session {
+    pub fn new(model: Arc<Model>) -> Self {
+        Self {
+            model,
+            samples: Vec::new(),
+            status: SessionStatus::Feeding,
+            result: None,
+        }
+    }
+    pub fn status(&self) -> SessionStatus {
+        self.status
+    }
+    pub fn feed(&mut self, samples: &[f32]) -> Result<(), Error> {
+        if self.status != SessionStatus::Feeding {
+            return Err(Error::State);
+        }
+        if samples.iter().any(|x| !x.is_finite()) {
+            return Err(Error::Numerical);
+        }
+        if self
+            .samples
+            .len()
+            .checked_add(samples.len())
+            .ok_or(Error::Limit)?
+            > self.model.options.max_samples
+        {
+            return Err(Error::Limit);
+        }
+        self.samples
+            .try_reserve(samples.len())
+            .map_err(|_| Error::Limit)?;
+        self.samples.extend_from_slice(samples);
+        Ok(())
+    }
+    pub fn finish(&mut self, cancelled: &dyn Fn() -> bool) -> Result<&DecodeResult, Error> {
+        if self.status != SessionStatus::Feeding {
+            return Err(Error::State);
+        }
+        let run = (|| {
+            if cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let mel = self.model.frontend(&self.samples)?;
+            let encoded =
+                self.model
+                    .encode(&mel.data, mel.padded_frames, mel.valid_frames, cancelled)?;
+            self.model.decode(&encoded, cancelled)
+        })();
+        self.samples.fill(0.0);
+        self.samples.clear();
+        match run {
+            Ok(result) => {
+                self.result = Some(result);
+                self.status = SessionStatus::Complete;
+            }
+            Err(error) => {
+                self.status = if error == Error::Cancelled {
+                    SessionStatus::Cancelled
+                } else {
+                    SessionStatus::Failed
+                };
+                return Err(error);
+            }
+        }
+        self.result.as_ref().ok_or(Error::State)
+    }
+    pub fn result(&self) -> Result<&DecodeResult, Error> {
+        self.result.as_ref().ok_or(Error::State)
+    }
+    pub fn cancel(&mut self) {
+        self.samples.fill(0.0);
+        self.samples.clear();
+        self.result = None;
+        self.status = SessionStatus::Cancelled;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn tdt_blank_zero_skips_and_symbol_limit_counts_only_current_frame() {
+        let mut walk = GreedyWalk::default();
+        assert_eq!(walk.advance(BLANK, 0), Ok((1, false)));
+        for _ in 0..9 {
+            assert_eq!(walk.advance(7, 0), Ok((0, false)));
+        }
+        assert_eq!(walk.advance(7, 0), Ok((1, true)));
+        for _ in 0..9 {
+            assert_eq!(walk.advance(7, 0), Ok((0, false)));
+        }
+        assert_eq!(walk.advance(7, 4), Ok((4, false)));
+        assert_eq!(walk.frame, 6);
+        assert_eq!(walk.advance(7, 0), Ok((0, false)));
+    }
+    #[test]
+    fn relative_shift_matches_padded_reshape() {
+        for t in 1..12 {
+            let width = 2 * t - 1;
+            let mut padded = Vec::new();
+            for q in 0..t {
+                padded.push(usize::MAX);
+                for p in 0..width {
+                    padded.push(q * width + p);
+                }
+            }
+            let shifted = &padded[t..];
+            for q in 0..t {
+                for k in 0..t {
+                    assert_eq!(
+                        shifted[q * width + k],
+                        q * width + relative_position_index(t, q, k).unwrap()
+                    );
+                }
+            }
+        }
+    }
+    #[test]
+    fn winning_margin_preserves_first_index_ties() {
+        assert_eq!(winning_margin(&[2.0, 2.0, 1.0]), Ok((0, 1, 0.0)));
+        assert_eq!(winning_margin(&[0.0, 2.0, 1.0]), Ok((1, 2, 1.0)));
+        assert_eq!(winning_margin(&[f32::NAN, 0.0]), Err(Error::Numerical));
+    }
+}

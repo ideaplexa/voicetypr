@@ -1,0 +1,20 @@
+mod api;
+#[cfg(feature = "host")]
+mod executor;
+#[allow(dead_code)]
+mod frontend;
+mod math;
+#[allow(dead_code)]
+mod kernels {
+    pub mod matmul;
+    pub mod ops;
+}
+#[allow(dead_code)]
+mod parakeet;
+mod text;
+#[allow(dead_code)]
+mod weights;
+
+pub use api::{Backend, Error, Frontend, LoadOptions, Model, Output, Precision, Session, Step};
+#[cfg(feature = "host")]
+pub use weights::{digest, SEMANTICS};
