@@ -188,6 +188,14 @@ describe("ModelsTab", () => {
     });
   });
 
+  it("hands a rejected model save back to the Models section", async () => {
+    mockUpdateSettings.mockRejectedValueOnce("Shortcut 'Ctrl+Alt+F9' duplicates the primary recording hotkey");
+    render(<ModelsTab />);
+    await expect(capturedOnSelect("small.en")).rejects.toBe(
+      "Shortcut 'Ctrl+Alt+F9' duplicates the primary recording hotkey",
+    );
+  });
+
   it("keeps the user's spoken language when an English-only model is picked", async () => {
     render(<ModelsTab />);
     await capturedOnSelect("parakeet-unified-640ms");
