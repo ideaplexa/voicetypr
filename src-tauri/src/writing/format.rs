@@ -486,7 +486,7 @@ fn is_protected_word(core: &str, protected_terms: &[String]) -> bool {
 
 /// True when the token ends a sentence. Abbreviations, initials, numbers,
 /// ellipses, URLs and emails do not.
-fn ends_sentence(token: &str, german: bool) -> bool {
+pub(crate) fn ends_sentence(token: &str, german: bool) -> bool {
     let trimmed = token.trim_end_matches(CLOSING_PUNCTUATION);
     if trimmed.ends_with("..") || trimmed.ends_with('…') {
         return false;

@@ -62,7 +62,7 @@ pub(crate) struct StopBenchArgs {
     compare_batch: bool,
     #[arg(long, default_value_t = 400)]
     min_pause_ms: usize,
-    /// Shortest span that is committed when the engine ends a sentence there.
+    /// Shortest committed prefix at a timed internal sentence boundary.
     #[arg(long, default_value_t = 5_000)]
     min_span_ms: usize,
     #[arg(long, default_value_t = 28_000)]
@@ -589,9 +589,13 @@ fn spawn_span_worker(
                 let mut tail_start = start;
                 if state.final_id != Some(job.id) {
                     if let Ok(decoded) = &mut decoded {
-                        if let Some((cut, prefix)) =
-                            decoded.commit_prefix(start, job.end, job.forced, min_commit)
-                        {
+                        if let Some((cut, prefix)) = decoded.commit_prefix(
+                            start,
+                            job.end,
+                            job.forced,
+                            min_commit,
+                            Some(&language),
+                        ) {
                             state.committed.push((start, cut, prefix));
                             state.committed_start = cut;
                             tail_start = cut;

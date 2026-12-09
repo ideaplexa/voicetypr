@@ -1,7 +1,7 @@
 //! "Spans" in shadow mode for Whisper and, on macOS, Parakeet (VOIC-31, MOI-1285).
 //! While the user speaks, the batch engine decodes each span that ends at a pause,
-//! and a span is committed once the engine ends a sentence there (or the span
-//! reaches its maximum length): the strategy `stop-bench --strategy spans`
+//! and commits through the last timed internal sentence boundary (or commits
+//! the whole span at a forced cut): the strategy `stop-bench --strategy spans`
 //! measures. After the take's result has been delivered, the open tail is decoded
 //! and one log line compares the two, in numbers only. Nothing here reaches the
 //! paste, the pill or history. Off unless the hidden `spans_shadow_enabled` store
@@ -51,7 +51,7 @@ use crate::AppState;
 
 /// Hidden settings-store flag that turns the shadow on.
 pub(crate) const STORE_FLAG: &str = "spans_shadow_enabled";
-/// Shortest span committed when the engine ends a sentence at its end.
+/// Shortest prefix committed at an internal sentence boundary.
 const MIN_COMMIT_MS: usize = 5_000;
 /// Committed text handed to the next span as its prompt.
 const PROMPT_CHARS: usize = 600;
@@ -136,12 +136,19 @@ impl SpanBook {
         text.chars().skip(skip).collect()
     }
 
-    fn offer(&mut self, end: usize, forced: bool, mut decoded: SpanDecode) -> Option<usize> {
+    fn offer(
+        &mut self,
+        end: usize,
+        forced: bool,
+        mut decoded: SpanDecode,
+        language: Option<&str>,
+    ) -> Option<usize> {
         let (cut, prefix) = decoded.commit_prefix(
             self.committed_start,
             end,
             forced,
             MIN_COMMIT_MS * SAMPLE_RATE / 1000,
+            language,
         )?;
         self.committed.push(prefix.text.trim().to_string());
         self.committed_start = cut;
@@ -488,6 +495,7 @@ impl Spans {
     fn feed(
         &mut self,
         samples: &[f32],
+        language: Option<&str>,
         mut decode: impl FnMut(&[f32], &SpanBook) -> Option<(SpanDecode, u64)>,
     ) -> Result<(), &'static str> {
         self.audio.extend_from_slice(samples);
@@ -520,7 +528,7 @@ impl Spans {
             self.stats.record(ms);
             self.stats.span_ms.push(ms);
             self.free_at_ms = self.free_at_ms.max(ms_at(self.end())) + ms;
-            if let Some(cut) = self.book.offer(cut, firm, decoded) {
+            if let Some(cut) = self.book.offer(cut, firm, decoded, language) {
                 self.cutter.commit(cut);
                 self.audio.drain(..cut - self.base);
                 self.base = cut;
@@ -598,7 +606,7 @@ fn run(
                     take.extend_from_slice(&target);
                     continue;
                 }
-                let fed = spans.feed(&target, |samples, book| {
+                let fed = spans.feed(&target, session.language.as_deref(), |samples, book| {
                     let busy = live_busy(&session);
                     if busy() {
                         return None;
@@ -657,7 +665,7 @@ fn run(
     if replay {
         spans.stop_ms = Some(ms_at(take.len()));
         for chunk in take.chunks(REPLAY_CHUNK) {
-            let fed = spans.feed(chunk, |samples, book| {
+            let fed = spans.feed(chunk, session.language.as_deref(), |samples, book| {
                 after_delivery(samples, prompt(base_prompt.as_deref(), book).as_deref())
             });
             if dropped() {
@@ -960,8 +968,8 @@ mod tests {
                 },
                 crate::transcription::TranscriptionSegment {
                     text: "open".into(),
-                    start_ms: Some(sentence_end_ms + 25),
-                    end_ms: Some(sentence_end_ms + 50),
+                    start_ms: Some(sentence_end_ms + 100),
+                    end_ms: Some(sentence_end_ms + 120),
                     speaker_id: None,
                 },
             ],
@@ -975,7 +983,8 @@ mod tests {
             book.offer(
                 6 * SECOND,
                 false,
-                sentence_with_open_tail("It rained all day.", 5_000)
+                sentence_with_open_tail("It rained all day.", 4_950),
+                None
             ),
             Some(5 * SECOND)
         );
@@ -987,15 +996,21 @@ mod tests {
     fn a_short_or_unfinished_span_stays_open() {
         let mut book = SpanBook::default();
         assert!(
-            book.offer(3 * SECOND, false, sentence_with_open_tail("Short.", 2_000))
-                .is_none(),
+            book.offer(
+                3 * SECOND,
+                false,
+                sentence_with_open_tail("Short.", 2_000),
+                None
+            )
+            .is_none(),
             "under the minimum length"
         );
         assert!(
             book.offer(
                 8 * SECOND,
                 false,
-                sentence_with_open_tail("and then we went", 6_000)
+                sentence_with_open_tail("and then we went", 6_000),
+                None
             )
             .is_none(),
             "no sentence end"
@@ -1014,12 +1029,13 @@ mod tests {
                 SpanDecode {
                     text: "and the list went on".into(),
                     segments: Vec::new()
-                }
+                },
+                None
             ),
             Some(28 * SECOND)
         );
         assert!(
-            book.offer(20 * SECOND, true, SpanDecode::default())
+            book.offer(20 * SECOND, true, SpanDecode::default(), None)
                 .is_none(),
             "a cut before the start"
         );
@@ -1031,7 +1047,12 @@ mod tests {
         let mut book = SpanBook::default();
         let long = format!("{}.", "word ".repeat(200).trim_end());
         assert!(book
-            .offer(30 * SECOND, false, sentence_with_open_tail(&long, 27_000))
+            .offer(
+                30 * SECOND,
+                false,
+                sentence_with_open_tail(&long, 27_000),
+                None
+            )
             .is_some());
         let prompt = book.prompt();
         assert_eq!(prompt.chars().count(), PROMPT_CHARS);
@@ -1045,18 +1066,25 @@ mod tests {
             .offer(
                 7 * SECOND,
                 false,
-                sentence_with_open_tail("He said \"stop.\"", 6_000)
+                sentence_with_open_tail("He said \"stop.\"", 6_000),
+                None
             )
             .is_some());
         assert!(book
             .offer(
                 13 * SECOND,
                 false,
-                sentence_with_open_tail("Really?", 6_000)
+                sentence_with_open_tail("Really?", 6_000),
+                None
             )
             .is_some());
         assert!(book
-            .offer(19 * SECOND, false, sentence_with_open_tail("and so", 6_000))
+            .offer(
+                19 * SECOND,
+                false,
+                sentence_with_open_tail("and so", 6_000),
+                None
+            )
             .is_none());
     }
 
@@ -1086,8 +1114,8 @@ mod tests {
 
     fn feed_all(spans: &mut Spans, audio: &[f32], text: &str, ms: u64) -> Result<(), &'static str> {
         for chunk in audio.chunks(REPLAY_CHUNK) {
-            spans.feed(chunk, |samples, _| {
-                let sentence_end_ms = ms_at(samples.len()).saturating_sub(100);
+            spans.feed(chunk, None, |samples, _| {
+                let sentence_end_ms = ms_at(samples.len()).saturating_sub(150);
                 Some((sentence_with_open_tail(text, sentence_end_ms), ms))
             })?;
         }
@@ -1113,11 +1141,36 @@ mod tests {
     }
 
     #[test]
+    fn the_next_decode_keeps_audio_after_the_internal_sentence() {
+        let mut spans = Spans::new();
+        let first = speech(6_000);
+        let silence = vec![0.0; SAMPLE_RATE];
+        let take = [first.clone(), silence.clone(), speech(2_000), silence].concat();
+        let mut starts = Vec::new();
+        for chunk in take.chunks(REPLAY_CHUNK) {
+            spans
+                .feed(chunk, Some("en"), |audio, book| {
+                    let start = book.committed_start();
+                    starts.push(start);
+                    assert_eq!(audio, &take[start..start + audio.len()]);
+                    let decoded = if start == 0 {
+                        sentence_with_open_tail("It rained.", 5_000)
+                    } else {
+                        SpanDecode::default()
+                    };
+                    Some((decoded, 0))
+                })
+                .unwrap();
+        }
+        assert_eq!(starts, [0, 5 * SECOND + SECOND / 20]);
+    }
+
+    #[test]
     fn a_forced_span_that_cannot_be_decoded_gives_up_the_take() {
         let mut spans = Spans::new();
         let result = speech(30_000)
             .chunks(REPLAY_CHUNK)
-            .try_for_each(|chunk| spans.feed(chunk, |_, _| None));
+            .try_for_each(|chunk| spans.feed(chunk, None, |_, _| None));
         assert_eq!(result, Err("forced_span_not_decoded"));
     }
 
