@@ -3,11 +3,12 @@ use super::{
     WIDTH,
 };
 use rayon::prelude::*;
-use std::{mem::size_of, thread};
+use std::{cell::RefCell, mem::size_of, thread};
 
 const AFFINE_TILE: usize = matmul::affine::TILE_M;
 const QUERY_TILE: usize = super::fast_attention::QUERY_TILE;
 const LINE_FLOATS: usize = 16;
+const MAX_SCRATCH_BUFFERS: usize = 12;
 
 struct Aligned {
     values: Vec<f32>,
@@ -15,9 +16,53 @@ struct Aligned {
     len: usize,
 }
 
+thread_local! {
+    static SCRATCH: RefCell<Option<Vec<Vec<f32>>>> = const { RefCell::new(None) };
+}
+
+pub(super) struct ScratchScope(Option<Vec<Vec<f32>>>);
+
+impl ScratchScope {
+    pub(super) fn new() -> Self {
+        Self(SCRATCH.with(|slot| slot.replace(Some(Vec::new()))))
+    }
+}
+
+impl Drop for ScratchScope {
+    fn drop(&mut self) {
+        let _ = SCRATCH.try_with(|slot| slot.replace(self.0.take()));
+    }
+}
+
 impl Aligned {
     fn new(len: usize) -> Self {
         let values = vec![0.0; len + LINE_FLOATS - 1];
+        Self::from_values(values, len)
+    }
+
+    fn overwritten(len: usize) -> Self {
+        let needed = len + LINE_FLOATS - 1;
+        let reused = SCRATCH
+            .try_with(|slot| {
+                let mut slot = slot.borrow_mut();
+                let buffers = slot.as_mut()?;
+                let best = buffers
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, values)| values.len() >= needed)
+                    .min_by_key(|(_, values)| values.len())
+                    .map(|(index, _)| index)?;
+                Some(buffers.swap_remove(best))
+            })
+            .ok()
+            .flatten();
+        match reused {
+            Some(values) => Self::from_values(values, len),
+            None => Self::new(len),
+        }
+    }
+
+    fn from_values(values: Vec<f32>, len: usize) -> Self {
         let start = (values.as_ptr() as usize).wrapping_neg() % 64 / size_of::<f32>();
         Self { values, start, len }
     }
@@ -31,12 +76,27 @@ impl Aligned {
     }
 
     fn into_vec(mut self) -> Vec<f32> {
+        let mut values = std::mem::take(&mut self.values);
         if self.start != 0 {
-            self.values
-                .copy_within(self.start..self.start + self.len, 0);
+            values.copy_within(self.start..self.start + self.len, 0);
         }
-        self.values.truncate(self.len);
-        self.values
+        values.truncate(self.len);
+        values
+    }
+}
+
+impl Drop for Aligned {
+    fn drop(&mut self) {
+        let values = std::mem::take(&mut self.values);
+        if values.capacity() != 0 {
+            let _ = SCRATCH.try_with(|slot| {
+                if let Some(buffers) = slot.borrow_mut().as_mut() {
+                    if buffers.len() < MAX_SCRATCH_BUFFERS && buffers.try_reserve(1).is_ok() {
+                        buffers.push(values);
+                    }
+                }
+            });
+        }
     }
 }
 
@@ -135,7 +195,7 @@ pub(super) fn layer(
         prefix: format!("encoder.layers.{layer}"),
         fast: ops::fast::FastOps::new().ok_or(Error::UnsupportedBackend)?,
     };
-    let mut x = Aligned::new(input.data.len());
+    let mut x = Aligned::overwritten(input.data.len());
     x.as_mut().copy_from_slice(&input.data);
     let y = team.ffn(
         "feed_forward1",
@@ -363,7 +423,7 @@ impl Team<'_> {
         let weight = self.get(name, "weight")?;
         let bias = self.get(name, "bias")?;
         let block = row_block(input.len() / WIDTH, 4) * WIDTH;
-        let mut output = Aligned::new(input.len());
+        let mut output = Aligned::overwritten(input.len());
         output
             .as_mut()
             .par_chunks_mut(block)
@@ -414,7 +474,7 @@ impl Team<'_> {
         }
         let m = input.len() / k;
         let backend = self.model.options.backend;
-        let mut output = Aligned::new(m * n);
+        let mut output = Aligned::overwritten(m * n);
         match &tensor.data {
             TensorData::F32(weights) => {
                 matmul::fast::prepare(weights, n, k)?;
@@ -558,7 +618,7 @@ impl Team<'_> {
         let x = self.project("conv.pointwise_conv1", input, None)?;
         let frames = input.len() / WIDTH;
         let block = row_block(frames, 4);
-        let mut y = Aligned::new(input.len());
+        let mut y = Aligned::overwritten(input.len());
         y.as_mut()
             .par_chunks_mut(block * WIDTH)
             .zip(x.par_chunks(block * 2 * WIDTH))
@@ -574,7 +634,7 @@ impl Team<'_> {
         let beta = self.get("conv.batch_norm", "bias")?;
         let mean = self.get("conv.batch_norm", "running_mean")?;
         let var = self.get("conv.batch_norm", "running_var")?;
-        let mut mixed = Aligned::new(y.len());
+        let mut mixed = Aligned::overwritten(y.len());
         mixed
             .as_mut()
             .par_chunks_mut(block * WIDTH)
@@ -650,6 +710,27 @@ mod exact_team_tests {
 
     fn bits(values: &[f32]) -> Vec<u32> {
         values.iter().map(|x| x.to_bits()).collect()
+    }
+
+    #[test]
+    fn scratch_reuses_only_in_scope_and_keeps_zero_initialized_buffers_clean() {
+        assert!(SCRATCH.with(|slot| slot.borrow().is_none()));
+        {
+            let _scope = ScratchScope::new();
+            let mut used = Aligned::overwritten(63);
+            used.as_mut().fill(42.0);
+            let ptr = used.as_slice().as_ptr();
+            drop(used);
+            let zeroed = Aligned::new(63);
+            assert!(zeroed.as_slice().iter().all(|&v| v == 0.0));
+            let reused = Aligned::overwritten(60);
+            assert_eq!(reused.as_slice().as_ptr(), ptr);
+            assert!(reused.as_slice().iter().all(|&v| v == 42.0));
+            assert_eq!(reused.into_vec(), vec![42.0; 60]);
+        }
+        assert!(SCRATCH.with(|slot| slot.borrow().is_none()));
+        drop(Aligned::new(63));
+        assert!(SCRATCH.with(|slot| slot.borrow().is_none()));
     }
 
     #[test]
