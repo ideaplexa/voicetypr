@@ -651,6 +651,27 @@ impl Model {
     }
 
     #[cfg(feature = "affine-bench")]
+    pub fn set_benchmark_layer17(&mut self, weights: &std::path::Path) -> Result<(), Error> {
+        self.mutable_benchmark_graph()?
+            .set_layer17_policy(weights)?;
+        Ok(())
+    }
+
+    #[cfg(feature = "affine-bench")]
+    pub fn set_benchmark_math(&mut self, mode: parakeet::MathMode) -> Result<(), Error> {
+        self.mutable_benchmark_graph()?.set_math_mode(mode)?;
+        Ok(())
+    }
+
+    #[cfg(feature = "affine-bench")]
+    fn mutable_benchmark_graph(&mut self) -> Result<&mut parakeet::Model, Error> {
+        let Handle::Model(ready) = (unsafe { self.owned.0.as_mut() }) else {
+            return Err(Error::Internal);
+        };
+        Ok(&mut Arc::get_mut(ready).ok_or(Error::Internal)?.graph)
+    }
+
+    #[cfg(feature = "affine-bench")]
     pub fn affine_benchmark_kernel(&self) -> &'static str {
         if matmul::affine::uses_avx2(self.backend.kernel()) {
             "avx2-vpmaddwd"

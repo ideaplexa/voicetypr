@@ -4,6 +4,9 @@ pub mod affine;
 #[cfg(target_arch = "aarch64")]
 #[path = "matmul/arm.rs"]
 mod arm;
+#[cfg(feature = "affine-bench")]
+#[path = "matmul/fast.rs"]
+pub(crate) mod fast;
 #[path = "matmul/scalar.rs"]
 mod scalar;
 #[cfg(target_arch = "x86_64")]
@@ -37,19 +40,27 @@ pub struct Q8Rows {
     pub scales: Vec<f32>,
 }
 
-pub(crate) struct F32Weights(Vec<f32>);
+pub(crate) struct F32Weights {
+    values: Vec<f32>,
+    #[cfg(feature = "affine-bench")]
+    pub(crate) fast: std::sync::OnceLock<fast::PackedWeights>,
+}
 
 impl F32Weights {
     pub(crate) fn new(values: Vec<f32>) -> Result<Self, Error> {
         finite(&values)?;
-        Ok(Self(values))
+        Ok(Self {
+            values,
+            #[cfg(feature = "affine-bench")]
+            fast: std::sync::OnceLock::new(),
+        })
     }
 }
 
 impl std::ops::Deref for F32Weights {
     type Target = [f32];
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.values
     }
 }
 

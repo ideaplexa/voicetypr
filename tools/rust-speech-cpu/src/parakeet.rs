@@ -3,6 +3,10 @@ use crate::kernels::{matmul, ops};
 use crate::weights::{TensorData, Weights};
 use std::sync::Arc;
 
+#[cfg(feature = "affine-bench")]
+#[path = "parakeet/fast_attention.rs"]
+mod fast_attention;
+
 pub const WIDTH: usize = 1024;
 pub const HIDDEN: usize = 640;
 pub const VOCAB: usize = 8192;
@@ -57,6 +61,13 @@ pub enum Precision {
     RowQ8WeightsAndActivationsExperimental,
 }
 
+#[cfg(feature = "affine-bench")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MathMode {
+    Reference,
+    Fast,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Options {
     pub precision: Precision,
@@ -73,6 +84,48 @@ pub struct Model {
     executor: Option<crate::executor::Executor>,
     #[cfg(feature = "affine-bench")]
     affine_fixture: Option<Arc<crate::affine_bench::Fixture>>,
+    #[cfg(feature = "affine-bench")]
+    math_mode: MathMode,
+    #[cfg(feature = "affine-bench")]
+    layer17_policy: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dense_f32(
+    input: &[f32],
+    rows: usize,
+    weights: &matmul::F32Weights,
+    output_width: usize,
+    input_width: usize,
+    bias: Option<&[f32]>,
+    output: &mut [f32],
+    backend: matmul::Backend,
+    fast: bool,
+) -> Result<(), matmul::Error> {
+    #[cfg(feature = "affine-bench")]
+    if fast {
+        return matmul::fast::linear(
+            input,
+            rows,
+            weights,
+            output_width,
+            input_width,
+            bias,
+            output,
+            backend,
+        );
+    }
+    let _ = fast;
+    matmul::linear_f32_weights(
+        input,
+        rows,
+        weights,
+        output_width,
+        input_width,
+        bias,
+        output,
+        backend,
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -179,7 +232,45 @@ impl Model {
             executor: None,
             #[cfg(feature = "affine-bench")]
             affine_fixture: None,
+            #[cfg(feature = "affine-bench")]
+            math_mode: MathMode::Reference,
+            #[cfg(feature = "affine-bench")]
+            layer17_policy: false,
         })
+    }
+
+    #[cfg(feature = "affine-bench")]
+    pub(crate) fn set_layer17_policy(&mut self, weights: &std::path::Path) -> Result<(), Error> {
+        if self.affine_fixture.is_none() {
+            return Err(Error::Weights);
+        }
+        self.weights
+            .apply_benchmark_layer17(
+                Weights::benchmark_layer17(weights).map_err(|_| Error::Weights)?,
+            )
+            .map_err(|_| Error::Weights)?;
+        self.layer17_policy = true;
+        Ok(())
+    }
+
+    #[cfg(feature = "affine-bench")]
+    pub(crate) fn set_math_mode(&mut self, mode: MathMode) -> Result<(), Error> {
+        if mode == MathMode::Fast && !matmul::fast::available(self.options.backend) {
+            return Err(Error::UnsupportedBackend);
+        }
+        self.math_mode = mode;
+        Ok(())
+    }
+
+    fn fast_math(&self) -> bool {
+        #[cfg(feature = "affine-bench")]
+        {
+            self.math_mode == MathMode::Fast
+        }
+        #[cfg(not(feature = "affine-bench"))]
+        {
+            false
+        }
     }
 
     #[cfg(feature = "affine-bench")]
@@ -270,11 +361,10 @@ impl Model {
             None
         };
         #[cfg(feature = "affine-bench")]
-        if let Some(fixture) = self
-            .affine_fixture
-            .as_ref()
-            .filter(|_| matches!(tensor.data, TensorData::RowQ8(_)))
-        {
+        if let Some(fixture) = self.affine_fixture.as_ref().filter(|_| {
+            matches!(tensor.data, TensorData::RowQ8(_))
+                && (!self.layer17_policy || name.starts_with("encoder.layers."))
+        }) {
             let weight = fixture.weight(name).ok_or(Error::Weights)?;
             if weight.rows() != output_width || weight.cols() != input_width {
                 return Err(Error::Weights);
@@ -288,6 +378,7 @@ impl Model {
             )?);
             return self.affine_dense(a, weight, rows, bias, output_len);
         }
+        let fast = self.fast_math();
         #[cfg(feature = "host")]
         if rows >= 2 {
             if let Some(executor) = &self.executor {
@@ -296,13 +387,17 @@ impl Model {
                 let backend = self.options.backend;
                 let values = match &tensor.data {
                     TensorData::F32(weights) => {
+                        #[cfg(feature = "affine-bench")]
+                        if fast {
+                            matmul::fast::prepare(weights, output_width, input_width)?;
+                        }
                         let weights = weights.clone();
                         executor.run(move |index, count| {
                             let tiles = rows.div_ceil(2);
                             let start = (tiles * index / count) * 2;
                             let end = ((tiles * (index + 1) / count) * 2).min(rows);
                             let mut out = vec![0.; (end - start) * output_width];
-                            matmul::linear_f32_weights(
+                            dense_f32(
                                 &input[start * input_width..end * input_width],
                                 end - start,
                                 &weights,
@@ -311,6 +406,7 @@ impl Model {
                                 bias.as_deref(),
                                 &mut out,
                                 backend,
+                                fast,
                             )?;
                             Ok::<_, matmul::Error>(out)
                         })
@@ -354,7 +450,7 @@ impl Model {
         }
         let mut output = vec![0.0; output_len];
         match &tensor.data {
-            TensorData::F32(weights) => matmul::linear_f32_weights(
+            TensorData::F32(weights) => dense_f32(
                 input,
                 rows,
                 weights,
@@ -363,6 +459,7 @@ impl Model {
                 bias,
                 &mut output,
                 self.options.backend,
+                fast,
             )?,
             TensorData::RowQ8(weights) => {
                 let owned;
@@ -432,13 +529,36 @@ impl Model {
     }
 
     fn norm(&self, name: &str, input: &[f32]) -> Result<Vec<f32>, Error> {
-        Ok(ops::layer_norm(
-            input,
-            WIDTH,
-            self.f32(&format!("{name}.weight"))?,
-            self.f32(&format!("{name}.bias"))?,
-            1e-5,
-        )?)
+        let weight = self.f32(&format!("{name}.weight"))?;
+        let bias = self.f32(&format!("{name}.bias"))?;
+        #[cfg(feature = "affine-bench")]
+        if self.fast_math() {
+            let fast = ops::fast::FastOps::new().ok_or(Error::UnsupportedBackend)?;
+            return Ok(fast.layer_norm(input, WIDTH, weight, bias, 1e-5)?);
+        }
+        Ok(ops::layer_norm(input, WIDTH, weight, bias, 1e-5)?)
+    }
+
+    fn conv_glu(&self, input: &[f32]) -> Result<Vec<f32>, Error> {
+        #[cfg(feature = "affine-bench")]
+        if self.fast_math() {
+            let fast = ops::fast::FastOps::new().ok_or(Error::UnsupportedBackend)?;
+            return Ok(fast.glu(input, WIDTH * 2)?);
+        }
+        Ok(ops::glu(input, WIDTH * 2)?)
+    }
+
+    fn activate_silu(&self, input: &mut [f32]) -> Result<(), Error> {
+        #[cfg(feature = "affine-bench")]
+        if self.fast_math() {
+            let fast = ops::fast::FastOps::new().ok_or(Error::UnsupportedBackend)?;
+            fast.silu_in_place(input);
+            return Ok(());
+        }
+        for value in input {
+            *value = ops::silu(*value);
+        }
+        Ok(())
     }
 
     pub fn frontend(&self, samples: &[f32]) -> Result<crate::frontend::Features, Error> {
@@ -577,7 +697,7 @@ impl Model {
             input.frames,
             false,
         )?;
-        let mut y = ops::glu(&y, WIDTH * 2)?;
+        let mut y = self.conv_glu(&y)?;
         y[input.valid_frames * WIDTH..].fill(0.0);
         let y = ops::depthwise_conv1d(
             &y,
@@ -601,9 +721,7 @@ impl Model {
             self.f32(&format!("{bn}.running_var"))?,
             1e-5,
         )?;
-        for value in &mut y {
-            *value = ops::silu(*value);
-        }
+        self.activate_silu(&mut y)?;
         let y = self.linear(
             &format!("{prefix}.conv.pointwise_conv2"),
             &y,
@@ -619,9 +737,7 @@ impl Model {
 
     fn ffn(&self, name: &str, x: &[f32], frames: usize) -> Result<Vec<f32>, Error> {
         let mut hidden = self.linear(&format!("{name}.linear1"), x, frames, false)?;
-        for value in &mut hidden {
-            *value = ops::silu(*value);
-        }
+        self.activate_silu(&mut hidden)?;
         self.linear(&format!("{name}.linear2"), &hidden, frames, false)
     }
 
@@ -665,7 +781,11 @@ impl Model {
         #[cfg(not(feature = "affine-bench"))]
         let (q, k, v) = ordinary()?;
         #[cfg(feature = "affine-bench")]
-        let (q, k, v) = if let Some(fixture) = &self.affine_fixture {
+        let (q, k, v) = if let Some(fixture) = self
+            .affine_fixture
+            .as_ref()
+            .filter(|_| !self.layer17_policy || prefix != "encoder.layers.17")
+        {
             let activations = Arc::new(matmul::affine::AffineActivations::quantize(
                 x,
                 frames,
@@ -699,6 +819,31 @@ impl Model {
         let u = self.f32(&format!("{name}.pos_bias_u"))?;
         let b = self.f32(&format!("{name}.pos_bias_v"))?;
         let mut context = vec![0.0; frames * WIDTH];
+        #[cfg(feature = "affine-bench")]
+        if self.fast_math() {
+            use fast_attention::{FastAttention, QUERY_TILE};
+            let fast = ops::fast::FastOps::new().ok_or(Error::UnsupportedBackend)?;
+            let packed = FastAttention::new(&k, &p, &v, frames, valid).ok_or(Error::Shape)?;
+            let mut scores = vec![0.0; QUERY_TILE * frames];
+            let mut probabilities = vec![0.0; scores.len()];
+            for t in (0..valid).step_by(QUERY_TILE) {
+                if cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                let elements = (valid - t).min(QUERY_TILE) * frames;
+                let scores = &mut scores[..elements];
+                let probabilities = &mut probabilities[..elements];
+                for head in 0..8 {
+                    packed.scores(&q, u, b, t, head, scores);
+                    for row in scores.chunks_exact_mut(frames) {
+                        row[valid..].fill(f32::NEG_INFINITY);
+                    }
+                    fast.softmax_into(scores, frames, probabilities)?;
+                    packed.av(probabilities, t, head, &mut context);
+                }
+            }
+            return self.linear(&format!("{name}.linear_out"), &context, frames, false);
+        }
         let mut scores = vec![-10000.0; frames];
         let mut probabilities = vec![0.0; frames];
         let mut kt = vec![0.0; k.len()];

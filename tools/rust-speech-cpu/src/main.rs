@@ -333,13 +333,34 @@ fn run() -> Result<()> {
         threads,
     };
     #[cfg(feature = "affine-bench")]
-    let (model, fixture_load) = if let Some(path) = affine_fixture.as_deref() {
+    let (mut model, fixture_load) = if let Some(path) = affine_fixture.as_deref() {
         let (model, load) =
             Model::load_affine_benchmark(&bytes, options, Path::new(path)).map_err(|e| e as u32)?;
         (model, Some(load))
     } else {
         (Model::load(&bytes, options).map_err(|e| e as u32)?, None)
     };
+    #[cfg(feature = "affine-bench")]
+    if let Some(path) = env::var_os("VT_BENCH_LAYER17_F32") {
+        model
+            .set_benchmark_layer17(Path::new(&path))
+            .map_err(|e| e as u32)?;
+    }
+    #[cfg(feature = "affine-bench")]
+    let math_policy = if let Some(mode) = env::var_os("VT_BENCH_MATH") {
+        use rust_speech_cpu::MathMode;
+        let (mode, label) = match mode.to_str() {
+            Some("reference") => (MathMode::Reference, "libm-0.2.16-soft-selected-v1"),
+            Some("fast") => (MathMode::Fast, "fast-f32-avx2-fma-v1"),
+            _ => return Err(ARGUMENTS),
+        };
+        model.set_benchmark_math(mode).map_err(|e| e as u32)?;
+        label
+    } else {
+        "libm-0.2.16-soft-selected-v1"
+    };
+    #[cfg(not(feature = "affine-bench"))]
+    let math_policy = "libm-0.2.16-soft-selected-v1";
     #[cfg(not(feature = "affine-bench"))]
     let (model, fixture_load) = (Model::load(&bytes, options).map_err(|e| e as u32)?, None);
     drop(bytes);
@@ -377,7 +398,7 @@ fn run() -> Result<()> {
             precision: precision_name,
             frontend: frontend_name,
             semantics: SEMANTICS,
-            math_policy: "libm-0.2.16-soft-selected-v1",
+            math_policy,
             backend: &backend,
             threads,
             generation,

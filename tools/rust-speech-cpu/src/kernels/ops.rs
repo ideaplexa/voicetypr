@@ -1,3 +1,7 @@
+#[cfg(feature = "affine-bench")]
+#[path = "ops/fast.rs"]
+pub mod fast;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     InvalidShape,

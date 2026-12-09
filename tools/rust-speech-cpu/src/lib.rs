@@ -20,5 +20,7 @@ mod text;
 mod weights;
 
 pub use api::{Backend, Error, Frontend, LoadOptions, Model, Output, Precision, Session, Step};
+#[cfg(feature = "affine-bench")]
+pub use parakeet::MathMode;
 #[cfg(feature = "host")]
 pub use weights::{digest, SEMANTICS};

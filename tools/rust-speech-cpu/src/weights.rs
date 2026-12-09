@@ -145,6 +145,97 @@ fn f32_values(bytes: &[u8]) -> Result<Vec<f32>, Error> {
 }
 
 impl Weights {
+    #[cfg(feature = "affine-bench")]
+    pub(crate) fn benchmark_layer17(
+        path: &std::path::Path,
+    ) -> Result<BTreeMap<String, Tensor>, Error> {
+        use std::io::{Read, Seek, SeekFrom};
+
+        let mut file = std::fs::File::open(path).map_err(|_| Error::Bounds)?;
+        if file.metadata().map_err(|_| Error::Bounds)?.len() != 2_509_144_992 {
+            return Err(Error::Bounds);
+        }
+        let mut header = vec![0; MAX_METADATA + MAX_DIRECTORY + 32];
+        file.read_exact(&mut header).map_err(|_| Error::Bounds)?;
+        let mut reader = Reader::new(&header);
+        if reader.take(4)? != MAGIC || reader.u32()? != VERSION {
+            return Err(Error::Header);
+        }
+        let count = reader.usize64()?;
+        let meta = reader.usize64()?;
+        if !(725..=944).contains(&count) || meta != 13 {
+            return Err(Error::Header);
+        }
+        let (metadata, hashes, _) = parse_metadata(&mut reader, meta)?;
+        if metadata.get("precision.txt").map(Vec::as_slice) != Some(b"f32_original_v1") {
+            return Err(Error::Metadata);
+        }
+        let mut selected = BTreeMap::new();
+        let expected = expected_shapes();
+        for _ in 0..count {
+            let name = reader.gguf_name()?;
+            let rank = reader.u32()? as usize;
+            if !(1..=4).contains(&rank) {
+                return Err(Error::Shape);
+            }
+            let mut shape = (0..rank)
+                .map(|_| reader.usize64())
+                .collect::<Result<Vec<_>, _>>()?;
+            shape.reverse();
+            let kind = reader.u32()?;
+            let offset = reader.usize64()?;
+            if name.starts_with("encoder.layers.17.")
+                && q8_eligible(&name, &shape)
+                && (kind != 0
+                    || expected.get(&name) != Some(&shape)
+                    || selected.insert(name, (shape, offset)).is_some())
+            {
+                return Err(Error::Tensor);
+            }
+        }
+        if selected.len() != 9 {
+            return Err(Error::Tensor);
+        }
+        let payload = align32(reader.cursor)?;
+        selected
+            .into_iter()
+            .map(|(name, (shape, offset))| {
+                file.seek(SeekFrom::Start(
+                    payload.checked_add(offset).ok_or(Error::Bounds)? as u64,
+                ))
+                .map_err(|_| Error::Bounds)?;
+                let mut bytes = vec![0; shape[0] * shape[1] * 4];
+                file.read_exact(&mut bytes).map_err(|_| Error::Bounds)?;
+                if hashes.get(&name).map(Vec::as_slice) != Some(digest(&bytes).as_slice()) {
+                    return Err(Error::Hash);
+                }
+                let values = F32Weights::new(f32_values(&bytes)?).map_err(|_| Error::NonFinite)?;
+                Ok((
+                    name,
+                    Tensor {
+                        shape,
+                        data: TensorData::F32(Arc::new(values)),
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    #[cfg(feature = "affine-bench")]
+    pub(crate) fn apply_benchmark_layer17(
+        &mut self,
+        replacements: BTreeMap<String, Tensor>,
+    ) -> Result<(), Error> {
+        for (name, tensor) in &replacements {
+            let before = self.tensor(name)?;
+            if !matches!(before.data, TensorData::RowQ8(_)) || before.shape != tensor.shape {
+                return Err(Error::Tensor);
+            }
+        }
+        self.tensors.extend(replacements);
+        Ok(())
+    }
+
     pub fn load(bytes: &[u8], max_weight_bytes: usize) -> Result<Self, Error> {
         if bytes.len() > 3_000_000_000 {
             return Err(Error::Bounds);
