@@ -572,8 +572,7 @@ impl Transcriber {
         let samples_count = resampled_audio.len();
         let duration_seconds = samples_count as f32 / 16_000_f32;
 
-        // Check minimum duration (0.5 seconds)
-        if duration_seconds < 0.5 {
+        if samples_count < MIN_AUDIO_SAMPLES {
             let error = "Recording too short".to_string();
             log::warn!("[TRANSCRIPTION_DEBUG] {}", error);
             return Err(error);
@@ -915,6 +914,8 @@ struct DecodedSpan {
 
 /// whisper.cpp can seek past the rest of a 30 s window when a decode ends early,
 /// dropping the speech in it. Gaps shorter than this between segments are normal pauses.
+/// Shortest audio the transcriber decodes (0.5 s at 16 kHz); shorter input is rejected.
+pub(crate) const MIN_AUDIO_SAMPLES: usize = 8_000;
 const GAP_GUARD_MIN_GAP_CS: i64 = 500;
 /// A gap is only re-decoded when at least this many whole 20 ms frames in it are
 /// as loud as the clip's speech.

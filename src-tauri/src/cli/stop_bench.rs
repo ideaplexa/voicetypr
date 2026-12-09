@@ -18,7 +18,9 @@ use tauri::{AppHandle, Manager};
 use crate::commands::audio::transcribe_audio_file_for_cli;
 use crate::parakeet::messages::{ParakeetResponse, ParakeetStreamEngine};
 use crate::parakeet::ParakeetManager;
-use crate::transcription::pause_spans::{PauseSpanConfig, PauseSpans, SpanEvent, SAMPLE_RATE};
+use crate::transcription::pause_spans::{
+    decode_input, PauseSpanConfig, PauseSpans, SpanEvent, SAMPLE_RATE,
+};
 use crate::whisper::cache::TranscriberCache;
 use crate::whisper::manager::WhisperManager;
 use crate::whisper::transcriber::Transcriber;
@@ -647,8 +649,7 @@ async fn decode_span(
         sample_format: hound::SampleFormat::Int,
     };
     let mut writer = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
-    let padding = (SAMPLE_RATE / 2).saturating_sub(samples.len());
-    for sample in samples.iter().chain(std::iter::repeat_n(&0.0, padding)) {
+    for sample in decode_input(samples) {
         writer
             .write_sample((sample * 32767.0).clamp(-32768.0, 32767.0) as i16)
             .map_err(|e| e.to_string())?;

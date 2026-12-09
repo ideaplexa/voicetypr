@@ -8,6 +8,10 @@
 //! longest gap without asking.
 
 pub(crate) const SAMPLE_RATE: usize = 16_000;
+/// Shortest span every local engine decodes: Whisper's transcriber rejects audio
+/// under 0.5 s and the Parakeet sidecar under 0.3 s.
+pub(crate) const MIN_DECODE_SAMPLES: usize = crate::whisper::transcriber::MIN_AUDIO_SAMPLES;
+const _: () = assert!(MIN_DECODE_SAMPLES >= 300 * SAMPLE_RATE / 1000);
 const SILENCE_DB: f32 = -120.0;
 const LEVEL_DECAY_DB_PER_FRAME: f32 = 0.05;
 
@@ -266,6 +270,15 @@ impl PauseSpans {
     }
 }
 
+/// A span as engine input, padded with trailing silence to [`MIN_DECODE_SAMPLES`]
+/// so a short span (such as the tail after the last cut) never fails the take.
+pub(crate) fn decode_input(span: &[f32]) -> impl Iterator<Item = f32> + '_ {
+    let padding = MIN_DECODE_SAMPLES.saturating_sub(span.len());
+    span.iter()
+        .copied()
+        .chain(std::iter::repeat_n(0.0, padding))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,6 +293,18 @@ mod tests {
 
     fn quiet(ms: usize) -> Vec<f32> {
         vec![0.0002; ms * MS]
+    }
+
+    #[test]
+    fn a_span_shorter_than_any_engine_minimum_is_padded_to_it() {
+        let short = tone(100, 0.3);
+        let input: Vec<f32> = decode_input(&short).collect();
+        assert_eq!(input.len(), MIN_DECODE_SAMPLES);
+        assert_eq!(input[..short.len()], short[..]);
+        assert!(input[short.len()..].iter().all(|&sample| sample == 0.0));
+
+        let long = tone(800, 0.3);
+        assert!(decode_input(&long).eq(long.iter().copied()));
     }
 
     fn run(parts: &[Vec<f32>], cfg: PauseSpanConfig) -> (PauseSpans, Vec<SpanEvent>) {
