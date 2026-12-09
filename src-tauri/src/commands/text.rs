@@ -41,7 +41,7 @@ static IS_INSERTING: AtomicBool = AtomicBool::new(false);
 /// - `x = y.` → `x = y.` (code-like, skip)
 /// - `One.\n\nTwo.` → `One.\n\nTwo. ` (paragraphed prose; guards check the last line)
 /// - `One.\nTwo.` → unchanged (single newlines are caller structure)
-fn ensure_trailing_sentence_space(text: &str) -> String {
+pub(crate) fn ensure_trailing_sentence_space(text: &str) -> String {
     let without_trailing_spaces = text.trim_end_matches(' ');
     if without_trailing_spaces.is_empty() {
         return text.to_string();
@@ -618,11 +618,14 @@ fn insert_via_clipboard(
                 return Err("Secure Input is on".to_string());
             }
             // An older take's window is judged again right before the key itself.
-            if let Commit::Hold(reason) = commit() {
-                held_at_key.set(Some(reason));
-                return Err("Held at the paste".to_string());
+            match commit() {
+                Commit::Hold(reason) => {
+                    held_at_key.set(Some(reason));
+                    Err("Held at the paste".to_string())
+                }
+                Commit::Cancelled | Commit::Rejudge => Err("Dictation discarded".to_string()),
+                Commit::Paste => Ok(()),
             }
-            Ok(())
         };
         // Check if we have accessibility permissions before attempting to paste
         if !has_accessibility_permission {

@@ -123,17 +123,17 @@ fn a_start_is_refused_once_five_takes_are_unfinished_and_says_how_many() {
 
 #[test]
 fn the_shipped_limit_refuses_a_start_while_one_take_is_transcribing() {
-    assert_eq!(SHIPPED_LIMIT, 1);
-    assert_eq!(parse_limit(None), 1);
+    assert_eq!(SHIPPED_LIMIT, 5);
+    assert_eq!(parse_limit(None), 5);
     assert_eq!(parse_limit(Some("3")), 3);
     assert_eq!(parse_limit(Some("9")), MAX_LIMIT);
     assert_eq!(parse_limit(Some("0")), 1);
-    assert_eq!(parse_limit(Some("many")), 1);
+    assert_eq!(parse_limit(Some("many")), 5);
     let mut queue = Queue::default();
     queue.takes.insert(1, record(Phase::Transcribing, 9));
-    assert_eq!(admission_at(&queue, 9, SHIPPED_LIMIT), Admission::Full(1));
+    assert_eq!(admission_at(&queue, 9, 1), Admission::Full(1));
     assert_eq!(
-        press_at(&queue, 9, SHIPPED_LIMIT, RecordingState::Transcribing, 1),
+        press_at(&queue, 9, 1, RecordingState::Transcribing, 1),
         Press::Full(1)
     );
     assert_eq!(
@@ -155,6 +155,24 @@ fn the_shipped_limit_refuses_a_start_while_one_take_is_transcribing() {
         ),
         Press::StillFinishing
     );
+}
+
+/// Frame 12: at the shipped limit the fifth unfinished take refuses a start
+/// with "Wait for one to finish", never the still-finishing press.
+#[test]
+fn the_shipped_limit_takes_five_and_then_says_wait_for_one_to_finish() {
+    let mut queue = Queue::default();
+    for generation in 1..=4 {
+        queue.takes.insert(generation, record(Phase::Waiting, 9));
+    }
+    assert_eq!(admission_at(&queue, 9, SHIPPED_LIMIT), Admission::Open);
+    queue.takes.insert(5, record(Phase::Transcribing, 9));
+    assert_eq!(admission_at(&queue, 9, SHIPPED_LIMIT), Admission::Full(5));
+    assert_eq!(
+        refusal(SHIPPED_LIMIT, 5),
+        crate::outcome::Ignored::QueueFull { unfinished: 5 }
+    );
+    assert_eq!(refusal(1, 1), crate::outcome::Ignored::StillFinishing);
 }
 
 #[test]

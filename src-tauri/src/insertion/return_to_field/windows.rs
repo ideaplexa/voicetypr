@@ -1,0 +1,188 @@
+//! The captured field through UI Automation. The element is kept across
+//! threads, so the process keeps a multithreaded apartment alive for it.
+//! There is no straight write on Windows: a return always moves focus.
+use super::{FieldNow, Write};
+use std::sync::OnceLock;
+use std::thread;
+use std::time::Duration;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoIncrementMTAUsage, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+    COINIT_MULTITHREADED,
+};
+use windows::Win32::UI::Accessibility::{CUIAutomation8, IUIAutomation2, IUIAutomationElement};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
+    VK_MENU,
+};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindow, SetForegroundWindow};
+
+/// UIA's own IPC limit for each call to another app (a hung app).
+const TIMEOUT_MS: u32 = 250;
+
+struct Automation(IUIAutomation2);
+// SAFETY: created in the MTA, which this process keeps alive for good; MTA
+// objects may be called from any thread in it.
+unsafe impl Send for Automation {}
+// SAFETY: as above.
+unsafe impl Sync for Automation {}
+
+/// A focused element and the top-level window it was in.
+pub(super) struct Element {
+    element: IUIAutomationElement,
+    window: isize,
+}
+// SAFETY: as for Automation.
+unsafe impl Send for Element {}
+// SAFETY: as for Automation.
+unsafe impl Sync for Element {}
+
+struct Apartment;
+impl Apartment {
+    fn enter() -> Option<Self> {
+        // SAFETY: paired with CoUninitialize in drop on this same thread.
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()? };
+        Some(Self)
+    }
+}
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        // SAFETY: paired with a successful CoInitializeEx on this thread.
+        unsafe { CoUninitialize() };
+    }
+}
+
+fn automation() -> Option<&'static IUIAutomation2> {
+    static AUTOMATION: OnceLock<Option<Automation>> = OnceLock::new();
+    AUTOMATION
+        .get_or_init(|| {
+            // SAFETY: the usage cookie is never released, so the MTA outlives
+            // every element kept; the caller is inside an MTA apartment.
+            unsafe {
+                CoIncrementMTAUsage().ok()?;
+                let automation: IUIAutomation2 =
+                    CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
+                automation.SetConnectionTimeout(TIMEOUT_MS).ok()?;
+                automation.SetTransactionTimeout(TIMEOUT_MS).ok()?;
+                Some(Automation(automation))
+            }
+        })
+        .as_ref()
+        .map(|automation| &automation.0)
+}
+
+/// The focused element, and whether it is a password field (or its
+/// protection cannot be read, which counts as one).
+pub(super) fn focused() -> Option<(Element, bool)> {
+    let _apartment = Apartment::enter()?;
+    let automation = automation()?;
+    // SAFETY: UIA calls inside an MTA apartment.
+    unsafe {
+        let element = automation.GetFocusedElement().ok()?;
+        let secure = element
+            .CurrentIsPassword()
+            .map(|secure| secure.as_bool())
+            .unwrap_or(true);
+        let window = GetForegroundWindow().0 as isize;
+        Some((Element { element, window }, secure))
+    }
+}
+
+fn is_focused(element: &Element) -> Option<bool> {
+    let _apartment = Apartment::enter()?;
+    let automation = automation()?;
+    // SAFETY: UIA calls inside an MTA apartment.
+    unsafe {
+        let focused = automation.GetFocusedElement().ok()?;
+        Some(
+            automation
+                .CompareElements(&element.element, &focused)
+                .ok()?
+                .as_bool(),
+        )
+    }
+}
+
+pub(super) fn state(element: &Element) -> FieldNow {
+    let Some(_apartment) = Apartment::enter() else {
+        return FieldNow::Unknown;
+    };
+    // SAFETY: UIA call inside an MTA apartment; a closed element errors.
+    if unsafe { element.element.CurrentProcessId() }.is_err() {
+        return FieldNow::Gone;
+    }
+    // SAFETY: as above. Protection that cannot be read counts as a password field.
+    if unsafe { element.element.CurrentIsPassword() }
+        .map(|secure| secure.as_bool())
+        .unwrap_or(true)
+    {
+        return FieldNow::Secure;
+    }
+    match is_focused(element) {
+        Some(true) => FieldNow::Focused,
+        Some(false) => FieldNow::Elsewhere,
+        None => FieldNow::Unknown,
+    }
+}
+
+pub(super) fn write(_: &Element, _: &str, _: &dyn Fn() -> bool, _: &dyn Fn()) -> Write {
+    Write::NotTried
+}
+
+fn alt(up: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_MENU,
+                wScan: 0,
+                dwFlags: if up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    KEYBD_EVENT_FLAGS(0)
+                },
+                time: 0,
+                dwExtraInfo: keytrigger::INJECTED_SIGNATURE,
+            },
+        },
+    }
+}
+
+/// Focus the field (R2: UIA SetFocus), else bring its window forward with an
+/// Alt press around SetForegroundWindow and focus it again (R1b). Accepted
+/// only when the focused element reads back as this one; an elevated app
+/// refuses both and the take is held.
+pub(super) fn focus(element: &Element) -> bool {
+    let Some(_apartment) = Apartment::enter() else {
+        return false;
+    };
+    let window = HWND(element.window as *mut core::ffi::c_void);
+    // SAFETY: IsWindow only reads whether the handle names a live window.
+    if !unsafe { IsWindow(Some(window)) }.as_bool() {
+        return false;
+    }
+    // SAFETY: UIA call inside an MTA apartment.
+    let _ = unsafe { element.element.SetFocus() };
+    if read_back(element, 3) {
+        return true;
+    }
+    let size = std::mem::size_of::<INPUT>() as i32;
+    // SAFETY: valid INPUT values of the stated size; the window was checked.
+    unsafe {
+        SendInput(&[alt(false)], size);
+        let _ = SetForegroundWindow(window);
+        SendInput(&[alt(true)], size);
+        let _ = element.element.SetFocus();
+    }
+    read_back(element, 10)
+}
+
+fn read_back(element: &Element, tries: u32) -> bool {
+    for _ in 0..tries {
+        if is_focused(element) == Some(true) {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(30));
+    }
+    false
+}

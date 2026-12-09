@@ -31,6 +31,17 @@ pub(crate) fn prepare(text: String) -> String {
     }
 }
 
+/// The text with the space [`prepare`] would add after `previous`, for a
+/// field that is not the focused one.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn after(previous: Option<char>, text: String) -> String {
+    if starts_word(&text) && needs_leading_space(previous, &text) {
+        format!(" {text}")
+    } else {
+        text
+    }
+}
+
 fn starts_word(text: &str) -> bool {
     // Apostrophes can open a quotation or continue the preceding word.
     if text.starts_with(['\'', '’']) {

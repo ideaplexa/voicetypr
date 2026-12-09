@@ -1,0 +1,197 @@
+//! Returning an older take to its field, each rule as a user would see it fail.
+use super::*;
+use crate::ai::prompts::EnhancementPreset;
+use crate::insertion::send::SendRequest;
+use crate::writing::{AppFormattingRule, ContextHint};
+
+const IN_FRONT: Verdict = Verdict::Paste;
+const NOT_IN_FRONT: Verdict = Verdict::Hold(HeldReason::NotInFront);
+const CLOSED: Verdict = Verdict::Hold(HeldReason::WindowClosed);
+
+#[test]
+fn an_older_take_whose_field_is_still_focused_pastes_as_today() {
+    assert_eq!(route(IN_FRONT, FieldNow::Focused), Route::Paste);
+    // Its field cannot be read: the window check decides, exactly as before.
+    assert_eq!(route(IN_FRONT, FieldNow::Unknown), Route::Paste);
+    assert_eq!(
+        route(NOT_IN_FRONT, FieldNow::Unknown),
+        Route::Hold(HeldReason::NotInFront)
+    );
+}
+
+#[test]
+fn an_older_take_whose_field_lost_focus_goes_back_to_it() {
+    assert_eq!(route(NOT_IN_FRONT, FieldNow::Elsewhere), Route::Return);
+    // Same window, another field clicked: still its own field.
+    assert_eq!(route(IN_FRONT, FieldNow::Elsewhere), Route::Return);
+}
+
+#[test]
+fn a_closed_window_or_a_field_that_is_gone_holds_the_text_on_the_existing_card() {
+    for field in [
+        FieldNow::Unknown,
+        FieldNow::Focused,
+        FieldNow::Elsewhere,
+        FieldNow::Gone,
+        FieldNow::Secure,
+    ] {
+        assert_eq!(
+            route(CLOSED, field),
+            Route::Hold(HeldReason::WindowClosed),
+            "{field:?}"
+        );
+    }
+    for window in [IN_FRONT, NOT_IN_FRONT] {
+        assert_eq!(
+            route(window, FieldNow::Gone),
+            Route::Hold(HeldReason::NotInFront)
+        );
+    }
+}
+
+/// Captain's ruling: a password field is never written to and never returned
+/// to, even while it is focused; the take is held.
+#[test]
+fn a_password_field_is_never_written_to_or_returned_to() {
+    let secure = field_now(true, || panic!("a password field is not read again"));
+    assert_eq!(secure, FieldNow::Secure);
+    for window in [IN_FRONT, NOT_IN_FRONT] {
+        assert_eq!(
+            route(window, secure),
+            Route::Hold(HeldReason::NotInFront),
+            "{window:?}"
+        );
+    }
+    assert_eq!(
+        field_now(false, || FieldNow::Elsewhere),
+        FieldNow::Elsewhere
+    );
+}
+
+#[test]
+fn a_write_counts_only_when_the_field_moved_by_exactly_the_text() {
+    let caret = |start| Some((start, 0));
+    let before = Snapshot {
+        length: Some(10),
+        selection: caret(4),
+    };
+    // "Hi 😀" is 5 UTF-16 units.
+    let inserted = "Hi 😀".encode_utf16().count() as isize;
+    assert_eq!(inserted, 5);
+    let after = Snapshot {
+        length: Some(15),
+        selection: caret(9),
+    };
+    assert!(confirmed(before, after, inserted));
+    // Either the length or the caret alone is enough.
+    let length_only = Snapshot {
+        length: Some(15),
+        selection: None,
+    };
+    assert!(confirmed(before, length_only, inserted));
+    let caret_only = Snapshot {
+        length: None,
+        selection: caret(9),
+    };
+    assert!(confirmed(before, caret_only, inserted));
+    // The app ignored it.
+    assert!(!confirmed(before, before, inserted));
+    // A selection is replaced: 3 selected units out, 5 in.
+    let selected = Snapshot {
+        length: Some(10),
+        selection: Some((4, 3)),
+    };
+    let replaced = Snapshot {
+        length: Some(12),
+        selection: caret(9),
+    };
+    assert!(confirmed(selected, replaced, inserted));
+    assert!(!confirmed(
+        selected,
+        Snapshot {
+            length: Some(15),
+            selection: None
+        },
+        inserted
+    ));
+    // Nothing readable, or nothing written, is never a confirmation.
+    assert!(!confirmed(
+        Snapshot::default(),
+        Snapshot::default(),
+        inserted
+    ));
+    assert!(!confirmed(before, before, 0));
+}
+
+#[test]
+fn focus_moves_only_after_a_second_with_the_mic_off_and_no_typing() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let mut quiet = Quiet::new(start, 7);
+    assert!(!quiet.observe(at(500), 7, false));
+    // A key at 0.8 s starts the second again.
+    assert!(!quiet.observe(at(800), 8, false));
+    assert!(!quiet.observe(at(1_500), 8, false));
+    // The mic on starts it again too.
+    assert!(!quiet.observe(at(1_700), 8, true));
+    assert!(!quiet.observe(at(2_600), 8, false));
+    assert!(quiet.observe(at(2_700), 8, false));
+}
+
+#[test]
+fn focus_goes_back_unless_the_user_typed_or_moved_on() {
+    // Returned, pasted, nothing typed, still on the field: back to the user.
+    assert!(gives_back(3, 3, true, true));
+    // A key since the return: the user is working where they are.
+    assert!(!gives_back(3, 4, true, true));
+    // They clicked away from the returned field.
+    assert!(!gives_back(3, 3, true, false));
+    // A return that never reached the field still undoes its raise.
+    assert!(gives_back(3, 3, false, false));
+    assert!(!gives_back(3, 4, false, false));
+}
+
+/// Captain's ruling: an older take written straight into its field does not
+/// press Enter, and its Enter cannot fire on a later paste either.
+#[test]
+fn a_take_written_into_its_field_never_presses_enter() {
+    let generation = 88_801;
+    let app = ContextHint {
+        app_name: Some("Claude".into()),
+        ..ContextHint::default()
+    };
+    let enter = AppFormattingRule {
+        app_name: "Claude".into(),
+        preset: EnhancementPreset::Message,
+        enabled: true,
+        press_enter: true,
+    };
+    crate::insertion::send::pin_take(generation, &app, vec![enter]);
+    crate::insertion::send::mark_send_take(generation);
+    after_write(generation);
+    assert_eq!(
+        crate::insertion::send::for_take(generation),
+        SendRequest::Never
+    );
+}
+
+/// One test, so no other test's return is in progress while it runs.
+#[test]
+fn a_new_take_captures_only_after_a_return_gives_focus_back() {
+    let gate = Gate::close();
+    let capture = std::thread::spawn(|| {
+        let started = Instant::now();
+        let (_, window) = capture_within(Duration::from_secs(2), || Some(started.elapsed()));
+        window
+    });
+    std::thread::sleep(Duration::from_millis(150));
+    drop(gate);
+    let read_at = capture.join().unwrap().expect("read once the return ended");
+    assert!(read_at >= Duration::from_millis(100), "{read_at:?}");
+
+    // A return that outlasts the wait leaves nothing captured, never its field.
+    let gate = Gate::close();
+    let (field, window) = capture_within(Duration::from_millis(50), || Some(()));
+    assert!(field.is_none() && window.is_none());
+    drop(gate);
+}
