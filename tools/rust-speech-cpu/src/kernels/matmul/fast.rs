@@ -1,6 +1,6 @@
 use super::{area, finite, validate_output, Backend, Error, F32Weights};
 
-const TILE_M: usize = 6;
+pub(crate) const TILE_M: usize = 6;
 const TILE_N: usize = 16;
 const BLOCK_K: usize = 256;
 

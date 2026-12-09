@@ -6,6 +6,7 @@ use rayon::prelude::*;
 use std::{cell::RefCell, mem::size_of, thread};
 
 const AFFINE_TILE: usize = matmul::affine::TILE_M;
+const GEMM_TILE: usize = matmul::fast::TILE_M;
 const QUERY_TILE: usize = super::fast_attention::QUERY_TILE;
 const LINE_FLOATS: usize = 16;
 const MAX_SCRATCH_BUFFERS: usize = 12;
@@ -442,12 +443,11 @@ impl Team<'_> {
         k: usize,
     ) -> Result<Vec<matmul::affine::AffineActivations>, Error> {
         let m = input.len() / k;
-        let block = row_block(m, AFFINE_TILE);
         Ok(matmul::affine::quantize_shared_chunks(
             input,
             m,
             k,
-            block,
+            AFFINE_TILE,
             self.model.options.backend,
         )?)
     }
@@ -478,7 +478,7 @@ impl Team<'_> {
         match &tensor.data {
             TensorData::F32(weights) => {
                 matmul::fast::prepare(weights, n, k)?;
-                let block = row_block(m, 6);
+                let block = GEMM_TILE;
                 input
                     .par_chunks(block * k)
                     .zip(output.as_mut().par_chunks_mut(block * n))
@@ -487,7 +487,7 @@ impl Team<'_> {
                     })?;
             }
             TensorData::RowQ8(weights) => {
-                let block = row_block(m, AFFINE_TILE);
+                let block = AFFINE_TILE;
                 if let Some(fixture) = &self.model.affine_fixture {
                     let weight = fixture.weight(&name).ok_or(Error::Weights)?;
                     if weight.rows() != n || weight.cols() != k {
@@ -565,7 +565,7 @@ impl Team<'_> {
             && self.model.options.precision
                 == super::Precision::RowQ8WeightsAndActivationsExperimental
         {
-            let block = row_block(frames, AFFINE_TILE) * WIDTH;
+            let block = AFFINE_TILE * WIDTH;
             let parts = input
                 .par_chunks(block)
                 .map(|x| matmul::quantize_rows(x, x.len() / WIDTH, WIDTH))
