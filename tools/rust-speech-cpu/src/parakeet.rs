@@ -626,7 +626,7 @@ impl Model {
                         .checked_mul(shape.frequency)
                         .ok_or(Error::Shape)?;
                     let mut out = vec![0.0; x.len()];
-                    matmul::fast::linear(
+                    match matmul::fast::linear(
                         &x,
                         rows,
                         weights,
@@ -635,8 +635,13 @@ impl Model {
                         Some(bias),
                         &mut out,
                         self.options.backend,
-                    )?;
-                    out
+                    ) {
+                        Ok(()) => out,
+                        Err(matmul::Error::NonFinite) => {
+                            ops::conv2d(&x, shape, weights, Some(bias), 256, config)?
+                        }
+                        Err(error) => return Err(error.into()),
+                    }
                 } else {
                     ops::conv2d(&x, shape, weights, Some(bias), 256, config)?
                 }

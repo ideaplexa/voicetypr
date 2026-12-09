@@ -119,6 +119,9 @@ mod tests {
                 f32::from_bits(x.to_bits() + lane as u32 - 4)
             }));
         }
+        check(std::array::from_fn(|lane| {
+            f32::from_bits((-20.0_f32).to_bits() + lane as u32 - 4)
+        }));
         errors.report_elementwise("exp");
     }
 
@@ -204,6 +207,28 @@ mod tests {
                 }
             }
         }
+        let neighbors = |value: f32| {
+            std::array::from_fn::<_, 8, _>(|lane| f32::from_bits(value.to_bits() + lane as u32 - 4))
+        };
+        for pivot in [-20.0, 20.0, f32::EPSILON / 4.0, -f32::EPSILON / 4.0] {
+            let input = neighbors(pivot);
+            let mut actual = input;
+            fast.silu_in_place(&mut actual);
+            silu.elementwise(&actual, &input.map(reference::silu), 0.1, 8);
+            actual = input;
+            fast.sigmoid_in_place(&mut actual);
+            sigmoid.elementwise(&actual, &input.map(reference::sigmoid), 0.1, 8);
+        }
+        let near_glu: Vec<_> = neighbors(32.0)
+            .into_iter()
+            .chain(neighbors(-20.0))
+            .collect();
+        glu.elementwise(
+            &fast.glu(&near_glu, 16).unwrap(),
+            &reference::glu(&near_glu, 16).unwrap(),
+            0.1,
+            16,
+        );
         let mut extreme_glu = [0.0; 34];
         extreme_glu[..17].copy_from_slice(&[f32::MAX; 17]);
         extreme_glu[0] = -0.0;
