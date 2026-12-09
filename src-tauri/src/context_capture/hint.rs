@@ -8,13 +8,39 @@ impl Drop for Lease {
         BUSY.store(false, Ordering::Release);
     }
 }
+/// The app a starting take belongs to: read at the press, unless focus is
+/// away at an older take's field (a return in progress, MOI-1486), when it is
+/// read only once focus has been given back to the user.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+enum AtStart<T> {
+    Read(T),
+    AfterReturn,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn at_start<T>(read: impl FnOnce() -> T) -> AtStart<T> {
+    crate::insertion::return_to_field::unless_returning(read)
+        .map_or(AtStart::AfterReturn, AtStart::Read)
+}
+
+/// Off the start path. None if a return outlasts the wait: nothing is pinned.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn resolve<T>(start: AtStart<T>, read: impl FnOnce() -> T) -> Option<T> {
+    match start {
+        AtStart::Read(value) => Some(value),
+        AtStart::AfterReturn => crate::insertion::return_to_field::after_returns(read),
+    }
+}
+
 pub(super) fn spawn(app: &AppHandle, generation: u64) {
     // This local NSWorkspace property is not AX IPC. The expensive hint lookup
     // runs below, after the island has already been scheduled.
     #[cfg(target_os = "macos")]
-    let Some(pid) = frontmost_pid() else {
-        return;
+    let pid = match at_start(frontmost_pid) {
+        AtStart::Read(None) => return,
+        pid => pid,
     };
+
     if BUSY
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
@@ -32,9 +58,14 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
         let enter_rules = crate::insertion::send::rules_now(&app);
         let note_at_start = crate::insertion::agent_note::at_start(&app);
         #[cfg(target_os = "macos")]
-        let hint = hint_for_process(pid);
+        let hint = resolve(pid, frontmost_pid)
+            .flatten()
+            .and_then(hint_for_process);
         #[cfg(not(target_os = "macos"))]
-        let hint = crate::writing::capture_active_app_context();
+        let hint = crate::insertion::return_to_field::after_returns(
+            crate::writing::capture_active_app_context,
+        )
+        .flatten();
         let state = app.state::<crate::state::AppState>();
         state.pending_start.with_active(&state, generation, || {
             if let Some(hint) = hint {
@@ -91,4 +122,36 @@ fn hint_for_process(pid: i32) -> Option<crate::writing::ContextHint> {
             ..Default::default()
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicI32;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// MOI-1486: a start pressed while focus is away at an older take's field
+    /// takes the app the user is given back to, never the older take's app.
+    #[test]
+    fn a_start_during_a_return_never_takes_the_older_takes_app() {
+        const USERS_APP: i32 = 1;
+        const OLDER_TAKES_APP: i32 = 2;
+        let front = Arc::new(AtomicI32::new(OLDER_TAKES_APP));
+        let returning = crate::insertion::return_to_field::return_in_progress();
+        let read = {
+            let front = front.clone();
+            move || front.load(Ordering::SeqCst)
+        };
+        let start = at_start(read.clone());
+        assert!(
+            matches!(start, AtStart::AfterReturn),
+            "read at the press while the older take's app is in front"
+        );
+        let pinned = std::thread::spawn(move || resolve(start, read));
+        std::thread::sleep(Duration::from_millis(100));
+        front.store(USERS_APP, Ordering::SeqCst);
+        drop(returning);
+        assert_eq!(pinned.join().unwrap(), Some(USERS_APP));
+    }
 }

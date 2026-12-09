@@ -44,8 +44,9 @@ mod platform {
 
 /// No typing for this long counts as a gap.
 const QUIET: Duration = Duration::from_secs(1);
-/// A take waits at most this long for a gap, then its text is held.
-const GAP_DEADLINE: Duration = Duration::from_secs(30);
+/// A take waits at most this long, over every retry, for a gap; then its
+/// text is held. Every later take waits behind it, so it stays short.
+const GAP_DEADLINE: Duration = Duration::from_secs(10);
 const GAP_RECHECK: Duration = Duration::from_millis(100);
 /// A new take's capture waits at most this long for a return to finish.
 const CAPTURE_WAIT: Duration = Duration::from_secs(5);
@@ -179,16 +180,39 @@ fn capture_within<W>(
     at_most: Duration,
     window: impl FnOnce() -> Option<W>,
 ) -> (Option<Field>, Option<W>) {
+    // A return cannot begin until both are read.
+    after_returns_within(at_most, || {
+        let field = platform::focused().map(|(element, secure)| Field { element, secure });
+        (field, window())
+    })
+    .unwrap_or((None, None))
+}
+
+/// `read` now, unless focus is away at an older take's field: a return
+/// cannot begin while it reads. None while a return is in progress.
+pub(crate) fn unless_returning<T>(read: impl FnOnce() -> T) -> Option<T> {
+    let returns = RETURNS.lock().unwrap_or_else(|e| e.into_inner());
+    (*returns == 0).then(read)
+}
+
+/// `read` once focus has been given back from any return in progress; None
+/// if a return outlasts the wait.
+pub(crate) fn after_returns<T>(read: impl FnOnce() -> T) -> Option<T> {
+    after_returns_within(CAPTURE_WAIT, read)
+}
+
+fn after_returns_within<T>(at_most: Duration, read: impl FnOnce() -> T) -> Option<T> {
     let returns = RETURNS.lock().unwrap_or_else(|e| e.into_inner());
     let (returns, _) = OPENED
         .wait_timeout_while(returns, at_most, |returns| *returns > 0)
         .unwrap_or_else(|e| e.into_inner());
-    if *returns > 0 {
-        return (None, None);
-    }
-    // A return cannot begin until both are read.
-    let field = platform::focused().map(|(element, secure)| Field { element, secure });
-    (field, window())
+    (*returns == 0).then(read)
+}
+
+/// A return in progress until the value is dropped.
+#[cfg(test)]
+pub(crate) fn return_in_progress() -> impl Send {
+    Gate::close()
 }
 
 /// Decide, and if needed return to, an older take's field. `held` is the
