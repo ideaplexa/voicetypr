@@ -5,6 +5,13 @@ use std::io::Read;
 use std::sync::OnceLock;
 use tauri::Manager;
 
+/// Startup keeps this many daily logs, today's included.
+pub(crate) const LOG_RETENTION_DAYS: u32 = 7;
+
+fn is_expired(file_date: NaiveDate, today: NaiveDate, days_to_keep: u32) -> bool {
+    file_date <= today - chrono::Duration::days(days_to_keep as i64)
+}
+
 #[tauri::command]
 pub async fn clear_old_logs(app: tauri::AppHandle, days_to_keep: u32) -> Result<u32, String> {
     let log_dir = app
@@ -16,7 +23,7 @@ pub async fn clear_old_logs(app: tauri::AppHandle, days_to_keep: u32) -> Result<
         return Ok(0);
     }
 
-    let cutoff_date = Local::now().date_naive() - chrono::Duration::days(days_to_keep as i64);
+    let today = Local::now().date_naive();
     let mut deleted_count = 0;
 
     let entries =
@@ -34,11 +41,10 @@ pub async fn clear_old_logs(app: tauri::AppHandle, days_to_keep: u32) -> Result<
                 .to_string();
 
             if let Some(file_date) = voicetypr_log_date(&file_name) {
-                if file_date < cutoff_date {
+                if is_expired(file_date, today, days_to_keep) {
                     fs::remove_file(&path)
                         .map_err(|e| format!("Failed to delete log file: {}", e))?;
                     deleted_count += 1;
-                    log::info!("Deleted old log file: {}", file_name);
                 }
             }
         }
@@ -360,4 +366,22 @@ pub async fn get_latest_log_for_bug_report(
         status_note: String::new(),
         debug_ring,
     })
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::{is_expired, LOG_RETENTION_DAYS};
+    use chrono::NaiveDate;
+
+    #[test]
+    fn startup_keeps_seven_daily_logs_including_today() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
+        let day = |d| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+        let kept = (1..=9)
+            .filter(|&d| !is_expired(day(d), today, LOG_RETENTION_DAYS))
+            .count();
+        assert_eq!(kept, 7);
+        assert!(!is_expired(day(3), today, LOG_RETENTION_DAYS));
+        assert!(is_expired(day(2), today, LOG_RETENTION_DAYS));
+    }
 }
