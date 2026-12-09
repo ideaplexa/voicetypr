@@ -1,0 +1,23 @@
+{
+  "artifact_revision": "19e1fa90618826b2c669585e7176ed130631de23",
+  "runtime_commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
+  "prompt_sha256": "cf092f4027d6c349a0c57f449491317d0b4366aac671faa79c37b68a0e7c77e5",
+  "source": null,
+  "files": [
+    {
+      "name": "r3-q8.gguf",
+      "size": 379220512,
+      "sha256": "19e1fa90618826b2c669585e7176ed130631de23c533e0f221449b2e4171a88d"
+    },
+    {
+      "name": "LICENSE",
+      "size": 10574,
+      "sha256": "4d28ca14dedc0b3d0fcc2b3339f0e79931faa33874f3d24f522183a8fc70068c"
+    },
+    {
+      "name": "MODIFIED-WEIGHTS.txt",
+      "size": 2821,
+      "sha256": "e036a932e9d1350bac90d8160e9d9d5a63b650611fd57bdce21e9889be1ed825"
+    }
+  ]
+}

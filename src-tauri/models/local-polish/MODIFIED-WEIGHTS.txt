@@ -1,0 +1,63 @@
+MODIFIED WEIGHTS - IDEAPLEXA R3 DERIVATIVE
+
+r3-q8.gguf is a modified, fine-tuned, adapter-fused and Q8_0-quantized
+derivative. It is NOT the original, unmodified Liquid AI model.
+IdeaPlexa prepared this derivative; no upstream endorsement is implied.
+
+UPSTREAM AND LICENSE
+Model: LiquidAI/LFM2.5-350M
+Upstream repository: https://huggingface.co/LiquidAI/LFM2.5-350M
+Upstream snapshot: 9921cd4d82c0e3986887aa4b376f9446729ef8a3
+Licensor: Liquid AI, Inc.
+License: LFM Open License v1.0 (lfm1.0), included unchanged as LICENSE.
+LICENSE SHA-256:
+4d28ca14dedc0b3d0fcc2b3339f0e79931faa33874f3d24f522183a8fc70068c
+The upstream README identifies its license as:
+  license: other
+  license_name: lfm1.0
+  license_link: LICENSE
+The upstream README identifies the base model as:
+  base_model: LiquidAI/LFM2.5-350M-Base
+Upstream README citations (preserved verbatim):
+@article{liquidAI2026350M,
+  author = {Liquid AI},
+  title = {LFM2.5-350M: No Size Left Behind},
+  journal = {Liquid AI Blog},
+  year = {2026},
+  note = {www.liquid.ai/blog/lfm2-5-350m-no-size-left-behind},
+}
+@article{liquidai2025lfm2,
+  title={LFM2 Technical Report},
+  author={Liquid AI},
+  journal={arXiv preprint arXiv:2511.23404},
+  year={2025}
+}
+No separate NOTICE file is present in the specified local upstream snapshot.
+All terms, disclaimers, redistribution conditions and commercial-use limits
+in LICENSE continue to apply. This notice does not replace or amend LICENSE.
+Commercial use is subject to the license's annual-revenue threshold; this is
+not an unrestricted commercial license.
+
+DERIVATION
+The R3 fine-tuned adapter was fused into the upstream model using MLX-LM.
+R3 adapter SHA-256:
+580cfdffa74feacb4b11d32ee9429b3c1d3562d768e5e71467c4170bbaafa7f2
+The fused model was exported to Hugging Face tensor layout, converted to
+GGUF BF16, then quantized to Q8_0 using llama.cpp b12359, upstream commit
+b1b770d90d94cad9e9ea5b993bdbc383a522fb28.
+Recorded conversion dependencies: torch 2.11.0, transformers 5.15.1,
+and the gguf-py source accompanying that llama.cpp commit.
+Qualified pre-packaging Q8 GGUF SHA-256:
+fae24ad0cdfc0c2f7e82ac6679f4f4cc4df97c6545fa50d195c8e2740a1f7a5a
+
+PACKAGING MODIFICATION - 2026-12-09
+This distribution adds human-readable general.description, general.finetune
+and general.license metadata to identify the modified derivative in the
+GGUF itself. All pre-existing metadata and tensor-directory bytes are
+preserved. The aligned tensor-data payload is copied byte-for-byte; no
+tensor, tokenizer, chat template, runtime configuration or prompt is changed
+by this packaging step. The file hash changes because metadata was added.
+SHA256SUMS records the distributed file hashes.
+
+Prepared offline for a future IdeaPlexa Hugging Face repository. No target
+repository name or publication commit has been assigned by this notice.
