@@ -164,7 +164,12 @@ pub(crate) fn changed(app: &tauri::AppHandle, state: keytrigger::SecureInputStat
     let app_state = app.state::<crate::AppState>();
     let held = clear_holds(&app_state);
     if state.enabled {
-        app_state.take_recording_app_context();
+        // Under the publication lock: a start worker that already passed its
+        // Secure Input check either published before this clear or sees
+        // Secure Input on when it publishes (`context_capture::hint`).
+        app_state
+            .pending_start
+            .serialized(|| app_state.take_recording_app_context());
     }
     let generation = crate::commands::audio::current_recording_generation();
     if interrupt_capture(&app_state, generation, state.enabled, held) {

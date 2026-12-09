@@ -206,6 +206,14 @@ impl StartRequests {
         Some(work())
     }
 
+    /// Runs `work` under the publication lock, so it never lands between a
+    /// `with_active` publication's checks and its effects.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn serialized<T>(&self, work: impl FnOnce() -> T) -> T {
+        let _requests = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        work()
+    }
+
     /// Cleanup may run after interruption, but never against a replacement.
     /// The current take and its phase, read together in the publication lock
     /// so a stop never pairs one take's phase with another take's generation.
