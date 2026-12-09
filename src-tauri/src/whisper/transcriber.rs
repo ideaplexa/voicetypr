@@ -291,6 +291,7 @@ impl Transcriber {
         &self,
         samples_16k: &[f32],
         language: Option<&str>,
+        should_cancel: impl Fn() -> bool + 'static,
     ) -> Result<Vec<crate::whisper::decode_ahead::DecodedSegment>, String> {
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
         params.set_no_context(true);
@@ -310,8 +311,7 @@ impl Transcriber {
             .context
             .create_state()
             .map_err(|e| format!("preview state create failed: {e}"))?;
-        state
-            .full(params, samples_16k)
+        full_with_cancel(&mut state, params, samples_16k, should_cancel)
             .map_err(|e| format!("preview decode failed: {e}"))?;
 
         let mut segments = Vec::new();

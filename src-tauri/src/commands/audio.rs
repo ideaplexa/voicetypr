@@ -119,7 +119,6 @@ struct ParakeetPreviewStreamSink {
     session_id: u64,
     revision: Arc<AtomicU64>,
     gate: Arc<Mutex<StreamSessionGate>>,
-    started: Instant,
 }
 
 impl ParakeetPreviewStreamSink {
@@ -139,32 +138,12 @@ impl StreamTapSink for ParakeetPreviewStreamSink {
         }
     }
 
-    // Preview only (batch is authoritative), so RT frame drops don't matter here.
+    // Preview only: the batch decode is authoritative and the island ignores
+    // stream events once recording has ended, so the stop never waits for a
+    // preview final. Cancelling frees the sidecar for the batch decode at once.
     fn finalize(&mut self, _dropped_frames: u64) -> Option<String> {
-        match tauri::async_runtime::block_on(self.handle.finalize()) {
-            Ok(text) => {
-                log_performance(
-                    "PARAKEET_STREAM_FINAL",
-                    self.started.elapsed().as_millis() as u64,
-                    Some("source=preview"),
-                );
-                self.emit(TranscriptionStreamEvent::Final {
-                    session_id: self.session_id,
-                    revision: self.next_revision(),
-                    text: text.clone(),
-                });
-                Some(text)
-            }
-            Err(error) => {
-                self.emit(TranscriptionStreamEvent::Error {
-                    session_id: self.session_id,
-                    revision: self.next_revision(),
-                    error: error.to_string(),
-                });
-                log::warn!("Parakeet stream finalization failed: {}", error);
-                None
-            }
-        }
+        self.handle.cancel();
+        None
     }
 
     fn cancel(&mut self) {
@@ -366,7 +345,6 @@ fn build_parakeet_stream_sink_factory(
                     session_id: recording_generation,
                     revision,
                     gate,
-                    started,
                 }) as Box<dyn StreamTapSink>)
             }
             Err(error) => {
@@ -403,20 +381,11 @@ impl StreamTapSink for WhisperPreviewStreamSink {
         self.handle.send_chunk(samples);
     }
 
-    // Preview only: the authoritative pasted text stays the batch decode at stop,
-    // so RT frame drops don't matter here.
+    // Preview only, as for Parakeet: the stop never waits for a preview decode in
+    // flight, and cancelling aborts it so the batch decode has the GPU to itself.
     fn finalize(&mut self, _dropped_frames: u64) -> Option<String> {
-        match self.handle.finalize() {
-            Some(text) => {
-                self.emit(TranscriptionStreamEvent::Final {
-                    session_id: self.session_id,
-                    revision: self.next_revision(),
-                    text: text.clone(),
-                });
-                Some(text)
-            }
-            None => None,
-        }
+        self.handle.cancel();
+        None
     }
 
     fn cancel(&mut self) {

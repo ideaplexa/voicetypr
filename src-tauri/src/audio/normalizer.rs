@@ -4,6 +4,7 @@ use crate::audio::resampler::resample_to_16khz;
 use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 use rand::Rng;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const TARGET_RATE: u32 = 16_000;
@@ -45,6 +46,34 @@ fn duration_ms(sample_count: usize) -> u64 {
         .unwrap_or(0)
 }
 
+/// Reads the samples as f32 in [-1, 1]. 16-bit PCM (our recorder's output) is
+/// read as one block and converted in a single pass instead of sample by sample.
+fn read_samples_f32<R: Read>(mut reader: WavReader<R>) -> Result<Vec<f32>, String> {
+    let scale = i16::MAX as f32;
+    let spec = reader.spec();
+    if spec.sample_format != SampleFormat::Int || spec.bits_per_sample != 16 {
+        return reader
+            .samples::<i16>()
+            .map(|sample| sample.map(|s| s as f32 / scale))
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string());
+    }
+    let expected = u64::from(reader.len()) * 2;
+    let mut bytes = Vec::new();
+    reader
+        .into_inner()
+        .take(expected)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if (bytes.len() as u64) < expected {
+        return Err("data chunk is shorter than its header".to_string());
+    }
+    Ok(bytes
+        .chunks_exact(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / scale)
+        .collect())
+}
+
 /// Normalize any WAV (our recorder output) to the local engine contract:
 /// WAV PCM S16LE, mono, 16 kHz, peak-normalized with speech-gated quiet-clip gain and light dither.
 pub fn normalize_to_whisper_wav(input_wav: &Path, out_dir: &Path) -> Result<PathBuf, String> {
@@ -64,8 +93,7 @@ pub fn normalize_to_whisper_wav_with_metrics(
     fs::create_dir_all(out_dir).map_err(|e| format!("Failed to create out_dir: {}", e))?;
 
     // Open source wav (expect our recorder: PCM 16-bit interleaved)
-    let mut reader =
-        WavReader::open(input_wav).map_err(|e| format!("Failed to open WAV: {}", e))?;
+    let reader = WavReader::open(input_wav).map_err(|e| format!("Failed to open WAV: {}", e))?;
     let spec = reader.spec();
 
     if spec.sample_format != SampleFormat::Int || spec.bits_per_sample != 16 {
@@ -81,19 +109,11 @@ pub fn normalize_to_whisper_wav_with_metrics(
     let channels = spec.channels.max(1);
     let sample_rate = spec.sample_rate.max(1);
 
-    // Read samples as i16 → f32 [-1,1]
-    let samples_i16: Vec<i16> = reader
-        .samples::<i16>()
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("Failed to read samples: {}", e))?;
-    if samples_i16.is_empty() {
+    let samples_f32 =
+        read_samples_f32(reader).map_err(|e| format!("Failed to read samples: {}", e))?;
+    if samples_f32.is_empty() {
         return Err("WAV contains no samples".to_string());
     }
-
-    let samples_f32: Vec<f32> = samples_i16
-        .iter()
-        .map(|&s| s as f32 / i16::MAX as f32)
-        .collect();
 
     // If multi-channel, compute per-channel RMS and ignore near-silent channels.
     let mono: Vec<f32> = if channels == 1 {
