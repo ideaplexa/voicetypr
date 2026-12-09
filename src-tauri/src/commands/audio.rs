@@ -989,6 +989,15 @@ pub(crate) fn current_recording_generation() -> u64 {
     current_take().generation()
 }
 
+/// The stop's last check, before transcription, that no newer take began.
+/// A half-done Esc stays armed: the take is still discardable while it transcribes.
+pub(crate) fn stopped_take_is_current(app_state: &AppState, generation: u64) -> bool {
+    app_state
+        .pending_start
+        .with_current(generation, || ())
+        .is_some()
+}
+
 /// True when `captured` belongs to a recording generation that is no longer
 /// current — i.e. a newer recording started while this result was in flight.
 pub(crate) fn recording_generation_is_stale(captured: u64) -> bool {
@@ -5842,28 +5851,10 @@ pub(crate) async fn stop_take(
         DictationCompletionGuard::new(&app, stop_requested, capture_metrics, task_generation).await;
 
     crate::trigger::engine_host::rebuild_engine_bindings_for_generation(&app, task_generation);
-    if app_state
-        .pending_start
-        .with_current(task_generation, || {
-            // Clean up ESC state
-            app_state
-                .esc_pressed_once
-                .store(false, std::sync::atomic::Ordering::SeqCst);
-
-            // Cancel any ESC timeout
-            if let Ok(mut timeout_guard) = app_state.esc_timeout_handle.lock() {
-                if let Some(handle) = timeout_guard.take() {
-                    handle.abort();
-                }
-            }
-        })
-        .is_none()
-    {
+    if !stopped_take_is_current(&app_state, task_generation) {
         finalizer.settled();
         return Ok(String::new());
     }
-
-    log::debug!("Unregistered ESC key and cleaned up state");
 
     if stop_integrity_failure || stop_unfinalized {
         dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Failed;
