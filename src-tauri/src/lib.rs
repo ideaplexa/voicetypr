@@ -23,6 +23,7 @@ mod dictate_cli;
 mod hands_free;
 mod insertion;
 mod license;
+pub mod local_polish;
 mod media;
 mod menu;
 mod observability;
