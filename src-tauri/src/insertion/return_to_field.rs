@@ -89,6 +89,12 @@ const GAP_DEADLINE: Duration = Duration::from_secs(10);
 const GAP_RECHECK: Duration = Duration::from_millis(100);
 /// A new take's capture waits at most this long for a return to finish.
 const CAPTURE_WAIT: Duration = Duration::from_secs(5);
+/// A posted paste is still queued for the field's app when the paste call
+/// returns, and queued keys follow focus: within one app (two windows of one
+/// process) a give-back before the app reads them lands the paste where the
+/// user was. Focus stays on the field this long, the time the clipboard
+/// restore already allows the app to read the paste.
+const PASTE_LANDS: Duration = Duration::from_millis(500);
 
 /// The focused field a take started in.
 pub(crate) struct Field {
@@ -516,17 +522,26 @@ impl Back {
 }
 
 impl GiveBack {
+    /// After the paste: focus goes back once the paste has had time to land.
     pub(crate) async fn finish(mut self) {
-        if let Some(back) = self.0.take() {
-            blocking(move || back.run(true)).await;
-        }
+        let back = self.0.take();
+        blocking(move || {
+            std::thread::sleep(PASTE_LANDS);
+            if let Some(back) = back {
+                back.run(true);
+            }
+        })
+        .await;
     }
 }
 
 impl Drop for GiveBack {
     fn drop(&mut self) {
         if let Some(back) = self.0.take() {
-            tauri::async_runtime::spawn_blocking(move || back.run(true));
+            tauri::async_runtime::spawn_blocking(move || {
+                std::thread::sleep(PASTE_LANDS);
+                back.run(true);
+            });
         }
     }
 }
