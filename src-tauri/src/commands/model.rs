@@ -124,10 +124,10 @@ pub async fn get_active_stream_capabilities(
     })
 }
 
-/// The local model a background preload is loading, if any.
+/// The newest background load of a local model: loading, loaded or failed.
 #[tauri::command]
-pub fn get_loading_model() -> Option<String> {
-    crate::parakeet::preload::loading_model()
+pub fn get_model_load_state() -> Option<crate::parakeet::preload::LoadState> {
+    crate::parakeet::preload::load_state()
 }
 
 #[tauri::command]

@@ -35,7 +35,10 @@ const v3: LocalModelInfo = { ...v2, name: "parakeet-tdt-0.6b-v3", display_name: 
 
 type Handler = (event: { payload: unknown }) => void;
 const handlers = new Map<string, Handler>();
-let backendLoading: string | null = null;
+type LoadState = { seq: number; model: string; phase: "loading" | "loaded" | "failed"; reason?: string };
+let backendState: LoadState | null = null;
+let seq = 0;
+const state = (model: string, phase: LoadState["phase"], reason?: string): LoadState => ({ seq: ++seq, model, phase, reason });
 
 const list = () => within(screen.getByRole("radiogroup", { name: "Local models" }));
 
@@ -59,7 +62,7 @@ function Models() {
       onDelete={vi.fn()}
       onCancelDownload={vi.fn()}
       onSelect={(name) => {
-        backendLoading = name;
+        backendState = state(name, "loading");
         setCurrent(name);
       }}
       refreshModels={vi.fn().mockResolvedValue(undefined)}
@@ -71,7 +74,8 @@ describe("Models while a model loads", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     handlers.clear();
-    backendLoading = null;
+    backendState = null;
+    seq = 0;
     vi.mocked(listen).mockImplementation((event, handler) => {
       handlers.set(event, handler as unknown as Handler);
       return Promise.resolve(vi.fn());
@@ -79,7 +83,7 @@ describe("Models while a model loads", () => {
     vi.mocked(invoke).mockImplementation((command) => {
       if (command === "list_remote_servers" || command === "discover_remote_servers") return Promise.resolve([]);
       if (command === "get_active_remote_server") return Promise.resolve(null);
-      if (command === "get_loading_model") return Promise.resolve(backendLoading);
+      if (command === "get_model_load_state") return Promise.resolve(backendState);
       return Promise.resolve(undefined);
     });
   });
@@ -94,8 +98,7 @@ describe("Models while a model loads", () => {
     expect(list().queryByText("In use")).not.toBeInTheDocument();
     expect(screen.queryByText(/In use:/)).not.toBeInTheDocument();
 
-    backendLoading = null;
-    emit("parakeet-model-warmed", "parakeet-tdt-0.6b-v3");
+    emit("model-load-state", { ...backendState!, phase: "loaded" });
 
     expect(list().queryByText("Loading…")).not.toBeInTheDocument();
     expect(list().getByText("In use")).toBeInTheDocument();
@@ -103,7 +106,7 @@ describe("Models while a model loads", () => {
   });
 
   it("shows a load already running when the tab opens mid-load", async () => {
-    backendLoading = "parakeet-tdt-0.6b-v2";
+    backendState = state("parakeet-tdt-0.6b-v2", "loading");
     render(<Models />);
     expect(await list().findByText("Loading…")).toBeInTheDocument();
     expect(screen.getByText(/Loading Parakeet V2…/)).toBeInTheDocument();
@@ -112,10 +115,11 @@ describe("Models while a model loads", () => {
   it("says why a load failed and does not call the model in use", async () => {
     render(<Models />);
     await list().findByText("In use");
-    emit("parakeet-model-warming", "parakeet-tdt-0.6b-v2");
+    const load = state("parakeet-tdt-0.6b-v2", "loading");
+    emit("model-load-state", load);
     expect(list().getByText("Loading…")).toBeInTheDocument();
 
-    emit("parakeet-model-load-failed", { model: "parakeet-tdt-0.6b-v2", reason: "Failed to load model: no Neural Engine" });
+    emit("model-load-state", { ...load, phase: "failed", reason: "Failed to load model: no Neural Engine" });
 
     const problem = screen.getByRole("alert");
     expect(problem).toHaveTextContent("Couldn't load Parakeet V2");
@@ -123,5 +127,33 @@ describe("Models while a model loads", () => {
     expect(list().getByText("Not loaded")).toBeInTheDocument();
     expect(list().queryByText("In use")).not.toBeInTheDocument();
     expect(screen.getByText(/Not loaded: Parakeet V2/)).toBeInTheDocument();
+  });
+
+  it("keeps the newest load when an older answer arrives late", async () => {
+    render(<Models />);
+    await list().findByText("In use");
+    const older = state("parakeet-tdt-0.6b-v2", "loading");
+    const newer = { ...older, seq: ++seq, phase: "loaded" as const };
+    emit("model-load-state", newer);
+    emit("model-load-state", older);
+    expect(list().queryByText("Loading…")).not.toBeInTheDocument();
+    expect(list().getByText("In use")).toBeInTheDocument();
+  });
+
+  it("calls a model in use again once a later load of it succeeds", async () => {
+    render(<Models />);
+    await list().findByText("In use");
+    emit("model-load-state", state("parakeet-tdt-0.6b-v2", "failed", "Failed to load model"));
+    expect(list().getByText("Not loaded")).toBeInTheDocument();
+    emit("model-load-state", state("parakeet-tdt-0.6b-v2", "loaded"));
+    expect(list().getByText("In use")).toBeInTheDocument();
+  });
+
+  it("does not report a failed load of a model the user has since left", async () => {
+    render(<Models />);
+    await list().findByText("In use");
+    emit("model-load-state", state("parakeet-tdt-0.6b-v3", "failed", "Failed to load model"));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(list().getByText("In use")).toBeInTheDocument();
   });
 });

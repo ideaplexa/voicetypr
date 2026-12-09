@@ -59,7 +59,9 @@ export function ModelsSection({
     load?: boolean;
   } | null>(null);
   const [pendingSelect, setPendingSelect] = useState<string | null>(null);
-  const modelLoading = useModelLoading((model, reason) => setSelectProblem({ model, reason, load: true }));
+  const modelLoading = useModelLoading((model, reason) => {
+    if (model === currentModel) setSelectProblem({ model, reason, load: true });
+  });
   const cloud = useCloudProviders({
     onSelect: select,
     refreshModels,
@@ -192,22 +194,24 @@ export function ModelsSection({
       }}
     />
   );
+  function isLocal(name: string) {
+    return models.some(([key, model]) => key === name && isLocalModel(model));
+  }
   async function select(name: string) {
-    const local = models.some(([key, model]) => key === name && isLocalModel(model));
-    if (local) setPendingSelect(name);
     try {
       await onSelect(name);
-      setSelectProblem(null);
+      setSelectProblem((problem) => (problem?.load && problem.model === name ? problem : null));
     } catch (error) {
       setSelectProblem({ model: name, reason: getErrorMessage(error, "The change wasn't saved.") });
     } finally {
-      if (local) {
+      if (isLocal(name)) {
         await modelLoading.refresh();
-        setPendingSelect(null);
+        setPendingSelect((pending) => (pending === name ? null : pending));
       }
     }
   }
   function selectModel(name: string) {
+    if (isLocal(name)) setPendingSelect(name);
     void remotes.clearActiveRemote().then(() => select(name));
   }
   const selectProblemModel = selectProblem

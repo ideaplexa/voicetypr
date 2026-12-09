@@ -5,6 +5,7 @@ use crate::parakeet::error::ParakeetError;
 use crate::parakeet::ParakeetManager;
 use crate::whisper;
 use crate::whisper::cache::TranscriberCache;
+use serde::Serialize;
 use tauri::async_runtime::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use tauri::{AppHandle, Emitter, Manager};
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -105,50 +106,87 @@ pub(crate) async fn startup_whisper(app_handle: AppHandle, current_model: String
     }
 }
 
-/// The model a background preload (startup or selection) is loading, so a
-/// window opened mid-load can still show it.
-static LOADING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-
-pub(crate) fn loading_model() -> Option<String> {
-    LOADING
-        .lock()
-        .map(|loading| loading.clone())
-        .unwrap_or(None)
+/// The newest background load (startup or selection) of a local model, so a
+/// window opened at any point shows it. `seq` orders loads, even of one model.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct LoadState {
+    seq: u64,
+    model: String,
+    #[serde(flatten)]
+    phase: LoadPhase,
 }
 
-pub(crate) fn begin_load(app: &AppHandle, model_name: &str) {
-    start(model_name);
-    let _ = app.emit("parakeet-model-warming", model_name);
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+enum LoadPhase {
+    Loading,
+    Loaded,
+    Failed { reason: String },
 }
 
-fn start(model_name: &str) {
-    if let Ok(mut loading) = LOADING.lock() {
-        *loading = Some(model_name.to_owned());
+static LOAD_STATE: std::sync::Mutex<Option<LoadState>> = std::sync::Mutex::new(None);
+static LOAD_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn load_state() -> Option<LoadState> {
+    LOAD_STATE.lock().map(|state| state.clone()).unwrap_or(None)
+}
+
+/// Starts a load of `model_name` and returns its sequence number for [`end_load`].
+pub(crate) fn begin_load(app: &AppHandle, model_name: &str) -> u64 {
+    let state = start(model_name);
+    let seq = state.seq;
+    let _ = app.emit("model-load-state", state);
+    seq
+}
+
+/// Ends load `seq`; a newer load that replaced it stays shown.
+pub(crate) fn end_load(app: &AppHandle, seq: u64, failure: Option<&ParakeetError>) {
+    let phase = match failure {
+        None => LoadPhase::Loaded,
+        Some(error) => LoadPhase::Failed {
+            reason: failure_reason(error),
+        },
+    };
+    if let Some(state) = finish(seq, phase) {
+        let _ = app.emit("model-load-state", state);
     }
 }
 
-/// Ends `model_name`'s load; a newer load that replaced it stays shown.
-pub(crate) fn end_load(app: &AppHandle, model_name: &str, failure: Option<&ParakeetError>) {
-    finish(model_name);
-    match failure {
-        None => {
-            let _ = app.emit("parakeet-model-warmed", model_name);
-        }
-        Some(error) => {
-            let _ = app.emit(
-                "parakeet-model-load-failed",
-                serde_json::json!({ "model": model_name, "reason": failure_reason(error) }),
-            );
-        }
+/// A later load of a model whose background load failed (a dictation, a repair)
+/// succeeded, so it is loaded after all.
+pub(crate) fn loaded_after_failure(app: &AppHandle, model_name: &str) {
+    if let Some(state) = recover(model_name) {
+        let _ = app.emit("model-load-state", state);
     }
 }
 
-fn finish(model_name: &str) {
-    if let Ok(mut loading) = LOADING.lock() {
-        if loading.as_deref() == Some(model_name) {
-            *loading = None;
-        }
+fn start(model_name: &str) -> LoadState {
+    let state = LoadState {
+        seq: LOAD_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1,
+        model: model_name.to_owned(),
+        phase: LoadPhase::Loading,
+    };
+    if let Ok(mut current) = LOAD_STATE.lock() {
+        *current = Some(state.clone());
     }
+    state
+}
+
+fn finish(seq: u64, phase: LoadPhase) -> Option<LoadState> {
+    let mut current = LOAD_STATE.lock().ok()?;
+    let state = current.as_mut().filter(|state| state.seq == seq)?;
+    state.phase = phase;
+    Some(state.clone())
+}
+
+fn recover(model_name: &str) -> Option<LoadState> {
+    let mut current = LOAD_STATE.lock().ok()?;
+    let state = current.as_mut().filter(|state| {
+        state.model == model_name && matches!(state.phase, LoadPhase::Failed { .. })
+    })?;
+    state.seq = LOAD_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    state.phase = LoadPhase::Loaded;
+    Some(state.clone())
 }
 
 fn failure_reason(error: &ParakeetError) -> String {
@@ -160,7 +198,7 @@ fn failure_reason(error: &ParakeetError) -> String {
 }
 
 pub(crate) fn selected_in_background(app_clone: AppHandle, model_name: String) {
-    begin_load(&app_clone, &model_name);
+    let seq = begin_load(&app_clone, &model_name);
     tokio::spawn(async move {
         let parakeet_manager = app_clone.state::<ParakeetManager>();
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -196,7 +234,7 @@ pub(crate) fn selected_in_background(app_clone: AppHandle, model_name: String) {
                 crate::utils::ring_log::redact_all_paths(&e.to_string())
             ),
         }
-        end_load(&app_clone, &model_name, load_result.as_ref().err());
+        end_load(&app_clone, seq, load_result.as_ref().err());
     });
 }
 
@@ -259,17 +297,30 @@ pub(crate) async fn recover_downloads(app: &AppHandle) {
 }
 
 #[cfg(test)]
-mod loading_model_tests {
-    use super::{finish, loading_model, start};
+mod load_state_tests {
+    use super::{finish, load_state, recover, start, LoadPhase};
 
+    // One test: the state is process-wide.
     #[test]
-    fn an_older_load_ending_keeps_the_newer_load_shown() {
-        start("parakeet-tdt-0.6b-v3");
-        start("parakeet-tdt-0.6b-v2");
-        finish("parakeet-tdt-0.6b-v3");
-        assert_eq!(loading_model().as_deref(), Some("parakeet-tdt-0.6b-v2"));
-        finish("parakeet-tdt-0.6b-v2");
-        assert_eq!(loading_model(), None);
+    fn the_newest_load_wins_and_a_later_success_clears_a_failure() {
+        let first_a = start("a").seq;
+        let b = start("b").seq;
+        let second_a = start("a").seq;
+        assert_eq!(finish(first_a, LoadPhase::Loaded), None);
+        assert_eq!(finish(b, LoadPhase::Loaded), None);
+        assert_eq!(
+            load_state().map(|state| state.phase),
+            Some(LoadPhase::Loading)
+        );
+
+        let failed = LoadPhase::Failed {
+            reason: "no Neural Engine".into(),
+        };
+        assert!(finish(second_a, failed).is_some());
+        assert_eq!(recover("b"), None);
+        let recovered = recover("a").expect("a later load of a clears its failure");
+        assert_eq!(recovered.phase, LoadPhase::Loaded);
+        assert!(recovered.seq > second_a);
     }
 }
 
