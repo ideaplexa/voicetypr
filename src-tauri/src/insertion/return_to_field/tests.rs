@@ -200,29 +200,75 @@ fn focus_goes_back_unless_the_user_typed_or_moved_on() {
 /// press Enter, and its Enter cannot fire on a later paste either.
 #[test]
 fn a_take_written_into_its_field_never_presses_enter() {
-    let generation = 88_801;
-    let app = ContextHint {
-        app_name: Some("Claude".into()),
-        ..ContextHint::default()
+    let _lifecycle = lifecycle();
+    let started_in_claude = || {
+        let generation = crate::recording::queue::test_take().generation();
+        let app = ContextHint {
+            app_name: Some("Claude".into()),
+            ..ContextHint::default()
+        };
+        let enter = AppFormattingRule {
+            app_name: "Claude".into(),
+            preset: EnhancementPreset::Message,
+            enabled: true,
+            press_enter: true,
+        };
+        crate::recording::queue::set_hint(generation, app);
+        crate::insertion::send::pin_take(generation, vec![enter]);
+        generation
     };
-    let enter = AppFormattingRule {
-        app_name: "Claude".into(),
-        preset: EnhancementPreset::Message,
-        enabled: true,
-        press_enter: true,
-    };
-    crate::insertion::send::pin_take(generation, &app, vec![enter]);
-    crate::insertion::send::mark_send_take(generation);
-    after_write(generation);
+    // Pasted, this take presses Enter.
+    let pasted = started_in_claude();
     assert_eq!(
-        crate::insertion::send::for_take(generation),
+        crate::insertion::send::for_take(pasted),
+        SendRequest::Enter {
+            app_name: "Claude".into()
+        }
+    );
+    // Written straight into its field, it never does.
+    let written = started_in_claude();
+    crate::insertion::send::mark_send_take(written);
+    after_write(written);
+    assert_eq!(
+        crate::insertion::send::for_take(written),
         SendRequest::Never
     );
+}
+
+/// MOI-1486 with #323: a take whose start app was never pinned (the lookup
+/// was busy, or a return outlasted the wait) has no app while a return is in
+/// progress, never the older take's app in front.
+#[test]
+fn a_take_without_a_start_app_never_takes_the_app_in_front_during_a_return() {
+    let _lifecycle = lifecycle();
+    let unpinned = crate::recording::queue::test_take();
+    let older_takes_app = || {
+        Some(ContextHint {
+            app_name: Some("Notes".into()),
+            ..ContextHint::default()
+        })
+    };
+    let returning = return_in_progress();
+    assert_eq!(crate::writing::take_app(unpinned, older_takes_app), None);
+    drop(returning);
+    assert_eq!(
+        crate::writing::take_app(unpinned, older_takes_app),
+        older_takes_app()
+    );
+}
+
+/// Tests that hold a return open share the lock the tests reading the app in
+/// front take, so neither sees the other's return.
+fn lifecycle() -> std::sync::MutexGuard<'static, ()> {
+    crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 /// One test, so no other test's return is in progress while it runs.
 #[test]
 fn a_new_take_captures_only_after_a_return_gives_focus_back() {
+    let _lifecycle = lifecycle();
     let gate = Gate::close();
     let capture = std::thread::spawn(|| {
         let started = Instant::now();

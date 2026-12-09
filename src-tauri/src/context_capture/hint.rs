@@ -137,6 +137,10 @@ mod tests {
     fn a_start_during_a_return_never_takes_the_older_takes_app() {
         const USERS_APP: i32 = 1;
         const OLDER_TAKES_APP: i32 = 2;
+        // A return held open must not be seen by tests reading the app in front.
+        let _lifecycle = crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let front = Arc::new(AtomicI32::new(OLDER_TAKES_APP));
         let returning = crate::insertion::return_to_field::return_in_progress();
         let read = {

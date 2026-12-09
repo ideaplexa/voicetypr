@@ -248,14 +248,17 @@ fn read_pipeline_config_inputs(app: &AppHandle) -> Result<PipelineConfigInputs, 
 /// Which app a take is for: the app pinned on its queue record at start, read
 /// without consuming it. A take whose pin never landed (the lookup was busy or
 /// failed, or Secure Input was on) is for the app in front, where its text
-/// lands. Its stop decision, Polishing state, writing style, Polish and Enter
+/// lands, except while focus is away at an older take's field (a return,
+/// MOI-1486): the app in front is then that take's, so this one has none.
+/// Its stop decision, Polishing state, writing style, Polish and Enter
 /// all ask here, so they cannot disagree; Enter passes no app in front, so it
 /// only ever submits in the app the take started in.
 pub(crate) fn take_app(
     take: TakeId,
     in_front: impl FnOnce() -> Option<ContextHint>,
 ) -> Option<ContextHint> {
-    crate::recording::queue::hint(take.generation()).or_else(in_front)
+    crate::recording::queue::hint(take.generation())
+        .or_else(|| crate::insertion::return_to_field::unless_returning(in_front).flatten())
 }
 
 /// The app a job belongs to: a take's [`take_app`]. A file, CLI or History job
