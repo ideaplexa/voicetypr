@@ -111,22 +111,19 @@ fn pin(take: PinnedTake) {
 }
 
 /// What the take asks for at its own delivery, in the app the take is for
-/// (`writing::take_app`). The pinned rows are used up.
+/// (`writing::take_app`). Enter submits, so it never guesses: a take with no
+/// start app (or whose app Secure Input cleared) asks for none. The pinned rows
+/// are used up.
 pub(crate) fn for_take(generation: u64) -> SendRequest {
-    for_take_with(generation, crate::writing::capture_active_app_context)
-}
-
-pub(crate) fn for_take_with(
-    generation: u64,
-    in_front: impl FnOnce() -> Option<ContextHint>,
-) -> SendRequest {
     let send_take = take_send_mark(generation);
     let rules = {
         let mut pinned = PINNED.lock().unwrap_or_else(|e| e.into_inner());
         let index = pinned.iter().position(|take| take.generation == generation);
         index.map(|index| pinned.remove(index).rules)
     };
-    let app = crate::writing::take_app(crate::recording::take::TakeId::new(generation), in_front);
+    let never_guess = || None;
+    let app =
+        crate::writing::take_app(crate::recording::take::TakeId::new(generation), never_guess);
     decide(app, rules.unwrap_or_default(), send_take)
 }
 
@@ -578,40 +575,35 @@ mod tests {
         generation
     }
 
-    fn not_asked() -> Option<ContextHint> {
-        panic!("a take with a start app must not read the app in front")
-    }
-
     #[test]
     fn a_take_uses_the_app_and_settings_pinned_at_its_start_once() {
         let _lifecycle = lifecycle();
         let claude = started_in("Claude", vec![rule("Claude", true, true)]);
         let slack = started_in("Slack", vec![rule("Claude", true, true)]);
-        assert_eq!(for_take_with(slack, not_asked), SendRequest::Never);
+        assert_eq!(for_take(slack), SendRequest::Never);
         assert_eq!(
-            for_take_with(claude, not_asked),
+            for_take(claude),
             SendRequest::Enter {
                 app_name: "Claude".into()
             }
         );
-        assert_eq!(for_take_with(claude, not_asked), SendRequest::Never);
+        assert_eq!(for_take(claude), SendRequest::Never);
     }
 
     #[test]
-    fn a_take_with_no_start_app_follows_the_app_in_front_and_a_pinned_take_never_does() {
+    fn a_take_whose_start_app_was_cleared_never_sends_in_whatever_is_in_front() {
         let _lifecycle = lifecycle();
-        let unpinned = crate::recording::queue::test_take().generation();
-        pin_take(unpinned, vec![rule("Claude", true, true)]);
+        let claude_rows = || vec![rule("Claude", true, true)];
+        let cleared = started_in("Claude", claude_rows());
+        crate::recording::queue::take_hint(cleared);
+        assert_eq!(for_take(cleared), SendRequest::Never);
+        let shortcut = started_in("Claude", claude_rows());
+        crate::recording::queue::take_hint(shortcut);
+        mark_send_take(shortcut);
         assert_eq!(
-            for_take_with(unpinned, || Some(app("Claude"))),
-            SendRequest::Enter {
-                app_name: "Claude".into()
-            }
+            for_take(shortcut),
+            SendRequest::Refused(SendSkipped::UnknownApp)
         );
-        let unknown = crate::recording::queue::test_take().generation();
-        assert_eq!(for_take_with(unknown, || None), SendRequest::Never);
-        let slack = started_in("Slack", vec![rule("Claude", true, true)]);
-        assert_eq!(for_take_with(slack, not_asked), SendRequest::Never);
     }
 
     fn pinned(name: &str) -> Option<ContextHint> {

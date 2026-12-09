@@ -488,6 +488,9 @@ mod app_context_tests {
     }
     #[test]
     fn clear_before_failed_capture_cannot_reuse_previous_app() {
+        let _lifecycle = crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let state = AppState::new();
         state.set_recording_app_context(ContextHint {
             app_name: Some("Previous".into()),

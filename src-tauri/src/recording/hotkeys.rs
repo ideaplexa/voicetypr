@@ -897,7 +897,7 @@ mod tests {
     mod send_on_stop {
         use super::super::note_queued_stop;
         use crate::insertion::send::{
-            for_take_with, mark_send_take, pin_take, SendRequest, SendSkipped,
+            for_take, mark_send_take, pin_take, SendRequest, SendSkipped,
         };
         use crate::recording::start_source::StartSource::{Hotkey, SendHotkey};
         use crate::writing::ContextHint;
@@ -921,11 +921,6 @@ mod tests {
                 mark_send_take(generation);
             }
             generation
-        }
-
-        /// What the take asks for, with nothing known in front.
-        fn for_take(generation: u64) -> SendRequest {
-            for_take_with(generation, || None)
         }
 
         fn enter(app: &str) -> SendRequest {

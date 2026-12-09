@@ -243,7 +243,8 @@ fn read_pipeline_config_inputs(app: &AppHandle) -> Result<PipelineConfigInputs, 
 /// without consuming it. A take whose pin never landed (the lookup was busy or
 /// failed, or Secure Input was on) is for the app in front, where its text
 /// lands. Its stop decision, Polishing state, writing style, Polish and Enter
-/// all ask here, so they cannot disagree.
+/// all ask here, so they cannot disagree; Enter passes no app in front, so it
+/// only ever submits in the app the take started in.
 pub(crate) fn take_app(
     take: TakeId,
     in_front: impl FnOnce() -> Option<ContextHint>,
