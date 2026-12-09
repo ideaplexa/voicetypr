@@ -196,6 +196,12 @@ pub fn resolve_pipeline_config(
     }
 }
 
+/// Whether Polish (the user's AI switch or built-in Polish) would run on the next transcript.
+pub(crate) fn polish_enabled(app: &AppHandle) -> Result<bool, String> {
+    let state = read_pipeline_config_inputs(app)?.ai_state;
+    Ok(state.stored_ai_enabled || state.builtin_polish)
+}
+
 fn read_pipeline_config_inputs(app: &AppHandle) -> Result<PipelineConfigInputs, String> {
     let store = app.store("settings").map_err(|e| e.to_string())?;
     let ai_enabled = store

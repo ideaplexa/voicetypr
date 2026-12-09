@@ -1,3 +1,5 @@
+mod stop_bench;
+
 use std::env;
 use std::error::Error;
 use std::io::BufRead;
@@ -76,6 +78,9 @@ enum CliCommand {
     /// Replay a WAV through the hidden Parakeet streaming prototype and print timing spans.
     #[command(hide = true, name = "stream-bench")]
     StreamBench(StreamBenchArgs),
+    /// Replay WAVs at real-time pace and time the text after the audio ends.
+    #[command(hide = true, name = "stop-bench")]
+    StopBench(stop_bench::StopBenchArgs),
     /// Remove this installation's folder from the user PATH (run by the Windows
     /// uninstaller). Exits 0 when an entry was removed and 3 when there was none.
     #[command(hide = true, name = "remove-cli-path")]
@@ -102,7 +107,7 @@ impl CliCommand {
             CliCommand::Models(a) => a.json,
             CliCommand::Transcribe(a) => a.json,
             CliCommand::Record(a) => a.json,
-            CliCommand::StreamBench(_) => true,
+            CliCommand::StreamBench(_) | CliCommand::StopBench(_) => true,
             CliCommand::RemoveCliPath | CliCommand::RestoreCliPath => false,
         }
     }
@@ -236,6 +241,7 @@ pub fn maybe_run_from_env_with_context(
                 | "transcribe"
                 | "record"
                 | "stream-bench"
+                | "stop-bench"
                 | "remove-cli-path"
                 | "restore-cli-path"
                 | "polish"
@@ -402,6 +408,7 @@ pub fn maybe_run_from_env_with_context(
                 CliCommand::Transcribe(args) => run_transcribe(&app_handle, args).await?,
                 CliCommand::Record(args) => run_record(&app_handle, args).await?,
                 CliCommand::StreamBench(args) => run_stream_bench(&app_handle, args).await?,
+                CliCommand::StopBench(args) => stop_bench::run(&app_handle, args).await?,
                 CliCommand::RemoveCliPath | CliCommand::RestoreCliPath => {
                     unreachable!("PATH maintenance runs before desktop initialization")
                 }
@@ -740,9 +747,10 @@ fn cli_transcription_gate(
     check: &Result<crate::license::LicenseStatus, String>,
 ) -> Result<(), &'static str> {
     match command {
-        CliCommand::Transcribe(_) | CliCommand::Record(_) | CliCommand::StreamBench(_) => {
-            cli_license_decision(check)
-        }
+        CliCommand::Transcribe(_)
+        | CliCommand::Record(_)
+        | CliCommand::StreamBench(_)
+        | CliCommand::StopBench(_) => cli_license_decision(check),
         _ => Ok(()),
     }
 }

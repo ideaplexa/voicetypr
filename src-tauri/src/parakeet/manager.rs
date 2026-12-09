@@ -1167,6 +1167,35 @@ impl ParakeetManager {
         }
     }
 
+    /// Shadow work: transcribes with `model_name` only when the sidecar is
+    /// running, idle this instant and already holding that model, so it never
+    /// waits, spawns a child or loads a model. `Ok(None)` when it did not run.
+    /// `proceed` is asked again between the two requests.
+    #[cfg(target_os = "macos")]
+    pub async fn transcribe_if_idle(
+        &self,
+        model_name: &str,
+        audio_path: &Path,
+        language: Option<String>,
+        custom_vocabulary: Vec<ParakeetVocabularyTerm>,
+        proceed: impl Fn() -> bool,
+    ) -> Result<Option<ParakeetResponse>, ParakeetError> {
+        let Some(definition) = self.get_model_definition(model_name) else {
+            return Ok(None);
+        };
+        let holds_model = matches!(
+            self.client.send_if_idle(&ParakeetCommand::Status {}).await?,
+            Some(ParakeetResponse::Status { loaded_model: Some(loaded), .. })
+                if loaded.starts_with(definition.id)
+        );
+        if !holds_model || !proceed() {
+            return Ok(None);
+        }
+        let command =
+            Self::transcribe_command(definition, audio_path, language, false, custom_vocabulary);
+        self.client.send_if_idle(&command).await
+    }
+
     /// Speaker labels for an upload. Setting `cancel` stops it: a wait for the
     /// engine gives up, and a running diarization stops its sidecar.
     pub async fn diarize(
