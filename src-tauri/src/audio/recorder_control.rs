@@ -177,8 +177,9 @@ pub(super) fn stop_after_post_roll(
 }
 
 /// A recording hands its result over before it releases its stream, so the next
-/// capture waits for that release first (well inside the 2 s readiness budget).
-const PREVIOUS_CAPTURE_RELEASE_TIMEOUT: Duration = Duration::from_secs(1);
+/// capture waits for that release first (it takes ~35 ms; the bound leaves most
+/// of the 2 s readiness budget to the new device).
+const PREVIOUS_CAPTURE_RELEASE_TIMEOUT: Duration = Duration::from_millis(500);
 static PREVIOUS_CAPTURE: Mutex<Option<mpsc::Receiver<()>>> = Mutex::new(None);
 
 /// Registers a new capture. The returned sender lives as long as its recording
