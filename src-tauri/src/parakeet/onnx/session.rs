@@ -76,6 +76,9 @@ fn build_model(directory: &Path) -> Result<TdtModel, String> {
     Ok(model)
 }
 
+/// One take admitted on the loaded model; see `Slot::admit`.
+pub struct Admission(Admitted<TdtModel>);
+
 pub struct OnnxSession {
     slot: Slot<TdtModel>,
 }
@@ -95,21 +98,17 @@ impl OnnxSession {
         self.slot.load(directory, cancel).await
     }
 
-    pub fn admit(
-        &self,
-        directory: &Path,
-        cancel: &AtomicBool,
-    ) -> Result<Admitted<TdtModel>, String> {
-        self.slot.admit(directory, cancel)
+    pub fn admit(&self, directory: &Path, cancel: &AtomicBool) -> Result<Admission, String> {
+        self.slot.admit(directory, cancel).map(Admission)
     }
 
     pub async fn transcribe_wav(
         &self,
-        admitted: Admitted<TdtModel>,
+        admission: Admission,
         path: PathBuf,
         cancel: Arc<AtomicBool>,
     ) -> Result<(Output, f32), String> {
-        self.slot.transcribe_wav(admitted, path, cancel).await
+        self.slot.transcribe_wav(admission.0, path, cancel).await
     }
 
     pub async fn unload(&self) {

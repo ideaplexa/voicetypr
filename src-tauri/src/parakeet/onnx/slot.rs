@@ -918,6 +918,13 @@ mod tests {
             })
         }
     }
+    /// Lets held workers go even when an assertion fails, so the runtime can stop.
+    struct ReleaseOnDrop(Arc<AtomicBool>);
+    impl Drop for ReleaseOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
     fn held_slot() -> (Slot<Held>, Arc<AtomicUsize>, Arc<AtomicBool>) {
         let entered = Arc::new(AtomicUsize::new(0));
         let release = Arc::new(AtomicBool::new(false));
@@ -943,6 +950,7 @@ mod tests {
     #[tokio::test]
     async fn publishing_the_loaded_model_lets_admitted_takes_finish_first() {
         let (slot, entered, release) = held_slot();
+        let _release = ReleaseOnDrop(Arc::clone(&release));
         slot.load("v3".into(), token()).await.unwrap();
         let running = slot.transcribe(vec![0.1], token());
         let queued = slot.transcribe(vec![0.1], token());
@@ -976,6 +984,7 @@ mod tests {
     #[tokio::test]
     async fn a_cancelled_publish_stops_waiting_and_keeps_the_model() {
         let (slot, entered, release) = held_slot();
+        let _release = ReleaseOnDrop(Arc::clone(&release));
         slot.load("v3".into(), token()).await.unwrap();
         let running = slot.transcribe(vec![0.1], token());
         let publish = async {

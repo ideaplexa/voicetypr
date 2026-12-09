@@ -875,11 +875,11 @@ impl ParakeetManager {
     ) -> Result<(), ParakeetError> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         {
-            let directory = self.onnx_model_dir(model_name)?;
             let cancel = cancel_flag.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
             let _gate =
                 Self::lock_local_model_gate_with_cancel(&super::onnx::LOCAL_MODEL_GATE, &cancel)
                     .await?;
+            let directory = self.onnx_model_dir(model_name)?;
             let remote_cache = crate::remote::lifecycle::remote_whisper_cache_handle();
             self.load_onnx_locked(app, directory, cancel, remote_cache)
                 .await?;
@@ -1095,18 +1095,19 @@ impl ParakeetManager {
     ) -> Result<ParakeetResponse, ParakeetError> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         {
-            let directory = self.onnx_model_dir(model_name)?;
             let cancel = options
                 .cancel_flag
                 .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
             // Admit under the load gate so an update or Repair of this model
             // waits for the take; reload if one published since this take's load.
+            // The gate also keeps the files' check clear of a publish in progress.
             let admitted = {
                 let _gate = Self::lock_local_model_gate_with_cancel(
                     &super::onnx::LOCAL_MODEL_GATE,
                     &cancel,
                 )
                 .await?;
+                let directory = self.onnx_model_dir(model_name)?;
                 match self.onnx.admit(&directory, &cancel) {
                     Ok(admitted) => admitted,
                     Err(_) => {
