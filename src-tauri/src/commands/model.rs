@@ -124,6 +124,12 @@ pub async fn get_active_stream_capabilities(
     })
 }
 
+/// The local model a background preload is loading, if any.
+#[tauri::command]
+pub fn get_loading_model() -> Option<String> {
+    crate::parakeet::preload::loading_model()
+}
+
 #[tauri::command]
 pub async fn eou_model_status(
     app: AppHandle,

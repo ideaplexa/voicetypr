@@ -16,6 +16,10 @@ import type { LocalModelActions, ModelEntry } from "./types";
 
 interface LocalModelsListProps extends LocalModelActions {
   models: ModelEntry[];
+  /** The model being loaded; its row says so instead of "In use". */
+  loadingModel?: string | null;
+  /** The model whose last load failed. */
+  failedModel?: string | null;
   /** Rendered under the selected model row. */
   selectedOptions?: ReactNode;
 }
@@ -46,6 +50,8 @@ export function LocalModelsList({
   onCancelDownload,
   onRepair,
   currentModel,
+  loadingModel,
+  failedModel,
   activeRemoteServer,
   selectedOptions,
 }: LocalModelsListProps) {
@@ -115,6 +121,13 @@ export function LocalModelsList({
                   <X className="size-3" />
                 </Button>
               </span>
+            ) : selected && loadingModel === name ? (
+              <span className="flex items-center gap-1 text-xs text-sage">
+                <Spinner className="size-3" />
+                Loading…
+              </span>
+            ) : selected && failedModel === name ? (
+              <span className="text-xs text-muted-foreground">Not loaded</span>
             ) : selected ? (
               <span className="text-xs font-medium text-sage">In use</span>
             ) : usable ? (

@@ -291,8 +291,8 @@ use commands::{
     model::{
         activate_live_preview, cancel_download, delete_model, download_eou_model, download_model,
         download_parakeet_vocabulary_model, eou_model_status, get_active_stream_capabilities,
-        get_model_status, get_parakeet_vocabulary_status, list_downloaded_models, preload_model,
-        set_cloud_stt_model, verify_model,
+        get_loading_model, get_model_status, get_parakeet_vocabulary_status,
+        list_downloaded_models, preload_model, set_cloud_stt_model, verify_model,
     },
     permissions::{
         check_accessibility_permission, check_microphone_permission, open_accessibility_settings,
@@ -1332,6 +1332,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             activate_live_preview,
             get_active_stream_capabilities,
             get_model_status,
+            get_loading_model,
             preload_model,
             verify_model,
             set_cloud_stt_model,
@@ -1920,6 +1921,7 @@ async fn perform_startup_checks(app: tauri::AppHandle) {
 
     if let Some(model_name) = autoload_parakeet_model {
         if let Some(parakeet_manager) = app.try_state::<parakeet::ParakeetManager>() {
+            parakeet::preload::begin_load(&app, &model_name);
             #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
             let load_result = parakeet_manager
                 .preload_selected_onnx(&app, &model_name)
@@ -1943,7 +1945,7 @@ async fn perform_startup_checks(app: tauri::AppHandle) {
                     }
                 }
                 Ok(parakeet::manager::PreloadOutcome::Superseded) => {}
-                Err(err) => {
+                Err(ref err) => {
                     log::warn!(
                         "Failed to autoload Parakeet model '{}': {}",
                         model_name,
@@ -1956,6 +1958,7 @@ async fn perform_startup_checks(app: tauri::AppHandle) {
                     let _ = app.emit("parakeet-unavailable", message.clone());
                 }
             }
+            parakeet::preload::end_load(&app, &model_name, load_result.as_ref().err());
         }
     }
 

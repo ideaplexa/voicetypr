@@ -1,13 +1,12 @@
 //! Startup and selection preloads, kept out of the bootstrap and settings monoliths.
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 use crate::parakeet;
+use crate::parakeet::error::ParakeetError;
 use crate::parakeet::ParakeetManager;
 use crate::whisper;
 use crate::whisper::cache::TranscriberCache;
 use tauri::async_runtime::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-use tauri::Emitter;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 use tauri_plugin_store::StoreExt;
 
@@ -106,10 +105,63 @@ pub(crate) async fn startup_whisper(app_handle: AppHandle, current_model: String
     }
 }
 
+/// The model a background preload (startup or selection) is loading, so a
+/// window opened mid-load can still show it.
+static LOADING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub(crate) fn loading_model() -> Option<String> {
+    LOADING
+        .lock()
+        .map(|loading| loading.clone())
+        .unwrap_or(None)
+}
+
+pub(crate) fn begin_load(app: &AppHandle, model_name: &str) {
+    start(model_name);
+    let _ = app.emit("parakeet-model-warming", model_name);
+}
+
+fn start(model_name: &str) {
+    if let Ok(mut loading) = LOADING.lock() {
+        *loading = Some(model_name.to_owned());
+    }
+}
+
+/// Ends `model_name`'s load; a newer load that replaced it stays shown.
+pub(crate) fn end_load(app: &AppHandle, model_name: &str, failure: Option<&ParakeetError>) {
+    finish(model_name);
+    match failure {
+        None => {
+            let _ = app.emit("parakeet-model-warmed", model_name);
+        }
+        Some(error) => {
+            let _ = app.emit(
+                "parakeet-model-load-failed",
+                serde_json::json!({ "model": model_name, "reason": failure_reason(error) }),
+            );
+        }
+    }
+}
+
+fn finish(model_name: &str) {
+    if let Ok(mut loading) = LOADING.lock() {
+        if loading.as_deref() == Some(model_name) {
+            *loading = None;
+        }
+    }
+}
+
+fn failure_reason(error: &ParakeetError) -> String {
+    let reason = match error {
+        ParakeetError::SidecarError { message, .. } => message.clone(),
+        other => other.to_string(),
+    };
+    crate::utils::ring_log::redact_all_paths(&reason)
+}
+
 pub(crate) fn selected_in_background(app_clone: AppHandle, model_name: String) {
+    begin_load(&app_clone, &model_name);
     tokio::spawn(async move {
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-        let _ = app_clone.emit("parakeet-model-warming", model_name.clone());
         let parakeet_manager = app_clone.state::<ParakeetManager>();
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         let load_result = parakeet_manager
@@ -139,13 +191,12 @@ pub(crate) fn selected_in_background(app_clone: AppHandle, model_name: String) {
                 }
             }
             Ok(crate::parakeet::manager::PreloadOutcome::Superseded) => {}
-            Err(e) => log::warn!(
+            Err(ref e) => log::warn!(
                 "Failed to preload new model: {}",
                 crate::utils::ring_log::redact_all_paths(&e.to_string())
             ),
         }
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-        let _ = app_clone.emit("parakeet-model-warmed", model_name);
+        end_load(&app_clone, &model_name, load_result.as_ref().err());
     });
 }
 
@@ -205,6 +256,21 @@ pub(crate) async fn recover_downloads(app: &AppHandle) {
 
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     let _ = app;
+}
+
+#[cfg(test)]
+mod loading_model_tests {
+    use super::{finish, loading_model, start};
+
+    #[test]
+    fn an_older_load_ending_keeps_the_newer_load_shown() {
+        start("parakeet-tdt-0.6b-v3");
+        start("parakeet-tdt-0.6b-v2");
+        finish("parakeet-tdt-0.6b-v3");
+        assert_eq!(loading_model().as_deref(), Some("parakeet-tdt-0.6b-v2"));
+        finish("parakeet-tdt-0.6b-v2");
+        assert_eq!(loading_model(), None);
+    }
 }
 
 #[cfg(test)]

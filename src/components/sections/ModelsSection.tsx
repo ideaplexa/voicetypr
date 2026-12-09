@@ -23,6 +23,7 @@ import { WhisperSpeedCard } from "./models/WhisperSpeedCard";
 import { TranscriptionPerformanceCard } from "./recording/TranscriptionPerformanceCard";
 import type { ModelsSectionProps, SourceFilter } from "./models/types";
 import { useCloudProviders } from "./models/useCloudProviders";
+import { useModelLoading } from "./models/useModelLoading";
 import { useRemoteServers } from "./models/useRemoteServers";
 import { useSpokenLanguage } from "./models/useSpokenLanguage";
 import { languageNotice, useLanguageStatus } from "@/lib/language-status";
@@ -52,7 +53,13 @@ export function ModelsSection({
   const languageStatus = useLanguageStatus();
   const engineSwitch = useEngineSwitch();
   const [undoProblem, setUndoProblem] = useState<string | null>(null);
-  const [selectProblem, setSelectProblem] = useState<{ model: string; reason: string } | null>(null);
+  const [selectProblem, setSelectProblem] = useState<{
+    model: string;
+    reason: string;
+    load?: boolean;
+  } | null>(null);
+  const [pendingSelect, setPendingSelect] = useState<string | null>(null);
+  const modelLoading = useModelLoading((model, reason) => setSelectProblem({ model, reason, load: true }));
   const cloud = useCloudProviders({
     onSelect: select,
     refreshModels,
@@ -121,6 +128,14 @@ export function ModelsSection({
         "Cloud"
       : getModelDisplayName(currentModel, Object.fromEntries(models)) ||
         (currentModel ? humanizeModelId(currentModel) : "No model selected");
+  const loadingModel = pendingSelect ?? modelLoading.loading;
+  const localInUse = !remotes.activeRemoteServer && trackedSource === "local" && currentModel;
+  const currentLoad =
+    localInUse && loadingModel === currentModel
+      ? "loading"
+      : localInUse && modelLoading.failed === currentModel
+        ? "failed"
+        : "ready";
   const activeSourceFamily = sourceCards.find((source) => source.value === trackedSource)?.label;
   // On a local model every language is offered: picking one this model can't do
   // switches to a downloaded model that can (with Undo), or offers the download.
@@ -178,11 +193,18 @@ export function ModelsSection({
     />
   );
   async function select(name: string) {
+    const local = models.some(([key, model]) => key === name && isLocalModel(model));
+    if (local) setPendingSelect(name);
     try {
       await onSelect(name);
       setSelectProblem(null);
     } catch (error) {
       setSelectProblem({ model: name, reason: getErrorMessage(error, "The change wasn't saved.") });
+    } finally {
+      if (local) {
+        await modelLoading.refresh();
+        setPendingSelect(null);
+      }
     }
   }
   function selectModel(name: string) {
@@ -196,12 +218,19 @@ export function ModelsSection({
       <SettingsPage>
         <ModelsSourcesHeader />
         <p className="text-sm font-medium text-foreground" role="status">
-          In use: {activeSourceName} · {activeSourceFamily}
+          {currentLoad === "loading"
+            ? `Loading ${activeSourceName}…`
+            : currentLoad === "failed"
+              ? `Not loaded: ${activeSourceName}`
+              : `In use: ${activeSourceName}`}{" "}
+          · {activeSourceFamily}
         </p>
         {selectProblem ? (
           <Alert data-testid="model-select-problem">
             <AlertCircle className="text-warn" />
-            <AlertTitle>Couldn't switch to {selectProblemModel}</AlertTitle>
+            <AlertTitle>
+              {selectProblem.load ? "Couldn't load" : "Couldn't switch to"} {selectProblemModel}
+            </AlertTitle>
             <AlertDescription>
               <p>{selectProblem.reason}</p>
               <Button variant="ghost" size="sm" className="mt-2 w-fit" onClick={() => setSelectProblem(null)}>
@@ -251,6 +280,8 @@ export function ModelsSection({
                 onRepair={onRepair}
                 onSelect={onSelect}
                 currentModel={currentModel}
+                loadingModel={loadingModel}
+                failedModel={modelLoading.failed}
                 activeRemoteServer={remotes.activeRemoteServer}
                 clearActiveRemote={remotes.clearActiveRemote}
                 selectedOptions={selectedOptions}
