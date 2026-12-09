@@ -124,6 +124,12 @@ pub async fn get_active_stream_capabilities(
     })
 }
 
+/// The newest background load of a local model: loading, loaded or failed.
+#[tauri::command]
+pub fn get_model_load_state() -> Option<crate::parakeet::preload::LoadState> {
+    crate::parakeet::preload::load_state()
+}
+
 #[tauri::command]
 pub async fn eou_model_status(
     app: AppHandle,

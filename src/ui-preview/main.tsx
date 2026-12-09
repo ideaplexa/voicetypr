@@ -53,6 +53,8 @@ mockIPC(
     if (command === "stop_onboarding_try" && onboardingCase === "no-words") return { heard: "" };
     // Undo on the switch notice, when it can't go back (engine_switch.rs's two reasons).
     if (command === "undo_engine_switch" && undoProblem) throw undoProblem;
+    if (command === "get_model_load_state")
+      return query.get("loading") === "1" ? { seq: 1, model: "parakeet-tdt-0.6b-v3", phase: "loading" } : null;
     if (Object.prototype.hasOwnProperty.call(fixtures, command)) return fixtures[command];
     if (!unknown.has(command)) {
       unknown.add(command);
