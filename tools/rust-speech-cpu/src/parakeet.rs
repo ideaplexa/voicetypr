@@ -432,6 +432,19 @@ impl Model {
             return self.affine_dense(a, weight, rows, bias, output_len);
         }
         let fast = self.fast_math() && name != "encoder.pre_encode.out";
+        #[cfg(feature = "affine-bench")]
+        if self.in_layer_team() && name == "encoder.pre_encode.out" {
+            if let TensorData::F32(weights) = &tensor.data {
+                return layer_team::input_projection(
+                    input,
+                    weights,
+                    output_width,
+                    input_width,
+                    bias,
+                    self.options.backend,
+                );
+            }
+        }
         #[cfg(feature = "host")]
         if rows >= 2 {
             if let Some(executor) = &self.executor {

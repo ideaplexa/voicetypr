@@ -233,6 +233,26 @@ fn row_block(rows: usize, tile: usize) -> usize {
     rows.div_ceil(rayon::current_num_threads() * tile).max(1) * tile
 }
 
+pub(super) fn input_projection(
+    input: &[f32],
+    weights: &matmul::F32Weights,
+    n: usize,
+    k: usize,
+    bias: Option<&[f32]>,
+    backend: matmul::Backend,
+) -> Result<Vec<f32>, Error> {
+    let rows = input.len() / k;
+    let block = row_block(rows, 2);
+    let mut output = ops::zeros(rows.checked_mul(n).ok_or(Error::Limit)?)?;
+    input
+        .par_chunks(block * k)
+        .zip_eq(output.par_chunks_mut(block * n))
+        .try_for_each(|(x, y)| {
+            matmul::linear_f32_weights(x, x.len() / k, weights, n, k, bias, y, backend)
+        })?;
+    Ok(output)
+}
+
 impl Model {
     pub(super) fn team_subsample(
         &self,
@@ -766,6 +786,37 @@ mod exact_team_tests {
             assert_eq!(restored.as_slice().as_ptr(), original_ptr);
             assert!(restored.iter().all(|&value| value == 27.0));
         });
+    }
+
+    #[test]
+    fn team_input_projection_keeps_reference_accumulation_bits() {
+        if !matmul::fast::available(matmul::Backend::Avx2) {
+            return;
+        }
+        let backend = matmul::Backend::Avx2;
+        let (rows, n, k) = (33, 65, 4096);
+        let input = data(rows * k, 17);
+        let weights = matmul::F32Weights::new(data(n * k, 31)).unwrap();
+        let bias = data(n, 41);
+        let mut serial = vec![0.0; rows * n];
+        matmul::linear_f32_weights(
+            &input,
+            rows,
+            &weights,
+            n,
+            k,
+            Some(&bias),
+            &mut serial,
+            backend,
+        )
+        .unwrap();
+        for threads in [4, 8] {
+            let pool = Pool::new(threads).unwrap();
+            let actual = pool
+                .install(|| input_projection(&input, &weights, n, k, Some(&bias), backend))
+                .unwrap();
+            assert_eq!(bits(&actual), bits(&serial));
+        }
     }
 
     #[test]
