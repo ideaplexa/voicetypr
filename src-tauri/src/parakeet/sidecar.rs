@@ -23,10 +23,6 @@ use crate::utils::logger::log_performance;
 const STREAM_INACTIVITY_TIMEOUT: Duration = Duration::from_secs(30);
 const STREAM_FINALIZE_TIMEOUT: Duration = Duration::from_secs(30);
 const STREAM_OPEN_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long a cancelled stream waits for the sidecar's `stream_cancelled`
-/// before the process is killed. Waiting keeps the loaded model, so the batch
-/// decode that follows a stop does not pay a respawn and reload.
-const STREAM_CANCEL_ACK_TIMEOUT: Duration = Duration::from_secs(1);
 /// Bounded queue for cosmetic preview PCM only. Chunks typically arrive every
 /// ~100–320 ms (see `chunk_ms` / preview cadence); capacity 64 keeps ~6–20 s of
 /// preview backlog without unbounded RAM growth while the sidecar drains stdin.
@@ -1005,14 +1001,11 @@ impl ParakeetClient {
 
             let mut accept_preview_chunks = true;
             let mut clear_after_exit = false;
-            let mut cancelling = false;
-            let cancel_ack_deadline = tokio::time::sleep(STREAM_CANCEL_ACK_TIMEOUT);
-            tokio::pin!(cancel_ack_deadline);
             'stream: loop {
                 tokio::select! {
                     biased;
 
-                    terminal = terminal_rx.recv(), if !cancelling => {
+                    terminal = terminal_rx.recv() => {
                         match terminal {
                             Some(StreamTerminalControl::Finalize) => {
                                 accept_preview_chunks = false;
@@ -1030,31 +1023,19 @@ impl ParakeetClient {
                                 }
                             }
                             Some(StreamTerminalControl::Cancel) => {
-                                accept_preview_chunks = false;
                                 chunk_rx.close();
+                                let _ = write_command_to_child(
+                                    &mut sidecar.child,
+                                    &ParakeetCommand::CancelStream {},
+                                );
                                 if let Some(tx) = final_tx.take() {
                                     let _ = tx.send(Err(ParakeetError::SidecarError {
                                         code: "cancelled".to_string(),
                                         message: "Stream cancelled".to_string(),
                                     }));
                                 }
-                                if write_command_to_child(
-                                    &mut sidecar.child,
-                                    &ParakeetCommand::CancelStream {},
-                                )
-                                .is_err()
-                                {
-                                    clear_after_exit = true;
-                                    break;
-                                }
-                                // The sidecar answers every cancel_stream with
-                                // stream_cancelled, after any line the stream
-                                // still owed; read up to it so the next command
-                                // starts on a clean protocol.
-                                cancelling = true;
-                                cancel_ack_deadline
-                                    .as_mut()
-                                    .reset(tokio::time::Instant::now() + STREAM_CANCEL_ACK_TIMEOUT);
+                                clear_after_exit = true;
+                                break;
                             }
                             None => {
                                 chunk_rx.close();
@@ -1096,8 +1077,6 @@ impl ParakeetClient {
                             break;
                         };
                         match response_from_command_event(event) {
-                            Ok(Some(ParakeetResponse::StreamCancelled {})) if cancelling => break,
-                            Ok(Some(_)) | Ok(None) if cancelling => {}
                             Ok(Some(ParakeetResponse::StreamPartial { text, is_confirmed, confidence })) => {
                                 partial_callback(ParakeetStreamPartial { text, is_confirmed, confidence });
                             }
@@ -1140,10 +1119,6 @@ impl ParakeetClient {
                                 break;
                             }
                         }
-                    }
-                    _ = &mut cancel_ack_deadline, if cancelling => {
-                        clear_after_exit = true;
-                        break;
                     }
                     _ = tokio::time::sleep(STREAM_INACTIVITY_TIMEOUT) => {
                         if let Some(tx) = final_tx.take() {

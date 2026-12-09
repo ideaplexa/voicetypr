@@ -515,8 +515,8 @@ pub struct AudioRecorder {
 mod control;
 pub(crate) use control::wait_for_readiness;
 use control::{
-    report_first_callback, report_start_failure, stop_after_post_roll, ReadinessReporter,
-    RecorderCommand,
+    claim_capture, report_first_callback, report_start_failure, stop_after_post_roll,
+    teardown_stream, wait_for_previous_capture, ReadinessReporter, RecorderCommand,
 };
 pub use control::{CaptureInterrupt, RecordingReadiness};
 
@@ -623,8 +623,10 @@ impl AudioRecorder {
         // Create audio level channel (f64 for EBU R128 loudness values)
         let (audio_level_tx, audio_level_rx) = mpsc::sync_channel::<f64>(8);
         let (silence_event_tx, silence_event_rx) = mpsc::sync_channel::<SilenceDetectorEvent>(8);
-        // Spawn recording thread
+        let (capture_released, previous_capture) = claim_capture();
         let thread_handle = spawn_worker(move |early_result| -> Result<String, String> {
+            let _capture_released = capture_released;
+            wait_for_previous_capture(previous_capture);
             let mut readiness_reporter = ReadinessReporter { tx: Some(ready_tx) };
             if capture_interrupt.is_interrupted() {
                 return Ok("Recording interrupted".to_string());
@@ -1297,42 +1299,6 @@ impl AudioRecorder {
         host.input_devices()
             .map(|devices| devices.filter_map(|device| device.name().ok()).collect())
             .unwrap_or_else(|_| Vec::new())
-    }
-}
-
-/// Pauses and drops the capture stream on the recording thread (cpal's macOS
-/// stream is not `Send`). On Windows some USB/wireless WASAPI devices hang in
-/// `Stream::drop()`, so the drop runs on a helper thread bounded to 3 seconds;
-/// past that the resources are reclaimed on process exit.
-fn teardown_stream(stream: Option<cpal::Stream>) {
-    let Some(stream) = stream else {
-        return;
-    };
-    if let Err(e) = stream.pause() {
-        log::warn!("Failed to pause audio stream: {}", e);
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let stream_drop_result = std::sync::mpsc::channel::<()>();
-        let (drop_tx, drop_rx) = stream_drop_result;
-        // Move stream into a thread so drop doesn't block the recording thread
-        std::thread::spawn(move || {
-            drop(stream);
-            let _ = drop_tx.send(());
-        });
-        match drop_rx.recv_timeout(Duration::from_secs(3)) {
-            Ok(()) => log::info!("Audio stream stopped and cleaned up"),
-            Err(_) => log::warn!(
-                "Audio stream drop timed out (3s). Stream resources will be reclaimed on process exit."
-            ),
-        }
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        drop(stream);
-        log::info!("Audio stream stopped and cleaned up");
     }
 }
 

@@ -115,7 +115,7 @@ static CLOUD_WS_FINAL: Lazy<Mutex<CloudWsFinalMap>> =
 
 struct ParakeetPreviewStreamSink {
     app: AppHandle,
-    handle: ParakeetStreamHandle,
+    handle: Arc<ParakeetStreamHandle>,
     session_id: u64,
     revision: Arc<AtomicU64>,
     gate: Arc<Mutex<StreamSessionGate>>,
@@ -139,10 +139,16 @@ impl StreamTapSink for ParakeetPreviewStreamSink {
     }
 
     // Preview only: the batch decode is authoritative and the island ignores
-    // stream events once recording has ended, so the stop never waits for a
-    // preview final. Cancelling frees the sidecar for the batch decode at once.
+    // stream events once recording has ended, so the stop does not wait for the
+    // preview final. The final still completes (a cancel would kill the sidecar),
+    // overlapping normalize; the batch decode queues behind it for the sidecar.
     fn finalize(&mut self, _dropped_frames: u64) -> Option<String> {
-        self.handle.cancel();
+        let handle = self.handle.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(error) = handle.finalize().await {
+                log::warn!("Parakeet stream finalization failed: {}", error);
+            }
+        });
         None
     }
 
@@ -341,7 +347,7 @@ fn build_parakeet_stream_sink_factory(
                 );
                 Some(Box::new(ParakeetPreviewStreamSink {
                     app: app.clone(),
-                    handle,
+                    handle: Arc::new(handle),
                     session_id: recording_generation,
                     revision,
                     gate,
@@ -382,7 +388,8 @@ impl StreamTapSink for WhisperPreviewStreamSink {
     }
 
     // Preview only, as for Parakeet: the stop never waits for a preview decode in
-    // flight, and cancelling aborts it so the batch decode has the GPU to itself.
+    // flight. Cancelling aborts it at its next graph boundary, which frees the GPU
+    // for the batch decode sooner.
     fn finalize(&mut self, _dropped_frames: u64) -> Option<String> {
         self.handle.cancel();
         None

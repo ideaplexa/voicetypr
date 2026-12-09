@@ -1,5 +1,6 @@
 //! Recorder lifecycle control, separate from the real-time audio callback.
 use super::CaptureMetricsAccumulator;
+use cpal::traits::StreamTrait;
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -173,6 +174,66 @@ pub(super) fn stop_after_post_roll(
             .store(false, Ordering::SeqCst);
     }
     stop_requested.store(true, Ordering::SeqCst);
+}
+
+/// A recording hands its result over before it releases its stream, so the next
+/// capture waits for that release first (well inside the 2 s readiness budget).
+const PREVIOUS_CAPTURE_RELEASE_TIMEOUT: Duration = Duration::from_secs(1);
+static PREVIOUS_CAPTURE: Mutex<Option<mpsc::Receiver<()>>> = Mutex::new(None);
+
+/// Registers a new capture. The returned sender lives as long as its recording
+/// thread; the receiver, if any, is the previous capture's.
+pub(super) fn claim_capture() -> (mpsc::Sender<()>, Option<mpsc::Receiver<()>>) {
+    let (released_tx, released_rx) = mpsc::channel();
+    let previous = PREVIOUS_CAPTURE
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.replace(released_rx));
+    (released_tx, previous)
+}
+
+pub(super) fn wait_for_previous_capture(previous: Option<mpsc::Receiver<()>>) {
+    if let Some(Err(mpsc::RecvTimeoutError::Timeout)) =
+        previous.map(|previous| previous.recv_timeout(PREVIOUS_CAPTURE_RELEASE_TIMEOUT))
+    {
+        log::warn!("Previous capture stream is still being released; starting anyway");
+    }
+}
+
+/// Pauses and drops the capture stream on the recording thread (cpal's macOS
+/// stream is not `Send`). On Windows some USB/wireless WASAPI devices hang in
+/// `Stream::drop()`, so the drop runs on a helper thread bounded to 3 seconds;
+/// past that the resources are reclaimed on process exit.
+pub(super) fn teardown_stream(stream: Option<cpal::Stream>) {
+    let Some(stream) = stream else {
+        return;
+    };
+    if let Err(e) = stream.pause() {
+        log::warn!("Failed to pause audio stream: {}", e);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let stream_drop_result = std::sync::mpsc::channel::<()>();
+        let (drop_tx, drop_rx) = stream_drop_result;
+        // Move stream into a thread so drop doesn't block the recording thread
+        std::thread::spawn(move || {
+            drop(stream);
+            let _ = drop_tx.send(());
+        });
+        match drop_rx.recv_timeout(Duration::from_secs(3)) {
+            Ok(()) => log::info!("Audio stream stopped and cleaned up"),
+            Err(_) => log::warn!(
+                "Audio stream drop timed out (3s). Stream resources will be reclaimed on process exit."
+            ),
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        drop(stream);
+        log::info!("Audio stream stopped and cleaned up");
+    }
 }
 
 #[cfg(test)]

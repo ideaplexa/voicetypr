@@ -4,8 +4,8 @@ use std::time::Duration;
 
 /// A thread whose result reaches the joiner the moment it is ready, with no
 /// polling. The worker may hand its result over early through the sender (and
-/// keep tidying up after); otherwise the sender drops when the worker returns
-/// or unwinds, which wakes the joiner to collect the thread's own result.
+/// keep tidying up after); otherwise the last sender drops when the worker
+/// returns or unwinds, which wakes the joiner to collect the thread's own result.
 pub struct Worker<T> {
     handle: JoinHandle<T>,
     result: Receiver<T>,
@@ -17,7 +17,10 @@ where
     F: FnOnce(Sender<T>) -> T + Send + 'static,
 {
     let (tx, result) = mpsc::channel();
-    let handle = thread::spawn(move || f(tx));
+    let handle = thread::spawn(move || {
+        let _until_return = tx.clone();
+        f(tx)
+    });
     Worker { handle, result }
 }
 
