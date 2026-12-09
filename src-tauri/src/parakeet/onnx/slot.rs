@@ -40,7 +40,23 @@ struct Core<M> {
     shutdown_started: AtomicBool,
     admitting: AtomicBool,
     cancel_worker: AtomicBool,
+    takes: Mutex<usize>,
     factory: Arc<Factory<M>>,
+}
+
+/// One admitted transcription, counted until its worker finishes.
+struct Take<M> {
+    core: Arc<Core<M>>,
+}
+
+impl<M> Drop for Take<M> {
+    fn drop(&mut self) {
+        *self
+            .core
+            .takes
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) -= 1;
+    }
 }
 
 pub struct Slot<M> {
@@ -62,6 +78,7 @@ impl<M: Model> Slot<M> {
                 shutdown_started: AtomicBool::new(false),
                 admitting: AtomicBool::new(false),
                 cancel_worker: AtomicBool::new(false),
+                takes: Mutex::new(0),
                 factory: Arc::new(factory),
             }),
         }
@@ -73,6 +90,29 @@ impl<M: Model> Slot<M> {
         } else {
             Ok(())
         }
+    }
+
+    /// Admits one transcription and returns the generation it runs under.
+    /// Admission and `unload_if_holding` closing it share the `takes` lock.
+    fn admit(&self, cancel: &AtomicBool) -> Result<(Take<M>, u64), String> {
+        let mut takes = self
+            .core
+            .takes
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if self.core.shutdown_started.load(Ordering::SeqCst)
+            || !self.core.admitting.load(Ordering::SeqCst)
+            || cancel.load(Ordering::SeqCst)
+        {
+            return Err("Transcription cancelled".into());
+        }
+        *takes += 1;
+        Ok((
+            Take {
+                core: Arc::clone(&self.core),
+            },
+            self.core.generation.load(Ordering::SeqCst),
+        ))
     }
 
     pub async fn load(&self, directory: PathBuf, cancel: Arc<AtomicBool>) -> Result<(), String> {
@@ -155,15 +195,10 @@ impl<M: Model> Slot<M> {
         cancel: Arc<AtomicBool>,
     ) -> Result<Output, String> {
         let core = Arc::clone(&self.core);
-        let generation = core.generation.load(Ordering::SeqCst);
-        if core.shutdown_started.load(Ordering::SeqCst)
-            || !core.admitting.load(Ordering::SeqCst)
-            || cancel.load(Ordering::SeqCst)
-        {
-            return Err("Transcription cancelled".into());
-        }
+        let (take, generation) = self.admit(&cancel)?;
         let clock = crate::transcription::engine_clock::current();
         tokio::task::spawn_blocking(move || {
+            let _take = take;
             let cancelled = || {
                 cancel.load(Ordering::SeqCst)
                     || core.shutdown_started.load(Ordering::SeqCst)
@@ -223,15 +258,10 @@ impl<M: Model> Slot<M> {
         cancel: Arc<AtomicBool>,
     ) -> Result<(Output, f32), String> {
         let core = Arc::clone(&self.core);
-        let generation = core.generation.load(Ordering::SeqCst);
-        if core.shutdown_started.load(Ordering::SeqCst)
-            || !core.admitting.load(Ordering::SeqCst)
-            || cancel.load(Ordering::SeqCst)
-        {
-            return Err("Transcription cancelled".into());
-        }
+        let (take, generation) = self.admit(&cancel)?;
         let clock = crate::transcription::engine_clock::current();
         tokio::task::spawn_blocking(move || {
+            let _take = take;
             let mut reader = hound::WavReader::open(path)
                 .map_err(|_| "Cannot read the audio file for Parakeet transcription".to_string())?;
             let spec = reader.spec();
@@ -347,8 +377,10 @@ impl<M: Model> Slot<M> {
     }
 
     /// Unloads only the model from this directory, so replacing or removing one
-    /// model never cancels a take running on another. Call with the load gate
-    /// held, so no load of this directory can start meanwhile.
+    /// model never cancels a take running on another, and lets the takes
+    /// already running on this one finish before it closes admission. Call
+    /// with the load gate held, so no load of this directory can start
+    /// meanwhile and no new take can reach admission.
     pub async fn unload_if_holding(&self, directory: &Path) {
         let holding = self
             .core
@@ -357,13 +389,32 @@ impl<M: Model> Slot<M> {
             .unwrap_or_else(|error| error.into_inner())
             .as_deref()
             == Some(directory);
-        if holding {
-            self.unload().await;
+        if !holding {
+            return;
         }
+        loop {
+            {
+                let takes = self
+                    .core
+                    .takes
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if *takes == 0 {
+                    self.begin_unload();
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        self.finish_unload().await;
     }
 
     pub async fn unload(&self) {
         self.begin_unload();
+        self.finish_unload().await;
+    }
+
+    async fn finish_unload(&self) {
         let _lifecycle = self.core.lifecycle.lock().await;
         let core = Arc::clone(&self.core);
         let _ = tokio::task::spawn_blocking(move || Self::clear_state(&core)).await;
@@ -807,6 +858,37 @@ mod tests {
         let (result, ()) = tokio::join!(take, other);
         assert!(result.is_ok());
         slot.unload_if_holding(Path::new("v3")).await;
+        assert_eq!(
+            slot.transcribe(vec![0.1], token()).await.unwrap_err(),
+            "Transcription cancelled"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn publishing_the_loaded_model_lets_running_takes_finish_first() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let slot = slot(
+            Arc::new(AtomicUsize::new(0)),
+            Arc::clone(&calls),
+            Duration::from_millis(80),
+        );
+        slot.load("v3".into(), token()).await.unwrap();
+        let samples = vec![0.1; 40 * SAMPLE_RATE];
+        let chunks = chunking::split(&samples).len();
+        assert!(chunks > 1);
+        let running = slot.transcribe(samples.clone(), token());
+        let queued = slot.transcribe(samples, token());
+        let publish = async {
+            while calls.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+            slot.unload_if_holding(Path::new("v3")).await;
+            calls.load(Ordering::SeqCst)
+        };
+        let (running, queued, calls_when_unloaded) = tokio::join!(running, queued, publish);
+        assert_eq!(running.unwrap().words.len(), chunks);
+        assert_eq!(queued.unwrap().words.len(), chunks);
+        assert_eq!(calls_when_unloaded, 2 * chunks);
         assert_eq!(
             slot.transcribe(vec![0.1], token()).await.unwrap_err(),
             "Transcription cancelled"
