@@ -309,8 +309,14 @@ fn a_new_take_captures_only_after_a_return_gives_focus_back() {
 /// P1 on the Windows laptop (9 Dec): focus went back while the posted paste
 /// was still queued, and the paste landed in the window the user was in.
 #[test]
-fn focus_goes_back_only_once_the_paste_had_time_to_land() {
-    let started = Instant::now();
-    tauri::async_runtime::block_on(GiveBack(None, Via::Ax).finish());
-    assert!(started.elapsed() >= PASTE_LANDS);
+fn after_a_posted_paste_focus_stays_on_the_field_before_it_goes_back() {
+    let given_back_after = |posted| {
+        let started = Instant::now();
+        let mut at = None;
+        after_paste(posted, || at = Some(started.elapsed()));
+        at.expect("focus goes back")
+    };
+    assert!(given_back_after(true) >= PASTE_LANDS);
+    // Nothing was sent: nothing can follow focus, so it goes back at once.
+    assert!(given_back_after(false) < PASTE_LANDS);
 }

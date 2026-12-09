@@ -126,7 +126,7 @@ pub(crate) fn run(args: &ReturnProbeArgs) -> Result<(), String> {
     let pasted = match landing {
         Landing::Returned(give_back) => {
             let pasted = paste(&marker, field.as_deref(), &window);
-            tauri::async_runtime::block_on(give_back.finish());
+            tauri::async_runtime::block_on(give_back.finish(pasted == "posted"));
             pasted
         }
         Landing::AsBefore(None) => paste(&marker, field.as_deref(), &window),

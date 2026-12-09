@@ -92,8 +92,9 @@ const CAPTURE_WAIT: Duration = Duration::from_secs(5);
 /// A posted paste is still queued for the field's app when the paste call
 /// returns, and queued keys follow focus: within one app (two windows of one
 /// process) a give-back before the app reads them lands the paste where the
-/// user was. Focus stays on the field this long, the time the clipboard
-/// restore already allows the app to read the paste.
+/// user was. After a posted paste, focus stays on the field this long: the
+/// time the clipboard restore already allows the app to read it. A timer,
+/// not a proof that the paste landed.
 const PASTE_LANDS: Duration = Duration::from_millis(500);
 
 /// The focused field a take started in.
@@ -522,26 +523,26 @@ impl Back {
 }
 
 impl GiveBack {
-    /// After the paste: focus goes back once the paste has had time to land.
-    pub(crate) async fn finish(mut self) {
-        let back = self.0.take();
-        blocking(move || {
-            std::thread::sleep(PASTE_LANDS);
-            if let Some(back) = back {
-                back.run(true);
-            }
-        })
-        .await;
+    /// After the paste; `posted`: its keys were sent and may still be queued.
+    pub(crate) async fn finish(mut self, posted: bool) {
+        if let Some(back) = self.0.take() {
+            blocking(move || after_paste(posted, || back.run(true))).await;
+        }
     }
+}
+
+/// Focus goes back at once unless a posted paste may still be queued.
+fn after_paste(posted: bool, give_back: impl FnOnce()) {
+    if posted {
+        std::thread::sleep(PASTE_LANDS);
+    }
+    give_back();
 }
 
 impl Drop for GiveBack {
     fn drop(&mut self) {
         if let Some(back) = self.0.take() {
-            tauri::async_runtime::spawn_blocking(move || {
-                std::thread::sleep(PASTE_LANDS);
-                back.run(true);
-            });
+            tauri::async_runtime::spawn_blocking(move || back.run(true));
         }
     }
 }

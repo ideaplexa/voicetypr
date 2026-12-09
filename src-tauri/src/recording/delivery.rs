@@ -63,7 +63,9 @@ pub(crate) async fn deliver_dictation(
         Landing::Written { ms } => return written(app, generation, text, polished, ms),
         Landing::Returned(give_back) => {
             let delivery = paste(app, &state, generation, text, polished).await;
-            give_back.finish().await;
+            give_back
+                .finish(matches!(delivery, Delivery::Pasted { posted: true, .. }))
+                .await;
             return delivery;
         }
     };
