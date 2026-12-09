@@ -52,6 +52,7 @@ function list(
         currentModel={model.name}
         activeRemoteServer={null}
         clearActiveRemote={vi.fn()}
+        selectedOptions={<p>Model options</p>}
       />
     </RadioGroup>,
   );
@@ -61,6 +62,9 @@ function list(
 describe("LocalModelsList on Windows ONNX rows", () => {
   it("shows the download size of each export", () => {
     list(v3);
+    expect(screen.getByRole("radio", { name: "Use Parakeet V3" })).toHaveAttribute(
+      "data-disabled",
+    );
     expect(screen.getByText("25 languages · 948 MB")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Download" })).toBeInTheDocument();
     expect(screen.queryByText(/Update available/)).not.toBeInTheDocument();
@@ -80,8 +84,12 @@ describe("LocalModelsList on Windows ONNX rows", () => {
     expect(onDownload).toHaveBeenCalledWith("parakeet-tdt-0.6b-v3");
   });
 
-  it("shows the update progress with its cancel button", () => {
+  it("keeps the installed model selected while the update downloads", () => {
     list({ ...v3, downloaded: true, update_size: 948_100_165 }, { progress: 40 });
+    expect(screen.getByRole("radio", { name: "Use Parakeet V3" })).not.toHaveAttribute(
+      "data-disabled",
+    );
+    expect(screen.getByText("Model options")).toBeInTheDocument();
     expect(screen.getByText(/Downloading 40%/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Cancel Parakeet V3 download" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Update" })).not.toBeInTheDocument();
@@ -94,15 +102,13 @@ describe("LocalModelsList on Windows ONNX rows", () => {
     expect(screen.queryByRole("button", { name: "Update" })).not.toBeInTheDocument();
   });
 
-  it("says a failed update left the current model working", () => {
+  it("shows why an update failed on a row that is still in use", () => {
     list(
       { ...v3, downloaded: true, update_size: 948_100_165 },
       { error: "Parakeet download stalled. Check your connection and try again." },
     );
     expect(
-      screen.getByText(
-        "The update didn't finish, and the model you have still works. Parakeet download stalled. Check your connection and try again.",
-      ),
+      screen.getByText("Parakeet download stalled. Check your connection and try again."),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Update" })).toBeInTheDocument();
     expect(screen.getByText("In use")).toBeInTheDocument();

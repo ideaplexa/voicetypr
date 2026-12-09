@@ -54,7 +54,10 @@ export function LocalModelsList({
       {models.map(([name, model]) => {
         const displayName = getModelDisplayName(name, { [name]: model });
         const progress = downloadProgress[name];
-        const usable = model.downloaded && !model.requires_setup && progress === undefined;
+        // An update keeps the installed model in use until the new files are in place.
+        const updating = model.downloaded && Boolean(model.update_size) && progress !== undefined;
+        const usable =
+          model.downloaded && !model.requires_setup && (progress === undefined || updating);
         const selected = usable && !activeRemoteServer && currentModel === name;
         const decimal = model.engine === "parakeet" && model.runtime === "onnx";
         const size = sizeLabel(model.size ?? 0, decimal);
@@ -83,9 +86,7 @@ export function LocalModelsList({
                 <p className="mt-0.5 text-xs text-muted-foreground">Update available: more accurate, {update}</p>
               ) : null}
               {error && !busy && (!usable || update) ? (
-                <p className="text-xs text-destructive">
-                  {usable ? `The update didn't finish, and the model you have still works. ${error}` : error}
-                </p>
+                <p className="text-xs text-destructive">{error}</p>
               ) : null}
             </div>
             {update ? (
@@ -99,10 +100,6 @@ export function LocalModelsList({
                 <Spinner className="size-3" />
                 Verifying
               </span>
-            ) : selected ? (
-              <span className="text-xs font-medium text-sage">In use</span>
-            ) : usable ? (
-              <span className="text-xs text-muted-foreground">Downloaded</span>
             ) : progress !== undefined ? (
               <span className="flex items-center gap-1 text-xs text-sage">
                 <Spinner className="size-3" />
@@ -118,6 +115,10 @@ export function LocalModelsList({
                   <X className="size-3" />
                 </Button>
               </span>
+            ) : selected ? (
+              <span className="text-xs font-medium text-sage">In use</span>
+            ) : usable ? (
+              <span className="text-xs text-muted-foreground">Downloaded</span>
             ) : (
               <Button size="sm" variant="ghost" onClick={() => onDownload(name)}>
                 <Download className="size-3.5" />

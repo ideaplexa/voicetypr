@@ -125,15 +125,19 @@ pub(crate) fn catalog_with_cpu(
     }
     match (os, arch) {
         ("macos", "aarch64") => AVAILABLE_MODELS.iter().collect(),
-        // A model is listed once something for it is published (MOI-1455).
-        ("windows", "x86_64") => [Lazy::force(&ONNX_V3), Lazy::force(&ONNX_ULTRA)]
-            .into_iter()
-            .filter(|definition| {
-                super::onnx::download::model(definition.id).is_some_and(|onnx| onnx.is_available())
-            })
-            .collect(),
+        ("windows", "x86_64") => windows_onnx_catalog(|id| {
+            super::onnx::download::model(id).is_some_and(|onnx| onnx.is_available())
+        }),
         _ => vec![],
     }
+}
+
+/// A Windows model is listed once something for it is published (MOI-1455).
+fn windows_onnx_catalog(published: impl Fn(&str) -> bool) -> Vec<&'static ParakeetModelDefinition> {
+    [Lazy::force(&ONNX_V3), Lazy::force(&ONNX_ULTRA)]
+        .into_iter()
+        .filter(|definition| published(definition.id))
+        .collect()
 }
 
 pub static ONNX_V3: Lazy<ParakeetModelDefinition> = Lazy::new(|| {
@@ -396,7 +400,32 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
 
 #[cfg(test)]
 mod tests {
-    use super::{catalog_for_platform, catalog_with_cpu, ParakeetModelKind, AVAILABLE_MODELS};
+    use super::{
+        catalog_for_platform, catalog_with_cpu, windows_onnx_catalog, ParakeetModelKind,
+        AVAILABLE_MODELS,
+    };
+
+    #[test]
+    fn windows_lists_ultra_only_once_it_is_published() {
+        let ids = |published: fn(&str) -> bool| {
+            windows_onnx_catalog(published)
+                .iter()
+                .map(|model| model.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(|id| id != "parakeet-ultra"), ["parakeet-tdt-0.6b-v3"]);
+        assert_eq!(ids(|_| true), ["parakeet-tdt-0.6b-v3", "parakeet-ultra"]);
+        let ultra = windows_onnx_catalog(|_| true)[1];
+        assert_eq!(ultra.display_name, "Parakeet Ultra");
+        assert_eq!(
+            ultra.description,
+            "Parakeet V3 retrained by Moondream for higher accuracy"
+        );
+        assert_eq!(ultra.languages.len(), 25);
+        assert!(!ultra.recommended);
+        assert_eq!(ultra.estimated_size, 948_100_405);
+        assert!(ultra.files.is_empty());
+    }
 
     #[test]
     fn windows_catalog_lists_v3_at_its_download_size_and_ultra_once_published() {
@@ -415,18 +444,6 @@ mod tests {
             V3.current().unwrap().published.repository
         );
         assert_eq!(models.len(), if ULTRA.is_available() { 2 } else { 1 });
-        if let Some(ultra) = models.get(1) {
-            assert_eq!(ultra.id, "parakeet-ultra");
-            assert_eq!(ultra.display_name, "Parakeet Ultra");
-            assert_eq!(
-                ultra.description,
-                "Parakeet V3 retrained by Moondream for higher accuracy"
-            );
-            assert_eq!(ultra.languages.len(), 25);
-            assert!(!ultra.recommended);
-            assert_eq!(ultra.estimated_size, 948_100_405);
-            assert!(ultra.files.is_empty());
-        }
         assert!(catalog_for_platform("windows", "aarch64").is_empty());
         assert!(catalog_for_platform("linux", "x86_64").is_empty());
         assert_eq!(
