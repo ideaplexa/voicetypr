@@ -3,13 +3,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
-use std::thread;
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
 use super::level_meter::AudioLevelMeter;
 use super::silence_detector::{EndOfSpeech, SilenceDetector, SilenceDetectorEvent};
 use super::stream_tap::{self, StreamTapRt, StreamTapSinkFactory, StreamTapWorkerSummary};
+use super::worker::{spawn_worker, Worker};
 
 // Type-safe recording size limits
 pub struct RecordingSize;
@@ -515,8 +515,8 @@ pub struct AudioRecorder {
 mod control;
 pub(crate) use control::wait_for_readiness;
 use control::{
-    report_first_callback, report_start_failure, stop_after_post_roll, ReadinessReporter,
-    RecorderCommand,
+    claim_capture, report_first_callback, report_start_failure, stop_after_post_roll,
+    teardown_stream, wait_for_previous_capture, ReadinessReporter, RecorderCommand,
 };
 pub use control::{CaptureInterrupt, RecordingReadiness};
 
@@ -555,7 +555,7 @@ impl Drop for AudioRecorder {
 
 struct RecordingHandle {
     stop_tx: mpsc::Sender<RecorderCommand>,
-    thread_handle: thread::JoinHandle<Result<String, String>>,
+    thread_handle: Worker<Result<String, String>>,
 }
 
 impl AudioRecorder {
@@ -623,8 +623,10 @@ impl AudioRecorder {
         // Create audio level channel (f64 for EBU R128 loudness values)
         let (audio_level_tx, audio_level_rx) = mpsc::sync_channel::<f64>(8);
         let (silence_event_tx, silence_event_rx) = mpsc::sync_channel::<SilenceDetectorEvent>(8);
-        // Spawn recording thread
-        let thread_handle = thread::spawn(move || -> Result<String, String> {
+        let (capture_released, previous_capture) = claim_capture();
+        let thread_handle = spawn_worker(move |early_result| -> Result<String, String> {
+            let _capture_released = capture_released;
+            wait_for_previous_capture(previous_capture);
             let mut readiness_reporter = ReadinessReporter { tx: Some(ready_tx) };
             if capture_interrupt.is_interrupted() {
                 return Ok("Recording interrupted".to_string());
@@ -741,7 +743,7 @@ impl AudioRecorder {
             // worker always exit and finalize the WAV.
             let finalize_flag = Arc::new(AtomicBool::new(false));
             let writer_finalize_flag = finalize_flag.clone();
-            let writer_handle = thread::spawn(move || -> Result<(), String> {
+            let writer_handle = spawn_worker(move |_| -> Result<(), String> {
                 let mut writer = writer;
                 let mut write_error = None::<String>;
 
@@ -1079,6 +1081,7 @@ impl AudioRecorder {
                 &stop_requested,
             );
             let drain_start = Instant::now();
+            let mut drain_timed_out = false;
             while !callback_drained.load(Ordering::SeqCst) && !capture_interrupt.is_interrupted() {
                 if drain_start.elapsed() > Duration::from_millis(200) {
                     log::warn!(
@@ -1086,54 +1089,34 @@ impl AudioRecorder {
                         drain_start.elapsed().as_millis()
                     );
                     callback_drained.store(true, Ordering::SeqCst);
+                    drain_timed_out = true;
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
-            if callback_drained.load(Ordering::SeqCst) {
+            let drain_acknowledged = callback_drained.load(Ordering::SeqCst) && !drain_timed_out;
+            if drain_acknowledged {
                 log::info!("Drain complete: callback acknowledged stop");
             }
 
-            // Pause the stream to stop audio capture
-            if let Some(Err(e)) = stream.as_ref().map(|stream| stream.pause()) {
-                log::warn!("Failed to pause audio stream: {}", e);
-            }
-
-            // Platform-specific stream cleanup.
-            // On Windows, some USB/wireless WASAPI devices can hang during
-            // Stream::drop(). We attempt a clean drop with a timeout guard;
-            // if it hangs beyond 3 seconds, we fall back to mem::forget.
-            #[cfg(target_os = "windows")]
-            {
-                let stream_drop_result = std::sync::mpsc::channel::<()>();
-                let (drop_tx, drop_rx) = stream_drop_result;
-                // Move stream into a thread so drop doesn't block the recording thread
-                std::thread::spawn(move || {
-                    drop(stream);
-                    let _ = drop_tx.send(());
-                });
-                match drop_rx.recv_timeout(Duration::from_secs(3)) {
-                    Ok(()) => log::info!("Audio stream stopped and cleaned up"),
-                    Err(_) => log::warn!(
-                        "Audio stream drop timed out (3s). Stream resources will be reclaimed on process exit."
-                    ),
-                }
-            }
-
-            #[cfg(not(target_os = "windows"))]
-            {
-                drop(stream);
-                log::info!("Audio stream stopped and cleaned up");
-            }
+            // A callback that acknowledged the drain sends nothing more, so the
+            // stream is torn down after the result is handed over, off the path
+            // to text. Otherwise it must stop before the writer finalizes.
+            let stream = if drain_acknowledged {
+                stream
+            } else {
+                teardown_stream(stream);
+                None
+            };
 
             // Signal the writer to finalize, NON-blockingly. A blocking
             // `send(Finalize)` could stall teardown if the queue were full or
             // the writer were blocked on a slow/hung filesystem. `try_send`
             // cannot block; if the message does not fit, the following
             // `drop(writer_tx)` disconnects the channel and the writer's recv
-            // loop exits anyway, so finalize still runs either way. (The stream
-            // was already dropped above, so no new Chunks can arrive and this
-            // is the last sender.)
+            // loop exits anyway, so finalize still runs either way. (No new
+            // Chunks can arrive: the callback acknowledged the drain or the
+            // stream was already dropped above.)
             // Signal finalize via the flag BEFORE the best-effort message, so a
             // full queue or a still-alive callback sender (Windows stream-drop
             // timeout) cannot prevent the writer from finalizing.
@@ -1162,13 +1145,16 @@ impl AudioRecorder {
                 speech_detected,
             );
             let device_error = error_occurred.lock().ok().and_then(|guard| guard.clone());
-            finish_capture(&last_capture_metrics, metrics, writer_result, device_error)?;
-
-            // Return appropriate message based on stop reason
-            match stop_reason {
-                Some(RecorderCommand::Stop { .. }) => Ok("Recording stopped by user".to_string()),
-                None => Ok("Recording stopped".to_string()),
-            }
+            let message = match stop_reason {
+                Some(RecorderCommand::Stop { .. }) => "Recording stopped by user",
+                None => "Recording stopped",
+            };
+            let result =
+                finish_capture(&last_capture_metrics, metrics, writer_result, device_error)
+                    .map(|()| message.to_string());
+            let _ = early_result.send(result.clone());
+            teardown_stream(stream);
+            result
         });
 
         // Set the handle using the guard we already have
@@ -1220,29 +1206,16 @@ impl AudioRecorder {
                 .send(RecorderCommand::Stop { post_roll })
                 .ok();
 
-            // Wait for the recording thread to finish, bounded by a SINGLE
+            // Wait for the recording thread's result, bounded by a SINGLE
             // teardown deadline that covers every internal sub-budget (drain
             // post-roll + window + platform stream drop + writer finalize). See
             // [`STOP_JOIN_TIMEOUT`]. Replaces the old independent 5s poll that
             // raced the previously-unbounded writer join.
-            let thread_handle = handle.thread_handle;
-            let timeout = STOP_JOIN_TIMEOUT;
-            let start = std::time::Instant::now();
-
-            // Try to join thread with timeout by checking if it's finished
-            while start.elapsed() < timeout {
-                if thread_handle.is_finished() {
-                    match thread_handle.join() {
-                        Ok(Ok(msg)) => return Ok(msg),
-                        Ok(Err(e)) => return Err(e),
-                        Err(_) => return Err("Recording thread panicked".to_string()),
-                    }
-                }
-                std::thread::sleep(Duration::from_millis(5));
+            match handle.thread_handle.join_within(STOP_JOIN_TIMEOUT) {
+                Some(Ok(result)) => result,
+                Some(Err(_)) => Err("Recording thread panicked".to_string()),
+                None => Err("Recording thread failed to stop within timeout".to_string()),
             }
-
-            // If we get here, the thread didn't finish within timeout
-            Err("Recording thread failed to stop within timeout".to_string())
         } else {
             Err("Not recording".to_string())
         }
@@ -1331,11 +1304,10 @@ impl AudioRecorder {
 
 /// Joins the WAV writer worker with a hard deadline.
 ///
-/// `std::thread::JoinHandle` exposes no native timed join, so we poll
-/// `is_finished()` at a short cadence. With the block-write fast path the
-/// writer drains its bounded queue in microseconds, so this completes on the
-/// first check in practice; the deadline is pure defense against a writer
-/// stalled on a pathological filesystem.
+/// The writer's exit wakes the join at once (see [`Worker`]). With the
+/// block-write fast path the writer drains its bounded queue in microseconds;
+/// the deadline is pure defense against a writer stalled on a pathological
+/// filesystem.
 ///
 /// On timeout the handle is dropped (the worker is detached) and we return an
 /// error that [`stop_error_is_unfinalized`] classifies as "do not transcribe".
@@ -1347,48 +1319,40 @@ impl AudioRecorder {
 /// (see the `stop_unfinalized` branch in the `stop_recording` command), so no
 /// half-written file is ever fed to the model or torn out from under the worker.
 fn join_writer_bounded(
-    handle: thread::JoinHandle<Result<(), String>>,
+    handle: Worker<Result<(), String>>,
     deadline: Duration,
 ) -> Result<(), String> {
-    let start = Instant::now();
-    while start.elapsed() < deadline {
-        if handle.is_finished() {
-            return match handle.join() {
-                Ok(result) => result,
-                Err(_) => Err("Writer thread panicked".to_string()),
-            };
+    match handle.join_within(deadline) {
+        Some(Ok(result)) => result,
+        Some(Err(_)) => Err("Writer thread panicked".to_string()),
+        None => {
+            log::error!(
+                "Writer did not finalize within {}ms; detaching worker (hound Drop will finalize on exit)",
+                deadline.as_millis()
+            );
+            Err("Writer thread failed to finalize within timeout".to_string())
         }
-        std::thread::sleep(Duration::from_millis(10));
     }
-    log::error!(
-        "Writer did not finalize within {}ms; detaching worker (hound Drop will finalize on exit)",
-        deadline.as_millis()
-    );
-    Err("Writer thread failed to finalize within timeout".to_string())
 }
 
 fn join_stream_tap_bounded(
-    handle: thread::JoinHandle<StreamTapWorkerSummary>,
+    handle: Worker<StreamTapWorkerSummary>,
     deadline: Duration,
 ) -> Option<StreamTapWorkerSummary> {
-    let start = Instant::now();
-    while start.elapsed() < deadline {
-        if handle.is_finished() {
-            return match handle.join() {
-                Ok(summary) => Some(summary),
-                Err(_) => {
-                    log::warn!("Stream tap worker panicked after WAV finalization");
-                    None
-                }
-            };
+    match handle.join_within(deadline) {
+        Some(Ok(summary)) => Some(summary),
+        Some(Err(_)) => {
+            log::warn!("Stream tap worker panicked after WAV finalization");
+            None
         }
-        std::thread::sleep(Duration::from_millis(5));
+        None => {
+            log::warn!(
+                "Stream tap worker did not finish within {}ms; detaching so preview finalization cannot block the WAV stop path",
+                deadline.as_millis()
+            );
+            None
+        }
     }
-    log::warn!(
-        "Stream tap worker did not finish within {}ms; detaching so preview finalization cannot block the WAV stop path",
-        deadline.as_millis()
-    );
-    None
 }
 
 /// Classifies an error returned by [`AudioRecorder::stop_recording`]. Returns true when the
@@ -1410,6 +1374,7 @@ pub(crate) fn stop_error_is_integrity_failure(error: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::thread;
 
     #[test]
     fn readiness_waits_for_first_callback_flag() {
@@ -1522,7 +1487,7 @@ mod tests {
 
     #[test]
     fn stream_tap_join_timeout_detaches_slow_worker() {
-        let handle = thread::spawn(|| {
+        let handle = spawn_worker(|_| {
             thread::sleep(Duration::from_millis(80));
             StreamTapWorkerSummary {
                 generation: 1,
@@ -1736,7 +1701,7 @@ mod tests {
     fn test_wait_for_recording_end_returns_thread_result() {
         let (stop_tx, _stop_rx) = mpsc::channel();
         let thread_handle =
-            thread::spawn(|| Ok::<String, String>("Recording stopped by user".to_string()));
+            spawn_worker(|_| Ok::<String, String>("Recording stopped by user".to_string()));
         let handle = RecordingHandle {
             stop_tx,
             thread_handle,
@@ -1756,7 +1721,7 @@ mod tests {
     #[test]
     fn stop_recording_surfaces_worker_error_and_clears_handle() {
         let (stop_tx, _stop_rx) = mpsc::channel::<RecorderCommand>();
-        let thread_handle = thread::spawn(|| Err::<String, String>("device failed".to_string()));
+        let thread_handle = spawn_worker(|_| Err::<String, String>("device failed".to_string()));
         let mut recorder = AudioRecorder::new();
 
         *recorder.recording_handle.lock().unwrap() = Some(RecordingHandle {
@@ -1774,7 +1739,7 @@ mod tests {
         let (stop_tx, stop_rx) = mpsc::channel();
         let stop_requested = Arc::new(AtomicBool::new(false));
         let worker_stop_requested = stop_requested.clone();
-        let thread_handle = thread::spawn(move || {
+        let thread_handle = spawn_worker(move |_| {
             let command = stop_rx.recv().unwrap();
             assert!(matches!(
                 &command,
@@ -1891,7 +1856,7 @@ mod tests {
     fn recording_thread_finished_is_true_after_worker_self_exits() {
         let recorder = AudioRecorder::new();
         let (stop_tx, _stop_rx) = mpsc::channel::<RecorderCommand>();
-        let thread_handle = thread::spawn(|| Ok::<String, String>("stopped".to_string()));
+        let thread_handle = spawn_worker(|_| Ok::<String, String>("stopped".to_string()));
 
         let start = Instant::now();
         while !thread_handle.is_finished() {
@@ -1914,7 +1879,7 @@ mod tests {
     fn recording_thread_finished_is_false_while_worker_runs() {
         let recorder = AudioRecorder::new();
         let (stop_tx, stop_rx) = mpsc::channel::<RecorderCommand>();
-        let thread_handle = thread::spawn(move || {
+        let thread_handle = spawn_worker(move |_| {
             let _ = stop_rx.recv();
             Ok::<String, String>("stopped".to_string())
         });
