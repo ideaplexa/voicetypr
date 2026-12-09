@@ -1487,8 +1487,12 @@ mod tests {
 
     #[test]
     fn stream_tap_join_timeout_detaches_slow_worker() {
-        let handle = spawn_worker(|_| {
-            thread::sleep(Duration::from_millis(80));
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let finished = Arc::new(AtomicBool::new(false));
+        let worker_finished = finished.clone();
+        let handle = spawn_worker(move |_| {
+            let _ = release_rx.recv_timeout(Duration::from_secs(10));
+            worker_finished.store(true, Ordering::SeqCst);
             StreamTapWorkerSummary {
                 generation: 1,
                 frames: 0,
@@ -1499,11 +1503,14 @@ mod tests {
             }
         });
 
-        let started = Instant::now();
         let summary = join_stream_tap_bounded(handle, Duration::from_millis(10));
 
         assert!(summary.is_none());
-        assert!(started.elapsed() < Duration::from_millis(60));
+        assert!(
+            !finished.load(Ordering::SeqCst),
+            "the join returned only after the worker finished"
+        );
+        let _ = release_tx.send(());
     }
 
     #[test]
