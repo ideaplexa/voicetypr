@@ -168,7 +168,14 @@ fn run_decode_thread<F>(
                     continue;
                 }
                 if buffer.should_decode(false) {
-                    match config.transcriber.decode_window(buffer.window(), language) {
+                    // Stop aborts a decode in flight so it does not hold the GPU
+                    // while the batch decode runs.
+                    let stop = stopped.clone();
+                    let should_cancel = move || stop.load(Ordering::SeqCst);
+                    match config
+                        .transcriber
+                        .decode_window(buffer.window(), language, should_cancel)
+                    {
                         Ok(segments) => {
                             let partial = buffer.ingest(&segments, false);
                             // Re-check AFTER the (slow) decode: if stop landed while this
@@ -177,7 +184,10 @@ fn run_decode_thread<F>(
                                 on_partial(partial);
                             }
                         }
-                        Err(error) => log::warn!("Whisper preview decode failed: {error}"),
+                        Err(error) if !stopped.load(Ordering::SeqCst) => {
+                            log::warn!("Whisper preview decode failed: {error}")
+                        }
+                        Err(_) => {}
                     }
                 }
             }

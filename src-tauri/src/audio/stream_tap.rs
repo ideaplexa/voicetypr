@@ -1,9 +1,9 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::sync::Arc;
-use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::audio::worker::{spawn_worker, Worker};
 use crate::transcription::stream::StreamSessionGate;
 use crate::utils::logger::log_performance;
 
@@ -62,7 +62,7 @@ pub struct StreamTapHandle {
     rt: StreamTapRt,
     tx: SyncSender<StreamTapMsg>,
     finalize_flag: Arc<AtomicBool>,
-    worker: thread::JoinHandle<StreamTapWorkerSummary>,
+    worker: Worker<StreamTapWorkerSummary>,
 }
 
 impl StreamTapHandle {
@@ -81,11 +81,11 @@ impl StreamTapHandle {
 pub struct StreamTapFinalizer {
     tx: SyncSender<StreamTapMsg>,
     finalize_flag: Arc<AtomicBool>,
-    worker: thread::JoinHandle<StreamTapWorkerSummary>,
+    worker: Worker<StreamTapWorkerSummary>,
 }
 
 impl StreamTapFinalizer {
-    pub fn finalize(self) -> thread::JoinHandle<StreamTapWorkerSummary> {
+    pub fn finalize(self) -> Worker<StreamTapWorkerSummary> {
         self.finalize_flag.store(true, Ordering::SeqCst);
         let _ = self.tx.try_send(StreamTapMsg::Finalize);
         drop(self.tx);
@@ -142,7 +142,7 @@ pub fn spawn_noop_worker_with_factory(
     let worker_finalize_flag = finalize_flag.clone();
     let worker_pool_tx = pool_tx.clone();
     let worker_tx = tx.clone();
-    let worker = thread::spawn(move || {
+    let worker = spawn_worker(move |_| {
         let sink = if let Some((factory, sample_rate, channels, play_rx)) = sink_after_play {
             if play_rx.recv().is_err() {
                 return StreamTapWorkerSummary {
@@ -424,6 +424,7 @@ mod tests {
     use super::*;
     use crate::commands::audio::begin_recording_generation;
     use std::sync::atomic::AtomicUsize;
+    use std::thread;
 
     fn not_cancelled() -> Arc<dyn Fn() -> bool + Send + Sync> {
         Arc::new(|| false)

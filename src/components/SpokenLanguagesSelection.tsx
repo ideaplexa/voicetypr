@@ -9,7 +9,7 @@ import {
 } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
-import { Check, ChevronsUpDown } from "lucide-react";
+import { ChevronsUpDown } from "lucide-react";
 import { useState } from "react";
 import { languages } from "./languages";
 
@@ -20,6 +20,8 @@ interface SpokenLanguagesSelectionProps {
   locked: string;
   onValueChange: (value: string[]) => void;
   className?: string;
+  disabled?: boolean;
+  saving?: boolean;
 }
 
 const nameOf = (code: string) => languages.find((entry) => entry.value === code)?.label ?? code;
@@ -30,51 +32,48 @@ export function SpokenLanguagesSelection({
   locked,
   onValueChange,
   className,
+  disabled,
+  saving,
 }: SpokenLanguagesSelectionProps) {
   const [open, setOpen] = useState(false);
-  // Ticked languages first, ordered once per opening so rows don't jump while ticking.
-  const [listed, setListed] = useState(languages);
-  const onOpenChange = (next: boolean) => {
-    if (next) {
-      setListed([
-        ...languages.filter((language) => value.includes(language.value)),
-        ...languages.filter((language) => !value.includes(language.value)),
-      ]);
-    }
-    setOpen(next);
-  };
-  const summary =
-    value.length <= 2 ? value.map(nameOf).join(", ") : `${nameOf(value[0])} and ${value.length - 1} more`;
+  const summary = value.map(nameOf).join(", ");
 
   return (
-    <Popover open={open} onOpenChange={onOpenChange}>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         render={
           <Button
             variant="outline"
             role="combobox"
-            aria-label={`Languages you speak: ${value.map(nameOf).join(", ")}`}
+            aria-label={`Languages you speak: ${summary}`}
             aria-expanded={open}
-            className={cn("w-48 justify-between", className)}
+            disabled={disabled}
+            className={cn("min-w-[100px] max-w-64 justify-between rounded-[10px] bg-muted/40", className)}
           />
         }
       >
-        {summary}
+        <span className="truncate">{summary}</span>
         <ChevronsUpDown className="opacity-50" />
       </PopoverTrigger>
-      <PopoverContent className="w-[220px] p-0">
+      <PopoverContent align="end" className="w-[248px] rounded-[26px] p-1" aria-busy={saving}>
         <Command>
-          <CommandInput placeholder="Search language..." className="h-9" />
+          <CommandInput placeholder="Search languages..." className="h-9" />
           <CommandList>
             <CommandEmpty>No language found.</CommandEmpty>
-            <CommandGroup>
-              {listed.map((language) => {
+            {[
+              { heading: "Ticked", items: value.flatMap((code) => languages.filter((language) => language.value === code)) },
+              { heading: "All languages", items: languages.filter((language) => !value.includes(language.value)) },
+            ].map(({ heading, items }) => (
+            <CommandGroup key={heading} heading={heading}>
+              {items.map((language) => {
                 const ticked = value.includes(language.value);
                 return (
                   <CommandItem
                     key={language.value}
                     value={language.label}
-                    disabled={language.value === locked}
+                    disabled={saving || language.value === locked}
+                    data-checked={ticked}
+                    className="data-[disabled=true]:opacity-100"
                     onSelect={() =>
                       onValueChange(
                         ticked
@@ -85,11 +84,11 @@ export function SpokenLanguagesSelection({
                   >
                     {language.label}
                     {ticked ? <span className="sr-only">, ticked</span> : null}
-                    <Check aria-hidden className={cn("ml-auto", ticked ? "opacity-100" : "opacity-0")} />
                   </CommandItem>
                 );
               })}
             </CommandGroup>
+            ))}
           </CommandList>
         </Command>
       </PopoverContent>

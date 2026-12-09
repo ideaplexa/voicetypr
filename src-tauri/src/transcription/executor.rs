@@ -601,7 +601,7 @@ pub(crate) fn effective_parakeet_audio_duration_ms(
 
 /// A warm Parakeet load takes about half a second. A load still running after this
 /// is the one-time Neural Engine compile macOS redoes after an update (80-106 s).
-const PARAKEET_PREPARING_AFTER: Duration = Duration::from_secs(5);
+const PARAKEET_PREPARING_AFTER: Duration = Duration::from_secs(2);
 
 /// Runs `work` to the end. Once it has run for `after`, checks `is_slow` every second
 /// and calls `on_slow` the first time it holds.
@@ -1493,6 +1493,27 @@ mod tests {
 
         assert_eq!(result, "loaded");
         assert_eq!(told.get(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_take_stopped_during_a_model_switch_is_told_within_about_two_seconds() {
+        let start = tokio::time::Instant::now();
+        let told_at = std::cell::Cell::new(None);
+        let rest_of_a_switch_load = async {
+            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+            "loaded"
+        };
+
+        let result = tell_if_slow(
+            rest_of_a_switch_load,
+            PARAKEET_PREPARING_AFTER,
+            || true,
+            || told_at.set(Some(start.elapsed().as_secs())),
+        )
+        .await;
+
+        assert_eq!(result, "loaded");
+        assert_eq!(told_at.get(), Some(2));
     }
 
     #[tokio::test(start_paused = true)]

@@ -171,7 +171,7 @@ describe("ModelsTab", () => {
     // mock ModelsSection mounted and captured the handler
     expect(screen.getByTestId("models-section")).toBeInTheDocument();
 
-    // ModelCard calls onDelete(name) fire-and-forget; a failing delete_model
+    // The model row calls onDelete(name) fire-and-forget; a failing delete_model
     // must not escape as an unhandled rejection, and selection stays unchanged.
     await expect(capturedOnDelete("base.en")).resolves.toBeUndefined();
 
@@ -186,6 +186,14 @@ describe("ModelsTab", () => {
       current_model: "nemotron-multilingual-1120ms",
       current_model_engine: "parakeet",
     });
+  });
+
+  it("hands a rejected model save back to the Models section", async () => {
+    mockUpdateSettings.mockRejectedValueOnce("Shortcut 'Ctrl+Alt+F9' duplicates the primary recording hotkey");
+    render(<ModelsTab />);
+    await expect(capturedOnSelect("small.en")).rejects.toBe(
+      "Shortcut 'Ctrl+Alt+F9' duplicates the primary recording hotkey",
+    );
   });
 
   it("keeps the user's spoken language when an English-only model is picked", async () => {

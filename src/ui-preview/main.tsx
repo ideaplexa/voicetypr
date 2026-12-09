@@ -28,14 +28,17 @@ const options: PreviewOptions = {
   model: query.get("model") || undefined,
   day: query.has("day") ? Number(query.get("day")) : undefined,
   sharingOff: query.get("sharing") === "off",
+  languagesFrame: query.has("languages-frame") ? Number(query.get("languages-frame")) : undefined,
+  preparingFrame: query.has("preparing-frame") ? Number(query.get("preparing-frame")) : undefined,
 };
 document.cookie = `sidebar_state=${options.sidebar !== "rail"}; path=/`;
 installPreviewPlatform(options.platform);
 const fixtures = createFixtures(options);
 const undoProblem = {
-  "not-downloaded": "Parakeet V2 is no longer downloaded. Download it in the list to go back.",
-  changed: "You picked another model or source since. Pick Parakeet V2 in the list to go back.",
+  "not-downloaded": "removed",
+  changed: "changed",
 }[query.get("undo") ?? ""];
+const board = options.languagesFrame !== undefined || options.preparingFrame !== undefined;
 const unknown = new Set<string>();
 mockWindows("main");
 mockIPC(
@@ -52,7 +55,12 @@ mockIPC(
     if (command === "check_license_status" && onboardingCase === "check-failed") throw "error sending request";
     if (command === "stop_onboarding_try" && onboardingCase === "no-words") return { heard: "" };
     // Undo on the switch notice, when it can't go back (engine_switch.rs's two reasons).
-    if (command === "undo_engine_switch" && undoProblem) throw undoProblem;
+    if (command === "undo_engine_switch") {
+      const status = options.languagesFrame === 8 ? "removed" : options.languagesFrame === 9 ? "changed" : undoProblem;
+      if (status) return { status };
+    }
+    if (command === "get_model_load_state")
+      return query.get("loading") === "1" || options.preparingFrame === 5 ? { seq: 1, model: "parakeet-tdt-0.6b-v3", phase: "loading" } : null;
     if (Object.prototype.hasOwnProperty.call(fixtures, command)) return fixtures[command];
     if (!unknown.has(command)) {
       unknown.add(command);
@@ -71,10 +79,21 @@ await import("@/main");
 
 // Let the app register its listeners before seeding a visible in-progress model.
 // The Japanese notice's case shows its button before that download starts.
-if (onboardingCase !== "language-none" && onboardingCase !== "language-switched") {
+if (!board && onboardingCase !== "language-none" && onboardingCase !== "language-switched") {
   window.setTimeout(() => {
     void emit("download-progress", demoDownloadProgress);
   }, 1200);
+}
+if (options.languagesFrame === 11 || options.preparingFrame === 2 || options.preparingFrame === 3) {
+  window.setTimeout(() => {
+    const language = options.languagesFrame === 11;
+    void emit("download-progress", {
+      model: language ? "large-v3-turbo" : "nemotron-multilingual-1120ms",
+      engine: language ? "whisper" : "parakeet",
+      progress: language ? 64 : options.preparingFrame === 3 ? 90 : 58,
+      phase: options.preparingFrame === 3 ? "compiling" : "downloading",
+    });
+  }, 1000);
 }
 
 // Direct modal fixtures use the same app event path as tray/deep-link navigation.

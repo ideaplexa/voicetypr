@@ -35,6 +35,8 @@ export type PreviewOptions = {
   /** First-week day shown on Home (1-7). */
   day?: number;
   sharingOff?: boolean;
+  languagesFrame?: number;
+  preparingFrame?: number;
 };
 
 const demoText = [
@@ -267,17 +269,26 @@ const shortcutActions: ShortcutActionDefinition[] = [
 export type OnboardingPreviewCase = "heard" | "polished" | "downloading" | "download-failed" | "mic-denied" | "ax-skipped" | "offline" | "key-error" | "expired" | "licensed" | "no-access" | "cloud" | "remote" | "mic-new" | "check-failed" | "email-used" | "rate-limited" | "no-words" | "no-model" | "language" | "language-none" | "language-none-downloading" | "language-switched";
 
 export function createFixtures(options: PreviewOptions) {
+  const languageFrame = options.languagesFrame;
+  const board = languageFrame !== undefined || options.preparingFrame !== undefined;
+  const oneLanguage = languageFrame === 1 || languageFrame === 4;
+  const frameSwitched = languageFrame !== undefined && languageFrame >= 7 && languageFrame <= 9;
+  const frameDownloaded = languageFrame === 12;
+  const v2 = "parakeet-tdt-0.6b-v2";
+  const v3 = "parakeet-tdt-0.6b-v3";
+  const turbo = "large-v3-turbo";
+  const nemotron = "nemotron-multilingual-1120ms";
   // After "Download Large v3 Turbo" from the Japanese notice: it finished and took over.
   const switchedToTurbo = options.onboardingCase === "language-switched";
-  const inUse = demoModels.find((model) => model.name === (switchedToTurbo ? "large-v3-turbo" : options.model));
+  const inUse = demoModels.find((model) => model.name === (frameDownloaded || switchedToTurbo ? turbo : board ? (oneLanguage ? v2 : v3) : options.model));
   const languageUnsupported = options.onboardingCase?.startsWith("language") && !switchedToTurbo;
   const hotkey = options.platform === "macos" ? "Alt+Space" : "Control+Space";
   const settings: AppSettings = {
     hotkey,
     current_model: options.onboardingCase === "cloud" ? "soniox" : options.onboardingCase === "no-model" ? "" : (inUse?.name ?? "parakeet-tdt-0.6b-v3"),
     current_model_engine: options.onboardingCase === "cloud" ? "soniox" : options.onboardingCase === "no-model" ? "whisper" : (inUse?.engine ?? "parakeet"),
-    speech_language: options.onboardingCase?.startsWith("language") ? "ja" : options.engineSwitched ? "de" : "en",
-    spoken_languages: options.engineSwitched ? ["de", "en"] : ["en"],
+    speech_language: frameDownloaded ? "tr" : frameSwitched ? "de" : options.onboardingCase?.startsWith("language") ? "ja" : options.engineSwitched ? "de" : "en",
+    spoken_languages: board && !oneLanguage ? ["en", "de", "pl"] : options.engineSwitched ? ["de", "en"] : ["en"],
     theme: options.theme,
     onboarding_completed: !options.onboarding,
     builtin_polish_enabled: options.polish !== "off",
@@ -292,13 +303,20 @@ export function createFixtures(options: PreviewOptions) {
     pill_indicator_mode: DEFAULT_PILL_INDICATOR_MODE,
     pill_indicator_style: "full",
     pill_indicator_position: "bottom-center",
-    transcription_mode: options.fresh ? "regular" : "live_preview",
+    transcription_mode: options.fresh || board ? "regular" : "live_preview",
     update_channel: "beta",
     save_recordings: true,
     first_week: { day: options.day ?? 8, last_seen: localDate(new Date()), dismissed: [] },
   };
   const downloadCase = options.onboardingCase === "downloading" || options.onboardingCase === "download-failed";
-  const onboardingModels = options.onboarding
+  const boardRows = [v3, "base.en", "small.en", v2, nemotron, turbo, "large-v3", "soniox"];
+  const onboardingModels = board
+    ? boardRows.filter((name) => !(oneLanguage && name === v3) && !(languageFrame === 8 && name === v2)).flatMap((name) => {
+        const model = demoModels.find((candidate) => candidate.name === name);
+        if (!model) return [];
+        return [{ ...model, downloaded: model.downloaded || name === v2 || (name === turbo && frameDownloaded) || (name === nemotron && options.preparingFrame === 4) }];
+      })
+    : options.onboarding
     ? demoModels.map((model) => {
         if (model.name !== "parakeet-tdt-0.6b-v3") return model;
         return options.platform === "macos"
@@ -412,15 +430,25 @@ export function createFixtures(options: PreviewOptions) {
     "plugin:app|version": "2.1.0-beta.3",
     "plugin:log|log": null,
     get_settings: settings,
-    get_engine_switch: switchedToTurbo
+    get_model_recommendation: oneLanguage ? { engine: "parakeet", model: v2, label: "Parakeet V2" } : { engine: "parakeet", model: v3, label: "Parakeet V3" },
+    get_pending_language: languageFrame === 10 || languageFrame === 11 ? {
+      id: 1,
+      language: "tr",
+      from_language: "en",
+      from: { engine: "parakeet", model: v3, label: "Parakeet V3" },
+      download: { engine: "whisper", model: turbo, label: "Large v3 Turbo" },
+      downloading: languageFrame === 11,
+    } : null,
+    get_engine_switch: switchedToTurbo || frameDownloaded
       ? {
-          language: "ja",
+          language: frameDownloaded ? "tr" : "ja",
           from_language: "en",
           from: { engine: "parakeet", model: "parakeet-tdt-0.6b-v3", label: "Parakeet V3" },
           to: { engine: "whisper", model: "large-v3-turbo", label: "Large v3 Turbo" },
           reason: "only_option",
+          after_download: true,
         }
-      : options.engineSwitched
+      : options.engineSwitched || frameSwitched
         ? {
             language: "de",
             from_language: "en",

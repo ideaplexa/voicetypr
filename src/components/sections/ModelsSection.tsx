@@ -1,18 +1,24 @@
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { RadioGroup } from "@base-ui/react/radio-group";
-import { ChoiceCard, SettingsCard, SettingsPage } from "@/components/settings/settings-ui";
+import { invoke } from "@tauri-apps/api/core";
+import { ChoiceCard, SettingRow, SettingsCard, SettingsPage } from "@/components/settings/settings-ui";
 import { SonioxStorageCard } from "@/components/SonioxStorageCard";
 import { LanguageSelection } from "@/components/LanguageSelection";
+import { SpokenLanguagesSelection } from "@/components/SpokenLanguagesSelection";
 import { useSettings } from "@/contexts/SettingsContext";
 import { isMacOS } from "@/lib/platform";
 import { isCloudModel, isLocalModel } from "@/types";
 import { getModelDisplayName, humanizeModelId } from "@/lib/model-display";
 import { resolveCloudModelLabel } from "@/lib/cloudProviders";
-import { Cloud, Laptop, Network } from "lucide-react";
+import { AlertCircle, Cloud, Laptop, Network } from "lucide-react";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/settings/SettingsButton";
+import { getErrorMessage } from "@/utils/error";
 import { useEffect, useRef, useState } from "react";
 import { CloudApiKeyModal } from "./models/CloudProvidersBlock";
 import { CloudModelCard } from "./models/CloudModelCard";
-import { LocalModelsList } from "./models/LocalModelsList";
+import { LocalModelsList, localModelSize } from "@/components/sections/models/LocalModelsList";
+import { LanguageNoticeCard, pendingLanguageNotice, type ModelLanguageNotice } from "@/components/sections/models/LanguageNotices";
 import { ModelOptions } from "./models/ModelOptions";
 import { ModelsSourcesHeader } from "./models/ModelsSourcesHeader";
 import { RemoteServersBlock } from "./models/RemoteServersBlock";
@@ -20,10 +26,12 @@ import { WhisperSpeedCard } from "./models/WhisperSpeedCard";
 import { TranscriptionPerformanceCard } from "./recording/TranscriptionPerformanceCard";
 import type { ModelsSectionProps, SourceFilter } from "./models/types";
 import { useCloudProviders } from "./models/useCloudProviders";
+import { useModelLoading } from "./models/useModelLoading";
 import { useRemoteServers } from "./models/useRemoteServers";
 import { useSpokenLanguage } from "./models/useSpokenLanguage";
 import { languageNotice, useLanguageStatus } from "@/lib/language-status";
-import { engineSwitchNotice, useEngineSwitch } from "@/lib/engine-switch";
+import { engineSwitchNotice, languageName, machineName, useEngineSwitch, type EngineSwitch } from "@/lib/engine-switch";
+import { useLanguageRecommendations } from "@/components/sections/models/useLanguageRecommendations";
 
 export function ModelsSection({
   sourceFilter: controlledSourceFilter,
@@ -48,9 +56,22 @@ export function ModelsSection({
   const language = useSpokenLanguage(selectedModel?.supported_languages ?? undefined);
   const languageStatus = useLanguageStatus();
   const engineSwitch = useEngineSwitch();
-  const [undoProblem, setUndoProblem] = useState<string | null>(null);
+  const [undoProblem, setUndoProblem] = useState<{ status: "removed" | "changed"; from: EngineSwitch["from"] } | null>(null);
+  const [selectProblem, setSelectProblem] = useState<{
+    model: string;
+    reason: string;
+    load?: boolean;
+  } | null>(null);
+  const [languageProblem, setLanguageProblem] = useState<{ title: string; reason: string } | null>(null);
+  const savingSpoken = useRef(false);
+  const [spokenSaveInFlight, setSpokenSaveInFlight] = useState(false);
+  const { pending, recommendation, refreshPending } = useLanguageRecommendations(language.settings, language.spokenLanguages);
+  const [pendingSelect, setPendingSelect] = useState<string | null>(null);
+  const modelLoading = useModelLoading((model, reason) => {
+    if (model === currentModel) setSelectProblem({ model, reason, load: true });
+  });
   const cloud = useCloudProviders({
-    onSelect,
+    onSelect: select,
     refreshModels,
     clearActiveRemote: remotes.clearActiveRemote,
   });
@@ -59,6 +80,10 @@ export function ModelsSection({
     : selectedModel && isCloudModel(selectedModel)
       ? "cloud"
       : "local";
+  const modelLabel = (name: string) => getModelDisplayName(name, Object.fromEntries(models)) || humanizeModelId(name);
+  useTauriEvent<{ model: string; reason: string }>("engine-switch-save-failed", ({ model, reason }) => {
+    setLanguageProblem({ title: `Couldn't switch to ${modelLabel(model)}`, reason });
+  });
   const [localSourceFilter, setLocalSourceFilter] = useState<SourceFilter>(trackedSource);
   const sourceFilter = controlledSourceFilter ?? localSourceFilter;
   const setSourceFilter = onSourceFilterChange ?? setLocalSourceFilter;
@@ -117,72 +142,192 @@ export function ModelsSection({
         "Cloud"
       : getModelDisplayName(currentModel, Object.fromEntries(models)) ||
         (currentModel ? humanizeModelId(currentModel) : "No model selected");
+  const loadingModel = pendingSelect ?? modelLoading.loading;
+  const localInUse = !remotes.activeRemoteServer && trackedSource === "local" && currentModel;
+  const currentLoad =
+    localInUse && loadingModel === currentModel
+      ? "loading"
+      : localInUse && modelLoading.failed === currentModel
+        ? "failed"
+        : "ready";
   const activeSourceFamily = sourceCards.find((source) => source.value === trackedSource)?.label;
   // On a local model every language is offered: picking one this model can't do
   // switches to a downloaded model that can (with Undo), or offers the download.
   const onDevice =
     !remotes.activeRemoteServer && (language.currentEngine === "whisper" || language.currentEngine === "parakeet");
   const pickerLanguages = onDevice ? undefined : (languageStatus?.supported ?? language.supportedLanguages);
+  const held = onDevice && pending?.from.model === currentModel && pending?.from.engine === language.currentEngine && pending.from_language === language.languageValue ? pending : null;
+  const activeCloudHold = useRef<number | undefined>(undefined);
+  const cloudNoticeId = held?.guidance === "cloud" ? held.id : undefined;
+  useEffect(() => {
+    const activeId = sourceFilter === "local" ? cloudNoticeId : undefined;
+    activeCloudHold.current = activeId;
+    if (activeId === undefined) return;
+    return () => {
+      activeCloudHold.current = undefined;
+      queueMicrotask(() => {
+        if (activeCloudHold.current !== activeId) {
+          void invoke("dismiss_pending_language", { id: activeId }).catch(() => undefined);
+        }
+      });
+    };
+  }, [cloudNoticeId, sourceFilter]);
   const shownSwitch =
-    engineSwitch.change && engineSwitch.change.to.model === language.currentModelName
+    engineSwitch.change && onDevice && engineSwitch.change.to.model === currentModel && engineSwitch.change.language === language.languageValue
       ? engineSwitch.change
       : null;
-  const switchNotice = undoProblem
-    ? { title: "Couldn't go back", description: undoProblem, canUndo: false }
-    : shownSwitch
-      ? { ...engineSwitchNotice(shownSwitch, language.spokenLanguages), canUndo: true }
-      : null;
-  const notice = languageNotice(languageStatus);
-  const noticeDownload = notice?.download?.alternative.model;
-  const languageDownloadProgress =
-    noticeDownload === undefined ? null : (downloadProgress[noticeDownload] ?? null);
+  const dismiss = { label: "Got it", secondary: true, run: () => { setUndoProblem(null); engineSwitch.dismiss(); } };
+  let notice: { kind: "engine-switch" | "language"; value: ModelLanguageNotice } | null = null;
+  if (held && (cloudNoticeId === undefined || sourceFilter === "local")) {
+    const target = held.download;
+    const row = models.find(([name]) => name === target?.model)?.[1];
+    notice = { kind: "language", value: pendingLanguageNotice(
+      held, row ? localModelSize(row) : null, target ? downloadProgress[target.model] ?? held.progress ?? (verifyingModels.has(target.model) ? 100 : 0) : 0,
+      () => {
+        if (target) void language.awaitDownload(target, held).then((started) => {
+          if (started && downloadProgress[target.model] === undefined && !verifyingModels.has(target.model)) return onDownload(target.model);
+        }).catch((error: unknown) => showLanguageProblem(`Couldn't change the language to ${languageName(held.language)}`, error));
+      },
+      () => { if (target) void onCancelDownload(target.model); },
+      () => setSourceFilter("cloud"),
+    ) };
+  } else if (undoProblem) {
+    const from = undoProblem.from;
+    notice = { kind: "engine-switch", value: {
+      title: `Couldn't go back to ${from.label}`,
+      description: undoProblem.status === "removed" ? `${from.label} is no longer on this ${machineName()}.` : `You picked another model since. ${activeSourceName} stays in use.`,
+      actions: undoProblem.status === "removed" ? [{ label: `Download ${from.label}`, run: () => { setUndoProblem(null); void onDownload(from.model); } }] : [dismiss],
+    } };
+  } else if (shownSwitch) {
+    const { description } = engineSwitchNotice(shownSwitch, language.spokenLanguages);
+    notice = { kind: "engine-switch", value: {
+      title: `Switched to ${shownSwitch.to.label}`,
+      description: shownSwitch.after_download ? `${shownSwitch.from.label} can't transcribe ${languageName(shownSwitch.language)}. ${shownSwitch.to.label} can.` : description,
+      actions: [{ label: "Undo", run: () => { void undo(shownSwitch); } }, dismiss],
+    } };
+  } else {
+    const existing = languageNotice(languageStatus);
+    if (existing) {
+      const { action, download } = existing;
+      notice = { kind: "language", value: { ...existing, actions: action ? [{ label: action.label, run: () => selectModel(action.alternative.model) }]
+        : download ? [{ label: download.label, run: () => {
+            if (!onDevice) return;
+            void language.awaitDownload(download.alternative).then((started) => {
+              if (started && downloadProgress[download.alternative.model] === undefined && !verifyingModels.has(download.alternative.model)) return onDownload(download.alternative.model);
+            }).catch((error: unknown) => showLanguageProblem(`Couldn't change the language to ${languageName(language.languageValue)}`, error));
+          } }] : [] } };
+    }
+  }
+  function showLanguageProblem(title: string, error: unknown) {
+    setLanguageProblem({ title, reason: getErrorMessage(error, "The change wasn't saved.") });
+  }
+  async function saveSpoken(value: string[]) {
+    if (savingSpoken.current) return;
+    savingSpoken.current = true;
+    setSpokenSaveInFlight(true);
+    try {
+      await language.updateSettings({ spoken_languages: value }, { publishAfterSave: true });
+      setLanguageProblem(null);
+    } catch (error) {
+      showLanguageProblem("Couldn't save your languages", error);
+    } finally {
+      savingSpoken.current = false;
+      setSpokenSaveInFlight(false);
+    }
+  }
+  async function chooseLanguage(value: string) {
+    if (value === held?.language) return;
+    try {
+      if (onDevice) {
+        const result = await language.chooseLanguageOnDevice(value);
+        if (result.status === "saved" && result.change) engineSwitch.show(result.change);
+        else engineSwitch.reload();
+        refreshPending();
+      } else {
+        await language.handleLanguageChange(value);
+      }
+      setUndoProblem(null);
+      setLanguageProblem(null);
+    } catch (error) {
+      showLanguageProblem(`Couldn't change the language to ${languageName(value)}`, error);
+    }
+  }
+  async function undo(change: EngineSwitch) {
+    try {
+      const result = await language.undoEngineSwitch();
+      engineSwitch.show(null);
+      setUndoProblem(result.status === "restored" ? null : { status: result.status, from: change.from });
+      setLanguageProblem(null);
+    } catch (error) {
+      showLanguageProblem(`Couldn't go back to ${change.from.label}`, error);
+    }
+  }
+  function isLocal(name: string) {
+    return models.some(([key, model]) => key === name && isLocalModel(model));
+  }
+  async function select(name: string) {
+    try {
+      await onSelect(name);
+      setUndoProblem(null);
+      setSelectProblem((problem) => (problem?.load && problem.model === name ? problem : null));
+    } catch (error) {
+      setSelectProblem({ model: name, reason: getErrorMessage(error, "The change wasn't saved.") });
+    } finally {
+      if (isLocal(name)) {
+        await modelLoading.refresh();
+        setPendingSelect((pending) => (pending === name ? null : pending));
+      }
+    }
+  }
+  function selectModel(name: string) {
+    if (isLocal(name)) setPendingSelect(name);
+    void remotes.clearActiveRemote().then(() => select(name));
+  }
   const selectedOptions = (
     <ModelOptions
       engine={language.currentEngine}
       modelName={language.currentModelName}
-      languageValue={language.languageValue}
+      languageValue={held?.language ?? language.languageValue}
+      activeLanguage={language.languageValue}
+      spokenLanguages={language.spokenLanguages}
       isEnglishOnlyModel={language.isEnglishOnlyModel}
-      offersEveryLanguage={onDevice}
       supportedLanguages={pickerLanguages}
-      onLanguageChange={
-        onDevice
-          ? (value) =>
-              void language.chooseLanguageOnDevice(value).then(() => {
-                setUndoProblem(null);
-                // The backend's switch, not this answer: a newer choice may have voided it.
-                engineSwitch.reload();
-              })
-          : language.handleLanguageChange
-      }
-      languageNotice={notice}
-      onUseAlternative={(alternative) => selectModel(alternative.model)}
-      onDownloadForLanguage={(alternative) =>
-        void language.awaitDownload(alternative).then(() => onDownload(alternative.model))
-      }
-      languageDownloadProgress={languageDownloadProgress}
-      engineSwitch={switchNotice}
-      onUndoEngineSwitch={() =>
-        void language.undoEngineSwitch().then((problem) => {
-          engineSwitch.show(null);
-          setUndoProblem(problem);
-        })
-      }
-      onDismissEngineSwitch={() => {
-        setUndoProblem(null);
-        engineSwitch.dismiss();
-      }}
+      onLanguageChange={(value) => void chooseLanguage(value)}
+      notice={notice ? <LanguageNoticeCard kind={notice.kind} notice={notice.value} /> : null}
     />
   );
-  function selectModel(name: string) {
-    void remotes.clearActiveRemote().then(() => onSelect(name));
-  }
+  const problem = languageProblem ?? (selectProblem ? { title: `Couldn't ${selectProblem.load ? "load" : "switch to"} ${modelLabel(selectProblem.model)}`, reason: selectProblem.reason } : null);
   return (
     <>
       <SettingsPage>
         <ModelsSourcesHeader />
+        <section className="rounded-[14px] border border-border bg-card px-[18px] py-2">
+          <SettingRow
+            title="Languages you speak"
+            description="Voicetypr recommends the models that can transcribe all of them."
+            control={<SpokenLanguagesSelection value={language.spokenLanguages} locked={language.languageValue} disabled={!language.settings} saving={spokenSaveInFlight} onValueChange={(value) => void saveSpoken(value)} />}
+          />
+        </section>
         <p className="text-sm font-medium text-foreground" role="status">
-          In use: {activeSourceName} · {activeSourceFamily}
+          {currentLoad === "loading"
+            ? `Loading ${activeSourceName}…`
+            : currentLoad === "failed"
+              ? `Not loaded: ${activeSourceName}`
+              : `In use: ${activeSourceName}`}{" "}
+          · {activeSourceFamily}
         </p>
+        {problem ? (
+          <Alert data-testid="model-select-problem">
+            <AlertCircle className="text-warn" />
+            <AlertTitle>{problem.title}</AlertTitle>
+            <AlertDescription>
+              <p>{problem.reason}</p>
+              <Button variant="ghost" size="sm" className="mt-2 w-fit" onClick={() => languageProblem ? setLanguageProblem(null) : setSelectProblem(null)}>
+                Got it
+              </Button>
+            </AlertDescription>
+          </Alert>
+        ) : null}
         <div className="grid gap-3 sm:grid-cols-3" aria-label="Transcription sources">
           {sourceCards.map((source) => (
             <ChoiceCard
@@ -198,13 +343,11 @@ export function ModelsSection({
         {sourceFilter === "local" ? (
           <SettingsCard
             title="Model"
-            action={
+            action={recommendation ? (
               <span className="text-xs text-muted-foreground">
-                {isMacOS
-                  ? "Fastest on Apple Silicon: Parakeet"
-                  : "Choose an offline model for this PC"}
+                Recommended for {language.spokenLanguages.length === 1 ? languageName(language.spokenLanguages[0]) : "your languages"}: {recommendation.label}
               </span>
-            }
+            ) : null}
             className="!p-0 overflow-hidden [&>div:first-child]:px-4 [&>div:first-child]:py-3 [&>div:first-child]:border-b [&>div:first-child]:border-border [&>div:last-child]:mt-0"
           >
             <RadioGroup
@@ -224,9 +367,12 @@ export function ModelsSection({
                 onRepair={onRepair}
                 onSelect={onSelect}
                 currentModel={currentModel}
+                loadingModel={loadingModel}
+                failedModel={modelLoading.failed}
                 activeRemoteServer={remotes.activeRemoteServer}
                 clearActiveRemote={remotes.clearActiveRemote}
                 selectedOptions={selectedOptions}
+                dictationLanguage={held?.language ?? language.languageValue}
               />
             </RadioGroup>
             {local.length === 0 && (
@@ -272,14 +418,16 @@ export function ModelsSection({
           </SettingsCard>
         ) : null}
         <RemoteServersBlock remotes={remotes} visible={sourceFilter === "remote"} />
-        {sourceFilter === "remote" && remotes.activeRemoteServer ? (
+        {sourceFilter === "remote" && remotes.activeRemoteServer && language.spokenLanguages.length > 1 ? (
           <SettingsCard
-            title="Language"
-            description="Sent to the remote model. Supported languages depend on that model."
+            title="Dictating in"
+            description="The language you're speaking now."
           >
             <LanguageSelection
               value={language.languageValue}
-              onValueChange={(value) => void language.handleLanguageChange(value)}
+              label="Dictating in"
+              priorityLanguages={language.spokenLanguages}
+              onValueChange={(value) => void chooseLanguage(value)}
             />
           </SettingsCard>
         ) : null}

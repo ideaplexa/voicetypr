@@ -1,13 +1,13 @@
 //! Startup and selection preloads, kept out of the bootstrap and settings monoliths.
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 use crate::parakeet;
+use crate::parakeet::error::ParakeetError;
 use crate::parakeet::ParakeetManager;
 use crate::whisper;
 use crate::whisper::cache::TranscriberCache;
+use serde::Serialize;
 use tauri::async_runtime::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-use tauri::Emitter;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 use tauri_plugin_store::StoreExt;
 
@@ -106,10 +106,102 @@ pub(crate) async fn startup_whisper(app_handle: AppHandle, current_model: String
     }
 }
 
+/// The newest background load (startup or selection) of a local model, so a
+/// window opened at any point shows it. `seq` orders loads, even of one model.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct LoadState {
+    seq: u64,
+    model: String,
+    #[serde(flatten)]
+    phase: LoadPhase,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+enum LoadPhase {
+    Loading,
+    Loaded,
+    Failed { reason: String },
+}
+
+static LOAD_STATE: std::sync::Mutex<Option<LoadState>> = std::sync::Mutex::new(None);
+static LOAD_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn load_state() -> Option<LoadState> {
+    LOAD_STATE.lock().map(|state| state.clone()).unwrap_or(None)
+}
+
+/// Starts a load of `model_name` and returns its sequence number for [`end_load`].
+pub(crate) fn begin_load(app: &AppHandle, model_name: &str) -> u64 {
+    let state = start(model_name);
+    let seq = state.seq;
+    let _ = app.emit("model-load-state", state);
+    seq
+}
+
+/// Ends load `seq`; a newer load that replaced it stays shown.
+pub(crate) fn end_load(app: &AppHandle, seq: u64, failure: Option<&ParakeetError>) {
+    let phase = match failure {
+        None => LoadPhase::Loaded,
+        Some(error) => LoadPhase::Failed {
+            reason: failure_reason(error),
+        },
+    };
+    if let Some(state) = finish(seq, phase) {
+        let _ = app.emit("model-load-state", state);
+    }
+}
+
+/// A later load of a model whose background load failed (a dictation, a repair)
+/// succeeded, so it is loaded after all.
+pub(crate) fn loaded_after_failure(app: &AppHandle, model_name: &str) {
+    if let Some(state) = recover(model_name) {
+        let _ = app.emit("model-load-state", state);
+    }
+}
+
+fn start(model_name: &str) -> LoadState {
+    let state = LoadState {
+        seq: LOAD_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1,
+        model: model_name.to_owned(),
+        phase: LoadPhase::Loading,
+    };
+    if let Ok(mut current) = LOAD_STATE.lock() {
+        *current = Some(state.clone());
+    }
+    state
+}
+
+/// Every change gets a newer `seq`, so a read taken while loading never outranks the result.
+fn finish(seq: u64, phase: LoadPhase) -> Option<LoadState> {
+    let mut current = LOAD_STATE.lock().ok()?;
+    let state = current.as_mut().filter(|state| state.seq == seq)?;
+    state.seq = LOAD_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    state.phase = phase;
+    Some(state.clone())
+}
+
+fn recover(model_name: &str) -> Option<LoadState> {
+    let mut current = LOAD_STATE.lock().ok()?;
+    let state = current.as_mut().filter(|state| {
+        state.model == model_name && matches!(state.phase, LoadPhase::Failed { .. })
+    })?;
+    state.seq = LOAD_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    state.phase = LoadPhase::Loaded;
+    Some(state.clone())
+}
+
+fn failure_reason(error: &ParakeetError) -> String {
+    let reason = match error {
+        ParakeetError::SidecarError { message, .. } => message.clone(),
+        other => other.to_string(),
+    };
+    crate::utils::ring_log::redact_all_paths(&reason)
+}
+
 pub(crate) fn selected_in_background(app_clone: AppHandle, model_name: String) {
+    let seq = begin_load(&app_clone, &model_name);
     tokio::spawn(async move {
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-        let _ = app_clone.emit("parakeet-model-warming", model_name.clone());
         let parakeet_manager = app_clone.state::<ParakeetManager>();
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         let load_result = parakeet_manager
@@ -139,13 +231,12 @@ pub(crate) fn selected_in_background(app_clone: AppHandle, model_name: String) {
                 }
             }
             Ok(crate::parakeet::manager::PreloadOutcome::Superseded) => {}
-            Err(e) => log::warn!(
+            Err(ref e) => log::warn!(
                 "Failed to preload new model: {}",
                 crate::utils::ring_log::redact_all_paths(&e.to_string())
             ),
         }
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-        let _ = app_clone.emit("parakeet-model-warmed", model_name);
+        end_load(&app_clone, seq, load_result.as_ref().err());
     });
 }
 
@@ -205,6 +296,38 @@ pub(crate) async fn recover_downloads(app: &AppHandle) {
 
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     let _ = app;
+}
+
+#[cfg(test)]
+mod load_state_tests {
+    use super::{finish, load_state, recover, start, LoadPhase};
+
+    // One test: the state is process-wide.
+    #[test]
+    fn the_newest_load_wins_and_a_later_success_clears_a_failure() {
+        let first_a = start("a").seq;
+        let b = start("b").seq;
+        let second_a = start("a").seq;
+        assert_eq!(finish(first_a, LoadPhase::Loaded), None);
+        assert_eq!(finish(b, LoadPhase::Loaded), None);
+        assert_eq!(
+            load_state().map(|state| state.phase),
+            Some(LoadPhase::Loading)
+        );
+
+        let failed = LoadPhase::Failed {
+            reason: "no Neural Engine".into(),
+        };
+        let finished = finish(second_a, failed).expect("the newest load finishes");
+        assert!(
+            finished.seq > second_a,
+            "a result outranks a read taken while loading"
+        );
+        assert_eq!(recover("b"), None);
+        let recovered = recover("a").expect("a later load of a clears its failure");
+        assert_eq!(recovered.phase, LoadPhase::Loaded);
+        assert!(recovered.seq > finished.seq);
+    }
 }
 
 #[cfg(test)]

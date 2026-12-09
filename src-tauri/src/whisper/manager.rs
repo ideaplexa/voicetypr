@@ -14,6 +14,9 @@ use tokio::io::AsyncWriteExt;
 // Match the Windows Parakeet downloader's per-network-operation stall window.
 const DOWNLOAD_STALL: Duration = Duration::from_secs(30);
 
+pub(crate) const MULTILINGUAL_SMALL: &str = "small";
+pub(crate) const MULTILINGUAL_SMALL_SIZE: u64 = 487_601_967;
+
 // Type-safe size validation
 #[derive(Debug, Clone, Copy)]
 #[allow(dead_code)] // Field accessed through as_bytes() in tests
@@ -97,6 +100,10 @@ impl WhisperManager {
     }
 
     pub fn new(models_dir: PathBuf) -> Self {
+        Self::new_for_platform(models_dir, std::env::consts::OS, std::env::consts::ARCH)
+    }
+
+    fn new_for_platform(models_dir: PathBuf, os: &str, arch: &str) -> Self {
         let mut models = HashMap::new();
 
         // Define available models from the pinned Hugging Face whisper.cpp snapshot.
@@ -174,6 +181,25 @@ impl WhisperManager {
                 recommended: false,
             },
         );
+
+        if (os, arch) == ("windows", "x86_64") {
+            models.insert(
+                MULTILINGUAL_SMALL.to_string(),
+                ModelInfo {
+                    name: MULTILINGUAL_SMALL.to_string(),
+                    display_name: "Small (Multilingual)".to_string(),
+                    size: MULTILINGUAL_SMALL_SIZE,
+                    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin"
+                        .to_string(),
+                    sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"
+                        .to_string(),
+                    downloaded: false,
+                    speed_score: 7,
+                    accuracy_score: 6,
+                    recommended: false,
+                },
+            );
+        }
 
         // Removed: large-v3-turbo-q8_0 to simplify model list
 
@@ -774,6 +800,32 @@ impl WhisperManager {
 #[cfg(test)]
 mod listing_tests {
     use super::*;
+
+    #[test]
+    fn moi_1533_t1_small_catalog_is_pinned_and_windows_x64_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = |os, arch| {
+            WhisperManager::new_for_platform(dir.path().to_path_buf(), os, arch).get_models_status()
+        };
+        let windows = catalog("windows", "x86_64");
+        let small = windows.get("small").expect("Windows x64 offers Small");
+        assert_eq!(small.size, 487_601_967);
+        assert_eq!(
+            small.sha256,
+            "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"
+        );
+        assert_eq!(
+            small.url,
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin"
+        );
+        for (os, arch) in [
+            ("macos", "aarch64"),
+            ("macos", "x86_64"),
+            ("windows", "aarch64"),
+        ] {
+            assert!(!catalog(os, arch).contains_key("small"), "{os} {arch}");
+        }
+    }
 
     #[test]
     fn macos_hides_small_en_unless_downloaded() {

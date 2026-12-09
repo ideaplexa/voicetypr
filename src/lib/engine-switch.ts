@@ -19,6 +19,7 @@ export const ROUTE_REASONS = [
   "more_accurate_on_short_takes",
   "already_downloaded",
   "too_slow_here",
+  "not_recommended_for_accuracy",
   "alternative",
 ] as const;
 export type RouteReason = (typeof ROUTE_REASONS)[number];
@@ -37,7 +38,28 @@ export interface EngineSwitch {
   from: SwitchSource;
   to: SwitchSource;
   reason: RouteReason;
+  after_download?: boolean;
 }
+
+export interface PendingLanguage {
+  id: number;
+  language: string;
+  from_language: string;
+  from: SwitchSource;
+  download: SwitchSource | null;
+  guidance?: "slow" | "cloud";
+  downloading: boolean;
+  progress?: number;
+}
+
+export type LanguageChoice =
+  | { status: "saved"; language: string; change: EngineSwitch | null }
+  | { status: "held"; pending: PendingLanguage }
+  | { status: "superseded" };
+
+export type UndoOutcome =
+  | { status: "restored"; change: EngineSwitch }
+  | { status: "removed" | "changed" };
 
 export interface ReasonContext {
   /** The dictation language, by name. */
@@ -62,6 +84,7 @@ const PREDICATES: Record<RouteReason, (context: ReasonContext) => string> = {
   more_accurate_on_short_takes: () => "is more accurate on short takes, can drop parts of long ones",
   already_downloaded: ({ machine }) => `is already on this ${machine}, ready to use`,
   too_slow_here: ({ machine }) => `is too slow on this ${machine}`,
+  not_recommended_for_accuracy: ({ language }) => `can transcribe ${language}`,
   alternative: ({ language }) => `can transcribe ${language}`,
 };
 

@@ -287,12 +287,12 @@ use commands::{
     distribution::get_distribution_info,
     keyring::{keyring_delete, keyring_get, keyring_has, keyring_set},
     license::*,
-    logs::{clear_old_logs, get_latest_log_for_bug_report, get_log_directory, open_logs_folder},
+    logs::{get_latest_log_for_bug_report, get_log_directory, open_logs_folder},
     model::{
         activate_live_preview, cancel_download, delete_model, download_eou_model, download_model,
         download_parakeet_vocabulary_model, eou_model_status, get_active_stream_capabilities,
-        get_model_status, get_parakeet_vocabulary_status, list_downloaded_models, preload_model,
-        set_cloud_stt_model, verify_model,
+        get_model_load_state, get_model_status, get_parakeet_vocabulary_status,
+        list_downloaded_models, preload_model, set_cloud_stt_model, verify_model,
     },
     permissions::{
         check_accessibility_permission, check_microphone_permission, open_accessibility_settings,
@@ -727,16 +727,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
             log::info!("✅ Panic handler configured");
 
-            // Clean up old logs on startup (keep last 30 days)
+            // Clean up old logs on startup (keep the last week for bug reports)
+            let retention_days = commands::logs::LOG_RETENTION_DAYS.to_string();
             log_start("LOG_CLEANUP");
             log_with_context(log::Level::Debug, "Cleaning up old logs", &[
-                ("retention_days", "30")
+                ("retention_days", retention_days.as_str())
             ]);
 
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let cleanup_start = Instant::now();
-                match commands::logs::clear_old_logs(app_handle, 30).await {
+                match commands::logs::clear_old_logs(app_handle, commands::logs::LOG_RETENTION_DAYS).await {
                     Ok(deleted) => {
                         log_complete("LOG_CLEANUP", cleanup_start.elapsed().as_millis() as u64);
                         log_with_context(log::Level::Debug, "Log cleanup complete", &[
@@ -749,7 +750,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     Err(e) => {
                         log_failed("LOG_CLEANUP", &e);
                         log_with_context(log::Level::Debug, "Log cleanup failed", &[
-                            ("retention_days", "30")
+                            ("retention_days", retention_days.as_str())
                         ]);
                         log::warn!("Failed to clean up old logs: {}", e);
                     }
@@ -1053,21 +1054,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             });
 
-            // Clean up old logs on startup (keep only today's log)
-            let app_handle_for_logs = app.app_handle().clone();
-            tauri::async_runtime::spawn(async move {
-                match clear_old_logs(app_handle_for_logs, 1).await {
-                    Ok(deleted_count) => {
-                        if deleted_count > 0 {
-                            log::info!("Cleaned up {} old log files (keeping only today)", deleted_count);
-                        }
-                    }
-                    Err(e) => {
-                        log::warn!("Failed to clean up old logs: {}. App will continue normally.", e);
-                    }
-                }
-            });
-
             // Pill position is loaded from settings when needed, no duplicate state
 
             // Initialize recorder state (kept separate for backwards compatibility)
@@ -1332,6 +1318,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             activate_live_preview,
             get_active_stream_capabilities,
             get_model_status,
+            get_model_load_state,
             preload_model,
             verify_model,
             set_cloud_stt_model,
@@ -1356,6 +1343,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::speech_language::get_language_status,
             commands::engine_switch::set_speech_language,
             commands::engine_switch::get_engine_switch,
+            commands::engine_switch::get_pending_language,
+            commands::engine_switch::dismiss_pending_language,
+            commands::engine_switch::get_model_recommendation,
             commands::engine_switch::dismiss_engine_switch,
             commands::engine_switch::undo_engine_switch,
             commands::engine_switch::switch_when_downloaded,
@@ -1920,6 +1910,7 @@ async fn perform_startup_checks(app: tauri::AppHandle) {
 
     if let Some(model_name) = autoload_parakeet_model {
         if let Some(parakeet_manager) = app.try_state::<parakeet::ParakeetManager>() {
+            let load_seq = parakeet::preload::begin_load(&app, &model_name);
             #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
             let load_result = parakeet_manager
                 .preload_selected_onnx(&app, &model_name)
@@ -1943,7 +1934,7 @@ async fn perform_startup_checks(app: tauri::AppHandle) {
                     }
                 }
                 Ok(parakeet::manager::PreloadOutcome::Superseded) => {}
-                Err(err) => {
+                Err(ref err) => {
                     log::warn!(
                         "Failed to autoload Parakeet model '{}': {}",
                         model_name,
@@ -1956,6 +1947,7 @@ async fn perform_startup_checks(app: tauri::AppHandle) {
                     let _ = app.emit("parakeet-unavailable", message.clone());
                 }
             }
+            parakeet::preload::end_load(&app, load_seq, load_result.as_ref().err());
         }
     }
 

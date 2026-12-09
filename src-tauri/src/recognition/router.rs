@@ -11,6 +11,9 @@
 
 use std::collections::BTreeSet;
 
+use super::whisper_small_wer::FLEURS as WHISPER_FLEURS;
+use crate::whisper::manager::{MULTILINGUAL_SMALL, MULTILINGUAL_SMALL_SIZE};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Machine {
     MacAppleSilicon,
@@ -62,8 +65,16 @@ pub enum Reason {
     AlreadyDownloaded,
     /// Slower than real time on this PC: listed, never chosen.
     TooSlowHere,
+    /// Does not meet the accuracy threshold for recommending it in this language.
+    NotRecommendedForAccuracy,
     /// Listed for the user to pick.
     Alternative,
+}
+
+impl Reason {
+    fn allows_automatic_choice(self) -> bool {
+        !matches!(self, Self::TooSlowHere | Self::NotRecommendedForAccuracy)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -248,6 +259,9 @@ fn todays_order(machine: Machine) -> Vec<(&'static str, &'static str)> {
         Machine::MacIntel | Machine::WindowsX64 { gpu: Gpu::None, .. }
     );
     let mut whisper = WHISPER.to_vec();
+    if matches!(machine, Machine::WindowsX64 { gpu: Gpu::None, .. }) {
+        whisper.push((MULTILINGUAL_SMALL, false, 7, 6, MULTILINGUAL_SMALL_SIZE));
+    }
     whisper.sort_by(|a, b| {
         let first = b.1.cmp(&a.1);
         let rest = if whisper_on_cpu {
@@ -255,7 +269,10 @@ fn todays_order(machine: Machine) -> Vec<(&'static str, &'static str)> {
         } else {
             b.3.cmp(&a.3)
         };
-        first.then(rest).then(a.4.cmp(&b.4))
+        first
+            .then(rest)
+            .then((a.0 == MULTILINGUAL_SMALL).cmp(&(b.0 == MULTILINGUAL_SMALL)))
+            .then(a.4.cmp(&b.4))
     });
     parakeet
         .into_iter()
@@ -264,12 +281,40 @@ fn todays_order(machine: Machine) -> Vec<(&'static str, &'static str)> {
         .collect()
 }
 
+fn qualifies(wer: Option<f32>) -> bool {
+    wer.is_some_and(|wer| wer <= 30.0)
+}
+
+fn whisper_wer(language: &str) -> (Option<f32>, Option<f32>) {
+    WHISPER_FLEURS
+        .iter()
+        .find_map(|&(code, small, large_v2)| (code == language).then_some((small, large_v2)))
+        .unwrap_or_default()
+}
+
 pub fn route(facts: &Facts) -> Route {
     let language = facts.language;
-    let (local, slow): (Vec<_>, Vec<_>) = todays_order(facts.machine)
-        .into_iter()
-        .filter(|(engine, model)| speaks(engine, model, language))
-        .partition(|(engine, model)| !too_slow(facts.machine, engine, model));
+    let mut ordered = Vec::new();
+    let mut excluded = Vec::new();
+    for (engine, model) in todays_order(facts.machine) {
+        if !speaks(engine, model, language) {
+            continue;
+        }
+        let (reason, evidence) = if too_slow(facts.machine, engine, model) {
+            (Reason::TooSlowHere, Evidence::Measured(WINDOWS_LAPTOP))
+        } else if model == MULTILINGUAL_SMALL && !qualifies(whisper_wer(language).0) {
+            (Reason::NotRecommendedForAccuracy, Evidence::Unproven)
+        } else {
+            ordered.push((engine, model));
+            continue;
+        };
+        excluded.push(Choice {
+            engine,
+            model,
+            reason,
+            evidence,
+        });
+    }
     let table = match facts.machine {
         Machine::MacAppleSilicon => APPLE_SILICON_MEASURED,
         Machine::WindowsX64 {
@@ -292,7 +337,6 @@ pub fn route(facts: &Facts) -> Route {
         .any(|(code, ..)| *code == language);
 
     // The measured order first, then today's order for the rest.
-    let mut ordered = local.clone();
     if let Some((_, ranking, ..)) = measured {
         ordered.sort_by_key(|(_, m)| ranking.iter().position(|r| r == m).unwrap_or(usize::MAX));
     }
@@ -316,11 +360,14 @@ pub fn route(facts: &Facts) -> Route {
         } else if let Some((_, _, reason, source)) = measured {
             (*reason, Evidence::Measured(source))
         } else if windows_cpu_measured && engine == "parakeet" {
-            let whisper_keeps_up = |c: &(&str, &str)| LONG_TAKE_LOSS.contains(&c.0);
-            if ordered.iter().any(|c| whisper_keeps_up(c) && eligible(c)) {
+            let whisper_measured =
+                |c: &(&str, &str)| LONG_TAKE_LOSS.contains(&c.0) && c.1 != MULTILINGUAL_SMALL;
+            if ordered.iter().any(|c| whisper_measured(c) && eligible(c)) {
                 (Reason::KeepsLongDictations, Evidence::Measured(LONG_TAKES))
-            } else if ordered.iter().any(whisper_keeps_up) {
+            } else if ordered.iter().any(whisper_measured) {
                 (Reason::CoversAllYourLanguages, Evidence::OnlyOption)
+            } else if ordered.iter().any(|c| c.1 == MULTILINGUAL_SMALL) {
+                (Reason::TodaysChoice, Evidence::Unproven)
             } else {
                 (Reason::OnlyOption, Evidence::Measured(WINDOWS_LAPTOP))
             }
@@ -358,12 +405,7 @@ pub fn route(facts: &Facts) -> Route {
                 evidence,
             }
         })
-        .chain(slow.into_iter().map(|(engine, model)| Choice {
-            engine,
-            model,
-            reason: Reason::TooSlowHere,
-            evidence: Evidence::Measured(WINDOWS_LAPTOP),
-        }));
+        .chain(excluded);
     let cloud = CLOUD
         .iter()
         .filter(|id| {
@@ -381,7 +423,7 @@ pub fn route(facts: &Facts) -> Route {
     // long-take rule holds for what runs as it does for `best`.
     let runnable = |c: &&Choice| {
         matches!(c.engine, "parakeet" | "whisper")
-            && c.reason != Reason::TooSlowHere
+            && c.reason.allows_automatic_choice()
             && facts.downloaded.contains(c.model)
             && (only_english || !english_only(c.engine, c.model))
     };
@@ -404,9 +446,88 @@ pub fn route(facts: &Facts) -> Route {
     }
 }
 
+pub(crate) fn recommendation(facts: &Facts) -> Option<Choice> {
+    let ranked = route(facts);
+    let small_is_fallback = ranked
+        .best
+        .is_some_and(|choice| choice.engine == "parakeet");
+    ranked.best.into_iter().chain(ranked.others).find(|choice| {
+        choice.reason.allows_automatic_choice()
+            && !(small_is_fallback && choice.model == MULTILINGUAL_SMALL)
+            && matches!(choice.engine, "whisper" | "parakeet")
+            && facts
+                .spoken
+                .iter()
+                .all(|language| speaks(choice.engine, choice.model, language))
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LanguageDownload {
+    Model(Choice),
+    Cloud,
+    None,
+}
+
+pub(crate) fn language_download_choice(route: &Route, language: &str) -> LanguageDownload {
+    if let Some(choice) = route.best {
+        return LanguageDownload::Model(choice);
+    }
+    let turbo = route
+        .others
+        .iter()
+        .find(|choice| choice.model == TURBO && choice.reason == Reason::TooSlowHere);
+    match turbo {
+        Some(choice) if qualifies(whisper_wer(language).1) => LanguageDownload::Model(*choice),
+        Some(_) => LanguageDownload::Cloud,
+        None => LanguageDownload::None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn t13_each_platform_catalog_has_a_single_model_covering_the_whole_picker() {
+        let all: Vec<_> = crate::whisper::languages::SUPPORTED_LANGUAGES
+            .keys()
+            .copied()
+            .collect();
+        for machine in [
+            Machine::MacAppleSilicon,
+            Machine::MacIntel,
+            Machine::WindowsX64 {
+                gpu: Gpu::None,
+                parakeet_cpu: true,
+            },
+            Machine::WindowsX64 {
+                gpu: Gpu::None,
+                parakeet_cpu: false,
+            },
+            Machine::WindowsX64 {
+                gpu: Gpu::Usable,
+                parakeet_cpu: true,
+            },
+        ] {
+            let catalog = todays_order(machine);
+            assert!(
+                catalog.iter().any(|(engine, model)| all
+                    .iter()
+                    .all(|language| speaks(engine, model, language))),
+                "No single catalog model covers the picker on {machine:?}"
+            );
+        }
+        let route = route_for(WINDOWS_CPU, "tr", &[], &[]);
+        assert_eq!(
+            route.best.map(|choice| choice.model),
+            Some(MULTILINGUAL_SMALL)
+        );
+        assert_eq!(
+            language_download_choice(&route, "tr"),
+            LanguageDownload::Model(route.best.unwrap())
+        );
+    }
 
     fn route_for(machine: Machine, language: &str, downloaded: &[&str], cloud: &[&str]) -> Route {
         route_spoken(machine, language, &[language], downloaded, cloud)
@@ -681,6 +802,148 @@ mod tests {
     };
 
     #[test]
+    fn moi_1533_t2_windows_cpu_recommends_small_for_eligible_languages() {
+        for language in ["ja", "tr", "ko", "zh"] {
+            let r = route_for(WINDOWS_CPU, language, &["small"], &[]);
+            assert_eq!(
+                r.best.map(|choice| choice.model),
+                Some("small"),
+                "{language}"
+            );
+            assert_eq!(
+                r.ready.map(|choice| choice.model),
+                Some("small"),
+                "{language}"
+            );
+        }
+    }
+
+    #[test]
+    fn moi_1533_t3_windows_cpu_lists_small_without_recommending_it_above_cutoff() {
+        for language in ["ar", "hi", "bn", "sq"] {
+            let r = route_for(WINDOWS_CPU, language, &["small"], &[]);
+            assert_eq!((r.best, r.ready), (None, None), "{language}");
+            assert!(
+                r.others
+                    .iter()
+                    .any(|c| c.model == "small" && c.reason == Reason::NotRecommendedForAccuracy),
+                "{language}"
+            );
+        }
+    }
+
+    #[test]
+    fn moi_1533_t4_windows_cpu_prefers_v3_with_small_also_available() {
+        for language in ["de", "pl"] {
+            let r = route_for(WINDOWS_CPU, language, &[V3, "small"], &[]);
+            assert_eq!(r.best.map(|choice| choice.model), Some(V3), "{language}");
+            assert_eq!(r.ready.map(|choice| choice.model), Some(V3), "{language}");
+            assert!(r.others.iter().any(|c| c.model == "small"), "{language}");
+            assert!(recommendation(&Facts {
+                machine: WINDOWS_CPU,
+                language,
+                spoken: &[language, "ja"],
+                downloaded: &BTreeSet::new(),
+                cloud_keys: &[],
+                cloud_allowed: false,
+            })
+            .is_none());
+        }
+    }
+
+    #[test]
+    fn moi_1533_t5_windows_gpu_keeps_turbo_for_turkish() {
+        let r = route_for(WINDOWS_GPU, "tr", &["small", TURBO, LARGE_V3], &[]);
+        assert_eq!(r.best.map(|choice| choice.model), Some(TURBO));
+        assert_eq!(r.ready.map(|choice| choice.model), Some(TURBO));
+    }
+
+    #[test]
+    fn moi_1533_t6_windows_cpu_never_chooses_turbo_or_large_v3() {
+        for (language, _) in crate::menu::languages::supported(TURBO, "whisper", None) {
+            let r = route_for(WINDOWS_CPU, &language, &["small", TURBO, LARGE_V3], &[]);
+            for choice in [r.best, r.ready].into_iter().flatten() {
+                assert!(!matches!(choice.model, TURBO | LARGE_V3), "{language}");
+            }
+        }
+    }
+
+    #[test]
+    fn moi_1533_t8_wer_data_names_every_picker_language_once() {
+        let picker: BTreeSet<_> = crate::menu::languages::supported(TURBO, "whisper", None)
+            .into_iter()
+            .map(|(code, _)| code)
+            .collect();
+        let rows: BTreeSet<_> = WHISPER_FLEURS
+            .iter()
+            .map(|(code, ..)| code.to_string())
+            .collect();
+        assert_eq!(rows.len(), WHISPER_FLEURS.len(), "no duplicate WER rows");
+        assert_eq!(rows, picker);
+    }
+
+    #[test]
+    fn moi_1533_t9_no_recommendation_line_for_small_above_cutoff() {
+        let downloaded = BTreeSet::from(["small".to_string()]);
+        for language in ["ar", "hi", "bn"] {
+            let facts = Facts {
+                machine: WINDOWS_CPU,
+                language,
+                spoken: &[language],
+                downloaded: &downloaded,
+                cloud_keys: &[],
+                cloud_allowed: false,
+            };
+            assert!(recommendation(&facts).is_none(), "{language}");
+            assert!(
+                route(&facts).others.iter().any(|c| c.model == "small"),
+                "{language}"
+            );
+        }
+    }
+
+    #[test]
+    fn moi_1533_t10_t11_t12_language_download_offers_follow_the_windows_cpu_policy() {
+        for language in ["ar", "hi"] {
+            let r = route_for(WINDOWS_CPU, language, &[TURBO], &[]);
+            assert!(r.ready.is_none(), "{language}");
+            assert!(
+                matches!(
+                    language_download_choice(&r, language),
+                    LanguageDownload::Model(Choice {
+                        model: TURBO,
+                        reason: Reason::TooSlowHere,
+                        ..
+                    })
+                ),
+                "{language}"
+            );
+        }
+        let german = route_for(WINDOWS_CPU, "de", &[], &[]);
+        assert!(matches!(
+            language_download_choice(&german, "de"),
+            LanguageDownload::Model(Choice { model: V3, .. })
+        ));
+        for language in ["bn", "sq"] {
+            let r = route_for(WINDOWS_CPU, language, &[], &[]);
+            assert_eq!(
+                language_download_choice(&r, language),
+                LanguageDownload::Cloud,
+                "{language}"
+            );
+        }
+        for machine in [Machine::MacAppleSilicon, Machine::MacIntel, WINDOWS_GPU] {
+            for language in ["ar", "hi", "bn"] {
+                let r = route_for(machine, language, &[], &[]);
+                assert!(
+                    matches!(language_download_choice(&r, language), LanguageDownload::Model(choice) if choice.reason != Reason::TooSlowHere),
+                    "{machine:?} {language}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn whisper_slower_than_real_time_on_a_windows_cpu_is_listed_but_never_chosen_or_run() {
         let cpu_only = Machine::WindowsX64 {
             gpu: Gpu::None,
@@ -718,7 +981,7 @@ mod tests {
         for language in ["de", "es", "pl"] {
             assert_eq!(
                 best(WINDOWS_CPU, language),
-                (V3, Reason::OnlyOption, Evidence::Measured(WINDOWS_LAPTOP)),
+                (V3, Reason::TodaysChoice, Evidence::Unproven),
                 "{language}"
             );
         }
@@ -803,7 +1066,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let catalog = crate::whisper::manager::WhisperManager::new(dir.path().to_path_buf())
             .get_models_status();
-        assert_eq!(catalog.len(), WHISPER.len());
+        assert_eq!(
+            catalog.len() - usize::from(catalog.contains_key(MULTILINGUAL_SMALL)),
+            WHISPER.len()
+        );
         for (name, recommended, speed, accuracy, size) in WHISPER {
             let info = &catalog[*name];
             assert_eq!(

@@ -12,6 +12,7 @@ pub mod speech_evidence;
 pub mod stream_tap;
 pub mod vad_cli;
 pub mod vad_shadow;
+pub mod worker;
 
 #[cfg(test)]
 mod decode_tests;

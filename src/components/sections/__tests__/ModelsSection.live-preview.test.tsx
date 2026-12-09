@@ -59,10 +59,6 @@ vi.mock("@/components/LanguageSelection", () => ({
   ),
 }));
 
-vi.mock("@/components/ModelCard", () => ({
-  ModelCard: ({ name }: { name: string }) => <div>{name}</div>,
-}));
-
 vi.mock("@/components/RemoteServerCard", () => ({
   RemoteServerCard: () => <div data-testid="remote-server-card" />,
 }));
@@ -128,6 +124,7 @@ describe("ModelsSection per-model options", () => {
       current_model: "parakeet-tdt-0.6b-v3",
       current_model_engine: "parakeet",
       speech_language: "en",
+      spoken_languages: ["en", "ja"],
       theme: "system",
       transcription_mode: "regular",
     };
@@ -164,8 +161,8 @@ describe("ModelsSection per-model options", () => {
     renderSection();
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Another computer"));
     await userEvent.click(await screen.findByTestId("language-selection"));
-    expect(mocks.updateSettings).toHaveBeenCalledWith({ speech_language: "ja" });
-    expect(mocks.updateSettings).not.toHaveBeenCalledWith({ speech_language: "en" });
+    expect(mocks.updateSettings).toHaveBeenCalledWith({ speech_language: "ja" }, { publishAfterSave: true });
+    expect(mocks.updateSettings).not.toHaveBeenCalledWith({ speech_language: "en" }, expect.anything());
     expect(screen.queryByText("English only")).not.toBeInTheDocument();
   });
 

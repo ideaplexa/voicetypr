@@ -20,6 +20,8 @@ interface LanguageSelectionProps {
   className?: string;
   englishOnly?: boolean;
   supportedLanguages?: readonly string[];
+  priorityLanguages?: readonly string[];
+  label?: string;
 }
 
 export function LanguageSelection({
@@ -28,6 +30,8 @@ export function LanguageSelection({
   className,
   englishOnly = false,
   supportedLanguages,
+  priorityLanguages,
+  label = "Spoken language",
 }: LanguageSelectionProps) {
   const [open, setOpen] = React.useState(false);
 
@@ -48,7 +52,7 @@ export function LanguageSelection({
           <Button
             variant="outline"
             role="combobox"
-            aria-label="Spoken language"
+            aria-label={label}
             aria-expanded={open}
             disabled={englishOnly}
             className={cn("w-48 justify-between", className)}
@@ -62,13 +66,17 @@ export function LanguageSelection({
             : "Select language"}
         <ChevronsUpDown className="opacity-50" />
       </PopoverTrigger>
-      <PopoverContent className="w-[200px] p-0">
+      <PopoverContent align={priorityLanguages ? "end" : "center"} className={cn("w-[200px] p-0", priorityLanguages && "w-[248px] rounded-[26px] p-1")}>
         <Command>
           <CommandInput placeholder="Search language..." className="h-9" />
           <CommandList>
             <CommandEmpty>No language found.</CommandEmpty>
-            <CommandGroup>
-              {displayed.map((language) => (
+            {(priorityLanguages ? [
+              { heading: "Languages you speak", items: priorityLanguages.flatMap((code) => displayed.filter((language) => language.value === code)) },
+              { heading: "All languages", items: displayed.filter((language) => !priorityLanguages.includes(language.value)) },
+            ] : [{ heading: undefined, items: displayed }]).filter(({ items }) => items.length).map(({ heading, items }) => (
+            <CommandGroup key={heading ?? "languages"} heading={heading}>
+              {items.map((language) => (
                 <CommandItem
                   key={language.value}
                   // Use label for search instead of value so users can search by language name
@@ -80,7 +88,7 @@ export function LanguageSelection({
                   }}
                 >
                   {language.label}
-                  <Check
+                  <Check aria-hidden
                     className={cn(
                       "ml-auto",
                       value === language.value ? "opacity-100" : "opacity-0",
@@ -89,6 +97,7 @@ export function LanguageSelection({
                 </CommandItem>
               ))}
             </CommandGroup>
+            ))}
           </CommandList>
         </Command>
       </PopoverContent>

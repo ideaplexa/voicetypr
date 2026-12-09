@@ -362,7 +362,10 @@ mod tests {
             ),
         ];
 
-        assert_eq!(models.len(), expected.len());
+        assert_eq!(
+            models.len(),
+            expected.len() + usize::from(cfg!(all(target_os = "windows", target_arch = "x86_64")))
+        );
         assert!(!models.contains_key("medium"));
         assert!(!models.contains_key("large-v3-q5_0"));
 

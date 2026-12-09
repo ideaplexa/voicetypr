@@ -69,6 +69,8 @@ pub struct AppState {
     pub pending_stop_requested: Arc<Mutex<Option<(u64, Instant)>>>,
     pub(crate) capture_interrupts: crate::recording::secure_input::CaptureInterrupts,
     pub esc_pressed_once: Arc<AtomicBool>,
+    /// The take a first Esc armed; only a press aimed at the same take discards it.
+    pub esc_armed_take: Arc<std::sync::atomic::AtomicU64>,
     pub esc_timeout_handle: Arc<Mutex<Option<tauri::async_runtime::JoinHandle<()>>>>,
     pub window_manager: Arc<Mutex<Option<WindowManager>>>,
     pub recording_config_cache:
@@ -112,6 +114,7 @@ impl AppState {
             pending_stop_requested: Arc::new(Mutex::new(None)),
             capture_interrupts: Default::default(),
             esc_pressed_once: Arc::new(AtomicBool::new(false)),
+            esc_armed_take: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             esc_timeout_handle: Arc::new(Mutex::new(None)),
             window_manager: Arc::new(Mutex::new(None)),
             recording_config_cache: Arc::new(tokio::sync::RwLock::new(None)),
