@@ -165,6 +165,9 @@ unsafe fn quantize_x86(
     per_frame: bool,
 ) -> Result<AffineActivations, Error> {
     use std::arch::x86_64::*;
+    if per_frame {
+        finite(input)?;
+    }
     let pairs = k.div_ceil(2);
     let mut packed = alloc(area(rows, pairs)?, 0u32)?;
     let mut scales = alloc(rows, 0.0)?;
@@ -173,12 +176,12 @@ unsafe fn quantize_x86(
     let shared = if per_frame {
         None
     } else {
-        Some(quant_params_x86(input)?)
+        Some(quant_params_x86::<true>(input)?)
     };
     for (row, values) in input.chunks_exact(k).enumerate() {
         let (scale, zp) = match shared {
             Some(v) => v,
-            None => quant_params_x86(values)?,
+            None => quant_params_x86::<false>(values)?,
         };
         scales[row] = scale;
         zero_points[row] = zp;
@@ -232,26 +235,24 @@ unsafe fn quantize_x86(
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn quant_params_x86(input: &[f32]) -> Result<(f32, i32), Error> {
+unsafe fn quant_params_x86<const CHECK_FINITE: bool>(input: &[f32]) -> Result<(f32, i32), Error> {
     use std::arch::x86_64::*;
     let z = _mm256_setzero_ps();
     let mut lo = z;
     let mut hi = z;
-    let mask = _mm256_castsi256_ps(_mm256_set1_epi32(i32::MAX));
-    let maximum = _mm256_set1_ps(f32::MAX);
-    let mut valid = _mm256_set1_epi32(-1);
+    let mask = _mm256_set1_epi32(i32::MAX);
+    let maximum = _mm256_set1_epi32(f32::MAX.to_bits() as i32);
     let mut chunks = input.chunks_exact(8);
     for chunk in &mut chunks {
         let v = _mm256_loadu_ps(chunk.as_ptr());
+        if CHECK_FINITE {
+            let abs = _mm256_and_si256(_mm256_castps_si256(v), mask);
+            if _mm256_movemask_epi8(_mm256_cmpgt_epi32(abs, maximum)) != 0 {
+                return Err(Error::NonFinite);
+            }
+        }
         lo = _mm256_min_ps(lo, v);
         hi = _mm256_max_ps(hi, v);
-        valid = _mm256_and_si256(
-            valid,
-            _mm256_castps_si256(_mm256_cmp_ps::<_CMP_LE_OQ>(_mm256_and_ps(v, mask), maximum)),
-        );
-    }
-    if _mm256_movemask_epi8(valid) != -1 {
-        return Err(Error::NonFinite);
     }
     let mut lows = [0.0; 8];
     let mut highs = [0.0; 8];
@@ -260,7 +261,7 @@ unsafe fn quant_params_x86(input: &[f32]) -> Result<(f32, i32), Error> {
     let mut lower = lows.into_iter().fold(0.0_f32, f32::min);
     let mut upper = highs.into_iter().fold(0.0_f32, f32::max);
     for &v in chunks.remainder() {
-        if !v.is_finite() {
+        if CHECK_FINITE && !v.is_finite() {
             return Err(Error::NonFinite);
         }
         lower = lower.min(v);
@@ -722,5 +723,48 @@ mod exact_probe {
                 Err(Error::NonFinite)
             ));
         }
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn avx2_quantization_rejects_nonfinite_before_invalid_scale() {
+        if !uses_avx2(Backend::Avx2) {
+            return;
+        }
+        for first in [[0.0, f32::from_bits(1)], [-f32::MAX, f32::MAX]] {
+            for backend in [Backend::Scalar, Backend::Avx2] {
+                assert!(matches!(
+                    AffineActivations::quantize(&first, 1, 2, true, backend),
+                    Err(Error::InvalidScale)
+                ));
+                let source = [first[0], first[1], 0.0, f32::NAN];
+                assert!(matches!(
+                    AffineActivations::quantize(&source, 2, 2, true, backend),
+                    Err(Error::NonFinite)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn avx2_quantization_rejects_nan_without_invalid_fp_exception() {
+        if !uses_avx2(Backend::Avx2) {
+            return;
+        }
+        let mut saved = 0u32;
+        let mut after = 0u32;
+        let source = std::hint::black_box([f32::NAN; 8]);
+        let actual = unsafe {
+            use std::arch::asm;
+            asm!("stmxcsr [{}]", in(reg) &mut saved, options(nostack, preserves_flags));
+            let cleared = (saved | (1 << 7)) & !1;
+            asm!("ldmxcsr [{}]", in(reg) &cleared, options(nostack, preserves_flags));
+            let result = AffineActivations::quantize(&source, 1, 8, false, Backend::Avx2);
+            asm!("stmxcsr [{}]", "ldmxcsr [{}]", in(reg) &mut after, in(reg) &saved, options(nostack, preserves_flags));
+            result
+        };
+        assert!(matches!(actual, Err(Error::NonFinite)));
+        assert_eq!(after & 1, 0);
     }
 }
