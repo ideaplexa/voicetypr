@@ -279,12 +279,13 @@ impl Model {
             if weight.rows() != output_width || weight.cols() != input_width {
                 return Err(Error::Weights);
             }
-            let a = matmul::affine::AffineActivations::quantize(
+            let a = Arc::new(matmul::affine::AffineActivations::quantize(
                 input,
                 rows,
                 input_width,
                 name == "joint.enc",
-            )?;
+                self.options.backend,
+            )?);
             return self.affine_dense(a, weight, rows, bias, output_len);
         }
         #[cfg(feature = "host")]
@@ -387,7 +388,7 @@ impl Model {
     #[cfg(feature = "affine-bench")]
     fn affine_dense(
         &self,
-        a: matmul::affine::AffineActivations,
+        a: Arc<matmul::affine::AffineActivations>,
         weight: Arc<matmul::affine::AffineWeights>,
         rows: usize,
         bias: Option<&[f32]>,
@@ -645,27 +646,50 @@ impl Model {
         } else {
             None
         };
-        let q = self.linear_with_q8(
-            &format!("{name}.linear_q"),
-            x,
-            frames,
-            false,
-            quantized.as_ref(),
-        )?;
-        let k = self.linear_with_q8(
-            &format!("{name}.linear_k"),
-            x,
-            frames,
-            false,
-            quantized.as_ref(),
-        )?;
-        let v = self.linear_with_q8(
-            &format!("{name}.linear_v"),
-            x,
-            frames,
-            false,
-            quantized.as_ref(),
-        )?;
+        let project = |part| {
+            self.linear_with_q8(
+                &format!("{name}.{part}"),
+                x,
+                frames,
+                false,
+                quantized.as_ref(),
+            )
+        };
+        let ordinary = || {
+            Ok::<_, Error>((
+                project("linear_q")?,
+                project("linear_k")?,
+                project("linear_v")?,
+            ))
+        };
+        #[cfg(not(feature = "affine-bench"))]
+        let (q, k, v) = ordinary()?;
+        #[cfg(feature = "affine-bench")]
+        let (q, k, v) = if let Some(fixture) = &self.affine_fixture {
+            let activations = Arc::new(matmul::affine::AffineActivations::quantize(
+                x,
+                frames,
+                WIDTH,
+                false,
+                self.options.backend,
+            )?);
+            let project_affine = |part| {
+                let weight = fixture
+                    .weight(&format!("{name}.{part}"))
+                    .ok_or(Error::Weights)?;
+                if weight.rows() != WIDTH || weight.cols() != WIDTH {
+                    return Err(Error::Weights);
+                }
+                self.affine_dense(activations.clone(), weight, frames, None, x.len())
+            };
+            (
+                project_affine("linear_q")?,
+                project_affine("linear_k")?,
+                project_affine("linear_v")?,
+            )
+        } else {
+            ordinary()?
+        };
         let p = self.linear(
             &format!("{name}.linear_pos"),
             positions,

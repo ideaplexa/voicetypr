@@ -97,11 +97,27 @@ impl AffineActivations {
         rows: usize,
         k: usize,
         per_frame: bool,
+        backend: Backend,
     ) -> Result<Self, Error> {
         validate_k(k)?;
         if rows == 0 || input.len() != area(rows, k)? {
             return Err(Error::Shape);
         }
+        #[cfg(target_arch = "x86_64")]
+        if uses_avx2(backend) {
+            return unsafe { quantize_x86(input, rows, k, per_frame) };
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = backend;
+        Self::quantize_scalar(input, rows, k, per_frame)
+    }
+
+    fn quantize_scalar(
+        input: &[f32],
+        rows: usize,
+        k: usize,
+        per_frame: bool,
+    ) -> Result<Self, Error> {
         finite(input)?;
         let pairs = k.div_ceil(2);
         let mut packed = alloc(area(rows, pairs)?, 0u32)?;
@@ -138,6 +154,130 @@ impl AffineActivations {
             k,
         })
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn quantize_x86(
+    input: &[f32],
+    rows: usize,
+    k: usize,
+    per_frame: bool,
+) -> Result<AffineActivations, Error> {
+    use std::arch::x86_64::*;
+    let pairs = k.div_ceil(2);
+    let mut packed = alloc(area(rows, pairs)?, 0u32)?;
+    let mut scales = alloc(rows, 0.0)?;
+    let mut zero_points = alloc(rows, 0)?;
+    let mut sums = alloc(rows, 0)?;
+    let shared = if per_frame {
+        None
+    } else {
+        Some(quant_params_x86(input)?)
+    };
+    for (row, values) in input.chunks_exact(k).enumerate() {
+        let (scale, zp) = match shared {
+            Some(v) => v,
+            None => quant_params_x86(values)?,
+        };
+        scales[row] = scale;
+        zero_points[row] = zp;
+        let first = row / TILE_M * TILE_M;
+        let count = (rows - first).min(TILE_M);
+        let mut dst = packed.as_mut_ptr().add(first * pairs + row - first);
+        let div = _mm256_set1_ps(scale);
+        let lo = _mm256_set1_ps(-zp as f32);
+        let hi = _mm256_set1_ps((255 - zp) as f32);
+        let zero = _mm256_set1_epi32(zp);
+        let mut sum = _mm256_setzero_si256();
+        let end = k / 8 * 8;
+        for i in (0..end).step_by(8) {
+            let f = _mm256_loadu_ps(values.as_ptr().add(i));
+            let clamped = _mm256_min_ps(hi, _mm256_max_ps(lo, _mm256_div_ps(f, div)));
+            let rounded =
+                _mm256_round_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(clamped);
+            let q = _mm256_add_epi32(_mm256_cvttps_epi32(rounded), zero);
+            sum = _mm256_add_epi32(sum, q);
+            let words =
+                _mm_packus_epi32(_mm256_castsi256_si128(q), _mm256_extracti128_si256::<1>(q));
+            *dst = _mm_extract_epi32::<0>(words) as u32;
+            *dst.add(count) = _mm_extract_epi32::<1>(words) as u32;
+            *dst.add(2 * count) = _mm_extract_epi32::<2>(words) as u32;
+            *dst.add(3 * count) = _mm_extract_epi32::<3>(words) as u32;
+            if i + 8 < k {
+                dst = dst.add(4 * count);
+            }
+        }
+        let mut sum8 = [0; 8];
+        _mm256_storeu_si256(sum8.as_mut_ptr().cast(), sum);
+        sums[row] = sum8.iter().sum();
+        for i in end..k {
+            let q = ((values[i] / scale)
+                .clamp(-zp as f32, (255 - zp) as f32)
+                .round_ties_even() as i32
+                + zp) as u32;
+            packed[panel_pair(row, i / 2, rows, pairs)] |= q << (16 * (i % 2));
+            sums[row] += q as i32;
+        }
+    }
+    Ok(AffineActivations {
+        pairs: packed,
+        scales,
+        zero_points,
+        sums,
+        rows,
+        k,
+    })
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn quant_params_x86(input: &[f32]) -> Result<(f32, i32), Error> {
+    use std::arch::x86_64::*;
+    let z = _mm256_setzero_ps();
+    let mut lo = z;
+    let mut hi = z;
+    let mask = _mm256_castsi256_ps(_mm256_set1_epi32(i32::MAX));
+    let maximum = _mm256_set1_ps(f32::MAX);
+    let mut valid = _mm256_set1_epi32(-1);
+    let mut chunks = input.chunks_exact(8);
+    for chunk in &mut chunks {
+        let v = _mm256_loadu_ps(chunk.as_ptr());
+        lo = _mm256_min_ps(lo, v);
+        hi = _mm256_max_ps(hi, v);
+        valid = _mm256_and_si256(
+            valid,
+            _mm256_castps_si256(_mm256_cmp_ps::<_CMP_LE_OQ>(_mm256_and_ps(v, mask), maximum)),
+        );
+    }
+    if _mm256_movemask_epi8(valid) != -1 {
+        return Err(Error::NonFinite);
+    }
+    let mut lows = [0.0; 8];
+    let mut highs = [0.0; 8];
+    _mm256_storeu_ps(lows.as_mut_ptr(), lo);
+    _mm256_storeu_ps(highs.as_mut_ptr(), hi);
+    let mut lower = lows.into_iter().fold(0.0_f32, f32::min);
+    let mut upper = highs.into_iter().fold(0.0_f32, f32::max);
+    for &v in chunks.remainder() {
+        if !v.is_finite() {
+            return Err(Error::NonFinite);
+        }
+        lower = lower.min(v);
+        upper = upper.max(v);
+    }
+    let scale = if lower == upper {
+        1.0
+    } else {
+        (upper - lower) / 255.0
+    };
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err(Error::InvalidScale);
+    }
+    Ok((
+        scale,
+        (-lower / scale).clamp(0.0, 255.0).round_ties_even() as i32,
+    ))
 }
 
 fn panel_pair(row: usize, k_pair: usize, rows: usize, pairs: usize) -> usize {
@@ -509,7 +649,7 @@ mod exact_probe {
             .map(|i| ((i * 13 + i / k) % 181) as f32 * 0.173 - 17.0)
             .collect();
         for per_frame in [false, true] {
-            let a = AffineActivations::quantize(&x, rows, k, per_frame).unwrap();
+            let a = AffineActivations::quantize(&x, rows, k, per_frame, Backend::Scalar).unwrap();
             let shared = quant_params(&x).unwrap();
             for (r, row) in x.chunks_exact(k).enumerate() {
                 let (s, z) = if per_frame {
@@ -536,6 +676,51 @@ mod exact_probe {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn avx2_quantization_matches_scalar_panels_and_errors() {
+        if !uses_avx2(Backend::Avx2) {
+            return;
+        }
+        for (rows, k) in [(1, 1), (6, 8), (7, 9), (13, 17), (11, 4095), (5, 4096)] {
+            let source: Vec<_> = (0..rows * k)
+                .map(|i| match i % 23 {
+                    0 => -0.0,
+                    1 => f32::MIN_POSITIVE,
+                    2 => -f32::from_bits(1),
+                    _ => ((i * 13 + i / k) % 181) as f32 * 0.173 - 17.0,
+                })
+                .collect();
+            for per_frame in [false, true] {
+                let expected =
+                    AffineActivations::quantize_scalar(&source, rows, k, per_frame).unwrap();
+                let actual =
+                    AffineActivations::quantize(&source, rows, k, per_frame, Backend::Avx2)
+                        .unwrap();
+                assert_eq!(expected.pairs, actual.pairs);
+                assert_eq!(expected.sums, actual.sums);
+                assert_eq!(expected.zero_points, actual.zero_points);
+                assert!(expected
+                    .scales
+                    .iter()
+                    .zip(actual.scales)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()));
+            }
+        }
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut source = [0.0; 17];
+            source[16] = value;
+            assert!(matches!(
+                AffineActivations::quantize(&source, 1, 17, false, Backend::Avx2),
+                Err(Error::NonFinite)
+            ));
+            source.swap(0, 16);
+            assert!(matches!(
+                AffineActivations::quantize(&source, 1, 17, true, Backend::Avx2),
+                Err(Error::NonFinite)
+            ));
         }
     }
 }
