@@ -1,3 +1,9 @@
+## 2.0.17 (2026-12-09)
+
+### Bug Fixes
+
+* **windows:** transcription on computers without a supported graphics card is several times faster; Voicetypr now builds its speech engine fully optimised and uses one thread per processor core
+
 ## 2.0.16 (2026-12-04)
 
 ### Bug Fixes
