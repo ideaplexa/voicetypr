@@ -1,6 +1,6 @@
 //! The captured field through Accessibility. AX calls are safe off the main
 //! thread; nothing here activates an app through AppKit or reads a field's text.
-use super::{FieldNow, Snapshot, Write};
+use super::{FieldNow, Snapshot, Via, Write};
 use std::ffi::{c_char, c_void, CStr};
 use std::ptr;
 use std::thread;
@@ -442,20 +442,18 @@ pub(super) fn write(
 
 /// Bring the field's app and window forward and focus the field (R2),
 /// accepted only when the focused element reads back as this one.
-pub(super) fn focus(element: &Element) -> bool {
+pub(super) fn focus(element: &Element) -> Option<Via> {
     if !trusted() {
-        return false;
+        return None;
     }
     let field = &element.0;
     let mut pid = 0i32;
     // SAFETY: a live element and an initialized output.
     if unsafe { AXUIElementGetPid(field.0, &mut pid) } != 0 {
-        return false;
+        return None;
     }
     // SAFETY: Create returns ownership.
-    let Some(app) = Owned::new(unsafe { AXUIElementCreateApplication(pid) }) else {
-        return false;
-    };
+    let app = Owned::new(unsafe { AXUIElementCreateApplication(pid) })?;
     app.timeout(TIMEOUT);
     app.set_true(c"AXFrontmost");
     if let Some(window) = field.attribute(c"AXWindow") {
@@ -466,11 +464,11 @@ pub(super) fn focus(element: &Element) -> bool {
     field.set_true(c"AXFocused");
     for _ in 0..10 {
         if is_focused(element) == Some(true) {
-            return true;
+            return Some(Via::Ax);
         }
         thread::sleep(Duration::from_millis(30));
     }
-    false
+    None
 }
 
 #[cfg(test)]

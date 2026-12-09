@@ -1,7 +1,7 @@
 //! The captured field through UI Automation. The element is kept across
 //! threads, so the process keeps a multithreaded apartment alive for it.
 //! There is no straight write on Windows: a return always moves focus.
-use super::{FieldNow, Write};
+use super::{FieldNow, Via, Write};
 use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
@@ -176,19 +176,17 @@ fn alt(up: bool) -> INPUT {
 /// Alt press around SetForegroundWindow and focus it again (R1b). Accepted
 /// only when the focused element reads back as this one; an elevated app
 /// refuses both and the take is held.
-pub(super) fn focus(element: &Element) -> bool {
-    let Some(_apartment) = Apartment::enter() else {
-        return false;
-    };
+pub(super) fn focus(element: &Element) -> Option<Via> {
+    let _apartment = Apartment::enter()?;
     let window = HWND(element.window as *mut core::ffi::c_void);
     // SAFETY: IsWindow only reads whether the handle names a live window.
     if !unsafe { IsWindow(Some(window)) }.as_bool() {
-        return false;
+        return None;
     }
     // SAFETY: UIA call inside an MTA apartment.
     let _ = unsafe { element.element.SetFocus() };
     if read_back(element, 3) {
-        return true;
+        return Some(Via::SetFocus);
     }
     let size = std::mem::size_of::<INPUT>() as i32;
     // SAFETY: valid INPUT values of the stated size; the window was checked.
@@ -198,7 +196,7 @@ pub(super) fn focus(element: &Element) -> bool {
         SendInput(&[alt(true)], size);
         let _ = element.element.SetFocus();
     }
-    read_back(element, 10)
+    read_back(element, 10).then_some(Via::Alt)
 }
 
 fn read_back(element: &Element, tries: u32) -> bool {

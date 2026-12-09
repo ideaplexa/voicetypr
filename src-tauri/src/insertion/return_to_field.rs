@@ -39,8 +39,38 @@ mod platform {
     pub(super) fn write(_: &Element, _: &str, _: &dyn Fn() -> bool, _: &dyn Fn()) -> super::Write {
         super::Write::NotTried
     }
-    pub(super) fn focus(_: &Element) -> bool {
-        false
+    pub(super) fn focus(_: &Element) -> Option<super::Via> {
+        None
+    }
+}
+
+/// How focus went back to a field, for the one support log line per older take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Via {
+    /// macOS Accessibility focus.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Ax,
+    /// Windows UIA SetFocus.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    SetFocus,
+    /// Windows Alt press around SetForegroundWindow.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    Alt,
+}
+
+/// The route an older take's text took: generation and route code only.
+pub(crate) fn route_code(landing: &Landing) -> &'static str {
+    match landing {
+        Landing::Written { .. } => "written",
+        Landing::Returned(give_back) => match give_back.1 {
+            Via::Ax => "returned via ax",
+            Via::SetFocus => "returned via setfocus",
+            Via::Alt => "returned via alt",
+        },
+        Landing::AsBefore(None) => "in place",
+        Landing::AsBefore(Some(HeldReason::NotInFront)) => "held not_in_front",
+        Landing::AsBefore(Some(HeldReason::WindowClosed)) => "held window_closed",
+        Landing::Discarded => "discarded",
     }
 }
 
@@ -263,9 +293,21 @@ pub(crate) async fn land(
     if crate::recording::queue::newest(generation) {
         return Landing::AsBefore(held);
     }
-    let Some(field) = crate::recording::queue::field(generation) else {
-        return Landing::AsBefore(held);
+    let landing = match crate::recording::queue::field(generation) {
+        Some(field) => land_older(app, generation, field, held, text).await,
+        None => Landing::AsBefore(held),
     };
+    log::info!("take {generation} route {}", route_code(&landing));
+    landing
+}
+
+async fn land_older(
+    app: &AppHandle,
+    generation: u64,
+    field: Arc<Field>,
+    held: Option<HeldReason>,
+    text: &str,
+) -> Landing {
     let window = held.map_or(Verdict::Paste, Verdict::Hold);
     let now = blocking({
         let field = field.clone();
@@ -374,8 +416,8 @@ fn attempt_return(app: &AppHandle, generation: u64, field: Arc<Field>, keys: u64
         before,
         keys,
     };
-    if platform::focus(&back.field.element) {
-        Attempt::Returned(GiveBack(Some(back)))
+    if let Some(via) = platform::focus(&back.field.element) {
+        Attempt::Returned(GiveBack(Some(back), via))
     } else {
         // Undo any raise at once, before the user could act on it.
         back.run(false);
@@ -386,7 +428,7 @@ fn attempt_return(app: &AppHandle, generation: u64, field: Arc<Field>, keys: u64
 /// Focus back to where the user was, after a return, unless they moved or
 /// typed. If it is never finished (the take's task was aborted), it runs on
 /// its own when dropped.
-pub(crate) struct GiveBack(Option<Back>);
+pub(crate) struct GiveBack(Option<Back>, Via);
 
 struct Back {
     gate: Gate,
@@ -400,7 +442,7 @@ impl Back {
         let on_field = moved && self.field.now() == FieldNow::Focused;
         if gives_back(self.keys, keytrigger::text_key_downs(), moved, on_field) {
             if let Some(before) = &self.before {
-                platform::focus(before);
+                let _ = platform::focus(before);
             }
         }
         drop(self.gate);
