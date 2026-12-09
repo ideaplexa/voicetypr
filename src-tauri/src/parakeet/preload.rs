@@ -172,9 +172,11 @@ fn start(model_name: &str) -> LoadState {
     state
 }
 
+/// Every change gets a newer `seq`, so a read taken while loading never outranks the result.
 fn finish(seq: u64, phase: LoadPhase) -> Option<LoadState> {
     let mut current = LOAD_STATE.lock().ok()?;
     let state = current.as_mut().filter(|state| state.seq == seq)?;
+    state.seq = LOAD_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     state.phase = phase;
     Some(state.clone())
 }
@@ -316,11 +318,15 @@ mod load_state_tests {
         let failed = LoadPhase::Failed {
             reason: "no Neural Engine".into(),
         };
-        assert!(finish(second_a, failed).is_some());
+        let finished = finish(second_a, failed).expect("the newest load finishes");
+        assert!(
+            finished.seq > second_a,
+            "a result outranks a read taken while loading"
+        );
         assert_eq!(recover("b"), None);
         let recovered = recover("a").expect("a later load of a clears its failure");
         assert_eq!(recovered.phase, LoadPhase::Loaded);
-        assert!(recovered.seq > second_a);
+        assert!(recovered.seq > finished.seq);
     }
 }
 
