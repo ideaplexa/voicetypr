@@ -418,7 +418,7 @@ impl Model {
             )?);
             return self.affine_dense(a, weight, rows, bias, output_len);
         }
-        let fast = self.fast_math();
+        let fast = self.fast_math() && name != "encoder.pre_encode.out";
         #[cfg(feature = "host")]
         if rows >= 2 {
             if let Some(executor) = &self.executor {
