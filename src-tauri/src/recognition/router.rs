@@ -95,6 +95,14 @@ pub struct Route {
 
 const FLEURS: &str = "VOIC-25 FLEURS, 3 Dec 2026";
 const FLEURS_EN_V2: &str = "VOIC-25 FLEURS English with Parakeet V2, 7 Dec 2026";
+/// VOIC-33 on an M4 Pro, Parakeet Ultra in Core ML int8 (FluidInference
+/// parakeet-ultra-coreml at 95eaa59a), on the same 25 FLEURS clips per
+/// language as the rows above, paired bootstrap.
+const FLEURS_ULTRA: &str = "VOIC-33 FLEURS with Parakeet Ultra, 8 Dec 2026";
+/// VOIC-33: 7 real French dictations of 1 to 5 minutes (med-dictate). FLEURS
+/// has no French Ultra row.
+const DICTATION_FR_ULTRA: &str = "VOIC-33 real French dictations with Parakeet Ultra, 8 Dec 2026";
+const ULTRA: &str = "parakeet-ultra";
 const V3: &str = "parakeet-tdt-0.6b-v3";
 const V2: &str = "parakeet-tdt-0.6b-v2";
 const TURBO: &str = "large-v3-turbo";
@@ -136,11 +144,30 @@ const APPLE_SILICON_MEASURED: &[(&str, &[&str], Reason, &str)] = &[
         Reason::AsAccurateAndFaster,
         FLEURS_EN_V2,
     ),
-    ("es", &[TURBO, V3], Reason::MostAccurate, FLEURS),
+    // WER % Ultra / Turbo / V3: 3.8 / 3.4 / 9.8. Ultra ties Turbo (84%) and
+    // beats V3 (99.7%).
+    (
+        "es",
+        &[ULTRA, TURBO, V3],
+        Reason::AsAccurateAndFaster,
+        FLEURS_ULTRA,
+    ),
     ("nl", &[TURBO, V3], Reason::MostAccurate, FLEURS),
     ("pl", &[TURBO, V3], Reason::MostAccurate, FLEURS),
-    ("de", &[V3, TURBO], Reason::AsAccurateAndFaster, FLEURS),
-    ("fr", &[V3, TURBO], Reason::AsAccurateAndFaster, FLEURS),
+    // 4.8 / 5.2 / 7.1. Ultra ties Turbo and beats V3 (99.6%).
+    (
+        "de",
+        &[ULTRA, V3, TURBO],
+        Reason::AsAccurateAndFaster,
+        FLEURS_ULTRA,
+    ),
+    // Real dictation 26.6 / 26.3 / 29.2. Ultra ties Turbo and beats V3 (100%).
+    (
+        "fr",
+        &[ULTRA, V3, TURBO],
+        Reason::AsAccurateAndFaster,
+        DICTATION_FR_ULTRA,
+    ),
     ("it", &[V3, TURBO], Reason::AsAccurateAndFaster, FLEURS),
     ("pt", &[V3, TURBO], Reason::AsAccurateAndFaster, FLEURS),
 ];
@@ -403,17 +430,62 @@ mod tests {
                 Evidence::Measured(FLEURS_EN_V2)
             )
         );
-        for language in ["de", "fr", "it", "pt"] {
+        for language in ["it", "pt"] {
             assert_eq!(
                 best(mac, language),
                 (V3, Reason::AsAccurateAndFaster, Evidence::Measured(FLEURS))
             );
         }
+        for (language, source) in [
+            ("de", FLEURS_ULTRA),
+            ("es", FLEURS_ULTRA),
+            ("fr", DICTATION_FR_ULTRA),
+        ] {
+            assert_eq!(
+                best(mac, language),
+                (
+                    ULTRA,
+                    Reason::AsAccurateAndFaster,
+                    Evidence::Measured(source)
+                ),
+                "{language}"
+            );
+        }
+        // English: Turbo beats Ultra (95% or more) and Ultra ties V3.
+        assert_ne!(best(mac, "en").0, ULTRA);
+    }
+
+    #[test]
+    fn ultra_is_a_new_choice_only_and_a_downloaded_model_still_runs_now() {
+        for language in ["de", "es", "fr"] {
+            let r = route_for(Machine::MacAppleSilicon, language, &[V3], &[]);
+            assert_eq!(r.best.unwrap().model, ULTRA, "{language}");
+            let ready = r.ready.unwrap();
+            assert_eq!(
+                (ready.model, ready.reason),
+                (V3, Reason::AlreadyDownloaded),
+                "{language}"
+            );
+        }
+        // Where Ultra is unmeasured it is not ranked over today's choice.
+        for language in ["nl", "pl", "it", "pt", "sv"] {
+            assert_ne!(
+                best(Machine::MacAppleSilicon, language).0,
+                ULTRA,
+                "{language}"
+            );
+        }
+        // Windows has no Ultra rows yet.
+        let windows = Machine::WindowsX64 {
+            gpu: Gpu::None,
+            parakeet_cpu: true,
+        };
+        assert_ne!(best(windows, "de").0, ULTRA);
     }
 
     #[test]
     fn an_engine_that_loses_long_takes_is_never_chosen_over_one_that_does_not() {
-        for language in ["es", "nl", "pl"] {
+        for language in ["nl", "pl"] {
             let r = route_for(Machine::MacAppleSilicon, language, &[], &[]);
             let b = r.best.unwrap();
             assert_eq!(
