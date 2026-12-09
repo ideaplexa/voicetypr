@@ -30,7 +30,7 @@ export function ModelsTab(sourceFilterProps: SourceFilterProps) {
   const handleDeleteModel = useCallback(
     async (modelName: string) => {
       // delete_model failures are surfaced to the user by the hook; swallow the
-      // rethrow here so ModelCard's fire-and-forget onDelete(name) does not
+      // rethrow here so the model row's fire-and-forget onDelete(name) does not
       // become an unhandled rejection. Selection stays unchanged on failure.
       let deleted = false;
       try {
