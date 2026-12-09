@@ -181,21 +181,33 @@ mod tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let (state, generation) = starting_take();
+        let take = crate::recording::take::TakeId::new(generation);
+        let (started_tx, started) = std::sync::mpsc::channel();
+        let (done_tx, done) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
             let published = publish(
                 &state,
                 generation,
                 slack(),
                 || {
-                    // Secure Input's callback runs right after the check.
-                    scope.spawn(|| crate::recording::secure_input::withdraw_start_app(&state));
-                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    // Secure Input's callback runs right after the check. It
+                    // must wait for the pin rather than finish first.
+                    scope.spawn(|| {
+                        started_tx.send(()).unwrap();
+                        crate::recording::secure_input::withdraw_start_app(&state, take);
+                        done_tx.send(()).unwrap();
+                    });
+                    started.recv().unwrap();
+                    assert!(done
+                        .recv_timeout(std::time::Duration::from_millis(100))
+                        .is_err());
                     false
                 },
                 |_| {},
             );
             assert!(published);
         });
+        done.recv().unwrap();
         assert_eq!(crate::recording::queue::hint(generation), None);
         assert!(!crate::insertion::send::has_start_app(generation));
     }
