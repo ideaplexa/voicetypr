@@ -1,6 +1,6 @@
 use super::{area, finite, validate_output, Backend, Error};
 
-const TILE_N: usize = 8;
+const TILE_N: usize = 16;
 pub(crate) const TILE_M: usize = 6;
 const MAX_K: usize = 4096;
 
@@ -125,7 +125,7 @@ impl AffineActivations {
                     .clamp(-zp as f32, (255 - zp) as f32)
                     .round_ties_even() as i32
                     + zp) as u32;
-                packed[mi * pairs + ki / 2] |= q << (16 * (ki % 2));
+                packed[panel_pair(mi, ki / 2, rows, pairs)] |= q << (16 * (ki % 2));
                 sums[mi] += q as i32;
             }
         }
@@ -138,6 +138,12 @@ impl AffineActivations {
             k,
         })
     }
+}
+
+fn panel_pair(row: usize, k_pair: usize, rows: usize, pairs: usize) -> usize {
+    let first = row / TILE_M * TILE_M;
+    let count = (rows - first).min(TILE_M);
+    first * pairs + k_pair * count + row - first
 }
 
 fn quant_params(input: &[f32]) -> Result<(f32, i32), Error> {
@@ -174,7 +180,13 @@ pub(crate) fn linear_affine_widened(
     out: &mut [f32],
     backend: Backend,
 ) -> Result<(), Error> {
-    if a.k != w.k || rows.start > rows.end || rows.end > a.rows {
+    if a.k != w.k
+        || rows.start > rows.end
+        || rows.end > a.rows
+        || (rows.start != rows.end
+            && (!rows.start.is_multiple_of(TILE_M)
+                || (rows.end != a.rows && !rows.end.is_multiple_of(TILE_M))))
+    {
         return Err(Error::Shape);
     }
     validate_output(rows.len(), w.n, bias, out)?;
@@ -200,6 +212,15 @@ pub(crate) fn linear_affine_widened(
             for (m, dots) in dots.iter().take(mc).enumerate() {
                 let row = mi + m;
                 let za = a.zero_points[row];
+                #[cfg(target_arch = "x86_64")]
+                if use_avx2 && nc == TILE_N {
+                    let output = &mut out[(row - rows.start) * w.n + ni..][..TILE_N];
+                    let b = bias.map(|b| &b[ni..ni + TILE_N]);
+                    if !unsafe { x86_epilogue(a, w, row, ni, dots, b, output) } {
+                        return Err(Error::NonFinite);
+                    }
+                    continue;
+                }
                 for (n, &raw) in dots.iter().take(nc).enumerate() {
                     let col = ni + n;
                     let zw = w.zero_points[col];
@@ -219,11 +240,49 @@ pub(crate) fn linear_affine_widened(
     Ok(())
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn x86_epilogue(
+    a: &AffineActivations,
+    w: &AffineWeights,
+    row: usize,
+    col: usize,
+    dots: &[i32; TILE_N],
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+) -> bool {
+    use std::arch::x86_64::*;
+    let za = _mm_set1_epi32(a.zero_points[row]);
+    let affine = _mm_set1_epi32(w.k as i32 * a.zero_points[row] - a.sums[row]);
+    let scale_a = _mm256_set1_pd(f64::from(a.scales[row]));
+    let finite = _mm_set1_ps(f32::MAX);
+    let magnitude = _mm_castsi128_ps(_mm_set1_epi32(i32::MAX));
+    for i in (0..TILE_N).step_by(4) {
+        let raw = _mm_loadu_si128(dots.as_ptr().add(i).cast());
+        let zw = _mm_loadu_si128(w.zero_points.as_ptr().add(col + i).cast());
+        let sum = _mm_loadu_si128(w.sums.as_ptr().add(col + i).cast());
+        let fixed = _mm_add_epi32(
+            _mm_sub_epi32(raw, _mm_mullo_epi32(za, sum)),
+            _mm_mullo_epi32(affine, zw),
+        );
+        let scale_w = _mm256_cvtps_pd(_mm_loadu_ps(w.scales.as_ptr().add(col + i)));
+        let bias =
+            _mm256_cvtps_pd(bias.map_or(_mm_setzero_ps(), |b| _mm_loadu_ps(b.as_ptr().add(i))));
+        let scaled = _mm256_mul_pd(_mm256_mul_pd(_mm256_cvtepi32_pd(fixed), scale_a), scale_w);
+        let values = _mm256_cvtpd_ps(_mm256_add_pd(scaled, bias));
+        if _mm_movemask_ps(_mm_cmple_ps(_mm_and_ps(values, magnitude), finite)) != 15 {
+            return false;
+        }
+        _mm_storeu_ps(out.as_mut_ptr().add(i), values);
+    }
+    true
+}
+
 fn scalar_tile(a: &[u32], w: &[i8], pairs: usize, rows: usize) -> [[i32; TILE_N]; TILE_M] {
     let mut out = [[0; TILE_N]; TILE_M];
     for (m, row) in out.iter_mut().take(rows).enumerate() {
         for k in 0..pairs {
-            let pair = a[m * pairs + k];
+            let pair = a[k * rows + m];
             let lo = (pair & 255) as i32;
             let hi = (pair >> 16) as i32;
             for (n, dot) in row.iter_mut().enumerate() {
@@ -255,19 +314,168 @@ unsafe fn x86_rows<const M: usize>(a: &[u32], w: &[i8], pairs: usize) -> [[i32; 
     use std::arch::x86_64::*;
 
     let z = _mm256_setzero_si256();
-    let mut acc = [z; M];
+    let mut acc = [[z; 2]; M];
     for k in 0..pairs {
-        let bytes = _mm_loadu_si128(w.as_ptr().add(k * TILE_N * 2).cast());
-        let weight = _mm256_cvtepi8_epi16(bytes);
+        let panel = w.as_ptr().add(k * TILE_N * 2);
+        let lo = _mm256_cvtepi8_epi16(_mm_loadu_si128(panel.cast()));
+        let hi = _mm256_cvtepi8_epi16(_mm_loadu_si128(panel.add(16).cast()));
         for (m, dst) in acc.iter_mut().enumerate() {
-            let pair = *a.get_unchecked(m * pairs + k);
+            let pair = *a.get_unchecked(k * M + m);
             let words = _mm256_set1_epi32(pair as i32);
-            *dst = _mm256_add_epi32(*dst, _mm256_madd_epi16(words, weight));
+            dst[0] = _mm256_add_epi32(dst[0], _mm256_madd_epi16(words, lo));
+            dst[1] = _mm256_add_epi32(dst[1], _mm256_madd_epi16(words, hi));
         }
     }
     let mut out = [[0; TILE_N]; TILE_M];
     for (dst, acc) in out.iter_mut().zip(acc) {
-        _mm256_storeu_si256(dst.as_mut_ptr().cast(), acc);
+        _mm256_storeu_si256(dst.as_mut_ptr().cast(), acc[0]);
+        _mm256_storeu_si256(dst.as_mut_ptr().add(8).cast(), acc[1]);
     }
     out
+}
+
+#[cfg(test)]
+mod exact_probe {
+    use super::*;
+
+    fn activations(bytes: &[u8], rows: usize, k: usize, zero: u8) -> AffineActivations {
+        let pairs = k.div_ceil(2);
+        let mut packed = vec![0; rows * pairs];
+        let mut sums = vec![0; rows];
+        for (row, values) in bytes.chunks_exact(k).enumerate() {
+            for (i, &v) in values.iter().enumerate() {
+                packed[panel_pair(row, i / 2, rows, pairs)] |= u32::from(v) << (16 * (i % 2));
+                sums[row] += i32::from(v);
+            }
+        }
+        AffineActivations {
+            pairs: packed,
+            sums,
+            zero_points: vec![i32::from(zero); rows],
+            scales: (0..rows).map(|i| (i + 1) as f32 * 0.017).collect(),
+            rows,
+            k,
+        }
+    }
+
+    #[test]
+    fn full_range_and_tails_match_original_f64_affine_formula() {
+        for (m, n, k) in [
+            (1, 1, 1),
+            (6, 16, 1),
+            (7, 17, 15),
+            (13, 30, 257),
+            (5, 65, 4095),
+            (11, 33, 4096),
+        ] {
+            let a = (0..m * k)
+                .map(|i| [0, 255, 255, 0, 128, 1, 254][(i * 13 + i / k) % 7])
+                .collect::<Vec<_>>();
+            let w = (0..n * k)
+                .map(|i| [0, 0, 255, 255, 127, 128, 1, 254][(i * 11 + i / k) % 8])
+                .collect::<Vec<_>>();
+            let zw = (0..n)
+                .map(|i| [0, 255, 129, 128, 1][i % 5])
+                .collect::<Vec<_>>();
+            let ws = (0..n).map(|i| (i + 1) as f32 * 0.0007).collect::<Vec<_>>();
+            let biases = (0..n).map(|i| (i as f32 - 7.0) * 0.037).collect::<Vec<_>>();
+            let w_pack = AffineWeights::pack(&w, &ws, &zw, k).unwrap();
+            for za in [0, 103, 128, 255] {
+                let a_pack = activations(&a, m, k, za);
+                for bias in [Some(biases.as_slice()), None] {
+                    let mut expected = Vec::new();
+                    for j in 0..m {
+                        for p in 0..n {
+                            let dot: i64 = (0..k)
+                                .map(|i| {
+                                    (i64::from(a[j * k + i]) - i64::from(za))
+                                        * (i64::from(w[p * k + i]) - i64::from(zw[p]))
+                                })
+                                .sum();
+                            expected.push(
+                                ((dot as f64 * f64::from(a_pack.scales[j])) * f64::from(ws[p])
+                                    + f64::from(bias.map_or(0.0, |b| b[p])))
+                                    as f32,
+                            );
+                        }
+                    }
+                    for backend in [Backend::Scalar, Backend::Avx2]
+                        .into_iter()
+                        .filter(|backend| *backend == Backend::Scalar || uses_avx2(*backend))
+                    {
+                        for start in (0..m).step_by(TILE_M) {
+                            let end = (start + TILE_M).min(m);
+                            let mut got = vec![0.0; (end - start) * n];
+                            linear_affine_widened(
+                                &a_pack,
+                                &w_pack,
+                                start..end,
+                                bias,
+                                &mut got,
+                                backend,
+                            )
+                            .unwrap();
+                            assert!(got
+                                .iter()
+                                .zip(&expected[start * n..end * n])
+                                .all(|(a, b)| a.to_bits() == b.to_bits()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_ranges_that_split_an_activation_panel() {
+        let a = activations(&[255; 7], 7, 1, 0);
+        let w = AffineWeights::pack(&[0], &[1.0], &[255], 1).unwrap();
+        let mut out = [0.0; 5];
+        assert_eq!(
+            linear_affine_widened(&a, &w, 1..6, None, &mut out, Backend::Avx2),
+            Err(Error::Shape)
+        );
+        assert_eq!(
+            linear_affine_widened(&a, &w, 0..5, None, &mut out, Backend::Avx2),
+            Err(Error::Shape)
+        );
+    }
+
+    #[test]
+    fn panel_quantization_is_exact_for_shared_and_per_frame_ranges() {
+        let rows = 13;
+        let k = 17;
+        let x: Vec<_> = (0..rows * k)
+            .map(|i| ((i * 13 + i / k) % 181) as f32 * 0.173 - 17.0)
+            .collect();
+        for per_frame in [false, true] {
+            let a = AffineActivations::quantize(&x, rows, k, per_frame).unwrap();
+            let shared = quant_params(&x).unwrap();
+            for (r, row) in x.chunks_exact(k).enumerate() {
+                let (s, z) = if per_frame {
+                    quant_params(row).unwrap()
+                } else {
+                    shared
+                };
+                assert_eq!(a.scales[r].to_bits(), s.to_bits());
+                assert_eq!(a.zero_points[r], z);
+                let first = r / TILE_M * TILE_M;
+                let count = (rows - first).min(TILE_M);
+                let bytes: Vec<_> = row
+                    .iter()
+                    .map(|&v| {
+                        ((v / s).clamp(-z as f32, (255 - z) as f32).round_ties_even() as i32 + z)
+                            as u32
+                    })
+                    .collect();
+                assert_eq!(a.sums[r], bytes.iter().sum::<u32>() as i32);
+                for (i, pair) in bytes.chunks(2).enumerate() {
+                    assert_eq!(
+                        a.pairs[first * a.k.div_ceil(2) + i * count + r - first],
+                        pair[0] | (pair.get(1).copied().unwrap_or_default() << 16)
+                    );
+                }
+            }
+        }
+    }
 }
