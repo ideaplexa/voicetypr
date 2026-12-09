@@ -40,6 +40,20 @@ impl Aligned {
     }
 }
 
+impl std::ops::Deref for Aligned {
+    type Target = [f32];
+
+    fn deref(&self) -> &[f32] {
+        self.as_slice()
+    }
+}
+
+impl std::ops::DerefMut for Aligned {
+    fn deref_mut(&mut self) -> &mut [f32] {
+        self.as_mut()
+    }
+}
+
 pub(super) struct Pool {
     inner: Option<rayon::ThreadPool>,
     workers: Vec<thread::JoinHandle<()>>,
@@ -81,6 +95,12 @@ impl Pool {
     pub(super) fn install<T: Send>(&self, f: impl FnOnce() -> T + Send) -> T {
         self.inner.as_ref().expect("live layer pool").install(f)
     }
+
+    pub(super) fn owns_current_thread(&self) -> bool {
+        self.inner
+            .as_ref()
+            .is_some_and(|pool| pool.current_thread_index().is_some())
+    }
 }
 
 impl Drop for Pool {
@@ -121,22 +141,25 @@ pub(super) fn layer(
         "feed_forward1",
         &team.norm("norm_feed_forward1", x.as_slice())?,
     )?;
-    residual(x.as_mut(), &y, 0.5)?;
+    residual(x.as_mut(), y.as_slice(), 0.5)?;
     let y = team.attention(
         &team.norm("norm_self_att", x.as_slice())?,
         input.valid_frames,
         positions,
         cancelled,
     )?;
-    residual(x.as_mut(), &y, 1.0)?;
-    let y = team.conv(&team.norm("norm_conv", x.as_slice())?, input.valid_frames)?;
-    residual(x.as_mut(), &y, 1.0)?;
+    residual(x.as_mut(), y.as_slice(), 1.0)?;
+    let y = team.conv(
+        team.norm("norm_conv", x.as_slice())?.as_slice(),
+        input.valid_frames,
+    )?;
+    residual(x.as_mut(), y.as_slice(), 1.0)?;
     let y = team.ffn(
         "feed_forward2",
         &team.norm("norm_feed_forward2", x.as_slice())?,
     )?;
-    residual(x.as_mut(), &y, 0.5)?;
-    team.norm("norm_out", x.as_slice())
+    residual(x.as_mut(), y.as_slice(), 0.5)?;
+    Ok(team.norm("norm_out", x.as_slice())?.into_vec())
 }
 
 fn row_block(rows: usize, tile: usize) -> usize {
@@ -178,6 +201,157 @@ impl Model {
     }
 }
 
+pub(super) fn strided_conv2d(
+    x: &[f32],
+    shape: ops::Shape2d,
+    weights: &[f32],
+    bias: &[f32],
+    config: ops::Conv2d,
+    depthwise: bool,
+) -> Result<Vec<f32>, Error> {
+    let channels = if depthwise { shape.channels } else { 256 };
+    let output = config.output_shape(shape, channels)?;
+    if config.kernel[0] != 3 || config.stride[0] != 2 || config.padding[0] != [1, 1] {
+        return Err(Error::Shape);
+    }
+    let input_row = shape.frequency * shape.channels;
+    let output_row = output.frequency * channels;
+    if x.len() != shape.time * input_row {
+        return Err(Error::Shape);
+    }
+    let rows = output.time.div_ceil(rayon::current_num_threads()).max(1);
+    let mut result = vec![0.0; output.time * output_row];
+    result
+        .par_chunks_mut(rows * output_row)
+        .enumerate()
+        .try_for_each(|(index, dst)| {
+            let first = index * rows;
+            let last = first + dst.len() / output_row;
+            let start = (2 * first).saturating_sub(1);
+            let end = if last == output.time {
+                shape.time
+            } else {
+                2 * last
+            };
+            let part = ops::Shape2d {
+                time: end - start,
+                ..shape
+            };
+            let local = ops::Conv2d {
+                padding: [
+                    [usize::from(first == 0), usize::from(last == output.time)],
+                    config.padding[1],
+                ],
+                ..config
+            };
+            let input = &x[start * input_row..end * input_row];
+            let y = if depthwise {
+                ops::depthwise_conv2d(input, part, weights, Some(bias), local)?
+            } else {
+                ops::conv2d(input, part, weights, Some(bias), channels, local)?
+            };
+            if y.len() != dst.len() {
+                return Err(Error::Shape);
+            }
+            dst.copy_from_slice(&y);
+            Ok(())
+        })?;
+    Ok(result)
+}
+
+pub(super) fn position_encoding(frames: usize) -> Result<Vec<f32>, Error> {
+    if frames == 0 {
+        return Err(Error::Shape);
+    }
+    let count = frames
+        .checked_mul(2)
+        .and_then(|x| x.checked_sub(1))
+        .and_then(|x| x.checked_mul(WIDTH))
+        .ok_or(Error::Shape)?;
+    let mut result = vec![0.0; count];
+    let rows = row_block(count / WIDTH, 1);
+    result
+        .par_chunks_mut(rows * WIDTH)
+        .enumerate()
+        .for_each(|(index, block)| {
+            for (offset, row) in block.chunks_exact_mut(WIDTH).enumerate() {
+                super::position_row(frames, index * rows + offset, row);
+            }
+        });
+    Ok(result)
+}
+
+pub(super) fn lstm_cells(
+    gates: &[f32],
+    recurrent: &[f32],
+    previous: &[f32],
+    cell: &mut [f32],
+    hidden: &mut [f32],
+) {
+    let block = row_block(cell.len(), 8);
+    cell.par_chunks_mut(block)
+        .zip(hidden.par_chunks_mut(block))
+        .enumerate()
+        .for_each(|(index, (cell, hidden))| {
+            super::lstm_cell(gates, recurrent, previous, index * block, cell, hidden)
+        });
+}
+
+pub(super) fn matvec_f32_reference(
+    input: &[f32],
+    weights: &matmul::F32Weights,
+    n: usize,
+    k: usize,
+    bias: Option<&[f32]>,
+    output: &mut [f32],
+    backend: matmul::Backend,
+) -> Result<(), matmul::Error> {
+    if output.len() != n {
+        return Err(matmul::Error::Shape);
+    }
+    let block = row_block(n, 4);
+    output
+        .par_chunks_mut(block)
+        .enumerate()
+        .try_for_each(|(index, dst)| {
+            let start = index * block;
+            matmul::linear_f32_weights_outputs(
+                input,
+                1,
+                weights,
+                start..start + dst.len(),
+                k,
+                bias,
+                dst,
+                backend,
+            )
+        })
+}
+
+pub(super) fn matvec_q8(
+    input: &matmul::Q8Rows,
+    weights: &matmul::Q8Weights,
+    bias: &[f32],
+    output: &mut [f32],
+    backend: matmul::Backend,
+) -> Result<(), matmul::Error> {
+    let block = row_block(output.len(), 4);
+    output
+        .par_chunks_mut(block)
+        .enumerate()
+        .try_for_each(|(index, dst)| {
+            let start = index * block;
+            matmul::linear_q8_weights_outputs(
+                input,
+                weights,
+                start..start + dst.len(),
+                Some(bias),
+                dst,
+                backend,
+            )
+        })
+}
+
 fn residual(x: &mut [f32], y: &[f32], factor: f32) -> Result<(), Error> {
     let block = row_block(x.len() / WIDTH, 4) * WIDTH;
     x.par_chunks_mut(block)
@@ -190,7 +364,7 @@ impl Team<'_> {
         self.model.f32(&format!("{}.{name}.{suffix}", self.prefix))
     }
 
-    fn norm(&self, name: &str, input: &[f32]) -> Result<Vec<f32>, Error> {
+    fn norm(&self, name: &str, input: &[f32]) -> Result<Aligned, Error> {
         let weight = self.get(name, "weight")?;
         let bias = self.get(name, "bias")?;
         let block = row_block(input.len() / WIDTH, 4) * WIDTH;
@@ -204,7 +378,7 @@ impl Team<'_> {
                 dst.copy_from_slice(&y);
                 Ok::<_, Error>(())
             })?;
-        Ok(output.into_vec())
+        Ok(output)
     }
 
     fn affine(
@@ -228,7 +402,7 @@ impl Team<'_> {
         name: &str,
         input: &[f32],
         shared: Option<&Shared>,
-    ) -> Result<Vec<f32>, Error> {
+    ) -> Result<Aligned, Error> {
         let name = format!("{}.{name}", self.prefix);
         let tensor = self
             .model
@@ -304,13 +478,13 @@ impl Team<'_> {
             }
             TensorData::I64(_) => return Err(Error::Weights),
         }
-        Ok(output.into_vec())
+        Ok(output)
     }
 
-    fn ffn(&self, name: &str, input: &[f32]) -> Result<Vec<f32>, Error> {
+    fn ffn(&self, name: &str, input: &[f32]) -> Result<Aligned, Error> {
         let mut hidden = self.project(&format!("{name}.linear1"), input, None)?;
-        self.silu(&mut hidden);
-        self.project(&format!("{name}.linear2"), &hidden, None)
+        self.silu(hidden.as_mut());
+        self.project(&format!("{name}.linear2"), hidden.as_slice(), None)
     }
 
     fn silu(&self, input: &mut [f32]) {
@@ -326,7 +500,7 @@ impl Team<'_> {
         valid: usize,
         positions: &[f32],
         cancelled: &(dyn Fn() -> bool + Sync),
-    ) -> Result<Vec<f32>, Error> {
+    ) -> Result<Aligned, Error> {
         let frames = input.len() / WIDTH;
         let quantized = if self.model.affine_fixture.is_some()
             && (!self.model.layer17_policy || self.prefix != "encoder.layers.17")
@@ -352,7 +526,7 @@ impl Team<'_> {
         let p = self.project("self_attn.linear_pos", positions, None)?;
         let u = self.get("self_attn", "pos_bias_u")?;
         let b = self.get("self_attn", "pos_bias_v")?;
-        let pack = FastAttention::new(&k, &p, &v, frames, valid).ok_or(Error::Shape)?;
+        let pack = FastAttention::new_team(&k, &p, &v, frames, valid).ok_or(Error::Shape)?;
         let mut context = Aligned::new(input.len());
         context.as_mut()[..valid * WIDTH]
             .par_chunks_mut(QUERY_TILE * WIDTH)
@@ -385,7 +559,7 @@ impl Team<'_> {
         self.project("self_attn.linear_out", context.as_slice(), None)
     }
 
-    fn conv(&self, input: &[f32], valid: usize) -> Result<Vec<f32>, Error> {
+    fn conv(&self, input: &[f32], valid: usize) -> Result<Aligned, Error> {
         let x = self.project("conv.pointwise_conv1", input, None)?;
         let frames = input.len() / WIDTH;
         let block = row_block(frames, 4);
@@ -462,5 +636,99 @@ mod lifecycle_tests {
             let normal=Pool::new(4).unwrap();
             assert_eq!(normal.install(rayon::current_num_threads),4);
         }).join().unwrap();
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod exact_team_tests {
+    use super::*;
+
+    fn data(len: usize, seed: u32) -> Vec<f32> {
+        let mut state = seed;
+        (0..len)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                ((state >> 8) as f32 / (1 << 24) as f32 - 0.5) * 4.0
+            })
+            .collect()
+    }
+
+    fn bits(values: &[f32]) -> Vec<u32> {
+        values.iter().map(|x| x.to_bits()).collect()
+    }
+
+    #[test]
+    fn team_strided_subsample_convolutions_match_serial_bits() {
+        if !matmul::fast::available(matmul::Backend::Avx2) {
+            return;
+        }
+        let pool = Pool::new(4).unwrap();
+        let config = ops::Conv2d {
+            kernel: [3, 3],
+            stride: [2, 2],
+            padding: [[1, 1], [1, 1]],
+        };
+        for time in [1, 2, 3, 4, 5, 8, 9, 37, 38] {
+            let shape = ops::Shape2d {
+                time,
+                frequency: 16,
+                channels: 1,
+            };
+            let x = data(shape.time * shape.frequency, time as u32);
+            let w = data(9 * 256, 7);
+            let b = data(256, 9);
+            let serial = ops::conv2d(&x, shape, &w, Some(&b), 256, config).unwrap();
+            let team = pool
+                .install(|| strided_conv2d(&x, shape, &w, &b, config, false))
+                .unwrap();
+            assert_eq!(bits(&serial), bits(&team), "conv time {time}");
+            let shape = ops::Shape2d {
+                time,
+                frequency: 8,
+                channels: 256,
+            };
+            let x = data(shape.time * shape.frequency * 256, 3 + time as u32);
+            let w = data(9 * 256, 11);
+            let serial = ops::depthwise_conv2d(&x, shape, &w, Some(&b), config).unwrap();
+            let team = pool
+                .install(|| strided_conv2d(&x, shape, &w, &b, config, true))
+                .unwrap();
+            assert_eq!(bits(&serial), bits(&team), "depthwise time {time}");
+        }
+    }
+
+    #[test]
+    fn team_decoder_matvecs_match_serial_bits() {
+        if !matmul::fast::available(matmul::Backend::Avx2) {
+            return;
+        }
+        let backend = matmul::Backend::Avx2;
+        for threads in [2, 4, 8] {
+            let pool = Pool::new(threads).unwrap();
+            for (n, k) in [(2560, 640), (8198, 640), (37, 19)] {
+                let x = data(k, n as u32);
+                let w = matmul::F32Weights::new(data(n * k, 5)).unwrap();
+                let bias = data(n, 13);
+                let mut serial = vec![0.0; n];
+                matmul::linear_f32_weights(&x, 1, &w, n, k, Some(&bias), &mut serial, backend)
+                    .unwrap();
+                let mut team = vec![f32::NAN; n];
+                pool.install(|| {
+                    matvec_f32_reference(&x, &w, n, k, Some(&bias), &mut team, backend)
+                })
+                .unwrap();
+                assert_eq!(bits(&serial), bits(&team));
+
+                let q = matmul::quantize_rows(&x, 1, k).unwrap();
+                let wq =
+                    matmul::Q8Weights::new(matmul::quantize_rows(&data(n * k, 17), n, k).unwrap())
+                        .unwrap();
+                matmul::linear_q8_weights(&q, &wq, Some(&bias), &mut serial, backend).unwrap();
+                team.fill(f32::NAN);
+                pool.install(|| matvec_q8(&q, &wq, &bias, &mut team, backend))
+                    .unwrap();
+                assert_eq!(bits(&serial), bits(&team));
+            }
+        }
     }
 }

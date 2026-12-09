@@ -271,12 +271,49 @@ fn linear_q8_validated(
         return Err(Error::Shape);
     }
     validate_output(a.rows, w.rows, bias, out)?;
+    linear_q8_outputs(a, w, 0..w.rows, bias, out, backend)
+}
+
+#[cfg(feature = "affine-bench")]
+pub(crate) fn linear_q8_weights_outputs(
+    a: &Q8Rows,
+    w: &Q8Weights,
+    outputs: std::ops::Range<usize>,
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+    backend: Backend,
+) -> Result<(), Error> {
+    validate_q8(a)?;
+    let w = &w.0;
+    if a.cols != w.cols
+        || outputs.start > outputs.end
+        || outputs.end > w.rows
+        || out.len() != area(a.rows, outputs.len())?
+        || bias.is_some_and(|b| b.len() != w.rows)
+    {
+        return Err(Error::Shape);
+    }
+    if let Some(b) = bias {
+        finite(&b[outputs.clone()])?;
+    }
+    linear_q8_outputs(a, w, outputs, bias, out, backend)
+}
+
+fn linear_q8_outputs(
+    a: &Q8Rows,
+    w: &Q8Rows,
+    outputs: std::ops::Range<usize>,
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+    backend: Backend,
+) -> Result<(), Error> {
     let kernel = q8_kernel(backend.resolve()?);
-    if a.rows == 0 || w.rows == 0 {
+    if a.rows == 0 || outputs.is_empty() {
         return Ok(());
     }
-    for n in (0..w.rows).step_by(4) {
-        let nc = (w.rows - n).min(4);
+    let width = outputs.len();
+    for n in outputs.clone().step_by(4) {
+        let nc = (outputs.end - n).min(4);
         let weights = tile_rows(&w.values, n, nc, w.cols);
         for m in (0..a.rows).step_by(2) {
             let mc = (a.rows - m).min(2);
@@ -292,7 +329,7 @@ fn linear_q8_validated(
                     if !value.is_finite() {
                         return Err(Error::NonFinite);
                     }
-                    out[(m + i) * w.rows + n + j] = value;
+                    out[(m + i) * width + n - outputs.start + j] = value;
                 }
             }
         }
@@ -342,6 +379,38 @@ pub(crate) fn linear_f32_weights(
         out_features,
         in_features,
         bias,
+        out,
+        backend,
+    )
+}
+
+#[cfg(feature = "affine-bench")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn linear_f32_weights_outputs(
+    input: &[f32],
+    rows: usize,
+    weights: &F32Weights,
+    outputs: std::ops::Range<usize>,
+    in_features: usize,
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+    backend: Backend,
+) -> Result<(), Error> {
+    let out_features = weights.len() / in_features.max(1);
+    if outputs.start > outputs.end
+        || outputs.end > out_features
+        || weights.len() != area(out_features, in_features)?
+        || bias.is_some_and(|b| b.len() != out_features)
+    {
+        return Err(Error::Shape);
+    }
+    linear_f32_validated(
+        input,
+        rows,
+        &weights[outputs.start * in_features..outputs.end * in_features],
+        outputs.len(),
+        in_features,
+        bias.map(|b| &b[outputs.clone()]),
         out,
         backend,
     )

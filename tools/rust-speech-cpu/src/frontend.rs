@@ -186,6 +186,7 @@ pub struct Frontend {
     config: Config,
     window: Vec<f32>,
     filterbank: Vec<f32>,
+    filter_spans: Vec<(usize, usize)>,
     fft: FftPlan,
     spectrum: Vec<Complex>,
     power: Vec<f32>,
@@ -209,10 +210,19 @@ impl Frontend {
         owned_window.copy_from_slice(window);
         let mut owned_filters = zeros(filter_len)?;
         owned_filters.copy_from_slice(filterbank);
+        let filter_spans = owned_filters
+            .chunks_exact(bins)
+            .map(|filter| {
+                let first = filter.iter().position(|&w| w != 0.0).unwrap_or(0);
+                let end = filter.iter().rposition(|&w| w != 0.0).map_or(0, |i| i + 1);
+                (first, end)
+            })
+            .collect();
         Ok(Self {
             config,
             window: owned_window,
             filterbank: owned_filters,
+            filter_spans,
             fft: FftPlan::new(config.fft_size)?,
             spectrum: zeros(config.fft_size)?,
             power: zeros(bins)?,
@@ -263,10 +273,11 @@ impl Frontend {
                 return Err(Error::NonFiniteOutput);
             }
             for mel in 0..config.mel_bins {
-                let filter = &self.filterbank[mel * self.power.len()..][..self.power.len()];
+                let (first, end) = self.filter_spans[mel];
+                let filter = &self.filterbank[mel * self.power.len()..][first..end];
                 let energy: f64 = filter
                     .iter()
-                    .zip(&self.power)
+                    .zip(&self.power[first..end])
                     .map(|(&weight, &power)| f64::from(weight) * f64::from(power))
                     .sum();
                 let value = (energy + f64::from(config.log_epsilon)).ln() as f32;
@@ -518,6 +529,41 @@ mod tests {
         assert_eq!(result.raw_frames, 5);
         assert_eq!(result.valid_frames, 5);
         assert_eq!(result.padded_frames, 5);
+    }
+
+    #[test]
+    fn nonzero_filter_spans_match_dense_filterbank_bits() {
+        let config = Config::parakeet(ReferenceMode::GgmlPinned);
+        let window: Vec<f32> = (0..400)
+            .map(|i| ((i * 7 % 13) as f32 + 1.0) / 14.0)
+            .collect();
+        let filters: Vec<f32> = (0..128 * 257_usize)
+            .map(|i| {
+                let (mel, bin) = (i / 257, i % 257);
+                let center = mel * 2 + 1;
+                match (mel, bin.abs_diff(center)) {
+                    (5, _) => 0.0,
+                    (_, 0) => 1.0 / (mel as f32 + 1.0),
+                    (_, 1..=3) => 0.125 * (4 - bin.abs_diff(center)) as f32,
+                    _ => 0.0,
+                }
+            })
+            .collect();
+        let samples: Vec<f32> = (0..3_201)
+            .map(|i| ((i * 37 % 211) as f32 - 105.0) / 128.0)
+            .collect();
+        let mut sparse = Frontend::new(config, &window, &filters).unwrap();
+        let mut dense = Frontend::new(config, &window, &filters).unwrap();
+        assert_eq!(sparse.filter_spans[5], (0, 0));
+        assert!(sparse.filter_spans.iter().skip(6).all(|&(a, b)| b - a <= 7));
+        dense.filter_spans.fill((0, 257));
+        let sparse = sparse.process(&samples).unwrap();
+        let dense = dense.process(&samples).unwrap();
+        assert!(sparse
+            .data
+            .iter()
+            .map(|x| x.to_bits())
+            .eq(dense.data.iter().map(|x| x.to_bits())));
     }
 
     #[test]

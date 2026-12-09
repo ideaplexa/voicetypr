@@ -297,6 +297,19 @@ impl Model {
     }
 
     #[cfg(feature = "affine-bench")]
+    fn in_layer_team(&self) -> bool {
+        self.layer_pool
+            .as_ref()
+            .is_some_and(layer_team::Pool::owns_current_thread)
+    }
+
+    #[cfg(feature = "affine-bench")]
+    fn affine_applies(&self, name: &str) -> bool {
+        self.affine_fixture.is_some()
+            && (!self.layer17_policy || name.starts_with("encoder.layers."))
+    }
+
+    #[cfg(feature = "affine-bench")]
     pub(crate) fn set_affine_fixture(
         &mut self,
         fixture: Arc<crate::affine_bench::Fixture>,
@@ -651,7 +664,18 @@ impl Model {
             };
             let bias = self.f32(&format!("encoder.pre_encode.conv.{index}.bias"))?;
             let weights = self.f32(&format!("encoder.pre_encode.conv.{index}.weight"))?;
-            x = if depthwise {
+            #[cfg(feature = "affine-bench")]
+            let team = self.in_layer_team() && strided;
+            #[cfg(not(feature = "affine-bench"))]
+            let team = false;
+            x = if team {
+                #[cfg(feature = "affine-bench")]
+                {
+                    layer_team::strided_conv2d(&x, shape, weights, bias, config, depthwise)?
+                }
+                #[cfg(not(feature = "affine-bench"))]
+                unreachable!()
+            } else if depthwise {
                 ops::depthwise_conv2d(&x, shape, weights, Some(bias), config)?
             } else {
                 #[cfg(feature = "affine-bench")]
@@ -726,7 +750,22 @@ impl Model {
         if cancelled() {
             return Err(Error::Cancelled);
         }
+        #[cfg(feature = "affine-bench")]
+        if let Some(pool) = self
+            .layer_pool
+            .as_ref()
+            .filter(|p| !p.owns_current_thread())
+        {
+            return pool.install(|| self.encode(features, frames, valid, cancelled));
+        }
         let mut encoded = self.subsample(features, frames, valid)?;
+        #[cfg(feature = "affine-bench")]
+        let positions = if self.in_layer_team() {
+            layer_team::position_encoding(encoded.frames)?
+        } else {
+            position_encoding(encoded.frames)?
+        };
+        #[cfg(not(feature = "affine-bench"))]
         let positions = position_encoding(encoded.frames)?;
         for layer in 0..24 {
             if cancelled() {
@@ -1011,6 +1050,60 @@ impl Model {
         let embedding = self.f32("decoder.prediction.embed.weight")?;
         let mut x = embedding[token * HIDDEN..(token + 1) * HIDDEN].to_vec();
         let mut next = state.clone();
+        #[cfg(feature = "affine-bench")]
+        if self.in_layer_team() {
+            let prefix = "decoder.prediction.dec_rnn.lstm";
+            let mut gates = vec![0.0; 4 * HIDDEN];
+            let mut recurrent = [vec![0.0; 4 * HIDDEN], vec![0.0; 4 * HIDDEN]];
+            let [r0, r1] = &mut recurrent;
+            let (input, (first, second)) = rayon::join(
+                || {
+                    self.lstm_linear(
+                        &format!("{prefix}.weight_ih_l0"),
+                        &format!("{prefix}.bias_ih_l0"),
+                        &x,
+                        &mut gates,
+                    )
+                },
+                || {
+                    rayon::join(
+                        || {
+                            self.lstm_linear(
+                                &format!("{prefix}.weight_hh_l0"),
+                                &format!("{prefix}.bias_hh_l0"),
+                                &state.hidden[0],
+                                r0,
+                            )
+                        },
+                        || {
+                            self.lstm_linear(
+                                &format!("{prefix}.weight_hh_l1"),
+                                &format!("{prefix}.bias_hh_l1"),
+                                &state.hidden[1],
+                                r1,
+                            )
+                        },
+                    )
+                },
+            );
+            input?;
+            first?;
+            second?;
+            for (layer, recurrent) in recurrent.iter().enumerate() {
+                if layer == 1 {
+                    self.lstm_linear(
+                        &format!("{prefix}.weight_ih_l1"),
+                        &format!("{prefix}.bias_ih_l1"),
+                        &x,
+                        &mut gates,
+                    )?;
+                }
+                let [cell, hidden] = [&mut next.cell[layer], &mut next.hidden[layer]];
+                layer_team::lstm_cells(&gates, recurrent, &state.cell[layer], cell, hidden);
+                x.clone_from(&next.hidden[layer]);
+            }
+            return Ok((x, next));
+        }
         for layer in 0..2 {
             let prefix = "decoder.prediction.dec_rnn.lstm";
             let mut gates = vec![0.0; 4 * HIDDEN];
@@ -1027,15 +1120,14 @@ impl Model {
                 &state.hidden[layer],
                 &mut recurrent,
             )?;
-            for i in 0..HIDDEN {
-                let input = ops::sigmoid(gates[i] + recurrent[i]);
-                let forget = ops::sigmoid(gates[HIDDEN + i] + recurrent[HIDDEN + i]);
-                let candidate =
-                    crate::math::tanhf(gates[2 * HIDDEN + i] + recurrent[2 * HIDDEN + i]);
-                let output = ops::sigmoid(gates[3 * HIDDEN + i] + recurrent[3 * HIDDEN + i]);
-                next.cell[layer][i] = forget * state.cell[layer][i] + input * candidate;
-                next.hidden[layer][i] = output * crate::math::tanhf(next.cell[layer][i]);
-            }
+            lstm_cell(
+                &gates,
+                &recurrent,
+                &state.cell[layer],
+                0,
+                &mut next.cell[layer],
+                &mut next.hidden[layer],
+            );
             x.clone_from(&next.hidden[layer]);
         }
         Ok((x, next))
@@ -1051,6 +1143,16 @@ impl Model {
         let tensor = self.weights.tensor(weight).map_err(|_| Error::Weights)?;
         let bias = Some(self.f32(bias)?);
         match &tensor.data {
+            #[cfg(feature = "affine-bench")]
+            TensorData::F32(w) if self.in_layer_team() => layer_team::matvec_f32_reference(
+                input,
+                w,
+                4 * HIDDEN,
+                HIDDEN,
+                bias,
+                output,
+                self.options.backend,
+            )?,
             TensorData::F32(w) => matmul::linear_f32_weights(
                 input,
                 1,
@@ -1085,14 +1187,44 @@ impl Model {
             .zip(predictor)
             .map(|(a, b)| (a + b).max(0.0))
             .collect();
+        #[cfg(feature = "affine-bench")]
+        if self.in_layer_team() && !self.affine_applies("joint.joint_net.2") {
+            let tensor = self
+                .weights
+                .tensor("joint.joint_net.2.weight")
+                .map_err(|_| Error::Weights)?;
+            let bias = self.f32("joint.joint_net.2.bias")?;
+            if let (TensorData::RowQ8(weights), &[n, k]) = (&tensor.data, tensor.shape.as_slice()) {
+                if k != input.len() {
+                    return Err(Error::Shape);
+                }
+                let mut output = vec![0.0; n];
+                layer_team::matvec_q8(
+                    &matmul::quantize_rows(&input, 1, input.len())?,
+                    weights,
+                    bias,
+                    &mut output,
+                    self.options.backend,
+                )?;
+                return Ok(output);
+            }
+        }
         self.linear("joint.joint_net.2", &input, 1, true)
     }
 
     pub fn decode(
         &self,
         encoded: &Encoded,
-        cancelled: &dyn Fn() -> bool,
+        cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<DecodeResult, Error> {
+        #[cfg(feature = "affine-bench")]
+        if let Some(pool) = self
+            .layer_pool
+            .as_ref()
+            .filter(|p| !p.owns_current_thread())
+        {
+            return pool.install(|| self.decode(encoded, cancelled));
+        }
         if encoded.valid_frames > encoded.frames
             || encoded.data.len() != encoded.frames.checked_mul(WIDTH).ok_or(Error::Shape)?
         {
@@ -1143,6 +1275,25 @@ impl Model {
     }
 }
 
+fn lstm_cell(
+    gates: &[f32],
+    recurrent: &[f32],
+    previous: &[f32],
+    start: usize,
+    cell: &mut [f32],
+    hidden: &mut [f32],
+) {
+    for (offset, (cell, hidden)) in cell.iter_mut().zip(hidden).enumerate() {
+        let i = start + offset;
+        let input = ops::sigmoid(gates[i] + recurrent[i]);
+        let forget = ops::sigmoid(gates[HIDDEN + i] + recurrent[HIDDEN + i]);
+        let candidate = crate::math::tanhf(gates[2 * HIDDEN + i] + recurrent[2 * HIDDEN + i]);
+        let output = ops::sigmoid(gates[3 * HIDDEN + i] + recurrent[3 * HIDDEN + i]);
+        *cell = forget * previous[i] + input * candidate;
+        *hidden = output * crate::math::tanhf(*cell);
+    }
+}
+
 pub fn position_encoding(frames: usize) -> Result<Vec<f32>, Error> {
     if frames == 0 {
         return Err(Error::Shape);
@@ -1154,14 +1305,18 @@ pub fn position_encoding(frames: usize) -> Result<Vec<f32>, Error> {
         .ok_or(Error::Shape)?;
     let mut result = vec![0.0; count];
     for (p, row) in result.chunks_exact_mut(WIDTH).enumerate() {
-        let position = frames as f32 - 1.0 - p as f32;
-        for d in (0..WIDTH).step_by(2) {
-            let angle = position * crate::math::expf(d as f32 * -(10000.0_f32.ln() / WIDTH as f32));
-            row[d] = crate::math::sinf(angle);
-            row[d + 1] = crate::math::cosf(angle);
-        }
+        position_row(frames, p, row);
     }
     Ok(result)
+}
+
+fn position_row(frames: usize, p: usize, row: &mut [f32]) {
+    let position = frames as f32 - 1.0 - p as f32;
+    for d in (0..WIDTH).step_by(2) {
+        let angle = position * crate::math::expf(d as f32 * -(10000.0_f32.ln() / WIDTH as f32));
+        row[d] = crate::math::sinf(angle);
+        row[d + 1] = crate::math::cosf(angle);
+    }
 }
 
 #[derive(Default, Debug)]

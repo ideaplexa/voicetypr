@@ -19,6 +19,27 @@ impl FastAttention {
         frames: usize,
         valid: usize,
     ) -> Option<Self> {
+        Self::build(k, p, v, frames, valid, false)
+    }
+
+    pub(super) fn new_team(
+        k: &[f32],
+        p: &[f32],
+        v: &[f32],
+        frames: usize,
+        valid: usize,
+    ) -> Option<Self> {
+        Self::build(k, p, v, frames, valid, true)
+    }
+
+    fn build(
+        k: &[f32],
+        p: &[f32],
+        v: &[f32],
+        frames: usize,
+        valid: usize,
+        team: bool,
+    ) -> Option<Self> {
         if valid == 0
             || valid > frames
             || k.len() != frames.checked_mul(WIDTH)?
@@ -30,9 +51,11 @@ impl FastAttention {
         #[cfg(target_arch = "x86_64")]
         if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
             return Some(Self {
-                packed: unsafe { x86::Packed::new(k, p, v, frames, valid) },
+                packed: unsafe { x86::Packed::new(k, p, v, frames, valid, team) },
             });
         }
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = team;
         None
     }
 
@@ -102,20 +125,24 @@ mod x86 {
             v: &[f32],
             frames: usize,
             valid: usize,
+            team: bool,
         ) -> Self {
             let positions = 2 * frames - 1;
             let mut pv = Box::<[f32]>::new_uninit_slice(valid * WIDTH);
-            for s in 0..valid {
-                for d in (0..WIDTH).step_by(PANEL) {
-                    let source = v.as_ptr().add(s * WIDTH + d);
-                    let dest = pv.as_mut_ptr().add(d * valid + s * PANEL).cast::<f32>();
-                    _mm256_storeu_ps(dest, _mm256_loadu_ps(source));
-                    _mm256_storeu_ps(dest.add(8), _mm256_loadu_ps(source.add(8)));
+            let panel_len = PANEL * valid;
+            if team {
+                use rayon::prelude::*;
+                pv.par_chunks_mut(panel_len)
+                    .enumerate()
+                    .for_each(|(panel, dest)| unsafe { pack_value_panel(v, valid, panel, dest) });
+            } else {
+                for (panel, dest) in pv.chunks_mut(panel_len).enumerate() {
+                    pack_value_panel(v, valid, panel, dest);
                 }
             }
             Self {
-                k: pack_transposed(k, valid),
-                p: pack_transposed(p, positions),
+                k: pack_transposed(k, valid, team),
+                p: pack_transposed(p, positions, team),
                 v: pv.assume_init().into_vec(),
                 frames,
                 valid,
@@ -308,13 +335,45 @@ mod x86 {
     }
 
     #[target_feature(enable = "avx2")]
-    unsafe fn pack_transposed(input: &[f32], rows: usize) -> Vec<f32> {
+    unsafe fn pack_value_panel(
+        v: &[f32],
+        valid: usize,
+        panel: usize,
+        dest: &mut [MaybeUninit<f32>],
+    ) {
+        let d = panel * PANEL;
+        for s in 0..valid {
+            let source = v.as_ptr().add(s * WIDTH + d);
+            let dest = dest.as_mut_ptr().add(s * PANEL).cast::<f32>();
+            _mm256_storeu_ps(dest, _mm256_loadu_ps(source));
+            _mm256_storeu_ps(dest.add(8), _mm256_loadu_ps(source.add(8)));
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
+    unsafe fn pack_transposed(input: &[f32], rows: usize, team: bool) -> Vec<f32> {
         let padded = rows.next_multiple_of(PANEL);
         let mut packed = Box::<[f32]>::new_uninit_slice(padded * WIDTH);
-        for row in (0..rows).step_by(PANEL) {
-            for head in 0..HEADS {
+        if team {
+            use rayon::prelude::*;
+            packed
+                .par_chunks_mut(padded * HEAD_DIM)
+                .enumerate()
+                .for_each(|(head, dest)| unsafe { pack_head(input, rows, head, dest) });
+        } else {
+            for (head, dest) in packed.chunks_mut(padded * HEAD_DIM).enumerate() {
+                pack_head(input, rows, head, dest);
+            }
+        }
+        packed.assume_init().into_vec()
+    }
+
+    #[target_feature(enable = "avx2")]
+    unsafe fn pack_head(input: &[f32], rows: usize, head: usize, packed: &mut [MaybeUninit<f32>]) {
+        {
+            for row in (0..rows).step_by(PANEL) {
                 let source = input.as_ptr().add(row * WIDTH + head * HEAD_DIM);
-                let dest = packed.as_mut_ptr().add((head * padded + row) * HEAD_DIM);
+                let dest = packed.as_mut_ptr().add(row * HEAD_DIM);
                 let count = (rows - row).min(PANEL);
                 if count == PANEL {
                     for d in (0..HEAD_DIM).step_by(8) {
@@ -334,7 +393,6 @@ mod x86 {
                 }
             }
         }
-        packed.assume_init().into_vec()
     }
 
     #[inline]
