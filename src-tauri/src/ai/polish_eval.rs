@@ -214,7 +214,7 @@ fn fixture_cards(args: &EvalArgs, golden: &[GoldenCase]) -> EvalResult<Vec<Score
         if timing.is_some_and(|t| !t.is_finite() || t < 0.0) {
             return Err("Invalid fixture timing".into());
         }
-        apply_fixture_guard(case, &mut response);
+        apply_fixture_guard(case, &mut response, fixture_author(&provider));
         let mut verdict = polish_score::score(case, &response.output);
         verdict.outcome = response.outcome;
         verdict.fallback_reason = response.fallback_reason.map(|r| r.code().to_string());
@@ -231,13 +231,22 @@ fn fixture_cards(args: &EvalArgs, golden: &[GoldenCase]) -> EvalResult<Vec<Score
         .map(|((p, m), rows)| summarize(p, m, golden, rows, 0))
         .collect())
 }
-/// Stored outputs are judged as the built-in model's, the strictest guard.
-fn apply_fixture_guard(case: &GoldenCase, response: &mut Response) {
-    if let Err(reason) = super::output_guard::check(
-        &case.input,
-        &response.output,
-        super::output_guard::Author::BuiltIn,
-    ) {
+/// Who wrote a stored output, from its provider label: an unlabelled or
+/// local recording is the built-in model's, and gets its stricter guard.
+fn fixture_author(provider: &str) -> super::output_guard::Author {
+    if provider == "fixture" || provider.starts_with("local") {
+        super::output_guard::Author::BuiltIn
+    } else {
+        super::output_guard::Author::Hosted
+    }
+}
+
+fn apply_fixture_guard(
+    case: &GoldenCase,
+    response: &mut Response,
+    author: super::output_guard::Author,
+) {
+    if let Err(reason) = super::output_guard::check(&case.input, &response.output, author) {
         response.output = case.input.clone();
         response.outcome = Some(PolishOutcome::FallbackRaw);
         response.fallback_reason = Some(

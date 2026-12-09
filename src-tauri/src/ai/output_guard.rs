@@ -1547,13 +1547,14 @@ mod tests {
     fn a_known_term_may_only_replace_the_words_it_was_misheard_as() {
         let (said, fixed) = ("check the cube cuttle config", "Check the kubectl config.");
         assert_eq!(check(said, fixed), Err(OutputGuardReason::ChangedContent));
-        assert!(check_with_terms(said, fixed, false, "kubectl, Voicetypr").is_ok());
+        assert!(check_with_terms(said, fixed, false, "kubectl, Voicetypr", Author::Hosted).is_ok());
         assert_eq!(
             check_with_terms(
                 "call me tomorrow",
                 "Call me tomorrow, Voicetypr.",
                 false,
-                "Voicetypr"
+                "Voicetypr",
+                Author::Hosted,
             ),
             Err(OutputGuardReason::ChangedContent)
         );
@@ -1562,7 +1563,8 @@ mod tests {
                 "the package for alice arrives friday",
                 "The package arrives Monday.",
                 false,
-                "Monday"
+                "Monday",
+                Author::Hosted,
             ),
             Err(OutputGuardReason::ChangedContent)
         );
@@ -1580,7 +1582,8 @@ mod tests {
                 "The report goes to Alice",
                 "The report goes to Bob and Charlie.",
                 false,
-                "Bob, Charlie"
+                "Bob, Charlie",
+                Author::Hosted,
             ),
             Err(OutputGuardReason::ChangedContent)
         );
