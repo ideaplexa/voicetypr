@@ -150,8 +150,16 @@ jobs:
   # Runner capacity: name a job GitHub never started, and re-run it once
   # ===========================================
   runner-capacity:
-    needs: native
-    if: ${{ always() && (needs.native.result == 'failure' || needs.native.result == 'cancelled') }}
+    needs: [changes, workflow, frontend, native]
+    # Runs whenever native was due, whatever native's reported result: when a native
+    # job is cancelled unacquired and the other passes, native is neither failure
+    # nor cancelled. The script itself finds failed jobs and does nothing without one.
+    if: >-
+      ${{ always() &&
+      needs.workflow.result == 'success' &&
+      needs.frontend.result == 'success' &&
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
+      (needs.changes.result != 'success' || needs.changes.outputs.native_required != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -164,6 +172,7 @@ jobs:
           sparse-checkout: .github/scripts
 
       - name: Tell runner capacity from real failures
+        continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ github.token }}
           RETRY_REF: ${{ github.base_ref || github.ref_name }}
