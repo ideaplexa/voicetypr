@@ -21,6 +21,7 @@ interface SpokenLanguagesSelectionProps {
   onValueChange: (value: string[]) => void;
   className?: string;
   disabled?: boolean;
+  saving?: boolean;
 }
 
 const nameOf = (code: string) => languages.find((entry) => entry.value === code)?.label ?? code;
@@ -32,6 +33,7 @@ export function SpokenLanguagesSelection({
   onValueChange,
   className,
   disabled,
+  saving,
 }: SpokenLanguagesSelectionProps) {
   const [open, setOpen] = useState(false);
   const summary = value.map(nameOf).join(", ");
@@ -53,7 +55,7 @@ export function SpokenLanguagesSelection({
         <span className="truncate">{summary}</span>
         <ChevronsUpDown className="opacity-50" />
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-[248px] rounded-[26px] p-1">
+      <PopoverContent align="end" className="w-[248px] rounded-[26px] p-1" aria-busy={saving}>
         <Command>
           <CommandInput placeholder="Search languages..." className="h-9" />
           <CommandList>
@@ -69,7 +71,7 @@ export function SpokenLanguagesSelection({
                   <CommandItem
                     key={language.value}
                     value={language.label}
-                    disabled={language.value === locked}
+                    disabled={saving || language.value === locked}
                     data-checked={ticked}
                     className="data-[disabled=true]:opacity-100"
                     onSelect={() =>

@@ -68,7 +68,7 @@ export function LanguageSelection({
       </PopoverTrigger>
       <PopoverContent align={priorityLanguages ? "end" : "center"} className={cn("w-[200px] p-0", priorityLanguages && "w-[248px] rounded-[26px] p-1")}>
         <Command>
-          <CommandInput placeholder={priorityLanguages ? "Search languages..." : "Search language..."} className="h-9" />
+          <CommandInput placeholder="Search language..." className="h-9" />
           <CommandList>
             <CommandEmpty>No language found.</CommandEmpty>
             {(priorityLanguages ? [

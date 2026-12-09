@@ -3,7 +3,7 @@
 //! undone. Only this user action switches: nothing changes a selection on its
 //! own, on upgrade or at startup.
 use super::settings::{GuardedModelChange, Settings};
-use crate::recognition::router::{Choice, Reason, Route};
+use crate::recognition::router::{language_download_choice, Choice, Reason, Route};
 use serde::Serialize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, Emitter, Manager};
@@ -68,19 +68,24 @@ pub(crate) fn while_choice_is_current<T>(
         return Some(work());
     };
     let slot = pending();
-    match choice {
-        ChoiceGuard::Immediate(revision) => choice_is_current(revision).then(work),
-        ChoiceGuard::Pending(id) => slot
-            .as_ref()
-            .is_some_and(|request| request.id == id)
-            .then(work),
-    }
+    choice
+        .holds(CHOICE_REVISION.load(Ordering::SeqCst), slot.as_ref())
+        .then(work)
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum ChoiceGuard {
     Immediate(u64),
     Pending(u64),
+}
+
+impl ChoiceGuard {
+    fn holds(self, revision: u64, pending: Option<&PendingLanguage>) -> bool {
+        match self {
+            Self::Immediate(id) => id == revision,
+            Self::Pending(id) => pending.is_some_and(|request| request.id == id),
+        }
+    }
 }
 
 fn choice_is_current(revision: u64) -> bool {
@@ -93,13 +98,23 @@ fn pending_changed(app: &AppHandle) {
 
 fn clear_pending(app: &AppHandle, matches: impl FnOnce(&PendingLanguage) -> bool) -> bool {
     let mut slot = pending();
-    if slot.as_ref().is_some_and(matches) {
-        slot.take();
+    if take_pending(&mut slot, matches).is_some() {
         drop(slot);
         pending_changed(app);
         return true;
     }
     false
+}
+
+fn take_pending(
+    slot: &mut Option<PendingLanguage>,
+    matches: impl FnOnce(&PendingLanguage) -> bool,
+) -> Option<PendingLanguage> {
+    if slot.as_ref().is_some_and(matches) {
+        slot.take()
+    } else {
+        None
+    }
 }
 
 pub(crate) fn clear_pending_language(app: &AppHandle) -> u64 {
@@ -242,29 +257,40 @@ pub enum LanguageChoice {
 }
 
 enum LanguageDecision {
-    Save(Option<Choice>),
+    Save {
+        settings: Box<Settings>,
+        target: Option<Choice>,
+    },
     Hold(Option<Choice>),
 }
 
 fn decide_language(
-    current: (&str, &str),
+    settings: &Settings,
+    language: &str,
     on_device: bool,
     honoured: bool,
     unsupported: bool,
     route: &Route,
 ) -> LanguageDecision {
+    let current = (
+        settings.current_model_engine.as_str(),
+        settings.current_model.as_str(),
+    );
+    let save = |target| LanguageDecision::Save {
+        settings: Box::new(next_settings(settings.clone(), language, target)),
+        target,
+    };
     if on_device && !honoured && matches!(current.0, "whisper" | "parakeet") {
         return match switch_target(current, on_device, honoured, route) {
-            Some(target) => LanguageDecision::Save(Some(target)),
+            Some(target) => save(Some(target)),
             None if unsupported => LanguageDecision::Hold(
-                route
-                    .best
+                language_download_choice(route)
                     .filter(|choice| (choice.engine, choice.model) != current),
             ),
-            None => LanguageDecision::Save(None),
+            None => save(None),
         };
     }
-    LanguageDecision::Save(None)
+    save(None)
 }
 
 #[tauri::command]
@@ -272,8 +298,11 @@ pub async fn set_speech_language(
     app: AppHandle,
     language: String,
 ) -> Result<LanguageChoice, String> {
-    let choice_revision = clear_pending_language(&app);
     let language = crate::whisper::languages::validate_language(Some(&language)).to_string();
+    if let Some(pending) = get_pending_language().filter(|pending| pending.language == language) {
+        return Ok(LanguageChoice::Held { pending });
+    }
+    let choice_revision = clear_pending_language(&app);
     let settings = super::settings::get_settings(app.clone()).await?;
     let expected = (
         settings.current_model_engine.clone(),
@@ -286,8 +315,9 @@ pub async fn set_speech_language(
         super::speech_language::resolve_for_active_source(&app, engine, model, &language).await;
     let on_device = !super::speech_language::is_remote(&app).await;
     let route = crate::recognition::route_now(&app, &language, &spoken).await;
-    let target = match decide_language(
-        (engine, model),
+    let (next, target) = match decide_language(
+        &settings,
+        &language,
         on_device,
         resolution.honoured(),
         matches!(
@@ -296,7 +326,7 @@ pub async fn set_speech_language(
         ),
         &route,
     ) {
-        LanguageDecision::Save(target) => target,
+        LanguageDecision::Save { settings, target } => (*settings, target),
         LanguageDecision::Hold(download) => {
             let request = PendingLanguage {
                 language,
@@ -338,7 +368,6 @@ pub async fn set_speech_language(
         None => None,
     };
 
-    let next = next_settings(settings.clone(), &language, switch.as_ref());
     let change = GuardedModelChange {
         expected,
         language: Some(settings.speech_language.clone()),
@@ -357,15 +386,11 @@ pub async fn set_speech_language(
     })
 }
 
-fn next_settings(
-    mut settings: Settings,
-    language: &str,
-    change: Option<&EngineSwitch>,
-) -> Settings {
+fn next_settings(mut settings: Settings, language: &str, target: Option<Choice>) -> Settings {
     settings.speech_language = language.into();
-    if let Some(change) = change {
-        settings.current_model = change.to.model.clone();
-        settings.current_model_engine = change.to.engine.clone();
+    if let Some(target) = target {
+        settings.current_model = target.model.into();
+        settings.current_model_engine = target.engine.into();
     }
     settings
 }
@@ -378,24 +403,86 @@ pub async fn switch_when_downloaded(
     app: AppHandle,
     engine: String,
     model: String,
-    id: u64,
-) -> bool {
-    {
-        let mut slot = pending();
-        let Some(request) = slot.as_mut().filter(|request| {
-            request.id == id
-                && !request.downloading
-                && request
-                    .download
-                    .as_ref()
-                    .is_some_and(|target| target.engine == engine && target.model == model)
-        }) else {
-            return false;
-        };
-        request.downloading = true;
+    id: Option<u64>,
+) -> Result<bool, String> {
+    if let Some(id) = id {
+        {
+            let mut slot = pending();
+            let Some(request) = slot.as_mut().filter(|request| {
+                request.id == id
+                    && !request.downloading
+                    && request
+                        .download
+                        .as_ref()
+                        .is_some_and(|target| target.engine == engine && target.model == model)
+            }) else {
+                return Ok(false);
+            };
+            request.downloading = true;
+        }
+        pending_changed(&app);
+        if crate::recognition::is_downloaded(&app, &model).await
+            && !super::model::is_model_operation_active(&app, &model)
+        {
+            model_downloaded(&app, &model).await;
+            return Ok(false);
+        }
+        return Ok(true);
     }
-    pending_changed(&app);
-    true
+
+    let revision = CHOICE_REVISION.load(Ordering::SeqCst);
+    let settings = super::settings::get_settings(app.clone()).await?;
+    let language = &settings.speech_language;
+    let engine_in_use = &settings.current_model_engine;
+    let model_in_use = &settings.current_model;
+    if super::speech_language::resolve_for_active_source(
+        &app,
+        engine_in_use,
+        model_in_use,
+        language,
+    )
+    .await
+    .honoured()
+    {
+        return Ok(false);
+    }
+    let spoken =
+        super::settings::normalize_spoken_languages(settings.spoken_languages.clone(), language);
+    let route = crate::recognition::route_now(&app, language, &spoken).await;
+    if !language_download_choice(&route)
+        .is_some_and(|choice| choice.engine == engine && choice.model == model)
+    {
+        return Ok(false);
+    }
+    let from = source(&app, engine_in_use, model_in_use).await;
+    let download = source(&app, &engine, &model).await;
+    let armed = super::settings::when_local_selection_is(&app, &settings, || {
+        let mut slot = pending();
+        if slot.is_some() || !choice_is_current(revision) {
+            return false;
+        }
+        *slot = Some(PendingLanguage {
+            language: language.clone(),
+            from_language: language.clone(),
+            from,
+            download: Some(download),
+            downloading: true,
+            progress: 0,
+            id: CHOICE_REVISION.fetch_add(1, Ordering::SeqCst) + 1,
+        });
+        true
+    })
+    .await?;
+    if armed {
+        pending_changed(&app);
+        if crate::recognition::is_downloaded(&app, &model).await
+            && !super::model::is_model_operation_active(&app, &model)
+        {
+            model_downloaded(&app, &model).await;
+            return Ok(false);
+        }
+    }
+    Ok(armed)
 }
 
 pub(crate) fn download_stopped(app: &AppHandle, model: &str) {
@@ -488,7 +575,7 @@ impl PendingLanguage {
             remember: Some(switch.clone()),
             language_choice: Some(ChoiceGuard::Pending(self.id)),
         };
-        let next = next_settings(settings, &switch.language, Some(&switch));
+        let next = next_settings(settings, &switch.language, Some(target));
         Some((next, guard, switch))
     }
 }
@@ -516,11 +603,12 @@ async fn switch_to_downloaded(app: &AppHandle, request: &PendingLanguage) -> Res
     if resolution.honoured() || !crate::recognition::is_downloaded(app, &download.model).await {
         return Ok(());
     }
-    let Some(target) = route.best.into_iter().chain(route.others).find(|choice| {
-        choice.engine == download.engine
-            && choice.model == download.model
-            && choice.reason != Reason::TooSlowHere
-    }) else {
+    let Some(target) = route
+        .best
+        .into_iter()
+        .chain(route.others)
+        .find(|choice| choice.engine == download.engine && choice.model == download.model)
+    else {
         return Ok(());
     };
     let Some((next, change, switch)) = request.verified_change(settings, on_device, target) else {
@@ -699,7 +787,7 @@ mod tests {
 
     #[test]
     fn t10_holds_an_unsupported_language_without_a_settings_write() {
-        let mut settings = selected_settings();
+        let settings = selected_settings();
         let target = Choice {
             engine: "whisper",
             model: "large-v3-turbo",
@@ -711,16 +799,13 @@ mod tests {
             ready: None,
             others: vec![],
         };
-        let decision = decide_language(
-            (&settings.current_model_engine, &settings.current_model),
-            true,
-            false,
-            true,
-            &route,
-        );
+        let decision = decide_language(&settings, "ja", true, false, true, &route);
         match decision {
             LanguageDecision::Hold(download) => assert_eq!(download, Some(target)),
-            LanguageDecision::Save(_) => settings.speech_language = "ja".into(),
+            LanguageDecision::Save { settings, .. } => panic!(
+                "would save {} instead of holding the requested language",
+                settings.speech_language
+            ),
         }
         assert_eq!(settings.speech_language, "en");
         assert_eq!(settings.current_model, V3.1);
@@ -743,6 +828,18 @@ mod tests {
         assert_eq!(staged.current_model, "large-v3-turbo");
         assert_eq!(staged.current_model_engine, "whisper");
         assert_eq!(change.from_language, "en");
+        let mut slot = Some(request.clone());
+        let guard = guard.language_choice.unwrap();
+        assert!(guard.holds(1, slot.as_ref()));
+        assert!(take_pending(&mut slot, |pending| pending.waits_for("large-v3-turbo")).is_some());
+        assert!(slot.is_none());
+        assert!(!guard.holds(1, slot.as_ref()));
+        let newer = PendingLanguage {
+            id: 2,
+            ..request.clone()
+        };
+        assert!(!guard.holds(2, Some(&newer)));
+        assert!(!ChoiceGuard::Immediate(1).holds(2, Some(&newer)));
         assert!(request
             .verified_change(
                 Settings {

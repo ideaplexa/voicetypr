@@ -71,7 +71,7 @@ const dictationTrigger = () => screen.findByRole("combobox", { name: /^Dictating
 
 async function chooseLanguage(name: string) {
   await userEvent.click(await dictationTrigger());
-  const search = await screen.findByPlaceholderText("Search languages...");
+  const search = await screen.findByPlaceholderText("Search language...");
   await userEvent.type(search, name);
   await userEvent.click(await screen.findByRole("option", { name }));
 }
@@ -212,6 +212,9 @@ describe("Transcription languages", () => {
     expect(await within(notice).findByRole("button", { name: "Cancel download" })).toBeInTheDocument();
     expect(notice).toHaveTextContent("Downloading Large v3 Turbo for Turkish · 64%");
     expect(notice).toHaveTextContent("You keep dictating in English with Parakeet V3 until it finishes.");
+    await chooseLanguage("Turkish");
+    expect(await within(notice).findByRole("button", { name: "Cancel download" })).toBeInTheDocument();
+    expect(notice).toHaveTextContent("Downloading Large v3 Turbo for Turkish · 64%");
     await act(async () => {
       switched(turkishSwitch);
       emit("engine-switched", turkishSwitch);
@@ -221,6 +224,7 @@ describe("Transcription languages", () => {
     modelRows = [v2, v3, base, { ...turbo, downloaded: true }];
     view.rerender(show());
     expect(await screen.findByText("Switched to Large v3 Turbo")).toBeInTheDocument();
+    expect(screen.getByText("Parakeet V3 can't transcribe Turkish. Large v3 Turbo can.")).toBeInTheDocument();
     expect(screen.queryByTestId("language-notice")).not.toBeInTheDocument();
   });
 

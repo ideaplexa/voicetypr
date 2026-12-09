@@ -63,6 +63,7 @@ export function ModelsSection({
   } | null>(null);
   const [languageProblem, setLanguageProblem] = useState<{ title: string; reason: string } | null>(null);
   const savingSpoken = useRef(false);
+  const [spokenSaveInFlight, setSpokenSaveInFlight] = useState(false);
   const { pending, recommendation, refreshPending } = useLanguageRecommendations(language.settings, language.spokenLanguages);
   const [pendingSelect, setPendingSelect] = useState<string | null>(null);
   const modelLoading = useModelLoading((model, reason) => {
@@ -167,7 +168,7 @@ export function ModelsSection({
     notice = { kind: "language", value: pendingLanguageNotice(
       held, row ? localModelSize(row) : null, target ? downloadProgress[target.model] ?? held.progress ?? (verifyingModels.has(target.model) ? 100 : 0) : 0,
       () => {
-        if (target) void language.awaitDownload(held, target).then((started) => {
+        if (target) void language.awaitDownload(target, held).then((started) => {
           if (started && downloadProgress[target.model] === undefined && !verifyingModels.has(target.model)) return onDownload(target.model);
         }).catch((error: unknown) => showLanguageProblem(`Couldn't change the language to ${languageName(held.language)}`, error));
       },
@@ -192,7 +193,12 @@ export function ModelsSection({
     if (existing) {
       const { action, download } = existing;
       notice = { kind: "language", value: { ...existing, actions: action ? [{ label: action.label, run: () => selectModel(action.alternative.model) }]
-        : download ? [{ label: download.label, run: () => { void onDownload(download.alternative.model); } }] : [] } };
+        : download ? [{ label: download.label, run: () => {
+            if (!onDevice) return;
+            void language.awaitDownload(download.alternative).then((started) => {
+              if (started && downloadProgress[download.alternative.model] === undefined && !verifyingModels.has(download.alternative.model)) return onDownload(download.alternative.model);
+            }).catch((error: unknown) => showLanguageProblem(`Couldn't change the language to ${languageName(language.languageValue)}`, error));
+          } }] : [] } };
     }
   }
   function showLanguageProblem(title: string, error: unknown) {
@@ -201,6 +207,7 @@ export function ModelsSection({
   async function saveSpoken(value: string[]) {
     if (savingSpoken.current) return;
     savingSpoken.current = true;
+    setSpokenSaveInFlight(true);
     try {
       await language.updateSettings({ spoken_languages: value }, { publishAfterSave: true });
       setLanguageProblem(null);
@@ -208,9 +215,11 @@ export function ModelsSection({
       showLanguageProblem("Couldn't save your languages", error);
     } finally {
       savingSpoken.current = false;
+      setSpokenSaveInFlight(false);
     }
   }
   async function chooseLanguage(value: string) {
+    if (value === held?.language) return;
     try {
       if (onDevice) {
         const result = await language.chooseLanguageOnDevice(value);
@@ -279,7 +288,7 @@ export function ModelsSection({
           <SettingRow
             title="Languages you speak"
             description="Voicetypr recommends the models that can transcribe all of them."
-            control={<SpokenLanguagesSelection value={language.spokenLanguages} locked={language.languageValue} disabled={!language.settings} onValueChange={(value) => void saveSpoken(value)} />}
+            control={<SpokenLanguagesSelection value={language.spokenLanguages} locked={language.languageValue} disabled={!language.settings} saving={spokenSaveInFlight} onValueChange={(value) => void saveSpoken(value)} />}
           />
         </section>
         <p className="text-sm font-medium text-foreground" role="status">

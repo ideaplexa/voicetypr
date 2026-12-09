@@ -416,6 +416,16 @@ pub(crate) fn recommendation(facts: &Facts) -> Option<Choice> {
     })
 }
 
+pub(crate) fn language_download_choice(route: &Route) -> Option<Choice> {
+    route.best.or_else(|| {
+        route
+            .others
+            .iter()
+            .copied()
+            .find(|choice| choice.engine == "whisper" && choice.reason == Reason::TooSlowHere)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -430,27 +440,32 @@ mod tests {
             Machine::MacAppleSilicon,
             Machine::MacIntel,
             Machine::WindowsX64 {
+                gpu: Gpu::None,
+                parakeet_cpu: true,
+            },
+            Machine::WindowsX64 {
+                gpu: Gpu::None,
+                parakeet_cpu: false,
+            },
+            Machine::WindowsX64 {
                 gpu: Gpu::Usable,
                 parakeet_cpu: true,
             },
         ] {
-            let facts = Facts {
-                machine,
-                language: "en",
-                spoken: &all,
-                downloaded: &BTreeSet::new(),
-                cloud_keys: &[],
-                cloud_allowed: false,
-            };
-            let choice = recommendation(&facts).unwrap_or_else(|| {
-                let catalog = todays_order(machine);
-                let missing: Vec<_> = all.iter().filter(|language| !catalog.iter().any(|(engine, model)| speaks(engine, model, language))).collect();
-                panic!("No single model covers the picker on {machine:?}; uncovered languages: {missing:?}");
-            });
-            assert!(all
-                .iter()
-                .all(|language| speaks(choice.engine, choice.model, language)));
+            let catalog = todays_order(machine);
+            assert!(
+                catalog.iter().any(|(engine, model)| all
+                    .iter()
+                    .all(|language| speaks(engine, model, language))),
+                "No single catalog model covers the picker on {machine:?}"
+            );
         }
+        let route = route_for(WINDOWS_CPU, "tr", &[], &[]);
+        assert!(route.best.is_none());
+        assert_eq!(
+            language_download_choice(&route).map(|choice| choice.model),
+            Some(TURBO)
+        );
     }
 
     fn route_for(machine: Machine, language: &str, downloaded: &[&str], cloud: &[&str]) -> Route {

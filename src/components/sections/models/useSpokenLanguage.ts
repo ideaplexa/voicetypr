@@ -82,9 +82,9 @@ export function useSpokenLanguage(supportedLanguages?: readonly string[]) {
   /** The download the user starts from the language notice takes over when it
    * finishes, unless they choose another language or model meanwhile. */
   const awaitDownload = useCallback(
-    (request: PendingLanguage, download: NonNullable<PendingLanguage["download"]>) =>
+    (download: NonNullable<PendingLanguage["download"]>, request?: PendingLanguage) =>
       (inSaveQueue ?? ((queued: () => Promise<boolean>) => queued()))(() =>
-        invoke<boolean>("switch_when_downloaded", { engine: download.engine, model: download.model, id: request.id }),
+        invoke<boolean>("switch_when_downloaded", { engine: download.engine, model: download.model, ...(request ? { id: request.id } : {}) }),
       ),
     [inSaveQueue],
   );

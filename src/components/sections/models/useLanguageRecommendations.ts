@@ -16,7 +16,7 @@ export function useLanguageRecommendations(settings: AppSettings | null, spoken:
   }, []);
   useEffect(refreshPending, [refreshPending]);
   useTauriEvent("pending-language-changed", refreshPending);
-  const key = settings ? spoken.join(",") : null;
+  const key = settings ? JSON.stringify([settings.speech_language, spoken, settings.transcription_acceleration]) : null;
   useEffect(() => {
     if (key === null) return;
     let active = true;

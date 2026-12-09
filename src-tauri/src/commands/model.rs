@@ -25,6 +25,15 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_store::StoreExt;
 
 type ActiveDownloadsState<'a> = State<'a, Arc<StdMutex<HashMap<String, Arc<AtomicBool>>>>>;
+
+pub(crate) fn is_model_operation_active(app: &AppHandle, model: &str) -> bool {
+    app.try_state::<Arc<StdMutex<HashMap<String, Arc<AtomicBool>>>>>()
+        .is_some_and(|downloads| {
+            downloads
+                .lock()
+                .map_or(true, |downloads| downloads.contains_key(model))
+        })
+}
 const DEFAULT_EOU_CHUNK_MS: u16 = 320;
 const EOU_MODEL_ID: &str = "parakeet-eou-live-preview";
 // Used again when Parakeet's native EOU activation returns (upstream broken; plans 042/051).
