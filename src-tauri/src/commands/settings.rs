@@ -780,6 +780,7 @@ pub(crate) struct GuardedModelChange {
     pub language: Option<String>,
     /// The switch to remember for Undo once the model is stored; None forgets the last one.
     pub remember: Option<crate::commands::engine_switch::EngineSwitch>,
+    pub(crate) language_choice: Option<crate::commands::engine_switch::ChoiceGuard>,
 }
 
 impl GuardedModelChange {
@@ -823,6 +824,23 @@ pub(crate) async fn save_settings_guarded(
     change: GuardedModelChange,
 ) -> Result<bool, String> {
     save_settings_with(app, settings, None, None, Some(change)).await
+}
+
+pub(crate) async fn when_local_selection_is(
+    app: &AppHandle,
+    expected: &Settings,
+    work: impl FnOnce() -> bool,
+) -> Result<bool, String> {
+    let _save_guard = SETTINGS_SAVE_LOCK.lock().await;
+    let current = get_settings(app.clone()).await?;
+    if current.current_model != expected.current_model
+        || current.current_model_engine != expected.current_model_engine
+        || current.speech_language != expected.speech_language
+        || crate::commands::speech_language::is_remote(app).await
+    {
+        return Ok(false);
+    }
+    Ok(work())
 }
 
 async fn save_settings_with(
@@ -878,6 +896,7 @@ async fn save_settings_with(
     };
     let mut remember = None;
     let mut guarded_selection = None;
+    let mut language_choice = None;
     if let Some(change) = guarded {
         let current = stored_selection();
         let fresh = get_settings(app.clone()).await?;
@@ -888,15 +907,27 @@ async fn save_settings_with(
         }
         settings = change.applied(settings, fresh);
         remember = change.remember;
+        language_choice = change.language_choice;
         guarded_selection = Some(current);
     }
     let old_speech_language = stored_speech_language();
+    let (old_engine, old_model) = stored_selection();
+    if guarded_selection.is_none() {
+        if let Some(keys) = changed_keys.as_deref() {
+            if !keys
+                .iter()
+                .any(|key| key == "current_model" || key == "current_model_engine")
+            {
+                settings.current_model.clone_from(&old_model);
+                settings.current_model_engine.clone_from(&old_engine);
+            }
+            if !keys.iter().any(|key| key == "speech_language") {
+                settings.speech_language.clone_from(&old_speech_language);
+            }
+        }
+    }
 
     // Check if model, recording mode, onboarding, and pill indicator mode changed
-    let old_model = store
-        .get("current_model")
-        .and_then(|v| v.as_str().map(|s| s.to_string()))
-        .unwrap_or_default();
 
     let old_onboarding_completed = store
         .get("onboarding_completed")
@@ -987,7 +1018,7 @@ async fn save_settings_with(
         None => true,
     };
     let validated_speech_language = validate_language(Some(&settings.speech_language));
-    let committed = still_holds.then(|| {
+    let commit = || {
         crate::trigger::policy::write_recording_keys_with(
             &app,
             next_recording_keys,
@@ -1166,7 +1197,10 @@ async fn save_settings_with(
             },
             SETTINGS_NOT_SAVED,
         )
-    });
+    };
+    let committed = still_holds
+        .then(|| crate::commands::engine_switch::while_choice_is_current(language_choice, commit))
+        .flatten();
     drop(consent_guard);
     if !matches!(committed, Some(Ok(_))) {
         // Put back the port this save wrote, unless a later change replaced it.
@@ -1188,10 +1222,10 @@ async fn save_settings_with(
     crate::commands::ai_lifecycle::invalidate();
     // The save is committed: a switch it made is remembered for Undo, any other
     // model change makes the last one stale, and a new language alone voids it too.
-    if old_model != settings.current_model {
-        crate::commands::engine_switch::remember(remember);
+    if old_model != settings.current_model || old_engine != settings.current_model_engine {
+        crate::commands::engine_switch::remember(&app, remember);
     } else if old_speech_language != validated_speech_language {
-        crate::commands::engine_switch::remember(None);
+        crate::commands::engine_switch::remember(&app, None);
     }
 
     crate::trigger::engine_host::rebuild_engine_bindings(&app);
@@ -1514,6 +1548,7 @@ pub async fn set_model_from_tray(app: AppHandle, model_name: String) -> Result<(
             let mut settings = remote_state.lock().await;
             settings.set_active_connection(Some(connection_id.to_string()))?;
             save_remote_settings(&app, &settings)?;
+            crate::commands::engine_switch::forget(&app);
         }
         crate::commands::audio::invalidate_recording_config_cache(&app).await;
 

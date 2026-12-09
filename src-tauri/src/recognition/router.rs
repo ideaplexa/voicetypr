@@ -404,9 +404,69 @@ pub fn route(facts: &Facts) -> Route {
     }
 }
 
+pub(crate) fn recommendation(facts: &Facts) -> Option<Choice> {
+    let ranked = route(facts);
+    ranked.best.into_iter().chain(ranked.others).find(|choice| {
+        choice.reason != Reason::TooSlowHere
+            && matches!(choice.engine, "whisper" | "parakeet")
+            && facts
+                .spoken
+                .iter()
+                .all(|language| speaks(choice.engine, choice.model, language))
+    })
+}
+
+pub(crate) fn language_download_choice(route: &Route) -> Option<Choice> {
+    route.best.or_else(|| {
+        route
+            .others
+            .iter()
+            .copied()
+            .find(|choice| choice.engine == "whisper" && choice.reason == Reason::TooSlowHere)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn t13_each_platform_catalog_has_a_single_model_covering_the_whole_picker() {
+        let all: Vec<_> = crate::whisper::languages::SUPPORTED_LANGUAGES
+            .keys()
+            .copied()
+            .collect();
+        for machine in [
+            Machine::MacAppleSilicon,
+            Machine::MacIntel,
+            Machine::WindowsX64 {
+                gpu: Gpu::None,
+                parakeet_cpu: true,
+            },
+            Machine::WindowsX64 {
+                gpu: Gpu::None,
+                parakeet_cpu: false,
+            },
+            Machine::WindowsX64 {
+                gpu: Gpu::Usable,
+                parakeet_cpu: true,
+            },
+        ] {
+            let catalog = todays_order(machine);
+            assert!(
+                catalog.iter().any(|(engine, model)| all
+                    .iter()
+                    .all(|language| speaks(engine, model, language))),
+                "No single catalog model covers the picker on {machine:?}"
+            );
+        }
+        let route = route_for(WINDOWS_CPU, "tr", &[], &[]);
+        assert!(route.best.is_none());
+        assert_eq!(
+            language_download_choice(&route).map(|choice| choice.model),
+            Some(TURBO)
+        );
+    }
 
     fn route_for(machine: Machine, language: &str, downloaded: &[&str], cloud: &[&str]) -> Route {
         route_spoken(machine, language, &[language], downloaded, cloud)

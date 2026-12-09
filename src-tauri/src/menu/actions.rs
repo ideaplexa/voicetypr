@@ -218,6 +218,7 @@ async fn run_inner(app: AppHandle, id: &str, source: &str) -> Result<(), String>
     }
     let mut settings = get_settings(app.clone()).await?;
     if apply_quick_setting(&mut settings, id) {
+        crate::commands::engine_switch::clear_pending_language(&app);
         save_settings(app, settings, None, None).await?;
     }
     Ok(())

@@ -1054,6 +1054,7 @@ mod tests {
             expected: ("parakeet".into(), "parakeet-tdt-0.6b-v3".into()),
             language: Some("ja".into()),
             remember: None,
+            language_choice: None,
         };
         let v3 = ("parakeet".to_string(), "parakeet-tdt-0.6b-v3".to_string());
         assert!(change.holds(&v3, "ja"));

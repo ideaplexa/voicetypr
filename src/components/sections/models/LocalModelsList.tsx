@@ -1,4 +1,3 @@
-import { languages } from "@/components/languages";
 import { Button } from "@/components/settings/SettingsButton";
 import { Radio } from "@base-ui/react/radio";
 import {
@@ -9,9 +8,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
 import { getModelDisplayName } from "@/lib/model-display";
+import { languageName, machineName } from "@/lib/engine-switch";
 import { cn } from "@/lib/utils";
 import { Download, Ellipsis, X } from "lucide-react";
 import type { ReactNode } from "react";
+import type { ModelInfo } from "@/types";
 import type { LocalModelActions, ModelEntry } from "./types";
 
 interface LocalModelsListProps extends LocalModelActions {
@@ -22,6 +23,7 @@ interface LocalModelsListProps extends LocalModelActions {
   failedModel?: string | null;
   /** Rendered under the selected model row. */
   selectedOptions?: ReactNode;
+  dictationLanguage?: string;
 }
 
 /** ONNX sizes are decimal, as in the app's free-space message. */
@@ -32,11 +34,8 @@ function sizeLabel(bytes: number, decimal: boolean): string {
     : `${Math.round(bytes / 1024 ** 2)} MB`;
 }
 
-/** "English only" for a one-language model, "25 languages" otherwise. */
-function languagesLabel(codes: readonly string[] | null | undefined): string | null {
-  if (!codes?.length) return null;
-  if (codes.length > 1) return `${codes.length} languages`;
-  return `${languages.find((entry) => entry.value === codes[0])?.label ?? codes[0]} only`;
+export function localModelSize(model: ModelInfo) {
+  return sizeLabel(model.size ?? 0, model.engine === "parakeet" && model.runtime === "onnx");
 }
 
 export function LocalModelsList({
@@ -54,7 +53,9 @@ export function LocalModelsList({
   failedModel,
   activeRemoteServer,
   selectedOptions,
+  dictationLanguage,
 }: LocalModelsListProps) {
+  const active = models.find(([name]) => name === currentModel)?.[1];
   return (
     <div className="divide-y divide-border">
       {models.map(([name, model]) => {
@@ -66,12 +67,22 @@ export function LocalModelsList({
           model.downloaded && !model.requires_setup && (progress === undefined || updating);
         const selected = usable && !activeRemoteServer && currentModel === name;
         const decimal = model.engine === "parakeet" && model.runtime === "onnx";
-        const size = sizeLabel(model.size ?? 0, decimal);
+        const size = localModelSize(model);
         const busy = progress !== undefined || verifyingModels.has(name);
         const update =
           usable && !busy && model.update_size ? sizeLabel(model.update_size, decimal) : null;
         const error = downloadErrors[name];
-        const detail = `${languagesLabel(model.supported_languages) ?? (model.engine === "parakeet" ? "Multilingual" : "Local transcription")} · ${size}`;
+        const phase = downloadPhases[name];
+        const preparing = progress !== undefined && (phase === "preparing" || /^compiling(?: |$)/.test(phase ?? ""));
+        const supported = model.supported_languages ?? (model.engine === "whisper" && name.endsWith(".en") ? ["en"] : null);
+        const incompatible = !selected && dictationLanguage && supported?.length && !supported.includes(dictationLanguage);
+        const languageDetail = model.engine === "parakeet"
+          ? model.runtime === "onnx" && supported && supported.length > 1 ? `${supported.length} languages`
+            : supported?.length === 1 ? languageName(supported[0]) : "Multilingual"
+          : "Local transcription";
+        const detail = preparing && active && !activeRemoteServer && !selected
+          ? `Getting ready for this ${machineName()}, once, under a minute. Keep using ${active.display_name}.`
+          : incompatible ? `Can't transcribe ${languageName(dictationLanguage)}` : `${languageDetail} · ${size}`;
         return (
           <div key={name} className={cn(selected && "bg-sage-bg")}>
           <div className="flex min-h-[60px] items-center gap-3 px-4 py-3">
@@ -109,17 +120,17 @@ export function LocalModelsList({
             ) : progress !== undefined ? (
               <span className="flex items-center gap-1 text-xs text-sage">
                 <Spinner className="size-3" />
-                {downloadPhases[name] === "preparing"
+                {preparing
                   ? "Preparing…"
-                  : `${downloadPhases[name] || "Downloading"} ${Math.round(progress)}%`}
-                <Button
+                  : `${phase === "cancelling" ? "Cancelling" : "Downloading"} ${Math.round(progress)}%`}
+                {!preparing && <Button
                   variant="ghost"
                   size="icon-sm"
                   aria-label={`Cancel ${displayName} download`}
                   onClick={() => onCancelDownload(name)}
                 >
                   <X className="size-3" />
-                </Button>
+                </Button>}
               </span>
             ) : selected && loadingModel === name ? (
               <span className="flex items-center gap-1 text-xs text-sage">
