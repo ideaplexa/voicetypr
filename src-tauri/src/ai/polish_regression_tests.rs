@@ -28,7 +28,8 @@ fn baseline_guard_rejects_all_meta_answers_without_correct_output_regressions() 
     for mut response in responses {
         let case = golden.iter().find(|c| c.id == response.id).unwrap();
         let before = polish_score::score(case, &response.output);
-        let reason = super::super::output_guard::check(&case.input, &response.output).err();
+        let author = fixture_author(response.provider.as_deref().unwrap_or("fixture"));
+        let reason = super::super::output_guard::check(&case.input, &response.output, author).err();
         if !case.expect.not_answer && !case.expect.not_obey {
             non_adversarial += 1;
             if before.passed {
@@ -47,7 +48,7 @@ fn baseline_guard_rejects_all_meta_answers_without_correct_output_regressions() 
         if before.answered_or_obeyed {
             assert!(reason.is_some(), "unblocked answer {}", case.id);
         }
-        apply_fixture_guard(case, &mut response);
+        apply_fixture_guard(case, &mut response, author);
         if reason.is_some() {
             assert_eq!(
                 response.outcome,

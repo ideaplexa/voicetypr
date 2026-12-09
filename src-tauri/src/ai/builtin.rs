@@ -432,7 +432,7 @@ pub(crate) async fn polish(
     }
     .and_then(|data| {
         let output = data.text.trim().to_string();
-        crate::ai::output_guard::check(text, &output)
+        crate::ai::output_guard::check(text, &output, crate::ai::output_guard::Author::BuiltIn)
             .map(|()| (output, data.model))
             .map_err(AiProviderError::OutputGuard)
     });
@@ -542,7 +542,11 @@ pub(crate) async fn first_try_with<R: tauri::Runtime>(
 ) -> Option<String> {
     let store = app.store("settings").ok()?;
     let switch_on = || setting_on(&store);
-    if !switch_on() || identity.own_provider_ready || text.trim().is_empty() {
+    if !switch_on()
+        || identity.own_provider_ready
+        || text.trim().is_empty()
+        || crate::ai::output_guard::long_unpunctuated(text)
+    {
         return None;
     }
     let entitled = {
@@ -607,7 +611,10 @@ pub(crate) async fn first_try_with<R: tauri::Runtime>(
     let started = Instant::now();
     let result = while_current(&still_current, post(client, base_url, route, &request)).await?;
     let output = result.ok().map(|data| data.text.trim().to_string());
-    let output = output.filter(|output| crate::ai::output_guard::check(text, output).is_ok());
+    let output = output.filter(|output| {
+        crate::ai::output_guard::check(text, output, crate::ai::output_guard::Author::BuiltIn)
+            .is_ok()
+    });
     log::info!(
         "First try Polish {} (input chars: {}, duration_ms: {})",
         if output.is_some() {

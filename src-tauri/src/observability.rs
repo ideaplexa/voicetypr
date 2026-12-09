@@ -644,6 +644,8 @@ pub const COMPLETION_SCHEMA: Schema = &[
             "changed_negation",
             "changed_language",
             "changed_content",
+            "changed_sentences",
+            "long_unpunctuated",
             "none",
         ],
     ),
