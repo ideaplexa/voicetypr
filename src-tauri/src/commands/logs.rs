@@ -5,11 +5,11 @@ use std::io::Read;
 use std::sync::OnceLock;
 use tauri::Manager;
 
-/// Logs older than this are deleted at startup; a bug report can attach any of them.
+/// Startup keeps this many daily logs, today's included.
 pub(crate) const LOG_RETENTION_DAYS: u32 = 7;
 
 fn is_expired(file_date: NaiveDate, today: NaiveDate, days_to_keep: u32) -> bool {
-    file_date < today - chrono::Duration::days(days_to_keep as i64)
+    file_date <= today - chrono::Duration::days(days_to_keep as i64)
 }
 
 #[tauri::command]
@@ -45,7 +45,6 @@ pub async fn clear_old_logs(app: tauri::AppHandle, days_to_keep: u32) -> Result<
                     fs::remove_file(&path)
                         .map_err(|e| format!("Failed to delete log file: {}", e))?;
                     deleted_count += 1;
-                    log::info!("Deleted old log file: {}", file_name);
                 }
             }
         }
@@ -375,11 +374,14 @@ mod retention_tests {
     use chrono::NaiveDate;
 
     #[test]
-    fn startup_keeps_a_week_of_logs_for_bug_reports() {
+    fn startup_keeps_seven_daily_logs_including_today() {
         let today = NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
         let day = |d| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
-        assert!(!is_expired(day(8), today, LOG_RETENTION_DAYS));
-        assert!(!is_expired(day(2), today, LOG_RETENTION_DAYS));
-        assert!(is_expired(day(1), today, LOG_RETENTION_DAYS));
+        let kept = (1..=9)
+            .filter(|&d| !is_expired(day(d), today, LOG_RETENTION_DAYS))
+            .count();
+        assert_eq!(kept, 7);
+        assert!(!is_expired(day(3), today, LOG_RETENTION_DAYS));
+        assert!(is_expired(day(2), today, LOG_RETENTION_DAYS));
     }
 }
