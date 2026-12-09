@@ -81,12 +81,22 @@ pub async fn handle_escape_key_press<R: RecordingRuntime>(
         return;
     }
 
+    let take = escape_take(crate::recording::queue::escape_target(app_state));
     let was_pressed_once = app_state.esc_pressed_once.swap(true, Ordering::SeqCst);
+    let armed = app_state.esc_armed_take.swap(take, Ordering::SeqCst);
 
-    if !was_pressed_once {
-        handle_first_esc_press(app_state, app_handle).await;
-    } else {
+    if was_pressed_once && armed == take {
         handle_second_esc_press(app_state, app_handle).await;
+    } else {
+        handle_first_esc_press(app_state, app_handle).await;
+    }
+}
+
+/// The take Esc would discard now: the queued one it names, else the newest.
+fn escape_take(target: crate::recording::queue::EscapeTarget) -> u64 {
+    match target {
+        crate::recording::queue::EscapeTarget::Queued(generation) => generation,
+        _ => crate::commands::audio::current_recording_generation(),
     }
 }
 

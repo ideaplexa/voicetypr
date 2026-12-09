@@ -438,3 +438,87 @@ fn an_engine_timeout_keeps_the_take_and_a_discard_does_not() {
         an_engine_timeout_keeps_the_take_and_a_discard_does_not_body,
     );
 }
+
+fn esc_press(state: &AppState, app: &AppHandle<MockRuntime>) {
+    use crate::recording::escape_handler::{handle_escape_key_press, EscapeSource};
+    tauri::async_runtime::block_on(handle_escape_key_press(
+        state,
+        app,
+        keytrigger::KeyPhase::Pressed,
+        EscapeSource::Hook,
+    ));
+}
+
+fn kept_for_now(state: &AppState, take: u64) -> bool {
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    !state.is_take_cancelled(take)
+}
+
+fn discarded_soon(state: &AppState, take: u64) -> bool {
+    for _ in 0..30 {
+        if state.is_take_cancelled(take) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    false
+}
+
+/// MOI-1498: the stop must not forget an Esc pressed while it ran.
+fn an_escape_while_stopping_is_finished_by_a_press_in_transcribing_body() {
+    let app = mock_app();
+    let state = app.state::<AppState>();
+    let take = publish(app.handle()).unwrap().unwrap();
+    drive_to(&state, RecordingState::Stopping);
+    esc_press(&state, app.handle());
+    assert!(kept_for_now(&state, take), "one press only arms");
+
+    assert!(crate::commands::audio::stopped_take_is_current(
+        &state, take
+    ));
+    state
+        .transition_recording_state(RecordingState::Transcribing)
+        .unwrap();
+    esc_press(&state, app.handle());
+    assert!(
+        discarded_soon(&state, take),
+        "the press in Transcribing was taken as a new first press"
+    );
+}
+
+#[test]
+fn an_escape_while_stopping_is_finished_by_a_press_in_transcribing() {
+    isolated(
+        "an_escape_while_stopping_is_finished_by_a_press_in_transcribing",
+        an_escape_while_stopping_is_finished_by_a_press_in_transcribing_body,
+    );
+}
+
+/// An Esc armed on one take never discards the next one.
+fn an_escape_armed_on_one_take_only_arms_the_next_body() {
+    let app = mock_app();
+    let state = app.state::<AppState>();
+    let older = publish(app.handle()).unwrap().unwrap();
+    drive_to(&state, RecordingState::Stopping);
+    esc_press(&state, app.handle());
+    state
+        .transition_recording_state(RecordingState::Idle)
+        .unwrap();
+
+    let newer = publish(app.handle()).unwrap().unwrap();
+    assert_ne!(older, newer);
+    esc_press(&state, app.handle());
+    assert!(kept_for_now(&state, newer));
+    assert_eq!(state.get_current_state(), RecordingState::Starting);
+
+    esc_press(&state, app.handle());
+    assert!(discarded_soon(&state, newer));
+}
+
+#[test]
+fn an_escape_armed_on_one_take_only_arms_the_next() {
+    isolated(
+        "an_escape_armed_on_one_take_only_arms_the_next",
+        an_escape_armed_on_one_take_only_arms_the_next_body,
+    );
+}
