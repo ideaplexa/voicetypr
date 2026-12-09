@@ -6,6 +6,7 @@ pub mod error;
 pub mod executor;
 pub(crate) mod pause_spans;
 pub mod request;
+pub(crate) mod span_result;
 pub(crate) mod spans_shadow;
 pub mod stream;
 pub(crate) mod upload_windows;
