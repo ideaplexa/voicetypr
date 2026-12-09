@@ -59,10 +59,6 @@ vi.mock("@/components/LanguageSelection", () => ({
   ),
 }));
 
-vi.mock("@/components/ModelCard", () => ({
-  ModelCard: ({ name }: { name: string }) => <div>{name}</div>,
-}));
-
 vi.mock("@/components/RemoteServerCard", () => ({
   RemoteServerCard: () => <div data-testid="remote-server-card" />,
 }));

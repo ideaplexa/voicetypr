@@ -34,7 +34,6 @@ vi.mock("@/contexts/SettingsContext", () => ({
 }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 vi.mock("@/components/ApiKeyModal", () => ({ ApiKeyModal: () => null }));
-vi.mock("@/components/ModelCard", () => ({ ModelCard: ({ name }: { name: string }) => <div>{name}</div> }));
 vi.mock("@/components/RemoteServerCard", () => ({ RemoteServerCard: () => null }));
 vi.mock("../AddServerModal", () => ({ AddServerModal: () => null }));
 vi.mock("@/components/LanguageSelection", () => ({

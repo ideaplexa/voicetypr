@@ -171,7 +171,7 @@ describe("ModelsTab", () => {
     // mock ModelsSection mounted and captured the handler
     expect(screen.getByTestId("models-section")).toBeInTheDocument();
 
-    // ModelCard calls onDelete(name) fire-and-forget; a failing delete_model
+    // The model row calls onDelete(name) fire-and-forget; a failing delete_model
     // must not escape as an unhandled rejection, and selection stays unchanged.
     await expect(capturedOnDelete("base.en")).resolves.toBeUndefined();
 
