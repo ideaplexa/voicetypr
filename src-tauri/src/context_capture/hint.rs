@@ -48,6 +48,10 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
         return;
     }
     let lease = Lease;
+    let input_at_press = app
+        .state::<crate::state::AppState>()
+        .trigger_engine
+        .secure_input_state();
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _lease = lease;
@@ -76,13 +80,30 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
             &state,
             generation,
             hint,
-            keytrigger::backend::secure_input_enabled,
+            || {
+                secure_input_since(
+                    input_at_press,
+                    state.trigger_engine.secure_input_state(),
+                    keytrigger::backend::secure_input_enabled(),
+                )
+            },
             |hint| {
                 crate::insertion::send::pin_take(generation, enter_rules);
                 crate::insertion::agent_note::pin_take(generation, hint, note_at_start);
             },
         );
     });
+}
+
+/// Secure Input is on now, or came on (and maybe off again) since the press:
+/// this take's recording was open then, so it keeps no start app, even if
+/// its pin was still waiting on a return when Secure Input came and went.
+fn secure_input_since(
+    at_press: keytrigger::SecureInputState,
+    now: keytrigger::SecureInputState,
+    on_now: bool,
+) -> bool {
+    on_now || now != at_press
 }
 
 /// Pin the take's start app, unless Secure Input came on after the lookup.
@@ -157,7 +178,7 @@ fn hint_for_process(pid: i32) -> Option<crate::writing::ContextHint> {
 
 #[cfg(test)]
 mod tests {
-    use super::{at_start, publish, resolve, AtStart};
+    use super::{at_start, publish, resolve, secure_input_since, AtStart};
     use crate::state::AppState;
     use crate::writing::ContextHint;
     use crate::RecordingState;
@@ -274,5 +295,85 @@ mod tests {
         front.store(USERS_APP, Ordering::SeqCst);
         drop(returning);
         assert_eq!(pinned.join().unwrap(), Some(USERS_APP));
+    }
+    /// MOI-1487 at limit 5: Secure Input that comes on clears the start app
+    /// (and so Enter) of the take whose recording is open, and only that one.
+    /// Takes whose recording ended read their app at their own start and keep
+    /// it; their paste is refused while Secure Input is on anyway.
+    #[test]
+    fn secure_input_clears_only_the_take_on_the_mic_at_limit_five() {
+        let _lifecycle = crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let enter_in_slack = || {
+            vec![crate::writing::AppFormattingRule {
+                app_name: "Slack".into(),
+                preset: crate::ai::prompts::EnhancementPreset::Message,
+                enabled: true,
+                press_enter: true,
+            }]
+        };
+        let older: Vec<u64> = (0..3)
+            .map(|_| {
+                let generation = crate::recording::queue::test_take().generation();
+                crate::recording::queue::set_hint(generation, slack());
+                crate::insertion::send::pin_take(generation, enter_in_slack());
+                generation
+            })
+            .collect();
+
+        // The fourth take's recording is open and pinned: Secure Input clears it.
+        let (state, on_the_mic) = starting_take();
+        assert!(publish(
+            &state,
+            on_the_mic,
+            slack(),
+            || false,
+            |_| { crate::insertion::send::pin_take(on_the_mic, enter_in_slack()) }
+        ));
+        crate::recording::secure_input::withdraw_start_app(
+            &state,
+            crate::recording::take::TakeId::new(on_the_mic),
+        );
+
+        // The fifth take's pin was still waiting on a return while Secure Input
+        // came on and went off again: it never pins.
+        let (state, waited) = starting_take();
+        let off = keytrigger::SecureInputState {
+            enabled: false,
+            epoch: 4,
+        };
+        let off_again = keytrigger::SecureInputState {
+            enabled: false,
+            epoch: 6,
+        };
+        assert!(secure_input_since(off, off_again, false));
+        assert!(!secure_input_since(off, off, false));
+        assert!(!publish(
+            &state,
+            waited,
+            slack(),
+            || secure_input_since(off, off_again, false),
+            |_| crate::insertion::send::pin_take(waited, enter_in_slack())
+        ));
+
+        for generation in [on_the_mic, waited] {
+            assert_eq!(crate::recording::queue::hint(generation), None);
+            assert!(!crate::insertion::send::has_start_app(generation));
+            assert_eq!(
+                crate::insertion::send::for_take(generation),
+                crate::insertion::send::SendRequest::Never
+            );
+        }
+        for generation in older {
+            assert_eq!(crate::recording::queue::hint(generation), Some(slack()));
+            assert!(crate::insertion::send::has_start_app(generation));
+            assert_eq!(
+                crate::insertion::send::for_take(generation),
+                crate::insertion::send::SendRequest::Enter {
+                    app_name: "Slack".into()
+                }
+            );
+        }
     }
 }
