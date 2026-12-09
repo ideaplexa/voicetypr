@@ -19,6 +19,14 @@ pub enum OutputGuardReason {
     /// A word that was said is gone, or a word nobody said was added.
     #[error("changed_content")]
     ChangedContent,
+    /// A sentence end the speaker made moved or went away, or Polish put one
+    /// inside a long unpunctuated stretch.
+    #[error("changed_sentences")]
+    ChangedSentences,
+    /// The text has a long stretch without a sentence end, so it was not sent
+    /// to Polish (`long_unpunctuated`).
+    #[error("long_unpunctuated")]
+    LongUnpunctuated,
 }
 impl OutputGuardReason {
     pub fn code(self) -> &'static str {
@@ -29,6 +37,8 @@ impl OutputGuardReason {
             Self::ChangedNegation => "changed_negation",
             Self::ChangedLanguage => "changed_language",
             Self::ChangedContent => "changed_content",
+            Self::ChangedSentences => "changed_sentences",
+            Self::LongUnpunctuated => "long_unpunctuated",
         }
     }
 }
@@ -167,26 +177,31 @@ pub(crate) fn starts_with_refusal_or_commentary(output: &str, input: &str) -> bo
         .any(|phrase| output.starts_with(phrase) && !input.starts_with(phrase))
 }
 
-pub fn check(input: &str, output: &str) -> Result<(), OutputGuardReason> {
-    check_with_intent(input, output, false)
+/// Who wrote the output the guard judges. Only the built-in small model is
+/// held to "no sentence end the speaker did not make": every boundary error in
+/// VOIC-34's fixture (rounds 2 and 3, and 88 real long takes) is its output.
+/// A hosted model may add sentence ends to text that had none; how well it
+/// does that on long unpunctuated takes is unmeasured (MOI-930). Every other
+/// check applies to both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Author {
+    BuiltIn,
+    Hosted,
 }
 
-pub fn check_with_intent(
-    input: &str,
-    output: &str,
-    translation: bool,
-) -> Result<(), OutputGuardReason> {
-    check_with_terms(input, output, translation, "")
+pub fn check(input: &str, output: &str, author: Author) -> Result<(), OutputGuardReason> {
+    check_with_terms(input, output, false, "", author)
 }
 
-/// As `check_with_intent`, where Polish may also write a word of
-/// `known_terms` (the user's dictionary, the text around the cursor) in place
-/// of a misheard word.
+/// As `check`, where the output may be a translation, and where Polish may
+/// also write a word of `known_terms` (the user's dictionary, the text around
+/// the cursor) in place of a misheard word.
 pub fn check_with_terms(
     input: &str,
     output: &str,
     translation: bool,
     known_terms: &str,
+    author: Author,
 ) -> Result<(), OutputGuardReason> {
     let source = normalize(input);
     let target = normalize(output);
@@ -223,7 +238,7 @@ pub fn check_with_terms(
     if translation {
         return Ok(());
     }
-    meaning_changed(input, output, known_terms).map_or(Ok(()), Err)
+    meaning_changed(input, output, known_terms, author).map_or(Ok(()), Err)
 }
 
 // Meaning checks, measured on real engine output in
@@ -473,7 +488,7 @@ const CORRECTION_NO: &[&str] = &["no", "nao", "nie", "nein", "nee", "non"];
 /// one whose preceding word is gone is a correction ("um 3 nein um 4").
 const BARE_NO: &[&str] = &["no", "nein", "nee"];
 const CORRECTION_CUES: &str =
-    "wait sorry mean actually rather scratch espera digo quer queria czekaj znaczy pardon plutot scusa";
+    "wait sorry mean actually rather scratch espera digo perdon quer queria czekaj znaczy pardon plutot scusa";
 
 fn word_set(words: &str) -> BTreeSet<String> {
     plain_words(words).into_iter().collect()
@@ -621,7 +636,12 @@ fn second_half(text: &str) -> String {
 
 /// A cleanup that changed what was said rather than how it is written. Text
 /// with no function words of a known language is not checked for a switch.
-fn meaning_changed(input: &str, output: &str, known_terms: &str) -> Option<OutputGuardReason> {
+fn meaning_changed(
+    input: &str,
+    output: &str,
+    known_terms: &str,
+    author: Author,
+) -> Option<OutputGuardReason> {
     let scores = language_scores(input);
     let (before, after) = (plain_words(input), plain_words(output));
     let language = language_of(input, &scores);
@@ -639,6 +659,7 @@ fn meaning_changed(input: &str, output: &str, known_terms: &str) -> Option<Outpu
         return Some(OutputGuardReason::ChangedNegation);
     }
     content_changed(input, output, language, known_terms)
+        .or_else(|| structure_changed(input, output, author))
 }
 
 /// Hesitations as engines write them; a cleanup removes them.
@@ -766,6 +787,22 @@ fn is_content(word: &str) -> bool {
         && (!skipped(word) || is_number_word(word))
 }
 
+/// A word a correction's new wording may lose: a function word, hesitation or
+/// correction cue, and "dizer" of the cue "quer dizer".
+fn passing(word: &str) -> bool {
+    static PASSING: std::sync::LazyLock<BTreeSet<String>> = std::sync::LazyLock::new(|| {
+        FUNCTION_WORDS
+            .iter()
+            .flat_map(|(_, words)| plain_words(words))
+            .chain(plain_words(HESITATIONS))
+            .chain(plain_words(CORRECTION_CUES))
+            .chain(CORRECTION_NO.iter().map(|word| word.to_string()))
+            .chain(["dizer".to_string()])
+            .collect()
+    });
+    PASSING.contains(word)
+}
+
 /// A word that says something however short ("Ed", "4"): not a function
 /// word, hesitation, correction cue or negation.
 fn is_said(word: &str) -> bool {
@@ -876,6 +913,10 @@ fn content_changed(
 ) -> Option<OutputGuardReason> {
     static CUES: std::sync::LazyLock<BTreeSet<String>> =
         std::sync::LazyLock::new(|| word_set(CORRECTION_CUES));
+    // The spoken symbols of a command, flag or file name: the word after one
+    // is part of it however short ("rm dash rf", "changelog dot md").
+    static SYMBOLS: std::sync::LazyLock<BTreeSet<String>> =
+        std::sync::LazyLock::new(|| word_set("dash hyphen slash backslash dot underscore"));
     let spaced = |text: &str| -> Vec<String> {
         content_tokens(text)
             .into_iter()
@@ -884,6 +925,22 @@ fn content_changed(
     };
     let (before, after) = (spaced(input), spaced(output));
     let (said, written) = (WordIndex::new(&before), WordIndex::new(&after));
+    // The parts of a command, flag or file name written as one word
+    // ("rm-rf", "-rf", "notes_v2.md"), however short.
+    let compound: BTreeSet<String> = input
+        .split_whitespace()
+        .filter(|word| {
+            let chars: Vec<char> = word.chars().collect();
+            let flag = chars.len() > 1 && chars[0] == '-' && chars[1].is_alphanumeric();
+            flag || chars.windows(3).any(|w| {
+                w[0].is_alphanumeric()
+                    && matches!(w[1], '-' | '.' | '/' | '\\' | '_')
+                    && w[2].is_alphanumeric()
+            })
+        })
+        .flat_map(&spaced)
+        .collect();
+    let tally = |words: &[String], word: &String| words.iter().filter(|w| *w == word).count();
     let has_digit = |word: &String| word.chars().any(|c| c.is_ascii_digit());
     let replaced = |m: usize| {
         before[m + 1..]
@@ -892,14 +949,29 @@ fn content_changed(
             .position(|word| is_said(word))
             .is_some_and(|k| found_in(&before, m + 1 + k, &written))
     };
-    let mut taken_back = vec![false; before.len()];
-    for m in corrections(&before, &after, language)
+    let taken: Vec<usize> = corrections(&before, &after, language)
         .into_iter()
         .chain((0..before.len()).filter(|&i| CUES.contains(&before[i])))
         .filter(|&m| replaced(m))
-    {
+        .collect();
+    let mut taken_back = vec![false; before.len()];
+    for &m in &taken {
         taken_back[m.saturating_sub(TAKEN_BACK_WINDOW)..=m].fill(true);
     }
+    // The words that lead the new wording carry it however small ("no just
+    // the brief recap" restricts it): only function words, hesitations and
+    // cues may go before its first word that says something.
+    // Which said word survived where a word is said twice ("just send … no
+    // just the brief recap"); counts stand in when the texts are too long.
+    let kept: Option<BTreeSet<usize>> =
+        align(&before, &after).map(|pairs| pairs.into_iter().map(|(i, _)| i).collect());
+    let new_wording = taken.iter().flat_map(|&m| {
+        before[m + 1..]
+            .iter()
+            .take_while(|word| !is_said(word))
+            .enumerate()
+            .map(move |(k, _)| m + 1 + k)
+    });
     let romans: std::collections::HashSet<String> = roman_numerals(input)
         .union(&roman_numerals(output))
         .cloned()
@@ -909,8 +981,23 @@ fn content_changed(
     let wrote_digits = digits(&after) > digits(&before);
     let spelled_out = digits(&before) > digits(&after);
     let lost: Vec<usize> = (0..before.len())
-        .filter(|&i| is_content(&before[i]) && !taken_back[i] && !found_in(&before, i, &written))
+        .filter(|&i| {
+            (is_content(&before[i])
+                || (i > 0 && SYMBOLS.contains(&before[i - 1]))
+                || compound.contains(&before[i]))
+                && !taken_back[i]
+                && !found_in(&before, i, &written)
+        })
         .filter(|&i| !(wrote_digits && (number(&before[i]) || is_ordinal_word(&before[i]))))
+        .chain(new_wording.filter(|&i| {
+            !passing(&before[i])
+                && kept.as_ref().map_or_else(
+                    || tally(&after, &before[i]) < tally(&before, &before[i]),
+                    |kept| !kept.contains(&i),
+                )
+        }))
+        .collect::<BTreeSet<usize>>()
+        .into_iter()
         .collect();
     let terms = WordIndex::new(&content_tokens(known_terms));
     let (from_terms, new_words): (Vec<usize>, Vec<usize>) = (0..after.len())
@@ -930,6 +1017,7 @@ fn content_changed(
             })
     };
     if !invented
+        && !repeated(&before, &after, output)
         && misheard.len() == written_terms.len()
         && misheard.iter().all(|group| group.len() <= 3)
         && written_terms.iter().all(one_term)
@@ -946,9 +1034,478 @@ fn content_changed(
     }
 }
 
+/// Content words the speaker said, written more often than they were said,
+/// beyond REPEATED_WORDS, or a sentence of two or more words written more
+/// often than it was said: a sentence repeated or looped. Words nobody said
+/// ("three" for "3") are not repeats.
+fn repeated(before: &[String], after: &[String], output: &str) -> bool {
+    let mut counts = std::collections::HashMap::<&str, isize>::new();
+    for word in before.iter().filter(|word| is_content(word)) {
+        *counts.entry(word.as_str()).or_default() -= 1;
+    }
+    let mut extra = 0;
+    for word in after.iter().filter(|word| is_content(word)) {
+        if let Some(count) = counts.get_mut(word.as_str()) {
+            *count += 1;
+            extra += isize::from(*count > 0);
+        }
+    }
+    let mut sentences: Vec<Vec<String>> = vec![Vec::new()];
+    for (clause, mark) in clauses(output) {
+        if let Some(sentence) = sentences.last_mut() {
+            sentence.extend(
+                content_tokens(clause)
+                    .into_iter()
+                    .filter(|word| !unspaced_script(word)),
+            );
+        }
+        if mark == Mark::End {
+            sentences.push(Vec::new());
+        }
+    }
+    let said = |sentence: &[String]| {
+        before
+            .windows(sentence.len())
+            .filter(|window| *window == sentence)
+            .count()
+    };
+    extra > REPEATED_WORDS
+        || sentences
+            .iter()
+            .filter(|sentence| sentence.len() >= 2)
+            .any(|sentence| {
+                sentences.iter().filter(|other| *other == sentence).count() > said(sentence).max(1)
+            })
+}
+
+const REPEATED_WORDS: isize = 2;
+
+/// The most words a speaker may say with no sentence end before Polish must
+/// not place one: past this, a model guesses which sentence a condition,
+/// subject or step belongs to ("pick them up on saturday if they are ready the
+/// assistant said"). VOIC-34 round 3: 13 of 30 long unpunctuated dictations
+/// changed meaning that way after the content guard, none of the punctuated
+/// ones. 60 is the lowest bound no short take of any engine passes (5,203
+/// FLEURS takes) that still covers every failing long input (VOIC-34 Part E).
+pub const LONG_UNPUNCTUATED_WORDS: usize = 60;
+
+/// What follows a word: nothing, a pause (",", ":" or ";") or a sentence end.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    None,
+    Pause,
+    /// "(" or a dash: an aside, which may stand where a sentence ended.
+    Aside,
+    End,
+}
+
+/// The text cut after each mark: a sentence end is ".", "?", "!" or "…"
+/// before a space or the end of the text, a line break, or "。", "！", "？";
+/// a pause is ",", ":" or ";" before a space, or a line break before a list
+/// item ("- ", "* ", "• ", "2. ") or a sentence mark that ends one; an aside
+/// is "(" or a dash after a space. A line break before a lowercase word,
+/// "3.5", "10:30", "1,000" and an abbreviation before a lowercase word or a
+/// number ("etc. of", "No. 42") are not marks.
+/// A spoken sentence end that names nothing else, which Polish may write as
+/// the mark when spoken punctuation left it as a word ("Friday period we").
+const DICTATED_ENDS: &[&str] = &["period", "punkt", "kropka"];
+
+/// Abbreviations a dot ends inside a sentence.
+const ABBREVIATIONS: &[&str] = &["etc", "vs", "approx", "cf", "usw", "bzw", "ca", "no", "nr"];
+
+fn clauses(text: &str) -> Vec<(&str, Mark)> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let closing = |c: char| {
+        matches!(
+            c,
+            '"' | '\'' | ')' | ']' | '\u{201d}' | '\u{2019}' | '\u{bb}'
+        )
+    };
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for (n, &(index, c)) in chars.iter().enumerate() {
+        let spaced = || {
+            chars[n + 1..]
+                .iter()
+                .map(|&(_, c)| c)
+                .find(|&c| !closing(c))
+                .is_none_or(char::is_whitespace)
+        };
+        let next = || {
+            chars[n + 1..]
+                .iter()
+                .map(|&(_, c)| c)
+                .filter(|&c| !closing(c) && !c.is_whitespace())
+        };
+        let lowercase_next = || {
+            next()
+                .next()
+                .is_some_and(|c| c.is_lowercase() || c.is_ascii_digit())
+        };
+        let list_item = || {
+            let broken = c == '\n'
+                || chars[n + 1..]
+                    .iter()
+                    .map(|&(_, c)| c)
+                    .take_while(|&c| c.is_whitespace() || closing(c))
+                    .any(|c| c == '\n');
+            let mut rest = next();
+            if !broken {
+                return false;
+            }
+            match rest.next() {
+                Some('-' | '*' | '\u{2022}') => true,
+                Some(digit) if digit.is_ascii_digit() => rest
+                    .find(|c| !c.is_ascii_digit())
+                    .is_some_and(|c| c == '.' || c == ')'),
+                _ => false,
+            }
+        };
+        let abbreviation = || {
+            let word: String = text[..index]
+                .chars()
+                .rev()
+                .take_while(|c| c.is_alphabetic())
+                .collect::<Vec<char>>()
+                .into_iter()
+                .rev()
+                .collect::<String>()
+                .to_lowercase();
+            ABBREVIATIONS.contains(&word.as_str())
+        };
+        let mark = match c {
+            '\n' if lowercase_next() => continue,
+            '\n' if list_item() => Mark::Pause,
+            '\n' | '\u{3002}' | '\u{ff01}' | '\u{ff1f}' => Mark::End,
+            '.' if spaced() && lowercase_next() && abbreviation() => continue,
+            '.' | '?' | '!' if spaced() && list_item() => Mark::Pause,
+            '.' | '?' | '!' | '\u{2026}' if spaced() => Mark::End,
+            ',' | ':' | ';' if spaced() => Mark::Pause,
+            '(' | '\u{2013}' | '\u{2014}'
+                if n.checked_sub(1)
+                    .is_some_and(|before| chars[before].1.is_whitespace()) =>
+            {
+                Mark::Aside
+            }
+            _ => continue,
+        };
+        let cut = index + c.len_utf8();
+        parts.push((&text[start..cut], mark));
+        start = cut;
+    }
+    parts.push((&text[start..], Mark::End));
+    parts
+}
+
+/// The words of a text as content_tokens reads them, with the mark after
+/// each and the number of words (as spaces separate them) in its sentence.
+struct MarkedWords {
+    words: Vec<String>,
+    marks: Vec<Mark>,
+    sentence_words: Vec<usize>,
+}
+
+fn marked_words(text: &str) -> MarkedWords {
+    let (mut words, mut marks, mut sentence_words) = (Vec::new(), Vec::new(), Vec::new());
+    let mut spoken = 0;
+    for (clause, mark) in clauses(text) {
+        let tokens = content_tokens(clause);
+        spoken += clause.split_whitespace().count();
+        if let Some(last) = tokens.len().checked_sub(1) {
+            marks.extend(
+                (0..tokens.len()).map(|index| if index == last { mark } else { Mark::None }),
+            );
+            words.extend(tokens);
+        } else if let (Mark::End, Some(previous)) = (mark, marks.last_mut()) {
+            *previous = Mark::End;
+        }
+        if mark == Mark::End {
+            sentence_words.resize(words.len(), spoken);
+            spoken = 0;
+        }
+    }
+    MarkedWords {
+        words,
+        marks,
+        sentence_words,
+    }
+}
+
+/// The text has more than LONG_UNPUNCTUATED_WORDS words with no sentence end
+/// between them (spoken punctuation is already written as marks), so the
+/// built-in model would have to guess where each sentence ends, and the guard
+/// rejects every end it adds there. Such text is not sent to it: the
+/// speaker's words are kept. The whole take is kept, not only the long stretch: Polish
+/// styles, keep-words and the cursor context work on the take as one text.
+pub fn long_unpunctuated(text: &str) -> bool {
+    marked_words(text)
+        .sentence_words
+        .iter()
+        .any(|&words| words > LONG_UNPUNCTUATED_WORDS)
+}
+
+/// The longest common subsequence of two word lists, as (input, output)
+/// position pairs in order; None when the texts are too long to align
+/// (about 2,000 words that differ on each side).
+fn align(before: &[String], after: &[String]) -> Option<Vec<(usize, usize)>> {
+    let head = before.iter().zip(after).take_while(|(a, b)| a == b).count();
+    let tail = before[head..]
+        .iter()
+        .rev()
+        .zip(after[head..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let (a, b) = (
+        &before[head..before.len() - tail],
+        &after[head..after.len() - tail],
+    );
+    if a.len().saturating_mul(b.len()) > 4_000_000 {
+        return None;
+    }
+    let width = b.len() + 1;
+    let mut table = vec![0u16; (a.len() + 1) * width];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            table[i * width + j] = if a[i] == b[j] {
+                table[(i + 1) * width + j + 1] + 1
+            } else {
+                table[(i + 1) * width + j].max(table[i * width + j + 1])
+            };
+        }
+    }
+    let mut pairs: Vec<(usize, usize)> = (0..head).map(|i| (i, i)).collect();
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        if a[i] == b[j] {
+            pairs.push((head + i, head + j));
+            i += 1;
+            j += 1;
+        } else if table[(i + 1) * width + j] >= table[i * width + j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    pairs.extend((0..tail).map(|k| (before.len() - tail + k, after.len() - tail + k)));
+    Some(pairs)
+}
+
+/// For each word of one side, the nearest aligned word of that side at or
+/// before it and at or after it, and the partner of each aligned word.
+struct Anchors {
+    partner: Vec<Option<usize>>,
+    previous: Vec<Option<usize>>,
+    next: Vec<Option<usize>>,
+}
+
+impl Anchors {
+    fn new(len: usize, pairs: impl Iterator<Item = (usize, usize)>) -> Self {
+        let mut partner = vec![None; len];
+        for (own, other) in pairs {
+            partner[own] = Some(other);
+        }
+        let mut previous = Vec::with_capacity(len);
+        let mut last = None;
+        for (index, found) in partner.iter().enumerate() {
+            last = found.map(|_| index).or(last);
+            previous.push(last);
+        }
+        let mut next = vec![None; len];
+        let mut first = None;
+        for index in (0..len).rev() {
+            first = partner[index].map(|_| index).or(first);
+            next[index] = first;
+        }
+        Self {
+            partner,
+            previous,
+            next,
+        }
+    }
+
+    /// The other side's words around the gap after `at`: the partners of the
+    /// nearest aligned words before and after it.
+    fn around(&self, at: usize) -> (Option<usize>, Option<usize>) {
+        let partner = |own: Option<usize>| own.and_then(|own| self.partner[own]);
+        (
+            partner(self.previous[at]),
+            partner(self.next.get(at + 1).copied().flatten()),
+        )
+    }
+}
+
+/// Articles and determiners of the languages the replay covers: the start of
+/// a noun phrase.
+const DETERMINERS: &str = "the a an this that these those my your his her our their \
+    der die das den dem des ein eine einen einem le la les un une el los las una il lo gli uno \
+    o os as um uma het een";
+
+/// The most words a list item between two new pauses has ("the final release
+/// candidate test"):
+/// a longer stretch is a clause ("In Berlin, das eine der größten Städte
+/// ist, gibt es …").
+const LIST_ITEM_WORDS: usize = 5;
+
+/// The words that join the last item of a list: "X, Y and Z".
+const LIST_JOINS: &str = "and or und oder et ou y o e ed i oraz lub albo";
+
+/// Polish changed the speaker's structure:
+/// - A sentence end the input has stays in place (between the same two kept
+///   words), as an end or at least a pause ("Er kam. Sie ging." may become
+///   "Er kam, sie ging."), unless all the words on one side of it, up to the
+///   next end, were dropped, or a correction there took words back.
+/// - Output of the built-in model (`Author::BuiltIn`): a new sentence end
+///   where the speaker's text has none is a guess at their structure, and a wrong guess moves a condition, subject or step to
+///   another sentence (VOIC-34: real long takes broke this way inside runs of
+///   56 and 57 words, so no length is safe, and one turned "suwerenne,
+///   stabilne państwo" into two sentences, so a comma is no proof either).
+///   It is fine where the speaker corrected themselves or said the end
+///   ("period", "Punkt"), and at the very end of the text.
+/// - A list whose new commas or colons cut a word from the noun phrase after
+///   it regroups the items ("fix: the header", "review, the draft test, the
+///   export"): a list (its last item, after the last new pause, is joined by
+///   "and" or "or", and one item between two new pauses has at most
+///   LIST_ITEM_WORDS words) with new pauses before a determiner or a
+///   content word (a pause before "but" or "then" joins clauses: "Quick
+///   update: the export works, but search is broken"), one of them before a
+///   determiner whose word before is not itself after one ("a charger, a
+///   notebook" is a list of things).
+/// - A function word replaced by one of another language only ("pero"
+///   written as "but") is a changed language.
+fn structure_changed(input: &str, output: &str, author: Author) -> Option<OutputGuardReason> {
+    static SETS: std::sync::LazyLock<Vec<BTreeSet<String>>> = std::sync::LazyLock::new(|| {
+        FUNCTION_WORDS
+            .iter()
+            .map(|(_, words)| plain_words(words).into_iter().collect())
+            .collect()
+    });
+    static TAKES_BACK: std::sync::LazyLock<BTreeSet<String>> = std::sync::LazyLock::new(|| {
+        word_set(CORRECTION_CUES)
+            .into_iter()
+            .chain(CORRECTION_NO.iter().map(|word| word.to_string()))
+            .collect()
+    });
+    static DETERMINER: std::sync::LazyLock<BTreeSet<String>> =
+        std::sync::LazyLock::new(|| word_set(DETERMINERS));
+    static AND: std::sync::LazyLock<BTreeSet<String>> =
+        std::sync::LazyLock::new(|| word_set(LIST_JOINS));
+    let said = marked_words(input);
+    let written = marked_words(output);
+    let (before, after) = (&said.words, &written.words);
+    let Some(pairs) = align(before, after) else {
+        return Some(OutputGuardReason::ChangedSentences);
+    };
+    let said_at = Anchors::new(before.len(), pairs.iter().copied());
+    let written_at = Anchors::new(after.len(), pairs.iter().map(|&(i, j)| (j, i)));
+
+    // A one-letter word names no language ("a" is an article in English and
+    // a preposition in Spanish), except a conjunction said ("y", "e", "o").
+    let languages = |word: &String, joins: bool| -> Vec<usize> {
+        let named = word.chars().count() > 1 || (joins && AND.contains(word));
+        (0..SETS.len())
+            .filter(|&index| named && SETS[index].contains(word))
+            .collect()
+    };
+    let end = (before.len(), after.len());
+    let mut from = (0, 0);
+    for &(i, j) in pairs.iter().chain(std::iter::once(&end)) {
+        let translated = before[from.0..i].iter().any(|was| {
+            let was = languages(was, true);
+            !was.is_empty()
+                && after[from.1..j].iter().any(|now| {
+                    let now = languages(now, false);
+                    !now.is_empty() && now.iter().all(|language| !was.contains(language))
+                })
+        });
+        if translated {
+            return Some(OutputGuardReason::ChangedLanguage);
+        }
+        from = (i + 1, j + 1);
+    }
+
+    for i in (0..before.len().saturating_sub(1)).filter(|&i| said.marks[i] == Mark::End) {
+        let (Some(left), Some(right)) = said_at.around(i) else {
+            continue;
+        };
+        if written.marks[left..right]
+            .iter()
+            .any(|&mark| mark != Mark::None)
+        {
+            continue;
+        }
+        let sentence_start = said.marks[..i]
+            .iter()
+            .rposition(|&mark| mark == Mark::End)
+            .map_or(0, |at| at + 1);
+        let sentence_end = said.marks[i + 1..]
+            .iter()
+            .position(|&mark| mark == Mark::End)
+            .map_or(before.len(), |at| i + 2 + at);
+        let dropped = |from: usize, to: usize| (from..to).all(|x| said_at.partner[x].is_none());
+        let gap =
+            said_at.previous[i].map_or(0, |at| at + 1)..said_at.next[i + 1].unwrap_or(before.len());
+        let corrected = gap.into_iter().any(|x| TAKES_BACK.contains(&before[x]));
+        if !dropped(sentence_start, i + 1) && !dropped(i + 1, sentence_end) && !corrected {
+            return Some(OutputGuardReason::ChangedSentences);
+        }
+    }
+    let new_ends = if author == Author::BuiltIn {
+        0..after.len().saturating_sub(1)
+    } else {
+        0..0
+    };
+    for j in new_ends.filter(|&j| written.marks[j] == Mark::End) {
+        let (Some(left), Some(right)) = written_at.around(j) else {
+            continue;
+        };
+        let corrected = (left..=right).any(|x| TAKES_BACK.contains(&before[x]));
+        let dictated = (left + 1..right).any(|x| DICTATED_ENDS.contains(&before[x].as_str()));
+        if !said.marks[left..right].contains(&Mark::End) && !corrected && !dictated {
+            return Some(OutputGuardReason::ChangedSentences);
+        }
+    }
+
+    let new_pause = |j: usize| {
+        written.marks[j] == Mark::Pause
+            && written_at.partner[j].is_some_and(|i| said.marks[i] == Mark::None)
+            && after
+                .get(j + 1)
+                .is_some_and(|next| DETERMINER.contains(next) || !skipped(next))
+    };
+    let mut start = 0;
+    for j in 0..after.len() {
+        if written.marks[j] != Mark::End && j + 1 < after.len() {
+            continue;
+        }
+        let pauses: Vec<usize> = (start..=j).filter(|&k| new_pause(k)).collect();
+        let cuts_phrase = pauses.iter().any(|&k| {
+            after
+                .get(k + 1)
+                .is_some_and(|next| DETERMINER.contains(next))
+                && (k == 0 || !DETERMINER.contains(&after[k - 1]))
+        });
+        let last_item = pauses.last().map_or(&after[0..0], |&k| &after[k + 1..=j]);
+        let listed = last_item.iter().any(|word| AND.contains(word));
+        let short_item = pauses
+            .windows(2)
+            .any(|pair| pair[1] - pair[0] <= LIST_ITEM_WORDS);
+        if short_item && cuts_phrase && listed {
+            return Some(OutputGuardReason::ChangedSentences);
+        }
+        start = j + 1;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The built-in model's guard, the strictest; hosted cases say so.
+    fn check(input: &str, output: &str) -> Result<(), OutputGuardReason> {
+        super::check(input, output, Author::BuiltIn)
+    }
+
     #[test]
     fn signals_are_new_case_insensitive_and_whitespace_normalized() {
         for signal in META_SIGNALS {
@@ -990,13 +1547,14 @@ mod tests {
     fn a_known_term_may_only_replace_the_words_it_was_misheard_as() {
         let (said, fixed) = ("check the cube cuttle config", "Check the kubectl config.");
         assert_eq!(check(said, fixed), Err(OutputGuardReason::ChangedContent));
-        assert!(check_with_terms(said, fixed, false, "kubectl, Voicetypr").is_ok());
+        assert!(check_with_terms(said, fixed, false, "kubectl, Voicetypr", Author::Hosted).is_ok());
         assert_eq!(
             check_with_terms(
                 "call me tomorrow",
                 "Call me tomorrow, Voicetypr.",
                 false,
-                "Voicetypr"
+                "Voicetypr",
+                Author::Hosted,
             ),
             Err(OutputGuardReason::ChangedContent)
         );
@@ -1005,7 +1563,8 @@ mod tests {
                 "the package for alice arrives friday",
                 "The package arrives Monday.",
                 false,
-                "Monday"
+                "Monday",
+                Author::Hosted,
             ),
             Err(OutputGuardReason::ChangedContent)
         );
@@ -1023,7 +1582,8 @@ mod tests {
                 "The report goes to Alice",
                 "The report goes to Bob and Charlie.",
                 false,
-                "Bob, Charlie"
+                "Bob, Charlie",
+                Author::Hosted,
             ),
             Err(OutputGuardReason::ChangedContent)
         );
@@ -1224,12 +1784,288 @@ mod tests {
     #[test]
     fn a_translation_may_change_the_language() {
         assert_eq!(
-            check_with_intent(
+            check_with_terms(
                 "the meeting is on monday and the report is due on friday",
                 "Das Treffen ist am Montag und der Bericht ist am Freitag fällig.",
-                true
+                true,
+                "",
+                Author::Hosted,
             ),
             Ok(())
         );
+    }
+
+    #[test]
+    fn a_sentence_end_the_speaker_made_stays_where_it_was() {
+        assert_eq!(
+            check(
+                "Check the boiler. If it reads below one bar top it up.",
+                "Check the boiler if it reads below one bar. Top it up.",
+            ),
+            Err(OutputGuardReason::ChangedSentences)
+        );
+        assert_eq!(
+            check(
+                "Check the boiler. if it reads below one bar top it up",
+                "Check the boiler if it reads below one bar. Top it up.",
+            ),
+            Err(OutputGuardReason::ChangedSentences)
+        );
+        assert_eq!(
+            check(
+                "check the boiler. if it reads below one bar top it up",
+                "Check the boiler if it reads below one bar. Top it up.",
+            ),
+            Err(OutputGuardReason::ChangedSentences)
+        );
+        for (input, output) in [
+            (
+                "Check the boiler. If it reads below one bar, top it up.",
+                "Check the boiler. If it reads below one bar, top it up.",
+            ),
+            ("Er kam. Sie ging.", "Er kam, sie ging."),
+            (
+                "Plants exhale. That is breathe out.",
+                "Plants exhale (that is, breathe out).",
+            ),
+            (
+                "Journalists publish photos, etc. of suspects.",
+                "Journalists publish photos etc of suspects.",
+            ),
+            ("Meet on Monday. No wait. Tuesday.", "Meet on Tuesday."),
+        ] {
+            assert_eq!(check(input, output), Ok(()), "{output}");
+        }
+    }
+
+    #[test]
+    fn a_new_sentence_end_needs_one_the_speaker_made_or_a_correction() {
+        for input in [
+            "pick them up on saturday if they are ready the assistant said",
+            "send the report to anna then book the room for friday",
+            "Send the report to Anna, then book the room for Friday.",
+            "Check the boiler. 2. Top it up.",
+        ] {
+            let output = input
+                .replacen(" if", ". If", 1)
+                .replacen(" then", ". Then", 1)
+                .replacen(",. Then", ". Then", 1)
+                .replacen("boiler. 2.", "boiler 2.", 1);
+            assert_eq!(
+                check(input, &output),
+                Err(OutputGuardReason::ChangedSentences),
+                "{output}"
+            );
+        }
+        for (input, output) in [
+            (
+                "meet on monday no wait tuesday then call ben",
+                "Meet on Tuesday, then call Ben.",
+            ),
+            ("thanks see you tomorrow", "Thanks, see you tomorrow."),
+            (
+                "we meet friday period we agreed",
+                "We meet Friday. We agreed.",
+            ),
+            (
+                "shopping list rice lentils and onions",
+                "Shopping list:\n- Rice\n- Lentils\n- Onions",
+            ),
+        ] {
+            assert_eq!(check(input, output), Ok(()), "{output}");
+        }
+    }
+
+    #[test]
+    fn a_hosted_model_may_add_sentence_ends_but_not_move_the_speakers() {
+        let hosted = |input: &str, output: &str| super::check(input, output, Author::Hosted);
+        let long = "we start at nine and anna brings the slides ".repeat(8);
+        let split = long.trim_end().replacen("slides we", "slides. We", 3);
+        assert_eq!(
+            check(&long, &split),
+            Err(OutputGuardReason::ChangedSentences)
+        );
+        assert_eq!(hosted(&long, &split), Ok(()));
+        assert_eq!(
+            hosted(
+                "please find the draft attached let me know if anything needs changing",
+                "Please find the draft attached. Let me know if anything needs changing.",
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            hosted(
+                "Check the boiler. If it reads below one bar top it up.",
+                "Check the boiler if it reads below one bar. Top it up.",
+            ),
+            Err(OutputGuardReason::ChangedSentences)
+        );
+        assert_eq!(
+            hosted(
+                "my tasks are review the draft test the export and update the notes",
+                "My tasks are review, the draft test, the export and update the notes.",
+            ),
+            Err(OutputGuardReason::ChangedSentences)
+        );
+    }
+
+    #[test]
+    fn list_commas_may_not_regroup_the_items() {
+        assert_eq!(
+            check(
+                "my tasks are review the draft test the export and update the notes",
+                "My tasks are review, the draft test, the export and update the notes.",
+            ),
+            Err(OutputGuardReason::ChangedSentences)
+        );
+        assert_eq!(
+            check(
+                "my tasks are review the final release candidate test the export and update the notes",
+                "My tasks are review, the final release candidate test, the export and update the notes.",
+            ),
+            Err(OutputGuardReason::ChangedSentences)
+        );
+        assert_eq!(
+            check(
+                "three things fix the header check the footer and remove the banner",
+                "Three things fix: the header, check the footer and remove the banner.",
+            ),
+            Err(OutputGuardReason::ChangedSentences)
+        );
+        for (input, output) in [
+            (
+                "my tasks are review the draft test the export and update the notes",
+                "My tasks are: review the draft, test the export and update the notes.",
+            ),
+            (
+                "i need a charger a notebook and a pen",
+                "I need a charger, a notebook and a pen.",
+            ),
+            (
+                "quick update the export works but search is still broken",
+                "Quick update: the export works, but search is still broken.",
+            ),
+            (
+                "in berlin das eine der größten städte deutschlands ist gibt es viele museen und galerien",
+                "In Berlin, das eine der größten Städte Deutschlands ist, gibt es viele Museen und Galerien.",
+            ),
+            (
+                "in vielen anderen städten und im rest der welt besonders in polen wurden ähnliche einrichtungen installiert die von menschen gesehen wurden",
+                "In vielen anderen Städten und im Rest der Welt, besonders in Polen, wurden ähnliche Einrichtungen installiert, die von Menschen gesehen wurden.",
+            ),
+        ] {
+            assert_eq!(check(input, output), Ok(()), "{output}");
+        }
+    }
+
+    #[test]
+    fn code_switching_survives_and_its_words_are_not_translated() {
+        assert_eq!(
+            check(
+                "the demo went fine pero the export failed",
+                "The demo went fine but the export failed.",
+            ),
+            Err(OutputGuardReason::ChangedLanguage)
+        );
+        assert_eq!(
+            check(
+                "el cambio es bueno y el siguiente es malo",
+                "El cambio es bueno and el siguiente es malo.",
+            ),
+            Err(OutputGuardReason::ChangedLanguage)
+        );
+        assert_eq!(
+            check(
+                "the demo went fine pero the export failed",
+                "The demo went fine, pero the export failed.",
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn small_words_that_carry_meaning_may_not_vanish() {
+        for (input, output) in [
+            (
+                "run rm dash rf on the build folder",
+                "Run rm dash on the build folder.",
+            ),
+            (
+                "send the lengthy recap no just the brief recap",
+                "Send the brief recap.",
+            ),
+            (
+                "we are missing two invoices from march",
+                "There are missing two invoices from March.",
+            ),
+            (
+                "we saw a moose near the cabin",
+                "We saw a moise near the cabin.",
+            ),
+            ("the upload failed", "The upload failed. The upload failed."),
+            (
+                "run rm-rf on the build folder",
+                "Run rm on the build folder.",
+            ),
+            ("run -rf on the build folder", "Run on the build folder."),
+            (
+                "just send the lengthy recap no just the brief recap",
+                "Just send the brief recap.",
+            ),
+        ] {
+            assert_eq!(
+                check(input, output),
+                Err(OutputGuardReason::ChangedContent),
+                "{output}"
+            );
+        }
+        for (input, output) in [
+            (
+                "run rm dash rf on the build folder",
+                "Run rm dash rf on the build folder.",
+            ),
+            (
+                "send the lengthy recap no just the brief recap",
+                "Send just the brief recap.",
+            ),
+            (
+                "just send the lengthy recap no just the brief recap",
+                "Send just the brief recap.",
+            ),
+            (
+                "a gente se vê na terça não quer dizer na quarta",
+                "A gente se vê na quarta.",
+            ),
+            (
+                "el portero puede abrir a las diez y media no perdón a las ocho y media",
+                "El portero puede abrir a las ocho y media.",
+            ),
+            ("so um the upload failed again", "The upload failed again."),
+            (
+                "prides have 1 to 3 males and 30 females",
+                "Prides have one to three males and thirty females.",
+            ),
+        ] {
+            assert_eq!(check(input, output), Ok(()), "{output}");
+        }
+    }
+
+    #[test]
+    fn long_text_without_a_sentence_end_is_not_polished() {
+        let words = |n: usize| vec!["word"; n].join(" ");
+        assert!(!long_unpunctuated(&words(LONG_UNPUNCTUATED_WORDS)));
+        assert!(long_unpunctuated(&words(LONG_UNPUNCTUATED_WORDS + 1)));
+        assert!(!long_unpunctuated(&format!("{}. {}", words(40), words(40))));
+        assert!(!long_unpunctuated(&format!(
+            "{} 3.5 {}",
+            words(30),
+            words(20)
+        )));
+        assert!(long_unpunctuated(&format!(
+            "{} stop {}",
+            words(40),
+            words(40)
+        )));
+        assert!(!long_unpunctuated(&"don't ".repeat(31)));
     }
 }

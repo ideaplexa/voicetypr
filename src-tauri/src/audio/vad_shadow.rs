@@ -262,7 +262,8 @@ impl Drop for WorkerLease<'_> {
     }
 }
 
-/// Admission for long-lived native VAD work (the hands-free shadow listener).
+/// Admission for long-lived native shadow work (the hands-free shadow listener
+/// and the spans shadow, which holds one per decode).
 /// The holder must drop it within the drain budget once [`native_stopping`]
 /// turns true; quit then drains it with every other VAD job.
 pub(crate) struct NativeLease(#[allow(dead_code)] WorkerLease<'static>);

@@ -131,6 +131,16 @@ fn without_cpu<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// Speech probability per 512-sample window of 16 kHz mono audio, from the same
+/// CPU-only model as [`analyze`]. The model reads the audio front to back, so the
+/// value for a window depends only on audio up to its end.
+pub(crate) fn speech_probabilities(samples: &[f32]) -> Result<Vec<f32>, &'static str> {
+    if !cpu_supported() {
+        return Err("runtime_unsupported");
+    }
+    runtime::speech_probabilities(samples)
+}
+
 pub fn analyze(input: impl Read + Seek, budget: Duration) -> Summary {
     if budget.is_zero() {
         return Summary::skipped("budget");
@@ -309,6 +319,30 @@ mod runtime {
         }
         expired(start, budget)?;
         Ok(output)
+    }
+
+    pub(super) fn speech_probabilities(samples: &[f32]) -> Result<Vec<f32>, &'static str> {
+        NATIVE_FAILED.set(false);
+        if hex::encode(Sha256::digest(MODEL)) != MODEL_SHA256 {
+            return Err("model_invalid");
+        }
+        let mut model = tempfile::NamedTempFile::new().map_err(|_| "unavailable")?;
+        model.write_all(MODEL).map_err(|_| "unavailable")?;
+        let path = model.path().to_str().ok_or("unavailable")?;
+        #[cfg(target_os = "macos")]
+        // SAFETY: pinned native build sentinel, no arguments or resources.
+        if unsafe { voicetypr_vad_cpu_only_v1() } != 1 {
+            return Err("unavailable");
+        }
+        let mut params = WhisperVadContextParams::new();
+        params.set_use_gpu(false);
+        params.set_n_threads(1);
+        let mut context = WhisperVadContext::new(path, params).map_err(|_| "unavailable")?;
+        context.detect_speech(samples).map_err(|_| "unavailable")?;
+        if NATIVE_FAILED.get() || context.probabilities().len() != samples.len().div_ceil(WINDOW) {
+            return Err("unavailable");
+        }
+        Ok(context.probabilities().to_vec())
     }
 
     /// One CPU thread and a fresh context per take. The native API processes the

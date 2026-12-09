@@ -45,6 +45,8 @@ interface BaseModelInfo {
   speed_score?: number; // Optional for cloud providers
   accuracy_score?: number; // Optional for cloud providers
   size?: number;
+  /** Bytes of the newer files offered over an earlier verified download. */
+  update_size?: number | null;
   url?: string;
   sha256?: string;
   supported_languages?: string[] | null;

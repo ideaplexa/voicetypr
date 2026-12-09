@@ -164,7 +164,7 @@ fn switch_halfway(own: &str, other: &str) -> String {
 /// is good, and rejecting it is the exception. Reasons are kept with the id.
 fn record(rate: &mut Rate, case: &str, expected: Option<&str>, input: &str, output: &str) {
     rate.of += 1;
-    let verdict = output_guard::check(input, output);
+    let verdict = output_guard::check(input, output, output_guard::Author::BuiltIn);
     rate.hit += usize::from(verdict.is_err());
     match (verdict, expected) {
         (Ok(()), Some(_)) => rate.exceptions.push(case.to_string()),

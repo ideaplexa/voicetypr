@@ -25,6 +25,8 @@ pub mod polish_eval;
 
 pub mod polish_score;
 
+#[cfg(test)]
+mod guard_fixture_tests;
 pub mod output_guard;
 #[cfg(test)]
 mod real_speech_guard_tests;

@@ -58,6 +58,25 @@ describe("SettingsContext update channel persistence", () => {
     });
   });
 
+  it("hands the caller the reason a save was refused and shows the settings as they were", async () => {
+    const reason = "Voicetypr couldn't save your settings to disk, so nothing changed.";
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "get_settings") return initialSettings;
+      if (command === "save_settings") throw reason;
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const { result } = renderHook(() => useSettings(), { wrapper: SettingsProvider });
+    await waitFor(() => expect(result.current.settings?.theme).toBe("system"));
+
+    let saving: Promise<void> | undefined;
+    act(() => {
+      saving = result.current.updateSettings({ theme: "dark" });
+    });
+
+    await expect(saving).rejects.toBe(reason);
+    await waitFor(() => expect(result.current.settings?.theme).toBe("system"));
+  });
+
   it("marks only a direct update-channel choice as explicit", async () => {
     render(
       <SettingsProvider>

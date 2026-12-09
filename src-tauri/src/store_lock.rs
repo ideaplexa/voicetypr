@@ -8,7 +8,18 @@ use std::time::{Duration, Instant};
 
 /// Held while one process changes a store file; dropping it releases the lock.
 pub struct FileLock {
-    _file: std::fs::File,
+    file: std::fs::File,
+}
+
+impl Drop for FileLock {
+    /// Unlocks before the file closes. The lock belongs to the open file, not
+    /// to this handle, and a process forked meanwhile holds a copy of every
+    /// handle until it execs (`command_group` spawns agent CLIs that way), so
+    /// closing alone can leave the lock held after the change is done and a
+    /// caller that doesn't wait is told the store is busy.
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 /// How often a waiting process tries the lock again.
@@ -49,7 +60,7 @@ pub async fn acquire(store: &Path, wait: Duration, busy: &str) -> Result<FileLoc
         }
         tokio::time::sleep(RETRY_EVERY).await;
     }
-    Ok(FileLock { _file: file })
+    Ok(FileLock { file })
 }
 
 /// [`acquire`] for synchronous callers; only for changes that hold the lock
@@ -63,5 +74,32 @@ pub fn acquire_blocking(store: &Path, wait: Duration, busy: &str) -> Result<File
         }
         std::thread::sleep(RETRY_EVERY);
     }
-    Ok(FileLock { _file: file })
+    Ok(FileLock { file })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BUSY: &str = "busy";
+
+    #[test]
+    fn a_finished_change_frees_the_lock_while_a_copy_of_its_handle_lives() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = dir.path().join("secure.dat");
+        let lock = acquire_blocking(&store, Duration::ZERO, BUSY).unwrap();
+        assert_eq!(
+            acquire_blocking(&store, Duration::ZERO, BUSY)
+                .err()
+                .as_deref(),
+            Some(BUSY)
+        );
+        // The copy a process forked meanwhile holds until it execs.
+        let forked_copy = lock.file.try_clone().unwrap();
+        drop(lock);
+
+        let next = acquire_blocking(&store, Duration::ZERO, BUSY);
+        drop(forked_copy);
+        assert!(next.is_ok(), "the next change was told the store is busy");
+    }
 }
