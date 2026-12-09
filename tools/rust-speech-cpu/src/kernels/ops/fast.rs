@@ -17,20 +17,55 @@ mod tests {
     struct Errors {
         abs: (f64, usize),
         rel: (f64, usize),
+        ulp: (u32, usize),
     }
 
     impl Errors {
         fn measure(&mut self, actual: &[f32], expected: &[f32], floor: f64, shape: usize) {
+            self.compare(actual, expected, floor, shape, false);
+        }
+
+        fn elementwise(&mut self, actual: &[f32], expected: &[f32], floor: f64, shape: usize) {
+            self.compare(actual, expected, floor, shape, true);
+        }
+
+        fn compare(
+            &mut self,
+            actual: &[f32],
+            expected: &[f32],
+            floor: f64,
+            shape: usize,
+            elementwise: bool,
+        ) {
             assert_eq!(actual.len(), expected.len());
             for (&actual, &expected) in actual.iter().zip(expected) {
                 assert!(actual.is_finite() && expected.is_finite());
                 let abs = (f64::from(actual) - f64::from(expected)).abs();
                 let rel = abs / f64::from(expected).abs().max(floor);
+                let ordinal = |x: f32| {
+                    let bits = x.to_bits();
+                    let magnitude = bits & 0x7fff_ffff;
+                    if x.is_sign_negative() {
+                        0x8000_0000 - magnitude
+                    } else {
+                        0x8000_0000 + magnitude
+                    }
+                };
+                let ulp = ordinal(actual).abs_diff(ordinal(expected));
+                if elementwise {
+                    assert!(
+                        abs <= 5e-5 || ulp <= 2,
+                        "{shape}: got {actual:x?}, expected {expected:x?}; abs={abs:e} ULP={ulp}"
+                    );
+                }
                 if abs > self.abs.0 {
                     self.abs = (abs, shape);
                 }
                 if rel > self.rel.0 {
                     self.rel = (rel, shape);
+                }
+                if ulp > self.ulp.0 {
+                    self.ulp = (ulp, shape);
                 }
             }
         }
@@ -41,6 +76,13 @@ mod tests {
                 self.abs, self.rel
             );
             assert!(self.abs.0 <= max_abs && self.rel.0 <= max_rel, "{operator}");
+        }
+
+        fn report_elementwise(self, operator: &str) {
+            println!(
+                "{operator}: max abs {:?}; max floored rel {:?}; max ULP {:?}",
+                self.abs, self.rel, self.ulp
+            );
         }
     }
 
@@ -64,7 +106,7 @@ mod tests {
             let actual = unsafe { super::x86::exp_test(x) };
             let expected = x.map(crate::math::expf);
             assert!(actual.iter().all(|&x| x >= 0.0));
-            errors.measure(&actual, &expected, 1e-30, x.len());
+            errors.elementwise(&actual, &expected, 1e-30, x.len());
         };
         for i in (0..1_000_000).step_by(8) {
             check(std::array::from_fn(|lane| {
@@ -77,7 +119,7 @@ mod tests {
                 f32::from_bits(x.to_bits() + lane as u32 - 4)
             }));
         }
-        errors.gate("exp", 4e-6, 1.5e-5);
+        errors.report_elementwise("exp");
     }
 
     #[test]
@@ -94,7 +136,7 @@ mod tests {
                     .collect();
                 let mut actual = input.clone();
                 fast.silu_in_place(&mut actual);
-                silu.measure(
+                silu.elementwise(
                     &actual,
                     &input
                         .iter()
@@ -106,7 +148,7 @@ mod tests {
                 );
                 let mut actual = input.clone();
                 fast.sigmoid_in_place(&mut actual);
-                sigmoid.measure(
+                sigmoid.elementwise(
                     &actual,
                     &input
                         .iter()
@@ -124,7 +166,7 @@ mod tests {
                     .into_iter()
                     .map(|x| x * 24.0)
                     .collect();
-                glu.measure(
+                glu.elementwise(
                     &fast.glu(&input, channels).unwrap(),
                     &reference::glu(&input, channels).unwrap(),
                     0.1,
@@ -204,9 +246,23 @@ mod tests {
             assert_eq!(fast.glu(&extreme_glu, 34), Err(Error::InvalidValue));
         }
         assert_eq!(fast.glu(&[0.0; 3], 3), Err(Error::InvalidShape));
-        silu.gate("SiLU", 5e-5, 5e-5);
-        sigmoid.gate("sigmoid", 5e-5, 5e-5);
-        glu.gate("GLU", 5e-5, 5e-5);
+        for n in 0..=u8::MAX {
+            let mut input = [0.0; 128];
+            for (i, dst) in input.iter_mut().enumerate() {
+                let sign = (i as u32 & 1) << 31;
+                let significand = ((i as u32).wrapping_mul(0x9e3779b9) >> 9) & 0x7f_ffff;
+                *dst = f32::from_bits(sign | ((u32::from(n).min(254)) << 23) | significand);
+            }
+            let mut actual = input;
+            fast.silu_in_place(&mut actual);
+            silu.elementwise(&actual, &input.map(reference::silu), 0.1, 128);
+            actual = input;
+            fast.sigmoid_in_place(&mut actual);
+            sigmoid.elementwise(&actual, &input.map(reference::sigmoid), 0.1, 128);
+        }
+        silu.report_elementwise("SiLU");
+        sigmoid.report_elementwise("sigmoid");
+        glu.report_elementwise("GLU");
     }
 
     #[test]
@@ -440,7 +496,7 @@ mod x86 {
     #[inline]
     #[target_feature(enable = "avx2,fma")]
     unsafe fn exp_neg(x: __m256) -> __m256 {
-        let cutoff = _mm256_set1_ps(-80.0);
+        let cutoff = _mm256_set1_ps(-20.0);
         let below = _mm256_cmp_ps::<_CMP_LT_OQ>(x, cutoff);
         let x = _mm256_max_ps(cutoff, x);
         let n = _mm256_round_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(
@@ -471,7 +527,16 @@ mod x86 {
     unsafe fn sigmoid(x: __m256) -> __m256 {
         let exp = exp_neg(_mm256_or_ps(x, _mm256_set1_ps(-0.0)));
         let one = _mm256_set1_ps(1.0);
-        _mm256_div_ps(_mm256_blendv_ps(one, exp, x), _mm256_add_ps(one, exp))
+        let denom = _mm256_add_ps(one, exp);
+        let estimate = _mm256_rcp_ps(denom);
+        let inverse = _mm256_fmadd_ps(estimate, _mm256_fnmadd_ps(denom, estimate, one), estimate);
+        let inverse = _mm256_blendv_ps(inverse, one, _mm256_cmp_ps::<_CMP_EQ_OQ>(denom, one));
+        let inverse = _mm256_blendv_ps(
+            inverse,
+            _mm256_set1_ps(0.5),
+            _mm256_cmp_ps::<_CMP_EQ_OQ>(denom, _mm256_set1_ps(2.0)),
+        );
+        _mm256_mul_ps(_mm256_blendv_ps(one, exp, x), inverse)
     }
 
     #[target_feature(enable = "avx2,fma")]

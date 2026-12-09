@@ -614,6 +614,33 @@ impl Model {
             x = if depthwise {
                 ops::depthwise_conv2d(&x, shape, weights, Some(bias), config)?
             } else {
+                #[cfg(feature = "affine-bench")]
+                if self.fast_math() && !strided {
+                    let name = format!("encoder.pre_encode.conv.{index}.weight");
+                    let tensor = self.weights.tensor(&name).map_err(|_| Error::Weights)?;
+                    let TensorData::F32(weights) = &tensor.data else {
+                        return Err(Error::Weights);
+                    };
+                    let rows = shape
+                        .time
+                        .checked_mul(shape.frequency)
+                        .ok_or(Error::Shape)?;
+                    let mut out = vec![0.0; x.len()];
+                    matmul::fast::linear(
+                        &x,
+                        rows,
+                        weights,
+                        256,
+                        256,
+                        Some(bias),
+                        &mut out,
+                        self.options.backend,
+                    )?;
+                    out
+                } else {
+                    ops::conv2d(&x, shape, weights, Some(bias), 256, config)?
+                }
+                #[cfg(not(feature = "affine-bench"))]
                 ops::conv2d(&x, shape, weights, Some(bias), 256, config)?
             };
             shape = config.output_shape(shape, 256)?;

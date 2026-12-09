@@ -223,4 +223,48 @@ mod tests {
             assert!(actual.iter().map(|x| x.to_bits()).eq(hashes));
         }
     }
+
+    #[test]
+    fn packed_pointwise_preserves_bias_and_spatial_row_order() {
+        if !available(Backend::Avx2) {
+            return;
+        }
+        use crate::kernels::ops::{conv2d, Conv2d, Shape2d};
+        let shape = Shape2d {
+            time: 37,
+            frequency: 16,
+            channels: 256,
+        };
+        let rows = shape.time * shape.frequency;
+        let input: Vec<_> = (0..rows * 256)
+            .map(|i| (i * 13 % 97) as f32 / 96.0)
+            .collect();
+        let w: Vec<_> = (0..256 * 256)
+            .map(|i| (i * 19 % 89) as f32 / 128.0 - 0.3)
+            .collect();
+        let w = F32Weights::new(w).unwrap();
+        let bias: Vec<_> = (0..256).map(|i| i as f32 / 64.0 - 2.0).collect();
+        let config = Conv2d {
+            kernel: [1, 1],
+            stride: [1, 1],
+            padding: [[0; 2]; 2],
+        };
+        let reference = conv2d(&input, shape, &w, Some(&bias), 256, config).unwrap();
+        let mut actual = vec![0.0; input.len()];
+        linear(
+            &input,
+            rows,
+            &w,
+            256,
+            256,
+            Some(&bias),
+            &mut actual,
+            Backend::Avx2,
+        )
+        .unwrap();
+        for (&reference, &actual) in reference.iter().zip(&actual) {
+            let delta = (actual - reference).abs();
+            assert!(delta <= 0.002 && delta / reference.abs().max(0.25) <= 0.002);
+        }
+    }
 }
