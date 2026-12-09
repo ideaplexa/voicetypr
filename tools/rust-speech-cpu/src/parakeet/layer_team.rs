@@ -3,7 +3,7 @@ use super::{
     WIDTH,
 };
 use rayon::prelude::*;
-use std::mem::size_of;
+use std::{mem::size_of, thread};
 
 const AFFINE_TILE: usize = matmul::affine::TILE_M;
 const QUERY_TILE: usize = super::fast_attention::QUERY_TILE;
@@ -40,18 +40,67 @@ impl Aligned {
     }
 }
 
-pub(super) fn pool(count: u32) -> Result<rayon::ThreadPool, Error> {
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(count as usize)
-        .thread_name(|index| format!("speech-layer-{index}"))
-        .build()
-        .map_err(|_| Error::Limit)
+pub(super) struct Pool {
+    inner: Option<rayon::ThreadPool>,
+    workers: Vec<thread::JoinHandle<()>>,
+}
+
+impl Pool {
+    pub(super) fn new(count: u32) -> Result<Self, Error> {
+        if !crate::math::environment_supported() {
+            return Err(Error::Numerical);
+        }
+        let mut workers = Vec::with_capacity(count as usize);
+        let built = rayon::ThreadPoolBuilder::new()
+            .num_threads(count as usize)
+            .thread_name(|index| format!("speech-layer-{index}"))
+            .spawn_handler(|worker| {
+                let mut builder = thread::Builder::new();
+                if let Some(name) = worker.name() {
+                    builder = builder.name(name.to_owned());
+                }
+                workers.push(builder.spawn(move || worker.run())?);
+                Ok(())
+            })
+            .build();
+        let this = Self {
+            inner: built.ok(),
+            workers,
+        };
+        let pool = this.inner.as_ref().ok_or(Error::Limit)?;
+        if !pool
+            .broadcast(|_| crate::math::environment_supported())
+            .into_iter()
+            .all(|ok| ok)
+        {
+            return Err(Error::Numerical);
+        }
+        Ok(this)
+    }
+
+    pub(super) fn install<T: Send>(&self, f: impl FnOnce() -> T + Send) -> T {
+        self.inner.as_ref().expect("live layer pool").install(f)
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        drop(self.inner.take());
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
+        }
+    }
 }
 
 struct Team<'a> {
     model: &'a Model,
     prefix: String,
     fast: ops::fast::FastOps,
+}
+
+enum Shared {
+    Affine(Vec<matmul::affine::AffineActivations>),
+    RowQ8(Vec<matmul::Q8Rows>),
 }
 
 pub(super) fn layer(
@@ -178,7 +227,7 @@ impl Team<'_> {
         &self,
         name: &str,
         input: &[f32],
-        shared: Option<&[matmul::affine::AffineActivations]>,
+        shared: Option<&Shared>,
     ) -> Result<Vec<f32>, Error> {
         let name = format!("{}.{name}", self.prefix);
         let tensor = self
@@ -217,8 +266,8 @@ impl Team<'_> {
                     }
                     let owned;
                     let input = match shared {
-                        Some(a) => a,
-                        None => {
+                        Some(Shared::Affine(a)) => a,
+                        _ => {
                             owned = self.affine(input, k)?;
                             &owned
                         }
@@ -235,6 +284,13 @@ impl Team<'_> {
                                 y,
                                 backend,
                             )
+                        })?;
+                } else if let Some(Shared::RowQ8(parts)) = shared {
+                    parts
+                        .par_iter()
+                        .zip_eq(output.as_mut().par_chunks_mut(block * n))
+                        .try_for_each(|(q, y)| {
+                            matmul::linear_q8_weights(q, weights, None, y, backend)
                         })?;
                 } else {
                     input
@@ -275,11 +331,21 @@ impl Team<'_> {
         let quantized = if self.model.affine_fixture.is_some()
             && (!self.model.layer17_policy || self.prefix != "encoder.layers.17")
         {
-            Some(self.affine(input, WIDTH)?)
+            Some(Shared::Affine(self.affine(input, WIDTH)?))
+        } else if self.model.affine_fixture.is_none()
+            && self.model.options.precision
+                == super::Precision::RowQ8WeightsAndActivationsExperimental
+        {
+            let block = row_block(frames, AFFINE_TILE) * WIDTH;
+            let parts = input
+                .par_chunks(block)
+                .map(|x| matmul::quantize_rows(x, x.len() / WIDTH, WIDTH))
+                .collect::<Result<Vec<_>, _>>()?;
+            Some(Shared::RowQ8(parts))
         } else {
             None
         };
-        let project = |name| self.project(name, input, quantized.as_deref());
+        let project = |name| self.project(name, input, quantized.as_ref());
         let q = project("self_attn.linear_q")?;
         let k = project("self_attn.linear_k")?;
         let v = project("self_attn.linear_v")?;
@@ -376,5 +442,25 @@ impl Team<'_> {
                 Ok::<_, Error>(())
             })?;
         self.project("conv.pointwise_conv2", mixed.as_slice(), None)
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn fast_pool_refuses_inherited_non_nearest_mode() {
+        std::thread::spawn(|| {
+            let mut mode = 0u32;
+            unsafe { std::arch::asm!("stmxcsr [{}]", in(reg) &mut mode, options(nostack,preserves_flags)); }
+            let alternate=mode | (1 << 13);
+            unsafe { std::arch::asm!("ldmxcsr [{}]", in(reg) &alternate, options(nostack,preserves_flags)); }
+            let rejected=matches!(Pool::new(4),Err(Error::Numerical));
+            unsafe { std::arch::asm!("ldmxcsr [{}]", in(reg) &mode, options(nostack,preserves_flags)); }
+            assert!(rejected);
+            let normal=Pool::new(4).unwrap();
+            assert_eq!(normal.install(rayon::current_num_threads),4);
+        }).join().unwrap();
     }
 }

@@ -92,7 +92,7 @@ pub struct Model {
     #[cfg(feature = "affine-bench")]
     layer17_policy: bool,
     #[cfg(feature = "affine-bench")]
-    layer_pool: Option<rayon::ThreadPool>,
+    layer_pool: Option<layer_team::Pool>,
     #[cfg(feature = "affine-bench")]
     threads: u32,
 }
@@ -271,7 +271,7 @@ impl Model {
         }
         if self.math_mode != mode && self.threads > 1 {
             if mode == MathMode::Fast {
-                let pool = layer_team::pool(self.threads)?;
+                let pool = layer_team::Pool::new(self.threads)?;
                 self.executor = None;
                 self.layer_pool = Some(pool);
             } else {
@@ -318,7 +318,7 @@ impl Model {
                 self.layer_pool = if count == 1 {
                     None
                 } else {
-                    Some(layer_team::pool(count)?)
+                    Some(layer_team::Pool::new(count)?)
                 };
                 self.executor = None;
                 self.threads = count;

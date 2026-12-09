@@ -414,6 +414,24 @@ mod tests {
         );
         errors.gate("layer norm", 2e-4, 3e-4);
     }
+
+    #[test]
+    fn layer_norm_fallback_is_independent_of_row_partition() {
+        let Some(fast) = FastOps::new() else { return };
+        let n = 32;
+        let gamma = vec![1.0; n];
+        let beta = vec![0.0; n];
+        let mut input = vec![1.0; n];
+        input.extend(data(n, 23));
+        let whole = fast.layer_norm(&input, n, &gamma, &beta, 1e-36).unwrap();
+        for (row, want) in input.chunks_exact(n).zip(whole.chunks_exact(n)) {
+            let actual = fast.layer_norm(row, n, &gamma, &beta, 1e-36).unwrap();
+            assert!(actual
+                .iter()
+                .zip(want)
+                .all(|(a, b)| a.to_bits() == b.to_bits()));
+        }
+    }
 }
 
 impl FastOps {
@@ -504,9 +522,10 @@ impl FastOps {
             super::epsilon_valid(epsilon)?;
             if channels <= 4096 && unsafe { x86::all_le::<true>(gamma, 16.0) } {
                 let mut result = super::zeros(input.len())?;
-                if unsafe { x86::layer_norm(input, channels, gamma, beta, epsilon, &mut result) } {
-                    return Ok(result);
+                unsafe {
+                    x86::layer_norm(input, channels, gamma, beta, epsilon, &mut result)?;
                 }
+                return Ok(result);
             }
         }
         super::layer_norm(input, channels, gamma, beta, epsilon)
@@ -725,14 +744,14 @@ mod x86 {
         beta: &[f32],
         epsilon: f32,
         result: &mut [f32],
-    ) -> bool {
+    ) -> Result<(), Error> {
         let end = channels / 8 * 8;
         let count = channels as f32;
-        let mut invalid = _mm256_setzero_ps();
-        for (src, dst) in input
+        'row: for (src, dst) in input
             .chunks_exact(channels)
             .zip(result.chunks_exact_mut(channels))
         {
+            let mut invalid = _mm256_setzero_ps();
             let anchor = src[0];
             let anchor_vector = _mm256_set1_ps(anchor);
             let mut sum = _mm256_setzero_ps();
@@ -756,10 +775,16 @@ mod x86 {
                 sum + centered * centered
             }) / count;
             if variance + epsilon < 1e-35 {
-                return false;
+                dst.copy_from_slice(&super::super::layer_norm(
+                    src, channels, gamma, beta, epsilon,
+                )?);
+                continue;
             }
             let Ok(scale) = super::super::inv_std(variance, epsilon) else {
-                return false;
+                dst.copy_from_slice(&super::super::layer_norm(
+                    src, channels, gamma, beta, epsilon,
+                )?);
+                continue;
             };
             let scale_vector = _mm256_set1_ps(scale);
             for i in (0..end).step_by(8) {
@@ -781,12 +806,20 @@ mod x86 {
             for i in end..channels {
                 let y = ((src[i] - anchor) - mean) * scale * gamma[i] + beta[i];
                 if !y.is_finite() {
-                    return false;
+                    dst.copy_from_slice(&super::super::layer_norm(
+                        src, channels, gamma, beta, epsilon,
+                    )?);
+                    continue 'row;
                 }
                 dst[i] = y;
             }
+            if _mm256_movemask_ps(invalid) != 0 {
+                dst.copy_from_slice(&super::super::layer_norm(
+                    src, channels, gamma, beta, epsilon,
+                )?);
+            }
         }
-        _mm256_movemask_ps(invalid) == 0
+        Ok(())
     }
 
     #[cfg(test)]
