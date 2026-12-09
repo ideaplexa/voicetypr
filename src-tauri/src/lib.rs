@@ -287,7 +287,7 @@ use commands::{
     distribution::get_distribution_info,
     keyring::{keyring_delete, keyring_get, keyring_has, keyring_set},
     license::*,
-    logs::{clear_old_logs, get_latest_log_for_bug_report, get_log_directory, open_logs_folder},
+    logs::{get_latest_log_for_bug_report, get_log_directory, open_logs_folder},
     model::{
         activate_live_preview, cancel_download, delete_model, download_eou_model, download_model,
         download_parakeet_vocabulary_model, eou_model_status, get_active_stream_capabilities,
@@ -727,16 +727,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
             log::info!("✅ Panic handler configured");
 
-            // Clean up old logs on startup (keep last 30 days)
+            // Clean up old logs on startup (keep the last week for bug reports)
+            let retention_days = commands::logs::LOG_RETENTION_DAYS.to_string();
             log_start("LOG_CLEANUP");
             log_with_context(log::Level::Debug, "Cleaning up old logs", &[
-                ("retention_days", "30")
+                ("retention_days", retention_days.as_str())
             ]);
 
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let cleanup_start = Instant::now();
-                match commands::logs::clear_old_logs(app_handle, 30).await {
+                match commands::logs::clear_old_logs(app_handle, commands::logs::LOG_RETENTION_DAYS).await {
                     Ok(deleted) => {
                         log_complete("LOG_CLEANUP", cleanup_start.elapsed().as_millis() as u64);
                         log_with_context(log::Level::Debug, "Log cleanup complete", &[
@@ -749,7 +750,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     Err(e) => {
                         log_failed("LOG_CLEANUP", &e);
                         log_with_context(log::Level::Debug, "Log cleanup failed", &[
-                            ("retention_days", "30")
+                            ("retention_days", retention_days.as_str())
                         ]);
                         log::warn!("Failed to clean up old logs: {}", e);
                     }
@@ -1049,21 +1050,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     log::info!("Startup: Showing pill because mode is 'always'");
                     if let Err(e) = crate::commands::window::show_pill_widget(app_handle_for_pill).await {
                         log::warn!("Failed to show pill on startup: {}", e);
-                    }
-                }
-            });
-
-            // Clean up old logs on startup (keep only today's log)
-            let app_handle_for_logs = app.app_handle().clone();
-            tauri::async_runtime::spawn(async move {
-                match clear_old_logs(app_handle_for_logs, 1).await {
-                    Ok(deleted_count) => {
-                        if deleted_count > 0 {
-                            log::info!("Cleaned up {} old log files (keeping only today)", deleted_count);
-                        }
-                    }
-                    Err(e) => {
-                        log::warn!("Failed to clean up old logs: {}. App will continue normally.", e);
                     }
                 }
             });
