@@ -54,9 +54,9 @@ describe('complete event copy mapping',()=>{
   it.each(notes)('maps note $0.kind',(note,copy)=>{expect(noteCard(note).title).toBe(copy);expect(noteCard(note).duration).not.toBeNull();});
   it('keeps Preparing Parakeet up while its take waits, then drops it with the take',()=>{
     const c=noteCard({generation:7,kind:'parakeet_preparing'});
-    expect([c.title,c.sub]).toEqual(['Preparing the speech model','One-time setup on this Mac. About a minute. Your recording is safe.']);
+    expect([c.title,c.sub]).toEqual(['Loading the speech model','Up to half a minute. Your recording is safe.']);
     const s=new FeedbackStack();s.push(c,0);s.advance(600_000);
-    expect(s.displayed.map(i=>i.title)).toEqual(['Preparing the speech model']);
+    expect(s.displayed.map(i=>i.title)).toEqual(['Loading the speech model']);
     s.dropLive(7);expect(s.items).toHaveLength(0);
   });
   it.each(['hold','toggle'] as const)('uses %s too-short copy',mode=>{expect(shortCard({generation:1,mode}).title).toBe(`Too short — ${mode==='hold'?'hold':'talk'} a bit longer`);});

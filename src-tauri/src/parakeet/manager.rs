@@ -856,8 +856,9 @@ impl ParakeetManager {
         let result = self
             .load_model_with_cancel_inner(app, model_name, cancel_flag)
             .await;
-        if result.is_err() {
-            crate::telemetry::capture_model_load_failure(model_name);
+        match result {
+            Ok(()) => super::preload::loaded_after_failure(app, model_name),
+            Err(_) => crate::telemetry::capture_model_load_failure(model_name),
         }
         result
     }
