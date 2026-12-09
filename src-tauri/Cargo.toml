@@ -115,6 +115,7 @@ windows = { version = "0.62", features = [
     "Foundation",
     "Win32_Graphics_Dxgi",
     "Win32_System_Console",
+    "Win32_System_SystemInformation",
 ] }
 winreg = "0.52"
 [dev-dependencies]

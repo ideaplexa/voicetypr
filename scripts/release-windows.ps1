@@ -30,6 +30,40 @@ function Require-File($Path) {
     }
 }
 
+# cmake-rs drops every /O flag from CMAKE_<LANG>_FLAGS_RELEASE under the Visual Studio
+# generator, which left whisper.cpp at /Od without NDEBUG (MOI-1322). whisper-rs-sys
+# forwards CMAKE_* from the environment, but does not rerun its build script when they
+# change, so its old builds are removed before building.
+function Set-WhisperReleaseFlags {
+    $env:CMAKE_C_FLAGS_RELEASE = "/O2 /Ob2 /DNDEBUG"
+    $env:CMAKE_CXX_FLAGS_RELEASE = "/O2 /Ob2 /DNDEBUG"
+}
+
+function Remove-StaleWhisperBuilds([string[]]$ProfileDirs) {
+    foreach ($profileDir in $ProfileDirs) {
+        foreach ($sub in "build", ".fingerprint") {
+            Get-ChildItem (Join-Path $profileDir $sub) -Directory -Filter "whisper-rs-sys-*" -Force -ErrorAction SilentlyContinue |
+                Remove-Item -Recurse -Force
+        }
+    }
+}
+
+function Assert-WhisperReleaseFlags([string[]]$BuildDirs) {
+    $git = Get-Command git -ErrorAction SilentlyContinue
+    $bash = @(
+        (Join-Path $env:ProgramFiles "Git\bin\bash.exe"),
+        $(if ($git) { Join-Path (Split-Path (Split-Path $git.Source)) "bin\bash.exe" })
+    ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    if (-not $bash) { throw "Git for Windows bash.exe not found; it runs scripts/check-whisper-release-flags.sh" }
+    $dirs = @($BuildDirs | ForEach-Object {
+        if (-not (Test-Path $_)) { throw "Build directory not found: $_" }
+        (Resolve-Path $_).Path.Replace('\', '/')
+    })
+    $check = (Join-Path $PSScriptRoot "check-whisper-release-flags.sh").Replace('\', '/')
+    & $bash $check @dirs
+    if ($LASTEXITCODE -ne 0) { throw "whisper.cpp was not built with /O2 and NDEBUG" }
+}
+
 function Require-TrustedInstallerSignature($Path, $Name, [string[]]$AllowedPublisherFragments) {
     Require-File $Path
 
@@ -124,6 +158,8 @@ if (-not $SkipBuild) {
         exit 1
     }
 
+    Set-WhisperReleaseFlags
+
     cargo clean --manifest-path src-tauri\Cargo.toml
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -155,6 +191,9 @@ if (-not $SkipBuild) {
     if ([string]::IsNullOrWhiteSpace($SidecarTargetDir)) {
         $SidecarTargetDir = "sidecar\whisper-vulkan\target"
     }
+    Remove-StaleWhisperBuilds @(
+        (Join-Path $SidecarTargetDir "release"), (Join-Path $SidecarTargetDir "$WindowsTarget\release")
+    )
 
     $env:RUSTFLAGS = "-C target-feature=+crt-static"
     cargo build --manifest-path sidecar\whisper-vulkan\Cargo.toml --release --target $WindowsTarget
@@ -187,6 +226,11 @@ if (-not $SkipBuild) {
         Write-Error "Build failed"
         exit $LASTEXITCODE
     }
+
+    Assert-WhisperReleaseFlags @(
+        (Join-Path $AppTargetDir "$WindowsTarget\release\build"),
+        (Join-Path $SidecarTargetDir "$WindowsTarget\release\build")
+    )
 
     $MainExe = Join-Path $AppTargetDir "$WindowsTarget\release\voicetypr.exe"
     powershell -ExecutionPolicy Bypass -File .\src-tauri\windows\assert-no-vulkan-import.ps1 -ExePath $MainExe
