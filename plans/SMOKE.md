@@ -902,6 +902,22 @@ titlebar traffic-light/toggle alignment measured at 0.0px delta. Full
       still open and wait for a licence key; Nano dictation with Real-time
       words on for V3 has not been run in any build.
 
+## MOI-1449 — stop-path waits off the way to text (voicetypr#330, NEEDS-SMOKE)
+
+- [ ] 1449-S1 Packaged Apple Silicon build, back-to-back dictation on each of
+      the built-in microphone, AirPods and a USB microphone: dictate a
+      sentence, stop, and start the next take as soon as the text lands (and
+      once while it is still transcribing). Every take records from its first
+      word, the text arrives, and the log has no "Previous capture stream is
+      still being released". With Real-time words on, repeat with Parakeet V3
+      and Whisper: no live words from the previous take show in the new pill.
+      (A recording now hands its result over before it pauses and drops the
+      audio stream; the next capture waits for that release, up to 500 ms.)
+- [ ] 1449-S2 Packaged Windows build, same back-to-back takes on a USB or
+      wireless headset (the devices whose WASAPI stream drop can hang): no
+      start failure, no "still being released" warning, and quitting after the
+      last take exits cleanly.
+
 ## Release rule
 
 015 + 016 + 046 smoke are ship gates for the AI-polish release; 004/008 smoke
