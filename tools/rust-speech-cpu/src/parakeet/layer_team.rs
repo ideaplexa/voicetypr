@@ -15,6 +15,7 @@ struct Aligned {
     values: Vec<f32>,
     start: usize,
     len: usize,
+    recyclable: bool,
 }
 
 thread_local! {
@@ -38,7 +39,7 @@ impl Drop for ScratchScope {
 impl Aligned {
     fn new(len: usize) -> Self {
         let values = vec![0.0; len + LINE_FLOATS - 1];
-        Self::from_values(values, len)
+        Self::from_values(values, len, false)
     }
 
     fn overwritten(len: usize) -> Self {
@@ -58,14 +59,19 @@ impl Aligned {
             .ok()
             .flatten();
         match reused {
-            Some(values) => Self::from_values(values, len),
-            None => Self::new(len),
+            Some(values) => Self::from_values(values, len, true),
+            None => Self::from_values(vec![0.0; needed], len, true),
         }
     }
 
-    fn from_values(values: Vec<f32>, len: usize) -> Self {
+    fn from_values(values: Vec<f32>, len: usize, recyclable: bool) -> Self {
         let start = (values.as_ptr() as usize).wrapping_neg() % 64 / size_of::<f32>();
-        Self { values, start, len }
+        Self {
+            values,
+            start,
+            len,
+            recyclable,
+        }
     }
 
     fn as_slice(&self) -> &[f32] {
@@ -89,7 +95,7 @@ impl Aligned {
 impl Drop for Aligned {
     fn drop(&mut self) {
         let values = std::mem::take(&mut self.values);
-        if values.capacity() != 0 {
+        if self.recyclable && values.capacity() != 0 {
             let _ = SCRATCH.try_with(|slot| {
                 if let Some(buffers) = slot.borrow_mut().as_mut() {
                     if buffers.len() < MAX_SCRATCH_BUFFERS && buffers.try_reserve(1).is_ok() {
@@ -731,6 +737,35 @@ mod exact_team_tests {
         assert!(SCRATCH.with(|slot| slot.borrow().is_none()));
         drop(Aligned::new(63));
         assert!(SCRATCH.with(|slot| slot.borrow().is_none()));
+    }
+
+    #[test]
+    fn failed_nested_subsample_does_not_donate_to_outer_scope() {
+        if !matmul::fast::available(matmul::Backend::Avx2) {
+            return;
+        }
+        let pool = Pool::new(1).unwrap();
+        pool.install(|| {
+            let _outer = ScratchScope::new();
+            let mut original = Aligned::overwritten(63);
+            original.fill(27.0);
+            let original_ptr = original.as_slice().as_ptr();
+            drop(original);
+            let broken_subsample = || -> Result<(), Error> {
+                let _inner = ScratchScope::new();
+                let mut partial = Aligned::new(4096);
+                partial[0] = 99.0;
+                Err(Error::Numerical)
+            };
+            assert!(matches!(
+                pool.install(broken_subsample),
+                Err(Error::Numerical)
+            ));
+            SCRATCH.with(|slot| assert_eq!(slot.borrow().as_ref().unwrap().len(), 1));
+            let restored = Aligned::overwritten(63);
+            assert_eq!(restored.as_slice().as_ptr(), original_ptr);
+            assert!(restored.iter().all(|&value| value == 27.0));
+        });
     }
 
     #[test]

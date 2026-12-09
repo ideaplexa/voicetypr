@@ -758,6 +758,8 @@ impl Model {
         {
             return pool.install(|| self.encode(features, frames, valid, cancelled));
         }
+        #[cfg(feature = "affine-bench")]
+        let _scratch = self.in_layer_team().then(layer_team::ScratchScope::new);
         let mut encoded = self.subsample(features, frames, valid)?;
         #[cfg(feature = "affine-bench")]
         let positions = if self.in_layer_team() {
@@ -767,8 +769,6 @@ impl Model {
         };
         #[cfg(not(feature = "affine-bench"))]
         let positions = position_encoding(encoded.frames)?;
-        #[cfg(feature = "affine-bench")]
-        let _scratch = self.in_layer_team().then(layer_team::ScratchScope::new);
         for layer in 0..24 {
             if cancelled() {
                 return Err(Error::Cancelled);
