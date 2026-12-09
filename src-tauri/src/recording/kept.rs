@@ -1385,8 +1385,8 @@ async fn retry_inner(
         if audio::delivery_aborted(state.is_take_cancelled(generation), generation) {
             return Err("Retry discarded".into());
         }
-        if settings.auto_paste_transcription
-            && crate::commands::text::insert_dictation_text(
+        if settings.auto_paste_transcription {
+            match crate::commands::text::insert_dictation_text(
                 app.clone(),
                 output.text.clone(),
                 generation,
@@ -1394,9 +1394,19 @@ async fn retry_inner(
                 crate::insertion::send::SendRequest::Never,
             )
             .await
-            .is_ok()
-        {
-            return Ok(());
+            {
+                Ok(crate::commands::text::Inserted::NoPermission) => {
+                    // The words are on the clipboard; say why they were not pasted.
+                    crate::outcome::present(
+                        app,
+                        crate::outcome::Scope::take(generation),
+                        crate::outcome::Outcome::Refused(crate::outcome::Refusal::AccessibilityOff),
+                    );
+                    return Ok(());
+                }
+                Ok(_) => return Ok(()),
+                Err(_) => {}
+            }
         }
         let result = crate::commands::text::copy_dictation_text_to_clipboard(
             app.clone(),

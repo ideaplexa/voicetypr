@@ -658,6 +658,8 @@ pub struct UnifiedModelInfo {
     pub supported_languages: Option<Vec<String>>,
     pub runtime: Option<String>,
     pub gpu_controls_available: bool,
+    /// Bytes of the update offered over an earlier verified download.
+    pub update_size: Option<u64>,
 }
 
 #[derive(serde::Serialize)]
@@ -956,12 +958,10 @@ async fn identify_download_target(
         }
         ModelEngine::Parakeet => {
             #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-            if model_name == crate::parakeet::onnx::download::MODEL_ID {
+            if let Some(model) = crate::parakeet::onnx::download::model(model_name) {
                 return Ok(DownloadTarget {
                     engine,
-                    size_bytes: crate::parakeet::onnx::download::total_size(
-                        &crate::parakeet::onnx::download::FILES,
-                    ),
+                    size_bytes: model.size(),
                 });
             }
             if let Some(definition) = parakeet_manager.get_model_definition(model_name) {
@@ -995,7 +995,7 @@ async fn determine_model_engine(
         return Ok(ModelEngine::Parakeet);
     }
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    if model_name == crate::parakeet::onnx::download::MODEL_ID {
+    if crate::parakeet::onnx::download::model(model_name).is_some() {
         return Ok(ModelEngine::Parakeet);
     }
 
@@ -1021,6 +1021,7 @@ fn convert_whisper_model(name: String, info: ModelInfo) -> UnifiedModelInfo {
         runtime: None,
         gpu_controls_available: cfg!(target_os = "windows"),
         available_models: None,
+        update_size: None,
     }
 }
 
@@ -1043,6 +1044,7 @@ fn convert_parakeet_model(status: ParakeetModelStatus) -> UnifiedModelInfo {
         runtime: Some(status.runtime),
         gpu_controls_available: false,
         available_models: None,
+        update_size: status.update_size,
     }
 }
 
@@ -1077,6 +1079,7 @@ fn collect_cloud_models(app: &AppHandle) -> Vec<UnifiedModelInfo> {
                 runtime: None,
                 gpu_controls_available: false,
                 available_models: Some(provider.available_models().to_vec()),
+                update_size: None,
             }
         })
         .collect()

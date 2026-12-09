@@ -1485,6 +1485,11 @@ fn should_hide_pill_when_idle(mode: &str) -> bool {
     mode != "always"
 }
 
+/// Focus settles after the pill hides; a take that hid nothing waits for nothing.
+fn focus_settle_after_hide(hidden: bool) -> Option<Duration> {
+    hidden.then_some(Duration::from_millis(20))
+}
+
 fn emit_recording_too_short_feedback<R: Runtime>(
     app: &AppHandle<R>,
     _min_duration_label: &str,
@@ -3406,6 +3411,15 @@ mod tests {
     #[test]
     fn should_hide_pill_when_idle_for_always() {
         assert!(!should_hide_pill_when_idle("always"));
+    }
+
+    #[test]
+    fn delivery_waits_for_focus_only_after_the_pill_hid() {
+        assert_eq!(super::focus_settle_after_hide(false), None);
+        assert_eq!(
+            super::focus_settle_after_hide(true),
+            Some(std::time::Duration::from_millis(20))
+        );
     }
 
     #[test]
@@ -7278,21 +7292,23 @@ pub(crate) async fn stop_take(
 
                     // Preserve focus-safe insertion ordering unless the native
                     // pill is proven non-activating. Never show it for feedback.
+                    let mut pill_hidden = false;
                     if held.is_none()
                         && should_hide_pill(&app_for_process).await
                         && !(should_deliver && crate::commands::pill_feedback::keep_visible_for_terminal(&app_for_process))
                     {
                         if let Some(window_manager) = app_state.get_window_manager() {
-                            if let Err(e) = window_manager.hide_pill_window().await {
-                                log::error!("Failed to hide pill window: {}", e);
+                            match window_manager.hide_pill_window().await {
+                                Ok(hidden) => pill_hidden = hidden,
+                                Err(e) => log::error!("Failed to hide pill window: {}", e),
                             }
                         } else {
                             log::error!("WindowManager not initialized");
                         }
                     }
-
-                    // Reduced delay to ensure focus stability after pill hide (was 50ms)
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    if let Some(settle) = focus_settle_after_hide(pill_hidden) {
+                        tokio::time::sleep(settle).await;
+                    }
 
                     if !should_deliver {
                         dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Failed;
@@ -7339,13 +7355,12 @@ pub(crate) async fn stop_take(
                         }
                     }
 
-                    // Focus, or a newer take, may have moved during the hide and the pause above.
-                    if let Some(reason) = held.or_else(|| crate::recording::queue::held_reason(task_generation, auto_paste)) {
-                        // Its window is gone or not in front: keep the text for Paste here.
-                        let held_now = persist_if_current(&app_state, task_generation, || {
-                            crate::recording::queue::hold(&app_for_process, task_generation, final_text.clone());
-                        });
-                        if held_now.is_none() {
+                    let polished = writing_metadata.as_ref().is_some_and(|m| m.get("original_text").is_some());
+                    let delivery = crate::recording::delivery::deliver_dictation(&app_for_process, task_generation, &final_text, polished, held, auto_paste).await;
+                    use crate::product_analytics::DictationPaste;
+                    use crate::recording::delivery::Delivery;
+                    let (delivered, paste, timing) = match delivery {
+                        Delivery::Discarded => {
                             dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Cancelled;
                             if let Some(ref saved) = recording_file_for_task {
                                 revoke_saved_recording(&app_for_process, saved).await;
@@ -7353,138 +7368,23 @@ pub(crate) async fn stop_take(
                             update_recording_state_for(&app_for_process, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                             return;
                         }
+                        Delivery::Held => (true, DictationPaste::Skipped, None),
+                        Delivery::Pasted { posted, ms } => (true, if posted { DictationPaste::Succeeded } else { DictationPaste::Failed }, Some(("auto_paste", ms))),
+                        Delivery::NoPermission { ms } | Delivery::PasteFailed { ms } => (false, DictationPaste::Failed, Some(("auto_paste", ms))),
+                        Delivery::Copied { ms } => (true, DictationPaste::Skipped, Some(("clipboard", ms))),
+                        Delivery::CopyFailed { ms } => (false, DictationPaste::Skipped, Some(("clipboard", ms))),
+                    };
+                    if delivered {
                         delivery_journey.mark_succeeded();
                         dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Delivered;
-                        dictation_telemetry.facts.paste = crate::product_analytics::DictationPaste::Skipped;
-                        crate::outcome::present(&app_for_process, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::Held(crate::outcome::Held { reason }));
-                    } else if auto_paste {
-                        // Auto-paste enabled: insert text at cursor
-                        let agent_note = crate::insertion::agent_note::for_take(task_generation);
-                        let in_note_app = crate::insertion::agent_note::in_app(&agent_note);
-                        let text_to_paste = crate::insertion::agent_note::text_for(&agent_note, in_note_app, &final_text, Instant::now())
-                            .unwrap_or_else(|| final_text.clone());
-                        let insert_result = persist_if_current(&app_state, task_generation, || {
-                            crate::commands::text::insert_dictation_text(
-                                app_for_process.clone(),
-                                text_to_paste,
-                                task_generation,
-                                writing_metadata.as_ref().is_some_and(|m| m.get("original_text").is_some()),
-                                crate::insertion::send::for_take(task_generation),
-                            )
-                        });
-                        let Some(insert_future) = insert_result else {
-                            dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Cancelled;
-                            log::info!(
-                                "Skipped text insertion for stale/cancelled generation {}",
-                                task_generation
-                            );
-                            if let Some(ref saved) = recording_file_for_task {
-                                revoke_saved_recording(&app_for_process, saved).await;
-                            }
-                            update_recording_state_for(&app_for_process, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
-                            return;
-                        };
-                        let insertion_start = Instant::now();
-                        match insert_future.await {
-                            Ok(crate::commands::text::Inserted::Held(reason)) => {
-                                crate::recording::queue::hold_at_paste(&app_for_process, task_generation, final_text.clone(), reason);
-                                delivery_journey.mark_succeeded();
-                                dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Delivered;
-                                dictation_telemetry.facts.paste = crate::product_analytics::DictationPaste::Skipped;
-                            }
-                            Ok(crate::commands::text::Inserted::Posted) => {
-                                delivery_journey.mark_succeeded();
-                                dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Delivered;
-                                dictation_telemetry.facts.paste = crate::product_analytics::DictationPaste::Succeeded;
-                                log::debug!("Paste posted at cursor");
-                                crate::insertion::agent_note::pasted(&app_for_process, task_generation, &agent_note, in_note_app, Instant::now());
-                            }
-                            Ok(crate::commands::text::Inserted::Copied) => {
-                                delivery_journey.mark_succeeded();
-                                dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Delivered;
-                                dictation_telemetry.facts.paste = crate::product_analytics::DictationPaste::Failed;
-                                log::info!("Paste not posted; text left on clipboard (Copied)");
-                            }
-                            Err(e) => {
-                                delivery_journey.mark_failed();
-                                dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Failed;
-                                dictation_telemetry.facts.paste = crate::product_analytics::DictationPaste::Failed;
-                                log::error!("Failed to insert text: {}", e);
-                                crate::telemetry::capture_error("paste_failed", crate::telemetry::ErrorContext { generation: Some(task_generation), ..Default::default() });
-                                // A discarded take wants no text, so it is not told it got none.
-                                if !delivery_aborted(app_state.is_take_cancelled(task_generation), task_generation) {
-                                    crate::outcome::present(&app_for_process, crate::outcome::Scope::take(task_generation), if crate::commands::text::needs_accessibility(&e) {
-                                        crate::outcome::Outcome::Refused(crate::outcome::Refusal::AccessibilityOff)
-                                    } else {
-                                        crate::outcome::Outcome::Delivered(crate::outcome::Delivered::PasteFailed)
-                                    });
-                                }
-                            }
-                        }
-                        let insertion_ms = insertion_start
-                            .elapsed()
-                            .as_millis()
-                            .min(u128::from(u64::MAX))
-                            as u64;
-                        log::info!(
-                            "transcription_stage_timing stage=insertion method=auto_paste duration_ms={}",
-                            insertion_ms
-                        );
-                        record_insertion_timing(&mut writing_metadata, insertion_ms);
                     } else {
-                        // Auto-paste disabled: copy to clipboard and notify
-                        let copy_result = persist_if_current(&app_state, task_generation, || {
-                            crate::commands::text::copy_dictation_text_to_clipboard(app_for_process.clone(), final_text.clone(), task_generation)
-                        });
-                        let Some(copy_future) = copy_result else {
-                            dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Cancelled;
-                            log::info!(
-                                "Skipped clipboard copy for stale/cancelled generation {}",
-                                task_generation
-                            );
-                            if let Some(ref saved) = recording_file_for_task {
-                                revoke_saved_recording(&app_for_process, saved).await;
-                            }
-                            update_recording_state_for(&app_for_process, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
-                            return;
-                        };
-                        let insertion_start = Instant::now();
-                        match copy_future.await {
-                            Ok(_) => {
-                                delivery_journey.mark_succeeded();
-                                dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Delivered;
-                                dictation_telemetry.facts.paste = crate::product_analytics::DictationPaste::Skipped;
-                                log::debug!("Text copied to clipboard (auto-paste disabled)");
-                                crate::commands::text::emit_dictation_copy_outcome(
-                                    &app_for_process,
-                                    Some(true),
-                                    final_text.split_whitespace().count() as u32,
-                                    task_generation,
-                                    writing_metadata.as_ref().is_some_and(|m| m.get("original_text").is_some()),
-                                );
-
-                            }
-                            Err(e) => {
-                                delivery_journey.mark_failed();
-                                dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Failed;
-                                dictation_telemetry.facts.paste = crate::product_analytics::DictationPaste::Skipped;
-                                log::error!("Failed to copy text to clipboard: {}", e);
-                                crate::telemetry::capture_error("paste_failed", crate::telemetry::ErrorContext { generation: Some(task_generation), ..Default::default() });
-                                crate::commands::pill_feedback::schedule_terminal_hide(&app_for_process, task_generation, "failed");
-                                if !delivery_aborted(app_state.is_take_cancelled(task_generation), task_generation) {
-                                    crate::outcome::present(&app_for_process, crate::outcome::Scope::take(task_generation), crate::outcome::Outcome::Delivered(crate::outcome::Delivered::CopyFailed));
-                                }
-                            }
-                        }
-                        let insertion_ms = insertion_start
-                            .elapsed()
-                            .as_millis()
-                            .min(u128::from(u64::MAX))
-                            as u64;
-                        log::info!(
-                            "transcription_stage_timing stage=insertion method=clipboard duration_ms={}",
-                            insertion_ms
-                        );
+                        delivery_journey.mark_failed();
+                        dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Failed;
+                        crate::telemetry::capture_error("paste_failed", crate::telemetry::ErrorContext { generation: Some(task_generation), ..Default::default() });
+                    }
+                    dictation_telemetry.facts.paste = paste;
+                    if let Some((method, insertion_ms)) = timing {
+                        log::info!("transcription_stage_timing stage=insertion method={method} duration_ms={insertion_ms}");
                         record_insertion_timing(&mut writing_metadata, insertion_ms);
                     }
 
@@ -7507,7 +7407,7 @@ pub(crate) async fn stop_take(
                     super::ai_lifecycle::delivered_if_successful(&app_for_process, task_generation, delivery_journey.succeeded);
                     // 5. Save to history inside the take, before Idle, so the next
                     // take cannot make a delivered dictation's save stale.
-                    match save_transcription_with_recording_if_current(
+                    let saved = save_transcription_with_recording_if_current(
                         app_for_process.clone(),
                         task_generation,
                         final_text.clone(),
@@ -7515,8 +7415,11 @@ pub(crate) async fn stop_take(
                         &mut saved_copy,
                         writing_metadata.clone(),
                     )
-                    .await
-                    {
+                    .await;
+                    if let Some(saved) = &saved {
+                        crate::recording::delivery::present_failure(&app_for_process, task_generation, delivery, saved.is_ok());
+                    }
+                    match saved {
                         Some(Ok(())) => {
                             let _ = emit_to_window(&app_for_process, "main", "history-updated", ());
                             log::debug!("Transcription saved to history successfully");

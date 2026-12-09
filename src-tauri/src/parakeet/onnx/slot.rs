@@ -346,6 +346,22 @@ impl<M: Model> Slot<M> {
         self.unload().await;
     }
 
+    /// Unloads only the model from this directory, so replacing or removing one
+    /// model never cancels a take running on another. Call with the load gate
+    /// held, so no load of this directory can start meanwhile.
+    pub async fn unload_if_holding(&self, directory: &Path) {
+        let holding = self
+            .core
+            .current_directory
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_deref()
+            == Some(directory);
+        if holding {
+            self.unload().await;
+        }
+    }
+
     pub async fn unload(&self) {
         self.begin_unload();
         let _lifecycle = self.core.lifecycle.lock().await;
@@ -766,6 +782,31 @@ mod tests {
         unload.await.unwrap();
         assert!(!slot.core.admitting.load(Ordering::SeqCst));
         assert!(slot.core.cancel_worker.load(Ordering::SeqCst));
+        assert_eq!(
+            slot.transcribe(vec![0.1], token()).await.unwrap_err(),
+            "Transcription cancelled"
+        );
+    }
+
+    #[tokio::test]
+    async fn replacing_another_model_leaves_the_loaded_one_running() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let slot = slot(
+            Arc::new(AtomicUsize::new(0)),
+            Arc::clone(&calls),
+            Duration::from_millis(80),
+        );
+        slot.load("v3".into(), token()).await.unwrap();
+        let take = slot.transcribe(vec![0.1], token());
+        let other = async {
+            while calls.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+            slot.unload_if_holding(Path::new("ultra")).await;
+        };
+        let (result, ()) = tokio::join!(take, other);
+        assert!(result.is_ok());
+        slot.unload_if_holding(Path::new("v3")).await;
         assert_eq!(
             slot.transcribe(vec![0.1], token()).await.unwrap_err(),
             "Transcription cancelled"

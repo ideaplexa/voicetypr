@@ -147,10 +147,11 @@ pub enum Delivered {
         words: u32,
         polished: bool,
     },
-    /// The clipboard copy itself failed.
-    CopyFailed,
-    /// The text was not pasted for a reason other than Accessibility; it is in History.
-    PasteFailed,
+    /// The clipboard copy itself failed; \`in_history\` once History has the text.
+    CopyFailed { in_history: bool },
+    /// The text was not pasted for a reason other than Accessibility;
+    /// `in_history` once History has the text.
+    PasteFailed { in_history: bool },
 }
 
 /// Why a take's text waits on a Paste here card instead of being pasted.

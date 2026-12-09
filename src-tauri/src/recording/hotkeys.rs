@@ -835,26 +835,25 @@ pub(crate) fn dispatch_action(
                                 );
                             }
                         };
+                    use crate::commands::text::Inserted;
                     match crate::commands::text::paste_outside_take(app_handle.clone(), text).await
                     {
-                        Ok(true) => {}
-                        Ok(false) => action_failed(
+                        Ok(Inserted::Posted) => {}
+                        Ok(Inserted::Copied) => action_failed(
                             &app_handle,
                             crate::outcome::ActionFailed::PasteLastCopied,
                         ),
-                        Err(error) => {
-                            log::error!("Shortcut paste_last_transcription failed: {}", error);
-                            if crate::commands::text::needs_accessibility(&error) {
-                                // The blocker card carries the take watermark the pill checks.
-                                crate::outcome::present_now(
-                                    &app_handle,
-                                    crate::outcome::Outcome::Refused(
-                                        crate::outcome::Refusal::AccessibilityOff,
-                                    ),
-                                );
-                            } else {
-                                action_failed(&app_handle, crate::outcome::ActionFailed::PasteLast);
-                            }
+                        Ok(Inserted::NoPermission) => {
+                            // The blocker card carries the take watermark the pill checks.
+                            crate::outcome::present_now(
+                                &app_handle,
+                                crate::outcome::Outcome::Refused(
+                                    crate::outcome::Refusal::AccessibilityOff,
+                                ),
+                            );
+                        }
+                        Ok(Inserted::Held(_)) | Err(_) => {
+                            action_failed(&app_handle, crate::outcome::ActionFailed::PasteLast)
                         }
                     }
                 });

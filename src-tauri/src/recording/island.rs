@@ -402,6 +402,7 @@ mod tests {
     fn dictation_paths_never_focus_the_dashboard() {
         for source in [
             include_str!("../commands/audio.rs"),
+            include_str!("delivery.rs"),
             include_str!("../cloud_stt/soniox.rs"),
         ] {
             assert!(!source.contains("focus_main_window"));
