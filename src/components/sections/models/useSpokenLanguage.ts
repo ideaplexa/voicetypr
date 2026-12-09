@@ -1,12 +1,8 @@
 import { useSettings } from "@/contexts/SettingsContext";
-import { createLogger } from "@/lib/logger";
-import type { EngineSwitch } from "@/lib/engine-switch";
+import type { LanguageChoice, PendingLanguage, UndoOutcome } from "@/lib/engine-switch";
 import type { AppSettings, SpeechModelEngine } from "@/types";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
-import { toast } from "sonner";
-
-const log = createLogger("models");
 
 type ModelKeys = Pick<AppSettings, "speech_language" | "current_model" | "current_model_engine">;
 
@@ -66,68 +62,42 @@ export function useSpokenLanguage(supportedLanguages?: readonly string[]) {
 
   const handleLanguageChange = useCallback(
     async (value: string) => {
-      try {
-        await updateSettings({ speech_language: value });
-      } catch (error) {
-        log.error("Failed to update spoken language:", error);
-        toast.error("Failed to update spoken language");
-      }
+      await updateSettings({ speech_language: value }, { publishAfterSave: true });
     },
     [updateSettings],
   );
 
   /** On a local model: the backend may switch to a downloaded model that does the language. */
   const chooseLanguageOnDevice = useCallback(
-    async (value: string): Promise<EngineSwitch | null> => {
-      try {
-        return await runAndAdopt(
-          () => invoke<EngineSwitch | null>("set_speech_language", { language: value }),
-          (change) => ({
-            speech_language: value,
-            ...(change ? { current_model: change.to.model, current_model_engine: change.to.engine } : {}),
-          }),
-        );
-      } catch (error) {
-        log.error("Failed to update spoken language:", error);
-        toast.error("Failed to update spoken language");
-        return null;
-      }
-    },
+    (value: string) => runAndAdopt(
+      () => invoke<LanguageChoice>("set_speech_language", { language: value }),
+      (result) => result.status === "saved" ? {
+        speech_language: result.language,
+        ...(result.change ? { current_model: result.change.to.model, current_model_engine: result.change.to.engine } : {}),
+      } : {},
+    ),
     [runAndAdopt],
   );
 
   /** The download the user starts from the language notice takes over when it
    * finishes, unless they choose another language or model meanwhile. */
   const awaitDownload = useCallback(
-    async (alternative: { engine: SpeechModelEngine; model: string }) => {
-      try {
-        await (inSaveQueue ?? ((queued: () => Promise<void>) => queued()))(() =>
-          invoke<void>("switch_when_downloaded", { engine: alternative.engine, model: alternative.model }),
-        );
-      } catch (error) {
-        log.error("Failed to remember the download for the language:", error);
-      }
-    },
+    (request: PendingLanguage, download: NonNullable<PendingLanguage["download"]>) =>
+      (inSaveQueue ?? ((queued: () => Promise<boolean>) => queued()))(() =>
+        invoke<boolean>("switch_when_downloaded", { engine: download.engine, model: download.model, id: request.id }),
+      ),
     [inSaveQueue],
   );
 
   /** Puts the replaced model back; a reason in the user's words when it can't. */
-  const undoEngineSwitch = useCallback(async (): Promise<string | null> => {
-    try {
-      await runAndAdopt(
-        () => invoke<EngineSwitch>("undo_engine_switch"),
-        (change) => ({
-          speech_language: change.from_language,
-          current_model: change.from.model,
-          current_model_engine: change.from.engine,
-        }),
-      );
-      return null;
-    } catch (error) {
-      log.error("Failed to undo the model switch:", error);
-      return typeof error === "string" ? error : "Could not undo the model switch.";
-    }
-  }, [runAndAdopt]);
+  const undoEngineSwitch = useCallback(() => runAndAdopt(
+    () => invoke<UndoOutcome>("undo_engine_switch"),
+    (result) => result.status === "restored" ? {
+      speech_language: result.change.from_language,
+      current_model: result.change.from.model,
+      current_model_engine: result.change.from.engine,
+    } : {},
+  ), [runAndAdopt]);
 
   return {
     settings,

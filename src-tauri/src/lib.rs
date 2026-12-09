@@ -1357,6 +1357,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::speech_language::get_language_status,
             commands::engine_switch::set_speech_language,
             commands::engine_switch::get_engine_switch,
+            commands::engine_switch::get_pending_language,
+            commands::engine_switch::get_model_recommendation,
             commands::engine_switch::dismiss_engine_switch,
             commands::engine_switch::undo_engine_switch,
             commands::engine_switch::switch_when_downloaded,

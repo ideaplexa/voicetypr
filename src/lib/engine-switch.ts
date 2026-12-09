@@ -37,7 +37,27 @@ export interface EngineSwitch {
   from: SwitchSource;
   to: SwitchSource;
   reason: RouteReason;
+  after_download?: boolean;
 }
+
+export interface PendingLanguage {
+  id: number;
+  language: string;
+  from_language: string;
+  from: SwitchSource;
+  download: SwitchSource | null;
+  downloading: boolean;
+  progress?: number;
+}
+
+export type LanguageChoice =
+  | { status: "saved"; language: string; change: EngineSwitch | null }
+  | { status: "held"; pending: PendingLanguage }
+  | { status: "superseded" };
+
+export type UndoOutcome =
+  | { status: "restored"; change: EngineSwitch }
+  | { status: "removed" | "changed" };
 
 export interface ReasonContext {
   /** The dictation language, by name. */

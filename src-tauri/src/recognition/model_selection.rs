@@ -439,6 +439,22 @@ pub(crate) async fn route_now(
     route_with(app, language, spoken, &downloaded).await
 }
 
+pub(crate) async fn recommend_for_settings(
+    app: &tauri::AppHandle,
+    language: &str,
+    spoken: &[String],
+) -> Option<super::router::Choice> {
+    let spoken: Vec<&str> = spoken.iter().map(String::as_str).collect();
+    super::router::recommendation(&super::router::Facts {
+        machine: current_machine(app).await,
+        language,
+        spoken: &spoken,
+        downloaded: &Default::default(),
+        cloud_keys: &[],
+        cloud_allowed: false,
+    })
+}
+
 async fn route_with(
     app: &tauri::AppHandle,
     language: &str,

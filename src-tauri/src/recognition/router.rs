@@ -404,9 +404,54 @@ pub fn route(facts: &Facts) -> Route {
     }
 }
 
+pub(crate) fn recommendation(facts: &Facts) -> Option<Choice> {
+    let ranked = route(facts);
+    ranked.best.into_iter().chain(ranked.others).find(|choice| {
+        choice.reason != Reason::TooSlowHere
+            && matches!(choice.engine, "whisper" | "parakeet")
+            && facts
+                .spoken
+                .iter()
+                .all(|language| speaks(choice.engine, choice.model, language))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn t13_each_platform_catalog_has_a_single_model_covering_the_whole_picker() {
+        let all: Vec<_> = crate::whisper::languages::SUPPORTED_LANGUAGES
+            .keys()
+            .copied()
+            .collect();
+        for machine in [
+            Machine::MacAppleSilicon,
+            Machine::MacIntel,
+            Machine::WindowsX64 {
+                gpu: Gpu::Usable,
+                parakeet_cpu: true,
+            },
+        ] {
+            let facts = Facts {
+                machine,
+                language: "en",
+                spoken: &all,
+                downloaded: &BTreeSet::new(),
+                cloud_keys: &[],
+                cloud_allowed: false,
+            };
+            let choice = recommendation(&facts).unwrap_or_else(|| {
+                let catalog = todays_order(machine);
+                let missing: Vec<_> = all.iter().filter(|language| !catalog.iter().any(|(engine, model)| speaks(engine, model, language))).collect();
+                panic!("No single model covers the picker on {machine:?}; uncovered languages: {missing:?}");
+            });
+            assert!(all
+                .iter()
+                .all(|language| speaks(choice.engine, choice.model, language)));
+        }
+    }
 
     fn route_for(machine: Machine, language: &str, downloaded: &[&str], cloud: &[&str]) -> Route {
         route_spoken(machine, language, &[language], downloaded, cloud)

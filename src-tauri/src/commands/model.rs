@@ -284,6 +284,7 @@ pub async fn download_model(
             Ok(target) => target,
             Err(error) => {
                 clear_active_download(&active_downloads, &model_name);
+                super::engine_switch::download_stopped(&app, &model_name);
                 return Err(error);
             }
         };
@@ -326,7 +327,7 @@ pub async fn download_model(
                 logger.log_model_download_progress(&model_name_clone, progress as u8);
             });
 
-            // Progress is already being emitted via events, no need for state storage
+            super::engine_switch::download_progress(&app_handle, &model_name_clone, progress);
 
             if let Err(e) = emit_to_all(
                 &app_handle,
@@ -451,7 +452,7 @@ pub async fn download_model(
                 log::warn!("Failed to emit download-cancelled event: {}", e);
             }
             clear_active_download(&active_downloads, &model_name);
-            super::engine_switch::download_stopped(&model_name);
+            super::engine_switch::download_stopped(&app, &model_name);
             Err(e.clone())
         }
         Ok(_) => {
@@ -502,7 +503,7 @@ pub async fn download_model(
                             log::warn!("Failed to emit download-error event: {}", emit_err);
                         }
                         clear_active_download(&active_downloads, &model_name);
-                        super::engine_switch::download_stopped(&model_name);
+                        super::engine_switch::download_stopped(&app, &model_name);
                         return Err("verification_failed".to_string());
                     }
                 }
@@ -536,7 +537,7 @@ pub async fn download_model(
                             log::warn!("Failed to emit download-error event: {}", emit_err);
                         }
                         clear_active_download(&active_downloads, &model_name);
-                        super::engine_switch::download_stopped(&model_name);
+                        super::engine_switch::download_stopped(&app, &model_name);
                         return Err("verification_failed".to_string());
                     }
                 }
@@ -594,7 +595,7 @@ pub async fn download_model(
             // Progress tracking is event-based, no state cleanup needed
 
             clear_active_download(&active_downloads, &model_name);
-            super::engine_switch::download_stopped(&model_name);
+            super::engine_switch::download_stopped(&app, &model_name);
             Err(e)
         }
     }
@@ -1134,10 +1135,12 @@ pub async fn set_cloud_stt_model(
 
 #[tauri::command]
 pub async fn cancel_download(
+    app: AppHandle,
     model_name: String,
     active_downloads: ActiveDownloadsState<'_>,
 ) -> Result<(), String> {
     log::info!("Cancelling download for model: {}", model_name);
+    super::engine_switch::download_stopped(&app, &model_name);
 
     // Set the cancellation flag
     {

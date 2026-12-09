@@ -1,9 +1,5 @@
 import { LanguageSelection } from "@/components/LanguageSelection";
-import { Button } from "@/components/settings/SettingsButton";
 import { Switch } from "@/components/settings/SettingsSwitch";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import type { LanguageAlternative, LanguageNotice } from "@/lib/language-status";
-import { Languages } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
 import { useSettings } from "@/contexts/SettingsContext";
 import { createLogger } from "@/lib/logger";
@@ -58,21 +54,12 @@ interface ModelOptionsProps {
   engine: SpeechModelEngine;
   modelName: string;
   languageValue: string;
+  activeLanguage: string;
+  spokenLanguages: readonly string[];
   isEnglishOnlyModel: boolean;
-  /** A local model: the select offers every language, even on an English-only model. */
-  offersEveryLanguage?: boolean;
   supportedLanguages?: readonly string[];
   onLanguageChange: (value: string) => void;
-  /** Why the selected source can't honour the language, and the one fix. */
-  languageNotice?: LanguageNotice | null;
-  onUseAlternative?: (alternative: LanguageAlternative) => void;
-  /** Starts the language notice's download; its progress while one runs. */
-  onDownloadForLanguage?: (alternative: LanguageAlternative) => void;
-  languageDownloadProgress?: number | null;
-  /** What the last model switch changed and why, until undone or dismissed. */
-  engineSwitch?: { title: string; description: string; canUndo: boolean } | null;
-  onUndoEngineSwitch?: () => void;
-  onDismissEngineSwitch?: () => void;
+  notice?: ReactNode;
 }
 
 /** Options for the selected model, shown only where the model supports them. */
@@ -80,17 +67,12 @@ export function ModelOptions({
   engine,
   modelName,
   languageValue,
+  activeLanguage,
+  spokenLanguages,
   isEnglishOnlyModel,
-  offersEveryLanguage = false,
   supportedLanguages,
   onLanguageChange,
-  languageNotice,
-  onUseAlternative,
-  onDownloadForLanguage,
-  languageDownloadProgress = null,
-  engineSwitch,
-  onUndoEngineSwitch,
-  onDismissEngineSwitch,
+  notice,
 }: ModelOptionsProps) {
   const { settings, updateSettings } = useSettings();
   const realtime = useRealtimeWords(engine, modelName);
@@ -100,7 +82,7 @@ export function ModelOptions({
   // Deepgram's WebSocket API has no paragraphs parameter/paragraph transcript.
   // Keep the saved batch preference, but don't offer an ineffective stream switch.
   const paragraphsUnavailable = engine === "deepgram" && settings?.transcription_mode === "live_preview";
-  const showFillers = supportsFillerRemoval(languageValue, isEnglishOnlyModel);
+  const showFillers = supportsFillerRemoval(activeLanguage, isEnglishOnlyModel);
 
   const save = (patch: { transcript_paragraphs?: boolean; transcript_remove_fillers?: boolean }) => {
     void updateSettings(patch).catch((error) => {
@@ -112,86 +94,25 @@ export function ModelOptions({
   return (
     <div
       data-testid="model-options"
-      className="col-span-full divide-y divide-sage/15 border-t border-sage/15 pl-7"
+      className="col-span-full pl-7"
     >
-      <OptionRow
-        title="Language"
-        description={
-          isEnglishOnlyModel
-            ? offersEveryLanguage
-              ? "English only. Another language switches the model."
-              : "This model speaks English only."
-            : "What you'll speak with this model"
-        }
-        control={
-          isEnglishOnlyModel && !languageNotice && !offersEveryLanguage ? (
-            <span className="rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground">
-              English only
-            </span>
-          ) : (
+      {notice}
+      <div className="relative divide-y divide-sage/15 border-t border-sage/15 before:absolute before:-left-7 before:top-[-1px] before:w-7 before:border-t before:border-sage/15">
+      {spokenLanguages.length > 1 ? (
+        <OptionRow
+          title="Dictating in"
+          description="The language you're speaking now."
+          control={
             <LanguageSelection
-              className="h-auto w-auto min-w-[100px] rounded-[10px] px-2.5 py-2 text-[13px] leading-[normal]"
+              className="h-auto w-auto min-w-[100px] rounded-[10px] bg-muted/40 px-2.5 py-2 text-[13px] leading-[normal]"
+              label="Dictating in"
               value={languageValue}
               supportedLanguages={supportedLanguages}
+              priorityLanguages={spokenLanguages}
               onValueChange={(value) => void onLanguageChange(value)}
             />
-          )
-        }
-      />
-      {engineSwitch ? (
-        <Alert data-testid="engine-switch-notice" className="my-2.5">
-          <Languages />
-          <AlertTitle>{engineSwitch.title}</AlertTitle>
-          <AlertDescription className="text-muted-foreground">
-            <p>{engineSwitch.description}</p>
-            <span className="mt-2 flex gap-2">
-              {engineSwitch.canUndo ? (
-                <Button variant="outline" size="sm" className="w-fit" onClick={() => onUndoEngineSwitch?.()}>
-                  Undo
-                </Button>
-              ) : null}
-              <Button variant="ghost" size="sm" className="w-fit" onClick={() => onDismissEngineSwitch?.()}>
-                Got it
-              </Button>
-            </span>
-          </AlertDescription>
-        </Alert>
-      ) : null}
-      {languageNotice ? (
-        <Alert data-testid="language-notice" className="my-2.5">
-          <Languages />
-          <AlertTitle>{languageNotice.title}</AlertTitle>
-          <AlertDescription className="text-muted-foreground">
-            <p>{languageNotice.description}</p>
-            {languageNotice.action ? (
-              <Button
-                variant="outline"
-                size="sm"
-                className="mt-2 w-fit"
-                onClick={() => {
-                  if (languageNotice.action) onUseAlternative?.(languageNotice.action.alternative);
-                }}
-              >
-                {languageNotice.action.label}
-              </Button>
-            ) : null}
-            {languageNotice.download ? (
-              <Button
-                variant="outline"
-                size="sm"
-                className="mt-2 w-fit"
-                disabled={languageDownloadProgress !== null}
-                onClick={() => {
-                  if (languageNotice.download) onDownloadForLanguage?.(languageNotice.download.alternative);
-                }}
-              >
-                {languageDownloadProgress !== null
-                  ? `Downloading ${languageNotice.download.alternative.label} · ${Math.round(languageDownloadProgress)}%`
-                  : languageNotice.download.label}
-              </Button>
-            ) : null}
-          </AlertDescription>
-        </Alert>
+          }
+        />
       ) : null}
       {realtime.streams ? (
         <OptionRow
@@ -230,7 +151,7 @@ export function ModelOptions({
           }
         />
       ) : null}
-      {showFillers ? (
+      {showFillers || (polishOn && (engine === "parakeet" || engine === "whisper")) ? (
         <OptionRow
           title="Remove filler words"
           description="um, uh, and repeated words"
@@ -238,7 +159,8 @@ export function ModelOptions({
             <Switch
               id={`${baseId}-fillers`}
               aria-label="Remove filler words"
-              checked={settings?.transcript_remove_fillers ?? false}
+              checked={showFillers && (settings?.transcript_remove_fillers ?? false)}
+              disabled={!showFillers}
               onCheckedChange={(checked) => save({ transcript_remove_fillers: checked })}
             />
           }
@@ -247,6 +169,7 @@ export function ModelOptions({
       {polishOn && (showParagraphs || showFillers) ? (
         <p className="py-2 text-xs text-muted-foreground">Polish already handles this.</p>
       ) : null}
+      </div>
     </div>
   );
 }

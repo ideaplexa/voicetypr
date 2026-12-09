@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ModelsSection } from "../ModelsSection";
 import type { AppSettings, ModelInfo } from "@/types";
-import type { EngineSwitch } from "@/lib/engine-switch";
+import type { EngineSwitch, LanguageChoice, PendingLanguage } from "@/lib/engine-switch";
 import type { LanguageStatus } from "@/lib/language-status";
 
 const mocks = vi.hoisted(() => ({
@@ -16,8 +16,9 @@ const mocks = vi.hoisted(() => ({
 
 let mockSettings: AppSettings;
 let pendingSwitch: EngineSwitch | null;
-let undoError: string | null;
+let undoOutcome: "removed" | "changed" | null;
 let languageStatus: LanguageStatus | null;
+let pendingLanguage: PendingLanguage | null;
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (cmd: string, args?: Record<string, unknown>) => mocks.invoke(cmd, args),
@@ -100,8 +101,9 @@ describe("ModelsSection: a language the selected model can't do", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     pendingSwitch = null;
-    undoError = null;
+    undoOutcome = null;
     languageStatus = null;
+    pendingLanguage = null;
     mockSettings = {
       hotkey: "CommandOrControl+Shift+Space",
       current_model: v2.name,
@@ -117,11 +119,15 @@ describe("ModelsSection: a language the selected model can't do", () => {
           return pendingSwitch;
         case "set_speech_language":
           pendingSwitch = toV3;
-          return toV3;
+          return { status: "saved", language: "de", change: toV3 };
         case "undo_engine_switch":
-          if (undoError) throw undoError;
+          if (undoOutcome) return { status: undoOutcome };
           pendingSwitch = null;
-          return toV3;
+          return { status: "restored", change: toV3 };
+        case "get_pending_language":
+          return pendingLanguage;
+        case "switch_when_downloaded":
+          return true;
         case "get_language_status":
           return languageStatus;
         case "get_active_stream_capabilities":
@@ -139,9 +145,8 @@ describe("ModelsSection: a language the selected model can't do", () => {
     const picker = await screen.findByTestId("language-selection");
     expect(picker).toHaveTextContent("every language");
     expect(screen.queryByText("English only")).not.toBeInTheDocument();
-    expect(screen.getByText("English only. Another language switches the model.")).toBeInTheDocument();
-    // The list's subtitle follows the model's languages.
-    expect(screen.getByText(/^English only · /)).toBeInTheDocument();
+    expect(screen.getByText("The language you're speaking now.")).toBeInTheDocument();
+    expect(screen.getByText(/^English · /)).toBeInTheDocument();
     await userEvent.click(picker);
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("set_speech_language", { language: "de" }));
     expect(mocks.updateSettings).not.toHaveBeenCalledWith({ speech_language: "de" });
@@ -152,13 +157,14 @@ describe("ModelsSection: a language the selected model can't do", () => {
     });
     // No engine-switched event arrives in this test: the command's own answer is enough.
     view.rerender(section(v3));
-    expect(await screen.findByText("Switched to Parakeet V3 for German")).toBeInTheDocument();
+    expect(await screen.findByText("Switched to Parakeet V3")).toBeInTheDocument();
   });
 
   it("says what was switched and why, and Undo puts back the model and the language", async () => {
     pendingSwitch = toV3;
+    mockSettings = { ...mockSettings, speech_language: "de" };
     renderOn(v3);
-    expect(await screen.findByText("Switched to Parakeet V3 for German")).toBeInTheDocument();
+    expect(await screen.findByText("Switched to Parakeet V3")).toBeInTheDocument();
     expect(
       screen.getByText("Parakeet V2 can't transcribe German. Parakeet V3 is as accurate as any model for German, and faster."),
     ).toBeInTheDocument();
@@ -173,9 +179,9 @@ describe("ModelsSection: a language the selected model can't do", () => {
   });
 
   it("keeps a model the user picks while the switch is in flight", async () => {
-    let answer: (value: EngineSwitch) => void = () => {};
+    let answer: (value: LanguageChoice) => void = () => {};
     mocks.invoke.mockImplementation(async (cmd) => {
-      if (cmd === "set_speech_language") return new Promise<EngineSwitch>((resolve) => (answer = resolve));
+      if (cmd === "set_speech_language") return new Promise<LanguageChoice>((resolve) => (answer = resolve));
       return cmd === "list_remote_servers" ? [] : null;
     });
     const view = renderOn(v2);
@@ -184,7 +190,7 @@ describe("ModelsSection: a language the selected model can't do", () => {
     // Same engine, other model: the pair stays the user's, never their model with the switch's engine.
     mockSettings = { ...mockSettings, current_model: "parakeet-unified-640ms" };
     view.rerender(section(v2));
-    answer({ ...toV3, to: { engine: "whisper", model: "large-v3", label: "Large v3" } });
+    answer({ status: "saved", language: "de", change: { ...toV3, to: { engine: "whisper", model: "large-v3", label: "Large v3" } } });
     await waitFor(() => expect(mocks.adoptSaved).toHaveBeenCalledWith({ speech_language: "de" }));
     expect(mockSettings.current_model).toBe("parakeet-unified-640ms");
     expect(mockSettings.current_model_engine).toBe("parakeet");
@@ -192,11 +198,12 @@ describe("ModelsSection: a language the selected model can't do", () => {
 
   it("says why Undo can't go back, until the user has seen it", async () => {
     pendingSwitch = toV3;
-    undoError = "Parakeet V2 is no longer downloaded. Download it in the list to go back.";
+    mockSettings = { ...mockSettings, speech_language: "de" };
+    undoOutcome = "changed";
     renderOn(v3);
     await userEvent.click(await screen.findByRole("button", { name: "Undo" }));
-    expect(await screen.findByText("Couldn't go back")).toBeInTheDocument();
-    expect(screen.getByText(undoError)).toBeInTheDocument();
+    expect(await screen.findByText("Couldn't go back to Parakeet V2")).toBeInTheDocument();
+    expect(screen.getByText("You picked another model since. Parakeet V3 stays in use.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Got it" }));
     expect(screen.queryByTestId("engine-switch-notice")).not.toBeInTheDocument();
@@ -212,26 +219,21 @@ describe("ModelsSection: a language the selected model can't do", () => {
 
   it("offers the router's pick for a language nothing here can do, asks for the switch before downloading, and shows progress", async () => {
     const turbo = { engine: "whisper" as const, model: "large-v3-turbo", label: "Large v3 Turbo" };
-    mockSettings = { ...mockSettings, speech_language: "ja" };
-    languageStatus = {
-      resolution: { status: "unsupported", requested: "ja", used: "en" },
-      alternative: null,
-      supported: ["en", "de"],
-      source_label: "Parakeet V3",
-      download: turbo,
-      no_local_model: false,
-    };
+    pendingLanguage = { id: 1, language: "ja", from_language: "en", from: toV3.to, download: turbo, downloading: false };
     const view = renderOn(v3);
-    expect(await screen.findByText("Parakeet V3 can't transcribe Japanese")).toBeInTheDocument();
-    expect(screen.getByText("It writes English instead. Large v3 Turbo can transcribe Japanese.")).toBeInTheDocument();
+    expect(await screen.findByText(/^No model on this (Mac|PC) can transcribe Japanese$/)).toBeInTheDocument();
+    expect(screen.getByText("Parakeet V3 can't. Large v3 Turbo can.")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Download Large v3 Turbo" }));
     await waitFor(() => expect(onDownload).toHaveBeenCalledWith("large-v3-turbo"));
     const asked = mocks.invoke.mock.calls.findIndex(([cmd]) => cmd === "switch_when_downloaded");
-    expect(mocks.invoke.mock.calls[asked]).toEqual(["switch_when_downloaded", { engine: "whisper", model: "large-v3-turbo" }]);
+    expect(mocks.invoke.mock.calls[asked]).toEqual(["switch_when_downloaded", { engine: "whisper", model: "large-v3-turbo", id: 1 }]);
     // Asked before the download starts, so a fast download can't finish first.
     expect(mocks.invoke.mock.invocationCallOrder[asked]).toBeLessThan(onDownload.mock.invocationCallOrder[0]);
-    view.rerender(section(v3, { "large-v3-turbo": 42 }));
-    expect(screen.getByRole("button", { name: "Downloading Large v3 Turbo · 42%" })).toBeDisabled();
+    view.unmount();
+    pendingLanguage = { ...pendingLanguage, downloading: true };
+    render(section(v3, { "large-v3-turbo": 42 }));
+    expect(await screen.findByText("Downloading Large v3 Turbo for Japanese · 42%")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cancel download" })).toBeEnabled();
   });
 
   it("says so when Voicetypr has no model here for the language, with nothing to press", async () => {
