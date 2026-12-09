@@ -680,6 +680,14 @@ impl Model {
         }
     }
 
+    #[cfg(feature = "affine-bench")]
+    pub fn benchmark_worker_affinity(&self) -> &[usize] {
+        let Handle::Model(model) = (unsafe { self.owned.0.as_ref() }) else {
+            return &[];
+        };
+        model.graph.benchmark_worker_affinity()
+    }
+
     pub fn backend(&self) -> Backend {
         self.backend
     }

@@ -5,6 +5,10 @@ use super::{
 use rayon::prelude::*;
 use std::{cell::RefCell, mem::size_of, thread};
 
+#[cfg(windows)]
+#[path = "worker_affinity.rs"]
+mod worker_affinity;
+
 const AFFINE_TILE: usize = matmul::affine::TILE_M;
 const GEMM_TILE: usize = matmul::fast::TILE_M;
 const QUERY_TILE: usize = super::fast_attention::QUERY_TILE;
@@ -124,10 +128,29 @@ impl std::ops::DerefMut for Aligned {
 pub(super) struct Pool {
     inner: Option<rayon::ThreadPool>,
     workers: Vec<thread::JoinHandle<()>>,
+    masks: Vec<usize>,
 }
 
 impl Pool {
     pub(super) fn new(count: u32) -> Result<Self, Error> {
+        #[cfg(windows)]
+        if let Some(selected) = worker_affinity::physical_masks(count as usize) {
+            let mut pinned = Self::build(count)?;
+            let masks = pinned
+                .inner
+                .as_ref()
+                .ok_or(Error::Limit)?
+                .broadcast(|worker| worker_affinity::pin(selected[worker.index()]));
+            if masks.iter().copied().eq(selected.iter().copied().map(Some)) {
+                pinned.masks = selected;
+                return Ok(pinned);
+            }
+            drop(pinned);
+        }
+        Self::build(count)
+    }
+
+    fn build(count: u32) -> Result<Self, Error> {
         if !crate::math::environment_supported() {
             return Err(Error::Numerical);
         }
@@ -147,6 +170,7 @@ impl Pool {
         let this = Self {
             inner: built.ok(),
             workers,
+            masks: Vec::new(),
         };
         let pool = this.inner.as_ref().ok_or(Error::Limit)?;
         if !pool
@@ -157,6 +181,10 @@ impl Pool {
             return Err(Error::Numerical);
         }
         Ok(this)
+    }
+
+    pub(super) fn affinity_masks(&self) -> &[usize] {
+        &self.masks
     }
 
     pub(super) fn install<T: Send>(&self, f: impl FnOnce() -> T + Send) -> T {
@@ -204,11 +232,7 @@ pub(super) fn layer(
     };
     let mut x = Aligned::overwritten(input.data.len());
     x.as_mut().copy_from_slice(&input.data);
-    let y = team.ffn(
-        "feed_forward1",
-        &team.norm("norm_feed_forward1", x.as_slice())?,
-    )?;
-    residual(x.as_mut(), y.as_slice(), 0.5)?;
+    team.ffn_residual("feed_forward1", "norm_feed_forward1", x.as_mut())?;
     let y = team.attention(
         &team.norm("norm_self_att", x.as_slice())?,
         input.valid_frames,
@@ -221,11 +245,7 @@ pub(super) fn layer(
         input.valid_frames,
     )?;
     residual(x.as_mut(), y.as_slice(), 1.0)?;
-    let y = team.ffn(
-        "feed_forward2",
-        &team.norm("norm_feed_forward2", x.as_slice())?,
-    )?;
-    residual(x.as_mut(), y.as_slice(), 0.5)?;
+    team.ffn_residual("feed_forward2", "norm_feed_forward2", x.as_mut())?;
     Ok(team.norm("norm_out", x.as_slice())?.into_vec())
 }
 
@@ -568,6 +588,93 @@ impl Team<'_> {
         self.project(&format!("{name}.linear2"), hidden.as_slice(), None)
     }
 
+    fn ffn_residual(&self, name: &str, norm: &str, x: &mut [f32]) -> Result<(), Error> {
+        #[cfg(target_arch = "x86_64")]
+        if let Some(fixture) = &self.model.affine_fixture {
+            let [up_name, down_name] =
+                ["linear1", "linear2"].map(|p| format!("{}.{name}.{p}", self.prefix));
+            let quantized = [&up_name, &down_name].into_iter().all(|n| {
+                self.model
+                    .weights
+                    .tensor(&format!("{n}.weight"))
+                    .is_ok_and(|t| matches!(&t.data, TensorData::RowQ8(_)))
+            });
+            if quantized {
+                let up = fixture.weight(&up_name).ok_or(Error::Weights)?;
+                let down = fixture.weight(&down_name).ok_or(Error::Weights)?;
+                return Self::ffn_affine_residual(
+                    &self.fast,
+                    self.model.options.backend,
+                    (self.get(norm, "weight")?, self.get(norm, "bias")?),
+                    x,
+                    &up,
+                    &down,
+                );
+            }
+        }
+        let y = self.ffn(name, self.norm(norm, x)?.as_slice())?;
+        residual(x, y.as_slice(), 0.5)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn ffn_affine_residual(
+        fast: &ops::fast::FastOps,
+        backend: matmul::Backend,
+        (gamma, beta): (&[f32], &[f32]),
+        x: &mut [f32],
+        up: &matmul::affine::AffineWeights,
+        down: &matmul::affine::AffineWeights,
+    ) -> Result<(), Error> {
+        use matmul::affine::{
+            linear_affine_widened, params_from_extrema, quantize_fixed_chunk, shared_extrema,
+        };
+        let hidden = up.rows();
+        if x.is_empty()
+            || !x.len().is_multiple_of(WIDTH)
+            || up.cols() != WIDTH
+            || down.cols() != hidden
+            || down.rows() != WIDTH
+        {
+            return Err(Error::Shape);
+        }
+        let mut normalized = Aligned::overwritten(x.len());
+        let width_stride = AFFINE_TILE * WIDTH;
+        let input_range = normalized
+            .as_mut()
+            .par_chunks_mut(width_stride)
+            .zip(x.par_chunks(width_stride))
+            .map(|(out, x)| {
+                fast.layer_norm_into(x, WIDTH, gamma, beta, 1e-5, out)?;
+                Ok::<_, Error>(shared_extrema(out)?)
+            })
+            .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))?;
+        let input_params = params_from_extrema(input_range.0, input_range.1)?;
+        let mut intermediate = Aligned::overwritten(x.len() / WIDTH * hidden);
+        let hidden_range = intermediate
+            .as_mut()
+            .par_chunks_mut(AFFINE_TILE * hidden)
+            .zip(normalized.as_slice().par_chunks(width_stride))
+            .map(|(out, input)| {
+                let q = quantize_fixed_chunk(input, WIDTH, input_params)?;
+                linear_affine_widened(&q, up, 0..input.len() / WIDTH, None, out, backend)?;
+                fast.silu_in_place(out);
+                Ok::<_, Error>(shared_extrema(out)?)
+            })
+            .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))?;
+        let hidden_params = params_from_extrema(hidden_range.0, hidden_range.1)?;
+        x.par_chunks_mut(width_stride)
+            .zip(intermediate.as_slice().par_chunks(AFFINE_TILE * hidden))
+            .try_for_each_init(
+                || vec![0.0; width_stride],
+                |scratch, (dst, input)| {
+                    let q = quantize_fixed_chunk(input, hidden, hidden_params)?;
+                    let scratch = &mut scratch[..dst.len()];
+                    linear_affine_widened(&q, down, 0..dst.len() / WIDTH, None, scratch, backend)?;
+                    add_scaled(dst, scratch, 0.5)
+                },
+            )
+    }
+
     fn silu(&self, input: &mut [f32]) {
         let stride = row_block(input.len() / WIDTH, 4) * WIDTH;
         input
@@ -723,6 +830,88 @@ mod lifecycle_tests {
 #[cfg(all(test, target_arch = "x86_64"))]
 mod exact_team_tests {
     use super::*;
+
+    #[test]
+    fn fused_affine_ffn_preserves_residual_bits_on_tails_and_worker_counts() {
+        use matmul::affine::{linear_affine_widened, quantize_shared_chunks, AffineWeights};
+        let Some(fast) = ops::fast::FastOps::new() else {
+            return;
+        };
+        let backend = matmul::Backend::Avx2;
+        let hidden = 80;
+        let weights = |n, k| {
+            let raw: Vec<_> = (0..n * k).map(|i| (i * 131 + i / k * 5) as u8).collect();
+            let scales: Vec<_> = (0..n).map(|i| (1 + i % 7) as f32 * 0.0007).collect();
+            let zp: Vec<_> = (0..n).map(|i| (i * 19) as u8).collect();
+            AffineWeights::pack(&raw, &scales, &zp, k).unwrap()
+        };
+        let up = weights(hidden, WIDTH);
+        let down = weights(WIDTH, hidden);
+        let beta = data(WIDTH, 13);
+        for workers in [2, 4, 8] {
+            let pool = Pool::new(workers).unwrap();
+            pool.install(|| {
+                for (frames, gain) in [(1, 1.0), (6, 1.0), (13, 1.0), (19, 17.0)] {
+                    let mut source = data(frames * WIDTH, 19);
+                    source[..WIDTH].fill(-0.0);
+                    if frames > 6 {
+                        source[WIDTH * 6] = 100.0;
+                        source[WIDTH * 5] = -100.0;
+                    }
+                    let gamma = vec![gain; WIDTH];
+                    let mut actual = source.clone();
+                    let norm = fast
+                        .layer_norm(&source, WIDTH, &gamma, &beta, 1e-5)
+                        .unwrap();
+                    let (mut h, mut y) = (vec![0.0; frames * hidden], vec![0.0; frames * WIDTH]);
+                    let project = |input: &[f32], k, w: &AffineWeights, dst: &mut [f32]| {
+                        let packed =
+                            quantize_shared_chunks(input, frames, k, AFFINE_TILE, backend).unwrap();
+                        for (a, out) in packed.iter().zip(dst.chunks_mut(AFFINE_TILE * w.rows())) {
+                            linear_affine_widened(
+                                a,
+                                w,
+                                0..out.len() / w.rows(),
+                                None,
+                                out,
+                                backend,
+                            )
+                            .unwrap();
+                        }
+                    };
+                    project(&norm, WIDTH, &up, &mut h);
+                    fast.silu_in_place(&mut h);
+                    project(&h, hidden, &down, &mut y);
+                    add_scaled(&mut source, &y, 0.5).unwrap();
+                    Team::ffn_affine_residual(
+                        &fast,
+                        backend,
+                        (&gamma, &beta),
+                        &mut actual,
+                        &up,
+                        &down,
+                    )
+                    .unwrap();
+                    assert!(source
+                        .iter()
+                        .zip(actual)
+                        .all(|(a, b)| a.to_bits() == b.to_bits()));
+                }
+                let mut invalid = vec![f32::NAN; WIDTH];
+                let gamma = vec![1.0; WIDTH];
+                assert!(Team::ffn_affine_residual(
+                    &fast,
+                    backend,
+                    (&gamma, &beta),
+                    &mut invalid,
+                    &up,
+                    &down
+                )
+                .is_err());
+                assert!(invalid.iter().all(|v| v.is_nan()));
+            });
+        }
+    }
 
     fn data(len: usize, seed: u32) -> Vec<f32> {
         let mut state = seed;

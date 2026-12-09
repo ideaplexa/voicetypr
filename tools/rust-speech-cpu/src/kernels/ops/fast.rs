@@ -432,6 +432,25 @@ mod tests {
                 .all(|(a, b)| a.to_bits() == b.to_bits()));
         }
     }
+
+    #[cfg(all(feature = "affine-bench", target_arch = "x86_64"))]
+    #[test]
+    fn layer_norm_into_overwrites_all_rows_with_identical_bits() {
+        let Some(fast) = FastOps::new() else { return };
+        let input = data(7 * 1024, 832);
+        let beta = data(1024, 438);
+        let mut output = vec![f32::NAN; input.len()];
+        for g in [1.0, 17.0] {
+            let gamma = vec![g; 1024];
+            let values = fast.layer_norm(&input, 1024, &gamma, &beta, 1e-5).unwrap();
+            fast.layer_norm_into(&input, 1024, &gamma, &beta, 1e-5, &mut output)
+                .unwrap();
+            assert!(output
+                .iter()
+                .zip(values)
+                .all(|(a, b)| a.to_bits() == b.to_bits()));
+        }
+    }
 }
 
 impl FastOps {
@@ -529,6 +548,31 @@ impl FastOps {
             }
         }
         super::layer_norm(input, channels, gamma, beta, epsilon)
+    }
+
+    #[cfg(all(feature = "affine-bench", target_arch = "x86_64"))]
+    pub(crate) fn layer_norm_into(
+        &self,
+        input: &[f32],
+        channels: usize,
+        gamma: &[f32],
+        beta: &[f32],
+        epsilon: f32,
+        result: &mut [f32],
+    ) -> Result<(), Error> {
+        super::length(result, input.len())?;
+        rows(input, channels)?;
+        super::affine(gamma, channels)?;
+        super::affine(beta, channels)?;
+        if !unsafe { x86::all_le::<true>(input, f32::MAX) } {
+            return Err(Error::InvalidValue);
+        }
+        super::epsilon_valid(epsilon)?;
+        if channels <= 4096 && unsafe { x86::all_le::<true>(gamma, 16.0) } {
+            return unsafe { x86::layer_norm(input, channels, gamma, beta, epsilon, result) };
+        }
+        result.copy_from_slice(&super::layer_norm(input, channels, gamma, beta, epsilon)?);
+        Ok(())
     }
 }
 

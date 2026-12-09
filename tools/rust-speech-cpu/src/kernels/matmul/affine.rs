@@ -285,7 +285,7 @@ unsafe fn extrema_x86<const CHECK_FINITE: bool>(input: &[f32]) -> Result<(f32, f
     Ok((lower, upper))
 }
 
-fn params_from_extrema(lower: f32, upper: f32) -> Result<(f32, i32), Error> {
+pub(crate) fn params_from_extrema(lower: f32, upper: f32) -> Result<(f32, i32), Error> {
     let scale = if lower == upper {
         1.0
     } else {
@@ -333,6 +333,30 @@ pub(crate) fn quantize_shared_chunks(
     #[cfg(not(target_arch = "x86_64"))]
     let _ = backend;
     Err(Error::UnsupportedBackend)
+}
+
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn shared_extrema(input: &[f32]) -> Result<(f32, f32), Error> {
+    if !std::is_x86_feature_detected!("avx2") {
+        return Err(Error::UnsupportedBackend);
+    }
+    unsafe { extrema_x86::<true>(input) }
+}
+
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn quantize_fixed_chunk(
+    input: &[f32],
+    k: usize,
+    params: (f32, i32),
+) -> Result<AffineActivations, Error> {
+    validate_k(k)?;
+    if !std::is_x86_feature_detected!("avx2") {
+        return Err(Error::UnsupportedBackend);
+    }
+    if input.is_empty() || input.len() > TILE_M * k || !input.len().is_multiple_of(k) {
+        return Err(Error::Shape);
+    }
+    unsafe { pack_x86(input, input.len() / k, k, Some(params)) }
 }
 
 fn panel_pair(row: usize, k_pair: usize, rows: usize, pairs: usize) -> usize {

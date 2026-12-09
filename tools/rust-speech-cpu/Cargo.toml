@@ -18,7 +18,7 @@ required-features = ["host"]
 [features]
 default = []
 host = ["dep:hound", "dep:serde", "dep:serde_json", "dep:windows-sys"]
-affine-bench = ["host", "dep:rayon"]
+affine-bench = ["host", "dep:rayon", "windows-sys/Win32_System_SystemInformation", "windows-sys/Win32_System_Threading"]
 
 [dependencies]
 prost = "=0.14.3"

@@ -304,6 +304,13 @@ impl Model {
     }
 
     #[cfg(feature = "affine-bench")]
+    pub(crate) fn benchmark_worker_affinity(&self) -> &[usize] {
+        self.layer_pool
+            .as_ref()
+            .map_or(&[], layer_team::Pool::affinity_masks)
+    }
+
+    #[cfg(feature = "affine-bench")]
     fn affine_applies(&self, name: &str) -> bool {
         self.affine_fixture.is_some()
             && (!self.layer17_policy || name.starts_with("encoder.layers."))
