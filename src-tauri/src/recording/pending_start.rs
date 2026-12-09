@@ -208,7 +208,7 @@ impl StartRequests {
 
     /// Runs `work` under the publication lock, so it never lands between a
     /// `with_active` publication's checks and its effects.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", test))]
     pub(crate) fn serialized<T>(&self, work: impl FnOnce() -> T) -> T {
         let _requests = self.0.lock().unwrap_or_else(|e| e.into_inner());
         work()

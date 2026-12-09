@@ -174,4 +174,29 @@ mod tests {
         assert!(pinned.get());
         assert_eq!(crate::recording::queue::hint(generation), Some(slack()));
     }
+
+    #[test]
+    fn secure_input_s_clear_never_lands_between_the_check_and_the_pin() {
+        let _lifecycle = crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (state, generation) = starting_take();
+        std::thread::scope(|scope| {
+            let published = publish(
+                &state,
+                generation,
+                slack(),
+                || {
+                    // Secure Input's callback runs right after the check.
+                    scope.spawn(|| crate::recording::secure_input::withdraw_start_app(&state));
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    false
+                },
+                |_| {},
+            );
+            assert!(published);
+        });
+        assert_eq!(crate::recording::queue::hint(generation), None);
+        assert!(!crate::insertion::send::has_start_app(generation));
+    }
 }

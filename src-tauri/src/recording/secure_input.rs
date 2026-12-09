@@ -159,17 +159,23 @@ pub(crate) fn post_roll(
     requested
 }
 
+/// Secure Input came on: the current take forgets its start app, and with it
+/// its Enter. Under the publication lock, so a start worker that already passed
+/// its Secure Input check either pinned before this or sees Secure Input on
+/// when it pins (`context_capture::hint`).
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn withdraw_start_app(app_state: &crate::AppState) {
+    app_state
+        .pending_start
+        .serialized(|| app_state.take_recording_app_context());
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn changed(app: &tauri::AppHandle, state: keytrigger::SecureInputState) {
     let app_state = app.state::<crate::AppState>();
     let held = clear_holds(&app_state);
     if state.enabled {
-        // Under the publication lock: a start worker that already passed its
-        // Secure Input check either published before this clear or sees
-        // Secure Input on when it publishes (`context_capture::hint`).
-        app_state
-            .pending_start
-            .serialized(|| app_state.take_recording_app_context());
+        withdraw_start_app(&app_state);
     }
     let generation = crate::commands::audio::current_recording_generation();
     if interrupt_capture(&app_state, generation, state.enabled, held) {
