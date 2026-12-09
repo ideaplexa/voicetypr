@@ -58,6 +58,13 @@ export const MODEL_CREDITS: readonly ModelCredit[] = [
     licenceUrl: "https://github.com/openai/whisper/blob/main/LICENSE",
     sourceUrl: "https://huggingface.co/ggerganov/whisper.cpp",
   },
+  {
+    models: "Whisper Small (Multilingual for Windows)",
+    maker: "OpenAI, in whisper.cpp's format",
+    licence: "MIT",
+    licenceUrl: "https://github.com/openai/whisper/blob/main/LICENSE",
+    sourceUrl: "https://huggingface.co/ggerganov/whisper.cpp/blob/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin",
+  },
 ];
 
 export const MODEL_CREDITS_CHANGES =

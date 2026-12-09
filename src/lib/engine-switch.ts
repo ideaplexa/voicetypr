@@ -19,6 +19,7 @@ export const ROUTE_REASONS = [
   "more_accurate_on_short_takes",
   "already_downloaded",
   "too_slow_here",
+  "not_recommended_for_accuracy",
   "alternative",
 ] as const;
 export type RouteReason = (typeof ROUTE_REASONS)[number];
@@ -82,6 +83,7 @@ const PREDICATES: Record<RouteReason, (context: ReasonContext) => string> = {
   more_accurate_on_short_takes: () => "is more accurate on short takes, can drop parts of long ones",
   already_downloaded: ({ machine }) => `is already on this ${machine}, ready to use`,
   too_slow_here: ({ machine }) => `is too slow on this ${machine}`,
+  not_recommended_for_accuracy: ({ language }) => `is not recommended for ${language} based on accuracy`,
   alternative: ({ language }) => `can transcribe ${language}`,
 };
 

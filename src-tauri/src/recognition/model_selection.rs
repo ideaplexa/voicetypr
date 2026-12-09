@@ -330,7 +330,7 @@ async fn pick_best_whisper_model(
     let mut downloaded: Vec<_> = manager
         .get_models_status()
         .into_iter()
-        .filter(|(_, info)| info.downloaded)
+        .filter(|(name, info)| info.downloaded && name != whisper::manager::MULTILINGUAL_SMALL)
         .collect();
     if should_prefer_cpu_whisper_models(app).await {
         downloaded.sort_by(|a, b| {

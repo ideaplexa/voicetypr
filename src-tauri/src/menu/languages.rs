@@ -28,6 +28,11 @@ fn codes(model: &str, engine: &str, cloud_model: Option<&str>) -> Vec<&'static s
         crate::whisper::languages::SUPPORTED_LANGUAGES
             .keys()
             .copied()
+            .filter(|&code| {
+                !(engine == "whisper"
+                    && model == crate::whisper::manager::MULTILINGUAL_SMALL
+                    && code == "yue")
+            })
             .collect()
     }
 }
