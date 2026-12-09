@@ -63,6 +63,16 @@ impl FastAttention {
             match self.unsupported {}
         }
     }
+
+    pub(super) fn av_local(&self, probabilities: &[f32], head: usize, context: &mut [f32]) {
+        #[cfg(target_arch = "x86_64")]
+        self.packed.av_local(probabilities, head, context);
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            let _ = (probabilities, head, context);
+            match self.unsupported {}
+        }
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -217,14 +227,25 @@ mod x86 {
 
         pub(super) fn av(&self, probabilities: &[f32], t: usize, head: usize, context: &mut [f32]) {
             let rows = self.rows(t, head);
-            assert_eq!(probabilities.len(), rows * self.frames);
             assert_eq!(context.len(), self.frames * WIDTH);
+            self.av_local(
+                probabilities,
+                head,
+                &mut context[t * WIDTH..(t + rows) * WIDTH],
+            );
+        }
+
+        pub(super) fn av_local(&self, probabilities: &[f32], head: usize, context: &mut [f32]) {
+            let rows = context.len() / WIDTH;
+            assert!(head < HEADS && (1..=QUERY_TILE).contains(&rows));
+            assert_eq!(context.len(), rows * WIDTH);
+            assert_eq!(probabilities.len(), rows * self.frames);
             unsafe {
                 match rows {
-                    4 => self.av_tile::<4>(probabilities, t, head, context),
-                    3 => self.av_tile::<3>(probabilities, t, head, context),
-                    2 => self.av_tile::<2>(probabilities, t, head, context),
-                    1 => self.av_tile::<1>(probabilities, t, head, context),
+                    4 => self.av_tile::<4>(probabilities, head, context),
+                    3 => self.av_tile::<3>(probabilities, head, context),
+                    2 => self.av_tile::<2>(probabilities, head, context),
+                    1 => self.av_tile::<1>(probabilities, head, context),
                     _ => unreachable!(),
                 }
             }
@@ -234,7 +255,6 @@ mod x86 {
         unsafe fn av_tile<const ROWS: usize>(
             &self,
             probabilities: &[f32],
-            t: usize,
             head: usize,
             context: &mut [f32],
         ) {
@@ -250,7 +270,7 @@ mod x86 {
                 let rhs = self.v.as_ptr().add((start + d) * self.valid);
                 let panel = multiply::<ROWS>(lhs, rhs, self.valid);
                 for (r, row) in panel.into_iter().enumerate().take(ROWS) {
-                    let dest = context.as_mut_ptr().add((t + r) * WIDTH + start + d);
+                    let dest = context.as_mut_ptr().add(r * WIDTH + start + d);
                     _mm256_storeu_ps(dest, row[0]);
                     _mm256_storeu_ps(dest.add(8), row[1]);
                 }

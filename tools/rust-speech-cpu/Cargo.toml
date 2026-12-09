@@ -18,7 +18,7 @@ required-features = ["host"]
 [features]
 default = []
 host = ["dep:hound", "dep:serde", "dep:serde_json", "dep:windows-sys"]
-affine-bench = ["host"]
+affine-bench = ["host", "dep:rayon"]
 
 [dependencies]
 prost = "=0.14.3"
@@ -26,6 +26,7 @@ libm = { version = "=0.2.16", default-features = false, features = ["force-soft-
 hound = { version = "3.5.1", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
+rayon = { version = "=1.12.0", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem"] }

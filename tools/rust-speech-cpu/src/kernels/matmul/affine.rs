@@ -164,24 +164,39 @@ unsafe fn quantize_x86(
     k: usize,
     per_frame: bool,
 ) -> Result<AffineActivations, Error> {
-    use std::arch::x86_64::*;
     if per_frame {
         finite(input)?;
     }
+    let shared = if per_frame {
+        None
+    } else {
+        let (lo, hi) = extrema_x86::<true>(input)?;
+        Some(params_from_extrema(lo, hi)?)
+    };
+    pack_x86(input, rows, k, shared)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn pack_x86(
+    input: &[f32],
+    rows: usize,
+    k: usize,
+    shared: Option<(f32, i32)>,
+) -> Result<AffineActivations, Error> {
+    use std::arch::x86_64::*;
     let pairs = k.div_ceil(2);
     let mut packed = alloc(area(rows, pairs)?, 0u32)?;
     let mut scales = alloc(rows, 0.0)?;
     let mut zero_points = alloc(rows, 0)?;
     let mut sums = alloc(rows, 0)?;
-    let shared = if per_frame {
-        None
-    } else {
-        Some(quant_params_x86::<true>(input)?)
-    };
     for (row, values) in input.chunks_exact(k).enumerate() {
         let (scale, zp) = match shared {
             Some(v) => v,
-            None => quant_params_x86::<false>(values)?,
+            None => {
+                let (lo, hi) = extrema_x86::<false>(values)?;
+                params_from_extrema(lo, hi)?
+            }
         };
         scales[row] = scale;
         zero_points[row] = zp;
@@ -235,7 +250,7 @@ unsafe fn quantize_x86(
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn quant_params_x86<const CHECK_FINITE: bool>(input: &[f32]) -> Result<(f32, i32), Error> {
+unsafe fn extrema_x86<const CHECK_FINITE: bool>(input: &[f32]) -> Result<(f32, f32), Error> {
     use std::arch::x86_64::*;
     let z = _mm256_setzero_ps();
     let mut lo = z;
@@ -267,6 +282,10 @@ unsafe fn quant_params_x86<const CHECK_FINITE: bool>(input: &[f32]) -> Result<(f
         lower = lower.min(v);
         upper = upper.max(v);
     }
+    Ok((lower, upper))
+}
+
+fn params_from_extrema(lower: f32, upper: f32) -> Result<(f32, i32), Error> {
     let scale = if lower == upper {
         1.0
     } else {
@@ -279,6 +298,41 @@ unsafe fn quant_params_x86<const CHECK_FINITE: bool>(input: &[f32]) -> Result<(f
         scale,
         (-lower / scale).clamp(0.0, 255.0).round_ties_even() as i32,
     ))
+}
+
+pub(crate) fn quantize_shared_chunks(
+    input: &[f32],
+    rows: usize,
+    k: usize,
+    chunk_rows: usize,
+    backend: Backend,
+) -> Result<Vec<AffineActivations>, Error> {
+    #[cfg(target_arch = "x86_64")]
+    use rayon::prelude::*;
+    validate_k(k)?;
+    if rows == 0
+        || input.len() != area(rows, k)?
+        || chunk_rows == 0
+        || !chunk_rows.is_multiple_of(TILE_M)
+    {
+        return Err(Error::Shape);
+    }
+    #[cfg(target_arch = "x86_64")]
+    if uses_avx2(backend) {
+        let chunk = area(chunk_rows, k)?;
+        let (lo, hi) = input
+            .par_chunks(chunk)
+            .map(|part| unsafe { extrema_x86::<true>(part) })
+            .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))?;
+        let params = params_from_extrema(lo, hi)?;
+        return input
+            .par_chunks(chunk)
+            .map(|part| unsafe { pack_x86(part, part.len() / k, k, Some(params)) })
+            .collect();
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = backend;
+    Err(Error::UnsupportedBackend)
 }
 
 fn panel_pair(row: usize, k_pair: usize, rows: usize, pairs: usize) -> usize {
@@ -478,6 +532,40 @@ unsafe fn x86_rows<const M: usize>(a: &[u32], w: &[i8], pairs: usize) -> [[i32; 
 #[cfg(test)]
 mod exact_probe {
     use super::*;
+
+    #[test]
+    fn parallel_chunks_keep_one_tensor_range_and_panel_layout() {
+        if !uses_avx2(Backend::Avx2) {
+            return;
+        }
+        let rows = 19;
+        let k = 17;
+        let source: Vec<_> = (0..rows * k)
+            .map(|i| ((i * 13 % 97) as f32 - 51.0) * (1 + i / k) as f32 / 64.0)
+            .collect();
+        let direct = AffineActivations::quantize(&source, rows, k, false, Backend::Avx2).unwrap();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        let parts = pool
+            .install(|| quantize_shared_chunks(&source, rows, k, 6, Backend::Avx2))
+            .unwrap();
+        assert_eq!(parts.len(), 4);
+        for (i, part) in parts.iter().enumerate() {
+            let first = i * 6;
+            let limit = first + part.rows;
+            let pairs = k.div_ceil(2);
+            assert_eq!(part.pairs, direct.pairs[first * pairs..limit * pairs]);
+            assert_eq!(part.sums, direct.sums[first..limit]);
+            assert_eq!(part.zero_points, direct.zero_points[first..limit]);
+            assert!(part
+                .scales
+                .iter()
+                .zip(&direct.scales[first..limit])
+                .all(|(a, b)| a.to_bits() == b.to_bits()));
+        }
+    }
 
     fn activations(bytes: &[u8], rows: usize, k: usize, zero: u8) -> AffineActivations {
         let pairs = k.div_ceil(2);

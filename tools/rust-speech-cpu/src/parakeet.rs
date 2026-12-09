@@ -6,6 +6,9 @@ use std::sync::Arc;
 #[cfg(feature = "affine-bench")]
 #[path = "parakeet/fast_attention.rs"]
 mod fast_attention;
+#[cfg(feature = "affine-bench")]
+#[path = "parakeet/layer_team.rs"]
+mod layer_team;
 
 pub const WIDTH: usize = 1024;
 pub const HIDDEN: usize = 640;
@@ -88,6 +91,10 @@ pub struct Model {
     math_mode: MathMode,
     #[cfg(feature = "affine-bench")]
     layer17_policy: bool,
+    #[cfg(feature = "affine-bench")]
+    layer_pool: Option<rayon::ThreadPool>,
+    #[cfg(feature = "affine-bench")]
+    threads: u32,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -236,6 +243,10 @@ impl Model {
             math_mode: MathMode::Reference,
             #[cfg(feature = "affine-bench")]
             layer17_policy: false,
+            #[cfg(feature = "affine-bench")]
+            layer_pool: None,
+            #[cfg(feature = "affine-bench")]
+            threads: 1,
         })
     }
 
@@ -257,6 +268,18 @@ impl Model {
     pub(crate) fn set_math_mode(&mut self, mode: MathMode) -> Result<(), Error> {
         if mode == MathMode::Fast && !matmul::fast::available(self.options.backend) {
             return Err(Error::UnsupportedBackend);
+        }
+        if self.math_mode != mode && self.threads > 1 {
+            if mode == MathMode::Fast {
+                let pool = layer_team::pool(self.threads)?;
+                self.executor = None;
+                self.layer_pool = Some(pool);
+            } else {
+                let executor =
+                    crate::executor::Executor::new(self.threads).map_err(|_| Error::Limit)?;
+                self.layer_pool = None;
+                self.executor = Some(executor);
+            }
         }
         self.math_mode = mode;
         Ok(())
@@ -286,6 +309,23 @@ impl Model {
     }
 
     pub fn set_threads(&mut self, count: u32) -> Result<(), Error> {
+        #[cfg(feature = "affine-bench")]
+        {
+            if !matches!(count, 1 | 2 | 4 | 8) {
+                return Err(Error::Limit);
+            }
+            if self.fast_math() {
+                self.layer_pool = if count == 1 {
+                    None
+                } else {
+                    Some(layer_team::pool(count)?)
+                };
+                self.executor = None;
+                self.threads = count;
+                return Ok(());
+            }
+            self.threads = count;
+        }
         if count == 1 {
             #[cfg(feature = "host")]
             {
@@ -625,18 +665,24 @@ impl Model {
                         .time
                         .checked_mul(shape.frequency)
                         .ok_or(Error::Shape)?;
-                    let mut out = vec![0.0; x.len()];
-                    match matmul::fast::linear(
-                        &x,
-                        rows,
-                        weights,
-                        256,
-                        256,
-                        Some(bias),
-                        &mut out,
-                        self.options.backend,
-                    ) {
-                        Ok(()) => out,
+                    let result = if let Some(pool) = &self.layer_pool {
+                        pool.install(|| self.team_subsample(&x, shape, weights, bias))
+                    } else {
+                        let mut out = vec![0.0; x.len()];
+                        matmul::fast::linear(
+                            &x,
+                            rows,
+                            weights,
+                            256,
+                            256,
+                            Some(bias),
+                            &mut out,
+                            self.options.backend,
+                        )
+                        .map(|()| out)
+                    };
+                    match result {
+                        Ok(out) => out,
                         Err(matmul::Error::NonFinite) => {
                             ops::conv2d(&x, shape, weights, Some(bias), 256, config)?
                         }
@@ -675,7 +721,7 @@ impl Model {
         features: &[f32],
         frames: usize,
         valid: usize,
-        cancelled: &dyn Fn() -> bool,
+        cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<Encoded, Error> {
         if cancelled() {
             return Err(Error::Cancelled);
@@ -696,7 +742,7 @@ impl Model {
         layer: usize,
         input: &Encoded,
         positions: &[f32],
-        cancelled: &dyn Fn() -> bool,
+        cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<Vec<f32>, Error> {
         if layer >= 24
             || input.frames == 0
@@ -707,6 +753,20 @@ impl Model {
         {
             return Err(Error::Shape);
         }
+        #[cfg(feature = "affine-bench")]
+        if let Some(pool) = &self.layer_pool {
+            return pool.install(|| layer_team::layer(self, layer, input, positions, cancelled));
+        }
+        self.encoder_layer_inner(layer, input, positions, cancelled)
+    }
+
+    fn encoder_layer_inner(
+        &self,
+        layer: usize,
+        input: &Encoded,
+        positions: &[f32],
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Vec<f32>, Error> {
         let prefix = format!("encoder.layers.{layer}");
         let mut x = input.data.clone();
         let y = self.norm(&format!("{prefix}.norm_feed_forward1"), &x)?;
@@ -780,7 +840,7 @@ impl Model {
         frames: usize,
         valid: usize,
         positions: &[f32],
-        cancelled: &dyn Fn() -> bool,
+        cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<Vec<f32>, Error> {
         let name = format!("{prefix}.self_attn");
         #[cfg(feature = "affine-bench")]
@@ -1182,7 +1242,10 @@ impl Session {
         self.samples.extend_from_slice(samples);
         Ok(())
     }
-    pub fn finish(&mut self, cancelled: &dyn Fn() -> bool) -> Result<&DecodeResult, Error> {
+    pub fn finish(
+        &mut self,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<&DecodeResult, Error> {
         if self.status != SessionStatus::Feeding {
             return Err(Error::State);
         }

@@ -120,6 +120,10 @@ mod parakeet {
             math_mode: MathMode::Reference,
             #[cfg(feature = "affine-bench")]
             layer17_policy: false,
+            #[cfg(feature = "affine-bench")]
+            layer_pool: None,
+            #[cfg(feature = "affine-bench")]
+            threads: 1,
             weights: crate::weights::fixture(),
             options: Options {
                 precision: Precision::F32,
