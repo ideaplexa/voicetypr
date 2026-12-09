@@ -8,7 +8,10 @@ import { isMacOS } from "@/lib/platform";
 import { isCloudModel, isLocalModel } from "@/types";
 import { getModelDisplayName, humanizeModelId } from "@/lib/model-display";
 import { resolveCloudModelLabel } from "@/lib/cloudProviders";
-import { Cloud, Laptop, Network } from "lucide-react";
+import { AlertCircle, Cloud, Laptop, Network } from "lucide-react";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/settings/SettingsButton";
+import { getErrorMessage } from "@/utils/error";
 import { useEffect, useRef, useState } from "react";
 import { CloudApiKeyModal } from "./models/CloudProvidersBlock";
 import { CloudModelCard } from "./models/CloudModelCard";
@@ -49,8 +52,9 @@ export function ModelsSection({
   const languageStatus = useLanguageStatus();
   const engineSwitch = useEngineSwitch();
   const [undoProblem, setUndoProblem] = useState<string | null>(null);
+  const [selectProblem, setSelectProblem] = useState<{ model: string; reason: string } | null>(null);
   const cloud = useCloudProviders({
-    onSelect,
+    onSelect: select,
     refreshModels,
     clearActiveRemote: remotes.clearActiveRemote,
   });
@@ -173,9 +177,20 @@ export function ModelsSection({
       }}
     />
   );
-  function selectModel(name: string) {
-    void remotes.clearActiveRemote().then(() => onSelect(name));
+  async function select(name: string) {
+    try {
+      await onSelect(name);
+      setSelectProblem(null);
+    } catch (error) {
+      setSelectProblem({ model: name, reason: getErrorMessage(error, "The change wasn't saved.") });
+    }
   }
+  function selectModel(name: string) {
+    void remotes.clearActiveRemote().then(() => select(name));
+  }
+  const selectProblemModel = selectProblem
+    ? getModelDisplayName(selectProblem.model, Object.fromEntries(models)) || humanizeModelId(selectProblem.model)
+    : null;
   return (
     <>
       <SettingsPage>
@@ -183,6 +198,18 @@ export function ModelsSection({
         <p className="text-sm font-medium text-foreground" role="status">
           In use: {activeSourceName} · {activeSourceFamily}
         </p>
+        {selectProblem ? (
+          <Alert data-testid="model-select-problem">
+            <AlertCircle className="text-warn" />
+            <AlertTitle>Couldn't switch to {selectProblemModel}</AlertTitle>
+            <AlertDescription>
+              <p>{selectProblem.reason}</p>
+              <Button variant="ghost" size="sm" className="mt-2 w-fit" onClick={() => setSelectProblem(null)}>
+                Got it
+              </Button>
+            </AlertDescription>
+          </Alert>
+        ) : null}
         <div className="grid gap-3 sm:grid-cols-3" aria-label="Transcription sources">
           {sourceCards.map((source) => (
             <ChoiceCard

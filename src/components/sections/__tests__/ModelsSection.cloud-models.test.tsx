@@ -222,6 +222,26 @@ describe("Transcription source cards", () => {
     expect(screen.getByRole("button", { name: "Download" })).not.toHaveAttribute("tabindex", "-1");
   });
 
+  it("keeps the old model and says why when a model switch is not saved", async () => {
+    const user = userEvent.setup();
+    const other = { ...whisper, name: "base", display_name: "Whisper Base" };
+    renderModels({
+      models: [["tiny", whisper], ["base", other]],
+      currentModel: "tiny",
+      sourceFilter: "local",
+      onSelect: vi.fn().mockRejectedValue("Shortcut 'Ctrl+Alt+F9' duplicates the primary recording hotkey"),
+    });
+    await user.click(screen.getByRole("radio", { name: "Use Whisper Base" }));
+    const problem = await screen.findByRole("alert");
+    expect(problem).toHaveTextContent("Couldn't switch to Whisper Base");
+    expect(problem).toHaveTextContent("duplicates the primary recording hotkey");
+    expect(screen.getByRole("radio", { name: "Use Whisper Tiny" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("radio", { name: "Use Whisper Base" })).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByText(/In use: Whisper Tiny/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Got it" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("gives every Transcription switch and select an accessible name", () => {
     renderModels();
     for (const control of [...screen.queryAllByRole("switch"), ...screen.queryAllByRole("combobox")]) {

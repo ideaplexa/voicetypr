@@ -895,6 +895,12 @@ titlebar traffic-light/toggle alignment measured at 0.0px delta. Full
       live words are back on. (Download, checksum,
       prepare, tamper and delete were run through the sidecar's stdin protocol;
       the packaged app and microphone round-trip are the residue.)
+      9 Dec, packaged 2.1.0-beta.17 in an isolated, sandboxed copy: the
+      licence-free part passed. The row read "Downloading…", then "Preparing…"
+      for 16 to 26 s, then downloaded (about 36 s in all); Nano was selected
+      and the switch back to Parakeet V3 worked. The two dictation steps are
+      still open and wait for a licence key; Nano dictation with Real-time
+      words on for V3 has not been run in any build.
 
 ## Release rule
 

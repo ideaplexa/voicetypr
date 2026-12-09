@@ -2,7 +2,6 @@ import { useCallback } from "react";
 import { ModelsSection } from "../sections/ModelsSection";
 import { useSettings } from "@/contexts/SettingsContext";
 import { useDownloadProgress, useModelManagementContext } from "@/contexts/ModelManagementContext";
-import { AppSettings } from "@/types";
 import { createLogger } from "@/lib/logger";
 
 import type { SourceFilterProps } from "../sections/models/types";
@@ -27,18 +26,6 @@ export function ModelsTab(sourceFilterProps: SourceFilterProps) {
     sortedModels,
   } = useModelManagementContext();
 
-  // Save settings
-  const saveSettings = useCallback(
-    async (updates: Partial<AppSettings>) => {
-      try {
-        await updateSettings(updates);
-      } catch (error) {
-        log.error("Failed to save settings:", error);
-      }
-    },
-    [updateSettings],
-  );
-
   // Handle deleting a model with settings update
   const handleDeleteModel = useCallback(
     async (modelName: string) => {
@@ -55,10 +42,15 @@ export function ModelsTab(sourceFilterProps: SourceFilterProps) {
 
       // If deleted model was the current one, clear selection in settings
       if (deleted && settings?.current_model === modelName) {
-        await saveSettings({ current_model: "", current_model_engine: "whisper" });
+        try {
+          await updateSettings({ current_model: "", current_model_engine: "whisper" });
+        } catch {
+          // The error can name a shortcut; it is not logged.
+          log.error("Failed to clear the removed model's selection");
+        }
       }
     },
-    [deleteModel, settings, saveSettings],
+    [deleteModel, settings, updateSettings],
   );
 
   return (
@@ -80,7 +72,7 @@ export function ModelsTab(sourceFilterProps: SourceFilterProps) {
         const selectedModel = sortedModels.find(([name]) => name === modelName)?.[1];
         // The spoken language stays the user's choice; the Models section says
         // when the new model cannot honour it (get_language_status).
-        await saveSettings({
+        await updateSettings({
           current_model: modelName,
           current_model_engine: selectedModel?.engine ?? "whisper",
         });
