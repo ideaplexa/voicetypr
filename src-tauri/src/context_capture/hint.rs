@@ -66,18 +66,49 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
             crate::writing::capture_active_app_context,
         )
         .flatten();
+        // Any wait for a return is over before the publication lock is taken;
+        // Secure Input is checked again under it.
+        let Some(hint) = hint else {
+            return;
+        };
         let state = app.state::<crate::state::AppState>();
-        state.pending_start.with_active(&state, generation, || {
-            if let Some(hint) = hint {
+        publish(
+            &state,
+            generation,
+            hint,
+            keytrigger::backend::secure_input_enabled,
+            |hint| {
                 crate::insertion::send::pin_take(generation, enter_rules);
-                crate::insertion::agent_note::pin_take(generation, &hint, note_at_start);
-                state.set_recording_app_context_for(
-                    crate::recording::take::TakeId::new(generation),
-                    hint,
-                );
-            }
-        });
+                crate::insertion::agent_note::pin_take(generation, hint, note_at_start);
+            },
+        );
     });
+}
+
+/// Pin the take's start app, unless Secure Input came on after the lookup.
+/// The check and the pin share the publication lock with Secure Input's clear
+/// (`recording::secure_input::changed`), so a clear never lands between them.
+fn publish(
+    state: &crate::state::AppState,
+    generation: u64,
+    hint: crate::writing::ContextHint,
+    secure_input_on: impl FnOnce() -> bool,
+    pin: impl FnOnce(&crate::writing::ContextHint),
+) -> bool {
+    state
+        .pending_start
+        .with_active(state, generation, || {
+            if secure_input_on() {
+                return false;
+            }
+            pin(&hint);
+            state.set_recording_app_context_for(
+                crate::recording::take::TakeId::new(generation),
+                hint,
+            );
+            true
+        })
+        .unwrap_or(false)
 }
 
 #[cfg(target_os = "macos")]
@@ -126,10 +157,96 @@ fn hint_for_process(pid: i32) -> Option<crate::writing::ContextHint> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use std::sync::atomic::AtomicI32;
+    use super::{at_start, publish, resolve, AtStart};
+    use crate::state::AppState;
+    use crate::writing::ContextHint;
+    use crate::RecordingState;
+    use std::sync::atomic::{AtomicI32, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
+
+    fn starting_take() -> (AppState, u64) {
+        let state = AppState::new();
+        let generation = crate::recording::queue::test_take().generation();
+        let _ = state.capture_interrupts.begin(generation);
+        state
+            .transition_recording_state(RecordingState::Starting)
+            .unwrap();
+        (state, generation)
+    }
+
+    fn slack() -> ContextHint {
+        ContextHint {
+            app_name: Some("Slack".into()),
+            ..ContextHint::default()
+        }
+    }
+
+    #[test]
+    fn secure_input_on_after_the_lookup_leaves_the_take_without_a_start_app() {
+        let _lifecycle = crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (state, generation) = starting_take();
+        let pinned = std::cell::Cell::new(false);
+        assert!(!publish(
+            &state,
+            generation,
+            slack(),
+            || true,
+            |_| pinned.set(true)
+        ));
+        assert!(!pinned.get());
+        assert_eq!(crate::recording::queue::hint(generation), None);
+
+        let (state, generation) = starting_take();
+        assert!(publish(
+            &state,
+            generation,
+            slack(),
+            || false,
+            |_| pinned.set(true)
+        ));
+        assert!(pinned.get());
+        assert_eq!(crate::recording::queue::hint(generation), Some(slack()));
+    }
+
+    #[test]
+    fn secure_input_s_clear_never_lands_between_the_check_and_the_pin() {
+        let _lifecycle = crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (state, generation) = starting_take();
+        let take = crate::recording::take::TakeId::new(generation);
+        let (started_tx, started) = std::sync::mpsc::channel();
+        let (done_tx, done) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let published = publish(
+                &state,
+                generation,
+                slack(),
+                || {
+                    // Secure Input's callback runs right after the check. It
+                    // must wait for the pin rather than finish first.
+                    scope.spawn(|| {
+                        started_tx.send(()).unwrap();
+                        crate::recording::secure_input::withdraw_start_app(&state, take);
+                        done_tx.send(()).unwrap();
+                    });
+                    started.recv().unwrap();
+                    assert!(done
+                        .recv_timeout(std::time::Duration::from_millis(100))
+                        .is_err());
+                    false
+                },
+                |_| {},
+            );
+            assert!(published);
+        });
+        done.recv().unwrap();
+        assert_eq!(crate::recording::queue::hint(generation), None);
+        assert!(!crate::insertion::send::has_start_app(generation));
+    }
 
     /// MOI-1486: a start pressed while focus is away at an older take's field
     /// takes the app the user is given back to, never the older take's app.

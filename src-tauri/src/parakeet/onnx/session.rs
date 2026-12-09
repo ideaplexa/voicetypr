@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use parakeet_rs::{ExecutionConfig, ExecutionProvider, ParakeetTDT, TimestampMode, Transcriber};
 
-use super::slot::{Model, Output, Slot, Word};
+use super::slot::{Admitted, Model, Output, Slot, Word};
 
 struct TdtModel(ParakeetTDT);
 
@@ -76,6 +76,9 @@ fn build_model(directory: &Path) -> Result<TdtModel, String> {
     Ok(model)
 }
 
+/// One take admitted on the loaded model; see `Slot::admit`.
+pub struct Admission(Admitted<TdtModel>);
+
 pub struct OnnxSession {
     slot: Slot<TdtModel>,
 }
@@ -95,20 +98,25 @@ impl OnnxSession {
         self.slot.load(directory, cancel).await
     }
 
+    pub fn admit(&self, directory: &Path, cancel: &AtomicBool) -> Result<Admission, String> {
+        self.slot.admit(directory, cancel).map(Admission)
+    }
+
     pub async fn transcribe_wav(
         &self,
+        admission: Admission,
         path: PathBuf,
         cancel: Arc<AtomicBool>,
     ) -> Result<(Output, f32), String> {
-        self.slot.transcribe_wav(path, cancel).await
+        self.slot.transcribe_wav(admission.0, path, cancel).await
     }
 
     pub async fn unload(&self) {
         self.slot.unload().await;
     }
 
-    pub async fn unload_if_holding(&self, directory: &Path) {
-        self.slot.unload_if_holding(directory).await;
+    pub async fn unload_if_holding(&self, directory: &Path, cancel: &AtomicBool) {
+        self.slot.unload_if_holding(directory, cancel).await;
     }
 
     pub async fn shutdown(&self) {

@@ -756,7 +756,16 @@ fn insert_via_clipboard(
             (outcome == PasteOutcome::Pasted).then_some(Err(*reason))
         }
         (_, Some(before), Some(app)) => {
-            press_enter_after_paste(app, outcome, wants_enter, in_take_app, before, &current)
+            let start_app = || dictation_generation.is_some_and(send::has_start_app);
+            press_enter_after_paste(
+                app,
+                outcome,
+                wants_enter,
+                in_take_app,
+                before,
+                &current,
+                &start_app,
+            )
         }
         _ => None,
     };
@@ -795,6 +804,7 @@ fn press_enter_after_paste(
     in_take_app: bool,
     before: &crate::insertion::voice_keys::BeforePaste,
     current: &dyn Fn() -> Result<(), String>,
+    start_app: &dyn Fn() -> bool,
 ) -> Option<Result<(), send::SendSkipped>> {
     use crate::insertion::{menu_tracking, voice_keys};
     let watching = || app.state::<crate::AppState>().trigger_engine.is_running();
@@ -822,6 +832,7 @@ fn press_enter_after_paste(
         before,
         send::Keys {
             current,
+            start_app,
             wait: &mut thread::sleep,
             observe: &voice_keys::before_paste,
             watching: &watching,
