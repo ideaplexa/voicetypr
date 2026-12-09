@@ -299,6 +299,15 @@ fn decide_language(
         target,
     };
     if on_device && !honoured && matches!(current.0, "whisper" | "parakeet") {
+        let unsupported = unsupported
+            || (current.0 == "parakeet"
+                && route
+                    .others
+                    .iter()
+                    .any(|choice| choice.reason == Reason::TooSlowHere)
+                && !crate::menu::languages::supported(current.1, current.0, None)
+                    .iter()
+                    .any(|(code, _)| code == language));
         return match switch_target(current, on_device, honoured, route) {
             Some(target) => save(Some(target)),
             None if unsupported => {
@@ -842,6 +851,41 @@ mod tests {
         }
         assert_eq!(settings.speech_language, "en");
         assert_eq!(settings.current_model, V3.1);
+    }
+
+    #[test]
+    fn moi_1533_t10_t11_hold_unsupported_languages_even_when_v3_auto_detects() {
+        use crate::recognition::router::{route, Facts, Gpu, Machine};
+
+        let settings = selected_settings();
+        let downloaded = std::collections::BTreeSet::new();
+        for language in ["ar", "hi", "bn", "de"] {
+            let route = route(&Facts {
+                machine: Machine::WindowsX64 {
+                    gpu: Gpu::None,
+                    parakeet_cpu: true,
+                },
+                language,
+                spoken: &[language],
+                downloaded: &downloaded,
+                cloud_keys: &[],
+                cloud_allowed: false,
+            });
+            let decision = decide_language(&settings, language, true, false, false, &route);
+            match (language, decision) {
+                (
+                    "ar" | "hi",
+                    LanguageDecision::Hold(LanguageDownload::Model(Choice {
+                        model: "large-v3-turbo",
+                        reason: Reason::TooSlowHere,
+                        ..
+                    })),
+                )
+                | ("bn", LanguageDecision::Hold(LanguageDownload::Cloud))
+                | ("de", LanguageDecision::Save { target: None, .. }) => {}
+                _ => panic!("unexpected V3 language choice for {language}"),
+            }
+        }
     }
 
     #[test]

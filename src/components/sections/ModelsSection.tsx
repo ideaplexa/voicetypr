@@ -157,14 +157,20 @@ export function ModelsSection({
     !remotes.activeRemoteServer && (language.currentEngine === "whisper" || language.currentEngine === "parakeet");
   const pickerLanguages = onDevice ? undefined : (languageStatus?.supported ?? language.supportedLanguages);
   const held = onDevice && pending?.from.model === currentModel && pending?.from.engine === language.currentEngine && pending.from_language === language.languageValue ? pending : null;
+  const activeCloudHold = useRef<number | undefined>(undefined);
   const cloudNoticeId = held?.guidance === "cloud" ? held.id : undefined;
   useEffect(() => {
-    if (cloudNoticeId === undefined) return;
-    if (sourceFilter !== "local") {
-      void invoke("dismiss_pending_language", { id: cloudNoticeId }).catch(() => undefined);
-      return;
-    }
-    return () => { void invoke("dismiss_pending_language", { id: cloudNoticeId }).catch(() => undefined); };
+    const activeId = sourceFilter === "local" ? cloudNoticeId : undefined;
+    activeCloudHold.current = activeId;
+    if (activeId === undefined) return;
+    return () => {
+      activeCloudHold.current = undefined;
+      queueMicrotask(() => {
+        if (activeCloudHold.current !== activeId) {
+          void invoke("dismiss_pending_language", { id: activeId }).catch(() => undefined);
+        }
+      });
+    };
   }, [cloudNoticeId, sourceFilter]);
   const shownSwitch =
     engineSwitch.change && onDevice && engineSwitch.change.to.model === currentModel && engineSwitch.change.language === language.languageValue

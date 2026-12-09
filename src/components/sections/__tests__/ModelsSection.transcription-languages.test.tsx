@@ -161,6 +161,20 @@ describe("Transcription languages", () => {
     expect(saved.speech_language).toBe("en");
     expect(onSelect).not.toHaveBeenCalled();
     expect(onDownload).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "On this Mac" }));
+    expect(await dictationTrigger()).toHaveTextContent("English");
+    expect(screen.queryByTestId("language-notice")).not.toBeInTheDocument();
+  });
+
+  it("MOI-1533 T11 drops the held language when leaving the page", async () => {
+    pending = { ...held, language: "bn", download: null, guidance: "cloud" };
+    const view = render(show());
+    await screen.findByRole("button", { name: "See cloud models" });
+    expect(ipc.invoke).not.toHaveBeenCalledWith("dismiss_pending_language", expect.anything());
+    view.unmount();
+    await act(async () => {});
+    expect(ipc.invoke).toHaveBeenCalledWith("dismiss_pending_language", { id: held.id });
+    expect(saved.speech_language).toBe("en");
   });
 
   it("MOI-1533 T12 ordinary download notices don't show the Windows CPU guidance", async () => {

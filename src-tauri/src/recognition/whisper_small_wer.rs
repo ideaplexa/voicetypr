@@ -1,7 +1,7 @@
 //! Whisper Small multilingual and Large v2, FLEURS WER (%) from Radford et al., Table 13 (§D.2.4).
 //! https://cdn.openai.com/papers/whisper.pdf#page=24
 //! The paper effectively reports character error rate for Chinese, Japanese,
-//! Lao, Myanmar and Thai (see §D.1).
+//! Lao, Myanmar and Thai (see Appendix C).
 //! Large v2 is the accuracy proxy for Large v3 Turbo for explicit downloads.
 //! `None` means Table 13 has no score for that model and language.
 
