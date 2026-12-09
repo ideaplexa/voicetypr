@@ -155,6 +155,11 @@ fn decide(app: Option<ContextHint>, rules: Vec<AppFormattingRule>, send_take: bo
     enter
 }
 
+/// Whether the take still has the start app its Enter was decided for.
+pub(crate) fn has_start_app(generation: u64) -> bool {
+    crate::writing::take_app(crate::recording::take::TakeId::new(generation), || None).is_some()
+}
+
 /// Whether the rows ask for Enter in this app. The most specific row decides,
 /// on or off: the longest row name that occurs in the app's name, so a row
 /// naming the app exactly always wins. A terminal counts only a row naming it
@@ -230,6 +235,8 @@ pub(crate) type PressEnter<'a> =
 pub(crate) struct Keys<'a> {
     /// Fails when the take was cancelled or replaced.
     pub(crate) current: &'a dyn Fn() -> Result<(), String>,
+    /// Whether the take still has its start app; Secure Input clears it.
+    pub(crate) start_app: &'a dyn Fn() -> bool,
     pub(crate) wait: &'a mut dyn FnMut(Duration),
     /// The front window and key-down count now.
     pub(crate) observe: &'a dyn Fn() -> BeforePaste,
@@ -261,6 +268,10 @@ pub(crate) fn after_paste(
     let refused = std::cell::Cell::new(None);
     let ready = || {
         (keys.current)()?;
+        if !(keys.start_app)() {
+            refused.set(Some(SendSkipped::UnknownApp));
+            return Err("The take's start app was cleared".to_string());
+        }
         unchanged_since(before, &(keys.observe)(), (keys.watching)()).map_err(|reason| {
             refused.set(Some(reason));
             "Nothing may happen between the paste and Enter".to_string()
@@ -332,6 +343,8 @@ mod tests {
         cancel_after: Option<u32>,
         timeline: Vec<BeforePaste>,
         press: Result<(), String>,
+        /// Whether the take still has its start app at each successive check.
+        start_app: Vec<bool>,
     }
 
     impl World {
@@ -344,6 +357,7 @@ mod tests {
                 cancel_after: None,
                 timeline: vec![moment("1", 40)],
                 press: Ok(()),
+                start_app: vec![true],
             }
         }
 
@@ -364,6 +378,12 @@ mod tests {
                 looks.set(looks.get() + 1);
                 self.timeline[index].clone()
             };
+            let start_checks = Cell::new(0);
+            let start_app = || {
+                let index = start_checks.get().min(self.start_app.len() - 1);
+                start_checks.set(start_checks.get() + 1);
+                self.start_app[index]
+            };
             let watching = || self.watching;
             let press = self.press.clone();
             let mut press_enter = |ready: &dyn Fn() -> Result<(), String>| {
@@ -379,6 +399,7 @@ mod tests {
                 &moment("1", 40),
                 Keys {
                     current: &current,
+                    start_app: &start_app,
                     wait: &mut |_| {},
                     observe: &observe,
                     watching: &watching,
@@ -481,6 +502,21 @@ mod tests {
             .run(),
             (Some(Err(SendSkipped::TypedSince)), 0)
         );
+    }
+
+    #[test]
+    fn a_take_whose_start_app_secure_input_cleared_is_never_sent() {
+        for start_app in [vec![false], vec![true, false]] {
+            assert_eq!(
+                World {
+                    start_app: start_app.clone(),
+                    ..World::good()
+                }
+                .run(),
+                (Some(Err(SendSkipped::UnknownApp)), 0),
+                "start app at each check: {start_app:?}"
+            );
+        }
     }
 
     #[test]
