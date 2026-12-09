@@ -1,3 +1,7 @@
+#[cfg(feature = "affine-bench")]
+mod affine_bench;
+#[cfg(feature = "affine-bench")]
+pub use affine_bench::TABLE_SHA256 as AFFINE_FIXTURE_SHA256;
 mod api;
 #[cfg(feature = "host")]
 mod executor;

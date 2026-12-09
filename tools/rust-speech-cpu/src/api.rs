@@ -626,6 +626,39 @@ impl Model {
             backend: Backend::parse(info.backend)?,
         })
     }
+
+    #[cfg(feature = "affine-bench")]
+    pub fn load_affine_benchmark(
+        bytes: &[u8],
+        options: LoadOptions,
+        weights: &std::path::Path,
+    ) -> Result<(Self, std::time::Duration), Error> {
+        if options.precision != Precision::RowQ8 {
+            return Err(Error::Argument);
+        }
+        let start = std::time::Instant::now();
+        let fixture = crate::affine_bench::load(weights)?;
+        let fixture_load = start.elapsed();
+        let mut model = Self::load(bytes, options)?;
+        let Handle::Model(ready) = (unsafe { model.owned.0.as_mut() }) else {
+            return Err(Error::Internal);
+        };
+        Arc::get_mut(ready)
+            .ok_or(Error::Internal)?
+            .graph
+            .set_affine_fixture(fixture)?;
+        Ok((model, fixture_load))
+    }
+
+    #[cfg(feature = "affine-bench")]
+    pub fn affine_benchmark_kernel(&self) -> &'static str {
+        if matmul::affine::uses_avx2(self.backend.kernel()) {
+            "avx2-vpmaddwd"
+        } else {
+            "scalar"
+        }
+    }
+
     pub fn backend(&self) -> Backend {
         self.backend
     }

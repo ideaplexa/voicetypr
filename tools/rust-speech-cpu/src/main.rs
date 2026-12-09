@@ -57,6 +57,15 @@ struct Row<'a, T> {
     samples: u32,
     pcm_sha256: String,
     model_sha256: &'a str,
+    #[cfg(feature = "affine-bench")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    affine_fixture_sha256: Option<&'static str>,
+    #[cfg(feature = "affine-bench")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    affine_kernel: Option<&'static str>,
+    #[cfg(feature = "affine-bench")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    affine_fixture_load_ms: Option<f64>,
     precision: &'a str,
     frontend: &'a str,
     semantics: T,
@@ -286,6 +295,8 @@ fn run() -> Result<()> {
     let manifest_path = PathBuf::from(args.next().ok_or(ARGUMENTS)?);
     let output_path = args.next().ok_or(ARGUMENTS)?;
     let threads = threads_arg(args)?;
+    #[cfg(feature = "affine-bench")]
+    let affine_fixture = env::var_os("VT_AFFINE_BENCH_WEIGHTS");
     let (precision, precision_name, expected_sha) = match precision_arg.to_str() {
         Some("f32") => (Precision::F32, "f32", F32_SHA),
         Some("rowq8") => (Precision::RowQ8, "rowq8", Q8_SHA),
@@ -314,20 +325,30 @@ fn run() -> Result<()> {
     }
     let verify_ms = ms(verified_at.elapsed());
     let load_at = Instant::now();
-    let model = Model::load(
-        &bytes,
-        LoadOptions {
-            precision,
-            frontend,
-            backend: Backend::Auto,
-            max_samples: MAX_SAMPLES,
-            threads,
-        },
-    )
-    .map_err(|e| e as u32)?;
+    let options = LoadOptions {
+        precision,
+        frontend,
+        backend: Backend::Auto,
+        max_samples: MAX_SAMPLES,
+        threads,
+    };
+    #[cfg(feature = "affine-bench")]
+    let (model, fixture_load) = if let Some(path) = affine_fixture.as_deref() {
+        let (model, load) =
+            Model::load_affine_benchmark(&bytes, options, Path::new(path)).map_err(|e| e as u32)?;
+        (model, Some(load))
+    } else {
+        (Model::load(&bytes, options).map_err(|e| e as u32)?, None)
+    };
+    #[cfg(not(feature = "affine-bench"))]
+    let (model, fixture_load) = (Model::load(&bytes, options).map_err(|e| e as u32)?, None);
     drop(bytes);
-    let load_ms = ms(load_at.elapsed());
+    let load_ms = ms(load_at
+        .elapsed()
+        .saturating_sub(fixture_load.unwrap_or_default()));
     let backend = format!("{:?}", model.backend());
+    #[cfg(feature = "affine-bench")]
+    let affine_kernel = fixture_load.map(|_| model.affine_benchmark_kernel());
     let mut writer = BufWriter::new(private_output(Path::new(&output_path))?);
     for (index, clip) in clips.iter().enumerate() {
         let start = Instant::now();
@@ -345,6 +366,14 @@ fn run() -> Result<()> {
             samples: clip.samples,
             pcm_sha256,
             model_sha256: &actual_sha,
+            #[cfg(feature = "affine-bench")]
+            affine_fixture_sha256: affine_fixture
+                .as_ref()
+                .map(|_| rust_speech_cpu::AFFINE_FIXTURE_SHA256),
+            #[cfg(feature = "affine-bench")]
+            affine_kernel,
+            #[cfg(feature = "affine-bench")]
+            affine_fixture_load_ms: fixture_load.map(ms),
             precision: precision_name,
             frontend: frontend_name,
             semantics: SEMANTICS,

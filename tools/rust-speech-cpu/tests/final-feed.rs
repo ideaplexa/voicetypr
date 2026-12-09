@@ -1,6 +1,13 @@
 #![allow(dead_code)]
+#[cfg(feature = "affine-bench")]
+#[path = "../src/affine_bench.rs"]
+mod affine_bench;
 #[path = "../src/math.rs"]
 mod math;
+#[cfg(feature = "affine-bench")]
+use api::Error;
+#[cfg(feature = "affine-bench")]
+use weights::digest;
 
 #[path = "../src/frontend.rs"]
 mod frontend;
@@ -107,6 +114,8 @@ mod parakeet {
         Model {
             #[cfg(feature = "host")]
             executor: None,
+            #[cfg(feature = "affine-bench")]
+            affine_fixture: None,
             weights: crate::weights::fixture(),
             options: Options {
                 precision: Precision::F32,

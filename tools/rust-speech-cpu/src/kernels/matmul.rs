@@ -1,3 +1,6 @@
+#[cfg(feature = "affine-bench")]
+#[path = "matmul/affine.rs"]
+pub mod affine;
 #[cfg(target_arch = "aarch64")]
 #[path = "matmul/arm.rs"]
 mod arm;

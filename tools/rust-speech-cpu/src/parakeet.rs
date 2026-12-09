@@ -71,6 +71,8 @@ pub struct Model {
     options: Options,
     #[cfg(feature = "host")]
     executor: Option<crate::executor::Executor>,
+    #[cfg(feature = "affine-bench")]
+    affine_fixture: Option<Arc<crate::affine_bench::Fixture>>,
 }
 
 #[derive(Debug, Clone)]
@@ -175,7 +177,21 @@ impl Model {
             options,
             #[cfg(feature = "host")]
             executor: None,
+            #[cfg(feature = "affine-bench")]
+            affine_fixture: None,
         })
+    }
+
+    #[cfg(feature = "affine-bench")]
+    pub(crate) fn set_affine_fixture(
+        &mut self,
+        fixture: Arc<crate::affine_bench::Fixture>,
+    ) -> Result<(), Error> {
+        if self.options.precision != Precision::RowQ8WeightsAndActivationsExperimental {
+            return Err(Error::Weights);
+        }
+        self.affine_fixture = Some(fixture);
+        Ok(())
     }
 
     pub fn set_threads(&mut self, count: u32) -> Result<(), Error> {
@@ -253,6 +269,24 @@ impl Model {
         } else {
             None
         };
+        #[cfg(feature = "affine-bench")]
+        if let Some(fixture) = self
+            .affine_fixture
+            .as_ref()
+            .filter(|_| matches!(tensor.data, TensorData::RowQ8(_)))
+        {
+            let weight = fixture.weight(name).ok_or(Error::Weights)?;
+            if weight.rows() != output_width || weight.cols() != input_width {
+                return Err(Error::Weights);
+            }
+            let a = matmul::affine::AffineActivations::quantize(
+                input,
+                rows,
+                input_width,
+                name == "joint.enc",
+            )?;
+            return self.affine_dense(a, weight, rows, bias, output_len);
+        }
         #[cfg(feature = "host")]
         if rows >= 2 {
             if let Some(executor) = &self.executor {
@@ -347,6 +381,52 @@ impl Model {
             }
             TensorData::I64(_) => return Err(Error::Weights),
         }
+        Ok(output)
+    }
+
+    #[cfg(feature = "affine-bench")]
+    fn affine_dense(
+        &self,
+        a: matmul::affine::AffineActivations,
+        weight: Arc<matmul::affine::AffineWeights>,
+        rows: usize,
+        bias: Option<&[f32]>,
+        output_len: usize,
+    ) -> Result<Vec<f32>, Error> {
+        use matmul::affine::TILE_M;
+
+        let backend = self.options.backend;
+        if rows >= 2 * TILE_M {
+            if let Some(executor) = &self.executor {
+                let tiles = rows.div_ceil(TILE_M);
+                let bias: Option<Arc<[f32]>> = bias.map(Into::into);
+                let chunks = executor
+                    .run(move |index, count| {
+                        if tiles * index / count == tiles * (index + 1) / count {
+                            return Ok(Vec::new());
+                        }
+                        let start = (tiles * index / count) * TILE_M;
+                        let end = ((tiles * (index + 1) / count) * TILE_M).min(rows);
+                        let mut out = vec![0.0; (end - start) * weight.rows()];
+                        matmul::affine::linear_affine_widened(
+                            &a,
+                            &weight,
+                            start..end,
+                            bias.as_deref(),
+                            &mut out,
+                            backend,
+                        )?;
+                        Ok::<_, matmul::Error>(out)
+                    })
+                    .map_err(|e| match e {
+                        crate::executor::RunError::Job(e) => Error::from(e),
+                        crate::executor::RunError::Worker => Error::State,
+                    })?;
+                return Ok(chunks.into_iter().flatten().collect());
+            }
+        }
+        let mut output = vec![0.0; output_len];
+        matmul::affine::linear_affine_widened(&a, &weight, 0..rows, bias, &mut output, backend)?;
         Ok(output)
     }
 
@@ -554,12 +634,17 @@ impl Model {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<f32>, Error> {
         let name = format!("{prefix}.self_attn");
-        let quantized =
-            if self.options.precision == Precision::RowQ8WeightsAndActivationsExperimental {
-                Some(matmul::quantize_rows(x, frames, WIDTH)?)
-            } else {
-                None
-            };
+        #[cfg(feature = "affine-bench")]
+        let affine = self.affine_fixture.is_some();
+        #[cfg(not(feature = "affine-bench"))]
+        let affine = false;
+        let quantized = if !affine
+            && self.options.precision == Precision::RowQ8WeightsAndActivationsExperimental
+        {
+            Some(matmul::quantize_rows(x, frames, WIDTH)?)
+        } else {
+            None
+        };
         let q = self.linear_with_q8(
             &format!("{name}.linear_q"),
             x,

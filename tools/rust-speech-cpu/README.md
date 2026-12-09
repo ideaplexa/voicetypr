@@ -47,6 +47,12 @@ CLI arguments are exactly `MODEL (f32|rowq8) (ggml-pinned|nemo240) MANIFEST NEW_
 
 Each private JSONL row includes IDs, model and PCM hashes, policy, backend, generation, token IDs, exact text, every TDT decision and its margins, raw stage nanoseconds, read/hash, load, inference and per-clip wall times. The progress stream is numeric only: completed rows, inference ns, frontend ns, encoder ns, decoder ns. The comparison writes a private per-clip ledger with first differing emitted token and first differing TDT decision (including both margins), and a word-count-weighted summary from the pinned scorer. Both inputs retain the complete decision trace.
 
+## Provisional affine-U8 CPU benchmark
+
+Build with `cargo build --release --locked --features affine-bench`. Set `VT_AFFINE_BENCH_WEIGHTS` to the verified scratch affine fixture, then use the normal `rowq8 ggml-pinned` CLI and `--threads 1`, `4`, or `8`. Without the feature and fixture, the two frozen model paths are unchanged. The base GGUF and the 219-tensor fixture are verified separately. Affine benchmark rows also record the fixture digest, its separate read/verify/pack time, and the affine kernel actually used; `backend` still describes the base model. The model and its workers retain the fixture. This is a measurement adapter, not an accepted model format or an app integration.
+
+The widened affine quantizer/epilogue follow the MOI-1519 U8/widened replay; pointwise, Conv and LSTM still use their original F32 weights. Weight panels interleave neighboring K pairs for eight output channels. At run time AVX2 widens signed weight bytes and unsigned activations before `vpmaddwd`; directly summing full-range inputs with `vpmaddubsw` can saturate a pair. K is bounded to 4,096 and affine corrections fit signed 32 bits. Six-row tiles reuse each weight load; workers share the quantized input and return disjoint row ranges. No VNNI/AVX-512, changes to floating reduction order, or dependencies. The scalar route uses the same packing and corrections. Architectural comparisons: [ORT MLAS QGEMM](https://github.com/microsoft/onnxruntime/blob/v1.28.0/onnxruntime/core/mlas/lib/qgemm.cpp) and [tstt dispatch](https://github.com/spelabs-ai/tstt/blob/80bf37cd3f38eb57f4d6ce142cf9ebc86f6988e4/src/dispatch.c); no source copied.
+
 ## Checks
 
 ### Host worker executor (round2, pending cross-thread corpus acceptance)
