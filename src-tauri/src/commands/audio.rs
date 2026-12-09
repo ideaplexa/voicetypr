@@ -1485,6 +1485,11 @@ fn should_hide_pill_when_idle(mode: &str) -> bool {
     mode != "always"
 }
 
+/// Focus settles after the pill hides; a take that hid nothing waits for nothing.
+fn focus_settle_after_hide(hidden: bool) -> Option<Duration> {
+    hidden.then_some(Duration::from_millis(20))
+}
+
 fn emit_recording_too_short_feedback<R: Runtime>(
     app: &AppHandle<R>,
     _min_duration_label: &str,
@@ -3406,6 +3411,15 @@ mod tests {
     #[test]
     fn should_hide_pill_when_idle_for_always() {
         assert!(!should_hide_pill_when_idle("always"));
+    }
+
+    #[test]
+    fn delivery_waits_for_focus_only_after_the_pill_hid() {
+        assert_eq!(super::focus_settle_after_hide(false), None);
+        assert_eq!(
+            super::focus_settle_after_hide(true),
+            Some(std::time::Duration::from_millis(20))
+        );
     }
 
     #[test]
@@ -7270,21 +7284,23 @@ pub(crate) async fn stop_take(
 
                     // Preserve focus-safe insertion ordering unless the native
                     // pill is proven non-activating. Never show it for feedback.
+                    let mut pill_hidden = false;
                     if held.is_none()
                         && should_hide_pill(&app_for_process).await
                         && !(should_deliver && crate::commands::pill_feedback::keep_visible_for_terminal(&app_for_process))
                     {
                         if let Some(window_manager) = app_state.get_window_manager() {
-                            if let Err(e) = window_manager.hide_pill_window().await {
-                                log::error!("Failed to hide pill window: {}", e);
+                            match window_manager.hide_pill_window().await {
+                                Ok(hidden) => pill_hidden = hidden,
+                                Err(e) => log::error!("Failed to hide pill window: {}", e),
                             }
                         } else {
                             log::error!("WindowManager not initialized");
                         }
                     }
-
-                    // Reduced delay to ensure focus stability after pill hide (was 50ms)
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    if let Some(settle) = focus_settle_after_hide(pill_hidden) {
+                        tokio::time::sleep(settle).await;
+                    }
 
                     if !should_deliver {
                         dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Failed;
@@ -7346,7 +7362,7 @@ pub(crate) async fn stop_take(
                         }
                         Delivery::Held => (true, DictationPaste::Skipped, None),
                         Delivery::Pasted { posted, ms } => (true, if posted { DictationPaste::Succeeded } else { DictationPaste::Failed }, Some(("auto_paste", ms))),
-                        Delivery::PasteFailed { ms } => (false, DictationPaste::Failed, Some(("auto_paste", ms))),
+                        Delivery::NoPermission { ms } | Delivery::PasteFailed { ms } => (false, DictationPaste::Failed, Some(("auto_paste", ms))),
                         Delivery::Copied { ms } => (true, DictationPaste::Skipped, Some(("clipboard", ms))),
                         Delivery::CopyFailed { ms } => (false, DictationPaste::Skipped, Some(("clipboard", ms))),
                     };
@@ -7383,7 +7399,7 @@ pub(crate) async fn stop_take(
                     super::ai_lifecycle::delivered_if_successful(&app_for_process, task_generation, delivery_journey.succeeded);
                     // 5. Save to history inside the take, before Idle, so the next
                     // take cannot make a delivered dictation's save stale.
-                    match save_transcription_with_recording_if_current(
+                    let saved = save_transcription_with_recording_if_current(
                         app_for_process.clone(),
                         task_generation,
                         final_text.clone(),
@@ -7391,8 +7407,11 @@ pub(crate) async fn stop_take(
                         &mut saved_copy,
                         writing_metadata.clone(),
                     )
-                    .await
-                    {
+                    .await;
+                    if let Some(saved) = &saved {
+                        crate::recording::delivery::present_failure(&app_for_process, task_generation, delivery, saved.is_ok());
+                    }
+                    match saved {
                         Some(Ok(())) => {
                             let _ = emit_to_window(&app_for_process, "main", "history-updated", ());
                             log::debug!("Transcription saved to history successfully");

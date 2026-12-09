@@ -262,12 +262,20 @@ fn golden() -> Vec<(Outcome, Vec<(&'static str, Value)>)> {
             )],
         ),
         (
-            Outcome::Delivered(Delivered::CopyFailed),
+            Outcome::Delivered(Delivered::CopyFailed { in_history: true }),
             notice("copy_failed"),
         ),
         (
-            Outcome::Delivered(Delivered::PasteFailed),
+            Outcome::Delivered(Delivered::CopyFailed { in_history: false }),
+            notice("text_lost"),
+        ),
+        (
+            Outcome::Delivered(Delivered::PasteFailed { in_history: true }),
             notice("paste_failed"),
+        ),
+        (
+            Outcome::Delivered(Delivered::PasteFailed { in_history: false }),
+            notice("text_lost"),
         ),
         (
             Outcome::Note(Note::MicDropped { captured_ms: 1200 }),

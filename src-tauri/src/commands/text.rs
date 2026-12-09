@@ -104,25 +104,51 @@ fn ensure_trailing_sentence_space(text: &str) -> String {
     format!("{} ", without_trailing_spaces)
 }
 
-/// An insert error that a missing Accessibility permission explains.
-pub(crate) fn needs_accessibility(error: &str) -> bool {
-    error.contains("accessibility") || error.contains("permission")
+/// Why text was not pasted. The paste-outcome card was not shown for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PasteError {
+    /// The take was cancelled or replaced, so it wants no text.
+    Discarded,
+    /// Another paste was running.
+    Busy,
+    /// The text could not be put on the clipboard or pasted.
+    Failed,
+}
+
+impl std::fmt::Display for PasteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Discarded => "Dictation discarded",
+            Self::Busy => "Text insertion already in progress",
+            Self::Failed => "Text could not be pasted",
+        })
+    }
+}
+
+const NO_PERMISSION: &str = "No accessibility permission - text copied to clipboard. Please paste manually or grant accessibility permission.";
+
+/// A command's answer: `true` when the paste was posted, `false` when it was
+/// not; a missing permission stays an error for callers.
+fn posted(result: Result<Inserted, PasteError>) -> Result<bool, String> {
+    match result {
+        Ok(Inserted::Posted) => Ok(true),
+        Ok(Inserted::Copied | Inserted::Held(_)) => Ok(false),
+        Ok(Inserted::NoPermission) => Err(NO_PERMISSION.to_string()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 #[tauri::command]
 pub async fn insert_text(app: tauri::AppHandle, text: String) -> Result<(), String> {
-    paste_outside_take(app, text).await.map(|_| ())
+    posted(paste_outside_take(app, text).await).map(|_| ())
 }
 
-/// Paste text that belongs to no take: `true` when the paste was posted,
-/// `false` when the text was left on the clipboard instead.
+/// Paste text that belongs to no take.
 pub(crate) async fn paste_outside_take(
     app: tauri::AppHandle,
     text: String,
-) -> Result<bool, String> {
-    insert_text_with_generation(app, text, None, false, SendRequest::Never)
-        .await
-        .map(|inserted| inserted == Inserted::Posted)
+) -> Result<Inserted, PasteError> {
+    insert_text_with_generation(app, text, None, false, SendRequest::Never).await
 }
 
 /// What became of a dictation's text at the insertion itself.
@@ -131,6 +157,8 @@ pub(crate) enum Inserted {
     Posted,
     /// Left on the clipboard (the Copied card).
     Copied,
+    /// Accessibility is off: the text was left on the clipboard, not pasted.
+    NoPermission,
     /// An older take's window was not in front at the last check: nothing was
     /// pasted or copied, the text is the caller's to hold.
     Held(crate::recording::queue::HeldReason),
@@ -141,18 +169,18 @@ pub(crate) async fn insert_text_posted(
     app: tauri::AppHandle,
     text: String,
 ) -> Result<bool, String> {
-    insert_text_with_generation(app, text, None, false, SendRequest::Never)
-        .await
-        .map(|inserted| inserted == Inserted::Posted)
+    posted(paste_outside_take(app, text).await)
 }
 
+/// Paste a take's text. Every `Ok` outcome but `Held` was presented as its
+/// paste card; a held take is the caller's to hold and present.
 pub(crate) async fn insert_dictation_text(
     app: tauri::AppHandle,
     text: String,
     generation: u64,
     polished: bool,
     send_request: SendRequest,
-) -> Result<Inserted, String> {
+) -> Result<Inserted, PasteError> {
     let result =
         insert_text_with_generation(app.clone(), text, Some(generation), polished, send_request)
             .await;
@@ -170,16 +198,43 @@ async fn insert_text_with_generation(
     generation: Option<u64>,
     polished: bool,
     send_request: SendRequest,
-) -> Result<Inserted, String> {
+) -> Result<Inserted, PasteError> {
     // Check if already inserting text
     if IS_INSERTING.swap(true, Ordering::SeqCst) {
         log::warn!("Text insertion already in progress, skipping duplicate request");
-        return Err("Text insertion already in progress".to_string());
+        return Err(PasteError::Busy);
     }
 
     // Ensure we reset the flag on exit
     let _guard = InsertionGuard;
+    let state_app = app.clone();
+    insert_unguarded(app, text, generation, polished, send_request)
+        .await
+        .map_err(|error| {
+            log::error!("Failed to insert text: {error}");
+            let discarded = generation.is_some_and(|generation| {
+                crate::commands::audio::delivery_aborted(
+                    state_app
+                        .state::<crate::AppState>()
+                        .is_take_cancelled(generation),
+                    generation,
+                )
+            });
+            if discarded {
+                PasteError::Discarded
+            } else {
+                PasteError::Failed
+            }
+        })
+}
 
+async fn insert_unguarded(
+    app: tauri::AppHandle,
+    text: String,
+    generation: Option<u64>,
+    polished: bool,
+    send_request: SendRequest,
+) -> Result<Inserted, String> {
     // Check accessibility permission
     #[cfg(target_os = "macos")]
     let has_accessibility_permission = {
@@ -251,13 +306,10 @@ async fn insert_text_with_generation(
             polished,
         }),
     );
-    if outcome == PasteOutcome::NoPermission {
-        return Err("No accessibility permission - text copied to clipboard. Please paste manually or grant accessibility permission.".to_string());
-    }
-    Ok(if outcome == PasteOutcome::Pasted {
-        Inserted::Posted
-    } else {
-        Inserted::Copied
+    Ok(match outcome {
+        PasteOutcome::Pasted => Inserted::Posted,
+        PasteOutcome::LeftInClipboard => Inserted::Copied,
+        PasteOutcome::NoPermission => Inserted::NoPermission,
     })
 }
 
