@@ -7,6 +7,79 @@ pub(crate) struct SpanDecode {
     pub segments: Vec<TranscriptionSegment>,
 }
 
+impl SpanDecode {
+    pub(crate) fn commit_prefix(
+        &mut self,
+        start: usize,
+        end: usize,
+        forced: bool,
+        minimum_samples: usize,
+    ) -> Option<(usize, Self)> {
+        if end <= start {
+            return None;
+        }
+        if forced {
+            return Some((end, std::mem::take(self)));
+        }
+        let text = self.text.trim();
+        let mut rest = text;
+        let mut candidate = None;
+        for (i, pair) in self.segments.windows(2).enumerate() {
+            let segment = pair[0].text.trim();
+            if segment.is_empty() {
+                break;
+            }
+            let Some(after) = rest.strip_prefix(segment) else {
+                break;
+            };
+            if !after.starts_with(char::is_whitespace) {
+                break;
+            }
+            rest = after.trim_start();
+            let Some((sentence_end, next_start)) = pair[0].end_ms.zip(pair[1].start_ms) else {
+                continue;
+            };
+            let next = pair[1].text.trim();
+            let next_is_aligned = !next.is_empty()
+                && rest.strip_prefix(next).is_some_and(|after| {
+                    after.is_empty() || after.starts_with(char::is_whitespace)
+                });
+            let cut = start
+                .saturating_add((sentence_end.saturating_mul(SAMPLE_RATE as u64) / 1000) as usize);
+            if cut > start
+                && cut < end
+                && cut - start >= minimum_samples
+                && sentence_end <= next_start
+                && ends_sentence(segment)
+                && rest.chars().any(char::is_alphanumeric)
+                && next_is_aligned
+            {
+                candidate = Some((i + 1, cut, sentence_end, text.len() - rest.len()));
+            }
+        }
+        let (segments, cut, offset, split) = candidate?;
+        let prefix = text[..split].trim_end().to_string();
+        self.text = text[split..].to_string();
+        let tail = self.segments.split_off(segments);
+        let prefix = Self {
+            text: prefix,
+            segments: std::mem::replace(&mut self.segments, tail),
+        };
+        for segment in &mut self.segments {
+            segment.start_ms = segment.start_ms.map(|ms| ms.saturating_sub(offset));
+            segment.end_ms = segment.end_ms.map(|ms| ms.saturating_sub(offset));
+        }
+        Some((cut, prefix))
+    }
+}
+
+fn ends_sentence(text: &str) -> bool {
+    text.trim_end_matches(['"', '\'', ')', ']', '\u{201d}', '\u{2019}'])
+        .ends_with([
+            '.', '?', '!', '\u{2026}', '\u{3002}', '\u{ff1f}', '\u{ff01}',
+        ])
+}
+
 pub(crate) fn sample_ms(sample: usize) -> u64 {
     sample as u64 * 1000 / SAMPLE_RATE as u64
 }
@@ -131,5 +204,75 @@ mod tests {
         let formatted = format(&result).expect("joined span timings produce a paragraph break");
         assert!(formatted.contains("ends.\n\n"));
         assert_eq!(Some(formatted), format(&batch));
+    }
+
+    #[test]
+    fn terminal_period_alone_does_not_commit() {
+        let mut decoded = span("Only a terminal period.", Some(0), 5_500);
+        assert!(decoded
+            .commit_prefix(0, SAMPLE_RATE * 6, false, SAMPLE_RATE * 5)
+            .is_none());
+        assert_eq!(decoded.text, "Only a terminal period.");
+    }
+
+    #[test]
+    fn an_unaligned_span_stays_open() {
+        let mut decoded = SpanDecode {
+            text: "A. cats".into(),
+            segments: [span("A.", Some(0), 5_000), span("cat", Some(5_100), 5_250)]
+                .into_iter()
+                .flat_map(|span| span.segments)
+                .collect(),
+        };
+        assert!(decoded
+            .commit_prefix(0, SAMPLE_RATE * 6, false, SAMPLE_RATE * 5)
+            .is_none());
+        assert_eq!(decoded.text, "A. cats");
+    }
+
+    #[test]
+    fn commit_stops_at_last_internal_sentence_end() {
+        let mut decoded = SpanDecode {
+            text: "A. B. c".into(),
+            segments: [
+                span("A.", Some(0), 5_000),
+                span("B.", Some(5_020), 6_000),
+                span("c", Some(6_050), 6_500),
+            ]
+            .into_iter()
+            .flat_map(|span| span.segments)
+            .collect(),
+        };
+        let (cut, prefix) = decoded
+            .commit_prefix(SAMPLE_RATE, SAMPLE_RATE * 8, false, SAMPLE_RATE * 5)
+            .unwrap();
+        assert_eq!(cut, SAMPLE_RATE * 7);
+        assert_eq!(prefix.text, "A. B.");
+        assert_eq!(decoded.text, "c");
+        assert_eq!(decoded.segments[0].start_ms, Some(50));
+        let result = spans_result(
+            &job(),
+            SAMPLE_RATE * 8,
+            [
+                (SAMPLE_RATE, cut, &prefix),
+                (cut, SAMPLE_RATE * 8, &decoded),
+            ],
+        );
+        assert_eq!(result.raw_text, "A. B. c");
+        assert_eq!(result.segments.unwrap()[2].start_ms, Some(7_050));
+    }
+
+    #[test]
+    fn forced_cut_still_commits_at_28s() {
+        let mut decoded = SpanDecode {
+            text: "still in the same sentence".into(),
+            segments: Vec::new(),
+        };
+        let (cut, prefix) = decoded
+            .commit_prefix(0, SAMPLE_RATE * 28, true, SAMPLE_RATE * 5)
+            .unwrap();
+        assert_eq!(cut, SAMPLE_RATE * 28);
+        assert_eq!(prefix.text, "still in the same sentence");
+        assert!(decoded.text.is_empty());
     }
 }

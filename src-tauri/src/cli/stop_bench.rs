@@ -499,15 +499,6 @@ struct SpanWorker {
     done: Arc<tokio::sync::Notify>,
 }
 
-/// A span is final when the engine itself ended the sentence there.
-fn ends_sentence(text: &str) -> bool {
-    text.trim_end()
-        .trim_end_matches(['"', '\'', ')', ']', '\u{201d}', '\u{2019}'])
-        .ends_with([
-            '.', '?', '!', '\u{2026}', '\u{3002}', '\u{ff1f}', '\u{ff01}',
-        ])
-}
-
 fn spawn_span_worker(
     app: &AppHandle,
     args: &StopBenchArgs,
@@ -573,7 +564,7 @@ fn spawn_span_worker(
                 continue;
             }
             let started = Instant::now();
-            let text = match tempfile::Builder::new()
+            let mut decoded = match tempfile::Builder::new()
                 .prefix("span-")
                 .suffix(".wav")
                 .tempfile_in(&scratch)
@@ -595,17 +586,19 @@ fn spawn_span_worker(
             if let Ok(mut state) = state.lock() {
                 state.decode_ms += ms(started.elapsed());
                 state.decodes += 1;
-                if let Ok(decoded) = &text {
-                    let is_final = state.final_id == Some(job.id);
-                    if !is_final
-                        && (job.forced
-                            || (job.end - start >= min_commit && ends_sentence(&decoded.text)))
-                    {
-                        state.committed.push((start, job.end, decoded.clone()));
-                        state.committed_start = job.end;
+                let mut tail_start = start;
+                if state.final_id != Some(job.id) {
+                    if let Ok(decoded) = &mut decoded {
+                        if let Some((cut, prefix)) =
+                            decoded.commit_prefix(start, job.end, job.forced, min_commit)
+                        {
+                            state.committed.push((start, cut, prefix));
+                            state.committed_start = cut;
+                            tail_start = cut;
+                        }
                     }
                 }
-                state.results.insert(job.id, (start, job.end, text));
+                state.results.insert(job.id, (tail_start, job.end, decoded));
             }
             done.notify_waiters();
         }
@@ -763,6 +756,7 @@ async fn run_spans(
         _ => {
             let id = next_id;
             tail_job = true;
+            worker.state.lock().map_err(|_| "poisoned")?.final_id = Some(id);
             worker.jobs.send(SpanJob {
                 id,
                 end: samples.len(),
@@ -798,11 +792,7 @@ async fn run_spans(
             .committed
             .iter()
             .map(|(start, end, decoded)| (*start, *end, decoded));
-        let final_is_committed = state
-            .committed
-            .last()
-            .is_some_and(|(_, e, _)| e == final_end && *final_start < *final_end);
-        let tail = (!final_is_committed).then_some((*final_start, *final_end, final_span));
+        let tail = (*final_start < *final_end).then_some((*final_start, *final_end, final_span));
         let job = TranscriptionJob {
             source: TranscriptionSource::AudioFile,
             engine: args.engine.clone(),
