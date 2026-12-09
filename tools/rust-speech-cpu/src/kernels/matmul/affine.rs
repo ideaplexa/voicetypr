@@ -442,6 +442,66 @@ mod exact_probe {
     }
 
     #[test]
+    fn extreme_values_preserve_signed_zero_and_detect_overflow_on_full_panels() {
+        let k = MAX_K;
+        let count = TILE_N + 1;
+        let mut a = activations(&vec![255; k], 1, k, 0);
+        let mut weights = vec![255; k * count];
+        weights[k..2 * k].fill(0);
+        weights[TILE_N * k..].fill(0);
+        let mut zeros = vec![0; count];
+        zeros[1] = 255;
+        zeros[TILE_N] = 255;
+        let tiny = f32::from_bits(1);
+        let tiny_weights = AffineWeights::pack(&weights, &vec![tiny; count], &zeros, k).unwrap();
+        a.scales[0] = tiny;
+        let mut serial = vec![0.0; count];
+        let mut active = vec![0.0; count];
+        linear_affine_widened(&a, &tiny_weights, 0..1, None, &mut serial, Backend::Scalar).unwrap();
+        assert_eq!(serial[0].to_bits(), 0.0_f32.to_bits());
+        assert_eq!(serial[1].to_bits(), (-0.0_f32).to_bits());
+        assert_eq!(serial[TILE_N].to_bits(), (-0.0_f32).to_bits());
+        let backend = if uses_avx2(Backend::Avx2) {
+            Backend::Avx2
+        } else {
+            Backend::Scalar
+        };
+        linear_affine_widened(&a, &tiny_weights, 0..1, None, &mut active, backend).unwrap();
+        assert!(serial
+            .iter()
+            .zip(&active)
+            .all(|(a, b)| a.to_bits() == b.to_bits()));
+
+        let finite_weights =
+            AffineWeights::pack(&weights, &vec![f32::MAX; count], &zeros, k).unwrap();
+        linear_affine_widened(
+            &a,
+            &finite_weights,
+            0..1,
+            None,
+            &mut serial,
+            Backend::Scalar,
+        )
+        .unwrap();
+        linear_affine_widened(&a, &finite_weights, 0..1, None, &mut active, backend).unwrap();
+        assert!(serial
+            .iter()
+            .zip(&active)
+            .all(|(a, b)| a.to_bits() == b.to_bits()));
+        a.scales[0] = f32::MAX;
+        assert_eq!(
+            linear_affine_widened(&a, &finite_weights, 0..1, None, &mut active, backend),
+            Err(Error::NonFinite)
+        );
+        let mut short = [0.0];
+        let tail = AffineWeights::pack(&weights[..k], &[f32::MAX], &[0], k).unwrap();
+        assert_eq!(
+            linear_affine_widened(&a, &tail, 0..1, None, &mut short, backend),
+            Err(Error::NonFinite)
+        );
+    }
+
+    #[test]
     fn panel_quantization_is_exact_for_shared_and_per_frame_ranges() {
         let rows = 13;
         let k = 17;
