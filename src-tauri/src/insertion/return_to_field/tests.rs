@@ -113,6 +113,25 @@ fn a_window_is_on_this_space_only_if_its_owner_and_bounds_are_listed() {
     assert!(!window_on_screen(Vec::new(), 7, bounds));
 }
 
+/// The one support log line and `return-probe` write the same codes.
+#[test]
+fn every_route_has_its_code() {
+    assert_eq!(route_code(&Landing::Written { ms: 1 }), "written");
+    assert_eq!(route_code(&Landing::AsBefore(None)), "in place");
+    assert_eq!(
+        route_code(&Landing::AsBefore(Some(HeldReason::NotInFront))),
+        "held not_in_front"
+    );
+    assert_eq!(
+        route_code(&Landing::AsBefore(Some(HeldReason::WindowClosed))),
+        "held window_closed"
+    );
+    assert_eq!(route_code(&Landing::Discarded), "discarded");
+    assert_eq!(via_code(Via::SetFocus), "returned via setfocus");
+    assert_eq!(via_code(Via::Alt), "returned via alt");
+    assert_eq!(via_code(Via::Ax), "returned via ax");
+}
+
 #[test]
 fn a_write_counts_only_when_the_field_moved_by_exactly_the_text() {
     let caret = |start| Some((start, 0));

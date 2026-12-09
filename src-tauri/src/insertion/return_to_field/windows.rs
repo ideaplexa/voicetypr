@@ -89,7 +89,7 @@ pub(super) fn focused() -> Option<(Element, bool)> {
     }
 }
 
-fn is_focused(element: &Element) -> Option<bool> {
+pub(super) fn is_focused(element: &Element) -> Option<bool> {
     let _apartment = Apartment::enter()?;
     let automation = automation()?;
     // SAFETY: UIA calls inside an MTA apartment.

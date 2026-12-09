@@ -567,6 +567,17 @@ fn run_committed_insertion(
     Ok(Err(held))
 }
 
+/// The cursor paste with no running app, for the hidden `return-probe` CLI:
+/// the same clipboard paste, restore and last check at the key (`commit`) as
+/// a take's, with no take, Enter, cue or pill. Blocking.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn paste_without_app(
+    text: String,
+    commit: &dyn Fn() -> Commit,
+) -> Result<Result<PasteOutcome, HeldReason>, String> {
+    insert_via_clipboard(text, true, None, false, None, SendRequest::Never, commit)
+}
+
 fn insert_via_clipboard(
     text: String,
     has_accessibility_permission: bool,

@@ -233,7 +233,7 @@ pub(super) fn focused() -> Option<(Element, bool)> {
     Some((Element(element), secure))
 }
 
-fn is_focused(element: &Element) -> Option<bool> {
+pub(super) fn is_focused(element: &Element) -> Option<bool> {
     if !trusted() {
         return None;
     }

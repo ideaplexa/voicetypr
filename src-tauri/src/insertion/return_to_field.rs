@@ -42,6 +42,9 @@ mod platform {
     pub(super) fn focus(_: &Element) -> Option<super::Via> {
         None
     }
+    pub(super) fn is_focused(_: &Element) -> Option<bool> {
+        None
+    }
 }
 
 /// How focus went back to a field, for the one support log line per older take.
@@ -58,15 +61,19 @@ pub(crate) enum Via {
     Alt,
 }
 
+fn via_code(via: Via) -> &'static str {
+    match via {
+        Via::Ax => "returned via ax",
+        Via::SetFocus => "returned via setfocus",
+        Via::Alt => "returned via alt",
+    }
+}
+
 /// The route an older take's text took: generation and route code only.
 pub(crate) fn route_code(landing: &Landing) -> &'static str {
     match landing {
         Landing::Written { .. } => "written",
-        Landing::Returned(give_back) => match give_back.1 {
-            Via::Ax => "returned via ax",
-            Via::SetFocus => "returned via setfocus",
-            Via::Alt => "returned via alt",
-        },
+        Landing::Returned(give_back) => via_code(give_back.1),
         Landing::AsBefore(None) => "in place",
         Landing::AsBefore(Some(HeldReason::NotInFront)) => "held not_in_front",
         Landing::AsBefore(Some(HeldReason::WindowClosed)) => "held window_closed",
@@ -110,6 +117,11 @@ pub(crate) enum FieldNow {
 }
 
 impl Field {
+    /// Whether this element has focus now, password field or not.
+    pub(crate) fn has_focus(&self) -> bool {
+        platform::is_focused(&self.element) == Some(true)
+    }
+
     fn now(&self) -> FieldNow {
         field_now(self.secure, || platform::state(&self.element))
     }
@@ -294,16 +306,77 @@ pub(crate) async fn land(
         return Landing::AsBefore(held);
     }
     let landing = match crate::recording::queue::field(generation) {
-        Some(field) => land_older(app, generation, field, held, text).await,
+        Some(field) => {
+            let take = Arc::new(QueuedTake {
+                app: app.clone(),
+                generation,
+            });
+            land_field(take, field, held, text).await
+        }
         None => Landing::AsBefore(held),
     };
     log::info!("take {generation} route {}", route_code(&landing));
     landing
 }
 
-async fn land_older(
-    app: &AppHandle,
+/// What a return asks of the take it is for. The queue answers from the take
+/// and the app ([`QueuedTake`]); the `return-probe` CLI answers for a probe
+/// with no take: never cancelled, the mic free.
+pub(crate) trait Take: Send + Sync + 'static {
+    /// Cancelled, or made stale by a newer recording.
+    fn aborted(&self) -> bool;
+    /// A recording is starting, on or stopping.
+    fn mic_busy(&self) -> bool;
+    /// Whether typing can be seen; if not, focus never moves.
+    fn keys_watched(&self) -> bool;
+    /// The last check before a straight write; after it the take cannot be cancelled.
+    fn commit_write(&self) -> bool;
+    /// The write was refused outright: the take can be cancelled again.
+    fn uncommit_write(&self);
+}
+
+/// An older take in the queue, answered from its record and the app.
+struct QueuedTake {
+    app: AppHandle,
     generation: u64,
+}
+
+impl Take for QueuedTake {
+    fn aborted(&self) -> bool {
+        let state = self.app.state::<AppState>();
+        crate::commands::audio::delivery_aborted(
+            state.is_take_cancelled(self.generation),
+            self.generation,
+        )
+    }
+
+    fn mic_busy(&self) -> bool {
+        matches!(
+            self.app.state::<AppState>().get_current_state(),
+            RecordingState::Starting | RecordingState::Recording | RecordingState::Stopping
+        )
+    }
+
+    fn keys_watched(&self) -> bool {
+        self.app.state::<AppState>().trigger_engine.is_running()
+    }
+
+    fn commit_write(&self) -> bool {
+        let state = self.app.state::<AppState>();
+        crate::commands::audio::persist_if_current(&state, self.generation, || {
+            crate::recording::queue::commit_written(self.generation)
+        }) == Some(true)
+    }
+
+    fn uncommit_write(&self) {
+        crate::recording::queue::uncommit_written(self.generation);
+    }
+}
+
+/// Land an older take's text in its captured field: `held` is the window
+/// check. The queue's [`land`] and the `return-probe` CLI both come here.
+pub(crate) async fn land_field(
+    take: Arc<dyn Take>,
     field: Arc<Field>,
     held: Option<HeldReason>,
     text: &str,
@@ -318,8 +391,8 @@ async fn land_older(
     match route(window, now) {
         Route::Paste => Landing::AsBefore(None),
         Route::Hold(reason) => Landing::AsBefore(Some(reason)),
-        Route::Return => return_to(app, generation, field, text, true).await,
-        Route::WriteOrHold => return_to(app, generation, field, text, false).await,
+        Route::Return => return_to(take, field, text, true).await,
+        Route::WriteOrHold => return_to(take, field, text, false).await,
     }
 }
 
@@ -334,19 +407,13 @@ pub(crate) fn at_key(field: Option<&Field>, window: Verdict) -> Verdict {
 }
 
 /// `may_move`: focus may go back to the field if the straight write fails.
-async fn return_to(
-    app: &AppHandle,
-    generation: u64,
-    field: Arc<Field>,
-    text: &str,
-    may_move: bool,
-) -> Landing {
+async fn return_to(take: Arc<dyn Take>, field: Arc<Field>, text: &str, may_move: bool) -> Landing {
     let held = Landing::AsBefore(Some(HeldReason::NotInFront));
     if keytrigger::backend::secure_input_enabled() {
         return held;
     }
     let started = Instant::now();
-    match write(app, generation, &field, text).await {
+    match write(&take, &field, text).await {
         Write::Written => {
             let ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
             return Landing::Written { ms };
@@ -358,15 +425,15 @@ async fn return_to(
     }
     let deadline = Instant::now() + GAP_DEADLINE;
     loop {
-        let keys = match wait_for_gap(app, generation, deadline).await {
+        let keys = match wait_for_gap(&*take, deadline).await {
             Gap::Open(keys) => keys,
             Gap::Discarded => return Landing::Discarded,
             Gap::None => return held,
         };
         let attempt = blocking({
-            let app = app.clone();
+            let take = take.clone();
             let field = field.clone();
-            move || attempt_return(&app, generation, field, keys)
+            move || attempt_return(&*take, field, keys)
         })
         .await;
         match attempt {
@@ -392,7 +459,7 @@ enum Attempt {
 /// One return, start to finish, with every check made again right before
 /// focus moves. Runs to completion even if the take's task is aborted: the
 /// give-back then runs on its own.
-fn attempt_return(app: &AppHandle, generation: u64, field: Arc<Field>, keys: u64) -> Attempt {
+fn attempt_return(take: &dyn Take, field: Arc<Field>, keys: u64) -> Attempt {
     let gate = Gate::close();
     match field.now() {
         FieldNow::Elsewhere => {}
@@ -403,11 +470,10 @@ fn attempt_return(app: &AppHandle, generation: u64, field: Arc<Field>, keys: u64
     }
     let before = platform::focused().map(|(element, _)| element);
     // Judged after the reads above, right before focus moves.
-    let state = app.state::<AppState>();
-    if crate::commands::audio::delivery_aborted(state.is_take_cancelled(generation), generation) {
+    if take.aborted() {
         return Attempt::Discarded;
     }
-    if mic_busy(app) || !state.trigger_engine.is_running() || keytrigger::text_key_downs() != keys {
+    if take.mic_busy() || !take.keys_watched() || keytrigger::text_key_downs() != keys {
         return Attempt::Retry;
     }
     let back = Back {
@@ -471,21 +537,16 @@ pub(crate) fn gives_back(keys_then: u64, keys_now: u64, moved: bool, on_field: b
     keys_then == keys_now && (!moved || on_field)
 }
 
-async fn write(app: &AppHandle, generation: u64, field: &Arc<Field>, text: &str) -> Write {
+async fn write(take: &Arc<dyn Take>, field: &Arc<Field>, text: &str) -> Write {
     if field.secure {
         return Write::NotTried;
     }
     let text = crate::commands::text::ensure_trailing_sentence_space(text);
-    let app = app.clone();
+    let take = take.clone();
     let field = field.clone();
     blocking(move || {
-        let commit = || {
-            let state = app.state::<AppState>();
-            crate::commands::audio::persist_if_current(&state, generation, || {
-                crate::recording::queue::commit_written(generation)
-            }) == Some(true)
-        };
-        let uncommit = || crate::recording::queue::uncommit_written(generation);
+        let commit = || take.commit_write();
+        let uncommit = || take.uncommit_write();
         platform::write(&field.element, &text, &commit, &uncommit)
     })
     .await
@@ -533,21 +594,19 @@ impl Quiet {
 }
 
 /// `deadline` covers every retry of one take's return.
-async fn wait_for_gap(app: &AppHandle, generation: u64, deadline: Instant) -> Gap {
-    let state = app.state::<AppState>();
+async fn wait_for_gap(take: &dyn Take, deadline: Instant) -> Gap {
     let mut quiet = Quiet::new(Instant::now(), keytrigger::text_key_downs());
     loop {
-        if crate::commands::audio::delivery_aborted(state.is_take_cancelled(generation), generation)
-        {
+        if take.aborted() {
             return Gap::Discarded;
         }
         // Typing cannot be ruled out while keys are not watched.
-        if !state.trigger_engine.is_running() {
+        if !take.keys_watched() {
             return Gap::None;
         }
         let now = Instant::now();
         let keys = keytrigger::text_key_downs();
-        if quiet.observe(now, keys, mic_busy(app)) {
+        if quiet.observe(now, keys, take.mic_busy()) {
             return Gap::Open(keys);
         }
         if now >= deadline {
@@ -555,13 +614,6 @@ async fn wait_for_gap(app: &AppHandle, generation: u64, deadline: Instant) -> Ga
         }
         tokio::time::sleep(GAP_RECHECK).await;
     }
-}
-
-fn mic_busy(app: &AppHandle) -> bool {
-    matches!(
-        app.state::<AppState>().get_current_state(),
-        RecordingState::Starting | RecordingState::Recording | RecordingState::Stopping
-    )
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
