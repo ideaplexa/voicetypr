@@ -40,7 +40,30 @@ struct Core<M> {
     shutdown_started: AtomicBool,
     admitting: AtomicBool,
     cancel_worker: AtomicBool,
+    takes: Mutex<usize>,
     factory: Arc<Factory<M>>,
+}
+
+/// One admitted transcription, counted until its worker finishes.
+struct Take<M> {
+    core: Arc<Core<M>>,
+}
+
+/// Admission for one transcription on the loaded model. A publish of that
+/// model waits until every admitted take has finished.
+pub struct Admitted<M> {
+    take: Take<M>,
+    generation: u64,
+}
+
+impl<M> Drop for Take<M> {
+    fn drop(&mut self) {
+        *self
+            .core
+            .takes
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) -= 1;
+    }
 }
 
 pub struct Slot<M> {
@@ -62,6 +85,7 @@ impl<M: Model> Slot<M> {
                 shutdown_started: AtomicBool::new(false),
                 admitting: AtomicBool::new(false),
                 cancel_worker: AtomicBool::new(false),
+                takes: Mutex::new(0),
                 factory: Arc::new(factory),
             }),
         }
@@ -73,6 +97,52 @@ impl<M: Model> Slot<M> {
         } else {
             Ok(())
         }
+    }
+
+    /// Admits one transcription on the model loaded from `directory`. Call
+    /// with the load gate held, right after loading, so a publish of the model
+    /// cannot slip in between and the take is counted before the gate is free.
+    pub fn admit(&self, directory: &Path, cancel: &AtomicBool) -> Result<Admitted<M>, String> {
+        self.admit_loaded(Some(directory), cancel)
+    }
+
+    /// Admission and `unload_if_holding` closing it share the `takes` lock.
+    fn admit_loaded(
+        &self,
+        directory: Option<&Path>,
+        cancel: &AtomicBool,
+    ) -> Result<Admitted<M>, String> {
+        let mut takes = self
+            .core
+            .takes
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        // Read before the checks: a load that moves the generation after
+        // them makes this take's worker stop instead of using the new model.
+        let generation = self.core.generation.load(Ordering::SeqCst);
+        if self.core.shutdown_started.load(Ordering::SeqCst)
+            || !self.core.admitting.load(Ordering::SeqCst)
+            || cancel.load(Ordering::SeqCst)
+        {
+            return Err("Transcription cancelled".into());
+        }
+        if directory.is_some_and(|directory| {
+            self.core
+                .current_directory
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_deref()
+                != Some(directory)
+        }) {
+            return Err("Parakeet model is not loaded".into());
+        }
+        *takes += 1;
+        Ok(Admitted {
+            take: Take {
+                core: Arc::clone(&self.core),
+            },
+            generation,
+        })
     }
 
     pub async fn load(&self, directory: PathBuf, cancel: Arc<AtomicBool>) -> Result<(), String> {
@@ -155,15 +225,10 @@ impl<M: Model> Slot<M> {
         cancel: Arc<AtomicBool>,
     ) -> Result<Output, String> {
         let core = Arc::clone(&self.core);
-        let generation = core.generation.load(Ordering::SeqCst);
-        if core.shutdown_started.load(Ordering::SeqCst)
-            || !core.admitting.load(Ordering::SeqCst)
-            || cancel.load(Ordering::SeqCst)
-        {
-            return Err("Transcription cancelled".into());
-        }
+        let Admitted { take, generation } = self.admit_loaded(None, &cancel)?;
         let clock = crate::transcription::engine_clock::current();
         tokio::task::spawn_blocking(move || {
+            let _take = take;
             let cancelled = || {
                 cancel.load(Ordering::SeqCst)
                     || core.shutdown_started.load(Ordering::SeqCst)
@@ -219,19 +284,15 @@ impl<M: Model> Slot<M> {
     )]
     pub async fn transcribe_wav(
         &self,
+        admitted: Admitted<M>,
         path: PathBuf,
         cancel: Arc<AtomicBool>,
     ) -> Result<(Output, f32), String> {
         let core = Arc::clone(&self.core);
-        let generation = core.generation.load(Ordering::SeqCst);
-        if core.shutdown_started.load(Ordering::SeqCst)
-            || !core.admitting.load(Ordering::SeqCst)
-            || cancel.load(Ordering::SeqCst)
-        {
-            return Err("Transcription cancelled".into());
-        }
+        let Admitted { take, generation } = admitted;
         let clock = crate::transcription::engine_clock::current();
         tokio::task::spawn_blocking(move || {
+            let _take = take;
             let mut reader = hound::WavReader::open(path)
                 .map_err(|_| "Cannot read the audio file for Parakeet transcription".to_string())?;
             let spec = reader.spec();
@@ -347,9 +408,11 @@ impl<M: Model> Slot<M> {
     }
 
     /// Unloads only the model from this directory, so replacing or removing one
-    /// model never cancels a take running on another. Call with the load gate
-    /// held, so no load of this directory can start meanwhile.
-    pub async fn unload_if_holding(&self, directory: &Path) {
+    /// model never cancels a take running on another, and lets the takes
+    /// admitted on this one finish before it closes admission. Call with the
+    /// load gate held, so no load or admission can start meanwhile. Gives up
+    /// without unloading if `cancel` is set while it waits.
+    pub async fn unload_if_holding(&self, directory: &Path, cancel: &AtomicBool) {
         let holding = self
             .core
             .current_directory
@@ -357,13 +420,35 @@ impl<M: Model> Slot<M> {
             .unwrap_or_else(|error| error.into_inner())
             .as_deref()
             == Some(directory);
-        if holding {
-            self.unload().await;
+        if !holding {
+            return;
         }
+        loop {
+            {
+                let takes = self
+                    .core
+                    .takes
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if *takes == 0 {
+                    self.begin_unload();
+                    break;
+                }
+            }
+            if cancel.load(Ordering::SeqCst) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        self.finish_unload().await;
     }
 
     pub async fn unload(&self) {
         self.begin_unload();
+        self.finish_unload().await;
+    }
+
+    async fn finish_unload(&self) {
         let _lifecycle = self.core.lifecycle.lock().await;
         let core = Arc::clone(&self.core);
         let _ = tokio::task::spawn_blocking(move || Self::clear_state(&core)).await;
@@ -468,6 +553,9 @@ mod tests {
     fn token() -> Arc<AtomicBool> {
         Arc::new(AtomicBool::new(false))
     }
+    fn admit(slot: &Slot<Fake>) -> Admitted<Fake> {
+        slot.admit(Path::new("model"), &token()).unwrap()
+    }
 
     fn wav_file_with_gap(seconds: usize, gap: std::ops::Range<usize>) -> tempfile::NamedTempFile {
         let file = tempfile::NamedTempFile::new().unwrap();
@@ -510,7 +598,7 @@ mod tests {
         slot.load("model".into(), token()).await.unwrap();
         let file = wav_file(31);
         let (output, duration) = slot
-            .transcribe_wav(file.path().into(), token())
+            .transcribe_wav(admit(&slot), file.path().into(), token())
             .await
             .unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -537,7 +625,7 @@ mod tests {
         slot.load("model".into(), token()).await.unwrap();
         let file = wav_file_with_gap(40, 18 * SAMPLE_RATE..20 * SAMPLE_RATE);
         let (output, duration) = slot
-            .transcribe_wav(file.path().into(), token())
+            .transcribe_wav(admit(&slot), file.path().into(), token())
             .await
             .unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -557,7 +645,7 @@ mod tests {
         slot.load("model".into(), token()).await.unwrap();
         let file = wav_file(100);
         let (output, duration) = slot
-            .transcribe_wav(file.path().into(), token())
+            .transcribe_wav(admit(&slot), file.path().into(), token())
             .await
             .unwrap();
         assert_eq!(duration, 100.0);
@@ -567,7 +655,7 @@ mod tests {
 
         let file = wav_file(7);
         let (output, duration) = slot
-            .transcribe_wav(file.path().into(), token())
+            .transcribe_wav(admit(&slot), file.path().into(), token())
             .await
             .unwrap();
         assert_eq!(duration, 7.0);
@@ -586,7 +674,7 @@ mod tests {
         slot.load("model".into(), token()).await.unwrap();
         let file = wav_file(31);
         let cancel = token();
-        let future = slot.transcribe_wav(file.path().into(), Arc::clone(&cancel));
+        let future = slot.transcribe_wav(admit(&slot), file.path().into(), Arc::clone(&cancel));
         let cancel_task = async {
             while calls.load(Ordering::SeqCst) == 0 {
                 tokio::task::yield_now().await;
@@ -802,15 +890,132 @@ mod tests {
             while calls.load(Ordering::SeqCst) == 0 {
                 tokio::task::yield_now().await;
             }
-            slot.unload_if_holding(Path::new("ultra")).await;
+            slot.unload_if_holding(Path::new("ultra"), &token()).await;
         };
         let (result, ()) = tokio::join!(take, other);
         assert!(result.is_ok());
-        slot.unload_if_holding(Path::new("v3")).await;
+        slot.unload_if_holding(Path::new("v3"), &token()).await;
         assert_eq!(
             slot.transcribe(vec![0.1], token()).await.unwrap_err(),
             "Transcription cancelled"
         );
+    }
+
+    /// Holds every chunk in inference until the test lets it go.
+    struct Held {
+        entered: Arc<AtomicUsize>,
+        release: Arc<AtomicBool>,
+    }
+    impl Model for Held {
+        fn transcribe_chunk(&mut self, _samples: &[f32]) -> Result<Output, String> {
+            self.entered.fetch_add(1, Ordering::SeqCst);
+            while !self.release.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(Output {
+                text: "word".into(),
+                words: Vec::new(),
+            })
+        }
+    }
+    /// Lets held workers go even when an assertion fails, so the runtime can stop.
+    struct ReleaseOnDrop(Arc<AtomicBool>);
+    impl Drop for ReleaseOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    fn held_slot() -> (Slot<Held>, Arc<AtomicUsize>, Arc<AtomicBool>) {
+        let entered = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new(AtomicBool::new(false));
+        let (factory_entered, factory_release) = (Arc::clone(&entered), Arc::clone(&release));
+        let slot = Slot::new(move |_| {
+            Ok(Held {
+                entered: Arc::clone(&factory_entered),
+                release: Arc::clone(&factory_release),
+            })
+        });
+        (slot, entered, release)
+    }
+    async fn until(condition: impl Fn() -> bool) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !condition() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("condition never held");
+    }
+
+    #[tokio::test]
+    async fn publishing_the_loaded_model_lets_admitted_takes_finish_first() {
+        let (slot, entered, release) = held_slot();
+        let _release = ReleaseOnDrop(Arc::clone(&release));
+        slot.load("v3".into(), token()).await.unwrap();
+        let running = slot.transcribe(vec![0.1], token());
+        let queued = slot.transcribe(vec![0.1], token());
+        let publish = async {
+            until(|| entered.load(Ordering::SeqCst) == 1).await;
+            let never = token();
+            let unload = slot.unload_if_holding(Path::new("v3"), &never);
+            tokio::pin!(unload);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), &mut unload)
+                    .await
+                    .is_err(),
+                "the publish must wait for the takes"
+            );
+            release.store(true, Ordering::SeqCst);
+            tokio::time::timeout(Duration::from_secs(5), unload)
+                .await
+                .expect("the publish never ran");
+        };
+        let (running, queued, ()) = tokio::join!(running, queued, publish);
+        assert_eq!(running.unwrap().text, "word");
+        assert_eq!(queued.unwrap().text, "word");
+        assert_eq!(
+            slot.admit(Path::new("v3"), &token()).err().unwrap(),
+            "Transcription cancelled"
+        );
+        slot.load("v3".into(), token()).await.unwrap();
+        assert!(slot.admit(Path::new("v3"), &token()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_publish_stops_waiting_and_keeps_the_model() {
+        let (slot, entered, release) = held_slot();
+        let _release = ReleaseOnDrop(Arc::clone(&release));
+        slot.load("v3".into(), token()).await.unwrap();
+        let running = slot.transcribe(vec![0.1], token());
+        let publish = async {
+            until(|| entered.load(Ordering::SeqCst) == 1).await;
+            let cancel = token();
+            let unload = slot.unload_if_holding(Path::new("v3"), &cancel);
+            tokio::pin!(unload);
+            assert!(tokio::time::timeout(Duration::from_millis(50), &mut unload)
+                .await
+                .is_err());
+            cancel.store(true, Ordering::SeqCst);
+            tokio::time::timeout(Duration::from_secs(5), unload)
+                .await
+                .expect("a cancelled publish kept waiting");
+            release.store(true, Ordering::SeqCst);
+        };
+        let (running, ()) = tokio::join!(running, publish);
+        assert_eq!(running.unwrap().text, "word");
+        assert!(slot.admit(Path::new("v3"), &token()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_take_is_admitted_only_on_the_model_it_names() {
+        let (slot, _, release) = held_slot();
+        release.store(true, Ordering::SeqCst);
+        slot.load("v3".into(), token()).await.unwrap();
+        assert_eq!(
+            slot.admit(Path::new("ultra"), &token()).err().unwrap(),
+            "Parakeet model is not loaded"
+        );
+        assert!(slot.admit(Path::new("v3"), &token()).is_ok());
     }
 
     #[tokio::test]
