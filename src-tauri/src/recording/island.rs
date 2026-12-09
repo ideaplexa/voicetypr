@@ -81,6 +81,9 @@ pub enum PolishReason {
     ChangedNegation,
     ChangedLanguage,
     ChangedContent,
+    /// Polish never ran: the take has too many words without a sentence end
+    /// for the built-in model.
+    LongUnpunctuated,
     Error,
 }
 #[derive(Clone, Debug, Serialize)]
@@ -139,7 +142,10 @@ pub fn polish_reason(error: &crate::ai::error::AiProviderError) -> PolishReason 
             OutputGuardReason::ChangedNumber => PolishReason::ChangedNumber,
             OutputGuardReason::ChangedNegation => PolishReason::ChangedNegation,
             OutputGuardReason::ChangedLanguage => PolishReason::ChangedLanguage,
-            OutputGuardReason::ChangedContent => PolishReason::ChangedContent,
+            OutputGuardReason::ChangedContent | OutputGuardReason::ChangedSentences => {
+                PolishReason::ChangedContent
+            }
+            OutputGuardReason::LongUnpunctuated => PolishReason::LongUnpunctuated,
             OutputGuardReason::MetaReply | OutputGuardReason::Answered => PolishReason::Guard,
         },
         _ => PolishReason::Error,
@@ -436,6 +442,18 @@ mod tests {
                     crate::ai::output_guard::OutputGuardReason::ChangedContent,
                 ),
                 "changed_content",
+            ),
+            (
+                AiProviderError::OutputGuard(
+                    crate::ai::output_guard::OutputGuardReason::ChangedSentences,
+                ),
+                "changed_content",
+            ),
+            (
+                AiProviderError::OutputGuard(
+                    crate::ai::output_guard::OutputGuardReason::LongUnpunctuated,
+                ),
+                "long_unpunctuated",
             ),
         ] {
             assert_eq!(serde_json::to_value(polish_reason(&error)).unwrap(), reason);

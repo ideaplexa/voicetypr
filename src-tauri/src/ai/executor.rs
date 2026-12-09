@@ -312,8 +312,14 @@ fn validate_ai_output_with_intent(
     if cleaned.is_empty() {
         return Err(AiProviderError::BadResponse);
     }
-    super::output_guard::check_with_terms(input, &cleaned, translation, known_terms)
-        .map_err(AiProviderError::OutputGuard)?;
+    super::output_guard::check_with_terms(
+        input,
+        &cleaned,
+        translation,
+        known_terms,
+        super::output_guard::Author::Hosted,
+    )
+    .map_err(AiProviderError::OutputGuard)?;
 
     if super::output_guard::starts_with_refusal_or_commentary(&cleaned, input)
         || has_anomalous_cleanup_length(&cleaned, input)

@@ -483,6 +483,25 @@ async fn run_smart_formatting(
             )
         })
     });
+    // The built-in model would have to guess where a long unpunctuated
+    // stretch splits into sentences, and the guard rejects every end it adds
+    // there; the speaker's words stay without spending the call.
+    if request.config.builtin_polish
+        && !request.needs_output_language_transform
+        && crate::ai::output_guard::long_unpunctuated(request.text)
+    {
+        let reason = crate::ai::output_guard::OutputGuardReason::LongUnpunctuated;
+        crate::observability::update(
+            request.generation,
+            "polish_guard_reason",
+            serde_json::json!(reason.code()),
+        );
+        return Err(crate::commands::ai::AiPolishAttemptError {
+            error: AiProviderError::OutputGuard(reason),
+            provider_id: String::new(),
+            model_id: String::new(),
+        });
+    }
     let result = if request.config.builtin_polish {
         crate::ai::builtin::polish(
             &request.app,

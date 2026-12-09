@@ -7127,7 +7127,15 @@ pub(crate) async fn stop_take(
                                 }
                                 let polish_outcome = classify_polish_outcome(
                                     writing_result.polish_enabled,
-                                    writing_result.ai_error.is_some(),
+                                    // Long unpunctuated text is kept before any provider call.
+                                    writing_result.ai_error.as_ref().is_some_and(|error| {
+                                        !matches!(
+                                            error,
+                                            crate::ai::error::AiProviderError::OutputGuard(
+                                                crate::ai::output_guard::OutputGuardReason::LongUnpunctuated
+                                            )
+                                        )
+                                    }),
                                     writing_result.ai_applied,
                                     writing_result.mode,
                                     writing_result.ai_execution.is_some(),

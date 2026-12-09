@@ -52,7 +52,11 @@ fn delivered(case: &Value) -> Option<String> {
                 .unwrap_or_else(|| input().to_string()),
         ),
         "polish_guard" => Some(
-            match output_guard::check(input(), text(case, "candidate")) {
+            match output_guard::check(
+                input(),
+                text(case, "candidate"),
+                output_guard::Author::BuiltIn,
+            ) {
                 Ok(()) => text(case, "candidate").to_string(),
                 Err(_) => input().to_string(),
             },
