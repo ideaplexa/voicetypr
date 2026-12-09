@@ -121,7 +121,7 @@ fn output_axis(n: usize, kernel: usize, stride: usize, pad: [usize; 2]) -> Resul
     (extent / stride).checked_add(1).ok_or(Error::ShapeOverflow)
 }
 
-fn zeros(count: usize) -> Result<Vec<f32>, Error> {
+pub(crate) fn zeros(count: usize) -> Result<Vec<f32>, Error> {
     elements(&[count])?;
     let mut out = Vec::new();
     out.try_reserve_exact(count)
@@ -232,6 +232,38 @@ pub fn conv2d(
     {
         return conv2d_scalar(input, shape, weights, bias, out_channels, config);
     }
+    let mut result = zeros(output.elements()?)?;
+    conv2d_packed(input, shape, weights, bias, config, output, &mut result)?;
+    Ok(result)
+}
+
+#[cfg(feature = "affine-bench")]
+pub(crate) fn conv2d_subsample_into(
+    input: &[f32],
+    shape: Shape2d,
+    weights: &[f32],
+    bias: &[f32],
+    config: Conv2d,
+    result: &mut [f32],
+) -> Result<(), Error> {
+    if shape.channels != 1 || config.kernel != [3, 3] {
+        return Err(Error::InvalidShape);
+    }
+    let output = validate_conv(input, shape, weights, Some(bias), config, 256, false)?;
+    length(result, output.elements()?)?;
+    conv2d_packed(input, shape, weights, Some(bias), config, output, result)
+}
+
+fn conv2d_packed(
+    input: &[f32],
+    shape: Shape2d,
+    weights: &[f32],
+    bias: Option<&[f32]>,
+    config: Conv2d,
+    output: Shape2d,
+    result: &mut [f32],
+) -> Result<(), Error> {
+    let out_channels = output.channels;
     let taps = config.kernel[0] * config.kernel[1] * shape.channels;
     let mut packed = zeros(weights.len())?;
     for tap in 0..taps {
@@ -239,13 +271,14 @@ pub fn conv2d(
             packed[tap * out_channels + oc] = weights[oc * taps + tap];
         }
     }
-    let mut result = zeros(output.elements()?)?;
     for ot in 0..output.time {
         for of in 0..output.frequency {
             let dst = &mut result[(ot * output.frequency + of) * out_channels
                 ..(ot * output.frequency + of + 1) * out_channels];
             if let Some(b) = bias {
                 dst.copy_from_slice(b);
+            } else {
+                dst.fill(0.0);
             }
             for kt in 0..config.kernel[0] {
                 let Some(it) =
@@ -275,7 +308,7 @@ pub fn conv2d(
             }
         }
     }
-    Ok(result)
+    Ok(())
 }
 
 pub fn depthwise_conv2d_scalar(
@@ -324,12 +357,50 @@ pub fn depthwise_conv2d(
 ) -> Result<Vec<f32>, Error> {
     let output = validate_conv(input, shape, weights, bias, config, shape.channels, true)?;
     let mut result = zeros(output.elements()?)?;
+    depthwise_conv2d_validated(input, shape, weights, bias, config, output, &mut result);
+    Ok(result)
+}
+
+#[cfg(feature = "affine-bench")]
+pub(crate) fn depthwise_conv2d_into(
+    input: &[f32],
+    shape: Shape2d,
+    weights: &[f32],
+    bias: &[f32],
+    config: Conv2d,
+    result: &mut [f32],
+) -> Result<(), Error> {
+    let output = validate_conv(
+        input,
+        shape,
+        weights,
+        Some(bias),
+        config,
+        shape.channels,
+        true,
+    )?;
+    length(result, output.elements()?)?;
+    depthwise_conv2d_validated(input, shape, weights, Some(bias), config, output, result);
+    Ok(())
+}
+
+fn depthwise_conv2d_validated(
+    input: &[f32],
+    shape: Shape2d,
+    weights: &[f32],
+    bias: Option<&[f32]>,
+    config: Conv2d,
+    output: Shape2d,
+    result: &mut [f32],
+) {
     for ot in 0..output.time {
         for of in 0..output.frequency {
             let start = (ot * output.frequency + of) * shape.channels;
             let dst = &mut result[start..start + shape.channels];
             if let Some(bias) = bias {
                 dst.copy_from_slice(bias);
+            } else {
+                dst.fill(0.0);
             }
             for kt in 0..config.kernel[0] {
                 let Some(it) =
@@ -358,7 +429,6 @@ pub fn depthwise_conv2d(
             }
         }
     }
-    Ok(result)
 }
 
 pub fn depthwise_conv1d_scalar(

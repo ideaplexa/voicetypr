@@ -216,11 +216,11 @@ pub(super) fn strided_conv2d(
     }
     let input_row = shape.frequency * shape.channels;
     let output_row = output.frequency * channels;
-    if x.len() != shape.time * input_row {
+    if x.len() != shape.elements()? {
         return Err(Error::Shape);
     }
     let rows = output.time.div_ceil(rayon::current_num_threads()).max(1);
-    let mut result = vec![0.0; output.time * output_row];
+    let mut result = ops::zeros(output.elements()?)?;
     result
         .par_chunks_mut(rows * output_row)
         .enumerate()
@@ -245,16 +245,11 @@ pub(super) fn strided_conv2d(
                 ..config
             };
             let input = &x[start * input_row..end * input_row];
-            let y = if depthwise {
-                ops::depthwise_conv2d(input, part, weights, Some(bias), local)?
+            if depthwise {
+                ops::depthwise_conv2d_into(input, part, weights, bias, local, dst)
             } else {
-                ops::conv2d(input, part, weights, Some(bias), channels, local)?
-            };
-            if y.len() != dst.len() {
-                return Err(Error::Shape);
+                ops::conv2d_subsample_into(input, part, weights, bias, local, dst)
             }
-            dst.copy_from_slice(&y);
-            Ok(())
         })?;
     Ok(result)
 }

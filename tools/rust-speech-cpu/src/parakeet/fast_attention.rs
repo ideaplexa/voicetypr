@@ -567,6 +567,51 @@ mod tests {
         worst
     }
 
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn team_packing_preserves_score_and_context_bits() {
+        if !std::is_x86_feature_detected!("avx2") || !std::is_x86_feature_detected!("fma") {
+            return;
+        }
+        for threads in [1, 4, 8] {
+            let pool = super::super::layer_team::Pool::new(threads).unwrap();
+            for (frames, valid) in [(1, 1), (7, 3), (17, 15), (33, 29)] {
+                let mut seed = 49;
+                let q = fill(frames * WIDTH, &mut seed, 0.6);
+                let k = fill(frames * WIDTH, &mut seed, 0.8);
+                let v = fill(frames * WIDTH, &mut seed, 0.8);
+                let p = fill((2 * frames - 1) * WIDTH, &mut seed, 0.8);
+                let u = fill(WIDTH, &mut seed, 0.2);
+                let b = fill(WIDTH, &mut seed, 0.2);
+                let serial = FastAttention::new(&k, &p, &v, frames, valid).unwrap();
+                let team =
+                    pool.install(|| FastAttention::new_team(&k, &p, &v, frames, valid).unwrap());
+                for t in (0..valid).step_by(QUERY_TILE) {
+                    let rows = (valid - t).min(QUERY_TILE);
+                    let probabilities = fill(rows * frames, &mut seed, 0.3);
+                    let mut expected = vec![0.0; frames * WIDTH];
+                    let mut actual = vec![0.0; frames * WIDTH];
+                    for head in 0..WIDTH / HEAD_DIM {
+                        let mut scores = vec![0.0; rows * frames];
+                        let mut team_scores = vec![0.0; rows * frames];
+                        serial.scores(&q, &u, &b, t, head, &mut scores);
+                        team.scores(&q, &u, &b, t, head, &mut team_scores);
+                        assert!(scores
+                            .iter()
+                            .map(|x| x.to_bits())
+                            .eq(team_scores.iter().map(|x| x.to_bits())));
+                        serial.av(&probabilities, t, head, &mut expected);
+                        team.av(&probabilities, t, head, &mut actual);
+                    }
+                    assert!(expected
+                        .iter()
+                        .map(|x| x.to_bits())
+                        .eq(actual.iter().map(|x| x.to_bits())));
+                }
+            }
+        }
+    }
+
     #[test]
     fn products_match_pinned_reference_on_frame_shapes() {
         let mut max = [[(0.0_f32, 0); 2]; 2];
