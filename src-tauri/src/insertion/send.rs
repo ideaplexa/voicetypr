@@ -79,10 +79,9 @@ fn take_send_mark(generation: u64) -> bool {
     marked
 }
 
-/// What a take pinned at its start: its app and the Enter rows of that moment.
+/// The Enter rows a take read at its start.
 struct PinnedTake {
     generation: u64,
-    app: ContextHint,
     rules: Vec<AppFormattingRule>,
 }
 
@@ -97,13 +96,9 @@ pub(crate) fn rules_now(app: &tauri::AppHandle) -> Vec<AppFormattingRule> {
         .unwrap_or_default()
 }
 
-/// Pin a take's start app and the Enter rows read at its start.
-pub(crate) fn pin_take(generation: u64, take_app: &ContextHint, rules: Vec<AppFormattingRule>) {
-    pin(PinnedTake {
-        generation,
-        app: take_app.clone(),
-        rules,
-    });
+/// Pin the Enter rows a take read at its start.
+pub(crate) fn pin_take(generation: u64, rules: Vec<AppFormattingRule>) {
+    pin(PinnedTake { generation, rules });
 }
 
 fn pin(take: PinnedTake) {
@@ -115,20 +110,26 @@ fn pin(take: PinnedTake) {
     }
 }
 
-/// What the take asks for at its own delivery. The pin is used up.
+/// What the take asks for at its own delivery, in the app the take is for
+/// (`writing::take_app`). Enter submits, so it never guesses: a take with no
+/// start app (or whose app Secure Input cleared) asks for none. The pinned rows
+/// are used up.
 pub(crate) fn for_take(generation: u64) -> SendRequest {
     let send_take = take_send_mark(generation);
-    let pinned = {
+    let rules = {
         let mut pinned = PINNED.lock().unwrap_or_else(|e| e.into_inner());
         let index = pinned.iter().position(|take| take.generation == generation);
-        index.map(|index| pinned.remove(index))
+        index.map(|index| pinned.remove(index).rules)
     };
-    decide(pinned, send_take)
+    let never_guess = || None;
+    let app =
+        crate::writing::take_app(crate::recording::take::TakeId::new(generation), never_guess);
+    decide(app, rules.unwrap_or_default(), send_take)
 }
 
 /// `send_take`: the "dictate and send" shortcut started or stopped the take.
-fn decide(pinned: Option<PinnedTake>, send_take: bool) -> SendRequest {
-    let Some(take) = pinned.filter(|take| take.app.app_name.is_some()) else {
+fn decide(app: Option<ContextHint>, rules: Vec<AppFormattingRule>, send_take: bool) -> SendRequest {
+    let Some(app) = app.filter(|app| app.app_name.is_some()) else {
         return if send_take {
             SendRequest::Refused(SendSkipped::UnknownApp)
         } else {
@@ -136,19 +137,19 @@ fn decide(pinned: Option<PinnedTake>, send_take: bool) -> SendRequest {
         };
     };
     let settings = WritingSettings {
-        app_formatting_rules: take.rules,
+        app_formatting_rules: rules,
         ..WritingSettings::default()
     };
     let enter = SendRequest::Enter {
-        app_name: take.app.app_name.clone().unwrap_or_default(),
+        app_name: app.app_name.clone().unwrap_or_default(),
     };
-    if app_wants_enter(&settings, Some(&take.app)) {
+    if app_wants_enter(&settings, Some(&app)) {
         return enter;
     }
     if !send_take {
         return SendRequest::Never;
     }
-    if crate::writing::classify(&take.app) == AppCategory::Terminal {
+    if crate::writing::classify(&app) == AppCategory::Terminal {
         return SendRequest::Refused(SendSkipped::Terminal);
     }
     enter
@@ -560,35 +561,53 @@ mod tests {
         assert!(!app_wants_enter(&tied, Some(&app("Slack"))));
     }
 
+    fn lifecycle() -> std::sync::MutexGuard<'static, ()> {
+        crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A take that started in `name`, with the Enter rows of that moment.
+    fn started_in(name: &str, rules: Vec<AppFormattingRule>) -> u64 {
+        let generation = crate::recording::queue::test_take().generation();
+        crate::recording::queue::set_hint(generation, app(name));
+        pin_take(generation, rules);
+        generation
+    }
+
     #[test]
     fn a_take_uses_the_app_and_settings_pinned_at_its_start_once() {
-        pin(PinnedTake {
-            generation: 9_001,
-            app: app("Claude"),
-            rules: vec![rule("Claude", true, true)],
-        });
-        pin(PinnedTake {
-            generation: 9_002,
-            app: app("Slack"),
-            rules: vec![rule("Claude", true, true)],
-        });
-        assert_eq!(for_take(9_002), SendRequest::Never);
+        let _lifecycle = lifecycle();
+        let claude = started_in("Claude", vec![rule("Claude", true, true)]);
+        let slack = started_in("Slack", vec![rule("Claude", true, true)]);
+        assert_eq!(for_take(slack), SendRequest::Never);
         assert_eq!(
-            for_take(9_001),
+            for_take(claude),
             SendRequest::Enter {
                 app_name: "Claude".into()
             }
         );
-        assert_eq!(for_take(9_001), SendRequest::Never);
-        assert_eq!(for_take(9_003), SendRequest::Never);
+        assert_eq!(for_take(claude), SendRequest::Never);
     }
 
-    fn pinned(name: &str, rules: Vec<AppFormattingRule>) -> Option<PinnedTake> {
-        Some(PinnedTake {
-            generation: 1,
-            app: app(name),
-            rules,
-        })
+    #[test]
+    fn a_take_whose_start_app_was_cleared_never_sends_in_whatever_is_in_front() {
+        let _lifecycle = lifecycle();
+        let claude_rows = || vec![rule("Claude", true, true)];
+        let cleared = started_in("Claude", claude_rows());
+        crate::recording::queue::take_hint(cleared);
+        assert_eq!(for_take(cleared), SendRequest::Never);
+        let shortcut = started_in("Claude", claude_rows());
+        crate::recording::queue::take_hint(shortcut);
+        mark_send_take(shortcut);
+        assert_eq!(
+            for_take(shortcut),
+            SendRequest::Refused(SendSkipped::UnknownApp)
+        );
+    }
+
+    fn pinned(name: &str) -> Option<ContextHint> {
+        Some(app(name))
     }
 
     #[test]
@@ -596,23 +615,23 @@ mod tests {
         let enter = |name: &str| SendRequest::Enter {
             app_name: name.into(),
         };
-        assert_eq!(decide(pinned("Slack", vec![]), true), enter("Slack"));
-        assert_eq!(decide(pinned("Slack", vec![]), false), SendRequest::Never);
+        assert_eq!(decide(pinned("Slack"), vec![], true), enter("Slack"));
+        assert_eq!(decide(pinned("Slack"), vec![], false), SendRequest::Never);
         for terminal in ["Terminal", "Ghostty"] {
             assert_eq!(
-                decide(pinned(terminal, vec![]), true),
+                decide(pinned(terminal), vec![], true),
                 SendRequest::Refused(SendSkipped::Terminal)
             );
         }
         assert_eq!(
-            decide(pinned("Ghostty", vec![rule("Ghostty", false, true)]), true),
+            decide(pinned("Ghostty"), vec![rule("Ghostty", false, true)], true),
             enter("Ghostty")
         );
         assert_eq!(
-            decide(None, true),
+            decide(None, vec![], true),
             SendRequest::Refused(SendSkipped::UnknownApp)
         );
-        assert_eq!(decide(None, false), SendRequest::Never);
+        assert_eq!(decide(None, vec![], false), SendRequest::Never);
     }
 
     #[test]

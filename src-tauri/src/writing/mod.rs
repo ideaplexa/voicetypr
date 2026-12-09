@@ -55,7 +55,7 @@ pub(crate) use pipeline::effective_transcript_language;
 pub(crate) use pipeline::{
     language_scope_matches, normalize_language_scope, polish_enabled,
     process_diarized_transcription_at, process_upload_transcription_at,
-    smart_formatting_ai_context,
+    smart_formatting_ai_context, take_app,
 };
 pub(crate) use spoken_punctuation::apply_spoken_punctuation;
 pub use spoken_punctuation::{spoken_punctuation_reference, SpokenPunctuationLanguage};
