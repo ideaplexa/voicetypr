@@ -68,6 +68,51 @@ fn a_password_field_is_never_written_to_or_returned_to() {
     );
 }
 
+/// Captain's merge gate: an older take whose field is on another Space or in
+/// a full-screen app is written straight into it if possible, else held. A
+/// Space is never switched, at the delivery or at the paste key.
+#[test]
+fn a_field_off_the_space_in_front_is_written_or_held_never_returned_to() {
+    for window in [IN_FRONT, NOT_IN_FRONT] {
+        let off_space = route(window, FieldNow::OffSpace);
+        assert_eq!(off_space, Route::WriteOrHold, "{window:?}");
+        assert_ne!(off_space, Route::Return);
+        assert_eq!(
+            at_key_verdict(off_space),
+            Verdict::Hold(HeldReason::NotInFront)
+        );
+    }
+    assert_eq!(
+        route(CLOSED, FieldNow::OffSpace),
+        Route::Hold(HeldReason::WindowClosed)
+    );
+    // On the Space in front, focus may still go back to it.
+    assert_eq!(route(NOT_IN_FRONT, FieldNow::Elsewhere), Route::Return);
+    assert_eq!(
+        at_key_verdict(Route::Return),
+        Verdict::Hold(HeldReason::NotInFront)
+    );
+}
+
+#[test]
+fn a_window_is_on_this_space_only_if_its_owner_and_bounds_are_listed() {
+    let bounds = [100.0, 50.0, 800.0, 600.0];
+    let listed = [
+        (41, [0.0, 0.0, 1440.0, 900.0]),
+        (7, [100.0, 50.5, 800.0, 600.0]),
+    ];
+    assert!(window_on_screen(listed, 7, bounds));
+    // Another app's window with the same bounds is not it.
+    assert!(!window_on_screen(listed, 8, bounds));
+    // Off this Space, minimised or full screen elsewhere: not in the list.
+    assert!(!window_on_screen(
+        [(41, [0.0, 0.0, 1440.0, 900.0])],
+        7,
+        bounds
+    ));
+    assert!(!window_on_screen(Vec::new(), 7, bounds));
+}
+
 #[test]
 fn a_write_counts_only_when_the_field_moved_by_exactly_the_text() {
     let caret = |start| Some((start, 0));

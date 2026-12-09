@@ -6,7 +6,9 @@
 //! length or selection; else, in a gap (mic free, no typing for a second),
 //! focus goes back to the field, is read back, the take pastes and focus is
 //! given back to the user. Anything else holds the text for Paste here.
-//! A password field is never written to and never returned to.
+//! A password field is never written to and never returned to. Focus never
+//! goes to a window off the Space or virtual desktop in front: such a field
+//! is written (macOS) or held.
 //!
 //! Only an element reference is kept, in memory: never its text, its title or
 //! its app's name, and nothing about it is logged.
@@ -67,6 +69,10 @@ pub(crate) enum FieldNow {
     Focused,
     /// It exists but another field has focus.
     Elsewhere,
+    /// Another field has focus and its window is not on the Space or virtual
+    /// desktop in front (macOS also: a full-screen app elsewhere, minimised),
+    /// or that cannot be told. Focus never goes there: nothing is switched.
+    OffSpace,
     /// It no longer exists.
     Gone,
     /// A password field, at capture or now, or one whose protection cannot be read now.
@@ -92,7 +98,10 @@ fn field_now(secure: bool, read: impl FnOnce() -> FieldNow) -> FieldNow {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Route {
     Paste,
+    /// Write straight into the field, else return to it in a gap.
     Return,
+    /// Write straight into the field, else hold: focus never moves.
+    WriteOrHold,
     Hold(HeldReason),
 }
 
@@ -104,7 +113,34 @@ pub(crate) fn route(window: Verdict, field: FieldNow) -> Route {
         (Verdict::Paste, FieldNow::Unknown | FieldNow::Focused) => Route::Paste,
         (Verdict::Hold(reason), FieldNow::Unknown | FieldNow::Focused) => Route::Hold(reason),
         (_, FieldNow::Elsewhere) => Route::Return,
+        (_, FieldNow::OffSpace) => Route::WriteOrHold,
     }
+}
+
+/// The paste key never writes or returns: anything but a plain paste holds.
+pub(crate) fn at_key_verdict(route: Route) -> Verdict {
+    match route {
+        Route::Paste => Verdict::Paste,
+        Route::Return | Route::WriteOrHold => Verdict::Hold(HeldReason::NotInFront),
+        Route::Hold(reason) => Verdict::Hold(reason),
+    }
+}
+
+/// Whether a window with these bounds (x, y, width, height, in points) is in
+/// the on-screen list of the Space in front, matched by owner and bounds.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn window_on_screen(
+    listed: impl IntoIterator<Item = (i32, [f64; 4])>,
+    pid: i32,
+    bounds: [f64; 4],
+) -> bool {
+    listed.into_iter().any(|(owner, listed)| {
+        owner == pid
+            && listed
+                .iter()
+                .zip(bounds)
+                .all(|(listed, bound)| (listed - bound).abs() <= 1.0)
+    })
 }
 
 /// What writing straight into the field did.
@@ -240,7 +276,8 @@ pub(crate) async fn land(
     match route(window, now) {
         Route::Paste => Landing::AsBefore(None),
         Route::Hold(reason) => Landing::AsBefore(Some(reason)),
-        Route::Return => return_to(app, generation, field, text).await,
+        Route::Return => return_to(app, generation, field, text, true).await,
+        Route::WriteOrHold => return_to(app, generation, field, text, false).await,
     }
 }
 
@@ -251,14 +288,17 @@ pub(crate) fn at_key(field: Option<&Field>, window: Verdict) -> Verdict {
     let Some(field) = field else {
         return window;
     };
-    match route(window, field.now()) {
-        Route::Paste => Verdict::Paste,
-        Route::Return => Verdict::Hold(HeldReason::NotInFront),
-        Route::Hold(reason) => Verdict::Hold(reason),
-    }
+    at_key_verdict(route(window, field.now()))
 }
 
-async fn return_to(app: &AppHandle, generation: u64, field: Arc<Field>, text: &str) -> Landing {
+/// `may_move`: focus may go back to the field if the straight write fails.
+async fn return_to(
+    app: &AppHandle,
+    generation: u64,
+    field: Arc<Field>,
+    text: &str,
+    may_move: bool,
+) -> Landing {
     let held = Landing::AsBefore(Some(HeldReason::NotInFront));
     if keytrigger::backend::secure_input_enabled() {
         return held;
@@ -271,7 +311,8 @@ async fn return_to(app: &AppHandle, generation: u64, field: Arc<Field>, text: &s
         }
         Write::Discarded => return Landing::Discarded,
         Write::Unconfirmed => return held,
-        Write::NotTried => {}
+        Write::NotTried if may_move => {}
+        Write::NotTried => return held,
     }
     let deadline = Instant::now() + GAP_DEADLINE;
     loop {
@@ -314,7 +355,9 @@ fn attempt_return(app: &AppHandle, generation: u64, field: Arc<Field>, keys: u64
     match field.now() {
         FieldNow::Elsewhere => {}
         FieldNow::Focused => return Attempt::AlreadyThere,
-        FieldNow::Unknown | FieldNow::Gone | FieldNow::Secure => return Attempt::Failed,
+        FieldNow::Unknown | FieldNow::Gone | FieldNow::Secure | FieldNow::OffSpace => {
+            return Attempt::Failed
+        }
     }
     let before = platform::focused().map(|(element, _)| element);
     // Judged after the reads above, right before focus moves.

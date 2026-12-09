@@ -15,6 +15,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
     VK_MENU,
 };
+use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindow, SetForegroundWindow};
 
 /// UIA's own IPC limit for each call to another app (a hung app).
@@ -120,8 +121,31 @@ pub(super) fn state(element: &Element) -> FieldNow {
     }
     match is_focused(element) {
         Some(true) => FieldNow::Focused,
-        Some(false) => FieldNow::Elsewhere,
+        Some(false) if on_current_desktop(element.window) == Some(true) => FieldNow::Elsewhere,
+        Some(false) => FieldNow::OffSpace,
         None => FieldNow::Unknown,
+    }
+}
+
+/// Whether the field's window is on the virtual desktop in front. A check
+/// that fails (a closed window, COM, the call) answers None, and the take is
+/// held: a desktop is never switched.
+fn on_current_desktop(window: isize) -> Option<bool> {
+    let window = HWND(window as *mut core::ffi::c_void);
+    // SAFETY: IsWindow only reads whether the handle names a live window; the
+    // caller is inside an MTA apartment for the COM calls.
+    unsafe {
+        if !IsWindow(Some(window)).as_bool() {
+            return None;
+        }
+        let manager: IVirtualDesktopManager =
+            CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_INPROC_SERVER).ok()?;
+        Some(
+            manager
+                .IsWindowOnCurrentVirtualDesktop(window)
+                .ok()?
+                .as_bool(),
+        )
     }
 }
 

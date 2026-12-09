@@ -18,7 +18,12 @@ const TIMEOUT: f32 = 0.25;
 const SYSTEM_TIMEOUT: f32 = 0.120;
 const UTF8: u32 = 0x0800_0100;
 const CF_INDEX: isize = 14;
+const CF_SINT32: isize = 3;
+const AX_POINT: u32 = 1;
+const AX_SIZE: u32 = 2;
 const AX_RANGE: u32 = 4;
+const ON_SCREEN_ONLY: u32 = 1 << 0;
+const EXCLUDE_DESKTOP_ELEMENTS: u32 = 1 << 4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -50,6 +55,17 @@ unsafe extern "C" {
     fn AXValueGetValue(value: Ref, kind: u32, output: *mut c_void) -> u8;
 }
 
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    #[allow(non_upper_case_globals)]
+    static kCGWindowOwnerPID: Ref;
+    #[allow(non_upper_case_globals)]
+    static kCGWindowBounds: Ref;
+    fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> Ref;
+    /// `rect` is a CGRect: origin x, y, then width, height.
+    fn CGRectMakeWithDictionaryRepresentation(dict: Ref, rect: *mut [f64; 4]) -> bool;
+}
+
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
     fn IsSecureEventInputEnabled() -> u8;
@@ -64,6 +80,10 @@ unsafe extern "C" {
     fn CFGetTypeID(value: Ref) -> usize;
     fn CFStringGetTypeID() -> usize;
     fn CFNumberGetTypeID() -> usize;
+    fn CFDictionaryGetTypeID() -> usize;
+    fn CFDictionaryGetValue(dict: Ref, key: Ref) -> Ref;
+    fn CFArrayGetCount(array: Ref) -> isize;
+    fn CFArrayGetValueAtIndex(array: Ref, index: isize) -> Ref;
     fn CFNumberGetValue(number: Ref, kind: isize, value: *mut c_void) -> u8;
     fn CFStringCreateWithCString(allocator: Ref, value: *const c_char, encoding: u32) -> Ref;
     fn CFStringCreateWithBytes(
@@ -231,8 +251,71 @@ pub(super) fn state(element: &Element) -> FieldNow {
     }
     match is_focused(element) {
         Some(true) => FieldNow::Focused,
-        Some(false) => FieldNow::Elsewhere,
+        Some(false) if window_on_screen(&element.0) == Some(true) => FieldNow::Elsewhere,
+        Some(false) => FieldNow::OffSpace,
         None => FieldNow::Unknown,
+    }
+}
+
+fn ax_value<T: Default>(element: &Owned, name: &CStr, kind: u32) -> Option<T> {
+    let value = element.attribute(name)?;
+    let mut output = T::default();
+    // SAFETY: type-checked before reading the value as `kind` into a
+    // #[repr(C)]-compatible buffer of that AX type's size.
+    unsafe {
+        (CFGetTypeID(value.0) == AXValueGetTypeID()
+            && AXValueGetType(value.0) == kind
+            && AXValueGetValue(value.0, kind, (&mut output as *mut T).cast()) != 0)
+            .then_some(output)
+    }
+}
+
+/// Whether the field's window is on screen in the Space in front, from the
+/// window list's owner and bounds only (never a window name; no Screen
+/// Recording permission needed). Another Space, a full-screen app elsewhere
+/// and a minimised window are all off screen.
+fn window_on_screen(field: &Owned) -> Option<bool> {
+    let mut pid = 0i32;
+    // SAFETY: a live element and an initialized output.
+    if unsafe { AXUIElementGetPid(field.0, &mut pid) } != 0 {
+        return None;
+    }
+    let window = field.attribute(c"AXWindow")?;
+    window.timeout(TIMEOUT);
+    let [x, y] = ax_value::<[f64; 2]>(&window, c"AXPosition", AX_POINT)?;
+    let [width, height] = ax_value::<[f64; 2]>(&window, c"AXSize", AX_SIZE)?;
+    // SAFETY: Copy returns ownership of the array (or null).
+    let list = Owned::new(unsafe {
+        CGWindowListCopyWindowInfo(ON_SCREEN_ONLY | EXCLUDE_DESKTOP_ELEMENTS, 0)
+    })?;
+    // SAFETY: a live CFArray; its values are borrowed (Get rule), never released.
+    let count = unsafe { CFArrayGetCount(list.0) };
+    let listed = (0..count)
+        .filter_map(|index| listed_window(unsafe { CFArrayGetValueAtIndex(list.0, index) }));
+    Some(super::window_on_screen(listed, pid, [x, y, width, height]))
+}
+
+/// One window-list entry's owner and bounds. Borrowed values only.
+fn listed_window(entry: Ref) -> Option<(i32, [f64; 4])> {
+    if entry.is_null() {
+        return None;
+    }
+    // SAFETY: entry is a CFDictionary from the window list; Get-rule values
+    // are type-checked before use and never released.
+    unsafe {
+        if CFGetTypeID(entry) != CFDictionaryGetTypeID() {
+            return None;
+        }
+        let owner = CFDictionaryGetValue(entry, kCGWindowOwnerPID);
+        let bounds = CFDictionaryGetValue(entry, kCGWindowBounds);
+        if owner.is_null() || bounds.is_null() || CFGetTypeID(owner) != CFNumberGetTypeID() {
+            return None;
+        }
+        let mut pid = 0i32;
+        let mut rect = [0f64; 4];
+        (CFNumberGetValue(owner, CF_SINT32, (&mut pid as *mut i32).cast()) != 0
+            && CGRectMakeWithDictionaryRepresentation(bounds, &mut rect))
+        .then_some((pid, rect))
     }
 }
 
