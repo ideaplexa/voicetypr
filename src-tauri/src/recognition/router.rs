@@ -101,9 +101,10 @@ const FLEURS_EN_V2: &str = "VOIC-25 FLEURS English with Parakeet V2, 7 Dec 2026"
 /// in 58 ms (median) against Turbo's 0.99 s for a 15 s take, so where the two
 /// are as accurate Ultra is the faster.
 const FLEURS_ULTRA: &str = "VOIC-33 FLEURS with Parakeet Ultra, 8 Dec 2026";
-/// VOIC-33: 7 real French dictations of 1 to 5 minutes (med-dictate). FLEURS
-/// has no French Ultra row.
-const DICTATION_FR_ULTRA: &str = "VOIC-33 real French dictations with Parakeet Ultra, 8 Dec 2026";
+/// VOIC-25 on the Mac, 9 Dec: Parakeet Ultra and V3 through one sidecar build
+/// of this release over the 100 FLEURS clips per language behind the FLEURS
+/// rows, paired against those rows' Turbo.
+const FLEURS_100_ULTRA: &str = "VOIC-25 FLEURS with Parakeet Ultra, 9 Dec 2026";
 const ULTRA: &str = "parakeet-ultra";
 const V3: &str = "parakeet-tdt-0.6b-v3";
 const V2: &str = "parakeet-tdt-0.6b-v2";
@@ -154,6 +155,7 @@ const APPLE_SILICON_MEASURED: &[(&str, &[&str], Reason, &str)] = &[
         Reason::AsAccurateAndFaster,
         FLEURS_ULTRA,
     ),
+    // Ultra 5.9 does not clearly beat V3 6.3 (90%) and Turbo 4.8 is ahead of it (97%).
     ("nl", &[TURBO, V3], Reason::MostAccurate, FLEURS),
     ("pl", &[TURBO, V3], Reason::MostAccurate, FLEURS),
     // 4.8 / 5.2 / 7.1. Ultra ties Turbo and beats V3 (99.6%).
@@ -163,15 +165,27 @@ const APPLE_SILICON_MEASURED: &[(&str, &[&str], Reason, &str)] = &[
         Reason::AsAccurateAndFaster,
         FLEURS_ULTRA,
     ),
-    // Real dictation 26.6 / 26.3 / 29.2. Ultra ties Turbo and beats V3 (100%).
+    // 4.2 / 4.7 / 5.2. Beats V3 (99.8%); Ultra lower than Turbo in 85%.
     (
         "fr",
         &[ULTRA, V3, TURBO],
         Reason::AsAccurateAndFaster,
-        DICTATION_FR_ULTRA,
+        FLEURS_100_ULTRA,
     ),
-    ("it", &[V3, TURBO], Reason::AsAccurateAndFaster, FLEURS),
-    ("pt", &[V3, TURBO], Reason::AsAccurateAndFaster, FLEURS),
+    // 2.2 / 2.4 / 2.8. Beats V3 (99.8%); Ultra lower than Turbo in 70%.
+    (
+        "it",
+        &[ULTRA, V3, TURBO],
+        Reason::AsAccurateAndFaster,
+        FLEURS_100_ULTRA,
+    ),
+    // 2.8 / 3.4 / 3.6. Beats V3 (99.2%); Ultra lower than Turbo in 94.6%.
+    (
+        "pt",
+        &[ULTRA, V3, TURBO],
+        Reason::AsAccurateAndFaster,
+        FLEURS_100_ULTRA,
+    ),
 ];
 
 /// The Whisper catalog's ranking fields (whisper/manager.rs), checked by a test:
@@ -432,16 +446,12 @@ mod tests {
                 Evidence::Measured(FLEURS_EN_V2)
             )
         );
-        for language in ["it", "pt"] {
-            assert_eq!(
-                best(mac, language),
-                (V3, Reason::AsAccurateAndFaster, Evidence::Measured(FLEURS))
-            );
-        }
         for (language, source) in [
             ("de", FLEURS_ULTRA),
             ("es", FLEURS_ULTRA),
-            ("fr", DICTATION_FR_ULTRA),
+            ("fr", FLEURS_100_ULTRA),
+            ("it", FLEURS_100_ULTRA),
+            ("pt", FLEURS_100_ULTRA),
         ] {
             assert_eq!(
                 best(mac, language),
@@ -455,7 +465,7 @@ mod tests {
         }
         // English: Ultra is lower than Turbo in only 2.5% of resamples.
         assert_ne!(best(mac, "en").0, ULTRA);
-        for language in ["de", "es", "fr"] {
+        for language in ["de", "es", "fr", "it", "pt"] {
             let r = route_for(mac, language, &[], &[]);
             let others: Vec<_> = r.others.iter().map(|c| c.model).collect();
             assert!(
@@ -470,7 +480,7 @@ mod tests {
 
     #[test]
     fn ultra_is_a_new_choice_only_and_a_downloaded_model_still_runs_now() {
-        for language in ["de", "es", "fr"] {
+        for language in ["de", "es", "fr", "it", "pt"] {
             let r = route_for(Machine::MacAppleSilicon, language, &[V3], &[]);
             assert_eq!(r.best.unwrap().model, ULTRA, "{language}");
             let ready = r.ready.unwrap();
@@ -480,9 +490,9 @@ mod tests {
                 "{language}"
             );
         }
-        // Polish: Turbo 5.5 is ahead of Ultra 7.3, so the row is unchanged.
-        // Dutch, Italian, Portuguese and Swedish have no Ultra measurement.
-        for language in ["nl", "pl", "it", "pt", "sv"] {
+        // Turbo is ahead of Ultra in Polish and Dutch, so those rows are
+        // unchanged; Swedish has no Ultra measurement.
+        for language in ["nl", "pl", "sv"] {
             assert_ne!(
                 best(Machine::MacAppleSilicon, language).0,
                 ULTRA,
