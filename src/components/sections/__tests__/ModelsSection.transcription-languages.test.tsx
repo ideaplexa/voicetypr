@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SettingsProvider, useSettings } from "@/contexts/SettingsContext";
 import { ModelsSection } from "@/components/sections/ModelsSection";
+import type { PendingLanguage } from "@/lib/engine-switch";
 import type { AppSettings, LocalModelInfo } from "@/types";
 
 const ipc = vi.hoisted(() => ({
@@ -37,7 +38,7 @@ const base: LocalModelInfo = { ...v2, name: "base.en", display_name: "Base (Engl
 const source = (model: LocalModelInfo, label = model.display_name) => ({ engine: model.engine, model: model.name, label });
 const germanSwitch = { language: "de", from_language: "en", from: source(v2, "Parakeet V2"), to: source(v3), reason: "as_accurate_and_faster" };
 const turkishSwitch = { language: "tr", from_language: "en", from: source(v3), to: source(turbo), reason: "only_option", after_download: true };
-const held = { id: 1, language: "tr", from_language: "en", from: source(v3), download: source(turbo), downloading: false, progress: 0 };
+const held: PendingLanguage = { id: 1, language: "tr", from_language: "en", from: source(v3), download: source(turbo), downloading: false, progress: 0 };
 
 let saved: AppSettings;
 let switchNotice: typeof germanSwitch | typeof turkishSwitch | null;
@@ -97,6 +98,12 @@ describe("Transcription languages", () => {
         case "get_model_recommendation": return saved.spoken_languages?.length === 1 ? source(v2, "Parakeet V2") : source(v3);
         case "get_engine_switch": return switchNotice;
         case "get_pending_language": return pending;
+        case "dismiss_pending_language":
+          if (pending?.id === args?.id) {
+            pending = null;
+            emit("pending-language-changed", null);
+          }
+          return null;
         case "set_speech_language":
           if (args?.language === "tr") {
             pending = held;
@@ -124,6 +131,45 @@ describe("Transcription languages", () => {
       pending = { ...held, downloading: true };
       emit("pending-language-changed", pending);
     });
+  });
+
+  it.each(["ar", "hi"])("MOI-1533 T10 warns that Turbo will be slow for %s", async (language) => {
+    pending = { ...held, language, guidance: "slow" };
+    render(show());
+    const notice = await screen.findByTestId("language-notice");
+    expect(notice).toHaveTextContent(/and it's .*\. It will be slow on this PC\./);
+    expect(within(notice).getByRole("button", { name: "Download Large v3 Turbo" })).toBeVisible();
+  });
+
+  it("MOI-1533 T10 shows no slow download offer for German", async () => {
+    render(show());
+    await chooseLanguage("German");
+    expect(await screen.findByTestId("engine-switch-notice")).toHaveTextContent("Switched to Parakeet V3");
+    expect(screen.queryByText(/It will be slow on this PC/)).not.toBeInTheDocument();
+  });
+
+  it("MOI-1533 T11 opens Cloud for Bengali without a download or a selection change", async () => {
+    pending = { ...held, language: "bn", download: null, guidance: "cloud" };
+    render(show());
+    const notice = await screen.findByTestId("language-notice");
+    expect(notice).toHaveTextContent("No on-device model transcribes Bengali well enough. Cloud models can.");
+    expect(within(notice).queryByRole("button", { name: /download/i })).not.toBeInTheDocument();
+    await userEvent.click(within(notice).getByRole("button", { name: "See cloud models" }));
+    expect(screen.getByRole("button", { name: "Cloud", pressed: true })).toBeVisible();
+    expect(screen.getByText("Cloud providers", { exact: true })).toBeVisible();
+    expect(ipc.invoke).toHaveBeenCalledWith("dismiss_pending_language", { id: held.id });
+    expect(saved.speech_language).toBe("en");
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onDownload).not.toHaveBeenCalled();
+  });
+
+  it("MOI-1533 T12 ordinary download notices don't show the Windows CPU guidance", async () => {
+    pending = { ...held, language: "ar" };
+    render(show());
+    const notice = await screen.findByTestId("language-notice");
+    expect(within(notice).getByRole("button", { name: "Download Large v3 Turbo" })).toBeVisible();
+    expect(notice).not.toHaveTextContent(/It will be slow on this PC|No on-device model transcribes|Cloud models can/);
+    expect(within(notice).queryByRole("button", { name: "See cloud models" })).not.toBeInTheDocument();
   });
 
   it("T1 hides both language rows in the in-use model for one spoken language", async () => {

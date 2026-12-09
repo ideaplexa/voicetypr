@@ -40,6 +40,7 @@ export function pendingLanguageNotice(
   progress: number,
   start: () => void,
   cancel: () => void,
+  seeCloud: () => void,
 ): ModelLanguageNotice {
   const language = languageName(request.language);
   const from = request.from.label;
@@ -55,11 +56,18 @@ export function pendingLanguageNotice(
   }
   const title = `No model on this ${machineName()} can transcribe ${language}`;
   if (!target) {
+    if (request.guidance === "cloud") {
+      return {
+        title,
+        description: `No on-device model transcribes ${language} well enough. Cloud models can.`,
+        actions: [{ label: "See cloud models", run: seeCloud }],
+      };
+    }
     return { title, description: `Voicetypr has no recommended model for ${language} on this ${machineName()}.` };
   }
   return {
     title,
-    description: `${from} can't. ${target} can${size ? `, and it's ${size}` : ""}.`,
+    description: `${from} can't. ${target} can${size ? `, and it's ${size}` : ""}.${request.guidance === "slow" ? " It will be slow on this PC." : ""}`,
     actions: [{ label: `Download ${target}`, run: start }],
   };
 }

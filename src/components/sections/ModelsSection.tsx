@@ -1,5 +1,6 @@
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { RadioGroup } from "@base-ui/react/radio-group";
+import { invoke } from "@tauri-apps/api/core";
 import { ChoiceCard, SettingRow, SettingsCard, SettingsPage } from "@/components/settings/settings-ui";
 import { SonioxStorageCard } from "@/components/SonioxStorageCard";
 import { LanguageSelection } from "@/components/LanguageSelection";
@@ -156,13 +157,22 @@ export function ModelsSection({
     !remotes.activeRemoteServer && (language.currentEngine === "whisper" || language.currentEngine === "parakeet");
   const pickerLanguages = onDevice ? undefined : (languageStatus?.supported ?? language.supportedLanguages);
   const held = onDevice && pending?.from.model === currentModel && pending?.from.engine === language.currentEngine && pending.from_language === language.languageValue ? pending : null;
+  const cloudNoticeId = held?.guidance === "cloud" ? held.id : undefined;
+  useEffect(() => {
+    if (cloudNoticeId === undefined) return;
+    if (sourceFilter !== "local") {
+      void invoke("dismiss_pending_language", { id: cloudNoticeId }).catch(() => undefined);
+      return;
+    }
+    return () => { void invoke("dismiss_pending_language", { id: cloudNoticeId }).catch(() => undefined); };
+  }, [cloudNoticeId, sourceFilter]);
   const shownSwitch =
     engineSwitch.change && onDevice && engineSwitch.change.to.model === currentModel && engineSwitch.change.language === language.languageValue
       ? engineSwitch.change
       : null;
   const dismiss = { label: "Got it", secondary: true, run: () => { setUndoProblem(null); engineSwitch.dismiss(); } };
   let notice: { kind: "engine-switch" | "language"; value: ModelLanguageNotice } | null = null;
-  if (held) {
+  if (held && (cloudNoticeId === undefined || sourceFilter === "local")) {
     const target = held.download;
     const row = models.find(([name]) => name === target?.model)?.[1];
     notice = { kind: "language", value: pendingLanguageNotice(
@@ -173,6 +183,7 @@ export function ModelsSection({
         }).catch((error: unknown) => showLanguageProblem(`Couldn't change the language to ${languageName(held.language)}`, error));
       },
       () => { if (target) void onCancelDownload(target.model); },
+      () => setSourceFilter("cloud"),
     ) };
   } else if (undoProblem) {
     const from = undoProblem.from;

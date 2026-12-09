@@ -3,7 +3,9 @@
 //! undone. Only this user action switches: nothing changes a selection on its
 //! own, on upgrade or at startup.
 use super::settings::{GuardedModelChange, Settings};
-use crate::recognition::router::{language_download_choice, Choice, Reason, Route};
+use crate::recognition::router::{
+    language_download_choice, Choice, LanguageDownload, Reason, Route,
+};
 use serde::Serialize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, Emitter, Manager};
@@ -41,9 +43,18 @@ pub struct PendingLanguage {
     from_language: String,
     from: Source,
     download: Option<Source>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    guidance: Option<LanguageGuidance>,
     downloading: bool,
     progress: u8,
     id: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum LanguageGuidance {
+    Slow,
+    Cloud,
 }
 
 static PENDING: std::sync::Mutex<Option<PendingLanguage>> = std::sync::Mutex::new(None);
@@ -104,6 +115,13 @@ fn clear_pending(app: &AppHandle, matches: impl FnOnce(&PendingLanguage) -> bool
         return true;
     }
     false
+}
+
+#[tauri::command]
+pub fn dismiss_pending_language(app: AppHandle, id: u64) {
+    clear_pending(&app, |request| {
+        request.id == id && request.guidance == Some(LanguageGuidance::Cloud)
+    });
 }
 
 fn take_pending(
@@ -261,7 +279,7 @@ enum LanguageDecision {
         settings: Box<Settings>,
         target: Option<Choice>,
     },
-    Hold(Option<Choice>),
+    Hold(LanguageDownload),
 }
 
 fn decide_language(
@@ -283,10 +301,14 @@ fn decide_language(
     if on_device && !honoured && matches!(current.0, "whisper" | "parakeet") {
         return match switch_target(current, on_device, honoured, route) {
             Some(target) => save(Some(target)),
-            None if unsupported => LanguageDecision::Hold(
-                language_download_choice(route)
-                    .filter(|choice| (choice.engine, choice.model) != current),
-            ),
+            None if unsupported => {
+                LanguageDecision::Hold(match language_download_choice(route, language) {
+                    LanguageDownload::Model(choice) if (choice.engine, choice.model) == current => {
+                        LanguageDownload::None
+                    }
+                    offer => offer,
+                })
+            }
             None => save(None),
         };
     }
@@ -327,15 +349,21 @@ pub async fn set_speech_language(
         &route,
     ) {
         LanguageDecision::Save { settings, target } => (*settings, target),
-        LanguageDecision::Hold(download) => {
+        LanguageDecision::Hold(offer) => {
+            let (download, guidance) = match offer {
+                LanguageDownload::Model(choice) => (
+                    Some(source(&app, choice.engine, choice.model).await),
+                    (choice.reason == Reason::TooSlowHere).then_some(LanguageGuidance::Slow),
+                ),
+                LanguageDownload::Cloud => (None, Some(LanguageGuidance::Cloud)),
+                LanguageDownload::None => (None, None),
+            };
             let request = PendingLanguage {
                 language,
                 from_language: settings.speech_language.clone(),
                 from: source(&app, engine, model).await,
-                download: match download {
-                    Some(choice) => Some(source(&app, choice.engine, choice.model).await),
-                    None => None,
-                },
+                download,
+                guidance,
                 downloading: false,
                 progress: 0,
                 id: choice_revision,
@@ -449,9 +477,10 @@ pub async fn switch_when_downloaded(
     let spoken =
         super::settings::normalize_spoken_languages(settings.spoken_languages.clone(), language);
     let route = crate::recognition::route_now(&app, language, &spoken).await;
-    if !language_download_choice(&route)
-        .is_some_and(|choice| choice.engine == engine && choice.model == model)
-    {
+    let LanguageDownload::Model(choice) = language_download_choice(&route, language) else {
+        return Ok(false);
+    };
+    if choice.engine != engine || choice.model != model {
         return Ok(false);
     }
     let from = source(&app, engine_in_use, model_in_use).await;
@@ -466,6 +495,7 @@ pub async fn switch_when_downloaded(
             from_language: language.clone(),
             from,
             download: Some(download),
+            guidance: (choice.reason == Reason::TooSlowHere).then_some(LanguageGuidance::Slow),
             downloading: true,
             progress: 0,
             id: CHOICE_REVISION.fetch_add(1, Ordering::SeqCst) + 1,
@@ -737,6 +767,7 @@ mod tests {
                 model: "large-v3-turbo".into(),
                 label: "Large v3 Turbo".into(),
             }),
+            guidance: None,
             downloading: true,
             progress: 0,
             id: 1,
@@ -801,7 +832,9 @@ mod tests {
         };
         let decision = decide_language(&settings, "ja", true, false, true, &route);
         match decision {
-            LanguageDecision::Hold(download) => assert_eq!(download, Some(target)),
+            LanguageDecision::Hold(download) => {
+                assert_eq!(download, LanguageDownload::Model(target))
+            }
             LanguageDecision::Save { settings, .. } => panic!(
                 "would save {} instead of holding the requested language",
                 settings.speech_language

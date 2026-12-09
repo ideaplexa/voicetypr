@@ -47,6 +47,7 @@ export interface PendingLanguage {
   from_language: string;
   from: SwitchSource;
   download: SwitchSource | null;
+  guidance?: "slow" | "cloud";
   downloading: boolean;
   progress?: number;
 }
@@ -83,7 +84,7 @@ const PREDICATES: Record<RouteReason, (context: ReasonContext) => string> = {
   more_accurate_on_short_takes: () => "is more accurate on short takes, can drop parts of long ones",
   already_downloaded: ({ machine }) => `is already on this ${machine}, ready to use`,
   too_slow_here: ({ machine }) => `is too slow on this ${machine}`,
-  not_recommended_for_accuracy: ({ language }) => `is not recommended for ${language} based on accuracy`,
+  not_recommended_for_accuracy: ({ language }) => `can transcribe ${language}`,
   alternative: ({ language }) => `can transcribe ${language}`,
 };
 
