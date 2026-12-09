@@ -230,6 +230,8 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
 
         // Don't await - let it run async so progress events can update UI
         invoke("download_model", { modelName, requestId }).catch((error) => {
+          // A stopped download may have replaced or restored files; show what is on disk.
+          void loadModels();
           if (cancelledDownloadRequests.current.has(requestId) || isDownloadCancellation(error)) {
             const isCurrentRequest = activeDownloadRequests.current.get(modelName) === requestId;
             cancelledDownloadRequests.current.add(requestId);
@@ -280,7 +282,7 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
         clearDownloadState(modelName);
       }
     },
-    [clearDownloadError, clearDownloadState, models, showToasts],
+    [clearDownloadError, clearDownloadState, loadModels, models, showToasts],
   );
 
   // Cancel download

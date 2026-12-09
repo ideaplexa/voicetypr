@@ -107,6 +107,10 @@ impl OnnxSession {
         self.slot.unload().await;
     }
 
+    pub async fn unload_if_holding(&self, directory: &Path) {
+        self.slot.unload_if_holding(directory).await;
+    }
+
     pub async fn shutdown(&self) {
         self.slot.shutdown().await;
     }

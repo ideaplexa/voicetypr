@@ -694,6 +694,7 @@ mod tests {
                 engine: "parakeet".to_string(),
                 supported_languages: Vec::new(),
                 runtime: String::new(),
+                update_size: None,
             })
             .collect();
         let today =
