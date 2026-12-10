@@ -9,7 +9,7 @@ const K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-fn block(state: &mut [u32; 8], bytes: &[u8]) {
+fn block_scalar(state: &mut [u32; 8], bytes: &[u8]) {
     let mut w = [0u32; 64];
     for (i, chunk) in bytes.chunks_exact(4).enumerate() {
         w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
@@ -50,6 +50,50 @@ fn block(state: &mut [u32; 8], bytes: &[u8]) {
     }
 }
 
+/// Compresses whole 64-byte blocks, with the ARMv8 SHA-256 instructions when present.
+fn blocks(state: &mut [u32; 8], bytes: &[u8]) {
+    debug_assert!(bytes.len().is_multiple_of(64));
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("sha2") {
+        unsafe { blocks_arm(state, bytes) };
+        return;
+    }
+    for chunk in bytes.chunks_exact(64) {
+        block_scalar(state, chunk);
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "sha2")]
+unsafe fn blocks_arm(state: &mut [u32; 8], bytes: &[u8]) {
+    use std::arch::aarch64::*;
+    let mut abcd = vld1q_u32(state.as_ptr());
+    let mut efgh = vld1q_u32(state.as_ptr().add(4));
+    for chunk in bytes.chunks_exact(64) {
+        let (abcd0, efgh0) = (abcd, efgh);
+        let mut w: [uint32x4_t; 4] = std::array::from_fn(|i| {
+            vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(chunk.as_ptr().add(16 * i))))
+        });
+        for i in 0..16 {
+            let wk = vaddq_u32(w[i % 4], vld1q_u32(K.as_ptr().add(4 * i)));
+            let previous = abcd;
+            abcd = vsha256hq_u32(abcd, efgh, wk);
+            efgh = vsha256h2q_u32(efgh, previous, wk);
+            if i < 12 {
+                w[i % 4] = vsha256su1q_u32(
+                    vsha256su0q_u32(w[i % 4], w[(i + 1) % 4]),
+                    w[(i + 2) % 4],
+                    w[(i + 3) % 4],
+                );
+            }
+        }
+        abcd = vaddq_u32(abcd, abcd0);
+        efgh = vaddq_u32(efgh, efgh0);
+    }
+    vst1q_u32(state.as_mut_ptr(), abcd);
+    vst1q_u32(state.as_mut_ptr().add(4), efgh);
+}
+
 const INITIAL: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
@@ -78,14 +122,12 @@ impl Digest {
             if filled + take < 64 {
                 return;
             }
-            block(&mut self.state, &self.tail);
+            blocks(&mut self.state, &self.tail);
             bytes = &bytes[take..];
         }
-        let mut chunks = bytes.chunks_exact(64);
-        for chunk in &mut chunks {
-            block(&mut self.state, chunk);
-        }
-        self.tail[..chunks.remainder().len()].copy_from_slice(chunks.remainder());
+        let whole = bytes.len() / 64 * 64;
+        blocks(&mut self.state, &bytes[..whole]);
+        self.tail[..bytes.len() - whole].copy_from_slice(&bytes[whole..]);
     }
 
     pub(super) fn finish(mut self) -> [u8; 32] {
@@ -95,9 +137,7 @@ impl Digest {
         padded[filled] = 0x80;
         let length = if filled < 56 { 64 } else { 128 };
         padded[length - 8..length].copy_from_slice(&self.bytes.wrapping_mul(8).to_be_bytes());
-        for chunk in padded[..length].chunks_exact(64) {
-            block(&mut self.state, chunk);
-        }
+        blocks(&mut self.state, &padded[..length]);
         let mut result = [0; 32];
         for (chunk, word) in result.chunks_exact_mut(4).zip(self.state) {
             chunk.copy_from_slice(&word.to_be_bytes());
@@ -135,6 +175,20 @@ mod tests {
             super::super::hex(&digest(&vec![b'a'; 1_000_000])),
             "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
         );
+    }
+
+    #[test]
+    fn hardware_blocks_match_scalar_blocks() {
+        let data: Vec<u8> = (0..64 * 97).map(|i| (i * 131 + i / 7) as u8).collect();
+        for len in [0, 64, 128, 64 * 97] {
+            let mut scalar = INITIAL;
+            for chunk in data[..len].chunks_exact(64) {
+                block_scalar(&mut scalar, chunk);
+            }
+            let mut dispatched = INITIAL;
+            blocks(&mut dispatched, &data[..len]);
+            assert_eq!(scalar, dispatched);
+        }
     }
 
     #[test]
