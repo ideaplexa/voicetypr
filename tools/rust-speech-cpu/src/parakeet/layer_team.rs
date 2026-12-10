@@ -4,6 +4,7 @@ use super::{
     add_scaled, fast_attention::FastAttention, matmul, ops, Encoded, Error, Model, TensorData,
     BACKEND, WIDTH,
 };
+use crate::handoff_trace::{self as trace, Site};
 use rayon::prelude::*;
 use std::{cell::RefCell, mem::size_of};
 
@@ -175,12 +176,16 @@ pub(super) fn input_projection(
     let rows = input.len() / k;
     let block = row_block(rows, 2);
     let mut output = ops::zeros(rows.checked_mul(n).ok_or(Error::Limit)?)?;
-    input
-        .par_chunks(block * k)
-        .zip_eq(output.par_chunks_mut(block * n))
-        .try_for_each(|(x, y)| {
-            matmul::linear_f32_weights(x, x.len() / k, weights, n, k, bias, y, backend)
-        })?;
+    trace::region(Site::InputProjection, || {
+        input
+            .par_chunks(block * k)
+            .zip_eq(output.par_chunks_mut(block * n))
+            .try_for_each(|(x, y)| {
+                trace::task(|| {
+                    matmul::linear_f32_weights(x, x.len() / k, weights, n, k, bias, y, backend)
+                })
+            })
+    })?;
     Ok(output)
 }
 
@@ -201,11 +206,15 @@ impl Model {
         matmul::fast::prepare(weight, n, k)?;
         let mut output = Aligned::new(rows * n);
         let block = row_block(rows, 6);
-        x.par_chunks(block * k)
-            .zip(output.as_mut().par_chunks_mut(block * n))
-            .try_for_each(|(x, y)| {
-                matmul::fast::linear(x, x.len() / k, weight, n, k, Some(bias), y, BACKEND)
-            })?;
+        trace::region(Site::Subsample, || {
+            x.par_chunks(block * k)
+                .zip(output.as_mut().par_chunks_mut(block * n))
+                .try_for_each(|(x, y)| {
+                    trace::task(|| {
+                        matmul::fast::linear(x, x.len() / k, weight, n, k, Some(bias), y, BACKEND)
+                    })
+                })
+        })?;
         Ok(output.into_vec())
     }
 }
@@ -230,36 +239,40 @@ pub(super) fn strided_conv2d(
     }
     let rows = output.time.div_ceil(rayon::current_num_threads()).max(1);
     let mut result = ops::zeros(output.elements()?)?;
-    result
-        .par_chunks_mut(rows * output_row)
-        .enumerate()
-        .try_for_each(|(index, dst)| {
-            let first = index * rows;
-            let last = first + dst.len() / output_row;
-            let start = (2 * first).saturating_sub(1);
-            let end = if last == output.time {
-                shape.time
-            } else {
-                2 * last
-            };
-            let part = ops::Shape2d {
-                time: end - start,
-                ..shape
-            };
-            let local = ops::Conv2d {
-                padding: [
-                    [usize::from(first == 0), usize::from(last == output.time)],
-                    config.padding[1],
-                ],
-                ..config
-            };
-            let input = &x[start * input_row..end * input_row];
-            if depthwise {
-                ops::depthwise_conv2d_into(input, part, weights, bias, local, dst)
-            } else {
-                ops::conv2d_subsample_into(input, part, weights, bias, local, dst)
-            }
-        })?;
+    trace::region(Site::StridedConv, || {
+        result
+            .par_chunks_mut(rows * output_row)
+            .enumerate()
+            .try_for_each(|(index, dst)| {
+                trace::task(|| {
+                    let first = index * rows;
+                    let last = first + dst.len() / output_row;
+                    let start = (2 * first).saturating_sub(1);
+                    let end = if last == output.time {
+                        shape.time
+                    } else {
+                        2 * last
+                    };
+                    let part = ops::Shape2d {
+                        time: end - start,
+                        ..shape
+                    };
+                    let local = ops::Conv2d {
+                        padding: [
+                            [usize::from(first == 0), usize::from(last == output.time)],
+                            config.padding[1],
+                        ],
+                        ..config
+                    };
+                    let input = &x[start * input_row..end * input_row];
+                    if depthwise {
+                        ops::depthwise_conv2d_into(input, part, weights, bias, local, dst)
+                    } else {
+                        ops::conv2d_subsample_into(input, part, weights, bias, local, dst)
+                    }
+                })
+            })
+    })?;
     Ok(result)
 }
 
@@ -274,14 +287,18 @@ pub(super) fn position_encoding(frames: usize) -> Result<Vec<f32>, Error> {
         .ok_or(Error::Shape)?;
     let mut result = vec![0.0; count];
     let rows = row_block(count / WIDTH, 1);
-    result
-        .par_chunks_mut(rows * WIDTH)
-        .enumerate()
-        .for_each(|(index, block)| {
-            for (offset, row) in block.chunks_exact_mut(WIDTH).enumerate() {
-                super::position_row(frames, index * rows + offset, row);
-            }
-        });
+    trace::region(Site::Position, || {
+        result
+            .par_chunks_mut(rows * WIDTH)
+            .enumerate()
+            .for_each(|(index, block)| {
+                trace::task(|| {
+                    for (offset, row) in block.chunks_exact_mut(WIDTH).enumerate() {
+                        super::position_row(frames, index * rows + offset, row);
+                    }
+                })
+            })
+    });
     Ok(result)
 }
 
@@ -293,12 +310,16 @@ pub(super) fn lstm_cells(
     hidden: &mut [f32],
 ) {
     let block = row_block(cell.len(), 8);
-    cell.par_chunks_mut(block)
-        .zip(hidden.par_chunks_mut(block))
-        .enumerate()
-        .for_each(|(index, (cell, hidden))| {
-            super::lstm_cell(gates, recurrent, previous, index * block, cell, hidden)
-        });
+    trace::region(Site::LstmCells, || {
+        cell.par_chunks_mut(block)
+            .zip(hidden.par_chunks_mut(block))
+            .enumerate()
+            .for_each(|(index, (cell, hidden))| {
+                trace::task(|| {
+                    super::lstm_cell(gates, recurrent, previous, index * block, cell, hidden)
+                })
+            })
+    });
 }
 
 pub(super) fn matvec_f32_reference(
@@ -314,22 +335,26 @@ pub(super) fn matvec_f32_reference(
         return Err(matmul::Error::Shape);
     }
     let block = row_block(n, 4);
-    output
-        .par_chunks_mut(block)
-        .enumerate()
-        .try_for_each(|(index, dst)| {
-            let start = index * block;
-            matmul::linear_f32_weights_outputs(
-                input,
-                1,
-                weights,
-                start..start + dst.len(),
-                k,
-                bias,
-                dst,
-                backend,
-            )
-        })
+    trace::region(Site::MatvecF32, || {
+        output
+            .par_chunks_mut(block)
+            .enumerate()
+            .try_for_each(|(index, dst)| {
+                trace::task(|| {
+                    let start = index * block;
+                    matmul::linear_f32_weights_outputs(
+                        input,
+                        1,
+                        weights,
+                        start..start + dst.len(),
+                        k,
+                        bias,
+                        dst,
+                        backend,
+                    )
+                })
+            })
+    })
 }
 
 pub(super) fn matvec_q8(
@@ -340,27 +365,33 @@ pub(super) fn matvec_q8(
     backend: matmul::Backend,
 ) -> Result<(), matmul::Error> {
     let block = row_block(output.len(), 4);
-    output
-        .par_chunks_mut(block)
-        .enumerate()
-        .try_for_each(|(index, dst)| {
-            let start = index * block;
-            matmul::linear_q8_weights_outputs(
-                input,
-                weights,
-                start..start + dst.len(),
-                Some(bias),
-                dst,
-                backend,
-            )
-        })
+    trace::region(Site::MatvecQ8, || {
+        output
+            .par_chunks_mut(block)
+            .enumerate()
+            .try_for_each(|(index, dst)| {
+                trace::task(|| {
+                    let start = index * block;
+                    matmul::linear_q8_weights_outputs(
+                        input,
+                        weights,
+                        start..start + dst.len(),
+                        Some(bias),
+                        dst,
+                        backend,
+                    )
+                })
+            })
+    })
 }
 
 fn residual(x: &mut [f32], y: &[f32], factor: f32) -> Result<(), Error> {
     let block = row_block(x.len() / WIDTH, 4) * WIDTH;
-    x.par_chunks_mut(block)
-        .zip(y.par_chunks(block))
-        .try_for_each(|(x, y)| add_scaled(x, y, factor))
+    trace::region(Site::Residual, || {
+        x.par_chunks_mut(block)
+            .zip(y.par_chunks(block))
+            .try_for_each(|(x, y)| trace::task(|| add_scaled(x, y, factor)))
+    })
 }
 
 impl Team<'_> {
@@ -373,15 +404,19 @@ impl Team<'_> {
         let bias = self.get(name, "bias")?;
         let block = row_block(input.len() / WIDTH, 4) * WIDTH;
         let mut output = Aligned::overwritten(input.len());
-        output
-            .as_mut()
-            .par_chunks_mut(block)
-            .zip(input.par_chunks(block))
-            .try_for_each(|(dst, x)| {
-                let y = self.fast.layer_norm(x, WIDTH, weight, bias, 1e-5)?;
-                dst.copy_from_slice(&y);
-                Ok::<_, Error>(())
-            })?;
+        trace::region(Site::Norm, || {
+            output
+                .as_mut()
+                .par_chunks_mut(block)
+                .zip(input.par_chunks(block))
+                .try_for_each(|(dst, x)| {
+                    trace::task(|| {
+                        let y = self.fast.layer_norm(x, WIDTH, weight, bias, 1e-5)?;
+                        dst.copy_from_slice(&y);
+                        Ok::<_, Error>(())
+                    })
+                })
+        })?;
         Ok(output)
     }
 
@@ -437,41 +472,62 @@ impl Team<'_> {
                     &owned
                 }
             };
-            input
-                .par_iter()
-                .zip_eq(output.as_mut().par_chunks_mut(AFFINE_TILE * n))
-                .try_for_each(|(x, y)| {
-                    matmul::affine::linear_affine_widened(
-                        x,
-                        weight,
-                        0..y.len() / n,
-                        None,
-                        y,
-                        backend,
-                    )
-                })?;
+            trace::region(Site::ProjectAffine, || {
+                input
+                    .par_iter()
+                    .zip_eq(output.as_mut().par_chunks_mut(AFFINE_TILE * n))
+                    .try_for_each(|(x, y)| {
+                        trace::task(|| {
+                            matmul::affine::linear_affine_widened(
+                                x,
+                                weight,
+                                0..y.len() / n,
+                                None,
+                                y,
+                                backend,
+                            )
+                        })
+                    })
+            })?;
             return Ok(output);
         }
         match &tensor.data {
             TensorData::F32(weights) => {
                 matmul::fast::prepare(weights, n, k)?;
                 let block = GEMM_TILE;
-                input
-                    .par_chunks(block * k)
-                    .zip(output.as_mut().par_chunks_mut(block * n))
-                    .try_for_each(|(x, y)| {
-                        matmul::fast::linear(x, x.len() / k, weights, n, k, None, y, backend)
-                    })?;
+                trace::region(Site::ProjectF32, || {
+                    input
+                        .par_chunks(block * k)
+                        .zip(output.as_mut().par_chunks_mut(block * n))
+                        .try_for_each(|(x, y)| {
+                            trace::task(|| {
+                                matmul::fast::linear(
+                                    x,
+                                    x.len() / k,
+                                    weights,
+                                    n,
+                                    k,
+                                    None,
+                                    y,
+                                    backend,
+                                )
+                            })
+                        })
+                })?;
             }
             TensorData::RowQ8(weights) => {
                 let block = AFFINE_TILE;
-                input
-                    .par_chunks(block * k)
-                    .zip(output.as_mut().par_chunks_mut(block * n))
-                    .try_for_each(|(x, y)| {
-                        let q = matmul::quantize_rows(x, x.len() / k, k)?;
-                        matmul::linear_q8_weights(&q, weights, None, y, backend)
-                    })?;
+                trace::region(Site::ProjectQ8, || {
+                    input
+                        .par_chunks(block * k)
+                        .zip(output.as_mut().par_chunks_mut(block * n))
+                        .try_for_each(|(x, y)| {
+                            trace::task(|| {
+                                let q = matmul::quantize_rows(x, x.len() / k, k)?;
+                                matmul::linear_q8_weights(&q, weights, None, y, backend)
+                            })
+                        })
+                })?;
             }
             _ => return Err(Error::Weights),
         }
@@ -536,47 +592,69 @@ impl Team<'_> {
         }
         let mut normalized = Aligned::overwritten(x.len());
         let width_stride = AFFINE_TILE * WIDTH;
-        let input_range = normalized
-            .as_mut()
-            .par_chunks_mut(width_stride)
-            .zip(x.par_chunks(width_stride))
-            .map(|(out, x)| {
-                fast.layer_norm_into(x, WIDTH, gamma, beta, 1e-5, out)?;
-                Ok::<_, Error>(shared_extrema(out)?)
-            })
-            .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))?;
+        let input_range = trace::region(Site::FfnNorm, || {
+            normalized
+                .as_mut()
+                .par_chunks_mut(width_stride)
+                .zip(x.par_chunks(width_stride))
+                .map(|(out, x)| {
+                    trace::task(|| {
+                        fast.layer_norm_into(x, WIDTH, gamma, beta, 1e-5, out)?;
+                        Ok::<_, Error>(shared_extrema(out)?)
+                    })
+                })
+                .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))
+        })?;
         let input_params = params_from_extrema(input_range.0, input_range.1, max_code)?;
         let mut intermediate = Aligned::overwritten(x.len() / WIDTH * hidden);
-        let hidden_range = intermediate
-            .as_mut()
-            .par_chunks_mut(AFFINE_TILE * hidden)
-            .zip(normalized.as_slice().par_chunks(width_stride))
-            .map(|(out, input)| {
-                let q = quantize_fixed_chunk(input, WIDTH, input_params, max_code, k4)?;
-                linear_affine_widened(&q, up, 0..input.len() / WIDTH, None, out, backend)?;
-                fast.silu_in_place(out);
-                Ok::<_, Error>(shared_extrema(out)?)
-            })
-            .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))?;
+        let hidden_range = trace::region(Site::FfnUp, || {
+            intermediate
+                .as_mut()
+                .par_chunks_mut(AFFINE_TILE * hidden)
+                .zip(normalized.as_slice().par_chunks(width_stride))
+                .map(|(out, input)| {
+                    trace::task(|| {
+                        let q = quantize_fixed_chunk(input, WIDTH, input_params, max_code, k4)?;
+                        linear_affine_widened(&q, up, 0..input.len() / WIDTH, None, out, backend)?;
+                        fast.silu_in_place(out);
+                        Ok::<_, Error>(shared_extrema(out)?)
+                    })
+                })
+                .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))
+        })?;
         let hidden_params = params_from_extrema(hidden_range.0, hidden_range.1, max_code)?;
-        x.par_chunks_mut(width_stride)
-            .zip(intermediate.as_slice().par_chunks(AFFINE_TILE * hidden))
-            .try_for_each_init(
-                || vec![0.0; width_stride],
-                |scratch, (dst, input)| {
-                    let q = quantize_fixed_chunk(input, hidden, hidden_params, max_code, k4)?;
-                    let scratch = &mut scratch[..dst.len()];
-                    linear_affine_widened(&q, down, 0..dst.len() / WIDTH, None, scratch, backend)?;
-                    add_scaled(dst, scratch, 0.5)
-                },
-            )
+        trace::region(Site::FfnDown, || {
+            x.par_chunks_mut(width_stride)
+                .zip(intermediate.as_slice().par_chunks(AFFINE_TILE * hidden))
+                .try_for_each_init(
+                    || vec![0.0; width_stride],
+                    |scratch, (dst, input)| {
+                        trace::task(|| {
+                            let q =
+                                quantize_fixed_chunk(input, hidden, hidden_params, max_code, k4)?;
+                            let scratch = &mut scratch[..dst.len()];
+                            linear_affine_widened(
+                                &q,
+                                down,
+                                0..dst.len() / WIDTH,
+                                None,
+                                scratch,
+                                backend,
+                            )?;
+                            add_scaled(dst, scratch, 0.5)
+                        })
+                    },
+                )
+        })
     }
 
     fn silu(&self, input: &mut [f32]) {
         let stride = row_block(input.len() / WIDTH, 4) * WIDTH;
-        input
-            .par_chunks_mut(stride)
-            .for_each(|x| self.fast.silu_in_place(x));
+        trace::region(Site::Silu, || {
+            input
+                .par_chunks_mut(stride)
+                .for_each(|x| trace::task(|| self.fast.silu_in_place(x)))
+        });
     }
 
     fn attention(
@@ -601,34 +679,38 @@ impl Team<'_> {
         let b = self.get("self_attn", "pos_bias_v")?;
         let pack = FastAttention::new_team(&k, &p, &v, frames, valid).ok_or(Error::Shape)?;
         let mut context = Aligned::new(input.len());
-        context.as_mut()[..valid * WIDTH]
-            .par_chunks_mut(QUERY_TILE * WIDTH)
-            .enumerate()
-            .try_for_each_init(
-                || {
-                    (
-                        vec![0.0; QUERY_TILE * frames],
-                        vec![0.0; QUERY_TILE * frames],
-                    )
-                },
-                |(scores, probs), (block, dst)| {
-                    if cancelled() {
-                        return Err(Error::Cancelled);
-                    }
-                    let count = dst.len() / WIDTH * frames;
-                    let scores = &mut scores[..count];
-                    let probs = &mut probs[..count];
-                    for head in 0..8 {
-                        pack.scores(&q, u, b, block * QUERY_TILE, head, scores);
-                        for row in scores.chunks_exact_mut(frames) {
-                            row[valid..].fill(f32::NEG_INFINITY);
-                        }
-                        self.fast.softmax_into(scores, frames, probs)?;
-                        pack.av_local(probs, head, dst);
-                    }
-                    Ok::<_, Error>(())
-                },
-            )?;
+        trace::region(Site::Attention, || {
+            context.as_mut()[..valid * WIDTH]
+                .par_chunks_mut(QUERY_TILE * WIDTH)
+                .enumerate()
+                .try_for_each_init(
+                    || {
+                        (
+                            vec![0.0; QUERY_TILE * frames],
+                            vec![0.0; QUERY_TILE * frames],
+                        )
+                    },
+                    |(scores, probs), (block, dst)| {
+                        trace::task(|| {
+                            if cancelled() {
+                                return Err(Error::Cancelled);
+                            }
+                            let count = dst.len() / WIDTH * frames;
+                            let scores = &mut scores[..count];
+                            let probs = &mut probs[..count];
+                            for head in 0..8 {
+                                pack.scores(&q, u, b, block * QUERY_TILE, head, scores);
+                                for row in scores.chunks_exact_mut(frames) {
+                                    row[valid..].fill(f32::NEG_INFINITY);
+                                }
+                                self.fast.softmax_into(scores, frames, probs)?;
+                                pack.av_local(probs, head, dst);
+                            }
+                            Ok::<_, Error>(())
+                        })
+                    },
+                )
+        })?;
         self.project("self_attn.linear_out", context.as_slice(), None)
     }
 
@@ -637,14 +719,18 @@ impl Team<'_> {
         let frames = input.len() / WIDTH;
         let block = row_block(frames, 4);
         let mut y = Aligned::overwritten(input.len());
-        y.as_mut()
-            .par_chunks_mut(block * WIDTH)
-            .zip(x.par_chunks(block * 2 * WIDTH))
-            .try_for_each(|(dst, x)| {
-                let z = self.fast.glu(x, 2 * WIDTH)?;
-                dst.copy_from_slice(&z);
-                Ok::<_, Error>(())
-            })?;
+        trace::region(Site::ConvGlu, || {
+            y.as_mut()
+                .par_chunks_mut(block * WIDTH)
+                .zip(x.par_chunks(block * 2 * WIDTH))
+                .try_for_each(|(dst, x)| {
+                    trace::task(|| {
+                        let z = self.fast.glu(x, 2 * WIDTH)?;
+                        dst.copy_from_slice(&z);
+                        Ok::<_, Error>(())
+                    })
+                })
+        })?;
         y.as_mut()[valid * WIDTH..].fill(0.0);
         let y = y.as_slice();
         let weight = self.get("conv.depthwise_conv", "weight")?;
@@ -653,41 +739,45 @@ impl Team<'_> {
         let mean = self.get("conv.batch_norm", "running_mean")?;
         let var = self.get("conv.batch_norm", "running_var")?;
         let mut mixed = Aligned::overwritten(y.len());
-        mixed
-            .as_mut()
-            .par_chunks_mut(block * WIDTH)
-            .enumerate()
-            .try_for_each(|(i, dst)| {
-                let start = i * block;
-                let end = start + dst.len() / WIDTH;
-                let first = start.saturating_sub(4);
-                let last = (end + 4).min(frames);
-                let z = ops::depthwise_conv1d(
-                    &y[first * WIDTH..last * WIDTH],
-                    last - first,
-                    WIDTH,
-                    weight,
-                    None,
-                    ops::Conv1d {
-                        kernel: 9,
-                        stride: 1,
-                        padding: [4, 4],
-                    },
-                )?;
-                let cut = (start - first) * WIDTH;
-                let mut z = ops::batch_norm(
-                    &z[cut..cut + dst.len()],
-                    WIDTH,
-                    gamma,
-                    beta,
-                    mean,
-                    var,
-                    1e-5,
-                )?;
-                self.fast.silu_in_place(&mut z);
-                dst.copy_from_slice(&z);
-                Ok::<_, Error>(())
-            })?;
+        trace::region(Site::ConvDepthwise, || {
+            mixed
+                .as_mut()
+                .par_chunks_mut(block * WIDTH)
+                .enumerate()
+                .try_for_each(|(i, dst)| {
+                    trace::task(|| {
+                        let start = i * block;
+                        let end = start + dst.len() / WIDTH;
+                        let first = start.saturating_sub(4);
+                        let last = (end + 4).min(frames);
+                        let z = ops::depthwise_conv1d(
+                            &y[first * WIDTH..last * WIDTH],
+                            last - first,
+                            WIDTH,
+                            weight,
+                            None,
+                            ops::Conv1d {
+                                kernel: 9,
+                                stride: 1,
+                                padding: [4, 4],
+                            },
+                        )?;
+                        let cut = (start - first) * WIDTH;
+                        let mut z = ops::batch_norm(
+                            &z[cut..cut + dst.len()],
+                            WIDTH,
+                            gamma,
+                            beta,
+                            mean,
+                            var,
+                            1e-5,
+                        )?;
+                        self.fast.silu_in_place(&mut z);
+                        dst.copy_from_slice(&z);
+                        Ok::<_, Error>(())
+                    })
+                })
+        })?;
         self.project("conv.pointwise_conv2", mixed.as_slice(), None)
     }
 }

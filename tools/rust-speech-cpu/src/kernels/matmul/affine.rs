@@ -393,15 +393,24 @@ pub(crate) fn quantize_shared_chunks(
     #[cfg(target_arch = "x86_64")]
     if uses_avx2(backend) {
         let chunk = area(chunk_rows, k)?;
-        let (lo, hi) = input
-            .par_chunks(chunk)
-            .map(|part| unsafe { extrema_x86::<true>(part) })
-            .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))?;
+        let (lo, hi) =
+            crate::handoff_trace::region(crate::handoff_trace::Site::QuantizeExtrema, || {
+                input
+                    .par_chunks(chunk)
+                    .map(|part| crate::handoff_trace::task(|| unsafe { extrema_x86::<true>(part) }))
+                    .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))
+            })?;
         let params = params_from_extrema(lo, hi, max_code)?;
-        return input
-            .par_chunks(chunk)
-            .map(|part| unsafe { pack_x86(part, part.len() / k, k, Some(params), max_code, k4) })
-            .collect();
+        return crate::handoff_trace::region(crate::handoff_trace::Site::QuantizePack, || {
+            input
+                .par_chunks(chunk)
+                .map(|part| {
+                    crate::handoff_trace::task(|| unsafe {
+                        pack_x86(part, part.len() / k, k, Some(params), max_code, k4)
+                    })
+                })
+                .collect()
+        });
     }
     #[cfg(not(target_arch = "x86_64"))]
     let _ = (backend, max_code);
