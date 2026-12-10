@@ -235,6 +235,11 @@ jobs:
         working-directory: src-tauri
         run: ./run-tests.ps1 -TestFilter own_v3_golden_tokens_vs_ort_fixture -IgnoredOnly -VerifiedOrtDll windows/resources/vcredist/onnxruntime.dll
 
+      - name: Check a discarded ONNX Runtime run stops within its bound
+        shell: pwsh
+        working-directory: src-tauri
+        run: ./run-tests.ps1 -TestFilter ort_terminate_stops_a_discarded_run_within_bound -IgnoredOnly -VerifiedOrtDll windows/resources/vcredist/onnxruntime.dll
+
       - name: Check compact runtime fixture and worker lifecycle
         shell: pwsh
         run: cargo test --manifest-path tools/rust-speech-cpu/Cargo.toml --locked own_v3_
