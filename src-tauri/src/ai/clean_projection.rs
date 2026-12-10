@@ -80,10 +80,20 @@ pub(in super::super) fn project(input: &str, model: &str, language: &str) -> Opt
         return None;
     }
     let raw_marks = marks_at_tokens(input, &raw);
-    let removes_comma = raw.windows(2).zip(written.windows(2)).any(|(a, b)| {
-        input[a[0].end..a[1].start].matches(',').count()
-            > model[b[0].end..b[1].start].matches(',').count()
-    });
+    let gap_commas = |text: &str, tokens: &[Token]| -> Vec<usize> {
+        let ends = std::iter::once(0).chain(tokens.iter().map(|t| t.end));
+        let starts = tokens
+            .iter()
+            .map(|t| t.start)
+            .chain(std::iter::once(text.len()));
+        ends.zip(starts)
+            .map(|(end, start)| text[end..start].matches(',').count())
+            .collect()
+    };
+    let removes_comma = gap_commas(input, &raw)
+        .into_iter()
+        .zip(gap_commas(model, &written))
+        .any(|(before, after)| before > after);
     let mut result = Projection {
         text: String::with_capacity(input.len()),
         kept: 0,
@@ -115,11 +125,10 @@ pub(in super::super) fn project(input: &str, model: &str, language: &str) -> Opt
                     .any(|c| matches!(c, '.' | '!' | '?' | '。' | '！' | '？'));
         let before = &input[a.start..a.end];
         let after = &model[b.start..b.end];
-        let german_formal_pronoun = language == "de"
-            && matches!(
-                a.value.as_str(),
-                "sie" | "ihr" | "ihre" | "ihren" | "ihrem" | "ihnen"
-            );
+        let german_formal_pronoun = matches!(
+            a.value.as_str(),
+            "sie" | "ihr" | "ihre" | "ihren" | "ihrem" | "ihnen"
+        );
         pick(
             before,
             after,

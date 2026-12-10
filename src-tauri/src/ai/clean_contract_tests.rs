@@ -114,6 +114,24 @@ fn g2_keeps_mechanical_separator_and_reverts_unrelated_changes() {
 }
 
 #[test]
+fn g2_comma_removed_at_the_end_vetoes_every_added_comma() {
+    let raw = "Das ist gut auch wenn wir gehen,";
+    let p = project(raw, "Das ist gut, auch wenn wir gehen", "de").unwrap();
+    assert_eq!(p.text, raw);
+}
+
+#[test]
+fn g2_capitalizes_sentence_starts_but_never_a_formal_pronoun() {
+    let p = project("we left. then it rained", "We left. Then it rained", "en").unwrap();
+    assert_eq!(p.text, "We left. Then it rained");
+    let raw = "Wir gingen. sie kam später";
+    assert_eq!(
+        project(raw, "Wir gingen. Sie kam später", "").unwrap().text,
+        raw
+    );
+}
+
+#[test]
 fn g2_rejects_unalignable_words_and_keeps_raw_existing_marks() {
     assert!(project("Send the first file.", "Send the last file.", "en").is_none());
     let p = project(
