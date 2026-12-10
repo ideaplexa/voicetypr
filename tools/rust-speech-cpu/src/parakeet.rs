@@ -190,13 +190,13 @@ impl Model {
         max_workers: u32,
         backend: matmul::Backend,
         neutral_placement: bool,
-    ) -> Result<Self, Error> {
-        let weights =
+    ) -> Result<(Self, crate::weights::compact::RowQ8Model), Error> {
+        let (weights, source) =
             Weights::load_rowq8(bytes, backend, &|| false).map_err(|error| match error {
                 crate::weights::Error::Allocation => Error::Limit,
                 _ => Error::Weights,
             })?;
-        Ok(Self {
+        let model = Self {
             weights,
             max_samples,
             pool: if neutral_placement {
@@ -205,7 +205,8 @@ impl Model {
                 Pool::new(max_workers)?
             },
             w8_backend: Some(backend),
-        })
+        };
+        Ok((model, source))
     }
 
     pub(crate) fn run<T: Send>(&self, f: impl FnOnce() -> T + Send) -> T {

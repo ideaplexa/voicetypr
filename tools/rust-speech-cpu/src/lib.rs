@@ -16,9 +16,9 @@ pub use api::{
 pub use api::{Math, RowQ8Options};
 pub use parakeet::WorkerPoolInfo;
 pub use text::WordSpan;
-pub use weights::compact::{COMPACT_W7_BYTES, COMPACT_W7_SHA};
 #[cfg(feature = "arm-bench")]
-pub use weights::compact::{ROWQ8_BYTES, ROWQ8_SHA256};
+pub use weights::compact::{RowQ8Model, RowQ8Pack, ROWQ8_PACKS};
+pub use weights::compact::{COMPACT_W7_BYTES, COMPACT_W7_SHA};
 
 #[cfg(feature = "test-fixtures")]
 #[doc(hidden)]
