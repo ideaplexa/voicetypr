@@ -1468,15 +1468,13 @@ fn structure_changed(input: &str, output: &str, author: Author) -> Option<Output
             return Some(OutputGuardReason::ChangedSentences);
         }
     }
-    let new_ends = if author == Author::BuiltIn {
-        0..after.len().saturating_sub(1)
-    } else {
-        0..0
-    };
-    for j in new_ends.filter(|&j| written.marks[j] == Mark::End) {
+    for j in (0..after.len().saturating_sub(1)).filter(|&j| written.marks[j] == Mark::End) {
         let (Some(left), Some(right)) = written_at.around(j) else {
             continue;
         };
+        if author == Author::Hosted && !said.marks[left..right].contains(&Mark::Pause) {
+            continue;
+        }
         let corrected = (left..=right).any(|x| TAKES_BACK.contains(&before[x]));
         let dictated = (left + 1..right).any(|x| DICTATED_ENDS.contains(&before[x].as_str()));
         if !said.marks[left..right].contains(&Mark::End) && !corrected && !dictated {
@@ -1925,6 +1923,57 @@ mod tests {
                 "My tasks are review, the draft test, the export and update the notes.",
             ),
             Err(OutputGuardReason::ChangedSentences)
+        );
+    }
+
+    #[test]
+    fn hosted_new_sentence_end_is_checked() {
+        let hosted = |input: &str, output: &str| super::check(input, output, Author::Hosted);
+        assert_eq!(
+            hosted(
+                "If the build fails, we roll back tonight and tell the team.",
+                "If the build fails. We roll back tonight and tell the team.",
+            ),
+            Err(OutputGuardReason::ChangedSentences)
+        );
+        assert_eq!(
+            hosted(
+                "the build failed we roll back tonight",
+                "The build failed. We roll back tonight.",
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn hosted_restored_short_word_is_still_accepted() {
+        // Deliberately allowed: rejecting added one- and two-letter words cost
+        // 8 useful outputs on each of two real-speech banks (DEV 450 and the
+        // 419 fresh sentence-start takes) and caught no critical edit that the
+        // comma rule above does not already catch (VOIC-34 Part R).
+        assert_eq!(
+            super::check(
+                "Please send it them before the meeting.",
+                "Please send it to them before the meeting.",
+                Author::Hosted,
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn hosted_period_weakened_to_comma_is_still_accepted() {
+        // Deliberately allowed: rejecting a speaker's period turned into a comma
+        // cost 4 useful outputs on DEV 450 (fragments merged back into their
+        // sentence) and caught no critical edit that the comma rule above does
+        // not already catch (VOIC-34 Part R).
+        assert_eq!(
+            super::check(
+                "We agreed on the plan. Because the budget is fixed.",
+                "We agreed on the plan, because the budget is fixed.",
+                Author::Hosted,
+            ),
+            Ok(())
         );
     }
 
