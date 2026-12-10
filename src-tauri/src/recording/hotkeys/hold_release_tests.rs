@@ -288,3 +288,47 @@ fn lost_key_ups_cancel_a_hold_start_that_is_still_validating() {
     );
     drop(pointer);
 }
+
+#[test]
+fn a_hold_the_recorder_took_stops_on_release_with_the_first_try_in_front() {
+    // Held in another app, then setup's First try came in front before the key-up.
+    let state = AppState::new();
+    assert_eq!(
+        ptt_route(&state, false, KeyPhase::Pressed),
+        PttRoute::Recorder
+    );
+    assert!(hold_press_admitted(&state, None));
+
+    assert_eq!(
+        ptt_route(&state, true, KeyPhase::Released),
+        PttRoute::Recorder
+    );
+    assert!(!first_try_takes_lost_key_ups(&state, true));
+}
+
+#[test]
+fn the_first_try_keeps_the_release_of_the_press_it_took() {
+    let state = AppState::new();
+    assert_eq!(
+        ptt_route(&state, true, KeyPhase::Pressed),
+        PttRoute::FirstTry
+    );
+    assert_eq!(
+        ptt_route(&state, true, KeyPhase::Released),
+        PttRoute::FirstTry
+    );
+    assert!(first_try_takes_lost_key_ups(&state, true));
+}
+
+#[test]
+fn a_second_press_inside_the_toggle_window_is_dropped_with_the_first_try_in_front() {
+    let state = AppState::new();
+    assert_eq!(
+        ptt_route(&state, true, KeyPhase::Pressed),
+        PttRoute::FirstTry
+    );
+    assert_eq!(
+        ptt_route(&state, true, KeyPhase::Pressed),
+        PttRoute::Dropped
+    );
+}

@@ -535,14 +535,22 @@ pub(crate) fn release_all_holds_without_key_up(app_state: &AppState) -> Option<u
 
 /// The engine is about to release every active trigger because key-ups may
 /// have been lost: end what was held first, so those releases find nothing
-/// held. The onboarding try takes its release from them, as before.
+/// held. With the First try in front and no hold of the recorder's, the try
+/// takes its release from them, as before.
 pub(crate) fn key_ups_lost(app: &tauri::AppHandle) {
-    if super::onboarding_try::step_in_front(app) {
+    let app_state = app.state::<AppState>();
+    if first_try_takes_lost_key_ups(&app_state, super::onboarding_try::step_in_front(app)) {
         return;
     }
-    if let Some(take) = release_all_holds_without_key_up(&app.state::<AppState>()) {
+    if let Some(take) = release_all_holds_without_key_up(&app_state) {
         stop_take_without_post_roll(app, take);
     }
+}
+
+/// Lost key-ups are the First try's only while it is in front and the
+/// recorder holds nothing: a hold the recorder took still ends.
+fn first_try_takes_lost_key_ups(app_state: &AppState, try_in_front: bool) -> bool {
+    try_in_front && !app_state.ptt_key_held.load(Ordering::SeqCst)
 }
 
 /// Marks the hold of a press admitted at `epoch` as held. Refused, and left
@@ -576,6 +584,33 @@ pub(crate) fn stop_take_without_post_roll(app: &tauri::AppHandle, generation: u6
     });
 }
 
+/// Where a push-to-talk key event goes while setup's First try may be in front.
+#[derive(Debug, PartialEq, Eq)]
+enum PttRoute {
+    FirstTry,
+    Dropped,
+    Recorder,
+}
+
+/// A release follows its press: a hold the recorder took is stopped by the
+/// recorder even when the First try came in front during the hold. Otherwise,
+/// while the First try is in front, it takes the press that wins the toggle
+/// window and every release.
+fn ptt_route(app_state: &AppState, try_in_front: bool, event_state: KeyPhase) -> PttRoute {
+    match event_state {
+        _ if !try_in_front => PttRoute::Recorder,
+        KeyPhase::Released if app_state.ptt_key_held.load(Ordering::SeqCst) => PttRoute::Recorder,
+        KeyPhase::Released => PttRoute::FirstTry,
+        KeyPhase::Pressed => {
+            if claim_toggle_window(app_state, PressRoute::Hook) == PressClaim::Won {
+                PttRoute::FirstTry
+            } else {
+                PttRoute::Dropped
+            }
+        }
+    }
+}
+
 /// Handle push-to-talk mode recording (hold to record, release to stop)
 fn handle_ptt_mode(
     app: &tauri::AppHandle,
@@ -584,13 +619,17 @@ fn handle_ptt_mode(
     event_state: KeyPhase,
     admitted_at: Option<u64>,
 ) {
-    if super::onboarding_try::step_in_front(app) {
-        if !matches!(event_state, KeyPhase::Pressed)
-            || claim_toggle_window(app_state, PressRoute::Hook) == PressClaim::Won
-        {
+    match ptt_route(
+        app_state,
+        super::onboarding_try::step_in_front(app),
+        event_state,
+    ) {
+        PttRoute::FirstTry => {
             super::onboarding_try::claim_hotkey(app, event_state);
+            return;
         }
-        return;
+        PttRoute::Dropped => return,
+        PttRoute::Recorder => {}
     }
     if app_state.pointer_recording.load(Ordering::SeqCst)
         && matches!(
