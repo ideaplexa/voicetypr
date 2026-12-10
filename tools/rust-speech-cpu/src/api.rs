@@ -238,6 +238,11 @@ impl Model {
         self.graph.worker_pool_info()
     }
 
+    #[cfg(feature = "arm-bench")]
+    pub fn worker_qos_applied(&self) -> bool {
+        self.graph.worker_qos_applied()
+    }
+
     pub fn transcribe_compact(
         &self,
         samples: &[f32],

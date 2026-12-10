@@ -35,6 +35,8 @@ pub(super) struct Pool {
     inner: Option<rayon::ThreadPool>,
     workers: Vec<thread::JoinHandle<()>>,
     info: WorkerPoolInfo,
+    #[cfg(feature = "arm-bench")]
+    qos_applied: bool,
 }
 
 impl Pool {
@@ -97,7 +99,15 @@ impl Pool {
     #[cfg(any(all(target_vendor = "apple", target_arch = "aarch64"), test))]
     fn try_preferred(count: usize, prefer: impl Fn(usize) -> bool + Sync) -> Result<Self, Error> {
         match Self::try_placed(count, prefer)? {
-            Some(pool) => Ok(pool),
+            Some(pool) => {
+                #[cfg(feature = "arm-bench")]
+                let pool = {
+                    let mut pool = pool;
+                    pool.qos_applied = true;
+                    pool
+                };
+                Ok(pool)
+            }
             None => Self::build(count),
         }
     }
@@ -147,6 +157,8 @@ impl Pool {
                 workers: count as u32,
                 pinned: false,
             },
+            #[cfg(feature = "arm-bench")]
+            qos_applied: false,
         };
         let pool = this.inner.as_ref().ok_or(Error::Limit)?;
         if !pool
@@ -161,6 +173,11 @@ impl Pool {
 
     pub(super) fn info(&self) -> WorkerPoolInfo {
         self.info
+    }
+
+    #[cfg(feature = "arm-bench")]
+    pub(super) fn qos_applied(&self) -> bool {
+        self.qos_applied
     }
 
     pub(super) fn install<T: Send>(&self, f: impl FnOnce() -> T + Send) -> T {
@@ -414,11 +431,15 @@ mod tests {
             .broadcast(|_| thread::current().id());
         assert_eq!(exited.lock().unwrap().len(), 3);
         assert!(ids.iter().all(|id| !exited.lock().unwrap().contains(id)));
+        #[cfg(feature = "arm-bench")]
+        assert!(!pool.qos_applied());
         drop(pool);
 
         let hinted = Pool::try_preferred(2, |_| true).unwrap();
         assert_eq!(hinted.info().workers, 2);
         assert!(!hinted.info().pinned);
+        #[cfg(feature = "arm-bench")]
+        assert!(hinted.qos_applied());
     }
 
     #[test]

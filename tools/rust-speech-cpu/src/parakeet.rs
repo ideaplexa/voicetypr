@@ -216,6 +216,11 @@ impl Model {
         self.pool.info()
     }
 
+    #[cfg(feature = "arm-bench")]
+    pub(crate) fn worker_qos_applied(&self) -> bool {
+        self.pool.qos_applied()
+    }
+
     fn in_layer_team(&self) -> bool {
         !self.pinned_non_affine() && self.parallel()
     }

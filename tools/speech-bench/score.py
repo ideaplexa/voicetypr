@@ -66,12 +66,15 @@ def quality_interval(rng, per_clip, statistic, rounds):
     return [samples[int(0.025 * rounds)], samples[min(rounds - 1, int(0.975 * rounds))]]
 
 
-def score(path, min_accepted, rounds, seed, max_tolerance=0.05, reference=None, require_exact=False):
+def score(path, min_accepted, rounds, seed, max_tolerance=0.05, reference=None, require_exact=False,
+          development_retry=False):
     header, warmup, pairs, footer = load(path)
     check(header.get('kind') == 'run' and header.get('schema') == SCHEMA, 'HEADER')
     check(warmup.get('kind') == 'warmup' and warmup['rounds'] == header['plan']['warmup'] >= 1, 'WARMUP')
     clips, repeats = header['corpus']['clips'], header['plan']['repeats']
     check(footer['pairs'] == len(pairs) == clips * repeats, 'PAIR_COUNT')
+    if development_retry:
+        check(clips == 25 and repeats == 2, 'DEVELOPMENT_RETRY_PLAN')
     base, tolerance = header['calibration']['baseline_median_ns'], header['calibration']['tolerance']
     check(base > 0 and 0 < tolerance < 0.5, 'CALIBRATION_HEADER')
     check(tolerance <= max_tolerance, 'TOLERANCE_ABOVE_GATE')
@@ -89,7 +92,7 @@ def score(path, min_accepted, rounds, seed, max_tolerance=0.05, reference=None, 
         check(row['own']['ns'] > 0 and row['ort']['ns'] > 0 and row['samples'] > 0, 'TIME')
         identity = (row['runtime_id'], row['samples'], row['words'], row['own']['digest'], row['ort']['digest'],
                     row['own']['errors'], row['ort']['errors'], row.get('language', ''))
-        clip = per_clip.setdefault(row['clip'], {'identity': identity, 'accepted': []})
+        clip = per_clip.setdefault(row['clip'], {'identity': identity, 'accepted': [], 'first': row})
         check(clip['identity'] == identity, 'STRICT_DIVERGENCE')
         if all(within(c, base, tolerance) for c in cal):
             clip['accepted'].append(row)
@@ -171,15 +174,46 @@ def score(path, min_accepted, rounds, seed, max_tolerance=0.05, reference=None, 
                                                       and repeats >= 2 and refh['plan']['repeats'] >= 2
                                                       and (not require_exact or mismatches == 0)
                                                       and all(c['identity'][7] for c in per_clip.values())))
+    def rtf(ns, samples):
+        return ns / 1e9 / (samples / 16000.0)
+
+    if development_retry:
+        selected = [c['accepted'][0] for c in per_clip.values() if c['accepted']]
+        qualified = len(selected) >= 15
+        reported = selected if qualified else [c['first'] for c in per_clip.values()]
+        own_rtf = [rtf(r['own']['ns'], r['samples']) for r in reported]
+        ort_rtf = [rtf(r['ort']['ns'], r['samples']) for r in reported]
+        ratios = [b / a for a, b in zip(own_rtf, ort_rtf)]
+        result['verdict'] = 'DEVELOPMENT_QUALIFIED' if qualified else 'DEVELOPMENT_UNQUALIFIED'
+        result['speed'] = None
+        result['beats_ort_and_passes_quality_gate'] = False
+        result['development_timing'] = {
+            'qualified': qualified,
+            'minimum_qualified_clips': 15,
+            'qualified_clips': len(selected),
+            'first_attempt_qualified': sum(r['repeat'] == 0 for r in selected),
+            'rescued_by_one_retry': sum(r['repeat'] == 1 for r in selected),
+            'reported_clips': len(reported),
+            'sample_policy': 'first bracket-approved attempt per clip' if qualified else
+                             'raw first-attempt pairs; no calibration qualification',
+            'own_median_rtf': statistics.median(own_rtf),
+            'ort_median_rtf': statistics.median(ort_rtf),
+            'ort_over_own_median_rtf': statistics.median(ort_rtf) / statistics.median(own_rtf),
+            'ort_over_own_geomean': geomean(ratios),
+            'own_faster_clips': sum(r > 1 for r in ratios),
+            'own_mean_stage_ms_per_clip': [statistics.fmean(r['own']['stage_ns'][i] for r in reported) / 1e6
+                                           for i in range(3)],
+            'order_cohorts': {label: sum(r['own_first'] == own_first for r in reported)
+                              for label, own_first in [('own_first', True), ('ort_first', False)]},
+        }
+        return result
+
     scored = accepted / len(pairs) >= min_accepted and uncovered == 0
     result['verdict'] = 'SCORED' if scored else 'UNACCEPTED'
     result['beats_ort_and_passes_quality_gate'] = False
     if not scored:
         result['speed'] = None
         return result
-
-    def rtf(ns, samples):
-        return ns / 1e9 / (samples / 16000.0)
 
     clip_rows = []
     for c in per_clip.values():
@@ -230,11 +264,15 @@ def main():
     p.add_argument('--max-tolerance', type=float, default=0.05)
     p.add_argument('--reference-rows')
     p.add_argument('--require-exact-reference', action='store_true')
+    p.add_argument('--development-retry', action='store_true')
     a = p.parse_args()
-    if not (0 < a.min_accepted <= 1 and a.bootstrap >= 1000) or (a.require_exact_reference and not a.reference_rows):
+    if (not (0 < a.min_accepted <= 1 and a.bootstrap >= 1000)
+            or (a.require_exact_reference and not a.reference_rows)
+            or (a.development_retry and a.reference_rows)):
         sys.exit('ARGUMENTS')
     try:
-        result = score(a.rows, a.min_accepted, a.bootstrap, a.seed, a.max_tolerance, a.reference_rows, a.require_exact_reference)
+        result = score(a.rows, a.min_accepted, a.bootstrap, a.seed, a.max_tolerance, a.reference_rows,
+                       a.require_exact_reference, a.development_retry)
     except Invalid as e:
         sys.exit(str(e))
     except Exception:

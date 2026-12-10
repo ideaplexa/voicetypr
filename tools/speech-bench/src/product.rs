@@ -140,6 +140,7 @@ fn rowq8(args: &mut Args, threads: u32) -> Result<Own> {
         "workers": pool.workers,
         "pinned": pool.pinned,
         "placement": placement,
+        "apple_qos_applied": model.worker_qos_applied(),
         "threads": threads,
     });
     Ok(Own {
