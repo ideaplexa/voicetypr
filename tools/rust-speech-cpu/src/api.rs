@@ -282,6 +282,84 @@ impl Model {
     }
 }
 
+#[cfg(feature = "arm-bench")]
+pub fn parakeet_features(
+    window: &[f32],
+    filterbank: &[f32],
+    samples: &[f32],
+) -> Result<(Vec<f32>, usize), Error> {
+    use crate::frontend::{Config, Frontend, ReferenceMode};
+    if !crate::math::environment_supported() {
+        return Err(Error::FloatingPoint);
+    }
+    if samples.len() > MAX_SAMPLES as usize {
+        return Err(Error::Limit);
+    }
+    let features = Frontend::new(
+        Config::parakeet(ReferenceMode::GgmlPinned),
+        window,
+        filterbank,
+    )
+    .and_then(|mut frontend| frontend.process(samples))
+    .map_err(|_| Error::Frontend)?;
+    if features.padded_frames != features.valid_frames {
+        return Err(Error::Frontend);
+    }
+    Ok((features.data, features.valid_frames))
+}
+
+#[cfg(feature = "arm-bench")]
+impl Model {
+    pub fn frontend_tables(&self) -> Result<(&[f32], &[f32]), Error> {
+        self.graph.frontend_tables().map_err(Error::from)
+    }
+
+    pub fn features(&self, samples: &[f32]) -> Result<(Vec<f32>, usize), Error> {
+        let (window, filterbank) = self.frontend_tables()?;
+        parakeet_features(window, filterbank, samples)
+    }
+
+    pub fn decode_encoder_output(
+        &self,
+        data: Vec<f32>,
+        frames: usize,
+        valid_frames: usize,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<CompactOutput, Error> {
+        check_cancelled(cancelled)?;
+        if valid_frames == 0 || valid_frames > frames {
+            return Err(Error::Argument);
+        }
+        let encoded = parakeet::Encoded {
+            data,
+            frames,
+            valid_frames,
+        };
+        self.graph.run(|| {
+            let (decoded, decoder_ns) = timed(|| self.graph.decode(&encoded, cancelled))?;
+            check_cancelled(cancelled)?;
+            let token_spans: Vec<_> = decoded
+                .steps
+                .iter()
+                .filter(|s| s.token != parakeet::BLANK)
+                .map(|s| (s.frame as i64, (s.frame + s.advanced_frames) as i64))
+                .collect();
+            let (text, words) = self
+                .tokenizer
+                .decode(&decoded.tokens, &token_spans)
+                .map_err(|_| Error::Tokenizer)?;
+            Ok(CompactOutput {
+                text,
+                tokens: decoded.tokens,
+                timestamps: token_spans.into_iter().map(|(start, _)| start).collect(),
+                words,
+                steps: decoded.steps.into_iter().map(Step::from).collect(),
+                stage_ns: [0, 0, decoder_ns],
+            })
+        })
+    }
+}
+
 fn check_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
     if cancelled() {
         Err(Error::Cancelled)

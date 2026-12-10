@@ -249,6 +249,14 @@ impl Model {
         self.weights.metadata(name)
     }
 
+    #[cfg(feature = "arm-bench")]
+    pub(crate) fn frontend_tables(&self) -> Result<(&[f32], &[f32]), Error> {
+        Ok((
+            self.f32("preprocessor.featurizer.window")?,
+            self.f32("preprocessor.featurizer.fb")?,
+        ))
+    }
+
     fn f32(&self, name: &str) -> Result<&[f32], Error> {
         self.weights.f32(name).map_err(|_| Error::Weights)
     }
