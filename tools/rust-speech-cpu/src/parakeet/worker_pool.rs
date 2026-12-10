@@ -120,12 +120,19 @@ struct Cpu {
 }
 
 #[cfg(any(windows, test))]
-fn select_masks(cpus: &[Cpu], allowed: usize, active: usize, count: usize) -> Option<Vec<usize>> {
+fn select_masks(
+    cpus: &[Cpu],
+    allowed: usize,
+    active: usize,
+    count: usize,
+    zen3_single_package: bool,
+) -> Option<Vec<usize>> {
     if allowed == 0 || allowed != active {
         return None;
     }
     let first = cpus.first()?;
     let mut observed = 0;
+    let mut uniform_scheduling = true;
     let mut candidates = [0usize; 256];
     let mut siblings = [0usize; 256];
     for cpu in cpus {
@@ -133,12 +140,12 @@ fn select_masks(cpus: &[Cpu], allowed: usize, active: usize, count: usize) -> Op
         if cpu.group != 0
             || cpu.node != first.node
             || cpu.efficiency != first.efficiency
-            || cpu.scheduling != first.scheduling
             || observed & mask != 0
         {
             return None;
         }
         observed |= mask;
+        uniform_scheduling &= cpu.scheduling == first.scheduling;
         siblings[usize::from(cpu.core)] += 1;
         if cpu.available {
             let slot = &mut candidates[usize::from(cpu.core)];
@@ -149,6 +156,10 @@ fn select_masks(cpus: &[Cpu], allowed: usize, active: usize, count: usize) -> Op
     }
     let sibling_count = siblings[usize::from(first.core)];
     if observed != active || siblings.into_iter().any(|n| n != 0 && n != sibling_count) {
+        return None;
+    }
+    let known_shape = zen3_single_package && active.count_ones() == 16 && sibling_count == 2;
+    if !(uniform_scheduling || known_shape) {
         return None;
     }
     let masks: Vec<_> = candidates
@@ -193,23 +204,27 @@ mod tests {
         };
         let mut cpus = [cpu(0, 0), cpu(1, 0), cpu(2, 1), cpu(3, 1)];
         cpus[0].available = false;
-        assert_eq!(select_masks(&cpus, 0b1111, 0b1111, 8), Some(vec![2, 4]));
-        assert_eq!(select_masks(&cpus, 0b1011, 0b1111, 8), None);
-        assert_eq!(select_masks(&cpus[..3], 0b1111, 0b1111, 8), None);
+        assert_eq!(
+            select_masks(&cpus, 0b1111, 0b1111, 8, false),
+            Some(vec![2, 4])
+        );
+        assert_eq!(select_masks(&cpus, 0b1011, 0b1111, 8, false), None);
+        assert_eq!(select_masks(&cpus[..3], 0b1111, 0b1111, 8, false), None);
         cpus[3].efficiency = 1;
-        assert_eq!(select_masks(&cpus, 0b1111, 0b1111, 8), None);
+        assert_eq!(select_masks(&cpus, 0b1111, 0b1111, 8, false), None);
         cpus[3].efficiency = 0;
         cpus[3].scheduling = 1;
-        assert_eq!(select_masks(&cpus, 0b1111, 0b1111, 8), None);
+        assert_eq!(select_masks(&cpus, 0b1111, 0b1111, 8, false), None);
+        assert_eq!(select_masks(&cpus, 0b1111, 0b1111, 8, true), None);
         cpus[3].scheduling = 0;
         cpus[3].core = 2;
-        assert_eq!(select_masks(&cpus, 0b1111, 0b1111, 8), None);
+        assert_eq!(select_masks(&cpus, 0b1111, 0b1111, 8, false), None);
         cpus[3].core = 1;
         cpus[3].node = 1;
-        assert_eq!(select_masks(&cpus, 0b1111, 0b1111, 8), None);
+        assert_eq!(select_masks(&cpus, 0b1111, 0b1111, 8, false), None);
         cpus[3].node = 0;
         cpus[3].group = 1;
-        assert_eq!(select_masks(&cpus, 0b1111, 0b1111, 8), None);
+        assert_eq!(select_masks(&cpus, 0b1111, 0b1111, 8, false), None);
 
         let exited = Arc::new(Mutex::new(Vec::new()));
         let pool = Pool::try_pinned(2, &[2, 4], |mask| {
@@ -232,6 +247,39 @@ mod tests {
         let exited = exited.lock().unwrap();
         assert_eq!(exited.len(), 2);
         assert!(ids.iter().all(|id| !exited.contains(id)));
+    }
+
+    #[test]
+    fn own_v3_admits_only_known_zen3_scheduling_rank_variance() {
+        let cpus: Vec<_> = (0..16)
+            .map(|logical| Cpu {
+                group: 0,
+                node: 0,
+                core: logical / 2,
+                efficiency: 0,
+                scheduling: logical / 2 % 7,
+                logical,
+                available: true,
+            })
+            .collect();
+        assert_eq!(select_masks(&cpus, 0xffff, 0xffff, 8, false), None);
+        assert_eq!(select_masks(&cpus, 0xfffe, 0xffff, 8, true), None);
+        let mut bad = cpus.clone();
+        bad[15].efficiency = 1;
+        assert_eq!(select_masks(&bad, 0xffff, 0xffff, 8, true), None);
+        bad[15].efficiency = 0;
+        bad[15].core = 8;
+        assert_eq!(select_masks(&bad, 0xffff, 0xffff, 8, true), None);
+        let selected = select_masks(&cpus, 0xffff, 0xffff, 8, true).unwrap();
+        assert_eq!(selected, [1, 4, 16, 64, 256, 1024, 4096, 16384]);
+        let pool = Pool::try_pinned(8, &selected, |mask| selected.contains(&mask)).unwrap();
+        assert_eq!(
+            pool.info(),
+            WorkerPoolInfo {
+                workers: 8,
+                pinned: true
+            }
+        );
     }
 
     #[test]
