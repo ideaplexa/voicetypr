@@ -109,65 +109,70 @@ impl Drop for Pool {
 
 #[cfg(any(windows, test))]
 #[derive(Clone, Copy)]
-struct Cpu {
+struct Core {
     group: u16,
-    node: u8,
-    core: u8,
     efficiency: u8,
-    scheduling: u8,
-    logical: u8,
-    available: bool,
+    mask: usize,
 }
 
 #[cfg(any(windows, test))]
-fn select_masks(
-    cpus: &[Cpu],
+struct AffinityTopology<'a> {
+    groups: u16,
+    package_mask: usize,
     allowed: usize,
     active: usize,
-    count: usize,
-    zen3_single_package: bool,
-) -> Option<Vec<usize>> {
-    if allowed == 0 || allowed != active {
-        return None;
-    }
-    let first = cpus.first()?;
-    let mut observed = 0;
-    let mut uniform_scheduling = true;
-    let mut candidates = [0usize; 256];
-    let mut siblings = [0usize; 256];
-    for cpu in cpus {
-        let mask = 1usize.checked_shl(u32::from(cpu.logical))?;
-        if cpu.group != 0
-            || cpu.node != first.node
-            || cpu.efficiency != first.efficiency
-            || observed & mask != 0
+    eligible: usize,
+    cores: &'a [Core],
+    uniform_scheduling: bool,
+    known_zen3: bool,
+}
+
+#[cfg(any(windows, test))]
+impl AffinityTopology<'_> {
+    fn select_masks(&self, count: usize) -> Option<Vec<usize>> {
+        if self.groups != 1
+            || self.active == 0
+            || self.allowed != self.active
+            || self.package_mask != self.active
+            || self.eligible & !self.active != 0
         {
             return None;
         }
-        observed |= mask;
-        uniform_scheduling &= cpu.scheduling == first.scheduling;
-        siblings[usize::from(cpu.core)] += 1;
-        if cpu.available {
-            let slot = &mut candidates[usize::from(cpu.core)];
-            if *slot == 0 || mask < *slot {
-                *slot = mask;
+        let first = self.cores.first()?;
+        let siblings = first.mask.count_ones();
+        let mut observed = 0;
+        let mut masks = Vec::new();
+        for core in self.cores {
+            if core.group != 0
+                || core.efficiency != first.efficiency
+                || core.mask == 0
+                || core.mask.count_ones() != siblings
+                || observed & core.mask != 0
+            {
+                return None;
+            }
+            observed |= core.mask;
+            let eligible = self.eligible & core.mask;
+            if eligible != 0 {
+                masks.push(eligible & eligible.wrapping_neg());
             }
         }
+        let known_shape = self.known_zen3 && self.active.count_ones() == 16 && siblings == 2;
+        if observed != self.active
+            || !(self.uniform_scheduling || known_shape)
+            || masks.len() < count.min(self.cores.len())
+        {
+            return None;
+        }
+        masks.sort_unstable();
+        masks.truncate(count);
+        Some(masks)
     }
-    let sibling_count = siblings[usize::from(first.core)];
-    if observed != active || siblings.into_iter().any(|n| n != 0 && n != sibling_count) {
-        return None;
-    }
-    let known_shape = zen3_single_package && active.count_ones() == 16 && sibling_count == 2;
-    if !(uniform_scheduling || known_shape) {
-        return None;
-    }
-    let masks: Vec<_> = candidates
-        .into_iter()
-        .filter(|&mask| mask != 0)
-        .take(count)
-        .collect();
-    (!masks.is_empty()).then_some(masks)
+}
+
+#[cfg(all(target_arch = "x86_64", any(windows, test)))]
+fn czn_signature(vendor: [u32; 3], leaf: std::arch::x86_64::CpuidResult) -> bool {
+    vendor == [0x6874_7541, 0x6974_6e65, 0x444d_4163] && leaf.eax == 0x00a5_0f00
 }
 
 #[cfg(test)]
@@ -193,39 +198,6 @@ mod tests {
 
     #[test]
     fn own_v3_affinity_falls_back_unpinned() {
-        let cpu = |logical, core| Cpu {
-            group: 0,
-            node: 0,
-            core,
-            efficiency: 0,
-            scheduling: 0,
-            logical,
-            available: true,
-        };
-        let mut cpus = [cpu(0, 0), cpu(1, 0), cpu(2, 1), cpu(3, 1)];
-        cpus[0].available = false;
-        assert_eq!(
-            select_masks(&cpus, 0b1111, 0b1111, 8, false),
-            Some(vec![2, 4])
-        );
-        assert_eq!(select_masks(&cpus, 0b1011, 0b1111, 8, false), None);
-        assert_eq!(select_masks(&cpus[..3], 0b1111, 0b1111, 8, false), None);
-        cpus[3].efficiency = 1;
-        assert_eq!(select_masks(&cpus, 0b1111, 0b1111, 8, false), None);
-        cpus[3].efficiency = 0;
-        cpus[3].scheduling = 1;
-        assert_eq!(select_masks(&cpus, 0b1111, 0b1111, 8, false), None);
-        assert_eq!(select_masks(&cpus, 0b1111, 0b1111, 8, true), None);
-        cpus[3].scheduling = 0;
-        cpus[3].core = 2;
-        assert_eq!(select_masks(&cpus, 0b1111, 0b1111, 8, false), None);
-        cpus[3].core = 1;
-        cpus[3].node = 1;
-        assert_eq!(select_masks(&cpus, 0b1111, 0b1111, 8, false), None);
-        cpus[3].node = 0;
-        cpus[3].group = 1;
-        assert_eq!(select_masks(&cpus, 0b1111, 0b1111, 8, false), None);
-
         let exited = Arc::new(Mutex::new(Vec::new()));
         let pool = Pool::try_pinned(2, &[2, 4], |mask| {
             observe_exit(&exited);
@@ -249,37 +221,140 @@ mod tests {
         assert!(ids.iter().all(|id| !exited.contains(id)));
     }
 
-    #[test]
-    fn own_v3_admits_only_known_zen3_scheduling_rank_variance() {
-        let cpus: Vec<_> = (0..16)
-            .map(|logical| Cpu {
+    mod own_v3_admission {
+        use super::*;
+
+        fn smt_cores() -> [Core; 8] {
+            std::array::from_fn(|i| Core {
                 group: 0,
-                node: 0,
-                core: logical / 2,
                 efficiency: 0,
-                scheduling: logical / 2 % 7,
-                logical,
-                available: true,
+                mask: 3 << (2 * i),
             })
-            .collect();
-        assert_eq!(select_masks(&cpus, 0xffff, 0xffff, 8, false), None);
-        assert_eq!(select_masks(&cpus, 0xfffe, 0xffff, 8, true), None);
-        let mut bad = cpus.clone();
-        bad[15].efficiency = 1;
-        assert_eq!(select_masks(&bad, 0xffff, 0xffff, 8, true), None);
-        bad[15].efficiency = 0;
-        bad[15].core = 8;
-        assert_eq!(select_masks(&bad, 0xffff, 0xffff, 8, true), None);
-        let selected = select_masks(&cpus, 0xffff, 0xffff, 8, true).unwrap();
-        assert_eq!(selected, [1, 4, 16, 64, 256, 1024, 4096, 16384]);
-        let pool = Pool::try_pinned(8, &selected, |mask| selected.contains(&mask)).unwrap();
-        assert_eq!(
-            pool.info(),
-            WorkerPoolInfo {
-                workers: 8,
-                pinned: true
+        }
+
+        fn topology(cores: &[Core]) -> AffinityTopology<'_> {
+            AffinityTopology {
+                groups: 1,
+                package_mask: 0xffff,
+                allowed: 0xffff,
+                active: 0xffff,
+                eligible: 0xffff,
+                cores,
+                uniform_scheduling: true,
+                known_zen3: false,
             }
-        );
+        }
+
+        #[test]
+        #[cfg(target_arch = "x86_64")]
+        fn admission_ignores_hypervisor_bit_on_homogeneous_single_group() {
+            use std::arch::x86_64::CpuidResult;
+            let cores = smt_cores();
+            let mut topo = topology(&cores);
+            topo.uniform_scheduling = false;
+            let amd = [0x6874_7541, 0x6974_6e65, 0x444d_4163];
+            for ecx in [0, 1 << 31] {
+                topo.known_zen3 = czn_signature(
+                    amd,
+                    CpuidResult {
+                        eax: 0x00a5_0f00,
+                        ebx: 0,
+                        ecx,
+                        edx: 0,
+                    },
+                );
+                assert_eq!(
+                    topo.select_masks(8),
+                    Some(vec![1, 4, 16, 64, 256, 1024, 4096, 16384])
+                );
+            }
+            topo.known_zen3 = czn_signature(
+                amd,
+                CpuidResult {
+                    eax: 0x00a7_0f80,
+                    ebx: 0,
+                    ecx: 0,
+                    edx: 0,
+                },
+            );
+            assert_eq!(topo.select_masks(8), None);
+            let leaf = CpuidResult {
+                eax: 0x00a5_0f00,
+                ebx: 0,
+                ecx: 1 << 31,
+                edx: 0,
+            };
+            assert!(!czn_signature([0; 3], leaf));
+            let mut short = topology(&cores[..6]);
+            short.package_mask = 0xfff;
+            short.allowed = 0xfff;
+            short.active = 0xfff;
+            short.eligible = 0xfff;
+            short.uniform_scheduling = false;
+            short.known_zen3 = czn_signature(amd, leaf);
+            assert_eq!(short.select_masks(8), None);
+        }
+
+        #[test]
+        fn admission_rejects_hybrid_efficiency_classes() {
+            let mut cores = smt_cores();
+            cores[7].efficiency = 1;
+            let mut topo = topology(&cores);
+            assert_eq!(topo.select_masks(8), None);
+            topo.known_zen3 = true;
+            assert_eq!(topo.select_masks(8), None);
+        }
+
+        #[test]
+        fn admission_rejects_multiple_processor_groups() {
+            let mut cores = smt_cores();
+            let mut topo = topology(&cores);
+            topo.groups = 2;
+            assert_eq!(topo.select_masks(8), None);
+            cores[7].group = 1;
+            assert_eq!(topology(&cores).select_masks(8), None);
+        }
+
+        #[test]
+        fn admission_one_worker_per_physical_core_with_smt() {
+            let mut cores = smt_cores();
+            cores.reverse();
+            let mut topo = topology(&cores);
+            topo.eligible &= !1;
+            let selected = topo.select_masks(8).unwrap();
+            assert_eq!(selected, [2, 4, 16, 64, 256, 1024, 4096, 16384]);
+            assert_eq!(topo.select_masks(4), Some(vec![2, 4, 16, 64]));
+            let pinned = Mutex::new(Vec::new());
+            let pool = Pool::try_pinned(8, &selected, |mask| {
+                pinned.lock().unwrap().push(mask);
+                true
+            })
+            .unwrap();
+            assert_eq!(
+                pool.info(),
+                WorkerPoolInfo {
+                    workers: 8,
+                    pinned: true
+                }
+            );
+            let mut actual = pinned.into_inner().unwrap();
+            actual.sort_unstable();
+            assert_eq!(actual, selected);
+            topo.eligible &= !2;
+            assert_eq!(topo.select_masks(8), None);
+            topo.eligible |= 0x10002;
+            assert_eq!(topo.select_masks(8), None);
+            topo.eligible &= 0xffff;
+            topo.package_mask = 0xff;
+            assert_eq!(topo.select_masks(8), None);
+            topo.package_mask = 0xffff;
+            topo.allowed = 0xfffe;
+            assert_eq!(topo.select_masks(8), None);
+            topo.allowed = 0xffff;
+            assert_eq!(topology(&cores[..7]).select_masks(8), None);
+            cores[0].mask |= cores[1].mask;
+            assert_eq!(topology(&cores).select_masks(8), None);
+        }
     }
 
     #[test]
