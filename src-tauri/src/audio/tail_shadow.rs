@@ -30,8 +30,12 @@ const RATE: usize = 16_000;
 const LEVEL_WINDOW: usize = 320;
 /// Silero scores 32 ms windows at 16 kHz.
 const SILERO_WINDOW: usize = 512;
-/// A level window is speech-like within 24 dB of the take's loudest window.
+/// A level window is quiet only when it is at least 24 dB below the take's
+/// loudest window and also below an absolute ceiling (the no-speech floor);
+/// anything else counts as speech.
 const SPEECH_BELOW_PEAK: f32 = 0.063_095_73;
+/// Digital silence (-80 dBFS) never counts as speech, even in a silent take.
+const DIGITAL_SILENCE_RMS: f32 = 1e-4;
 const SILERO_SPEECH: f32 = 0.5;
 /// Step 2 needs every Silero window in its evidence span below this.
 const SILERO_QUIET: f32 = 0.3;
@@ -163,10 +167,21 @@ pub(super) fn skip(inputs: Inputs, status: &'static str) {
     log_record(&record);
 }
 
-/// Runs on the VAD-shadow worker after the take was delivered.
-pub(super) fn observe(inputs: Inputs, reader: &mut (impl Read + Seek)) {
+/// Runs on the VAD-shadow worker after the take was delivered. `stopping` is
+/// checked again right before the native Silero call; a quit drops the line.
+pub(super) fn observe(
+    inputs: Inputs,
+    reader: &mut (impl Read + Seek),
+    stopping: impl Fn() -> bool,
+) {
     let started = Instant::now();
-    let mut record = match load(&inputs, reader, started) {
+    let score = |samples: &[f32]| {
+        if stopping() {
+            return Err("quit");
+        }
+        Ok(super::silero_vad::speech_probabilities(samples).ok())
+    };
+    let mut record = match load(&inputs, reader, started, score) {
         Ok(loaded) => {
             let take = Take {
                 samples: &loaded.samples,
@@ -179,6 +194,7 @@ pub(super) fn observe(inputs: Inputs, reader: &mut (impl Read + Seek)) {
             let route = route_class(inputs.timings.microphone.as_deref());
             measure(&take, &facts(&inputs, route))
         }
+        Err("quit") => return,
         Err(status) => Record::skipped(status),
     };
     record.engine = inputs.context.engine;
@@ -212,10 +228,13 @@ struct Loaded {
     probabilities: Option<Vec<f32>>,
 }
 
+/// `score` returns Silero probabilities (`None` when the model cannot run) or an
+/// error that ends the pass.
 fn load(
     inputs: &Inputs,
     reader: &mut (impl Read + Seek),
     started: Instant,
+    score: impl FnOnce(&[f32]) -> Result<Option<Vec<f32>>, &'static str>,
 ) -> Result<Loaded, &'static str> {
     let capture = inputs.context.capture.ok_or("no_capture")?;
     let release = capture.samples_at_post_roll_start.ok_or("no_release")?;
@@ -256,7 +275,7 @@ fn load(
     let probabilities = if scored.is_empty() {
         None
     } else {
-        super::silero_vad::speech_probabilities(&scored).ok()
+        score(&scored)?
     };
     if started.elapsed() >= BUDGET {
         return Err("budget");
@@ -294,6 +313,7 @@ pub(super) enum Route {
     BuiltIn,
     Usb,
     Bluetooth,
+    /// PCI or Thunderbolt.
     OtherWired,
     OtherWireless,
     Virtual,
@@ -326,7 +346,7 @@ pub(super) fn route_for_transport(transport: u32) -> Route {
         b"bltn" => Route::BuiltIn,
         b"usb " => Route::Usb,
         b"blue" | b"blea" => Route::Bluetooth,
-        b"pci " | b"thun" | b"1394" | b"hdmi" | b"dprt" | b"eavb" | b"ccwd" => Route::OtherWired,
+        b"pci " | b"pcie" | b"thun" => Route::OtherWired,
         b"airp" | b"ccwl" => Route::OtherWireless,
         b"virt" | b"grup" | b"fgrp" => Route::Virtual,
         _ => Route::Unknown,
@@ -479,6 +499,8 @@ pub(super) struct Record {
     post_roll_speech_level: Option<bool>,
     post_roll_speech_silero: Option<bool>,
     post_roll_speech_recorder: Option<bool>,
+    /// Audio before the release that Silero scored with the tail.
+    silero_context_ms: Option<u64>,
     prep_ms: Option<u64>,
     release_to_decode_ms: Option<u64>,
     decode_ms: Option<u64>,
@@ -511,6 +533,7 @@ impl Record {
             post_roll_speech_level: None,
             post_roll_speech_silero: None,
             post_roll_speech_recorder: None,
+            silero_context_ms: None,
             prep_ms: None,
             release_to_decode_ms: None,
             decode_ms: None,
@@ -554,8 +577,10 @@ impl Windows {
             })
             .collect();
         let peak = rms.iter().map(|w| w.2).fold(0.0_f32, f32::max);
-        let threshold =
-            (peak * SPEECH_BELOW_PEAK).max(super::speech_evidence::NO_SPEECH_WINDOW_RMS_FLOOR);
+        let threshold = (peak * SPEECH_BELOW_PEAK).clamp(
+            DIGITAL_SILENCE_RMS,
+            super::speech_evidence::NO_SPEECH_WINDOW_RMS_FLOOR,
+        );
         let level = rms
             .into_iter()
             .map(|(start, end, rms)| (start, end, rms >= threshold))
@@ -649,7 +674,9 @@ pub(super) fn measure(take: &Take<'_>, facts: &Facts) -> Record {
     // Without Silero the tail cannot be proven quiet: count it as speech.
     let tail_speech = level_tail || silero_tail.unwrap_or(true) || facts.recorder_post_roll_speech;
 
-    let post_roll = facts.post_roll_ms;
+    // An interrupted post-roll recorded less than the configured wait; the overlap
+    // is the audio actually recorded after the release.
+    let post_roll = facts.post_roll_ms.min(samples_ms(end - cut));
     let work = facts
         .decode_ms
         .map(|decode| decode + facts.prep_ms.unwrap_or(0));
@@ -669,13 +696,13 @@ pub(super) fn measure(take: &Take<'_>, facts: &Facts) -> Record {
             let evidence_from = cut.saturating_sub(ms_samples(gap));
             let evidence_to = (cut + ms_samples(floor)).min(end);
             let end_early = facts.route.short_latency()
+                && !facts.recorder_post_roll_speech
                 && floor < post_roll
                 && cut >= ms_samples(gap)
                 && cut + ms_samples(floor) <= end
                 && windows.quiet(evidence_from, evidence_to);
             let rest_speech = windows.level_speech_in(evidence_to, end)
-                || windows.silero_speech_in(evidence_to, end).unwrap_or(true)
-                || facts.recorder_post_roll_speech;
+                || windows.silero_speech_in(evidence_to, end).unwrap_or(true);
             step2.push(Step2Cell {
                 gap_ms: gap,
                 floor_ms: floor,
@@ -693,11 +720,15 @@ pub(super) fn measure(take: &Take<'_>, facts: &Facts) -> Record {
     });
 
     Record {
-        status: "complete",
+        status: if take.silero.is_some() {
+            "complete"
+        } else {
+            "complete_no_silero"
+        },
         engine: "none",
         route_class: facts.route.as_str(),
         take_ms: Some(samples_ms(end)),
-        post_roll_ms: Some(post_roll),
+        post_roll_ms: Some(facts.post_roll_ms),
         post_roll_audio_ms: Some(samples_ms(end - cut)),
         post_roll_interrupted: Some(facts.post_roll_interrupted),
         last_speech_to_release_ms: gap_ms,
@@ -707,6 +738,9 @@ pub(super) fn measure(take: &Take<'_>, facts: &Facts) -> Record {
         post_roll_speech_level: Some(level_tail),
         post_roll_speech_silero: silero_tail,
         post_roll_speech_recorder: Some(facts.recorder_post_roll_speech),
+        silero_context_ms: take
+            .silero
+            .map(|(start, _)| samples_ms(cut.saturating_sub(start))),
         prep_ms: facts.prep_ms,
         release_to_decode_ms: facts.release_to_decode_ms,
         decode_ms: facts.decode_ms,
@@ -785,7 +819,7 @@ mod tests {
         measure(&take, &facts(route))
     }
 
-    const KEYS: [&str; 25] = [
+    const KEYS: [&str; 26] = [
         "status",
         "engine",
         "route_class",
@@ -800,6 +834,7 @@ mod tests {
         "post_roll_speech_level",
         "post_roll_speech_silero",
         "post_roll_speech_recorder",
+        "silero_context_ms",
         "prep_ms",
         "release_to_decode_ms",
         "decode_ms",
@@ -825,6 +860,7 @@ mod tests {
                 "status",
                 &[
                     "complete",
+                    "complete_no_silero",
                     "busy",
                     "unavailable",
                     "no_capture",
@@ -1000,6 +1036,224 @@ mod tests {
             .collect();
         assert!(!hooks.is_empty());
         assert!(hooks.iter().all(|&i| i > stop));
+    }
+
+    fn tone(total_ms: u64, bursts: &[(u64, u64, f32)]) -> Vec<f32> {
+        (0..ms_samples(total_ms))
+            .map(|i| {
+                let t_ms = samples_ms(i);
+                bursts
+                    .iter()
+                    .find(|&&(a, b, _)| t_ms >= a && t_ms < b)
+                    .map_or(0.0, |&(_, _, amp)| {
+                        amp * (i as f32 * 220.0 * std::f32::consts::TAU / RATE as f32).sin()
+                    })
+            })
+            .collect()
+    }
+
+    fn measure_with(samples: &[f32], cut_ms: u64, probs: &[f32], facts: &Facts) -> Record {
+        let take = Take {
+            samples,
+            cut: ms_samples(cut_ms),
+            silero: Some((0, probs)),
+        };
+        measure(&take, facts)
+    }
+
+    #[test]
+    fn step2_grid_ends_early_only_on_positive_quiet() {
+        // Last speech 226 ms before the release: only the 150 ms gap qualifies.
+        let quiet = record(&[(200, 1000)], Route::BuiltIn);
+        let saved: Vec<(u64, u64, bool, bool, u64)> = quiet
+            .step2
+            .iter()
+            .map(|c| (c.gap_ms, c.floor_ms, c.end_early, c.lost_speech, c.saved_ms))
+            .collect();
+        assert_eq!(
+            saved,
+            vec![
+                (150, 50, true, false, 200),
+                (150, 100, true, false, 150),
+                (150, 150, true, false, 100),
+                (250, 50, false, false, 0),
+                (250, 100, false, false, 0),
+                (250, 150, false, false, 0),
+                (400, 50, false, false, 0),
+                (400, 100, false, false, 0),
+                (400, 150, false, false, 0),
+            ]
+        );
+
+        // The recorder's flag vetoes every cell.
+        let samples = audio(1500, &[(200, 1000)]);
+        let probs = probabilities(0, samples.len(), &[(200, 1000)]);
+        let mut flagged = facts(Route::BuiltIn);
+        flagged.recorder_post_roll_speech = true;
+        let flagged = measure_with(&samples, 1250, &probs, &flagged);
+        assert!(flagged
+            .step2
+            .iter()
+            .all(|c| !c.end_early && c.saved_ms == 0));
+
+        // Silero between 0.3 and 0.5 is not speech but not quiet either.
+        let mut unsure = probabilities(0, samples.len(), &[(200, 1000)]);
+        // Windows 34-41 cover 1088-1344 ms, around the release at 1250 ms.
+        unsure[34..42].fill(0.4);
+        let unsure = measure_with(&samples, 1250, &unsure, &facts(Route::BuiltIn));
+        assert_eq!(unsure.step1_accept, Some(true));
+        assert!(unsure.step2.iter().all(|c| !c.end_early));
+
+        // A soft word in the tail, under 24 dB below the peak but above the
+        // absolute ceiling, is speech.
+        let soft = tone(1500, &[(200, 1000, 0.3), (1300, 1400, 0.0113)]);
+        let probs = probabilities(0, soft.len(), &[(200, 1000)]);
+        let soft = measure_with(&soft, 1250, &probs, &facts(Route::BuiltIn));
+        assert_eq!(soft.post_roll_speech_level, Some(true));
+        assert_eq!(soft.step1_accept, Some(false));
+        assert!(soft
+            .step2
+            .iter()
+            .filter(|c| c.end_early)
+            .all(|c| c.lost_speech));
+    }
+
+    #[test]
+    fn interrupted_post_roll_saves_only_the_audio_recorded() {
+        // 60 ms of audio after the release, against a 250 ms configured wait.
+        let samples = audio(1310, &[(200, 1000)]);
+        let probs = probabilities(0, samples.len(), &[(200, 1000)]);
+        let mut interrupted = facts(Route::BuiltIn);
+        interrupted.post_roll_interrupted = true;
+        let record = measure_with(&samples, 1250, &probs, &interrupted);
+        assert_eq!(record.post_roll_ms, Some(POST_ROLL_MS));
+        assert_eq!(record.post_roll_audio_ms, Some(60));
+        assert_eq!(record.step1_saved_ms, Some(60));
+        assert_eq!(record.step3_saved_ms, Some(60));
+        let cells: Vec<u64> = record.step2.iter().map(|c| c.saved_ms).collect();
+        assert_eq!(cells, vec![10, 0, 0, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn step3_triggers_at_a_long_pause_and_counts_false_starts() {
+        let long_pause = record(&[(100, 350)], Route::BuiltIn);
+        let gap = long_pause.last_speech_to_release_ms.unwrap();
+        assert!((890..=900).contains(&gap), "gap {gap}");
+        assert_eq!(long_pause.step3_trigger_ms_before_release, Some(gap - 400));
+        // Work (650 ms) is the limit, not post-roll + gap - 400.
+        assert_eq!(long_pause.step3_saved_ms, Some(650));
+        assert_eq!(long_pause.step1_saved_ms, Some(POST_ROLL_MS));
+
+        let two = record(&[(100, 300), (900, 1000)], Route::BuiltIn);
+        assert_eq!(two.step3_false_triggers, Some(1));
+        assert_eq!(two.step3_trigger_ms_before_release, None);
+    }
+
+    #[test]
+    fn missing_silero_is_its_own_status() {
+        let samples = audio(1500, &[(200, 1000)]);
+        let take = Take {
+            samples: &samples,
+            cut: ms_samples(1250),
+            silero: None,
+        };
+        let record = measure(&take, &facts(Route::BuiltIn));
+        assert_eq!(record.status, "complete_no_silero");
+        assert_eq!(record.step1_accept, Some(false));
+        assert!(record.step2.iter().all(|c| !c.end_early));
+    }
+
+    fn capture(frames: u64, channels: u16, release_frames: Option<u64>) -> CaptureAudioMetrics {
+        CaptureAudioMetrics {
+            sample_count: frames * u64::from(channels),
+            start_to_first_audio_ms: None,
+            duration_ms: frames * 1000 / 48_000,
+            rms: 0.0,
+            peak: 0.0,
+            max_window_rms: 0.0,
+            ms_above_rms_floor: 0,
+            windows_above_rms_floor: 0,
+            sample_rate: 48_000,
+            channels,
+            speech_detected: true,
+            post_roll_ms: POST_ROLL_MS,
+            post_roll_interrupted: false,
+            post_roll_speech_detected: false,
+            samples_at_post_roll_start: release_frames.map(|f| f * u64::from(channels)),
+        }
+    }
+
+    fn stereo_wav(frames: u32) -> std::io::Cursor<Vec<u8>> {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::new(&mut cursor, spec).unwrap();
+        for i in 0..frames {
+            let s = ((i as f32 * 0.05).sin() * 8_000.0) as i16;
+            writer.write_sample(s).unwrap();
+            writer.write_sample(s).unwrap();
+        }
+        writer.finalize().unwrap();
+        cursor
+    }
+
+    fn load_with(
+        capture: Option<CaptureAudioMetrics>,
+        wav: &mut std::io::Cursor<Vec<u8>>,
+    ) -> Result<Loaded, &'static str> {
+        let inputs = Inputs {
+            timings: Timings::default(),
+            context: Context::new(capture, None, "whisper"),
+        };
+        load(&inputs, wav, Instant::now(), |s| {
+            Ok(Some(vec![0.01; s.len().div_ceil(SILERO_WINDOW)]))
+        })
+    }
+
+    #[test]
+    fn load_places_the_cut_from_interleaved_counts() {
+        // 1.5 s of stereo 48 kHz, released at 1.25 s.
+        let mut wav = stereo_wav(72_000);
+        let loaded = load_with(Some(capture(72_000, 2, Some(60_000))), &mut wav).unwrap();
+        assert_eq!(loaded.cut, ms_samples(1250));
+        assert_eq!(loaded.silero_start, 0);
+        assert!(loaded.samples.len().abs_diff(ms_samples(1500)) <= 16);
+        assert_eq!(
+            loaded.probabilities.as_ref().map(Vec::len),
+            Some(loaded.samples.len().div_ceil(SILERO_WINDOW))
+        );
+
+        let mut wav = stereo_wav(72_000);
+        assert_eq!(
+            load_with(Some(capture(72_001, 2, Some(60_000))), &mut wav).err(),
+            Some("misaligned")
+        );
+        let mut wav = stereo_wav(72_000);
+        assert_eq!(
+            load_with(Some(capture(72_000, 1, Some(60_000))), &mut wav).err(),
+            Some("misaligned")
+        );
+        let mut wav = stereo_wav(72_000);
+        assert_eq!(
+            load_with(Some(capture(72_000, 2, None)), &mut wav).err(),
+            Some("no_release")
+        );
+        let mut wav = stereo_wav(72_000);
+        assert_eq!(load_with(None, &mut wav).err(), Some("no_capture"));
+
+        let inputs = Inputs {
+            timings: Timings::default(),
+            context: Context::new(Some(capture(72_000, 2, Some(60_000))), None, "whisper"),
+        };
+        let mut wav = stereo_wav(72_000);
+        assert_eq!(
+            load(&inputs, &mut wav, Instant::now(), |_| Err("quit")).err(),
+            Some("quit")
+        );
     }
 
     #[test]

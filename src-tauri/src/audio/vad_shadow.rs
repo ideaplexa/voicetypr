@@ -572,7 +572,7 @@ impl Observation {
                 if let Some(tail) = tail {
                     if !WORKERS.stopping() {
                         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            super::tail_shadow::observe(tail, &mut reader)
+                            super::tail_shadow::observe(tail, &mut reader, || WORKERS.stopping())
                         }));
                     }
                 }

@@ -5705,7 +5705,6 @@ pub(crate) async fn stop_take(
     task_generation: u64,
     send: bool,
 ) -> Result<String, String> {
-    #[cfg(debug_assertions)]
     let stop_start = Instant::now();
     let app_state = app.state::<AppState>();
     if crate::recording::secure_input::system_stop_must_yield(
