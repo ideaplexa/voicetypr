@@ -222,6 +222,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
         run: |
           TAURI_CONFIG_OVERRIDE=$(jq -nc --arg identity "$APPLE_SIGNING_IDENTITY" '{bundle:{macOS:{signingIdentity:$identity}}}')
+          export LOCAL_POLISH_ENTITLEMENTS="$GITHUB_WORKSPACE/sidecar/local-polish/entitlements.plist"
+          export PATH="$GITHUB_WORKSPACE/scripts/macos-codesign-shim:$PATH"
           pnpm tauri build --target aarch64-apple-darwin --bundles app,dmg --config src-tauri/tauri.macos.conf.json --config src-tauri/tauri.macos.local-polish.conf.json --config "$TAURI_CONFIG_OVERRIDE" --ci --verbose
 
       - name: Verify packaged Local Polish runtime and measure installer
@@ -229,6 +231,15 @@ jobs:
           app=src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Voicetypr.app
           node sidecar/local-polish/verify.mjs "$app/Contents/MacOS/local-polish-sidecar"
           codesign --verify --strict "$app/Contents/MacOS/local-polish-sidecar"
+          helper_sig=$(codesign -dv "$app/Contents/MacOS/local-polish-sidecar" 2>&1)
+          grep -q 'flags=0x10000(runtime)' <<< "$helper_sig" || { echo "::error::Local Polish helper lacks the hardened runtime"; exit 1; }
+          helper_ent=$(codesign -d --entitlements - --xml "$app/Contents/MacOS/local-polish-sidecar" 2>/dev/null)
+          if grep -q '<key>' <<< "$helper_ent"; then
+            echo "::error::Local Polish helper carries entitlements; it must have none"
+            exit 1
+          fi
+          app_ent=$(codesign -d --entitlements - --xml "$app/Contents/MacOS/voicetypr" 2>/dev/null)
+          grep -q 'com.apple.security.device.audio-input' <<< "$app_ent" || { echo "::error::Voicetypr lost its microphone entitlement"; exit 1; }
           cmp sidecar/local-polish/NOTICE "$app/Contents/Resources/_up_/sidecar/local-polish/NOTICE"
           node sidecar/local-polish/installer-size.mjs src-tauri/target/aarch64-apple-darwin/release/bundle/dmg
 
@@ -263,6 +274,19 @@ jobs:
             echo "::error::DMG submission failed with exit code $submit_exit"
             exit 1
           fi
+          log=""
+          for _ in 1 2 3; do
+            log=$(xcrun notarytool log "$id" --apple-id "$APPLE_ID" \
+              --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID") && break
+            log=""
+            sleep 20
+          done
+          helper_cdhash=$(codesign -dvvv src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Voicetypr.app/Contents/MacOS/local-polish-sidecar 2>&1 | sed -n 's/^CDHash=//p')
+          if ! jq -e --arg cd "$helper_cdhash" '.status == "Accepted" and ([.ticketContents[]? | select((.path | endswith("/Contents/MacOS/local-polish-sidecar")) and .cdhash == $cd)] | length > 0)' <<< "$log" > /dev/null; then
+            echo "::error::The DMG's notarization log does not list the shipped Local Polish helper (cdhash ${helper_cdhash:-unknown}) as accepted"
+            exit 1
+          fi
+          jq -r '.ticketContents[] | select(.path | endswith("/Contents/MacOS/local-polish-sidecar")) | "Notarized helper: \(.path) \(.arch) cdhash \(.cdhash)"' <<< "$log"
           xcrun stapler staple "$dmg"
           xcrun stapler validate "$dmg"
           spctl -a -t open --context context:primary-signature -v "$dmg"
