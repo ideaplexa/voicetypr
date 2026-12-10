@@ -557,6 +557,33 @@ pub(crate) fn quantize_fixed_chunk(
     unsafe { pack_x86(input, input.len() / k, k, Some(params), max_code, k4) }
 }
 
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn shared_extrema(input: &[f32]) -> Result<(f32, f32), Error> {
+    finite(input)?;
+    Ok(input
+        .iter()
+        .fold((0.0_f32, 0.0_f32), |(lo, hi), &x| (lo.min(x), hi.max(x))))
+}
+
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn quantize_fixed_chunk(
+    input: &[f32],
+    k: usize,
+    params: (f32, i32),
+    max_code: i32,
+    k4: bool,
+) -> Result<AffineActivations, Error> {
+    validate_k(k)?;
+    if input.is_empty()
+        || input.len() > TILE_M * k
+        || !input.len().is_multiple_of(k)
+        || (k4 && !k.is_multiple_of(4))
+    {
+        return Err(Error::Shape);
+    }
+    AffineActivations::pack_generic::<true>(input, input.len() / k, k, Some(params), max_code, k4)
+}
+
 fn panel_pair(row: usize, k_pair: usize, rows: usize, pairs: usize) -> usize {
     let first = row / TILE_M * TILE_M;
     let count = (rows - first).min(TILE_M);

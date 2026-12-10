@@ -663,7 +663,11 @@ pub fn silu(x: f32) -> f32 {
     }
 }
 
-#[cfg(any(test, not(target_arch = "x86_64"), feature = "arm-bench"))]
+#[cfg(any(
+    test,
+    not(any(target_arch = "x86_64", target_arch = "aarch64")),
+    feature = "arm-bench"
+))]
 pub fn glu(input: &[f32], channels: usize) -> Result<Vec<f32>, Error> {
     rows(input, channels)?;
     if !channels.is_multiple_of(2) {

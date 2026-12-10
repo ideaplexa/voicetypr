@@ -51,7 +51,11 @@ jobs:
           if (($rows | Measure-Object).Count -lt 3) { throw 'Missing kernel benchmark rows' }
           if (($rows | Select-String 'tier=dotprod ' | Measure-Object).Count -ne 3) { throw 'Missing SDOT evidence' }
           if ($IsLinux -and ($rows | Select-String 'tier=i8mm ' | Measure-Object).Count -ne 3) { throw 'Missing I8MM evidence on Neoverse-N2' }
-          $rows | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'kernel-receipt.txt')
+          $ops = cargo test --quiet --locked --release --lib --features arm-bench arm_encoder_op_throughput -- --ignored --nocapture --test-threads=1
+          if ($LASTEXITCODE -ne 0) { throw 'Encoder op benchmark failed' }
+          $ops = $ops | Select-String '^arm_encoder_op op=' | ForEach-Object { $_.Line }
+          if (($ops | Measure-Object).Count -ne 5) { throw 'Missing encoder op benchmark rows' }
+          @($rows) + @($ops) | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'kernel-receipt.txt')
       - uses: actions/upload-artifact@v4
         with:
           name: arm64-kernels-${{ matrix.runner }}

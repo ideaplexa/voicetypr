@@ -1,8 +1,14 @@
-#[cfg(all(test, target_arch = "x86_64"))]
+#[cfg(all(
+    test,
+    any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", feature = "arm-bench")
+    )
+))]
 use super::Pool;
 use super::{
     add_scaled, fast_attention::FastAttention, matmul, ops, Encoded, Error, Model, TensorData,
-    BACKEND, WIDTH,
+    WIDTH,
 };
 use rayon::prelude::*;
 use std::{cell::RefCell, mem::size_of};
@@ -204,7 +210,7 @@ impl Model {
         x.par_chunks(block * k)
             .zip(output.as_mut().par_chunks_mut(block * n))
             .try_for_each(|(x, y)| {
-                matmul::fast::linear(x, x.len() / k, weight, n, k, Some(bias), y, BACKEND)
+                matmul::fast::linear(x, x.len() / k, weight, n, k, Some(bias), y, self.backend())
             })?;
         Ok(output.into_vec())
     }
@@ -396,7 +402,7 @@ impl Team<'_> {
             m,
             k,
             AFFINE_TILE,
-            BACKEND,
+            self.model.backend(),
             255,
             true,
         )?)
@@ -423,7 +429,7 @@ impl Team<'_> {
             return Err(Error::Shape);
         }
         let m = input.len() / k;
-        let backend = BACKEND;
+        let backend = self.model.backend();
         let mut output = Aligned::overwritten(m * n);
         if let TensorData::PackedAffine(weight) = &tensor.data {
             if weight.rows() != n || weight.cols() != k {
@@ -485,7 +491,7 @@ impl Team<'_> {
     }
 
     fn ffn_residual(&self, name: &str, norm: &str, x: &mut [f32]) -> Result<(), Error> {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         if self.prefix != "encoder.layers.17" {
             let get = |part| {
                 let tensor = self
@@ -500,7 +506,7 @@ impl Team<'_> {
             };
             return Self::ffn_affine_residual(
                 &self.fast,
-                BACKEND,
+                self.model.backend(),
                 (self.get(norm, "weight")?, self.get(norm, "bias")?),
                 x,
                 get("linear1")?,
@@ -512,7 +518,7 @@ impl Team<'_> {
         residual(x, y.as_slice(), 0.5)
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     fn ffn_affine_residual(
         fast: &ops::fast::FastOps,
         backend: matmul::Backend,
@@ -712,9 +718,20 @@ mod lifecycle_tests {
     }
 }
 
-#[cfg(all(test, target_arch = "x86_64"))]
+#[cfg(all(
+    test,
+    any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", feature = "arm-bench")
+    )
+))]
 mod exact_team_tests {
     use super::*;
+
+    #[cfg(target_arch = "x86_64")]
+    const FAST: matmul::Backend = matmul::Backend::Avx2;
+    #[cfg(target_arch = "aarch64")]
+    const FAST: matmul::Backend = matmul::Backend::Neon;
 
     #[test]
     fn fused_affine_ffn_preserves_residual_bits_on_tails_and_worker_counts() {
@@ -722,7 +739,7 @@ mod exact_team_tests {
         let Some(fast) = ops::fast::FastOps::new() else {
             return;
         };
-        let backend = matmul::Backend::Avx2;
+        let backend = FAST;
         let hidden = 80;
         let weights = |n, k| {
             let raw: Vec<_> = (0..n * k).map(|i| (i * 131 + i / k * 5) as u8).collect();
@@ -845,7 +862,7 @@ mod exact_team_tests {
 
     #[test]
     fn failed_nested_subsample_does_not_donate_to_outer_scope() {
-        if !matmul::fast::available(matmul::Backend::Avx2) {
+        if !matmul::fast::available(FAST) {
             return;
         }
         let pool = Pool::new(1).unwrap();
@@ -874,10 +891,10 @@ mod exact_team_tests {
 
     #[test]
     fn team_input_projection_keeps_reference_accumulation_bits() {
-        if !matmul::fast::available(matmul::Backend::Avx2) {
+        if !matmul::fast::available(FAST) {
             return;
         }
-        let backend = matmul::Backend::Avx2;
+        let backend = FAST;
         let (rows, n, k) = (33, 65, 4096);
         let input = data(rows * k, 17);
         let weights = matmul::F32Weights::new(data(n * k, 31)).unwrap();
@@ -905,7 +922,7 @@ mod exact_team_tests {
 
     #[test]
     fn team_strided_subsample_convolutions_match_serial_bits() {
-        if !matmul::fast::available(matmul::Backend::Avx2) {
+        if !matmul::fast::available(FAST) {
             return;
         }
         let pool = Pool::new(4).unwrap();
@@ -945,10 +962,10 @@ mod exact_team_tests {
 
     #[test]
     fn team_decoder_matvecs_match_serial_bits() {
-        if !matmul::fast::available(matmul::Backend::Avx2) {
+        if !matmul::fast::available(FAST) {
             return;
         }
-        let backend = matmul::Backend::Avx2;
+        let backend = FAST;
         for threads in [2, 4, 8] {
             let pool = Pool::new(threads).unwrap();
             for (n, k) in [(2560, 640), (8198, 640), (37, 19)] {

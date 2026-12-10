@@ -5,7 +5,7 @@ pub struct FastOps {
     _validated: (),
 }
 
-#[cfg(all(test, target_arch = "x86_64"))]
+#[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod tests {
     use crate::kernels::ops as reference;
 
@@ -103,7 +103,7 @@ mod tests {
         }
         let mut errors = Errors::default();
         let mut check = |x: [f32; 8]| {
-            let actual = unsafe { super::x86::exp_test(x) };
+            let actual = unsafe { super::simd::exp_test(x) };
             let expected = x.map(crate::math::expf);
             assert!(actual.iter().all(|&x| x >= 0.0));
             errors.elementwise(&actual, &expected, 1e-30, x.len());
@@ -433,7 +433,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[test]
     fn layer_norm_into_overwrites_all_rows_with_identical_bits() {
         let Some(fast) = FastOps::new() else { return };
@@ -459,22 +459,25 @@ impl FastOps {
         if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
             return Some(Self { _validated: () });
         }
+        #[cfg(target_arch = "aarch64")]
+        return Some(Self { _validated: () });
+        #[cfg(not(target_arch = "aarch64"))]
         None
     }
 
-    #[cfg(all(test, target_arch = "x86_64"))]
+    #[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
     pub fn sigmoid_in_place(&self, values: &mut [f32]) {
         unsafe {
-            x86::activate::<false>(values);
+            simd::activate::<false>(values);
         }
     }
 
     pub fn silu_in_place(&self, values: &mut [f32]) {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         unsafe {
-            x86::activate::<true>(values);
+            simd::activate::<true>(values);
         }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         for value in values {
             *value = super::silu(*value);
         }
@@ -485,16 +488,16 @@ impl FastOps {
         if !channels.is_multiple_of(2) {
             return Err(Error::InvalidShape);
         }
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         {
-            if !unsafe { x86::all_le::<true>(input, f32::MAX) } {
+            if !unsafe { simd::all_le::<true>(input, f32::MAX) } {
                 return Err(Error::InvalidValue);
             }
             let mut result = super::zeros(input.len() / 2)?;
-            unsafe { x86::glu(input, channels, &mut result) };
+            unsafe { simd::glu(input, channels, &mut result) };
             Ok(result)
         }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         super::glu(input, channels)
     }
 
@@ -504,15 +507,15 @@ impl FastOps {
         channels: usize,
         result: &mut [f32],
     ) -> Result<(), Error> {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         {
             rows(input, channels)?;
             super::length(result, input.len())?;
-            if !unsafe { x86::all_le::<false>(input, f32::MAX) } {
+            if !unsafe { simd::all_le::<false>(input, f32::MAX) } {
                 return Err(Error::InvalidValue);
             }
             if channels <= 4096 {
-                return unsafe { x86::softmax_into(input, channels, result) };
+                return unsafe { simd::softmax_into(input, channels, result) };
             }
         }
         super::softmax_into(input, channels, result)
@@ -526,19 +529,19 @@ impl FastOps {
         beta: &[f32],
         epsilon: f32,
     ) -> Result<Vec<f32>, Error> {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         {
             rows(input, channels)?;
             super::affine(gamma, channels)?;
             super::affine(beta, channels)?;
-            if !unsafe { x86::all_le::<true>(input, f32::MAX) } {
+            if !unsafe { simd::all_le::<true>(input, f32::MAX) } {
                 return Err(Error::InvalidValue);
             }
             super::epsilon_valid(epsilon)?;
-            if channels <= 4096 && unsafe { x86::all_le::<true>(gamma, 16.0) } {
+            if channels <= 4096 && unsafe { simd::all_le::<true>(gamma, 16.0) } {
                 let mut result = super::zeros(input.len())?;
                 unsafe {
-                    x86::layer_norm(input, channels, gamma, beta, epsilon, &mut result)?;
+                    simd::layer_norm(input, channels, gamma, beta, epsilon, &mut result)?;
                 }
                 return Ok(result);
             }
@@ -546,7 +549,7 @@ impl FastOps {
         super::layer_norm(input, channels, gamma, beta, epsilon)
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     pub(crate) fn layer_norm_into(
         &self,
         input: &[f32],
@@ -560,17 +563,22 @@ impl FastOps {
         rows(input, channels)?;
         super::affine(gamma, channels)?;
         super::affine(beta, channels)?;
-        if !unsafe { x86::all_le::<true>(input, f32::MAX) } {
+        if !unsafe { simd::all_le::<true>(input, f32::MAX) } {
             return Err(Error::InvalidValue);
         }
         super::epsilon_valid(epsilon)?;
-        if channels <= 4096 && unsafe { x86::all_le::<true>(gamma, 16.0) } {
-            return unsafe { x86::layer_norm(input, channels, gamma, beta, epsilon, result) };
+        if channels <= 4096 && unsafe { simd::all_le::<true>(gamma, 16.0) } {
+            return unsafe { simd::layer_norm(input, channels, gamma, beta, epsilon, result) };
         }
         result.copy_from_slice(&super::layer_norm(input, channels, gamma, beta, epsilon)?);
         Ok(())
     }
 }
+
+#[cfg(target_arch = "aarch64")]
+use neon as simd;
+#[cfg(target_arch = "x86_64")]
+use x86 as simd;
 
 #[cfg(target_arch = "x86_64")]
 mod x86 {
@@ -870,6 +878,289 @@ mod x86 {
             output.as_mut_ptr(),
             exp_neg(_mm256_loadu_ps(input.as_ptr())),
         );
+        output
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+mod neon {
+    use super::Error;
+    use std::arch::aarch64::*;
+
+    type Lanes8 = [float32x4_t; 2];
+
+    #[inline]
+    unsafe fn load8(source: *const f32) -> Lanes8 {
+        [vld1q_f32(source), vld1q_f32(source.add(4))]
+    }
+
+    #[inline]
+    unsafe fn store8(dest: *mut f32, value: Lanes8) {
+        vst1q_f32(dest, value[0]);
+        vst1q_f32(dest.add(4), value[1]);
+    }
+
+    #[inline]
+    unsafe fn exp_neg(x: float32x4_t) -> float32x4_t {
+        let cutoff = vdupq_n_f32(-20.0);
+        let below = vcltq_f32(x, cutoff);
+        let x = vmaxq_f32(cutoff, x);
+        let n = vrndnq_f32(vmulq_f32(x, vdupq_n_f32(std::f32::consts::LOG2_E)));
+        let r = vfmsq_f32(x, n, vdupq_n_f32(std::f32::consts::LN_2));
+        let r2 = vmulq_f32(r, r);
+        let even = vfmaq_f32(
+            vdupq_n_f32(0.5),
+            r2,
+            vfmaq_f32(vdupq_n_f32(1.0 / 24.0), r2, vdupq_n_f32(1.0 / 720.0)),
+        );
+        let odd = vfmaq_f32(
+            vdupq_n_f32(1.0),
+            r2,
+            vfmaq_f32(vdupq_n_f32(1.0 / 6.0), r2, vdupq_n_f32(1.0 / 120.0)),
+        );
+        let poly = vfmaq_f32(vfmaq_f32(vdupq_n_f32(1.0), r, odd), r2, even);
+        let scale = vshlq_n_s32::<23>(vaddq_s32(vcvtq_s32_f32(n), vdupq_n_s32(127)));
+        let value = vmulq_f32(poly, vreinterpretq_f32_s32(scale));
+        vreinterpretq_f32_u32(vbicq_u32(vreinterpretq_u32_f32(value), below))
+    }
+
+    #[inline]
+    unsafe fn sigmoid(x: float32x4_t) -> float32x4_t {
+        let magnitude = vreinterpretq_u32_f32(vabsq_f32(x));
+        let exp = exp_neg(vreinterpretq_f32_u32(vorrq_u32(
+            magnitude,
+            vdupq_n_u32(0x8000_0000),
+        )));
+        let one = vdupq_n_f32(1.0);
+        let negative = vcltq_s32(vreinterpretq_s32_f32(x), vdupq_n_s32(0));
+        vdivq_f32(vbslq_f32(negative, exp, one), vaddq_f32(one, exp))
+    }
+
+    pub(super) unsafe fn activate<const SILU: bool>(values: &mut [f32]) {
+        let mut blocks = values.chunks_exact_mut(4);
+        for block in blocks.by_ref() {
+            let x = vld1q_f32(block.as_ptr());
+            let sigmoid = sigmoid(x);
+            let y = if SILU {
+                vbslq_f32(
+                    vceqq_f32(x, vdupq_n_f32(f32::NEG_INFINITY)),
+                    vdupq_n_f32(-0.0),
+                    vmulq_f32(x, sigmoid),
+                )
+            } else {
+                sigmoid
+            };
+            vst1q_f32(block.as_mut_ptr(), y);
+        }
+        for x in blocks.into_remainder() {
+            *x = if SILU {
+                super::super::silu(*x)
+            } else {
+                super::super::sigmoid(*x)
+            };
+        }
+    }
+
+    pub(super) unsafe fn all_le<const ABS: bool>(values: &[f32], limit: f32) -> bool {
+        let mut blocks = values.chunks_exact(4);
+        let bound = vdupq_n_f32(limit);
+        let mut valid = vdupq_n_u32(u32::MAX);
+        for block in blocks.by_ref() {
+            let x = vld1q_f32(block.as_ptr());
+            let x = if ABS { vabsq_f32(x) } else { x };
+            valid = vandq_u32(valid, vcleq_f32(x, bound));
+        }
+        vminvq_u32(valid) != 0
+            && blocks
+                .remainder()
+                .iter()
+                .all(|&x| (if ABS { x.abs() } else { x }) <= limit)
+    }
+
+    pub(super) unsafe fn glu(input: &[f32], channels: usize, result: &mut [f32]) {
+        let half = channels / 2;
+        let bound = vdupq_n_f32(32.0);
+        for (src, dst) in input
+            .chunks_exact(channels)
+            .zip(result.chunks_exact_mut(half))
+        {
+            let (values, gates) = src.split_at(half);
+            let end = half / 4 * 4;
+            for i in (0..end).step_by(4) {
+                let value = vld1q_f32(values.as_ptr().add(i));
+                let gate = vld1q_f32(gates.as_ptr().add(i));
+                vst1q_f32(dst.as_mut_ptr().add(i), vmulq_f32(value, sigmoid(gate)));
+                if vmaxvq_u32(vcagtq_f32(value, bound)) != 0 {
+                    for lane in i..i + 4 {
+                        if values[lane].abs() > 32.0 {
+                            dst[lane] = values[lane] * super::super::sigmoid(gates[lane]);
+                        }
+                    }
+                }
+            }
+            for i in end..half {
+                dst[i] = values[i] * super::super::sigmoid(gates[i]);
+            }
+        }
+    }
+
+    #[inline]
+    unsafe fn horizontal_sum(x: Lanes8) -> f32 {
+        let x = vaddq_f32(x[0], x[1]);
+        let x = vaddq_f32(x, vextq_f32::<2>(x, x));
+        vgetq_lane_f32::<0>(x) + vgetq_lane_f32::<1>(x)
+    }
+
+    pub(super) unsafe fn softmax_into(
+        input: &[f32],
+        channels: usize,
+        result: &mut [f32],
+    ) -> Result<(), Error> {
+        let end = channels / 8 * 8;
+        let exp8 = |x: Lanes8, maximum: float32x4_t| {
+            [
+                exp_neg(vsubq_f32(x[0], maximum)),
+                exp_neg(vsubq_f32(x[1], maximum)),
+            ]
+        };
+        for (src, dst) in input
+            .chunks_exact(channels)
+            .zip(result.chunks_exact_mut(channels))
+        {
+            let mut maximum = vdupq_n_f32(f32::NEG_INFINITY);
+            for i in (0..end).step_by(4) {
+                maximum = vmaxq_f32(maximum, vld1q_f32(src.as_ptr().add(i)));
+            }
+            let maximum = src[end..]
+                .iter()
+                .copied()
+                .fold(vmaxvq_f32(maximum), f32::max);
+            if maximum == f32::NEG_INFINITY {
+                return Err(Error::AllMasked);
+            }
+            let maximum = vdupq_n_f32(maximum);
+            let mut sum = 0.0;
+            for start in (0..end).step_by(128) {
+                let mut partial = [vdupq_n_f32(0.0); 2];
+                for i in (start..end.min(start + 128)).step_by(8) {
+                    let exp = exp8(load8(src.as_ptr().add(i)), maximum);
+                    partial = [vaddq_f32(partial[0], exp[0]), vaddq_f32(partial[1], exp[1])];
+                    store8(dst.as_mut_ptr().add(i), exp);
+                }
+                sum += horizontal_sum(partial);
+            }
+            let tail = if end != channels {
+                let mut padded = [f32::NEG_INFINITY; 8];
+                padded[..channels - end].copy_from_slice(&src[end..]);
+                exp8(load8(padded.as_ptr()), maximum)
+            } else {
+                [vdupq_n_f32(0.0); 2]
+            };
+            let scale = vdupq_n_f32(1.0 / (sum + horizontal_sum(tail)));
+            for i in (0..end).step_by(4) {
+                let p = vmulq_f32(vld1q_f32(dst.as_ptr().add(i)), scale);
+                vst1q_f32(dst.as_mut_ptr().add(i), p);
+            }
+            if end != channels {
+                let mut scaled = [0.0; 8];
+                store8(
+                    scaled.as_mut_ptr(),
+                    [vmulq_f32(tail[0], scale), vmulq_f32(tail[1], scale)],
+                );
+                dst[end..].copy_from_slice(&scaled[..channels - end]);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) unsafe fn layer_norm(
+        input: &[f32],
+        channels: usize,
+        gamma: &[f32],
+        beta: &[f32],
+        epsilon: f32,
+        result: &mut [f32],
+    ) -> Result<(), Error> {
+        let end = channels / 8 * 8;
+        let count = channels as f32;
+        let fallback = |src: &[f32], dst: &mut [f32]| {
+            dst.copy_from_slice(&super::super::layer_norm(
+                src, channels, gamma, beta, epsilon,
+            )?);
+            Ok::<_, Error>(())
+        };
+        'row: for (src, dst) in input
+            .chunks_exact(channels)
+            .zip(result.chunks_exact_mut(channels))
+        {
+            let anchor = src[0];
+            let anchor_vector = vdupq_n_f32(anchor);
+            let mut sum = [vdupq_n_f32(0.0); 2];
+            for i in (0..end).step_by(8) {
+                let x = load8(src.as_ptr().add(i));
+                sum = [
+                    vaddq_f32(sum[0], vsubq_f32(x[0], anchor_vector)),
+                    vaddq_f32(sum[1], vsubq_f32(x[1], anchor_vector)),
+                ];
+            }
+            let mean = src[end..]
+                .iter()
+                .fold(horizontal_sum(sum), |sum, &x| sum + (x - anchor))
+                / count;
+            let mean_vector = vdupq_n_f32(mean);
+            let mut squares = [vdupq_n_f32(0.0); 2];
+            for i in (0..end).step_by(8) {
+                let x = load8(src.as_ptr().add(i));
+                for h in 0..2 {
+                    let centered = vsubq_f32(vsubq_f32(x[h], anchor_vector), mean_vector);
+                    squares[h] = vfmaq_f32(squares[h], centered, centered);
+                }
+            }
+            let variance = src[end..].iter().fold(horizontal_sum(squares), |sum, &x| {
+                let centered = (x - anchor) - mean;
+                sum + centered * centered
+            }) / count;
+            if variance + epsilon < 1e-35 {
+                fallback(src, dst)?;
+                continue;
+            }
+            let Ok(scale) = super::super::inv_std(variance, epsilon) else {
+                fallback(src, dst)?;
+                continue;
+            };
+            let scale_vector = vdupq_n_f32(scale);
+            let maximum = vdupq_n_f32(f32::MAX);
+            let mut valid = vdupq_n_u32(u32::MAX);
+            for i in (0..end).step_by(4) {
+                let offset = vsubq_f32(vld1q_f32(src.as_ptr().add(i)), anchor_vector);
+                let norm = vmulq_f32(vsubq_f32(offset, mean_vector), scale_vector);
+                let y = vaddq_f32(
+                    vmulq_f32(norm, vld1q_f32(gamma.as_ptr().add(i))),
+                    vld1q_f32(beta.as_ptr().add(i)),
+                );
+                valid = vandq_u32(valid, vcaleq_f32(y, maximum));
+                vst1q_f32(dst.as_mut_ptr().add(i), y);
+            }
+            for i in end..channels {
+                let y = ((src[i] - anchor) - mean) * scale * gamma[i] + beta[i];
+                if !y.is_finite() {
+                    fallback(src, dst)?;
+                    continue 'row;
+                }
+                dst[i] = y;
+            }
+            if vminvq_u32(valid) == 0 {
+                fallback(src, dst)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) unsafe fn exp_test(input: [f32; 8]) -> [f32; 8] {
+        let mut output = [0.0; 8];
+        let x = load8(input.as_ptr());
+        store8(output.as_mut_ptr(), [exp_neg(x[0]), exp_neg(x[1])]);
         output
     }
 }
