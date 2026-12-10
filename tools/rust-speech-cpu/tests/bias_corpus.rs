@@ -424,6 +424,7 @@ fn bias_never_logs_words() {
         "Node",
         "children",
         "terminal",
+        "word_end",
         "true",
         "false",
         "words",
