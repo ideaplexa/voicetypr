@@ -352,3 +352,30 @@ pub fn force_backend(backend: Backend) -> Result<(), Error> {
     .force()
     .map_err(|_| Error::Backend)
 }
+
+#[cfg(all(test, feature = "test-fixtures", target_arch = "x86_64"))]
+mod backend_fixture_tests {
+    use super::*;
+
+    #[test]
+    fn force_backend_maps_unsupported_tiers_to_backend_error() {
+        let avx2 = std::is_x86_feature_detected!("avx2");
+        let vnni = avx2 && std::is_x86_feature_detected!("avxvnni");
+        let evex = avx2
+            && std::is_x86_feature_detected!("avx512f")
+            && std::is_x86_feature_detected!("avx512vl")
+            && std::is_x86_feature_detected!("avx512vnni");
+        for (tier, supported) in [(Backend::AvxVnni, vnni), (Backend::Avx512VnniVl, evex)] {
+            if !supported {
+                assert_eq!(force_backend(tier), Err(Error::Backend));
+            }
+        }
+        if !avx2 {
+            assert_eq!(force_backend(Backend::Avx2), Err(Error::Backend));
+            return;
+        }
+        let best = K4Dot::active();
+        assert_eq!(force_backend(best.into()), Ok(()));
+        assert_eq!(K4Dot::active(), best);
+    }
+}
