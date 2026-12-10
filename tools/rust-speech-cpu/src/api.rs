@@ -1,5 +1,6 @@
 use crate::{
-    parakeet, text::Tokenizer, BiasOptions, BiasStats, Vocabulary, WordSpan, WorkerPoolInfo,
+    kernels::matmul::affine::K4Dot, parakeet, text::Tokenizer, BiasOptions, BiasStats,
+    Vocabulary, WordSpan, WorkerPoolInfo,
 };
 use std::time::Instant;
 
@@ -9,6 +10,18 @@ pub const ENCODER_FRAME_SECONDS: f32 = 0.08;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
     Avx2,
+    AvxVnni,
+    Avx512VnniVl,
+}
+
+impl From<K4Dot> for Backend {
+    fn from(tier: K4Dot) -> Self {
+        match tier {
+            K4Dot::Avx2 => Self::Avx2,
+            K4Dot::AvxVnni => Self::AvxVnni,
+            K4Dot::Avx512VnniVl => Self::Avx512VnniVl,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,7 +163,7 @@ impl Model {
     }
 
     pub fn backend(&self) -> Backend {
-        Backend::Avx2
+        K4Dot::active().into()
     }
 
     pub fn worker_pool_info(&self) -> WorkerPoolInfo {
@@ -327,4 +340,15 @@ pub fn decode_step_logits(
             Ok(walk.step(&tokens, &durations)?.into())
         })
         .collect()
+}
+
+#[cfg(feature = "test-fixtures")]
+pub fn force_backend(backend: Backend) -> Result<(), Error> {
+    match backend {
+        Backend::Avx2 => K4Dot::Avx2,
+        Backend::AvxVnni => K4Dot::AvxVnni,
+        Backend::Avx512VnniVl => K4Dot::Avx512VnniVl,
+    }
+    .force()
+    .map_err(|_| Error::Backend)
 }
