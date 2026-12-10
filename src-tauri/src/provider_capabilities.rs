@@ -142,13 +142,23 @@ pub struct BiasSettings {
 
 /// Languages whose held-out harm stays within 0.15 points of WER at 20, 100
 /// and 500 absent entries. A language missing here is not biased.
-const OWN_BIAS_LANGUAGES: &[(&str, BiasSettings)] = &[(
-    "en",
+const OWN_BIAS_LANGUAGES: &[(&str, BiasSettings)] = &[
+    ("en", bias(4.0)),
+    ("de", bias(2.0)),
+    ("es", bias(4.0)),
+    ("fr", bias(2.0)),
+    ("it", bias(2.0)),
+    ("pt", bias(4.0)),
+    ("nl", bias(4.0)),
+    ("pl", bias(2.0)),
+];
+
+const fn bias(token_bonus: f32) -> BiasSettings {
     BiasSettings {
-        token_bonus: 4.0,
+        token_bonus,
         acoustic_floor: -4.0,
-    },
-)];
+    }
+}
 
 /// Bias settings when this runtime applies a vocabulary list to a take in
 /// `language`; `None` means the list does not reach recognition.
@@ -232,7 +242,31 @@ mod tests {
                 english
             );
         }
-        for language in [None, Some(""), Some("auto"), Some("ja"), Some("eng")] {
+        for (language, token_bonus) in [
+            ("de", 2.0),
+            ("es", 4.0),
+            ("fr", 2.0),
+            ("it", 2.0),
+            ("pt", 4.0),
+            ("nl", 4.0),
+            ("pl", 2.0),
+        ] {
+            assert_eq!(
+                parakeet_vocabulary_bias(ParakeetBackend::Own, Some(language)),
+                Some(BiasSettings {
+                    token_bonus,
+                    acoustic_floor: -4.0,
+                })
+            );
+        }
+        for language in [
+            None,
+            Some(""),
+            Some("auto"),
+            Some("ja"),
+            Some("ru"),
+            Some("eng"),
+        ] {
             assert_eq!(
                 parakeet_vocabulary_bias(ParakeetBackend::Own, language),
                 None
