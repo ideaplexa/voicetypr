@@ -1,0 +1,37 @@
+name: Native-CI Local Polish helper
+description: Cache only CI helpers; releases always build fresh from the verified source archive
+runs:
+  using: composite
+  steps:
+    - name: Check Local Polish overlay contract
+      shell: bash
+      run: node sidecar/local-polish/contracts.mjs
+
+    - name: Compute exact helper cache key
+      id: identity
+      shell: bash
+      run: node sidecar/local-polish/cache.mjs
+
+    - name: Restore native-CI helper
+      id: cache
+      uses: actions/cache/restore@v5
+      with:
+        path: sidecar/local-polish/dist
+        key: ${{ steps.identity.outputs.key }}
+
+    - name: Reverify cached helper
+      if: steps.cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: node sidecar/local-polish/build.mjs --cached
+
+    - name: Build and verify helper on miss
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: node sidecar/local-polish/build.mjs
+
+    - name: Save verified native-CI helper
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v5
+      with:
+        path: sidecar/local-polish/dist
+        key: ${{ steps.identity.outputs.key }}

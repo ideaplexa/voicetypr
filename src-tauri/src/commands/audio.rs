@@ -7074,6 +7074,7 @@ pub(crate) async fn stop_take(
                                 app_for_process.clone(),
                                 transcription_for_process.clone(),
                                 task_generation,
+                                crate::recording::queue::desktop_dictation(task_generation),
                             ),
                         )
                         .await

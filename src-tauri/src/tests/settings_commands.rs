@@ -146,6 +146,7 @@ mod tests {
             polish_keep_words: false,
             polish_context_enabled: false,
             builtin_polish_enabled: None,
+            labs_local_polish_enabled: None,
             telemetry_enabled: true,
             hotkey: "CommandOrControl+A".to_string(),
             current_model: "base".to_string(),
@@ -249,6 +250,7 @@ mod tests {
             polish_keep_words: false,
             polish_context_enabled: true,
             builtin_polish_enabled: Some(false),
+            labs_local_polish_enabled: None,
             telemetry_enabled: true,
             hotkey: "CommandOrControl+B".to_string(),
             current_model: "tiny".to_string(),
@@ -1110,6 +1112,7 @@ mod tests {
             polish_keep_words: false,
             polish_context_enabled: false,
             builtin_polish_enabled: Some(true),
+            labs_local_polish_enabled: Some(true),
             telemetry_enabled: true,
             hotkey: "CommandOrControl+Alt+V".to_string(),
             current_model: "large-v3".to_string(),
@@ -1167,6 +1170,7 @@ mod tests {
         );
         assert_eq!(restored.current_model, original.current_model);
         assert_eq!(restored.builtin_polish_enabled, Some(true));
+        assert_eq!(restored.labs_local_polish_enabled, Some(true));
         assert_eq!(restored.current_model_engine, original.current_model_engine);
         assert_eq!(restored.speech_language, original.speech_language);
         assert_eq!(restored.spoken_languages, original.spoken_languages);
