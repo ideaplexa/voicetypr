@@ -1125,7 +1125,7 @@ mod tests {
         };
         let report = |op: &str, reference: f64, fast: f64| {
             println!(
-                "arm_encoder_op op={op} frames=136 workers=1 reference_ms={reference:.3} fast_ms={fast:.3} speedup={:.2}",
+                "arm_encoder_op op={op} frames=136 workers=1 exact_ms={reference:.3} fast_ms={fast:.3} speedup={:.2}",
                 reference / fast
             );
         };
@@ -1139,8 +1139,8 @@ mod tests {
             for (op, m, n, k) in [
                 ("pointwise_conv1", frames, 2048, WIDTH),
                 ("pointwise_conv2", frames, WIDTH, WIDTH),
-                ("pre_encode_out", frames, WIDTH, 4096),
-                ("subsample_pointwise", 8 * 4 * frames, 256, 256),
+                ("subsample_conv3", 64 * frames, 256, 256),
+                ("subsample_conv6", 16 * frames, 256, 256),
             ] {
                 let x = fill(m * k, 3);
                 let w = matmul::F32Weights::new(fill(n * k, 5)).unwrap();
