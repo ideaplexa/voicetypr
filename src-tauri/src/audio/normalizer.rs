@@ -95,8 +95,37 @@ pub fn normalize_to_whisper_wav_with_metrics(
 
     fs::create_dir_all(out_dir).map_err(|e| format!("Failed to create out_dir: {}", e))?;
 
-    let resampled = read_pre_gain_pcm(input_wav)?;
+    let (pcm_i16, metrics) = normalize_samples(read_pre_gain_pcm(input_wav)?);
 
+    // Write final WAV
+    let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
+    let out_path = out_dir.join(format!("normalized_{}.wav", ts));
+    let out_spec = WavSpec {
+        channels: TARGET_CHANNELS,
+        sample_rate: TARGET_RATE,
+        bits_per_sample: TARGET_BITS,
+        sample_format: SampleFormat::Int,
+    };
+    let mut writer =
+        WavWriter::create(&out_path, out_spec).map_err(|e| format!("WAV create failed: {}", e))?;
+    for s in pcm_i16 {
+        writer
+            .write_sample(s)
+            .map_err(|e| format!("WAV write failed: {}", e))?;
+    }
+    writer
+        .finalize()
+        .map_err(|e| format!("WAV finalize failed: {}", e))?;
+
+    Ok(NormalizedAudio {
+        path: out_path,
+        metrics,
+    })
+}
+
+/// The engine input for 16 kHz mono pre-gain samples, in memory: speech-gated
+/// peak gain, trailing-silence trim and seeded TPDF dither to i16.
+pub(crate) fn normalize_samples(resampled: Vec<f32>) -> (Vec<i16>, NormalizationMetrics) {
     // Peak-normalize to TARGET_PEAK with the historical 10x safety cap. Only unlock
     // the larger quiet-speech cap when the clip is modulated like real speech
     // (voiced energy AND genuine near-silent gaps); steady noise/tones stay at 10x.
@@ -132,31 +161,7 @@ pub fn normalize_to_whisper_wav_with_metrics(
         let y = (x * i16::MAX as f32 + dither).clamp(i16::MIN as f32, i16::MAX as f32);
         pcm_i16.push(y as i16);
     }
-
-    // Write final WAV
-    let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
-    let out_path = out_dir.join(format!("normalized_{}.wav", ts));
-    let out_spec = WavSpec {
-        channels: TARGET_CHANNELS,
-        sample_rate: TARGET_RATE,
-        bits_per_sample: TARGET_BITS,
-        sample_format: SampleFormat::Int,
-    };
-    let mut writer =
-        WavWriter::create(&out_path, out_spec).map_err(|e| format!("WAV create failed: {}", e))?;
-    for s in pcm_i16 {
-        writer
-            .write_sample(s)
-            .map_err(|e| format!("WAV write failed: {}", e))?;
-    }
-    writer
-        .finalize()
-        .map_err(|e| format!("WAV finalize failed: {}", e))?;
-
-    Ok(NormalizedAudio {
-        path: out_path,
-        metrics,
-    })
+    (pcm_i16, metrics)
 }
 
 pub(crate) fn read_pre_gain_pcm(input_wav: &Path) -> Result<Vec<f32>, String> {
