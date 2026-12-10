@@ -250,14 +250,18 @@ impl AffineActivations {
             let mut used = 0;
             #[cfg(target_arch = "aarch64")]
             if NEON {
+                let count = (rows - mi / TILE_M * TILE_M).min(TILE_M);
+                let base = panel_pair(mi, 0, rows, pairs);
                 for values in row.chunks_exact(8) {
                     let codes = unsafe { arm::quantize8(values, scale, zp, max_code) };
-                    for (i, q) in codes.into_iter().enumerate() {
-                        let ki = used + i;
-                        packed[panel_pair(mi, ki / group, rows, pairs)] |=
-                            q << (32 / group * (ki % group));
-                        sums[mi] += q as i32;
+                    for (j, word) in codes.chunks_exact(group).enumerate() {
+                        let word = word
+                            .iter()
+                            .enumerate()
+                            .fold(0, |w, (i, &q)| w | q << (32 / group * i));
+                        packed[base + (used / group + j) * count] = word;
                     }
+                    sums[mi] += codes.iter().map(|&q| q as i32).sum::<i32>();
                     used += 8;
                 }
             }
@@ -591,6 +595,9 @@ fn panel_pair(row: usize, k_pair: usize, rows: usize, pairs: usize) -> usize {
 }
 
 fn quant_params(input: &[f32], max_code: i32) -> Result<(f32, i32), Error> {
+    #[cfg(target_arch = "aarch64")]
+    let (lo, hi) = unsafe { arm::extrema(input) };
+    #[cfg(not(target_arch = "aarch64"))]
     let (lo, hi) = input
         .iter()
         .fold((0.0_f32, 0.0_f32), |(lo, hi), &x| (lo.min(x), hi.max(x)));

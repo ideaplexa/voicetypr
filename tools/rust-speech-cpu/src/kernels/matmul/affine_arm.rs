@@ -19,6 +19,28 @@ pub(super) unsafe fn quantize8(values: &[f32], scale: f32, zp: i32, max: i32) ->
     out
 }
 
+/// Minimum and maximum of `input` and zero, as the scalar `f32::min`/`max` fold computes them.
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn extrema(input: &[f32]) -> (f32, f32) {
+    let mut lo = [vdupq_n_f32(0.0); 4];
+    let mut hi = lo;
+    let blocks = input.chunks_exact(16);
+    let tail = blocks.remainder();
+    for block in blocks {
+        for i in 0..4 {
+            let x = vld1q_f32(block.as_ptr().add(i * 4));
+            lo[i] = vminnmq_f32(lo[i], x);
+            hi[i] = vmaxnmq_f32(hi[i], x);
+        }
+    }
+    let lo = vminnmq_f32(vminnmq_f32(lo[0], lo[1]), vminnmq_f32(lo[2], lo[3]));
+    let hi = vmaxnmq_f32(vmaxnmq_f32(hi[0], hi[1]), vmaxnmq_f32(hi[2], hi[3]));
+    tail.iter()
+        .fold((vminnmvq_f32(lo), vmaxnmvq_f32(hi)), |(lo, hi), &x| {
+            (lo.min(x), hi.max(x))
+        })
+}
+
 /// The affine epilogue for one full tile row, bit-identical to the scalar f64 path.
 #[allow(clippy::too_many_arguments)]
 #[target_feature(enable = "neon")]
@@ -237,6 +259,37 @@ mod tests {
     use super::*;
     use crate::kernels::matmul::affine::{linear_affine_widened, AffineActivations, AffineWeights};
     use crate::kernels::matmul::Backend;
+
+    #[test]
+    fn arm_extrema_matches_scalar_fold_with_signed_zeros_and_tails() {
+        let pool = [
+            0.0,
+            -0.0,
+            3.5,
+            -2.25,
+            f32::MIN_POSITIVE,
+            -f32::from_bits(1),
+            1e30,
+            -1e30,
+        ];
+        for len in 0..=67 {
+            for seed in 0..8 {
+                let input: Vec<f32> = (0..len)
+                    .map(|i| pool[(i * 5 + seed * 3 + i / 7) % 8])
+                    .collect();
+                for slice in [&input[..], &input[len.min(seed)..]] {
+                    let want = slice
+                        .iter()
+                        .fold((0.0_f32, 0.0_f32), |(lo, hi), &x| (lo.min(x), hi.max(x)));
+                    let got = unsafe { extrema(slice) };
+                    assert_eq!(
+                        (got.0.to_bits(), got.1.to_bits()),
+                        (want.0.to_bits(), want.1.to_bits())
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn arm_affine_neon_quantizer_matches_ties_and_subnormals() {
