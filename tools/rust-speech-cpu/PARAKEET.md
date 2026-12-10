@@ -35,7 +35,22 @@ Its input is NVIDIA's V3 archive with only `model_weights.ckpt` replaced
 2,509,322,240 bytes, SHA-256
 `4367fbaefd6d2fb0569540dc57e643e4318ec9f26a488bd383e5e6df0aa0b0e2`, checkpoint
 member 2,508,636,053 bytes. The other four members are V3's, so
-`METADATA_HASHES` is unchanged. `parakeet.source.txt` names Ultra, its revision
+`METADATA_HASHES` is unchanged.
+
+That archive is not published; it is built from two published files:
+
+| Input | Revision | Bytes | SHA-256 |
+| --- | --- | ---: | --- |
+| `nvidia/parakeet-tdt-0.6b-v3` `parakeet-tdt-0.6b-v3.nemo` | `541d1f99c6b0c3cd0b11a95167540bb8edefd82b` | 2,509,332,480 | `3cbdc85877e668ca7b82d0d56770eb1fac76691f55d6b97545e8d61ca588d10d` |
+| `moondream/parakeet-ultra` `model.safetensors` | `73175eb7aeb0d82f1e2a6b53b3aabc10a90bcd0b` | 1,255,353,386 | `c9608f36d0ab956c14bfcc525479b0746b3b42a56f6949ec85c14eb7466717dc` |
+
+The recipe of record is `ultra-archive/build_swap.py` (SHA-256 `01c83d49…35a1`),
+run with torch `2.15.0+cpu`; `ultra-archive/manifest.json` is its output
+manifest. It renames the 723 ASR tensors to V3's keys, casts each to V3's
+dtype, keeps V3's key order and `preprocessor.*` tensors, and copies every
+other archive member byte for byte. Its paths are fixed at the top of the
+script and it cross-checks the mapping against VOIC-40's
+`ultra-mapping.json`; edit both to rerun it. `parakeet.source.txt` names Ultra, its revision
 and archive, and V3 `@541d1f99` as its base. Each source has its own complete
 pin set in `convert_nvidia.py`, the table/pack tools and
 `src/weights/models.rs`; the runtime selects the pin set by artifact hash and

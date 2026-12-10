@@ -1,0 +1,49 @@
+{
+ "output": "parakeet-ultra-in-v3-archive.nemo",
+ "bytes": 2509322240,
+ "sha256": "4367fbaefd6d2fb0569540dc57e643e4318ec9f26a488bd383e5e6df0aa0b0e2",
+ "model_weights_ckpt_sha256": "69f857773e3093be586e3f161a690abdb721ddfc5b60ff54d7207e73610e7f8c",
+ "model_weights_ckpt_bytes": 2508636053,
+ "unchanged_members_sha256": {
+  "./0ee587b5d4b94f48993dcccf9868ea77_tokenizer.vocab": "41130ff456706304a1adec782ccc9e003c4d417e8e324353d281be958cac4e17",
+  "./902810505b78491d95378fa3000d1bc6_tokenizer.model": "eacec2b0a77f336d4a2ca4a25a7047575d3c2b74de47e997f4c205126ed3135e",
+  "./ddbad8f2a94d4186963950e53809d27f_vocab.txt": "3cde1409fd78783a79b29ed4d32da57c746993856f7c8263bcb905d2e5839db7",
+  "./model_config.yaml": "eadae985ef97451402be2faef3b240c2cae7d9cc0362c5bd00e64dfc4265ed09"
+ },
+ "inputs": {
+  "v3_nemo": {
+   "repo": "nvidia/parakeet-tdt-0.6b-v3",
+   "revision": "541d1f99c6b0c3cd0b11a95167540bb8edefd82b",
+   "bytes": 2509332480,
+   "sha256": "3cbdc85877e668ca7b82d0d56770eb1fac76691f55d6b97545e8d61ca588d10d"
+  },
+  "ultra_safetensors": {
+   "repo": "moondream/parakeet-ultra",
+   "revision": "73175eb7aeb0d82f1e2a6b53b3aabc10a90bcd0b",
+   "bytes": 1255353386,
+   "sha256": "c9608f36d0ab956c14bfcc525479b0746b3b42a56f6949ec85c14eb7466717dc"
+  }
+ },
+ "mapped_tensors": 723,
+ "retained_v3_frontend": [
+  "preprocessor.featurizer.fb",
+  "preprocessor.featurizer.window"
+ ],
+ "unused_vad_head": [
+  "vad_head.ctx.bias",
+  "vad_head.ctx.weight",
+  "vad_head.out.bias",
+  "vad_head.out.weight",
+  "vad_head.proj.bias",
+  "vad_head.proj.weight"
+ ],
+ "checks": [
+  "inputs hash-verified",
+  "mapping identical to VOIC-40 ultra-mapping.json",
+  "non-weight members byte-identical to V3",
+  "checkpoint key order equals V3",
+  "every mapped tensor bit-identical to Ultra after reload"
+ ],
+ "torch": "2.15.0+cpu",
+ "script_sha256": "01c83d49db393492a405dcc40f0781ec142f05f42edeefef1561b15ee60435a1"
+}
