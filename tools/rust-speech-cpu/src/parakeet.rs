@@ -1,0 +1,967 @@
+use crate::frontend::{Config as FrontendConfig, Frontend, ReferenceMode};
+use crate::kernels::{matmul, ops};
+use crate::weights::{TensorData, Weights};
+
+#[path = "parakeet/fast_attention.rs"]
+mod fast_attention;
+#[path = "parakeet/layer_team.rs"]
+mod layer_team;
+
+pub const WIDTH: usize = 1024;
+pub const HIDDEN: usize = 640;
+pub const VOCAB: usize = 8192;
+pub const BLANK: usize = VOCAB;
+pub const MAX_SYMBOLS: usize = 10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    Weights,
+    Shape,
+    Numerical,
+    Frontend,
+    Cancelled,
+    Limit,
+    UnsupportedBackend,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Weights => "parakeet_weights",
+            Self::Shape => "parakeet_shape",
+            Self::Numerical => "parakeet_numerical",
+            Self::Frontend => "parakeet_frontend",
+            Self::Cancelled => "parakeet_cancelled",
+            Self::Limit => "parakeet_limit",
+            Self::UnsupportedBackend => "parakeet_unsupported_backend",
+        })
+    }
+}
+impl std::error::Error for Error {}
+impl From<ops::Error> for Error {
+    fn from(_: ops::Error) -> Self {
+        Self::Numerical
+    }
+}
+impl From<matmul::Error> for Error {
+    fn from(error: matmul::Error) -> Self {
+        match error {
+            matmul::Error::UnsupportedBackend => Self::UnsupportedBackend,
+            matmul::Error::Allocation => Self::Limit,
+            _ => Self::Numerical,
+        }
+    }
+}
+
+#[path = "parakeet/worker_pool.rs"]
+mod worker_pool;
+use worker_pool::Pool;
+pub use worker_pool::WorkerPoolInfo;
+pub(crate) use worker_pool::MAX_WORKERS;
+
+pub struct Model {
+    weights: Weights,
+    max_samples: usize,
+    pool: Pool,
+}
+
+const BACKEND: matmul::Backend = matmul::Backend::Avx2;
+
+#[derive(Debug, Clone)]
+pub struct Encoded {
+    pub data: Vec<f32>,
+    pub frames: usize,
+    pub valid_frames: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct PredictorState {
+    pub hidden: [Vec<f32>; 2],
+    pub cell: [Vec<f32>; 2],
+}
+impl Default for PredictorState {
+    fn default() -> Self {
+        Self {
+            hidden: std::array::from_fn(|_| vec![0.0; HIDDEN]),
+            cell: std::array::from_fn(|_| vec![0.0; HIDDEN]),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct StepMargin {
+    pub frame: usize,
+    pub token: usize,
+    pub token_runner_up: usize,
+    pub token_margin: f32,
+    pub duration: usize,
+    pub duration_runner_up: usize,
+    pub duration_margin: f32,
+    pub advanced_frames: usize,
+    pub forced_symbol_limit: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DecodeResult {
+    pub tokens: Vec<u32>,
+    pub steps: Vec<StepMargin>,
+}
+
+fn add_scaled(x: &mut [f32], y: &[f32], factor: f32) -> Result<(), Error> {
+    if x.len() != y.len() {
+        return Err(Error::Shape);
+    }
+    for (a, b) in x.iter_mut().zip(y) {
+        *a += factor * b;
+    }
+    Ok(())
+}
+
+pub fn winning_margin(values: &[f32]) -> Result<(usize, usize, f32), Error> {
+    if values.len() < 2 || values.iter().any(|x| !x.is_finite()) {
+        return Err(Error::Numerical);
+    }
+    let mut first = 0;
+    for i in 1..values.len() {
+        if values[i] > values[first] {
+            first = i;
+        }
+    }
+    let mut second = if first == 0 { 1 } else { 0 };
+    for i in 0..values.len() {
+        if i != first && values[i] > values[second] {
+            second = i;
+        }
+    }
+    Ok((first, second, values[first] - values[second]))
+}
+
+#[cfg(test)]
+fn relative_position_index(frames: usize, query: usize, key: usize) -> Result<usize, Error> {
+    if frames == 0 || query >= frames || key >= frames {
+        return Err(Error::Shape);
+    }
+    Ok(frames - 1 - query + key)
+}
+
+impl Model {
+    pub(crate) fn require_cpu() -> Result<(), Error> {
+        if matmul::fast::available(BACKEND) {
+            Ok(())
+        } else {
+            Err(Error::UnsupportedBackend)
+        }
+    }
+
+    pub(crate) fn load_compact_w7(
+        bytes: &[u8],
+        max_samples: usize,
+        max_workers: u32,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Self, Error> {
+        Self::require_cpu()?;
+        let weights = Weights::load_compact_w7(bytes, cancelled).map_err(|error| match error {
+            crate::weights::Error::Allocation => Error::Limit,
+            crate::weights::Error::Cancelled => Error::Cancelled,
+            _ => Error::Weights,
+        })?;
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let pool = Pool::new(max_workers)?;
+        Ok(Self {
+            weights,
+            max_samples,
+            pool,
+        })
+    }
+
+    pub(crate) fn run<T: Send>(&self, f: impl FnOnce() -> T + Send) -> T {
+        self.pool.install(f)
+    }
+
+    pub(crate) fn worker_pool_info(&self) -> WorkerPoolInfo {
+        self.pool.info()
+    }
+
+    fn in_layer_team(&self) -> bool {
+        self.pool.info().workers > 1
+    }
+
+    pub fn metadata(&self, name: &str) -> Option<&[u8]> {
+        self.weights.metadata(name)
+    }
+
+    fn f32(&self, name: &str) -> Result<&[f32], Error> {
+        self.weights.f32(name).map_err(|_| Error::Weights)
+    }
+
+    fn linear(
+        &self,
+        name: &str,
+        input: &[f32],
+        rows: usize,
+        bias: bool,
+    ) -> Result<Vec<f32>, Error> {
+        let tensor = self
+            .weights
+            .tensor(&format!("{name}.weight"))
+            .map_err(|_| Error::Weights)?;
+        let output_width = tensor.shape[0];
+        let input_width = tensor.shape[1..]
+            .iter()
+            .try_fold(1usize, |a, &b| a.checked_mul(b))
+            .ok_or(Error::Shape)?;
+        let output_len = rows.checked_mul(output_width).ok_or(Error::Shape)?;
+        if input.len() != rows.checked_mul(input_width).ok_or(Error::Shape)? {
+            return Err(Error::Shape);
+        }
+        let bias = if bias {
+            Some(self.f32(&format!("{name}.bias"))?)
+        } else {
+            None
+        };
+        if self.in_layer_team() && name == "encoder.pre_encode.out" {
+            if let TensorData::F32(weights) = &tensor.data {
+                return layer_team::input_projection(
+                    input,
+                    weights,
+                    output_width,
+                    input_width,
+                    bias,
+                    BACKEND,
+                );
+            }
+        }
+        let mut output = vec![0.0; output_len];
+        match &tensor.data {
+            TensorData::F32(weights) if name != "encoder.pre_encode.out" => matmul::fast::linear(
+                input,
+                rows,
+                weights,
+                output_width,
+                input_width,
+                bias,
+                &mut output,
+                BACKEND,
+            )?,
+            TensorData::F32(weights) => matmul::linear_f32_weights(
+                input,
+                rows,
+                weights,
+                output_width,
+                input_width,
+                bias,
+                &mut output,
+                BACKEND,
+            )?,
+            TensorData::RowQ8(weights) => matmul::linear_q8_weights(
+                &matmul::quantize_rows(input, rows, input_width)?,
+                weights,
+                bias,
+                &mut output,
+                BACKEND,
+            )?,
+            TensorData::PackedAffine(weight) => {
+                let activations = matmul::affine::AffineActivations::quantize_range(
+                    input,
+                    rows,
+                    input_width,
+                    false,
+                    BACKEND,
+                    255,
+                    true,
+                )?;
+                matmul::affine::linear_affine_widened(
+                    &activations,
+                    weight,
+                    0..rows,
+                    bias,
+                    &mut output,
+                    BACKEND,
+                )?;
+            }
+            _ => return Err(Error::Weights),
+        }
+        Ok(output)
+    }
+
+    fn norm(&self, name: &str, input: &[f32]) -> Result<Vec<f32>, Error> {
+        let weight = self.f32(&format!("{name}.weight"))?;
+        let bias = self.f32(&format!("{name}.bias"))?;
+        let fast = ops::fast::FastOps::new().ok_or(Error::UnsupportedBackend)?;
+        Ok(fast.layer_norm(input, WIDTH, weight, bias, 1e-5)?)
+    }
+
+    fn conv_glu(&self, input: &[f32]) -> Result<Vec<f32>, Error> {
+        let fast = ops::fast::FastOps::new().ok_or(Error::UnsupportedBackend)?;
+        Ok(fast.glu(input, WIDTH * 2)?)
+    }
+
+    fn activate_silu(&self, input: &mut [f32]) -> Result<(), Error> {
+        let fast = ops::fast::FastOps::new().ok_or(Error::UnsupportedBackend)?;
+        fast.silu_in_place(input);
+        Ok(())
+    }
+
+    pub fn frontend(&self, samples: &[f32]) -> Result<crate::frontend::Features, Error> {
+        if !crate::math::environment_supported() {
+            return Err(Error::Numerical);
+        }
+        if samples.len() > self.max_samples {
+            return Err(Error::Limit);
+        }
+        let mut frontend = Frontend::new(
+            FrontendConfig::parakeet(ReferenceMode::GgmlPinned),
+            self.f32("preprocessor.featurizer.window")?,
+            self.f32("preprocessor.featurizer.fb")?,
+        )
+        .map_err(|_| Error::Frontend)?;
+        frontend.process(samples).map_err(|_| Error::Frontend)
+    }
+
+    pub fn subsample(
+        &self,
+        features: &[f32],
+        frames: usize,
+        valid: usize,
+    ) -> Result<Encoded, Error> {
+        if frames == 0
+            || valid == 0
+            || valid > frames
+            || features.len() != frames.checked_mul(128).ok_or(Error::Shape)?
+            || frames > self.max_samples / 160 + 1
+        {
+            return Err(Error::Shape);
+        }
+        let mut x = features.to_vec();
+        let mut shape = ops::Shape2d {
+            time: frames,
+            frequency: 128,
+            channels: 1,
+        };
+        for index in [0, 2, 3, 5, 6] {
+            let depthwise = index == 2 || index == 5;
+            let strided = index == 0 || depthwise;
+            let config = ops::Conv2d {
+                kernel: if strided { [3, 3] } else { [1, 1] },
+                stride: if strided { [2, 2] } else { [1, 1] },
+                padding: if strided {
+                    [[1, 1], [1, 1]]
+                } else {
+                    [[0, 0], [0, 0]]
+                },
+            };
+            let bias = self.f32(&format!("encoder.pre_encode.conv.{index}.bias"))?;
+            let weights = self.f32(&format!("encoder.pre_encode.conv.{index}.weight"))?;
+            let team = self.in_layer_team() && strided;
+            x = if team {
+                layer_team::strided_conv2d(&x, shape, weights, bias, config, depthwise)?
+            } else if depthwise {
+                ops::depthwise_conv2d(&x, shape, weights, Some(bias), config)?
+            } else if !strided {
+                let name = format!("encoder.pre_encode.conv.{index}.weight");
+                let tensor = self.weights.tensor(&name).map_err(|_| Error::Weights)?;
+                let TensorData::F32(weights) = &tensor.data else {
+                    return Err(Error::Weights);
+                };
+                let rows = shape
+                    .time
+                    .checked_mul(shape.frequency)
+                    .ok_or(Error::Shape)?;
+                let result = if self.in_layer_team() {
+                    self.team_subsample(&x, shape, weights, bias)
+                } else {
+                    let mut out = vec![0.0; x.len()];
+                    matmul::fast::linear(&x, rows, weights, 256, 256, Some(bias), &mut out, BACKEND)
+                        .map(|()| out)
+                };
+                match result {
+                    Ok(out) => out,
+                    Err(matmul::Error::NonFinite) => {
+                        ops::conv2d(&x, shape, weights, Some(bias), 256, config)?
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            } else {
+                ops::conv2d(&x, shape, weights, Some(bias), 256, config)?
+            };
+            shape = config.output_shape(shape, 256)?;
+            if !depthwise {
+                for value in &mut x {
+                    *value = value.max(0.0);
+                }
+            }
+        }
+        let mut flattened = vec![0.0; x.len()];
+        for t in 0..shape.time {
+            for c in 0..256 {
+                for f in 0..16 {
+                    flattened[t * 4096 + c * 16 + f] = x[(t * 16 + f) * 256 + c];
+                }
+            }
+        }
+        Ok(Encoded {
+            data: self.linear("encoder.pre_encode.out", &flattened, shape.time, true)?,
+            frames: shape.time,
+            valid_frames: valid.div_ceil(8),
+        })
+    }
+
+    pub fn encode(
+        &self,
+        features: &[f32],
+        frames: usize,
+        valid: usize,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Encoded, Error> {
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let _scratch = self.in_layer_team().then(layer_team::ScratchScope::new);
+        let mut encoded = self.subsample(features, frames, valid)?;
+        let positions = if self.in_layer_team() {
+            layer_team::position_encoding(encoded.frames)?
+        } else {
+            position_encoding(encoded.frames)?
+        };
+        for layer in 0..24 {
+            if cancelled() {
+                return Err(Error::Cancelled);
+            }
+            encoded.data = self.encoder_layer(layer, &encoded, &positions, cancelled)?;
+        }
+        Ok(encoded)
+    }
+
+    pub fn encoder_layer(
+        &self,
+        layer: usize,
+        input: &Encoded,
+        positions: &[f32],
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Vec<f32>, Error> {
+        if layer >= 24
+            || input.frames == 0
+            || input.valid_frames == 0
+            || input.valid_frames > input.frames
+            || input.data.len() != input.frames.checked_mul(WIDTH).ok_or(Error::Shape)?
+            || positions.len() != (2 * input.frames - 1) * WIDTH
+        {
+            return Err(Error::Shape);
+        }
+        if self.in_layer_team() {
+            return layer_team::layer(self, layer, input, positions, cancelled);
+        }
+        self.encoder_layer_inner(layer, input, positions, cancelled)
+    }
+
+    fn encoder_layer_inner(
+        &self,
+        layer: usize,
+        input: &Encoded,
+        positions: &[f32],
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Vec<f32>, Error> {
+        let prefix = format!("encoder.layers.{layer}");
+        let mut x = input.data.clone();
+        let y = self.norm(&format!("{prefix}.norm_feed_forward1"), &x)?;
+        let y = self.ffn(&format!("{prefix}.feed_forward1"), &y, input.frames)?;
+        add_scaled(&mut x, &y, 0.5)?;
+        let y = self.norm(&format!("{prefix}.norm_self_att"), &x)?;
+        let y = self.attention(
+            &prefix,
+            &y,
+            input.frames,
+            input.valid_frames,
+            positions,
+            cancelled,
+        )?;
+        add_scaled(&mut x, &y, 1.0)?;
+        let y = self.norm(&format!("{prefix}.norm_conv"), &x)?;
+        let y = self.linear(
+            &format!("{prefix}.conv.pointwise_conv1"),
+            &y,
+            input.frames,
+            false,
+        )?;
+        let mut y = self.conv_glu(&y)?;
+        y[input.valid_frames * WIDTH..].fill(0.0);
+        let y = ops::depthwise_conv1d(
+            &y,
+            input.frames,
+            WIDTH,
+            self.f32(&format!("{prefix}.conv.depthwise_conv.weight"))?,
+            None,
+            ops::Conv1d {
+                kernel: 9,
+                stride: 1,
+                padding: [4, 4],
+            },
+        )?;
+        let bn = format!("{prefix}.conv.batch_norm");
+        let mut y = ops::batch_norm(
+            &y,
+            WIDTH,
+            self.f32(&format!("{bn}.weight"))?,
+            self.f32(&format!("{bn}.bias"))?,
+            self.f32(&format!("{bn}.running_mean"))?,
+            self.f32(&format!("{bn}.running_var"))?,
+            1e-5,
+        )?;
+        self.activate_silu(&mut y)?;
+        let y = self.linear(
+            &format!("{prefix}.conv.pointwise_conv2"),
+            &y,
+            input.frames,
+            false,
+        )?;
+        add_scaled(&mut x, &y, 1.0)?;
+        let y = self.norm(&format!("{prefix}.norm_feed_forward2"), &x)?;
+        let y = self.ffn(&format!("{prefix}.feed_forward2"), &y, input.frames)?;
+        add_scaled(&mut x, &y, 0.5)?;
+        self.norm(&format!("{prefix}.norm_out"), &x)
+    }
+
+    fn ffn(&self, name: &str, x: &[f32], frames: usize) -> Result<Vec<f32>, Error> {
+        let mut hidden = self.linear(&format!("{name}.linear1"), x, frames, false)?;
+        self.activate_silu(&mut hidden)?;
+        self.linear(&format!("{name}.linear2"), &hidden, frames, false)
+    }
+
+    fn attention(
+        &self,
+        prefix: &str,
+        x: &[f32],
+        frames: usize,
+        valid: usize,
+        positions: &[f32],
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Vec<f32>, Error> {
+        let name = format!("{prefix}.self_attn");
+        let project = |part| self.linear(&format!("{name}.{part}"), x, frames, false);
+        let (q, k, v) = if prefix != "encoder.layers.17" {
+            let activations = matmul::affine::AffineActivations::quantize_range(
+                x, frames, WIDTH, false, BACKEND, 255, true,
+            )?;
+            let project_affine = |part| {
+                let tensor = self
+                    .weights
+                    .tensor(&format!("{name}.{part}.weight"))
+                    .map_err(|_| Error::Weights)?;
+                let TensorData::PackedAffine(weight) = &tensor.data else {
+                    return Err(Error::Weights);
+                };
+                let mut out = vec![0.0; x.len()];
+                matmul::affine::linear_affine_widened(
+                    &activations,
+                    weight,
+                    0..frames,
+                    None,
+                    &mut out,
+                    BACKEND,
+                )?;
+                Ok::<_, Error>(out)
+            };
+            (
+                project_affine("linear_q")?,
+                project_affine("linear_k")?,
+                project_affine("linear_v")?,
+            )
+        } else {
+            (
+                project("linear_q")?,
+                project("linear_k")?,
+                project("linear_v")?,
+            )
+        };
+        let p = self.linear(
+            &format!("{name}.linear_pos"),
+            positions,
+            frames * 2 - 1,
+            false,
+        )?;
+        let u = self.f32(&format!("{name}.pos_bias_u"))?;
+        let b = self.f32(&format!("{name}.pos_bias_v"))?;
+        let mut context = vec![0.0; frames * WIDTH];
+
+        use fast_attention::{FastAttention, QUERY_TILE};
+        let fast = ops::fast::FastOps::new().ok_or(Error::UnsupportedBackend)?;
+        let packed = FastAttention::new(&k, &p, &v, frames, valid).ok_or(Error::Shape)?;
+        let mut scores = vec![0.0; QUERY_TILE * frames];
+        let mut probabilities = vec![0.0; scores.len()];
+        for t in (0..valid).step_by(QUERY_TILE) {
+            if cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let elements = (valid - t).min(QUERY_TILE) * frames;
+            let scores = &mut scores[..elements];
+            let probabilities = &mut probabilities[..elements];
+            for head in 0..8 {
+                packed.scores(&q, u, b, t, head, scores);
+                for row in scores.chunks_exact_mut(frames) {
+                    row[valid..].fill(f32::NEG_INFINITY);
+                }
+                fast.softmax_into(scores, frames, probabilities)?;
+                packed.av(probabilities, t, head, &mut context);
+            }
+        }
+        self.linear(&format!("{name}.linear_out"), &context, frames, false)
+    }
+
+    pub fn predict(
+        &self,
+        token: usize,
+        state: &PredictorState,
+    ) -> Result<(Vec<f32>, PredictorState), Error> {
+        if token > BLANK
+            || state
+                .hidden
+                .iter()
+                .chain(&state.cell)
+                .any(|x| x.len() != HIDDEN)
+        {
+            return Err(Error::Shape);
+        }
+        if state
+            .hidden
+            .iter()
+            .chain(&state.cell)
+            .flatten()
+            .any(|x| !x.is_finite())
+        {
+            return Err(Error::Numerical);
+        }
+        let embedding = self.f32("decoder.prediction.embed.weight")?;
+        let mut x = embedding[token * HIDDEN..(token + 1) * HIDDEN].to_vec();
+        let mut next = state.clone();
+        if self.in_layer_team() {
+            let prefix = "decoder.prediction.dec_rnn.lstm";
+            let mut gates = vec![0.0; 4 * HIDDEN];
+            let mut recurrent = [vec![0.0; 4 * HIDDEN], vec![0.0; 4 * HIDDEN]];
+            let [r0, r1] = &mut recurrent;
+            let (input, (first, second)) = rayon::join(
+                || {
+                    self.lstm_linear(
+                        &format!("{prefix}.weight_ih_l0"),
+                        &format!("{prefix}.bias_ih_l0"),
+                        &x,
+                        &mut gates,
+                    )
+                },
+                || {
+                    rayon::join(
+                        || {
+                            self.lstm_linear(
+                                &format!("{prefix}.weight_hh_l0"),
+                                &format!("{prefix}.bias_hh_l0"),
+                                &state.hidden[0],
+                                r0,
+                            )
+                        },
+                        || {
+                            self.lstm_linear(
+                                &format!("{prefix}.weight_hh_l1"),
+                                &format!("{prefix}.bias_hh_l1"),
+                                &state.hidden[1],
+                                r1,
+                            )
+                        },
+                    )
+                },
+            );
+            input?;
+            first?;
+            second?;
+            for (layer, recurrent) in recurrent.iter().enumerate() {
+                if layer == 1 {
+                    self.lstm_linear(
+                        &format!("{prefix}.weight_ih_l1"),
+                        &format!("{prefix}.bias_ih_l1"),
+                        &x,
+                        &mut gates,
+                    )?;
+                }
+                let [cell, hidden] = [&mut next.cell[layer], &mut next.hidden[layer]];
+                layer_team::lstm_cells(&gates, recurrent, &state.cell[layer], cell, hidden);
+                x.clone_from(&next.hidden[layer]);
+            }
+            return Ok((x, next));
+        }
+        for layer in 0..2 {
+            let prefix = "decoder.prediction.dec_rnn.lstm";
+            let mut gates = vec![0.0; 4 * HIDDEN];
+            let mut recurrent = vec![0.0; 4 * HIDDEN];
+            self.lstm_linear(
+                &format!("{prefix}.weight_ih_l{layer}"),
+                &format!("{prefix}.bias_ih_l{layer}"),
+                &x,
+                &mut gates,
+            )?;
+            self.lstm_linear(
+                &format!("{prefix}.weight_hh_l{layer}"),
+                &format!("{prefix}.bias_hh_l{layer}"),
+                &state.hidden[layer],
+                &mut recurrent,
+            )?;
+            lstm_cell(
+                &gates,
+                &recurrent,
+                &state.cell[layer],
+                0,
+                &mut next.cell[layer],
+                &mut next.hidden[layer],
+            );
+            x.clone_from(&next.hidden[layer]);
+        }
+        Ok((x, next))
+    }
+
+    fn lstm_linear(
+        &self,
+        weight: &str,
+        bias: &str,
+        input: &[f32],
+        output: &mut [f32],
+    ) -> Result<(), Error> {
+        let tensor = self.weights.tensor(weight).map_err(|_| Error::Weights)?;
+        let bias = Some(self.f32(bias)?);
+        match &tensor.data {
+            TensorData::F32(w) if self.in_layer_team() => layer_team::matvec_f32_reference(
+                input,
+                w,
+                4 * HIDDEN,
+                HIDDEN,
+                bias,
+                output,
+                BACKEND,
+            )?,
+            TensorData::F32(w) => {
+                matmul::linear_f32_weights(input, 1, w, 4 * HIDDEN, HIDDEN, bias, output, BACKEND)?
+            }
+            TensorData::RowQ8(w) => matmul::linear_q8_weights(
+                &matmul::quantize_rows(input, 1, HIDDEN)?,
+                w,
+                bias,
+                output,
+                BACKEND,
+            )?,
+            _ => return Err(Error::Weights),
+        }
+        Ok(())
+    }
+
+    fn joint_projected(&self, encoder: &[f32], predictor: &[f32]) -> Result<Vec<f32>, Error> {
+        let input: Vec<f32> = encoder
+            .iter()
+            .zip(predictor)
+            .map(|(a, b)| (a + b).max(0.0))
+            .collect();
+        if self.in_layer_team() {
+            let tensor = self
+                .weights
+                .tensor("joint.joint_net.2.weight")
+                .map_err(|_| Error::Weights)?;
+            let bias = self.f32("joint.joint_net.2.bias")?;
+            if let (TensorData::RowQ8(weights), &[n, k]) = (&tensor.data, tensor.shape.as_slice()) {
+                if k != input.len() {
+                    return Err(Error::Shape);
+                }
+                let mut output = vec![0.0; n];
+                layer_team::matvec_q8(
+                    &matmul::quantize_rows(&input, 1, input.len())?,
+                    weights,
+                    bias,
+                    &mut output,
+                    BACKEND,
+                )?;
+                return Ok(output);
+            }
+        }
+        self.linear("joint.joint_net.2", &input, 1, true)
+    }
+
+    pub fn decode(
+        &self,
+        encoded: &Encoded,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<DecodeResult, Error> {
+        if encoded.valid_frames > encoded.frames
+            || encoded.data.len() != encoded.frames.checked_mul(WIDTH).ok_or(Error::Shape)?
+        {
+            return Err(Error::Shape);
+        }
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let encoder = self.linear("joint.enc", &encoded.data, encoded.frames, true)?;
+        let (prediction, mut state) = self.predict(BLANK, &PredictorState::default())?;
+        let mut prediction = self.linear("joint.pred", &prediction, 1, true)?;
+        let mut walk = GreedyWalk::default();
+        let mut result = DecodeResult::default();
+        while walk.frame < encoded.valid_frames {
+            if cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let logits = self.joint_projected(
+                &encoder[walk.frame * HIDDEN..(walk.frame + 1) * HIDDEN],
+                &prediction,
+            )?;
+            let step = walk.step(&logits[..=BLANK], &logits[BLANK + 1..])?;
+            let token = step.token;
+            result.steps.push(step);
+            if token != BLANK {
+                result.tokens.push(token as u32);
+                let (next_prediction, next_state) = self.predict(token, &state)?;
+                state = next_state;
+                prediction = self.linear("joint.pred", &next_prediction, 1, true)?;
+            }
+        }
+        Ok(result)
+    }
+}
+
+fn lstm_cell(
+    gates: &[f32],
+    recurrent: &[f32],
+    previous: &[f32],
+    start: usize,
+    cell: &mut [f32],
+    hidden: &mut [f32],
+) {
+    for (offset, (cell, hidden)) in cell.iter_mut().zip(hidden).enumerate() {
+        let i = start + offset;
+        let input = ops::sigmoid(gates[i] + recurrent[i]);
+        let forget = ops::sigmoid(gates[HIDDEN + i] + recurrent[HIDDEN + i]);
+        let candidate = crate::math::tanhf(gates[2 * HIDDEN + i] + recurrent[2 * HIDDEN + i]);
+        let output = ops::sigmoid(gates[3 * HIDDEN + i] + recurrent[3 * HIDDEN + i]);
+        *cell = forget * previous[i] + input * candidate;
+        *hidden = output * crate::math::tanhf(*cell);
+    }
+}
+
+pub fn position_encoding(frames: usize) -> Result<Vec<f32>, Error> {
+    if frames == 0 {
+        return Err(Error::Shape);
+    }
+    let count = frames
+        .checked_mul(2)
+        .and_then(|x| x.checked_sub(1))
+        .and_then(|x| x.checked_mul(WIDTH))
+        .ok_or(Error::Shape)?;
+    let mut result = vec![0.0; count];
+    for (p, row) in result.chunks_exact_mut(WIDTH).enumerate() {
+        position_row(frames, p, row);
+    }
+    Ok(result)
+}
+
+fn position_row(frames: usize, p: usize, row: &mut [f32]) {
+    let position = frames as f32 - 1.0 - p as f32;
+    for d in (0..WIDTH).step_by(2) {
+        let angle = position * crate::math::expf(d as f32 * -(10000.0_f32.ln() / WIDTH as f32));
+        row[d] = crate::math::sinf(angle);
+        row[d + 1] = crate::math::cosf(angle);
+    }
+}
+
+#[derive(Default, Debug)]
+pub struct GreedyWalk {
+    pub frame: usize,
+    last_label_frame: Option<usize>,
+    same_frame_labels: usize,
+}
+impl GreedyWalk {
+    pub(crate) fn step(
+        &mut self,
+        token_logits: &[f32],
+        duration_logits: &[f32],
+    ) -> Result<StepMargin, Error> {
+        if duration_logits.len() != 5 {
+            return Err(Error::Shape);
+        }
+        let (token, token_runner_up, token_margin) = winning_margin(token_logits)?;
+        let (duration, duration_runner_up, duration_margin) = winning_margin(duration_logits)?;
+        let frame = self.frame;
+        let blank = token == token_logits.len() - 1;
+        let (advanced_frames, forced_symbol_limit) = self.advance(blank, duration)?;
+        Ok(StepMargin {
+            frame,
+            token,
+            token_runner_up,
+            token_margin,
+            duration,
+            duration_runner_up,
+            duration_margin,
+            advanced_frames,
+            forced_symbol_limit,
+        })
+    }
+
+    fn advance(&mut self, blank: bool, duration: usize) -> Result<(usize, bool), Error> {
+        let old = self.frame;
+        let mut advance = duration;
+        if blank {
+            advance = advance.max(1);
+        } else if self.last_label_frame == Some(old) {
+            self.same_frame_labels += 1;
+        } else {
+            self.same_frame_labels = 1;
+            self.last_label_frame = Some(old);
+        }
+        let forced = !blank && advance == 0 && self.same_frame_labels >= MAX_SYMBOLS;
+        if forced {
+            advance = 1;
+        }
+        self.frame = self.frame.checked_add(advance).ok_or(Error::Limit)?;
+        Ok((advance, forced))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn tdt_blank_zero_skips_and_symbol_limit_counts_only_current_frame() {
+        let mut walk = GreedyWalk::default();
+        assert_eq!(walk.advance(true, 0), Ok((1, false)));
+        for _ in 0..9 {
+            assert_eq!(walk.advance(false, 0), Ok((0, false)));
+        }
+        assert_eq!(walk.advance(false, 0), Ok((1, true)));
+        for _ in 0..9 {
+            assert_eq!(walk.advance(false, 0), Ok((0, false)));
+        }
+        assert_eq!(walk.advance(false, 4), Ok((4, false)));
+        assert_eq!(walk.frame, 6);
+        assert_eq!(walk.advance(false, 0), Ok((0, false)));
+    }
+    #[test]
+    fn relative_shift_matches_padded_reshape() {
+        for t in 1..12 {
+            let width = 2 * t - 1;
+            let mut padded = Vec::new();
+            for q in 0..t {
+                padded.push(usize::MAX);
+                for p in 0..width {
+                    padded.push(q * width + p);
+                }
+            }
+            let shifted = &padded[t..];
+            for q in 0..t {
+                for k in 0..t {
+                    assert_eq!(
+                        shifted[q * width + k],
+                        q * width + relative_position_index(t, q, k).unwrap()
+                    );
+                }
+            }
+        }
+    }
+    #[test]
+    fn winning_margin_preserves_first_index_ties() {
+        assert_eq!(winning_margin(&[2.0, 2.0, 1.0]), Ok((0, 1, 0.0)));
+        assert_eq!(winning_margin(&[0.0, 2.0, 1.0]), Ok((1, 2, 1.0)));
+        assert_eq!(winning_margin(&[f32::NAN, 0.0]), Err(Error::Numerical));
+    }
+}

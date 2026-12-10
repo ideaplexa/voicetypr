@@ -138,6 +138,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+          fetch-depth: ${{ github.head_ref == 'b9/own-parakeet-v3-pilot' && '0' || '1' }}
 
       - name: Set GGML CPU baseline
         uses: ./.github/actions/ggml-cpu-baseline
@@ -212,7 +213,11 @@ jobs:
 
       - name: Stage Visual C++ runtime DLLs
         shell: pwsh
-        run: pwsh scripts/stage-windows-vc-runtime.ps1 -OutDir src-tauri/windows/resources/vcredist
+        run: |
+          pwsh scripts/stage-windows-vc-runtime.ps1 -OutDir src-tauri/windows/resources/vcredist
+          if ($LASTEXITCODE -ne 0) { throw 'VC runtime staging failed.' }
+          node scripts/stage-windows-ort.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'ORT staging failed.' }
 
       - name: Build frontend
         run: pnpm build
@@ -224,6 +229,29 @@ jobs:
         shell: pwsh
         working-directory: src-tauri
         run: ./run-tests.ps1
+
+      - name: Check compact decoder tokens against pinned ORT
+        shell: pwsh
+        working-directory: src-tauri
+        run: ./run-tests.ps1 -TestFilter own_v3_golden_tokens_vs_ort_fixture -IgnoredOnly -VerifiedOrtDll windows/resources/vcredist/onnxruntime.dll
+
+      - name: Check compact runtime fixture and worker lifecycle
+        shell: pwsh
+        run: cargo test --manifest-path tools/rust-speech-cpu/Cargo.toml --locked own_v3_
+
+      - name: Measure cold compact-model RSS when a verified CI-local pack is present
+        if: ${{ github.event_name == 'pull_request' && github.head_ref == 'b9/own-parakeet-v3-pilot' }}
+        shell: pwsh
+        env:
+          VT_OWN_V3_MODEL_DIRECTORY: ${{ vars.OWN_PARAKEET_CI_MODEL_DIRECTORY }}
+        working-directory: src-tauri
+        run: |
+          $env:VT_OWN_V3_RSS_JSON = Join-Path $env:RUNNER_TEMP 'own-parakeet-cold-rss.json'
+          if (-not $env:VT_OWN_V3_MODEL_DIRECTORY) {
+            Set-Content -LiteralPath $env:VT_OWN_V3_RSS_JSON '{"status":"verified_model_not_available"}'
+          } else {
+            ./run-tests.ps1 -TestFilter own_v3_cold_rss -IgnoredOnly
+          }
 
       # Build the real NSIS installer with the same flags as release.yml (static CRT,
       # relative PDB path) so the install check below tests what ships.
@@ -289,6 +317,14 @@ jobs:
         with:
           sidecar-path: D:/b/vulkan/release/whisper-vulkan-sidecar.exe
 
+      - name: Upload cold compact-model RSS receipt
+        if: ${{ github.event_name == 'pull_request' && github.head_ref == 'b9/own-parakeet-v3-pilot' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: own-parakeet-cold-rss
+          path: ${{ runner.temp }}/own-parakeet-cold-rss.json
+          if-no-files-found: error
+
       - name: Upload preview artifact
         uses: actions/upload-artifact@v6
         with:
@@ -303,6 +339,22 @@ jobs:
           path: D:/b/app/release/bundle/nsis/*.exe
           if-no-files-found: error
           retention-days: 30
+
+      - name: Measure installer delta against the pilot base
+        if: ${{ github.event_name == 'pull_request' && github.head_ref == 'b9/own-parakeet-v3-pilot' }}
+        timeout-minutes: 60
+        shell: pwsh
+        env:
+          VOICETYPR_REQUIRE_VULKAN_SIDECAR: "1"
+        run: ./scripts/measure-own-parakeet-installer.ps1
+
+      - name: Upload pilot installer size measurement
+        if: ${{ github.event_name == 'pull_request' && github.head_ref == 'b9/own-parakeet-v3-pilot' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: own-parakeet-installer-size
+          path: ${{ runner.temp }}/own-parakeet-installer-size.json
+          if-no-files-found: error
 
   # ===========================================
   # Older-take return rows on a Windows desktop session (#327 P1 to P4)
@@ -332,4 +384,3 @@ jobs:
       - name: Run rows P1 to P4
         shell: powershell
         run: ./scripts/return-probe-rows.ps1 -Exe "$env:RUNNER_TEMP\probe-bin\voicetypr.exe" -Out "$env:RUNNER_TEMP\return-probe"
-

@@ -22,9 +22,17 @@ pub struct Output {
 
 pub trait Model: Send + 'static {
     fn transcribe_chunk(&mut self, samples: &[f32]) -> Result<Output, String>;
+
+    fn transcribe_chunk_with_cancel(
+        &mut self,
+        samples: &[f32],
+        _cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Output, String> {
+        self.transcribe_chunk(samples)
+    }
 }
 
-type Factory<M> = dyn Fn(&Path) -> Result<M, String> + Send + Sync;
+type Factory<M> = dyn Fn(&Path, &dyn Fn() -> bool) -> Result<M, String> + Send + Sync;
 
 struct State<M> {
     directory: Option<PathBuf>,
@@ -71,7 +79,14 @@ pub struct Slot<M> {
 }
 
 impl<M: Model> Slot<M> {
+    #[cfg(test)]
     pub fn new(factory: impl Fn(&Path) -> Result<M, String> + Send + Sync + 'static) -> Self {
+        Self::with_cancellable_factory(move |directory, _| factory(directory))
+    }
+
+    pub fn with_cancellable_factory(
+        factory: impl Fn(&Path, &dyn Fn() -> bool) -> Result<M, String> + Send + Sync + 'static,
+    ) -> Self {
         Self {
             core: Arc::new(Core {
                 state: Mutex::new(State {
@@ -97,6 +112,18 @@ impl<M: Model> Slot<M> {
         } else {
             Ok(())
         }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    pub fn is_loaded(&self, directory: &Path) -> bool {
+        self.core.admitting.load(Ordering::SeqCst)
+            && self
+                .core
+                .current_directory
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_deref()
+                == Some(directory)
     }
 
     /// Admits one transcription on the model loaded from `directory`. Call
@@ -197,13 +224,15 @@ impl<M: Model> Slot<M> {
                 .current_directory
                 .lock()
                 .unwrap_or_else(|error| error.into_inner()) = None;
-            let model = (core.factory)(&directory)?;
-            if cancel.load(Ordering::SeqCst)
-                || core.shutdown_started.load(Ordering::SeqCst)
-                || !core.admitting.load(Ordering::SeqCst)
-                || core.generation.load(Ordering::SeqCst) != generation
-                || core.unload_epoch.load(Ordering::SeqCst) != unload_epoch
-            {
+            let cancelled = || {
+                cancel.load(Ordering::SeqCst)
+                    || core.shutdown_started.load(Ordering::SeqCst)
+                    || !core.admitting.load(Ordering::SeqCst)
+                    || core.generation.load(Ordering::SeqCst) != generation
+                    || core.unload_epoch.load(Ordering::SeqCst) != unload_epoch
+            };
+            let model = (core.factory)(&directory, &cancelled)?;
+            if cancelled() {
                 return Err("Transcription cancelled".into());
             }
             *core
@@ -247,7 +276,8 @@ impl<M: Model> Slot<M> {
                 if cancelled() {
                     return Err("Transcription cancelled".into());
                 }
-                let result = model.transcribe_chunk(&samples[chunk.start..chunk.end]);
+                let result = model
+                    .transcribe_chunk_with_cancel(&samples[chunk.start..chunk.end], &cancelled);
                 // Also reject the last chunk if cancellation arrived during inference.
                 if cancelled() {
                     return Err("Transcription cancelled".into());
@@ -282,12 +312,25 @@ impl<M: Model> Slot<M> {
         not(all(target_os = "windows", target_arch = "x86_64")),
         allow(dead_code)
     )]
-    pub async fn transcribe_wav(
+    #[cfg(test)]
+    async fn transcribe_wav(
         &self,
         admitted: Admitted<M>,
         path: PathBuf,
         cancel: Arc<AtomicBool>,
     ) -> Result<(Output, f32), String> {
+        self.transcribe_wav_described(admitted, path, cancel, |_| ())
+            .await
+            .map(|(output, duration, ())| (output, duration))
+    }
+
+    pub async fn transcribe_wav_described<T: Send + 'static>(
+        &self,
+        admitted: Admitted<M>,
+        path: PathBuf,
+        cancel: Arc<AtomicBool>,
+        describe: impl FnOnce(&M) -> T + Send + 'static,
+    ) -> Result<(Output, f32, T), String> {
         let core = Arc::clone(&self.core);
         let Admitted { take, generation } = admitted;
         let clock = crate::transcription::engine_clock::current();
@@ -328,7 +371,8 @@ impl<M: Model> Slot<M> {
                 if cancelled() {
                     return Err("Transcription cancelled".into());
                 }
-                let result = model.transcribe_chunk(&window[chunk.start..chunk.end])?;
+                let result = model
+                    .transcribe_chunk_with_cancel(&window[chunk.start..chunk.end], &cancelled)?;
                 if cancelled() {
                     return Err("Transcription cancelled".into());
                 }
@@ -394,6 +438,7 @@ impl<M: Model> Slot<M> {
                     words,
                 },
                 sample_count as f32 / chunking::SAMPLE_RATE as f32,
+                describe(model),
             ))
         })
         .await
@@ -756,6 +801,69 @@ mod tests {
         };
         let (result, ()) = tokio::join!(future, cancel_task);
         assert_eq!(result.unwrap_err(), "Transcription cancelled");
+    }
+
+    #[tokio::test]
+    async fn own_v3_cancel_drops_late_generation() {
+        struct Late {
+            started: Option<tokio::sync::oneshot::Sender<()>>,
+            saw_cancel: Arc<AtomicBool>,
+        }
+
+        impl Model for Late {
+            fn transcribe_chunk(&mut self, _: &[f32]) -> Result<Output, String> {
+                panic!("the owned adapter must receive the generation guard")
+            }
+
+            fn transcribe_chunk_with_cancel(
+                &mut self,
+                _: &[f32],
+                cancelled: &(dyn Fn() -> bool + Sync),
+            ) -> Result<Output, String> {
+                if let Some(started) = self.started.take() {
+                    started.send(()).unwrap();
+                    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+                    while !cancelled() && std::time::Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    self.saw_cancel.store(cancelled(), Ordering::SeqCst);
+                }
+                Ok(Output {
+                    text: "test result".into(),
+                    words: vec![],
+                })
+            }
+        }
+
+        let (started, in_chunk) = tokio::sync::oneshot::channel();
+        let started = Mutex::new(Some(started));
+        let saw_cancel = token();
+        let slot = Slot::new({
+            let saw_cancel = Arc::clone(&saw_cancel);
+            move |_| {
+                Ok(Late {
+                    started: started.lock().unwrap().take(),
+                    saw_cancel: Arc::clone(&saw_cancel),
+                })
+            }
+        });
+        slot.load("own".into(), token()).await.unwrap();
+        let take = slot.transcribe(vec![0.1; 320], token());
+        let supersede = async {
+            in_chunk.await.unwrap();
+            slot.load("ort".into(), token()).await.unwrap();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(4), async {
+            tokio::join!(take, supersede)
+        })
+        .await
+        .unwrap();
+        assert!(saw_cancel.load(Ordering::SeqCst));
+        assert_eq!(result.unwrap_err(), "Transcription cancelled");
+        assert_eq!(
+            slot.transcribe(vec![0.1; 320], token()).await.unwrap().text,
+            "test result"
+        );
     }
 
     #[tokio::test]

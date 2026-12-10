@@ -6,6 +6,7 @@ param(
     [string]$TestFilter = "",
     [switch]$NoCapture,
     [switch]$IgnoredOnly,
+    [string]$VerifiedOrtDll = "",
     # Optional launcher for each test exe, e.g. Intel SDE: @('sde.exe', '-hsw', '--')
     [string[]]$Wrapper = @()
 )
@@ -133,12 +134,25 @@ foreach ($exe in $testExes) {
     if ($TestFilter) { $runArgs += $TestFilter }
     if ($IgnoredOnly) { $runArgs += "--ignored" }
     if ($NoCapture) { $runArgs += "--nocapture" }
-    if ($Wrapper.Count -gt 0) {
-        $launcherArgs = @($Wrapper | Select-Object -Skip 1)
-        & $Wrapper[0] @launcherArgs $exe.FullName @runArgs
-    } else {
-        & $exe.FullName @runArgs
+    $stagedDll = $null
+    try {
+        if ($VerifiedOrtDll -and $exe.FullName -in $manifestExes.FullName) {
+            $destination = Join-Path $exe.DirectoryName 'onnxruntime.dll'
+            if (Test-Path -LiteralPath $destination) {
+                throw 'Tests require an unused ORT staging path.'
+            }
+            Copy-Item -LiteralPath $VerifiedOrtDll -Destination $destination
+            $stagedDll = $destination
+        }
+        if ($Wrapper.Count -gt 0) {
+            $launcherArgs = @($Wrapper | Select-Object -Skip 1)
+            & $Wrapper[0] @launcherArgs $exe.FullName @runArgs
+        } else {
+            & $exe.FullName @runArgs
+        }
+        if ($LASTEXITCODE -ne 0) { $failed = 1 }
+    } finally {
+        if ($stagedDll) { Remove-Item -LiteralPath $stagedDll }
     }
-    if ($LASTEXITCODE -ne 0) { $failed = 1 }
 }
 exit $failed

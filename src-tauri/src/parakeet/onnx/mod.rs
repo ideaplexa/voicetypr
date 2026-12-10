@@ -8,6 +8,8 @@ pub mod chunking;
 // The model table feeds the platform-neutral catalog; downloads run on Windows only.
 pub mod download;
 #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
+pub(crate) mod own_v3;
+#[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
 mod runtime;
 #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
 pub mod slot;
