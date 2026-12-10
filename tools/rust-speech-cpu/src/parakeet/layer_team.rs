@@ -17,6 +17,7 @@ use balanced::{for_each_share, merge, with_tile, Extrema, Shared};
 const AFFINE_TILE: usize = matmul::affine::TILE_M;
 const GEMM_TILE: usize = matmul::fast::TILE_M;
 const QUERY_TILE: usize = super::fast_attention::QUERY_TILE;
+const FRONTEND_TASKS_PER_THREAD: usize = 4;
 const LINE_FLOATS: usize = 16;
 const MAX_SCRATCH_BUFFERS: usize = 12;
 
@@ -218,7 +219,10 @@ impl Model {
         let k = shape.channels;
         matmul::fast::prepare(weight, n, k)?;
         let mut output = Aligned::new(rows * n);
-        let block = row_block(rows, 6);
+        let block = rows
+            .div_ceil(FRONTEND_TASKS_PER_THREAD * rayon::current_num_threads() * 6)
+            .max(1)
+            * 6;
         trace::region(Site::Subsample, || {
             x.par_chunks(block * k)
                 .zip(output.as_mut().par_chunks_mut(block * n))
@@ -250,7 +254,10 @@ pub(super) fn strided_conv2d(
     if x.len() != shape.elements()? {
         return Err(Error::Shape);
     }
-    let rows = output.time.div_ceil(rayon::current_num_threads()).max(1);
+    let rows = output
+        .time
+        .div_ceil(FRONTEND_TASKS_PER_THREAD * rayon::current_num_threads())
+        .max(1);
     let mut result = ops::zeros(output.elements()?)?;
     trace::region(Site::StridedConv, || {
         result
