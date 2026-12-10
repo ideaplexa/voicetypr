@@ -3,7 +3,7 @@ use super::{
     server::Server,
 };
 use crate::ai::{
-    output_guard::{self, Author, OutputGuardReason},
+    output_guard::{self, OutputGuardReason},
     prompts::EnhancementPreset,
 };
 use sha2::{Digest, Sha256};
@@ -212,7 +212,7 @@ pub(crate) async fn complete_once<F: Future<Output = Result<String, Reason>>>(
                 Err(if phase.cold.load(Ordering::SeqCst) && !phase.requesting.load(Ordering::SeqCst) { Reason::Warming } else { Reason::Timeout })
             }
             result = run(deadline, phase.clone()) => result.and_then(|text| {
-                let guarded = output_guard::check(input, &text, Author::BuiltIn).map_err(Reason::Guard);
+                let guarded = output_guard::check_clean_dictation(input, &text).map_err(Reason::Guard);
                 if cancel.is_cancelled() { Err(Reason::Denied) }
                 else if Instant::now() >= deadline { Err(Reason::Timeout) }
                 else { guarded.map(|()| text) }
