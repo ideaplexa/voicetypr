@@ -196,12 +196,13 @@ pub(crate) fn starts_with_refusal_or_commentary(output: &str, input: &str) -> bo
         .any(|phrase| output.starts_with(phrase) && !input.starts_with(phrase))
 }
 
-/// Who wrote the output the guard judges. Only the built-in small model is
-/// held to "no sentence end the speaker did not make": every boundary error in
+/// Who wrote the output the guard judges. The built-in small model is held to
+/// "no sentence end the speaker did not make": every boundary error in
 /// VOIC-34's fixture (rounds 2 and 3, and 88 real long takes) is its output.
-/// A hosted model may add sentence ends to text that had none; how well it
-/// does that on long unpunctuated takes is unmeasured (MOI-930). Every other
-/// check applies to both.
+/// A hosted model may add sentence ends where the speaker left no mark; how
+/// well it does that on long unpunctuated takes is unmeasured (MOI-930). It
+/// may not turn the speaker's comma, colon, semicolon or list break into a
+/// sentence end (VOIC-34 Part R). Every other check applies to both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Author {
     BuiltIn,
@@ -1379,7 +1380,9 @@ const LIST_JOINS: &str = "and or und oder et ou y o e ed i oraz lub albo";
 ///   56 and 57 words, so no length is safe, and one turned "suwerenne,
 ///   stabilne państwo" into two sentences, so a comma is no proof either).
 ///   It is fine where the speaker corrected themselves or said the end
-///   ("period", "Punkt"), and at the very end of the text.
+///   ("period", "Punkt"), and at the very end of the text. A hosted model
+///   (`Author::Hosted`) is held to this only where the speaker had a pause
+///   mark (comma, colon, semicolon or list break).
 /// - A list whose new commas or colons cut a word from the noun phrase after
 ///   it regroups the items ("fix: the header", "review, the draft test, the
 ///   export"): a list (its last item, after the last new pause, is joined by
