@@ -1,15 +1,15 @@
 //! Parakeet's SentencePiece vocabulary has no piece for some characters (brackets,
 //! quotation marks, dashes), so the decoder can emit its unknown-token id there.
-//! parakeet-rs 0.3.8 keeps that id in its text as `<unk>`, and the own runtime renders
-//! it as SentencePiece's `⁇`. Neither is something the speaker said, so both are
-//! removed the way NeMo's decode skips special tokens. The V3 vocabulary has no piece
-//! containing `<`, `>` or `⁇`, so these exact strings can only come from that id.
+//! parakeet-rs 0.3.8 keeps that id in its text and word timings as `<unk>`. It is not
+//! something the speaker said, so it is removed, as FluidAudio does on macOS. The
+//! V3 vocabulary has no ordinary piece containing `<` or `>`, so the exact string can
+//! only come from that id.
 use super::slot::Output;
 
-const MARKERS: [&str; 2] = ["<unk>", "\u{2047}"];
+const UNK: &str = "<unk>";
 
 pub(super) fn without_unknown_tokens(output: Output) -> Output {
-    if !contains_marker(&output.text) && !output.words.iter().any(|w| contains_marker(&w.text)) {
+    if !output.text.contains(UNK) && !output.words.iter().any(|w| w.text.contains(UNK)) {
         return output;
     }
     Output {
@@ -25,16 +25,9 @@ pub(super) fn without_unknown_tokens(output: Output) -> Output {
     }
 }
 
-fn contains_marker(text: &str) -> bool {
-    MARKERS.iter().any(|marker| text.contains(marker))
-}
-
 fn strip(text: &str) -> String {
-    let mut out = text.to_owned();
-    for marker in MARKERS {
-        out = out.replace(marker, "");
-    }
-    out.split(' ')
+    text.replace(UNK, "")
+        .split(' ')
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
@@ -138,22 +131,5 @@ mod tests {
         });
         assert_eq!(mixed.text, "a < b and <div>");
         assert_eq!(mixed.words, vec![word("<", 0.4, 0.5), word("b", 0.6, 0.7)]);
-    }
-
-    #[test]
-    fn own_runtime_unknown_surface_is_removed() {
-        let output = without_unknown_tokens(Output {
-            text: "He said \u{2047} that".into(),
-            words: vec![
-                word("said", 0.2, 0.4),
-                word("\u{2047}", 0.5, 0.6),
-                word("that", 0.7, 0.9),
-            ],
-        });
-        assert_eq!(output.text, "He said that");
-        assert_eq!(
-            output.words,
-            vec![word("said", 0.2, 0.4), word("that", 0.7, 0.9)]
-        );
     }
 }
