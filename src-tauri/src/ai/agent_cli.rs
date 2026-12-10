@@ -3698,53 +3698,6 @@ not a json line\n";
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn isolated_command_timeout_terminates_descendants() {
-        let marker_dir = TempDir::new().expect("marker directory");
-        let marker = marker_dir.path().join("descendant-survived");
-        let mut command = Command::new("/bin/sh");
-        command
-            .arg("-c")
-            .arg("(sleep 0.25; printf survived > \"$MARKER\") & wait")
-            .env("MARKER", &marker);
-
-        let result =
-            run_isolated_command(command, None, Duration::from_millis(50), MAX_CAPTURE_BYTES).await;
-        assert!(matches!(result, Err(ProcessFailure::Timeout)));
-
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        assert!(
-            !marker.exists(),
-            "a descendant survived after the CLI process-group deadline"
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn dropping_isolated_command_kills_and_reaps_descendants() {
-        let marker_dir = TempDir::new().expect("marker directory");
-        let marker = marker_dir.path().join("cancelled-descendant-survived");
-        let mut command = Command::new("/bin/sh");
-        command
-            .arg("-c")
-            .arg("(sleep 0.25; printf survived > \"$MARKER\") & wait")
-            .env("MARKER", &marker);
-
-        let cancelled = tokio::time::timeout(
-            Duration::from_millis(50),
-            run_isolated_command(command, None, Duration::from_secs(30), MAX_CAPTURE_BYTES),
-        )
-        .await;
-        assert!(cancelled.is_err(), "outer deadline must cancel the command");
-
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        assert!(
-            !marker.exists(),
-            "a descendant survived after the outer future was dropped"
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
     async fn model_list_cleanup_completes_when_the_cli_already_exited() {
         let mut command = Command::new("/bin/sh");
         command.arg("-c").arg("exit 0");

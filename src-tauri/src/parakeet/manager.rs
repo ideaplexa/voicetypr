@@ -1394,31 +1394,30 @@ mod tests {
             .is_some()
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn cancelling_a_running_diarization_stops_it_promptly_and_frees_the_engine() {
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let stop = cancel.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        });
-        let started = std::time::Instant::now();
         let flag = cancel.clone();
         let engine = test_engine();
 
-        let result = super::diarize_in_turn(
+        let diarize = super::diarize_in_turn(
             engine,
             move || flag.load(std::sync::atomic::Ordering::Relaxed),
-            || sidecar_until_cancelled(cancel),
-        )
-        .await;
+            || sidecar_until_cancelled(cancel.clone()),
+        );
+        tokio::pin!(diarize);
+        assert!(futures_util::poll!(&mut diarize).is_pending());
+        assert!(!engine_is_free(engine));
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(1), diarize)
+            .await
+            .expect("the running diarization did not stop on cancel");
 
         assert!(result.is_err());
-        assert!(started.elapsed() < std::time::Duration::from_secs(1));
         assert!(engine_is_free(engine));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_diarization_waiting_for_the_engine_stops_waiting_on_cancel() {
         let engine = test_engine();
         let dictation = engine
@@ -1429,26 +1428,22 @@ mod tests {
             .await
             .unwrap();
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let stop = cancel.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        });
         let ran = std::sync::atomic::AtomicBool::new(false);
 
-        let result = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            super::diarize_in_turn(
-                engine,
-                move || cancel.load(std::sync::atomic::Ordering::Relaxed),
-                || async {
-                    ran.store(true, std::sync::atomic::Ordering::SeqCst);
-                    Err(super::diarization_cancelled())
-                },
-            ),
-        )
-        .await
-        .expect("the wait for the engine did not stop on cancel");
+        let diarize = super::diarize_in_turn(
+            engine,
+            || cancel.load(std::sync::atomic::Ordering::Relaxed),
+            || async {
+                ran.store(true, std::sync::atomic::Ordering::SeqCst);
+                Err(super::diarization_cancelled())
+            },
+        );
+        tokio::pin!(diarize);
+        assert!(futures_util::poll!(&mut diarize).is_pending());
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(1), diarize)
+            .await
+            .expect("the wait for the engine did not stop on cancel");
 
         assert!(result.is_err());
         assert!(!ran.load(std::sync::atomic::Ordering::SeqCst));
@@ -1493,31 +1488,23 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn cancelled_wait_for_local_model_gate_returns_promptly() {
         use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::Arc;
         use std::time::Duration;
 
-        let gate = Arc::new(tokio::sync::Mutex::new(()));
+        let gate = tokio::sync::Mutex::new(());
         let held = gate.lock().await;
-        let cancel = Arc::new(AtomicBool::new(false));
-        let waiting_gate = Arc::clone(&gate);
-        let waiting_cancel = Arc::clone(&cancel);
-        let waiter = tokio::spawn(async move {
-            ParakeetManager::lock_local_model_gate_with_cancel(&waiting_gate, &waiting_cancel)
-                .await
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        });
+        let cancel = AtomicBool::new(false);
+        let waiter = ParakeetManager::lock_local_model_gate_with_cancel(&gate, &cancel);
+        tokio::pin!(waiter);
 
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(futures_util::poll!(&mut waiter).is_pending());
         cancel.store(true, Ordering::SeqCst);
         let result = tokio::time::timeout(Duration::from_millis(250), waiter)
             .await
-            .expect("cancelled waiter must not wait for the held gate")
-            .expect("waiter task must complete");
-        assert_eq!(result.unwrap_err(), "Transcription cancelled");
+            .expect("cancelled waiter must not wait for the held gate");
+        assert_eq!(result.unwrap_err().to_string(), "Transcription cancelled");
         drop(held);
     }
 

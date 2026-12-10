@@ -1,3 +1,20 @@
+pub(super) async fn with_frozen_clock<T>(test: impl std::future::Future<Output = T>) -> T {
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    // A blocking task prevents Tokio from advancing past real socket I/O.
+    let watchdog = tokio::task::spawn_blocking(move || {
+        let _ = wait.recv_timeout(std::time::Duration::from_secs(10));
+    });
+    tokio::time::pause();
+    let result = tokio::select! {
+        biased;
+        _ = watchdog => panic!("frozen-clock test did not complete"),
+        result = test => result,
+    };
+    tokio::time::resume();
+    drop(release);
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::contract::AiPolishRequest;
@@ -5,12 +22,14 @@ mod tests {
     use super::super::executor::{AiExecutor, OpenAiCompatibleConfig};
     use super::super::genai_runtime::AiKeyResolver;
     use super::super::providers::{PROVIDER_CLAUDE_CODE, PROVIDER_CUSTOM, PROVIDER_OPENROUTER};
+    use super::with_frozen_clock;
     use reqwest::header::AUTHORIZATION;
     use serde_json::json;
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+    use tokio::time::advance;
     use tokio_util::sync::CancellationToken;
     use wiremock::matchers::{method, path_regex};
     use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -267,23 +286,27 @@ mod tests {
     async fn ai_runtime_timeout_uses_total_budget_for_all_providers() {
         for case in PROVIDERS {
             let server = MockServer::start().await;
-            Mock::given(method("POST"))
+            let request_seen = Mock::given(method("POST"))
                 .and(path_regex(".*"))
-                .respond_with(ok_response(case.id, "late").set_delay(Duration::from_secs(2)))
-                .mount(&server)
+                .respond_with(ok_response(case.id, "late").set_delay(Duration::from_secs(60)))
+                .expect(1)
+                .mount_as_scoped(&server)
                 .await;
             let executor = executor_for(*case, &server, true, false);
-            let started = Instant::now();
-
-            let error = executor
-                .polish(request(*case, 150), CancellationToken::new())
-                .await
-                .unwrap_err();
-
-            let elapsed = started.elapsed();
-            assert_eq!(error.error, AiProviderError::Timeout);
-            assert!(elapsed >= Duration::from_millis(100), "elapsed={elapsed:?}");
-            assert!(elapsed < Duration::from_millis(900), "elapsed={elapsed:?}");
+            with_frozen_clock(async {
+                let run = executor.polish(request(*case, 150), CancellationToken::new());
+                tokio::pin!(run);
+                tokio::select! {
+                    biased;
+                    result = &mut run => panic!("finished before sending the request: {result:?}"),
+                    () = request_seen.wait_until_satisfied() => {}
+                }
+                advance(Duration::from_millis(149)).await;
+                assert!(futures_util::poll!(&mut run).is_pending());
+                advance(Duration::from_millis(2)).await;
+                assert_eq!(run.await.unwrap_err().error, AiProviderError::Timeout);
+            })
+            .await;
         }
     }
 
@@ -291,22 +314,26 @@ mod tests {
     async fn ai_runtime_cancellation_mid_flight_for_all_providers() {
         for case in PROVIDERS {
             let server = MockServer::start().await;
-            Mock::given(method("POST"))
+            let request_seen = Mock::given(method("POST"))
                 .and(path_regex(".*"))
-                .respond_with(ok_response(case.id, "late").set_delay(Duration::from_secs(2)))
-                .mount(&server)
+                .respond_with(ok_response(case.id, "late").set_delay(Duration::from_secs(60)))
+                .expect(1)
+                .mount_as_scoped(&server)
                 .await;
             let executor = executor_for(*case, &server, true, false);
-            let token = CancellationToken::new();
-            let child = token.clone();
-            let request = request(*case, 2_000);
-            let handle = tokio::spawn(async move { executor.polish(request, child).await });
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            token.cancel();
-
-            let error = handle.await.unwrap().unwrap_err();
-
-            assert_eq!(error.error, AiProviderError::Canceled);
+            with_frozen_clock(async {
+                let token = CancellationToken::new();
+                let run = executor.polish(request(*case, 2_000), token.clone());
+                tokio::pin!(run);
+                tokio::select! {
+                    biased;
+                    result = &mut run => panic!("finished before sending the request: {result:?}"),
+                    () = request_seen.wait_until_satisfied() => {}
+                }
+                token.cancel();
+                assert_eq!(run.await.unwrap_err().error, AiProviderError::Canceled);
+            })
+            .await;
         }
     }
 
@@ -1154,20 +1181,15 @@ mod tests {
         )
         .await;
         let executor = executor_for(case, &server, true, false);
-        let started = Instant::now();
-
-        let error = executor
-            .polish(request(case, 150), CancellationToken::new())
-            .await
-            .unwrap_err();
-
-        let elapsed = started.elapsed();
-        assert!(matches!(
-            error.error,
-            AiProviderError::Timeout | AiProviderError::RateLimited
-        ));
+        with_frozen_clock(async {
+            let error = executor
+                .polish(request(case, 150), CancellationToken::new())
+                .await
+                .unwrap_err();
+            assert_eq!(error.error, AiProviderError::RateLimited);
+        })
+        .await;
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
-        assert!(elapsed < Duration::from_millis(300), "elapsed={elapsed:?}");
     }
 
     #[tokio::test]
@@ -1187,16 +1209,36 @@ mod tests {
         )
         .await;
         let executor = executor_for(case, &server, true, false);
-        let started = Instant::now();
-
-        let result = executor
-            .polish(request(case, 1_000), CancellationToken::new())
-            .await
-            .unwrap();
-
+        let result =
+            with_frozen_clock(executor.polish(request(case, 1_000), CancellationToken::new()))
+                .await
+                .unwrap();
         assert_eq!(result.output_text, "polished");
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
-        assert!(started.elapsed() < Duration::from_millis(300));
+    }
+
+    #[tokio::test]
+    async fn ai_runtime_retries_after_a_retry_after_within_budget() {
+        let case = ProviderCase {
+            id: PROVIDER_CUSTOM,
+            model: "custom-model",
+        };
+        let server = MockServer::start().await;
+        mount_sequence(
+            &server,
+            case.id,
+            vec![
+                retry_after_response(429, "rate limited", "1"),
+                ok_response(case.id, "polished"),
+            ],
+        )
+        .await;
+        let result = executor_for(case, &server, true, false)
+            .polish(request(case, 30_000), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(result.output_text, "polished");
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
     }
 
     #[tokio::test]
@@ -1313,7 +1355,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ai_runtime_retries_after_http_date_retry_after_within_budget() {
+    async fn ai_runtime_does_not_ignore_http_date_retry_after() {
         let case = ProviderCase {
             id: PROVIDER_CUSTOM,
             model: "custom-model",
@@ -1326,56 +1368,49 @@ mod tests {
                 retry_after_response(
                     429,
                     "rate limited",
-                    &http_date_after(Duration::from_secs(2)),
+                    &http_date_after(Duration::from_secs(86_400)),
                 ),
-                ok_response(case.id, "polished"),
-            ],
-        )
-        .await;
-        let executor = executor_for(case, &server, true, false);
-        let started = Instant::now();
-
-        let result = executor
-            .polish(request(case, 3_500), CancellationToken::new())
-            .await
-            .unwrap();
-
-        let elapsed = started.elapsed();
-        assert_eq!(result.output_text, "polished");
-        assert_eq!(server.received_requests().await.unwrap().len(), 2);
-        assert!(elapsed >= Duration::from_millis(500), "elapsed={elapsed:?}");
-    }
-
-    #[tokio::test]
-    async fn ai_runtime_cancels_during_retry_after_backoff() {
-        let case = ProviderCase {
-            id: PROVIDER_CUSTOM,
-            model: "custom-model",
-        };
-        let server = MockServer::start().await;
-        mount_sequence(
-            &server,
-            case.id,
-            vec![
-                retry_after_response(429, "rate limited", "2"),
                 ok_response(case.id, "should not be used"),
             ],
         )
         .await;
         let executor = executor_for(case, &server, true, false);
-        let token = CancellationToken::new();
-        let child = token.clone();
-        let request = request(case, 5_000);
-        let started = Instant::now();
-        let handle = tokio::spawn(async move { executor.polish(request, child).await });
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        token.cancel();
+        let error =
+            with_frozen_clock(executor.polish(request(case, 3_500), CancellationToken::new()))
+                .await
+                .unwrap_err();
 
-        let error = handle.await.unwrap().unwrap_err();
-
-        assert_eq!(error.error, AiProviderError::Canceled);
+        assert_eq!(error.error, AiProviderError::RateLimited);
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
-        assert!(started.elapsed() < Duration::from_millis(500));
+    }
+
+    #[tokio::test]
+    async fn ai_runtime_cancels_a_request_sent_to_a_rate_limited_provider() {
+        let case = ProviderCase {
+            id: PROVIDER_CUSTOM,
+            model: "custom-model",
+        };
+        let server = MockServer::start().await;
+        let request_seen = Mock::given(method("POST"))
+            .and(path_regex(path_for_provider(case.id)))
+            .respond_with(retry_after_response(429, "rate limited", "2"))
+            .expect(1)
+            .mount_as_scoped(&server)
+            .await;
+        let executor = executor_for(case, &server, true, false);
+        with_frozen_clock(async {
+            let token = CancellationToken::new();
+            let run = executor.polish(request(case, 5_000), token.clone());
+            tokio::pin!(run);
+            tokio::select! {
+                biased;
+                result = &mut run => panic!("finished before sending the request: {result:?}"),
+                () = request_seen.wait_until_satisfied() => {}
+            }
+            token.cancel();
+            assert_eq!(run.await.unwrap_err().error, AiProviderError::Canceled);
+        })
+        .await;
     }
 
     #[tokio::test]
@@ -1421,20 +1456,25 @@ mod tests {
             model: "custom-model",
         };
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
+        let request_seen = Mock::given(method("POST"))
             .and(path_regex(path_for_provider(case.id)))
-            .respond_with(ok_response(case.id, "late").set_delay(Duration::from_millis(120)))
-            .mount(&server)
+            .respond_with(ok_response(case.id, "late").set_delay(Duration::from_secs(60)))
+            .expect(1)
+            .mount_as_scoped(&server)
             .await;
         let executor = executor_for(case, &server, true, false);
-
-        let error = executor
-            .polish(request(case, 100), CancellationToken::new())
-            .await
-            .unwrap_err();
-
-        assert_eq!(error.error, AiProviderError::Timeout);
-        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        with_frozen_clock(async {
+            let run = executor.polish(request(case, 100), CancellationToken::new());
+            tokio::pin!(run);
+            tokio::select! {
+                biased;
+                result = &mut run => panic!("finished before sending the request: {result:?}"),
+                () = request_seen.wait_until_satisfied() => {}
+            }
+            advance(Duration::from_millis(101)).await;
+            assert_eq!(run.await.unwrap_err().error, AiProviderError::Timeout);
+        })
+        .await;
     }
 
     async fn mount_sequence(

@@ -237,14 +237,20 @@ impl Workers {
         state.active != 0
     }
     fn shutdown(&self, budget: Duration) -> bool {
-        let deadline = Instant::now() + budget;
+        self.shutdown_with_clock(budget, Instant::now)
+    }
+    fn shutdown_with_clock(&self, budget: Duration, mut now: impl FnMut() -> Instant) -> bool {
+        let deadline = now() + budget;
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.stopping = true;
         self.changed.notify_all();
         while state.active != 0 {
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            let Some(remaining) = deadline.checked_duration_since(now()) else {
                 return false;
             };
+            if remaining.is_zero() {
+                return false;
+            }
             let (next, _) = self
                 .changed
                 .wait_timeout(state, remaining)
@@ -623,8 +629,10 @@ mod tests {
         // The lease is never released here, so returning at all proves the
         // budget, not the lease, ended the wait; it must not end before it.
         let start = Instant::now();
-        assert!(!workers.shutdown(Duration::from_millis(20)));
-        assert!(start.elapsed() >= Duration::from_millis(20));
+        let budget = Duration::from_millis(20);
+        let mut ticks = [start, start + budget].into_iter();
+        assert!(!workers.shutdown_with_clock(budget, || ticks.next().unwrap()));
+        assert!(ticks.next().is_none());
         assert!(workers.stopping());
         assert!(workers.enter().is_none());
         assert_eq!(workers.state.lock().unwrap().active, 1);

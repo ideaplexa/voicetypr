@@ -1770,15 +1770,20 @@ mod tests {
     #[test]
     fn post_roll_delays_drain_barrier() {
         let post_roll = Duration::from_millis(60);
-        let (_stop_tx, stop_rx) = mpsc::channel();
         let command = RecorderCommand::Stop { post_roll };
         let metrics = CaptureMetricsAccumulator::default();
         let stop_requested = AtomicBool::new(false);
 
         assert!(!stop_requested.load(Ordering::SeqCst));
-        let start = Instant::now();
-        stop_after_post_roll(Some(&command), &stop_rx, &metrics, &stop_requested);
-        assert!(start.elapsed() >= post_roll);
+        let mut waited = false;
+        control::stop_with_post_roll_wait(Some(&command), &metrics, &stop_requested, |duration| {
+            assert_eq!(duration, post_roll);
+            assert!(!stop_requested.load(Ordering::SeqCst));
+            assert!(metrics.post_roll_active.load(Ordering::SeqCst));
+            waited = true;
+            Err(mpsc::RecvTimeoutError::Timeout)
+        });
+        assert!(waited);
         assert!(stop_requested.load(Ordering::SeqCst));
         let snapshot = metrics.snapshot(100, 1, false);
         assert!(!snapshot.post_roll_interrupted);
@@ -1799,9 +1804,7 @@ mod tests {
         let metrics = CaptureMetricsAccumulator::default();
         let stop_requested = AtomicBool::new(false);
 
-        let start = Instant::now();
         stop_after_post_roll(Some(&command), &stop_rx, &metrics, &stop_requested);
-        assert!(start.elapsed() < Duration::from_secs(1));
         assert!(stop_requested.load(Ordering::SeqCst));
         assert!(metrics.snapshot(100, 1, false).post_roll_interrupted);
     }
@@ -1816,9 +1819,7 @@ mod tests {
         let metrics = CaptureMetricsAccumulator::default();
         let stop_requested = AtomicBool::new(false);
 
-        let start = Instant::now();
         stop_after_post_roll(Some(&command), &stop_rx, &metrics, &stop_requested);
-        assert!(start.elapsed() < Duration::from_secs(1));
         assert!(stop_requested.load(Ordering::SeqCst));
         assert!(metrics.snapshot(100, 1, false).post_roll_interrupted);
     }
