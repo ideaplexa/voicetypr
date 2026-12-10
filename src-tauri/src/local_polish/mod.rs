@@ -5,6 +5,9 @@ use tokio::sync::{watch, Mutex};
 use tokio_util::sync::CancellationToken;
 
 pub mod delivery;
+pub(crate) mod labs;
+#[cfg(test)]
+mod labs_tests;
 mod server;
 #[cfg(test)]
 mod tests;
@@ -23,6 +26,8 @@ pub enum LocalPolishError {
     Obsolete,
     #[error("Local Polish helper could not start")]
     Start,
+    #[error("Local Polish helper disconnected")]
+    Transport,
     #[error("Local Polish timed out")]
     Timeout,
     #[error("Local Polish input exceeds the helper limit")]
@@ -49,6 +54,24 @@ fn platform_supported() -> bool {
     false
 }
 
+fn packaged_helper() -> Result<PathBuf, Error> {
+    if !platform_supported() {
+        return Err(Error::Unsupported);
+    }
+    let exe = std::env::current_exe().map_err(|_| Error::Start)?;
+    let directory = exe.parent().ok_or(Error::Start)?;
+    let name = if cfg!(target_os = "windows") {
+        "local-polish-sidecar.exe"
+    } else {
+        "local-polish-sidecar"
+    };
+    let helper = directory.join(name);
+    if !helper.is_file() {
+        return Err(Error::Unsupported);
+    }
+    Ok(helper)
+}
+
 #[derive(Clone)]
 pub struct LocalPolishWorker(Arc<Inner>);
 
@@ -71,21 +94,7 @@ struct Idle {
 
 impl LocalPolishWorker {
     pub fn new(verified_model: PathBuf) -> Result<Self, LocalPolishError> {
-        if !platform_supported() {
-            return Err(Error::Unsupported);
-        }
-        let exe = std::env::current_exe().map_err(|_| Error::Start)?;
-        let directory = exe.parent().ok_or(Error::Start)?;
-        let name = if cfg!(target_os = "windows") {
-            "local-polish-sidecar.exe"
-        } else {
-            "local-polish-sidecar"
-        };
-        let helper = directory.join(name);
-        if !helper.is_file() {
-            return Err(Error::Unsupported);
-        }
-        Ok(Self::at(helper, verified_model, true))
+        Ok(Self::at(packaged_helper()?, verified_model, true))
     }
 
     fn at(helper: PathBuf, model: PathBuf, supported: bool) -> Self {

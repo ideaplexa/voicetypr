@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::sync::{watch, Mutex as AsyncMutex, RwLock, RwLockReadGuard};
+use tokio::sync::{watch, Mutex as AsyncMutex, OwnedRwLockReadGuard, RwLock};
 
 const MODEL: &str = "lfm25-350m-r3-q8";
 const DIRECTORY: &str = "local-polish";
@@ -193,17 +193,26 @@ pub struct LocalPolishDelivery {
     admission: Mutex<Admission>,
     operations: AsyncMutex<()>,
     publication: AsyncMutex<()>,
-    installed: RwLock<()>,
+    installed: Arc<RwLock<()>>,
+    worker: Option<Arc<super::labs::Worker>>,
 }
 
-pub struct VerifiedModel<'a> {
+pub struct VerifiedModel {
     path: PathBuf,
-    _lease: RwLockReadGuard<'a, ()>,
+    _lease: OwnedRwLockReadGuard<()>,
 }
 
-impl VerifiedModel<'_> {
+impl VerifiedModel {
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture(path: PathBuf, lease: OwnedRwLockReadGuard<()>) -> Self {
+        Self {
+            path,
+            _lease: lease,
+        }
     }
 }
 
@@ -233,6 +242,19 @@ impl Drop for Pending {
 }
 
 impl LocalPolishDelivery {
+    #[cfg(test)]
+    pub(super) async fn fixture_lease(&self) -> VerifiedModel {
+        VerifiedModel::fixture(
+            self.destination().join(WEIGHTS),
+            self.installed.clone().read_owned().await,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture_can_write(&self) -> bool {
+        self.installed.try_write().is_ok()
+    }
+
     pub fn new(app_local_data: &Path) -> Result<Self, Error> {
         Self::from_manifest(app_local_data, RELEASE)
     }
@@ -261,8 +283,21 @@ impl LocalPolishDelivery {
             }),
             operations: AsyncMutex::new(()),
             publication: AsyncMutex::new(()),
-            installed: RwLock::new(()),
+            installed: Arc::new(RwLock::new(())),
+            worker: None,
         })
+    }
+
+    pub(super) fn with_worker(mut self, worker: Arc<super::labs::Worker>) -> Self {
+        self.worker = Some(worker);
+        self
+    }
+
+    async fn pause_worker(&self) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        match &self.worker {
+            Some(worker) => Some(worker.pause().await),
+            None => None,
+        }
     }
 
     pub fn subscribe(&self) -> watch::Receiver<DeliveryState> {
@@ -340,6 +375,7 @@ impl LocalPolishDelivery {
     }
 
     async fn install_transaction(&self, cancel: &Arc<AtomicBool>) -> Result<(), Error> {
+        let _pause = self.pause_worker().await;
         if cancel.load(Ordering::SeqCst) {
             self.publish_state(DeliveryState::Cancelled);
             return Err(Error::Cancelled);
@@ -389,11 +425,19 @@ impl LocalPolishDelivery {
         }
     }
 
-    pub async fn verify_for_use(&self) -> Result<VerifiedModel<'_>, Error> {
+    pub(crate) fn prompt_digest(&self) -> &'static str {
+        self.manifest.prompt_sha256
+    }
+
+    pub async fn verify_for_use(&self) -> Result<VerifiedModel, Error> {
         if !self.admission.lock().unwrap().enabled {
             return Err(Error::Unavailable);
         }
-        let lease = self.installed.try_read().map_err(|_| Error::Busy)?;
+        let lease = self
+            .installed
+            .clone()
+            .try_read_owned()
+            .map_err(|_| Error::Busy)?;
         let directory = self.destination();
         if !tokio::fs::try_exists(&directory)
             .await
@@ -418,7 +462,20 @@ impl LocalPolishDelivery {
         })
     }
 
-    pub async fn recover(&self) -> Result<(), Error> {
+    pub async fn recover(self: &Arc<Self>) -> Result<(), Error> {
+        if self.worker.is_none() {
+            return self.recover_inner().await;
+        }
+        let delivery = self.clone();
+        tokio::spawn(async move {
+            let _pause = delivery.pause_worker().await;
+            delivery.recover_inner().await
+        })
+        .await
+        .map_err(|_| Error::Corrupt)?
+    }
+
+    async fn recover_inner(&self) -> Result<(), Error> {
         let _owned = self.installed.try_write().map_err(|_| Error::Busy)?;
         if tokio::fs::try_exists(&self.root)
             .await
@@ -433,7 +490,20 @@ impl LocalPolishDelivery {
         Ok(())
     }
 
-    pub async fn remove(&self) -> Result<(), Error> {
+    pub async fn remove(self: &Arc<Self>) -> Result<(), Error> {
+        if self.worker.is_none() {
+            return self.remove_inner().await;
+        }
+        let delivery = self.clone();
+        tokio::spawn(async move {
+            let _pause = delivery.pause_worker().await;
+            delivery.remove_inner().await
+        })
+        .await
+        .map_err(|_| Error::Delete)?
+    }
+
+    async fn remove_inner(&self) -> Result<(), Error> {
         let _owned = self.installed.try_write().map_err(|_| Error::Busy)?;
         let files = self.manifest.files();
         let manifest = self.manifest.transaction(&files);

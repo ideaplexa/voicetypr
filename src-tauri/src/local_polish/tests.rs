@@ -7,13 +7,13 @@ use tokio::process::{Child, Command};
 use wiremock::matchers::{body_json, header, method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
-const KEY: &str = "fixture-loopback-token";
+pub(super) const KEY: &str = "fixture-loopback-token";
 
 fn worker(supported: bool) -> LocalPolishWorker {
     LocalPolishWorker::at("does-not-exist".into(), "unused".into(), supported)
 }
 
-fn owned_process() -> Child {
+pub(super) fn owned_process() -> Child {
     #[cfg(target_os = "windows")]
     let mut child = {
         let exe = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/ping.exe");
@@ -50,7 +50,7 @@ async fn park(worker: &LocalPolishWorker, mock: &MockServer) -> u32 {
 }
 
 #[cfg(unix)]
-fn assert_reaped(pid: u32) {
+pub(super) fn assert_reaped(pid: u32) {
     assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
     assert_eq!(
         std::io::Error::last_os_error().raw_os_error(),
@@ -59,7 +59,7 @@ fn assert_reaped(pid: u32) {
 }
 
 #[cfg(windows)]
-fn assert_reaped(pid: u32) {
+pub(super) fn assert_reaped(pid: u32) {
     let output = std::process::Command::new(
         PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/tasklist.exe"),
     )
@@ -70,7 +70,7 @@ fn assert_reaped(pid: u32) {
     assert!(!String::from_utf8_lossy(&output.stdout).contains(&format!("\",\"{pid}\",\"")));
 }
 
-async fn protocol(mock: &MockServer, final_reply: ResponseTemplate) {
+pub(super) async fn protocol(mock: &MockServer, final_reply: ResponseTemplate) {
     Mock::given(method("POST"))
         .and(path("/apply-template"))
         .and(header("authorization", format!("Bearer {KEY}")))

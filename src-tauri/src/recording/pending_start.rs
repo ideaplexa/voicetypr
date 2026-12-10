@@ -356,7 +356,12 @@ impl StartRequest<'_> {
             // Only this owned request replaces the mic's cancellation; the
             // take's record keeps its own token from here on.
             state.begin_take_cancellation(generation);
-            super::queue::claim(&state, generation, state.cancellation_for(generation));
+            super::queue::claim(
+                &state,
+                generation,
+                state.cancellation_for(generation),
+                source,
+            );
             audio::clear_pending_stop_after_start(&state);
             let interrupt = state.capture_interrupts.begin(generation);
             // Native hint capture is dispatched after the early island is scheduled.

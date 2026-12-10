@@ -111,6 +111,7 @@ pub(crate) struct Record {
     phase: Phase,
     cancelled: bool,
     cancellation: Option<CancellationToken>,
+    start_source: Option<super::start_source::StartSource>,
     pub(crate) polish: Option<PolishLifecycle>,
     pub(crate) context: Option<Session>,
     hint: Option<ContextHint>,
@@ -166,10 +167,17 @@ impl Queue {
         dropped
     }
 
-    fn claim(&mut self, generation: u64, owner: u64, cancellation: CancellationToken) {
+    fn claim(
+        &mut self,
+        generation: u64,
+        owner: u64,
+        cancellation: CancellationToken,
+        source: super::start_source::StartSource,
+    ) {
         if let Some(record) = self.takes.get_mut(&generation) {
             record.owner = owner;
             record.cancellation = Some(cancellation);
+            record.start_source = Some(source);
         }
     }
 
@@ -435,8 +443,19 @@ pub(crate) fn begin(generation: u64) {
 }
 
 /// The start that published this take owns it and its cancellation.
-pub(crate) fn claim(state: &AppState, generation: u64, cancellation: CancellationToken) {
-    queue().claim(generation, state.take_owner, cancellation);
+pub(crate) fn claim(
+    state: &AppState,
+    generation: u64,
+    cancellation: CancellationToken,
+    source: super::start_source::StartSource,
+) {
+    queue().claim(generation, state.take_owner, cancellation, source);
+}
+
+pub(crate) fn desktop_dictation(generation: u64) -> bool {
+    with_record(generation, |record| record.start_source)
+        .flatten()
+        .is_some_and(|source| source != super::start_source::StartSource::Cli)
 }
 
 /// Work on a take's own record, never under another lock of this module.

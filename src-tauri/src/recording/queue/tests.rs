@@ -260,7 +260,13 @@ async fn an_older_takes_cancellation_is_never_a_newer_takes() {
     let (older, _older_ticket) = stopped_take(&app);
     let newer = begin_recording_generation();
     state.begin_take_cancellation(newer);
-    claim(&state, newer, state.cancellation_for(newer));
+    claim(
+        &state,
+        newer,
+        state.cancellation_for(newer),
+        crate::recording::start_source::StartSource::Cli,
+    );
+    assert!(!desktop_dictation(newer));
     // The newer take on the mic is cancelled: the older take still lands.
     state.request_cancellation();
     assert!(state.is_take_cancelled(newer));
@@ -269,7 +275,13 @@ async fn an_older_takes_cancellation_is_never_a_newer_takes() {
     // The older take is cancelled from its row: the newer take is untouched.
     let fresh = begin_recording_generation();
     state.begin_take_cancellation(fresh);
-    claim(&state, fresh, state.cancellation_for(fresh));
+    claim(
+        &state,
+        fresh,
+        state.cancellation_for(fresh),
+        crate::recording::start_source::StartSource::Hotkey,
+    );
+    assert!(desktop_dictation(fresh));
     assert!(cancel(app.handle(), older));
     assert!(state.is_take_cancelled(older));
     assert!(!state.is_take_cancelled(fresh));

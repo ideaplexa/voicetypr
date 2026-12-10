@@ -100,7 +100,7 @@ jobs:
         run: pnpm build
 
       - name: Build and verify pinned Local Polish sidecar
-        run: node sidecar/local-polish/build.mjs
+        uses: ./.github/actions/local-polish
 
       - name: Rust tests
         run: cd src-tauri && cargo test --workspace
@@ -187,7 +187,7 @@ jobs:
       - name: Build and verify pinned Local Polish sidecar
         env:
           LOCAL_POLISH_SCRATCH: D:\b\local-polish
-        run: node sidecar/local-polish/build.mjs
+        uses: ./.github/actions/local-polish
 
       - name: Build Whisper Vulkan sidecar
         shell: pwsh

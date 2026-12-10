@@ -24,13 +24,46 @@ const IM_END: u32 = 7;
 const ALIAS: &str = "r3";
 
 pub(super) struct Server {
-    child: Child,
+    child: OwnedChild,
     key: String,
     key_file: Option<NamedTempFile>,
     client: Client,
     endpoint: Option<SocketAddrV4>,
     stderr: Option<ChildStderr>,
     drain: Option<JoinHandle<()>>,
+}
+
+enum OwnedChild {
+    #[cfg(any(not(target_os = "windows"), test))]
+    Direct(Child),
+    #[cfg(target_os = "windows")]
+    Job(command_group::AsyncGroupChild),
+}
+
+impl OwnedChild {
+    fn spawn(command: &mut Command) -> std::io::Result<Self> {
+        #[cfg(target_os = "windows")]
+        {
+            use command_group::AsyncCommandGroup;
+            command
+                .group()
+                .kill_on_drop(true)
+                .creation_flags(0x0800_0000)
+                .spawn()
+                .map(Self::Job)
+        }
+        #[cfg(not(target_os = "windows"))]
+        command.spawn().map(Self::Direct)
+    }
+
+    fn inner(&mut self) -> &mut Child {
+        match self {
+            #[cfg(any(not(target_os = "windows"), test))]
+            Self::Direct(child) => child,
+            #[cfg(target_os = "windows")]
+            Self::Job(child) => child.inner(),
+        }
+    }
 }
 
 fn client() -> Result<Client, Error> {
@@ -74,7 +107,11 @@ pub(super) fn command(helper: &Path, model: &Path, key_file: &Path) -> Command {
         } else {
             "0"
         })
-        .stdin(Stdio::null())
+        .stdin(if cfg!(target_os = "macos") {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -86,7 +123,6 @@ pub(super) fn command(helper: &Path, model: &Path, key_file: &Path) -> Command {
         if let Some(root) = std::env::var_os("SystemRoot") {
             command.env("SystemRoot", root);
         }
-        command.creation_flags(0x0800_0000);
     }
     command
 }
@@ -105,7 +141,7 @@ impl Server {
     #[cfg(test)]
     pub(super) fn test_server(child: Child, endpoint: SocketAddrV4, key: String) -> Self {
         Self {
-            child,
+            child: OwnedChild::Direct(child),
             key,
             key_file: None,
             client: client().unwrap(),
@@ -122,10 +158,11 @@ impl Server {
         let key = hex::encode(bytes);
         let mut key_file = NamedTempFile::new().map_err(|_| Error::Start)?;
         writeln!(&mut key_file, "{key}").map_err(|_| Error::Start)?;
-        let mut child = command(helper, model, key_file.path())
-            .spawn()
-            .map_err(|_| Error::Start)?;
-        let stderr = child.stderr.take();
+        let mut command = command(helper, model, key_file.path());
+        #[cfg(target_os = "macos")]
+        command.env("VOICETYPR_LOCAL_POLISH_PARENT_PIPE", "1");
+        let mut child = OwnedChild::spawn(&mut command).map_err(|_| Error::Start)?;
+        let stderr = child.inner().stderr.take();
         Ok(Self {
             child,
             key,
@@ -191,7 +228,7 @@ impl Server {
             .json(&body)
             .send()
             .await
-            .map_err(|_| Error::Response)?;
+            .map_err(|_| Error::Transport)?;
         if !response.status().is_success()
             || response
                 .content_length()
@@ -200,7 +237,7 @@ impl Server {
             return Err(Error::Response);
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| Error::Response)? {
+        while let Some(chunk) = response.chunk().await.map_err(|_| Error::Transport)? {
             if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
                 return Err(Error::Response);
             }
@@ -269,8 +306,21 @@ impl Server {
     }
 
     pub(super) async fn reap(mut self) {
-        let _ = self.child.start_kill();
-        let _ = tokio::time::timeout(Duration::from_secs(2), self.child.wait()).await;
+        let child = self.child.inner();
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+    }
+
+    pub(super) fn exited(&mut self) -> bool {
+        self.child
+            .inner()
+            .try_wait()
+            .is_ok_and(|status| status.is_some())
+    }
+
+    #[cfg(test)]
+    pub(super) fn pid(&mut self) -> Option<u32> {
+        self.child.inner().id()
     }
 }
 

@@ -958,6 +958,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
             // Initialize unified application state
             app.manage(AppState::new());
+            if release_channel::IS_PRERELEASE_BUILD {
+                if let Ok(dir) = app.path().app_local_data_dir() {
+                    if let Ok(labs) = local_polish::labs::Labs::new(&dir) {
+                        app.manage(labs);
+                    }
+                }
+            }
             app.manage(crate::pill::hit_test::PointerState::default());
             app.manage(crate::pill::icons::IconCache::default());
             app.manage(crate::commands::history_index::HistoryIndex::default());
@@ -1592,6 +1599,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     relaunch: Box::new(move || audio::vad_shadow::launch_replacement(&env)),
                 });
                 let mut vad_quit = audio::vad_shadow::begin_shutdown();
+                let local_polish = app_handle.try_state::<local_polish::labs::Labs>();
+                if let Some(local_polish) = &local_polish { local_polish.close(); }
                 // No hook restart during teardown. Lock-free; the engine itself
                 // is not stopped here (it never was): process exit ends its threads.
                 app_handle
@@ -1611,6 +1620,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         .try_state::<AsyncMutex<crate::remote::lifecycle::RemoteServerManager>>()
                     {
                         remote.lock().await.stop().await;
+                    }
+                    if let Some(local_polish) = local_polish {
+                        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), local_polish.reap_on_exit()).await;
                     }
                 });
                 audio::vad_shadow::restore_media_once();

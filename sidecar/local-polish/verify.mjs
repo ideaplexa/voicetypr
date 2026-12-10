@@ -42,6 +42,16 @@ export function verify(binary, build) {
     assert.notEqual(probe.status, 0, 'Missing model unexpectedly loaded');
     assert.match(probe.stderr, /failed to load model/, 'Runtime argv did not reach model loading');
     assert.doesNotMatch(probe.stderr, /invalid argument|unknown argument|unrecognized option/i);
+    if (!windows) {
+      const fifo = join(scratch, 'blocked-key');
+      output('mkfifo', [fifo]);
+      const orphan = spawnSync(binary, ['--api-key-file', fifo], {
+        env: { VOICETYPR_LOCAL_POLISH_PARENT_PIPE: '1' },
+        stdio: ['ignore', 'ignore', 'pipe'], timeout: 5000,
+      });
+      assert.ifError(orphan.error);
+      assert.equal(orphan.status, 0, 'Parent pipe EOF did not stop the blocked helper');
+    }
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

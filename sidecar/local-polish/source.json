@@ -2,5 +2,6 @@
   "repository": "https://github.com/ggml-org/llama.cpp.git",
   "tag": "b12359",
   "commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
+  "archiveSha256": "ae8556670b17c25931cd39eb7c95617650eaf6091bbcff206750583ddde1acb4",
   "buildNumber": 12359
 }

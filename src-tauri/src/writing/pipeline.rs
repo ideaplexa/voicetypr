@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use active_win_pos_rs::get_active_window;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use tauri_plugin_store::StoreExt;
 
 use crate::ai::error::{persisted_message, AiProviderError};
@@ -12,7 +12,7 @@ use crate::commands::settings::{
     FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT,
 };
 use crate::recording::take::TakeId;
-use crate::transcription::TranscriptionResult;
+use crate::transcription::{TranscriptionResult, TranscriptionTask};
 use crate::whisper::languages::is_language_supported;
 
 use super::{
@@ -456,6 +456,7 @@ struct SmartFormattingRequest<'a> {
     config: &'a EffectiveConfig,
     settings: &'a WritingSettings,
     needs_output_language_transform: bool,
+    local_polish: bool,
     applied_operations: &'a mut Vec<AppliedWritingOperation>,
     warnings: &'a mut Vec<WritingWarning>,
 }
@@ -469,6 +470,63 @@ struct SmartFormattingOutcome {
 }
 
 async fn run_smart_formatting(
+    request: SmartFormattingRequest<'_>,
+) -> Result<(String, u64, AiExecutionMetadata), crate::commands::ai::AiPolishAttemptError> {
+    crate::local_polish::labs::dispatch(
+        request.local_polish,
+        request,
+        run_local_polish,
+        run_configured_polish,
+    )
+    .await
+}
+
+async fn run_local_polish(
+    request: SmartFormattingRequest<'_>,
+) -> Result<(String, u64, AiExecutionMetadata), crate::commands::ai::AiPolishAttemptError> {
+    use crate::local_polish::labs;
+    let cancel = crate::commands::ai_lifecycle::polish_cancellation();
+    let attempt = if let Some(labs) = request.app.try_state::<labs::Labs>() {
+        labs.attempt(&request.app, request.text, &cancel).await
+    } else {
+        labs::complete_once(request.text, &cancel, |_, _| async {
+            Err(labs::Reason::Corrupt)
+        })
+        .await
+    };
+    let provider_id = "local-polish".to_string();
+    let model_id = "lfm25-350m-r3-q8".to_string();
+    let added_ms = attempt.added_ms;
+    let enhanced = attempt
+        .report(|counter| log::info!("{counter}"))
+        .map_err(|reason| crate::commands::ai::AiPolishAttemptError {
+            error: match reason {
+                labs::Reason::Guard(reason) => AiProviderError::OutputGuard(reason),
+                labs::Reason::Timeout | labs::Reason::Warming => AiProviderError::Timeout,
+                labs::Reason::Denied => AiProviderError::Canceled,
+                labs::Reason::Unsupported => AiProviderError::UnsupportedProvider,
+                _ => AiProviderError::BadResponse,
+            },
+            provider_id: provider_id.clone(),
+            model_id: model_id.clone(),
+        })?;
+    if enhanced != request.text {
+        request.applied_operations.push(AppliedWritingOperation {
+            kind: WritingOperationKind::AiCleanup,
+            detail: String::new(),
+        });
+    }
+    Ok((
+        enhanced,
+        added_ms,
+        AiExecutionMetadata {
+            provider_id,
+            model_id,
+        },
+    ))
+}
+
+async fn run_configured_polish(
     request: SmartFormattingRequest<'_>,
 ) -> Result<(String, u64, AiExecutionMetadata), crate::commands::ai::AiPolishAttemptError> {
     let options = crate::ai::EnhancementOptions {
@@ -656,16 +714,25 @@ pub async fn process_transcription(
     app: AppHandle,
     transcription: TranscriptionResult,
 ) -> Result<WritingResult, WritingError> {
-    process_transcription_at(app, transcription, 0).await
+    process_transcription_with_options(app, transcription, 0, None, false, false).await
 }
 
 pub async fn process_transcription_at(
     app: AppHandle,
     transcription: TranscriptionResult,
     generation: u64,
+    desktop_dictation: bool,
 ) -> Result<WritingResult, WritingError> {
     let take = (generation != 0).then(|| TakeId::new(generation));
-    process_transcription_with_options(app, transcription, generation, take, false).await
+    process_transcription_with_options(
+        app,
+        transcription,
+        generation,
+        take,
+        false,
+        desktop_dictation,
+    )
+    .await
 }
 
 /// A file job. Only a kept retry is a take; any other upload never reads a
@@ -676,7 +743,7 @@ pub(crate) async fn process_upload_transcription_at(
     generation: u64,
     take: Option<TakeId>,
 ) -> Result<WritingResult, WritingError> {
-    process_transcription_with_options(app, transcription, generation, take, false).await
+    process_transcription_with_options(app, transcription, generation, take, false, false).await
 }
 
 pub(crate) async fn process_diarized_transcription_at(
@@ -685,7 +752,7 @@ pub(crate) async fn process_diarized_transcription_at(
     generation: u64,
     take: Option<TakeId>,
 ) -> Result<WritingResult, WritingError> {
-    process_transcription_with_options(app, transcription, generation, take, true).await
+    process_transcription_with_options(app, transcription, generation, take, true, false).await
 }
 
 async fn process_transcription_with_options(
@@ -694,10 +761,12 @@ async fn process_transcription_with_options(
     generation: u64,
     take: Option<TakeId>,
     preserve_speakers: bool,
+    desktop_dictation: bool,
 ) -> Result<WritingResult, WritingError> {
     let settings = load_writing_settings(&app).map_err(WritingError::Config)?;
     let inputs = read_pipeline_config_inputs(&app).map_err(WritingError::Config)?;
     let ai_enabled = inputs.ai_state.stored_ai_enabled || inputs.ai_state.builtin_polish;
+    let task_translates = transcription.task == TranscriptionTask::TranslateToEnglish;
     let (mut active_app, pipeline_config) =
         app_and_config(take, capture_active_app_context, &settings, inputs);
     // Stamp resolved category for transparency (history badge).
@@ -820,6 +889,20 @@ async fn process_transcription_with_options(
     }
 
     let should_run_ai = can_run_ai_formatting && !library_result.literal_locked;
+    let local_polish = should_run_ai
+        && crate::local_polish::labs::local_selected(crate::local_polish::labs::Selection {
+            flag: crate::local_polish::labs::flag_on(&app),
+            beta: crate::release_channel::IS_PRERELEASE_BUILD,
+            desktop: desktop_dictation
+                && take.is_some()
+                && transcription.source
+                    == crate::transcription::TranscriptionSource::DesktopRecording,
+            byok: ai_enabled && !pipeline_config.builtin_polish,
+            builtin: pipeline_config.builtin_polish,
+            preset: pipeline_config.preset,
+            translate: task_translates || needs_output_language_transform,
+            keep_words: crate::ai::keep_words::read(&app),
+        });
 
     let mut ai_error = None;
     let mut ai_polish_failed = false;
@@ -848,6 +931,7 @@ async fn process_transcription_with_options(
             config: &pipeline_config,
             settings: &settings,
             needs_output_language_transform,
+            local_polish,
             applied_operations: &mut applied_operations,
             warnings: &mut warnings,
         })
@@ -878,8 +962,11 @@ async fn process_transcription_with_options(
         };
         let ai_failed = outcome.error.is_some();
         ai_polish_failed = ai_failed;
-        ai_error =
-            reported_polish_error(outcome.error, pipeline_config.builtin_polish, &mut warnings);
+        ai_error = reported_polish_error(
+            outcome.error,
+            pipeline_config.builtin_polish && !local_polish,
+            &mut warnings,
+        );
         ai_polish_ms = outcome.duration_ms.or(Some(attempted_ai_polish_ms));
         ai_execution = outcome.execution;
         if let Some(duration_ms) = ai_polish_ms {

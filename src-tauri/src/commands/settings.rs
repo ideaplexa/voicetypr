@@ -115,6 +115,8 @@ pub struct Settings {
     /// the first run decides, which counts as off.
     #[serde(default)]
     pub builtin_polish_enabled: Option<bool>,
+    #[serde(default)]
+    pub labs_local_polish_enabled: Option<bool>,
     // Settings disclosure mode. Post-cutover this is always "recommended".
     #[serde(default = "default_settings_mode")]
     pub settings_mode: String,
@@ -207,6 +209,7 @@ impl Default for Settings {
             polish_keep_words: false,
             polish_context_enabled: true,
             builtin_polish_enabled: None,
+            labs_local_polish_enabled: None,
             settings_mode: default_settings_mode(),
             transcription_cleanup_days: None, // None means keep forever
             pill_position: None,              // No saved position initially
@@ -527,6 +530,9 @@ pub async fn get_settings(app: AppHandle) -> Result<Settings, String> {
         polish_context_enabled: settings_store::load_polish_context(&store),
         builtin_polish_enabled: store
             .get(crate::ai::builtin::SETTING_KEY)
+            .and_then(|value| value.as_bool()),
+        labs_local_polish_enabled: store
+            .get(crate::local_polish::labs::FLAG)
             .and_then(|value| value.as_bool()),
         hotkey: store
             .get("hotkey")
@@ -1146,6 +1152,7 @@ async fn save_settings_with(
                         store.set(crate::ai::builtin::SETTING_KEY, json!(enabled));
                     }
                 }
+                crate::local_polish::labs::save_flag(store, settings.labs_local_polish_enabled);
                 store.set("whisper_speed_mode", json!(settings.whisper_speed_mode));
                 store.set("transcription_mode", json!(&normalized_transcription_mode));
                 store.set(
@@ -1220,6 +1227,7 @@ async fn save_settings_with(
         return committed.map_or(Ok(false), |result| result.map(|_| false));
     }
     crate::commands::ai_lifecycle::invalidate();
+    crate::local_polish::labs::sync_admission(&app);
     // The save is committed: a switch it made is remembered for Undo, any other
     // model change makes the last one stale, and a new language alone voids it too.
     if old_model != settings.current_model || old_engine != settings.current_model_engine {

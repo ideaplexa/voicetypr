@@ -302,7 +302,8 @@ async fn recovery_keeps_previous_model_after_interrupted_revision_upgrade() {
         .unwrap();
     let mut newer = manifest(&server.uri());
     newer["artifact_revision"] = json!("0".repeat(40));
-    let updater = LocalPolishDelivery::from_manifest(root.path(), static_json(newer)).unwrap();
+    let updater =
+        Arc::new(LocalPolishDelivery::from_manifest(root.path(), static_json(newer)).unwrap());
     updater.recover().await.unwrap();
     assert!(original.verify_for_use().await.is_ok());
     assert!(!backup.exists());
