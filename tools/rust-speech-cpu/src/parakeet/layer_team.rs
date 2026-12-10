@@ -825,6 +825,83 @@ mod exact_team_tests {
         }
     }
 
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn fused_affine_ffn_matches_unfused_bits_on_every_arm_tier() {
+        use matmul::affine::{linear_affine_widened, quantize_shared_chunks, AffineWeights};
+        use matmul::Backend;
+        let fast = ops::fast::FastOps::new().unwrap();
+        let hidden = 80;
+        for backend in [Backend::Neon, Backend::NeonDotprod, Backend::NeonI8mm] {
+            if !backend.is_supported() {
+                continue;
+            }
+            let weights = |n, k| {
+                let raw: Vec<_> = (0..n * k).map(|i| (i * 131 + i / k * 5) as u8).collect();
+                let scales: Vec<_> = (0..n).map(|i| (1 + i % 7) as f32 * 0.0007).collect();
+                let zp: Vec<_> = (0..n).map(|i| (i * 19) as u8).collect();
+                AffineWeights::pack_for_backend(&raw, &scales, &zp, k, 128, true, backend).unwrap()
+            };
+            let up = weights(hidden, WIDTH);
+            let down = weights(WIDTH, hidden);
+            let beta = data(WIDTH, 13);
+            for workers in [1, 4] {
+                Pool::new(workers).unwrap().install(|| {
+                    for frames in [1, 6, 13, 19] {
+                        let mut expected = data(frames * WIDTH, 29);
+                        let mut actual = expected.clone();
+                        let gamma = vec![1.5; WIDTH];
+                        let norm = fast
+                            .layer_norm(&expected, WIDTH, &gamma, &beta, 1e-5)
+                            .unwrap();
+                        let (mut h, mut y) =
+                            (vec![0.0; frames * hidden], vec![0.0; frames * WIDTH]);
+                        let project = |input: &[f32], k, w: &AffineWeights, dst: &mut [f32]| {
+                            let packed = quantize_shared_chunks(
+                                input,
+                                frames,
+                                k,
+                                AFFINE_TILE,
+                                backend,
+                                255,
+                                true,
+                            )
+                            .unwrap();
+                            for (a, out) in
+                                packed.iter().zip(dst.chunks_mut(AFFINE_TILE * w.rows()))
+                            {
+                                linear_affine_widened(
+                                    a,
+                                    w,
+                                    0..out.len() / w.rows(),
+                                    None,
+                                    out,
+                                    backend,
+                                )
+                                .unwrap();
+                            }
+                        };
+                        project(&norm, WIDTH, &up, &mut h);
+                        fast.silu_in_place(&mut h);
+                        project(&h, hidden, &down, &mut y);
+                        add_scaled(&mut expected, &y, 0.5).unwrap();
+                        Team::ffn_affine_residual(
+                            &fast,
+                            backend,
+                            (&gamma, &beta),
+                            &mut actual,
+                            &up,
+                            &down,
+                            (255, true),
+                        )
+                        .unwrap();
+                        assert_eq!(bits(&expected), bits(&actual), "{backend:?} {frames}");
+                    }
+                });
+            }
+        }
+    }
+
     fn data(len: usize, seed: u32) -> Vec<f32> {
         let mut state = seed;
         (0..len)
