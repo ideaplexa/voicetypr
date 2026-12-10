@@ -102,6 +102,11 @@ jobs:
       - name: Build and verify pinned Local Polish sidecar
         uses: ./.github/actions/local-polish
 
+      # Before any cargo run: build.rs then finds the sidecar unchanged, so later
+      # cargo steps do not rebuild voicetypr_lib (tauri-build watches its mtime).
+      - name: Build Parakeet sidecar
+        run: bash sidecar/parakeet-swift/build.sh release
+
       - name: Rust tests
         run: cd src-tauri && cargo test --workspace
 
