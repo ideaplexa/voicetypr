@@ -2,7 +2,6 @@
 
 use crate::audio::resampler::resample_to_16khz;
 use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
-use rand::Rng;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -22,6 +21,10 @@ const TRAILING_SILENCE_RMS_THRESHOLD: f32 =
 const MIN_TRAILING_SILENCE_TO_TRIM_WINDOWS: usize = 35; // 700ms
 const RETAIN_TRAILING_CONTEXT_WINDOWS: usize = 15; // keep 300ms after last speech
 const MIN_RETAINED_SAMPLES_AFTER_TRIM: usize = TARGET_RATE as usize / 2; // 0.5s floor
+/// The dither is seeded by the first second of the input at most, so the same
+/// audio always gives the same bytes, and a cut of a take that keeps that
+/// second dithers its samples exactly as the whole take does.
+const DITHER_SEED_SECONDS: usize = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NormalizationMetrics {
@@ -114,6 +117,7 @@ pub fn normalize_to_whisper_wav_with_metrics(
     if samples_f32.is_empty() {
         return Err("WAV contains no samples".to_string());
     }
+    let seed = dither_seed(&samples_f32, sample_rate, channels);
 
     // If multi-channel, compute per-channel RMS and ignore near-silent channels.
     let mono: Vec<f32> = if channels == 1 {
@@ -157,11 +161,9 @@ pub fn normalize_to_whisper_wav_with_metrics(
     };
 
     // Quantize to i16 with TPDF dither
-    let mut rng = rand::thread_rng();
     let mut pcm_i16 = Vec::with_capacity(trimmed.len());
-    for &x in trimmed {
-        // TPDF dither: add two independent uniform(-0.5,0.5) LSBs
-        let dither = (rng.gen::<f32>() - 0.5) + (rng.gen::<f32>() - 0.5);
+    for (index, &x) in trimmed.iter().enumerate() {
+        let dither = tpdf_dither(seed, index as u64);
         let y = (x * i16::MAX as f32 + dither).clamp(i16::MIN as f32, i16::MAX as f32);
         pcm_i16.push(y as i16);
     }
@@ -190,6 +192,34 @@ pub fn normalize_to_whisper_wav_with_metrics(
         path: out_path,
         metrics,
     })
+}
+
+/// A seed taken from the take's own first second of samples, never from time
+/// or an RNG, so a final is repeatable for the same audio.
+fn dither_seed(samples: &[f32], sample_rate: u32, channels: u16) -> u64 {
+    let seed_len = (sample_rate as usize)
+        .saturating_mul(usize::from(channels))
+        .saturating_mul(DITHER_SEED_SECONDS)
+        .min(samples.len());
+    samples[..seed_len]
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325, |hash: u64, sample| {
+            (hash ^ u64::from(sample.to_bits())).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+}
+
+/// TPDF dither for output sample `index`: two independent uniform(-0.5, 0.5)
+/// LSBs, the same distribution as before, drawn from a counter-based generator
+/// (SplitMix64) so sample `index` gets the same value whatever the take's length.
+pub(super) fn tpdf_dither(seed: u64, index: u64) -> f32 {
+    const UNIT: f32 = 1.0 / (1u32 << 24) as f32;
+    let mut z = seed.wrapping_add(index.wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    let first = (z >> 40) as f32 * UNIT;
+    let second = ((z >> 16) & 0x00ff_ffff) as f32 * UNIT;
+    (first - 0.5) + (second - 0.5)
 }
 
 pub(crate) fn peak_normalization_gain(peak: f32, speech_like: bool) -> f32 {
