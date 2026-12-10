@@ -262,6 +262,11 @@ fn conv2d_packed(
     output: Shape2d,
     result: &mut [f32],
 ) -> Result<(), Error> {
+    #[cfg(target_arch = "x86_64")]
+    if output.channels.is_multiple_of(CONV_LANES) && std::is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 is present and the channel count is a whole number of blocks.
+        return unsafe { conv2d_packed_avx2(input, shape, weights, bias, config, output, result) };
+    }
     let out_channels = output.channels;
     let taps = config.kernel[0] * config.kernel[1] * shape.channels;
     let mut packed = zeros(weights.len())?;
@@ -392,6 +397,12 @@ fn depthwise_conv2d_validated(
     output: Shape2d,
     result: &mut [f32],
 ) {
+    #[cfg(target_arch = "x86_64")]
+    if shape.channels.is_multiple_of(CONV_LANES) && std::is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 is present and the channel count is a whole number of blocks.
+        unsafe { depthwise_conv2d_avx2(input, shape, weights, bias, config, output, result) };
+        return;
+    }
     for ot in 0..output.time {
         for of in 0..output.frequency {
             let start = (ot * output.frequency + of) * shape.channels;
@@ -424,6 +435,161 @@ fn depthwise_conv2d_validated(
                     for ((dst, &src), &weight) in dst.iter_mut().zip(src).zip(kernel) {
                         *dst += src * weight;
                     }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+const CONV_LANES: usize = 64;
+
+#[cfg(target_arch = "x86_64")]
+fn conv_taps(
+    ot: usize,
+    of: usize,
+    shape: Shape2d,
+    config: Conv2d,
+    mut tap: impl FnMut(usize, usize),
+) {
+    for kt in 0..config.kernel[0] {
+        let Some(it) = coordinate(ot, config.stride[0], kt, config.padding[0][0], shape.time)
+        else {
+            continue;
+        };
+        for kf in 0..config.kernel[1] {
+            let Some(in_f) = coordinate(
+                of,
+                config.stride[1],
+                kf,
+                config.padding[1][0],
+                shape.frequency,
+            ) else {
+                continue;
+            };
+            tap(it * shape.frequency + in_f, kt * config.kernel[1] + kf);
+        }
+    }
+}
+
+// Each output lane starts from its bias and adds the separately rounded
+// products in tap order with mul then add, never FMA, so every lane matches
+// the scalar loop bit for bit. The accumulators stay in registers across taps.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn conv2d_packed_avx2(
+    input: &[f32],
+    shape: Shape2d,
+    weights: &[f32],
+    bias: Option<&[f32]>,
+    config: Conv2d,
+    output: Shape2d,
+    result: &mut [f32],
+) -> Result<(), Error> {
+    use std::arch::x86_64::*;
+    let out_channels = output.channels;
+    let taps = config.kernel[0] * config.kernel[1] * shape.channels;
+    let mut packed = zeros(weights.len())?;
+    for tap in 0..taps {
+        for oc in 0..out_channels {
+            packed[tap * out_channels + oc] = weights[oc * taps + tap];
+        }
+    }
+    let mut active = Vec::with_capacity(taps);
+    for ot in 0..output.time {
+        for of in 0..output.frequency {
+            active.clear();
+            conv_taps(ot, of, shape, config, |pixel, tap| {
+                for ic in 0..shape.channels {
+                    active.push((
+                        input[pixel * shape.channels + ic],
+                        (tap * shape.channels + ic) * out_channels,
+                    ));
+                }
+            });
+            let position = ot * output.frequency + of;
+            let dst = &mut result[position * out_channels..(position + 1) * out_channels];
+            for (block, dst) in dst.chunks_exact_mut(CONV_LANES).enumerate() {
+                let start = block * CONV_LANES;
+                let mut acc = [_mm256_setzero_ps(); CONV_LANES / 8];
+                if let Some(bias) = bias {
+                    for (a, lane) in acc
+                        .iter_mut()
+                        .zip(bias[start..start + CONV_LANES].chunks_exact(8))
+                    {
+                        *a = _mm256_loadu_ps(lane.as_ptr());
+                    }
+                }
+                for &(x, row) in &active {
+                    let x = _mm256_set1_ps(x);
+                    for (a, lane) in acc
+                        .iter_mut()
+                        .zip(packed[row + start..row + start + CONV_LANES].chunks_exact(8))
+                    {
+                        *a = _mm256_add_ps(*a, _mm256_mul_ps(x, _mm256_loadu_ps(lane.as_ptr())));
+                    }
+                }
+                for (a, lane) in acc.iter().zip(dst.chunks_exact_mut(8)) {
+                    _mm256_storeu_ps(lane.as_mut_ptr(), *a);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn depthwise_conv2d_avx2(
+    input: &[f32],
+    shape: Shape2d,
+    weights: &[f32],
+    bias: Option<&[f32]>,
+    config: Conv2d,
+    output: Shape2d,
+    result: &mut [f32],
+) {
+    use std::arch::x86_64::*;
+    let channels = shape.channels;
+    let mut active = Vec::with_capacity(config.kernel[0] * config.kernel[1]);
+    for ot in 0..output.time {
+        for of in 0..output.frequency {
+            active.clear();
+            conv_taps(ot, of, shape, config, |pixel, tap| {
+                active.push((pixel * channels, tap * channels));
+            });
+            let position = (ot * output.frequency + of) * channels;
+            let dst = &mut result[position..position + channels];
+            for (block, dst) in dst.chunks_exact_mut(CONV_LANES).enumerate() {
+                let start = block * CONV_LANES;
+                let mut acc = [_mm256_setzero_ps(); CONV_LANES / 8];
+                if let Some(bias) = bias {
+                    for (a, lane) in acc
+                        .iter_mut()
+                        .zip(bias[start..start + CONV_LANES].chunks_exact(8))
+                    {
+                        *a = _mm256_loadu_ps(lane.as_ptr());
+                    }
+                }
+                for &(i, w) in &active {
+                    let src = &input[i + start..i + start + CONV_LANES];
+                    let kernel = &weights[w + start..w + start + CONV_LANES];
+                    for ((a, src), kernel) in acc
+                        .iter_mut()
+                        .zip(src.chunks_exact(8))
+                        .zip(kernel.chunks_exact(8))
+                    {
+                        *a = _mm256_add_ps(
+                            *a,
+                            _mm256_mul_ps(
+                                _mm256_loadu_ps(src.as_ptr()),
+                                _mm256_loadu_ps(kernel.as_ptr()),
+                            ),
+                        );
+                    }
+                }
+                for (a, lane) in acc.iter().zip(dst.chunks_exact_mut(8)) {
+                    _mm256_storeu_ps(lane.as_mut_ptr(), *a);
                 }
             }
         }
