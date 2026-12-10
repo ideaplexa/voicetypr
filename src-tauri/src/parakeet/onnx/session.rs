@@ -84,7 +84,7 @@ pub struct Admission(Admitted<BackendModel>);
 
 enum BackendModel {
     Ort(Box<TdtModel>),
-    Own(OwnModel),
+    Own(Box<OwnModel>),
 }
 
 impl Model for BackendModel {
@@ -123,7 +123,9 @@ impl OnnxSession {
                     .file_name()
                     .is_some_and(|name| name == own_v3::MODEL)
                 {
-                    own_v3::build_model(directory, cancelled).map(BackendModel::Own)
+                    own_v3::build_model(directory, cancelled)
+                        .map(Box::new)
+                        .map(BackendModel::Own)
                 } else {
                     build_model(directory).map(Box::new).map(BackendModel::Ort)
                 }
