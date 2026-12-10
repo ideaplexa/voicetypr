@@ -32,7 +32,8 @@ pub const PARAKEET_V3: ModelPins = ModelPins {
     compact_w7_metadata_bytes: compact::METADATA_BYTES,
 };
 
-// First-generation Parakeet Ultra identities, reproduced twice; reviewed (VOIC-41 review 75).
+// First-generation Parakeet Ultra identities, reproduced twice and reviewed on
+// the research branch b9/own-runtime-ultra (8c1b110a).
 pub const PARAKEET_ULTRA: ModelPins = ModelPins {
     name: "parakeet-ultra",
     revision: "73175eb7aeb0d82f1e2a6b53b3aabc10a90bcd0b",
