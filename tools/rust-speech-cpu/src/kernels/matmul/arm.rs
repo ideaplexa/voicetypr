@@ -43,28 +43,45 @@ pub(super) unsafe fn f32_neon(
     rows: usize,
     cols: usize,
 ) -> [[f64; 4]; 2] {
-    let mut acc = [[vdupq_n_f64(0.0); 4]; 2];
-    let mut upper = [[vdupq_n_f64(0.0); 4]; 2];
+    match (rows, cols) {
+        (1, 1) => f32_tile::<1, 1>(a, w),
+        (1, 2) => f32_tile::<1, 2>(a, w),
+        (1, 3) => f32_tile::<1, 3>(a, w),
+        (1, 4) => f32_tile::<1, 4>(a, w),
+        (2, 1) => f32_tile::<2, 1>(a, w),
+        (2, 2) => f32_tile::<2, 2>(a, w),
+        (2, 3) => f32_tile::<2, 3>(a, w),
+        (2, 4) => f32_tile::<2, 4>(a, w),
+        _ => unreachable!(),
+    }
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn f32_tile<const M: usize, const N: usize>(
+    a: [&[f32]; 2],
+    w: [&[f32]; 4],
+) -> [[f64; 4]; 2] {
+    let mut acc = [[vdupq_n_f64(0.0); N]; M];
+    let mut upper = [[vdupq_n_f64(0.0); N]; M];
     let end = a[0].len() / 4 * 4;
     for k in (0..end).step_by(4) {
-        let mut av = [vdupq_n_f64(0.0); 2];
-        let mut high = [vdupq_n_f64(0.0); 2];
-        for m in 0..rows {
-            av[m] = vcvt_f64_f32(vld1_f32(a[m].as_ptr().add(k)));
-            high[m] = vcvt_f64_f32(vld1_f32(a[m].as_ptr().add(k + 2)));
-        }
-        for n in 0..cols {
-            let weight = vcvt_f64_f32(vld1_f32(w[n].as_ptr().add(k)));
-            let weight_high = vcvt_f64_f32(vld1_f32(w[n].as_ptr().add(k + 2)));
-            for m in 0..rows {
-                acc[m][n] = vaddq_f64(acc[m][n], vmulq_f64(av[m], weight));
-                upper[m][n] = vaddq_f64(upper[m][n], vmulq_f64(high[m], weight_high));
+        let activations: [float32x4_t; M] =
+            std::array::from_fn(|m| vld1q_f32(a[m].as_ptr().add(k)));
+        let lo = activations.map(|x| vcvt_f64_f32(vget_low_f32(x)));
+        let hi = activations.map(|x| vcvt_high_f64_f32(x));
+        for n in 0..N {
+            let weight = vld1q_f32(w[n].as_ptr().add(k));
+            let weight_lo = vcvt_f64_f32(vget_low_f32(weight));
+            let weight_hi = vcvt_high_f64_f32(weight);
+            for m in 0..M {
+                acc[m][n] = vfmaq_f64(acc[m][n], lo[m], weight_lo);
+                upper[m][n] = vfmaq_f64(upper[m][n], hi[m], weight_hi);
             }
         }
     }
     let mut out = [[0.0; 4]; 2];
-    for m in 0..rows {
-        for n in 0..cols {
+    for m in 0..M {
+        for n in 0..N {
             let mut lanes = [0f64; 4];
             vst1q_f64(lanes.as_mut_ptr(), acc[m][n]);
             vst1q_f64(lanes.as_mut_ptr().add(2), upper[m][n]);
