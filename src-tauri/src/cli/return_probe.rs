@@ -18,10 +18,6 @@ use crate::insertion::return_to_field::{self, Field, Landing, Take};
 use crate::insertion::voice_keys;
 use crate::recording::queue::{verdict, HeldReason, Verdict};
 
-/// The product restores the user's clipboard on a timer after a paste; the
-/// probe stays until it has run, since exiting would cancel it.
-const RESTORE_RUNS: Duration = Duration::from_millis(800);
-
 #[derive(Args, Debug, Clone)]
 pub(crate) struct ReturnProbeArgs {
     /// Seconds to wait after the capture while the driver moves focus elsewhere.
@@ -133,9 +129,9 @@ pub(crate) fn run(args: &ReturnProbeArgs) -> Result<(), String> {
         Landing::Written { .. } => "written",
         Landing::AsBefore(Some(_)) | Landing::Discarded => "none",
     };
-    if pasted == "posted" {
-        std::thread::sleep(RESTORE_RUNS);
-    }
+    // Exiting would cancel the product's clipboard restore after the paste.
+    #[cfg(target_os = "windows")]
+    crate::commands::text::wait_for_clipboard_restore();
     let line = Line {
         route,
         read_back: confirmed,

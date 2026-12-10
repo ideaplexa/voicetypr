@@ -286,3 +286,39 @@ jobs:
           path: D:/b/app/release/bundle/nsis/*.exe
           if-no-files-found: error
           retention-days: 30
+
+  # ===========================================
+  # Older-take return rows on a Windows desktop session (#327 P1 to P4)
+  # ===========================================
+  # Only on pull requests labelled return-probe: the hidden return-probe CLI of
+  # the build above, driven by scripts/return-probe-rows.ps1 in throwaway windows
+  # on this runner. Fails on a marker outside its field or an unrestored clipboard.
+  return-probe-rows:
+    needs: build-windows
+    if: ${{ contains(github.event.pull_request.labels.*.name, 'return-probe') }}
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Download the build's voicetypr.exe
+        uses: actions/download-artifact@v4
+        with:
+          name: ci-windows-x64-preview
+          path: ${{ runner.temp }}/probe-bin
+
+      - name: Run rows P1 to P4
+        shell: powershell
+        run: ./scripts/return-probe-rows.ps1 -Exe "$env:RUNNER_TEMP\probe-bin\voicetypr.exe" -Out "$env:RUNNER_TEMP\return-probe"
+
+      - name: Upload the rows' JSON and screenshots
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: return-probe-rows
+          path: ${{ runner.temp }}/return-probe
+          if-no-files-found: warn
+          retention-days: 30

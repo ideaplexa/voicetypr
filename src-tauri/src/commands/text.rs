@@ -567,6 +567,13 @@ fn run_committed_insertion(
     Ok(Err(held))
 }
 
+/// Block until the clipboard restore of the last paste has run, for a process
+/// about to exit (the hidden `return-probe` CLI).
+#[cfg(target_os = "windows")]
+pub(crate) fn wait_for_clipboard_restore() {
+    legacy::wait_for_restore();
+}
+
 /// The cursor paste with no running app, for the hidden `return-probe` CLI:
 /// the same clipboard paste, restore and last check at the key (`commit`) as
 /// a take's, with no take, Enter, cue or pill. Blocking.
