@@ -920,20 +920,45 @@ titlebar traffic-light/toggle alignment measured at 0.0px delta. Full
 
 ## Plan 084 — hidden Local Polish on signed beta 19 (NEEDS-SMOKE)
 
-- [ ] **084-S1** Packaged 2.1.0-beta.19, Apple Silicon macOS and Windows x64:
-      in an isolated test profile, quit the app, verify and place the Q8 model
-      and marker using the [manual setup](../sidecar/local-polish/README.md#manual-beta-smoke-setup-no-download-source),
-      then set `labs_local_polish_enabled` to `true`. Use an entitled profile
-      with built-in Clean Dictation, same language, Keep my words off and no own
-      provider. In a throwaway document, warm the helper with a short real take;
-      once ready, dictate one short take with a filler and confirm it is polished
-      and inserted once. Force fallback with an unpunctuated run over 60 words;
-      confirm the pre-Polish text is inserted once. Check the code-only counters
-      for `ok` and `long_unpunctuated`, record the exact build and platform, then
-      quit and confirm that the helper PID observed for this run exits. Never
-      capture transcript text in evidence. Protect and restore the clipboard,
-      then reset the isolated profile. On borrowed hardware, use a physical mic
-      only for the real-speech rows and restore mute afterwards.
+- [ ] **084-S1** Packaged 2.1.0-beta.19, Apple Silicon macOS and Windows x64.
+  Use a disposable OS account with an entitled test profile. Check that the
+  app data and settings belong to that account; do not modify an established
+  profile. Before any insert, confirm the clipboard is empty or contains only
+  your own disposable test content. Otherwise, save all formats privately to a
+  file that survives the driver; never read, log or transfer the contents.
+  Verify restore on every exit, including abort, before deleting the file.
+  If you cannot isolate the account or guarantee clipboard safety, do not run.
+
+  1. Quit the test app. Verify and place the Q8 files and marker using the
+     [manual setup](../sidecar/local-polish/README.md#manual-beta-smoke-setup-no-download-source)
+     and set `labs_local_polish_enabled` to `true`. Choose built-in Clean
+     Dictation, same language, Keep my words off and no own provider; use no saved
+     vocabulary or library rules in this profile. Use a throwaway document as
+     the confirmed paste target. Turn off auto-paste outside the insert checks.
+  2. Warm with one short real take. Dictate a second short take with an audible
+     filler. In this take's History detail, privately check that **Before polish**
+     contains the filler and the document has the same words without it, inserted
+     exactly once. Match `route=local outcome=ok … cold=false` by take time in
+     this account's `voicetypr-YYYY-MM-DD.log` (macOS `~/Library/Logs/com.ideaplexa.voicetypr/`;
+     Windows `%LOCALAPPDATA%\com.ideaplexa.voicetypr\logs\`). `ok` alone also
+     covers unchanged text. If STT already removed the filler or there is no
+     **Before polish** comparison, use a new take.
+  3. Dictate a continuous, single-clause invented passage of over 60 words
+     without pauses or spoken sentence ends. Require `route=local
+     outcome=long_unpunctuated` for this take and one insert matching its local
+     History result, with no gaps or duplicate insert. The code confirms the
+     actual pre-Polish input bypassed; speaking over 60 words alone does not. If
+     STT inserts sentence breaks and the code is absent, repeat or leave unchecked.
+  4. In the OS process list, identify the helper as a child of this test app
+     (match parent PID and record helper PID and start time). Confirm that exact
+     child is still alive immediately before a normal Quit, within two minutes
+     of its last model request; then check that it exits. Idle expiry before
+     Quit, PID reuse or unclear ownership is inconclusive. Never stop by name.
+
+  On borrowed hardware, unmute only for these spoken takes; restore and verify
+  mute immediately after. Record only the build, platform and matched outcome
+  codes, not log files, screenshots of text or transcript content. Delete the
+  throwaway document and reset only the disposable profile.
 
 ## Release rule
 
