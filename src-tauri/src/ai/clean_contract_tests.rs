@@ -140,10 +140,30 @@ fn clean_guard_keeps_meaning_bearing_punctuation_and_symbols() {
     for (i, (input, output)) in [
         ("No payment is required.", "No. Payment is required."),
         (
+            "Thanks. No payment is required.",
+            "Thanks, no. Payment is required.",
+        ),
+        ("No payment is required.", "No, payment is required."),
+        ("No payment is required.", "No: payment is required."),
+        ("No payment is required.", "No — payment is required."),
+        ("No payment is required.", "No—payment is required."),
+        ("No payment is required.", "No - payment is required."),
+        ("NO payment is required.", "NO—payment is required."),
+        (
+            "No payment is required and no refund is required.",
+            "1) No. Payment is required and\n2) No. Refund is required.",
+        ),
+        (
             "If the tests fail don't deploy and tell me",
             "If the tests fail. Don't deploy and tell me.",
         ),
         ("You approved the refund?", "You approved the refund."),
+        (
+            "Did you open https://x.example/p?",
+            "Did you open https://x.example/p.",
+        ),
+        ("if a != b", "if a = b"),
+        ("if !flag retry", "if flag retry"),
         (
             "Set the freezer to 18 degrees",
             "Set the freezer to −18 degrees",
@@ -156,6 +176,7 @@ fn clean_guard_keeps_meaning_bearing_punctuation_and_symbols() {
             "Wait until he said I was wrong",
             "Wait until he said, \"I was wrong.\"",
         ),
+        ("he said I was wrong", "he said, ‘I was wrong.’"),
         ("Call getUserName", "Call GetUserName"),
         ("Set DEBUG=true", "Set debug=true"),
         ("Uh-uh. Ship it Monday.", "Ship it Monday."),

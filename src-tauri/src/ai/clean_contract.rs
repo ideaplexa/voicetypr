@@ -1,4 +1,4 @@
-use super::{marked_words, Mark};
+use super::{clauses, Mark};
 use regex::Regex;
 use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization;
@@ -118,7 +118,8 @@ fn tokenized(text: &str, rules: &SpeechRules) -> Vec<Token> {
             (?:^|\s)--?[\p{L}_][\p{L}\p{Nd}_-]* |
             [\p{L}][\p{L}\p{Nd}]*(?:[._/\\][\p{L}\p{Nd}]+)+ |
             [\p{L}]+-\p{Nd}+[\p{L}\p{Nd}-]* |
-            -- | [@&+/\\_=<>*|%°‰′″'\x22“”„«»?¿] | \p{Sc} | \p{Sm} | \p{No} | \p{So}
+            != | ![\p{L}_][\p{L}\p{Nd}_]* |
+            -- | [@&+/\\_=<>*|%°‰′″'\x22‘’‚‹›“”„«»「」?¿] | \p{Sc} | \p{Sm} | \p{No} | \p{So}
         ) |
         (?P<number>[+−–—-]?(?:[.,]\p{Nd}+|\p{Nd}+(?:[.,:/−–—-]\p{Nd}+|[\x{a0}\x{202f}]\p{Nd}{3}\b)*)(?:\b|$)) |
         (?P<word>[\p{L}\p{M}\p{Nd}]+(?:['’][\p{L}\p{M}\p{Nd}]+)*)
@@ -155,7 +156,7 @@ fn tokenized(text: &str, rules: &SpeechRules) -> Vec<Token> {
                         raw.to_owned()
                     } else {
                         raw.trim()
-                            .trim_end_matches(['.', ',', '!', '?', ';', ')', ']'])
+                            .trim_end_matches(['.', ',', '!', ';', ')', ']'])
                             .to_owned()
                     },
                 )
@@ -199,44 +200,33 @@ fn written_ordinal_marker(raw: &str, token: &Token) -> Option<usize> {
     .flatten()
 }
 
-fn formatting_tokens(
-    text: &str,
-    tokens: Vec<Token>,
-    skip_list_markers: bool,
-) -> (Vec<Token>, usize) {
+fn formatting_tokens(text: &str, tokens: &[Token], skip_list_markers: bool) -> Vec<usize> {
     if !skip_list_markers {
-        return (tokens, 0);
+        return Vec::new();
     }
     let starts: Vec<_> = tokens
         .iter()
-        .filter_map(|token| written_ordinal_marker(text, token).map(|number| (token.start, number)))
+        .enumerate()
+        .filter_map(|(i, token)| written_ordinal_marker(text, token).map(|number| (i, number)))
         .collect();
     if starts.len() < 2 || !starts.iter().enumerate().all(|(i, (_, n))| *n == i + 1) {
-        return (tokens, 0);
+        return Vec::new();
     }
-    let mut markers = starts.iter().peekable();
-    let tokens = tokens
-        .into_iter()
-        .filter(|token| {
-            if markers
-                .peek()
-                .is_some_and(|(start, _)| *start == token.start)
-            {
-                markers.next();
-                false
-            } else {
-                true
-            }
-        })
-        .collect();
-    (tokens, starts.len())
+    starts.into_iter().map(|(i, _)| i).collect()
 }
 
 fn equivalent(a: &Token, b: &Token, rules: &SpeechRules) -> bool {
     if a.kind == b.kind && a.value == b.value {
         return true;
     }
-    if a.kind != TokenKind::Word || b.kind != TokenKind::Number || b.value.len() != 1 {
+    if a.kind != TokenKind::Word
+        || b.kind != TokenKind::Number
+        || b.value.len() != 1
+        || matches!(
+            (rules.language, a.value.as_str()),
+            ("de" | "nl", "acht") | ("fr", "neuf") | ("it", "sei")
+        )
+    {
         return false;
     }
     rules
@@ -258,6 +248,27 @@ fn is_disfluency(input: &str, raw: &[Token], i: usize, rules: &SpeechRules) -> b
         && matches!(input[raw[i].end..next.start].trim(), "—" | "–")
 }
 
+fn marks_at_tokens(text: &str, tokens: &[Token]) -> Vec<Mark> {
+    let mut marks = vec![Mark::None; tokens.len()];
+    let mut cut = 0;
+    let mut token = 0;
+    for (clause, mark) in clauses(text) {
+        cut += clause.len();
+        if cut == text.len() {
+            break;
+        }
+        while tokens.get(token).is_some_and(|next| next.start < cut) {
+            token += 1;
+        }
+        if let Some(i) = token.checked_sub(1) {
+            if tokens[i].end <= cut && (mark == Mark::End || marks[i] == Mark::None) {
+                marks[i] = mark;
+            }
+        }
+    }
+    marks
+}
+
 pub(super) fn preserves_words(input: &str, output: &str, language: &str) -> bool {
     let rules = RULES
         .iter()
@@ -268,32 +279,43 @@ pub(super) fn preserves_words(input: &str, output: &str, language: &str) -> bool
     if written.is_empty() {
         return false;
     }
-    let count_markers = |text, tokens: &[Token]| {
-        tokens
-            .iter()
-            .filter(|token| written_ordinal_marker(text, token).is_some())
-            .count()
-    };
-    let raw_markers = count_markers(input, &raw);
-    let (written, added_markers) = formatting_tokens(output, written, raw_markers == 0);
-    let internal_ends = |text| {
-        let marks = marked_words(text).marks;
-        marks
-            .iter()
-            .take(marks.len().saturating_sub(1))
-            .filter(|&&mark| mark == Mark::End)
-            .count()
-    };
-    if internal_ends(output).saturating_sub(added_markers) > internal_ends(input) {
-        return false;
-    }
+    let raw_has_markers = raw
+        .iter()
+        .any(|token| written_ordinal_marker(input, token).is_some());
+    let added_markers = formatting_tokens(output, &written, !raw_has_markers);
+    let raw_marks = marks_at_tokens(input, &raw);
+    let written_marks = marks_at_tokens(output, &written);
+    let mut added_markers = added_markers.into_iter().peekable();
     let mut j = 0;
     let mut matched_restart = false;
     for (i, token) in raw.iter().enumerate() {
+        if added_markers.peek() == Some(&j) {
+            added_markers.next();
+            j += 1;
+        }
         if written
             .get(j)
             .is_some_and(|other| equivalent(token, other, rules))
         {
+            let mark = written_marks[j];
+            if let Some(next) = written.get(j + 1) {
+                if mark == Mark::End && raw_marks[i] != mark {
+                    return false;
+                }
+                if matches!(
+                    token.value.to_lowercase().as_str(),
+                    "no" | "nein" | "non" | "não" | "nie" | "nee"
+                ) && raw.get(i + 1).is_some_and(|after| {
+                    let punctuation =
+                        |c: &char| matches!(c, ',' | ':' | ';' | '(' | '-' | '‑' | '–' | '—');
+                    !output[written[j].end..next.start]
+                        .chars()
+                        .filter(punctuation)
+                        .eq(input[token.end..after.start].chars().filter(punctuation))
+                }) {
+                    return false;
+                }
+            }
             j += 1;
             matched_restart = is_disfluency(input, &raw, i, rules);
         } else if matched_restart {
