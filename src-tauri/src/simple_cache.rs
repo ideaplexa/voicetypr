@@ -62,10 +62,7 @@ const REVISION: &str = "cache_revision";
 
 /// How long a transaction waits for another process's licence check, which
 /// is bounded by its own network timeouts.
-#[cfg(not(test))]
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
-#[cfg(test)]
-const LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Said when another process held the licence cache for too long. A failed
 /// check, never an ended trial.
@@ -371,38 +368,40 @@ mod tests {
         assert!(on_disk(dir.path()).get("license_status").is_none());
     }
 
-    #[test]
-    fn a_transaction_waits_for_the_other_process_and_then_sees_its_writes() {
+    #[tokio::test(start_paused = true)]
+    async fn a_transaction_waits_for_the_other_process_and_then_sees_its_writes() {
         let dir = tempfile::tempdir().unwrap();
         let (gui, cli) = (process(dir.path()), process(dir.path()));
-        let held = open(&gui);
-        let cli_handle = cli.handle().clone();
-        let (done, waiting) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let cache = tauri::async_runtime::block_on(LicenseCache::open(&cli_handle)).unwrap();
-            done.send(cache.get("license_status").unwrap()).unwrap();
-        });
-        assert!(waiting
-            .recv_timeout(std::time::Duration::from_millis(100))
-            .is_err());
+        let held = LicenseCache::open(gui.handle()).await.unwrap();
+        let mut waiting = std::pin::pin!(LicenseCache::open(cli.handle()));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
 
         held.set("license_status", json!({"status": "trial"}), None)
             .unwrap();
         drop(held);
 
-        let seen = waiting
-            .recv_timeout(std::time::Duration::from_secs(5))
+        let seen = tokio::time::timeout(LOCK_WAIT, waiting)
+            .await
+            .expect("the waiter did not acquire the released lock")
+            .unwrap()
+            .get("license_status")
             .unwrap();
         assert_eq!(seen, Some(json!({"status": "trial"})));
     }
 
-    #[test]
-    fn a_process_that_holds_the_file_too_long_makes_the_other_fail_as_busy() {
+    #[tokio::test(start_paused = true)]
+    async fn a_process_that_holds_the_file_too_long_makes_the_other_fail_as_busy() {
         let dir = tempfile::tempdir().unwrap();
         let (gui, cli) = (process(dir.path()), process(dir.path()));
-        let _held = open(&gui);
+        let _held = LicenseCache::open(gui.handle()).await.unwrap();
 
-        let refusal = tauri::async_runtime::block_on(LicenseCache::open(cli.handle())).err();
+        let mut waiting = std::pin::pin!(LicenseCache::open(cli.handle()));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        tokio::time::advance(LOCK_WAIT).await;
+        let refusal = tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+            .await
+            .expect("the waiter did not report the busy cache")
+            .err();
 
         assert_eq!(refusal.as_deref(), Some(BUSY));
     }

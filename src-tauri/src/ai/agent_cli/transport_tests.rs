@@ -1,5 +1,79 @@
 //! Real pipe/process fixtures; no provider or network requests.
 use super::*;
+use crate::ai::runtime_tests::with_frozen_clock;
+use tokio::io::AsyncReadExt;
+use tokio::net::TcpListener;
+
+async fn descendant_fixture() -> (TempDir, PathBuf, TcpListener) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (dir, binary) = fixture(&format!(
+        r#"
+import os,socket
+pid = os.fork()
+if pid:
+    os.waitpid(pid, 0)
+else:
+    with socket.create_connection(('127.0.0.1', {})) as peer:
+        peer.sendall(b'!')
+        peer.recv(1)
+"#,
+        listener.local_addr().unwrap().port()
+    ));
+    (dir, binary, listener)
+}
+
+#[tokio::test]
+async fn isolated_command_timeout_terminates_descendants() {
+    assert_isolated_command_terminates_descendants(false).await;
+}
+
+#[tokio::test]
+async fn dropping_isolated_command_kills_and_reaps_descendants() {
+    assert_isolated_command_terminates_descendants(true).await;
+}
+
+async fn assert_isolated_command_terminates_descendants(outer_deadline: bool) {
+    let (_dir, binary, listener) = descendant_fixture().await;
+    with_frozen_clock(async {
+        let budget = Duration::from_millis(50);
+        let command_budget = if outer_deadline {
+            Duration::from_secs(30)
+        } else {
+            budget
+        };
+        let run = run_isolated_command(
+            Command::new(binary),
+            None,
+            command_budget,
+            MAX_CAPTURE_BYTES,
+        );
+        let mut run = Box::pin(tokio::time::timeout(
+            if outer_deadline {
+                budget
+            } else {
+                Duration::from_secs(30)
+            },
+            run,
+        ));
+        let mut peer = tokio::select! {
+            biased;
+            _ = &mut run => panic!("command terminated before its descendant connected"),
+            peer = listener.accept() => peer.unwrap().0,
+        };
+        assert_eq!(peer.read_u8().await.unwrap(), b'!');
+        assert!(futures_util::poll!(&mut run).is_pending());
+        tokio::time::advance(budget + Duration::from_millis(1)).await;
+        let result = (&mut run).await;
+        drop(run);
+        if outer_deadline {
+            assert!(result.is_err(), "outer deadline must cancel the command");
+        } else {
+            assert!(matches!(result, Ok(Err(ProcessFailure::Timeout))));
+        }
+        assert_eq!(peer.read(&mut [0]).await.unwrap(), 0, "descendant survived");
+    })
+    .await;
+}
 
 #[cfg(unix)]
 fn fixture(body: &str) -> (TempDir, PathBuf) {

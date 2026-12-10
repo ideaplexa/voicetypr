@@ -1442,19 +1442,21 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn request_with_timeout_returns_typed_timeout_for_pending_receive() {
-        let started = tokio::time::Instant::now();
-        let err = request_with_timeout(
-            "status".to_string(),
-            SHORT_REQUEST_TIMEOUT_SECS,
-            Duration::from_millis(10),
-            std::future::pending::<Result<ParakeetResponse, ParakeetError>>(),
+        let err = tokio::time::timeout(
+            Duration::from_secs(1),
+            request_with_timeout(
+                "status".to_string(),
+                SHORT_REQUEST_TIMEOUT_SECS,
+                Duration::from_millis(10),
+                std::future::pending::<Result<ParakeetResponse, ParakeetError>>(),
+            ),
         )
         .await
+        .expect("the request did not time out")
         .expect_err("expected timeout");
 
-        assert!(started.elapsed() < Duration::from_secs(1));
         assert!(matches!(
             err,
             ParakeetError::Timeout {
