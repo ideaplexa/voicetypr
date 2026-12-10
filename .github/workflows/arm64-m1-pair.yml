@@ -1,0 +1,212 @@
+name: ARM64 Apple M1 dev pair
+
+# One same-run development pair on GitHub's Apple M1 runner: own runtime
+# (rowq8 W8, FAST, NEON dotprod, neutral placement) against stock ONNX Runtime
+# 1.28.0 on the 25 public dev clips, at 1 thread and at hw.ncpu threads.
+# The repository is public: only the aggregate score JSON and the host CPU/OS
+# identity leave the runner. Clip ids, audio, references, transcripts, rows,
+# the asset URL and the token never reach the log or an artifact.
+#
+# Needs repository secrets VT_BENCH_ASSET_URL (https base URL of
+# tools/speech-bench/ci/serve_assets.py, no trailing slash needed) and
+# VT_BENCH_ASSET_TOKEN. Without both, the run skips with a notice.
+# The push trigger only registers this workflow so it can be dispatched from
+# this branch; the benchmark itself runs on workflow_dispatch alone.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [b9/own-runtime-arm64-m1pair]
+    paths: [.github/workflows/arm64-m1-pair.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arm64-m1-pair-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - id: check
+        env:
+          ASSET_URL: ${{ secrets.VT_BENCH_ASSET_URL }}
+          ASSET_TOKEN: ${{ secrets.VT_BENCH_ASSET_TOKEN }}
+        run: |
+          ready=false
+          if [ -z "$ASSET_URL" ] || [ -z "$ASSET_TOKEN" ]; then
+            echo "::notice title=M1 pair skipped::Repository secrets VT_BENCH_ASSET_URL and VT_BENCH_ASSET_TOKEN are not both set, so no benchmark ran."
+          elif [ "${ASSET_URL#https://}" = "$ASSET_URL" ]; then
+            echo "::error title=M1 pair skipped::VT_BENCH_ASSET_URL must start with https://."
+            exit 1
+          elif [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
+            echo "::notice title=M1 pair registered::Push only registers this workflow; dispatch it to run the pair."
+          else
+            ready=true
+          fi
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+
+  pair:
+    needs: gate
+    if: needs.gate.outputs.ready == 'true'
+    runs-on: macos-26
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+        working-directory: tools/speech-bench
+    env:
+      W8_PACK_BYTES: '972559283'
+      W8_PACK_SHA256: b4ff6b2fc07508f34887add42896d09fca1d4c0549db05f30176ac46062183b0
+      ENCODER_BYTES: '894357607'
+      ENCODER_SHA256: 0874bc2b15de1b2211c73778b3529d53cf7ee9d2fbde7679951857a64eae59c8
+      DECODER_BYTES: '53648619'
+      DECODER_SHA256: 4b26676750d249071b24824d81744439e157a1771509d281403a4598db12be8d
+      VOCAB_BYTES: '93939'
+      VOCAB_SHA256: d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d
+      CORPUS_BYTES: '17510400'
+      CORPUS_SHA256: 0858aaaab34b015126cfd79a1e32868f6882284bbd9a63aae0e2765340be6fec
+      ROUTER_SHA256: a1a8c204e4bd223e1ead7c98434dcdaa8cc5da78594e0d65216c635a4915e8e8
+      TRUTH_SHA256: 73e950c654ae8c887d93ed36989c8277ef21133723246540e141b5b372267765
+      ORT_URL: https://github.com/microsoft/onnxruntime/releases/download/v1.28.0/onnxruntime-osx-arm64-1.28.0.tgz
+      ORT_ARCHIVE_SHA256: 1268b359718099bde2cedb55787f182a130067bc4f31e8c88478c445b850d3d8
+      ORT_DYLIB: onnxruntime-osx-arm64-1.28.0/lib/libonnxruntime.1.28.0.dylib
+      ORT_DYLIB_SHA256: dc19bbcb2f5c9fb3c68b4f9248aa0a35065ff702c5dbeae75eac54a74da97b6d
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Prepare private and output folders
+        run: |
+          umask 077
+          work="$RUNNER_TEMP/m1pair"
+          mkdir -p "$work/private/ort-models" "$work/private/ort" "$work/private/corpus" "$work/out"
+          echo "PRIV=$work/private" >> "$GITHUB_ENV"
+          echo "OUT=$work/out" >> "$GITHUB_ENV"
+      - name: Build native paired runner and test the protocol
+        shell: pwsh
+        env:
+          SPEECH_BENCH_SOURCE_COMMIT: ${{ github.sha }}
+        run: |
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw 'Expected a native ARM64 runner' }
+          cargo test --locked --release --features product-w8
+          if ($LASTEXITCODE -ne 0) { throw 'Pair protocol tests failed' }
+          cargo build --locked --release --features product-w8
+          if ($LASTEXITCODE -ne 0) { throw 'Pair build failed' }
+      - name: Record host CPU and OS identity
+        run: |
+          [ "$(uname -m)" = arm64 ] || { echo "::error::Expected arm64"; exit 1; }
+          [ "$(sysctl -n hw.optional.arm.FEAT_DotProd 2>/dev/null)" = 1 ] || { echo "::error::No SDOT on this host"; exit 1; }
+          binary_sha=$(shasum -a 256 target/release/speech-bench | cut -d' ' -f1)
+          sc() { sysctl -n "$1" 2>/dev/null || true; }
+          CPU_BRAND="$(sc machdep.cpu.brand_string)" NCPU="$(sc hw.ncpu)" PHYS="$(sc hw.physicalcpu)" \
+          PERF0="$(sc hw.perflevel0.physicalcpu)" PERF1="$(sc hw.perflevel1.physicalcpu)" MEM="$(sc hw.memsize)" \
+          DOTPROD="$(sc hw.optional.arm.FEAT_DotProd)" I8MM="$(sc hw.optional.arm.FEAT_I8MM)" \
+          OS_NAME="$(sw_vers -productName)" OS_VERSION="$(sw_vers -productVersion)" OS_BUILD="$(sw_vers -buildVersion)" \
+          KERNEL="$(uname -r)" BINARY_SHA="$binary_sha" SOURCE="$GITHUB_SHA" \
+          python3 -I -c '
+          import json, os, sys
+          e = os.environ
+          num = lambda k: int(e[k]) if e[k].isdigit() else None
+          json.dump({
+              "schema": "speech-bench/m1-pair-host/v1",
+              "runner": {"label": "macos-26", "image_os": e.get("ImageOS"), "image_version": e.get("ImageVersion")},
+              "cpu": {"brand": e["CPU_BRAND"], "logical": num("NCPU"), "physical": num("PHYS"),
+                      "perflevel0_physical": num("PERF0"), "perflevel1_physical": num("PERF1"),
+                      "feat_dotprod": num("DOTPROD"), "feat_i8mm": num("I8MM")},
+              "memory_bytes": num("MEM"),
+              "os": {"name": e["OS_NAME"], "version": e["OS_VERSION"], "build": e["OS_BUILD"], "kernel": e["KERNEL"]},
+              "harness": {"source_commit": e["SOURCE"], "binary_sha256": e["BINARY_SHA"], "features": "product-w8"},
+          }, sys.stdout, indent=2)
+          print()' > "$OUT/host.json"
+          cat "$OUT/host.json"
+      - name: Download and verify pinned assets
+        env:
+          VT_BENCH_ASSET_URL: ${{ secrets.VT_BENCH_ASSET_URL }}
+          VT_BENCH_ASSET_TOKEN: ${{ secrets.VT_BENCH_ASSET_TOKEN }}
+        run: |
+          umask 077
+          base="${VT_BENCH_ASSET_URL%/}"
+          host="${base#https://}"
+          host="${host%%/*}"
+          echo "::add-mask::$VT_BENCH_ASSET_TOKEN"
+          echo "::add-mask::$base"
+          echo "::add-mask::$host"
+          printf 'Authorization: Bearer %s\n' "$VT_BENCH_ASSET_TOKEN" > "$PRIV/auth"
+          unset VT_BENCH_ASSET_TOKEN VT_BENCH_ASSET_URL
+
+          verify() {
+            local got_bytes got_sha
+            got_bytes=$(stat -f %z "$1")
+            got_sha=$(shasum -a 256 "$1" | cut -d' ' -f1)
+            if [ "$got_bytes" != "$2" ] || [ "$got_sha" != "$3" ]; then
+              echo "::error::$4 does not match its length/sha256 pin"
+              exit 1
+            fi
+            echo "$4 verified ($2 bytes)"
+          }
+          fetch() {
+            local name=$1 dest=$2 bytes=$3 sha=$4 attempt
+            for attempt in 1 2 3 4 5; do
+              if curl --proto '=https' --tlsv1.2 -fsS --connect-timeout 30 -C - \
+                  -H @"$PRIV/auth" -o "$dest" "$base/$name"; then
+                break
+              fi
+              if [ -f "$dest" ] && [ "$(stat -f %z "$dest")" = "$bytes" ]; then
+                break
+              fi
+              [ "$attempt" = 5 ] && { echo "::error::$name download failed"; exit 1; }
+              echo "$name attempt $attempt failed; retrying"
+              sleep $((attempt * 10))
+            done
+            verify "$dest" "$bytes" "$sha" "$name"
+          }
+
+          fetch w8-pack.bin "$PRIV/w8-pack.bin" "$W8_PACK_BYTES" "$W8_PACK_SHA256"
+          fetch encoder-model.int8.onnx "$PRIV/ort-models/encoder-model.int8.onnx" "$ENCODER_BYTES" "$ENCODER_SHA256"
+          fetch decoder_joint-model.int8.onnx "$PRIV/ort-models/decoder_joint-model.int8.onnx" "$DECODER_BYTES" "$DECODER_SHA256"
+          fetch vocab.txt "$PRIV/ort-models/vocab.txt" "$VOCAB_BYTES" "$VOCAB_SHA256"
+          fetch m4-dev25.tar "$PRIV/m4-dev25.tar" "$CORPUS_BYTES" "$CORPUS_SHA256"
+          rm -f "$PRIV/auth"
+
+          [ "$(find "$PRIV/ort-models" -mindepth 1 | wc -l | tr -d ' ')" = 3 ] || { echo "::error::ORT model folder must hold exactly 3 files"; exit 1; }
+          tar -xf "$PRIV/m4-dev25.tar" -C "$PRIV/corpus"
+          rm -f "$PRIV/m4-dev25.tar"
+          [ -z "$(find "$PRIV/corpus" -type l)" ] || { echo "::error::Corpus holds a link"; exit 1; }
+          [ "$(find "$PRIV/corpus" -type f | wc -l | tr -d ' ')" = 27 ] || { echo "::error::Corpus file count"; exit 1; }
+          [ "$(find "$PRIV/corpus/audio" -type f -name '*.wav' | wc -l | tr -d ' ')" = 25 ] || { echo "::error::Corpus clip count"; exit 1; }
+          [ "$(shasum -a 256 "$PRIV/corpus/router.jsonl" | cut -d' ' -f1)" = "$ROUTER_SHA256" ] || { echo "::error::router.jsonl pin"; exit 1; }
+          [ "$(shasum -a 256 "$PRIV/corpus/truth.jsonl" | cut -d' ' -f1)" = "$TRUTH_SHA256" ] || { echo "::error::truth.jsonl pin"; exit 1; }
+          echo "corpus verified (25 clips)"
+
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --retry 5 --retry-all-errors \
+            -o "$PRIV/ort.tgz" "$ORT_URL"
+          [ "$(shasum -a 256 "$PRIV/ort.tgz" | cut -d' ' -f1)" = "$ORT_ARCHIVE_SHA256" ] || { echo "::error::ORT archive pin"; exit 1; }
+          tar -xzf "$PRIV/ort.tgz" -C "$PRIV/ort" "$ORT_DYLIB"
+          mv "$PRIV/ort/$ORT_DYLIB" "$PRIV/ort/libonnxruntime.1.28.0.dylib"
+          rm -rf "$PRIV/ort.tgz" "$PRIV/ort/onnxruntime-osx-arm64-1.28.0"
+          [ "$(shasum -a 256 "$PRIV/ort/libonnxruntime.1.28.0.dylib" | cut -d' ' -f1)" = "$ORT_DYLIB_SHA256" ] || { echo "::error::ORT dylib pin"; exit 1; }
+          echo "stock ORT 1.28.0 osx-arm64 verified"
+      - name: Pair at 1 thread
+        run: bash "$GITHUB_WORKSPACE/tools/speech-bench/ci/m1-pair-sweep.sh" 1 1t
+      - name: Pair at hw.ncpu threads
+        run: bash "$GITHUB_WORKSPACE/tools/speech-bench/ci/m1-pair-sweep.sh" "$(sysctl -n hw.ncpu)" ncpu
+      - name: Upload aggregate scores and host identity
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm64-m1-pair-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/m1pair/out/score-*.json
+            ${{ runner.temp }}/m1pair/out/host.json
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Delete rows and assets
+        if: always()
+        working-directory: ${{ runner.temp }}
+        run: rm -rf "$RUNNER_TEMP/m1pair"
