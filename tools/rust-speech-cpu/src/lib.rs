@@ -12,9 +12,13 @@ mod weights;
 pub use api::{
     Backend, CompactOutput, CompactW7Options, Error, Model, Step, ENCODER_FRAME_SECONDS,
 };
+#[cfg(feature = "arm-bench")]
+pub use api::{Math, RowQ8Options};
 pub use parakeet::WorkerPoolInfo;
 pub use text::WordSpan;
 pub use weights::compact::{COMPACT_W7_BYTES, COMPACT_W7_SHA};
+#[cfg(feature = "arm-bench")]
+pub use weights::compact::{ROWQ8_BYTES, ROWQ8_SHA256};
 
 #[cfg(feature = "test-fixtures")]
 #[doc(hidden)]

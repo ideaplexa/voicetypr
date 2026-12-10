@@ -210,9 +210,9 @@ fn select_high_capacity(
     }
     let mut eligible: Vec<_> = cpus
         .iter()
-        .filter(|cpu| 2 * cpu.capacity >= fastest && allowed.contains(&cpu.cpu))
+        .filter(|cpu| cpu.capacity == fastest && allowed.contains(&cpu.cpu))
         .collect();
-    eligible.sort_unstable_by_key(|cpu| (std::cmp::Reverse(cpu.capacity), cpu.cpu));
+    eligible.sort_unstable_by_key(|cpu| cpu.cpu);
     let selected: Vec<_> = eligible
         .into_iter()
         .take(count)
@@ -403,7 +403,16 @@ mod tests {
     fn own_v3_pool_never_starts_global_rayon() {
         const CHILD: &str = "OWN_V3_GLOBAL_RAYON_CHILD";
         if std::env::var_os(CHILD).is_none() {
-            let child = std::process::Command::new(std::env::current_exe().unwrap())
+            let exe = std::env::current_exe().unwrap();
+            let mut command = if let Some(prefix) = std::env::var_os("VT_TEST_AARCH64_QEMU_SYSROOT")
+            {
+                let mut command = std::process::Command::new("qemu-aarch64");
+                command.args(["-cpu", "max", "-L"]).arg(prefix).arg(exe);
+                command
+            } else {
+                std::process::Command::new(exe)
+            };
+            let child = command
                 .args([
                     "--exact",
                     "parakeet::worker_pool::tests::own_v3_pool_never_starts_global_rayon",

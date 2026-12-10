@@ -7,6 +7,16 @@ pub const ENCODER_FRAME_SECONDS: f32 = 0.08;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
     Avx2,
+    #[cfg(feature = "arm-bench")]
+    Auto,
+    #[cfg(feature = "arm-bench")]
+    Scalar,
+    #[cfg(feature = "arm-bench")]
+    Neon,
+    #[cfg(feature = "arm-bench")]
+    NeonDotprod,
+    #[cfg(feature = "arm-bench")]
+    NeonI8mm,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,15 +35,15 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Argument => "invalid compact W7 options",
-            Self::Backend => "compact W7 requires AVX2 and FMA",
-            Self::Cancelled => "compact W7 transcription cancelled",
+            Self::Argument => "invalid local speech runtime options",
+            Self::Backend => "unsupported local speech runtime backend",
+            Self::Cancelled => "local speech transcription cancelled",
             Self::FloatingPoint => "unsupported floating-point mode",
-            Self::Frontend => "invalid compact W7 audio features",
-            Self::Limit => "compact W7 runtime limit exceeded",
-            Self::Model => "invalid compact W7 model",
-            Self::Numerical => "invalid compact W7 inference result",
-            Self::Tokenizer => "invalid compact W7 tokenizer data",
+            Self::Frontend => "invalid local speech audio features",
+            Self::Limit => "local speech runtime limit exceeded",
+            Self::Model => "invalid local speech model",
+            Self::Numerical => "invalid local speech inference result",
+            Self::Tokenizer => "invalid local speech tokenizer data",
         })
     }
 }
@@ -57,6 +67,22 @@ impl From<parakeet::Error> for Error {
 pub struct CompactW7Options {
     pub max_samples: u32,
     pub max_workers: u32,
+}
+
+#[cfg(feature = "arm-bench")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Math {
+    Reference,
+    Fast,
+}
+
+#[cfg(feature = "arm-bench")]
+#[derive(Clone, Copy, Debug)]
+pub struct RowQ8Options {
+    pub max_samples: u32,
+    pub max_workers: u32,
+    pub math: Math,
+    pub backend: Backend,
 }
 
 impl Default for CompactW7Options {
@@ -110,6 +136,8 @@ pub struct CompactOutput {
 pub struct Model {
     graph: parakeet::Model,
     tokenizer: Tokenizer,
+    #[cfg(feature = "arm-bench")]
+    backend: Backend,
 }
 
 impl Model {
@@ -144,10 +172,63 @@ impl Model {
         let tokenizer = Tokenizer::load(graph.metadata("tokenizer.model").ok_or(Error::Model)?)
             .map_err(|_| Error::Tokenizer)?;
         check_cancelled(cancelled)?;
-        Ok(Self { graph, tokenizer })
+        Ok(Self {
+            graph,
+            tokenizer,
+            #[cfg(feature = "arm-bench")]
+            backend: Backend::Avx2,
+        })
+    }
+
+    #[cfg(feature = "arm-bench")]
+    pub fn load_rowq8(bytes: &[u8], options: RowQ8Options) -> Result<Self, Error> {
+        use crate::kernels::matmul::Backend as Kernel;
+        if !(320..=MAX_SAMPLES).contains(&options.max_samples)
+            || !(1..=parakeet::MAX_WORKERS).contains(&options.max_workers)
+        {
+            return Err(Error::Argument);
+        }
+        if !crate::math::environment_supported() {
+            return Err(Error::FloatingPoint);
+        }
+        let (backend, kernel) = match (options.math, options.backend) {
+            (Math::Reference, Backend::Auto | Backend::Scalar) => (Backend::Scalar, Kernel::Scalar),
+            (Math::Fast, backend) => {
+                let requested = match backend {
+                    Backend::Auto => Kernel::Auto,
+                    Backend::Neon => Kernel::Neon,
+                    Backend::NeonDotprod => Kernel::NeonDotprod,
+                    Backend::NeonI8mm => Kernel::NeonI8mm,
+                    _ => return Err(Error::Backend),
+                };
+                match requested.resolve().map_err(|_| Error::Backend)? {
+                    Kernel::Neon => (Backend::Neon, Kernel::Neon),
+                    Kernel::NeonDotprod => (Backend::NeonDotprod, Kernel::NeonDotprod),
+                    Kernel::NeonI8mm => (Backend::NeonI8mm, Kernel::NeonI8mm),
+                    _ => return Err(Error::Backend),
+                }
+            }
+            _ => return Err(Error::Backend),
+        };
+        let graph = parakeet::Model::load_rowq8(
+            bytes,
+            options.max_samples as usize,
+            options.max_workers,
+            kernel,
+        )?;
+        let tokenizer = Tokenizer::load(graph.metadata("tokenizer.model").ok_or(Error::Model)?)
+            .map_err(|_| Error::Tokenizer)?;
+        Ok(Self {
+            graph,
+            tokenizer,
+            backend,
+        })
     }
 
     pub fn backend(&self) -> Backend {
+        #[cfg(feature = "arm-bench")]
+        return self.backend;
+        #[cfg(not(feature = "arm-bench"))]
         Backend::Avx2
     }
 

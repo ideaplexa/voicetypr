@@ -18,6 +18,8 @@ pub(crate) struct AffineWeights {
     pairs: usize,
     k4: bool,
     midpoint: u8,
+    #[cfg(target_arch = "aarch64")]
+    i8mm: bool,
 }
 
 pub(crate) struct AffineActivations {
@@ -48,6 +50,11 @@ fn alloc<T: Clone>(count: usize, initial: T) -> Result<Vec<T>, Error> {
 }
 
 impl AffineWeights {
+    #[cfg(feature = "arm-bench")]
+    pub(crate) fn uses_k4(&self) -> bool {
+        self.k4
+    }
+
     #[cfg(test)]
     pub(crate) fn pack(
         values: &[u8],
@@ -66,6 +73,26 @@ impl AffineWeights {
         midpoint: u8,
         k4: bool,
     ) -> Result<Self, Error> {
+        Self::pack_for_backend(
+            values,
+            scales,
+            zero_points,
+            k,
+            midpoint,
+            k4,
+            Backend::Scalar,
+        )
+    }
+
+    pub(crate) fn pack_for_backend(
+        values: &[u8],
+        scales: &[f32],
+        zero_points: &[u8],
+        k: usize,
+        midpoint: u8,
+        k4: bool,
+        backend: Backend,
+    ) -> Result<Self, Error> {
         validate_k(k)?;
         let n = scales.len();
         if n == 0
@@ -82,6 +109,10 @@ impl AffineWeights {
             return Err(Error::InvalidScale);
         }
         let pairs = k.div_ceil(2);
+        let i8mm = cfg!(target_arch = "aarch64")
+            && backend == Backend::NeonI8mm
+            && k4
+            && k.is_multiple_of(8);
         let mut packed = alloc(area(area(n.div_ceil(TILE_N), pairs)?, TILE_N * 2)?, 0i8)?;
         let mut sums = alloc(n, 0i32)?;
         for (ni, row) in values.chunks_exact(k).enumerate() {
@@ -89,7 +120,9 @@ impl AffineWeights {
             for (ki, &v) in row.iter().enumerate() {
                 let signed = v.wrapping_sub(midpoint) as i8;
                 sums[ni] += i32::from(signed);
-                let offset = if k4 {
+                let offset = if i8mm {
+                    (ni / TILE_N) * k * TILE_N + ki / 8 * TILE_N * 8 + ni % TILE_N * 8 + ki % 8
+                } else if k4 {
                     (ni / TILE_N) * k * TILE_N + ki / 4 * TILE_N * 4 + ni % TILE_N * 4 + ki % 4
                 } else {
                     column + ki / 2 * TILE_N * 2 + ki % 2
@@ -113,6 +146,8 @@ impl AffineWeights {
             pairs,
             k4,
             midpoint,
+            #[cfg(target_arch = "aarch64")]
+            i8mm,
         })
     }
 
@@ -156,7 +191,10 @@ impl AffineActivations {
         #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         let _ = backend;
         #[cfg(target_arch = "aarch64")]
-        if matches!(backend.resolve()?, Backend::Neon | Backend::NeonDotprod) {
+        if matches!(
+            backend.resolve()?,
+            Backend::Neon | Backend::NeonDotprod | Backend::NeonI8mm
+        ) {
             return Self::quantize_scalar(input, rows, k, per_frame, max_code, k4);
         }
         if k4 {
@@ -174,17 +212,28 @@ impl AffineActivations {
         k4: bool,
     ) -> Result<Self, Error> {
         finite(input)?;
+        let shared = if per_frame {
+            None
+        } else {
+            Some(quant_params(input, max_code)?)
+        };
+        Self::pack_scalar(input, rows, k, shared, max_code, k4)
+    }
+
+    fn pack_scalar(
+        input: &[f32],
+        rows: usize,
+        k: usize,
+        shared: Option<(f32, i32)>,
+        max_code: i32,
+        k4: bool,
+    ) -> Result<Self, Error> {
         let group = if k4 { 4 } else { 2 };
         let pairs = k.div_ceil(group);
         let mut packed = alloc(area(rows, pairs)?, 0u32)?;
         let mut scales = alloc(rows, 0.0)?;
         let mut zero_points = alloc(rows, 0)?;
         let mut sums = alloc(rows, 0)?;
-        let shared = if per_frame {
-            None
-        } else {
-            Some(quant_params(input, max_code)?)
-        };
         for (mi, row) in input.chunks_exact(k).enumerate() {
             let (scale, zp) = match shared {
                 Some(pair) => pair,
@@ -389,7 +438,7 @@ pub(crate) fn quantize_shared_chunks(
     max_code: i32,
     k4: bool,
 ) -> Result<Vec<AffineActivations>, Error> {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", feature = "arm-bench"))]
     use rayon::prelude::*;
     validate_k(k)?;
     if rows == 0
@@ -413,8 +462,28 @@ pub(crate) fn quantize_shared_chunks(
             .map(|part| unsafe { pack_x86(part, part.len() / k, k, Some(params), max_code, k4) })
             .collect();
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(feature = "arm-bench")]
+    {
+        if k4
+            && !matches!(
+                backend.resolve()?,
+                Backend::Neon | Backend::NeonDotprod | Backend::NeonI8mm
+            )
+        {
+            return Err(Error::UnsupportedBackend);
+        }
+        finite(input)?;
+        let params = quant_params(input, max_code)?;
+        input
+            .par_chunks(area(chunk_rows, k)?)
+            .map(|part| {
+                AffineActivations::pack_scalar(part, part.len() / k, k, Some(params), max_code, k4)
+            })
+            .collect()
+    }
+    #[cfg(all(not(feature = "arm-bench"), not(target_arch = "x86_64")))]
     let _ = (backend, max_code);
+    #[cfg(not(feature = "arm-bench"))]
     Err(Error::UnsupportedBackend)
 }
 
@@ -461,6 +530,7 @@ fn quant_params(input: &[f32], max_code: i32) -> Result<(f32, i32), Error> {
     params_from_extrema(lo, hi, max_code)
 }
 
+#[cfg(any(not(target_arch = "aarch64"), test))]
 pub(crate) fn uses_avx2(backend: Backend) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
@@ -504,11 +574,11 @@ pub(crate) fn linear_affine_widened(
     #[cfg(target_arch = "aarch64")]
     let backend = backend.resolve()?;
     #[cfg(target_arch = "aarch64")]
-    if w.k4 && backend == Backend::Scalar {
+    if (w.k4 && backend == Backend::Scalar) || (w.i8mm && backend != Backend::NeonI8mm) {
         return Err(Error::UnsupportedBackend);
     }
     #[cfg(target_arch = "aarch64")]
-    let centered = w.k4 && backend == Backend::NeonDotprod;
+    let centered = w.k4 && !w.i8mm && matches!(backend, Backend::NeonDotprod | Backend::NeonI8mm);
     let groups = if w.k4 { w.k / 4 } else { w.pairs };
     for ni in (0..w.n).step_by(TILE_N) {
         let start = ni * w.pairs * 2;
@@ -526,9 +596,14 @@ pub(crate) fn linear_affine_widened(
                 scalar_tile(activations, weights, w.pairs, mc)
             };
             #[cfg(target_arch = "aarch64")]
-            let dots = if centered {
+            let dots = if w.i8mm {
+                unsafe { arm::i8mm(activations, weights, groups, mc) }
+            } else if centered {
                 unsafe { arm::dot(activations, weights, groups, mc) }
-            } else if matches!(backend, Backend::Neon | Backend::NeonDotprod) {
+            } else if matches!(
+                backend,
+                Backend::Neon | Backend::NeonDotprod | Backend::NeonI8mm
+            ) {
                 unsafe { arm::widen(activations, weights, groups, mc, w.k4) }
             } else {
                 scalar_tile(activations, weights, w.pairs, mc)

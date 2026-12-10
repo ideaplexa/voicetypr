@@ -3,6 +3,62 @@ use std::arch::aarch64::*;
 
 type Tile = [[i32; TILE_N]; TILE_M];
 
+#[target_feature(enable = "neon,i8mm")]
+pub(super) unsafe fn i8mm(a: &[u32], w: &[i8], groups: usize, rows: usize) -> Tile {
+    match rows {
+        1 => i8mm_rows::<1, 1>(a, w, groups),
+        2 => i8mm_rows::<2, 1>(a, w, groups),
+        3 => i8mm_rows::<3, 2>(a, w, groups),
+        4 => i8mm_rows::<4, 2>(a, w, groups),
+        5 => i8mm_rows::<5, 3>(a, w, groups),
+        6 => i8mm_rows::<6, 3>(a, w, groups),
+        _ => unreachable!(),
+    }
+}
+
+#[target_feature(enable = "neon,i8mm")]
+unsafe fn i8mm_rows<const M: usize, const PAIRS: usize>(
+    a: &[u32],
+    w: &[i8],
+    groups: usize,
+) -> Tile {
+    let mut acc = [[vdupq_n_s32(0); 8]; PAIRS];
+    for k in (0..groups).step_by(2) {
+        let panel = w.as_ptr().add(k * TILE_N * 4);
+        let activations: [uint8x16_t; PAIRS] = std::array::from_fn(|pair| {
+            let lo = pair * 2;
+            let hi = (lo + 1).min(M - 1);
+            let row = |r| {
+                u64::from(*a.get_unchecked(k * M + r))
+                    | (u64::from(*a.get_unchecked((k + 1) * M + r)) << 32)
+            };
+            vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(row(lo)), vcreate_u64(row(hi))))
+        });
+        for n in 0..8 {
+            let weight = vld1q_s8(panel.add(n * 16));
+            for (dst, x) in acc.iter_mut().zip(activations) {
+                std::arch::asm!(
+                    "usmmla {sum:v}.4s, {a:v}.16b, {w:v}.16b",
+                    sum = inout(vreg) dst[n], w = in(vreg) weight, a = in(vreg) x,
+                    options(pure, nomem, nostack),
+                );
+            }
+        }
+    }
+    let mut out = [[0; TILE_N]; TILE_M];
+    for (m, dst) in out.iter_mut().take(M).enumerate() {
+        for (pair, &sum) in acc[m / 2].iter().enumerate() {
+            let values = if m.is_multiple_of(2) {
+                vget_low_s32(sum)
+            } else {
+                vget_high_s32(sum)
+            };
+            vst1_s32(dst.as_mut_ptr().add(pair * 2), values);
+        }
+    }
+    out
+}
+
 #[target_feature(enable = "neon,dotprod")]
 pub(super) unsafe fn dot(a: &[u32], w: &[i8], groups: usize, rows: usize) -> Tile {
     match rows {
@@ -140,9 +196,16 @@ mod tests {
                             &input, rows, k, per_frame, backend, 255, k4,
                         )
                         .unwrap();
-                        let w =
-                            AffineWeights::pack_range(&values, &scales, &zero_points, k, 128, k4)
-                                .unwrap();
+                        let w = AffineWeights::pack_for_backend(
+                            &values,
+                            &scales,
+                            &zero_points,
+                            k,
+                            128,
+                            k4,
+                            backend,
+                        )
+                        .unwrap();
                         let mut out = vec![0.0; range.len() * n];
                         linear_affine_widened(&a, &w, range, Some(&bias), &mut out, backend)
                             .unwrap();
@@ -150,9 +213,14 @@ mod tests {
                     };
                     let exact = run(Backend::Scalar, false, 0..rows);
                     let range = if rows > 6 { 6..rows } else { 0..rows };
-                    for backend in [Backend::Neon, Backend::NeonDotprod, Backend::Auto]
-                        .into_iter()
-                        .filter(|backend| backend.is_supported())
+                    for backend in [
+                        Backend::Neon,
+                        Backend::NeonDotprod,
+                        Backend::NeonI8mm,
+                        Backend::Auto,
+                    ]
+                    .into_iter()
+                    .filter(|backend| backend.is_supported())
                     {
                         assert_eq!(run(backend, false, 0..rows), exact);
                         if k.is_multiple_of(4) {
@@ -176,16 +244,41 @@ mod tests {
                 .map(|i| (i as u32).wrapping_mul(3_199_315_211))
                 .collect();
             let weights: Vec<_> = (0..k * n).map(|i| (i ^ (i >> 7)) as i8).collect();
-            let dot_supported = Backend::NeonDotprod.is_supported();
-            let run = |dotprod, rounds| {
+            let mut tiers = vec![("neon", Backend::Neon)];
+            if Backend::NeonDotprod.is_supported() {
+                tiers.push(("dotprod", Backend::NeonDotprod));
+            }
+            if Backend::NeonI8mm.is_supported() {
+                tiers.push(("i8mm", Backend::NeonI8mm));
+            }
+            let i8mm_weights: Vec<_> = (0..k * n)
+                .map(|i| {
+                    let group = i / 128;
+                    let lane = i % 8;
+                    let col = i % 128 / 8;
+                    weights[(group * 2 + lane / 4) * 64 + col * 4 + lane % 4]
+                })
+                .collect();
+            let run = |backend, rounds| {
+                let weights = if backend == Backend::NeonI8mm {
+                    &i8mm_weights
+                } else {
+                    &weights
+                };
                 let start = Instant::now();
                 for _ in 0..rounds {
                     for panel in weights.chunks_exact(k * TILE_N) {
-                        let out = if dotprod {
-                            unsafe { dot(black_box(&input), black_box(panel), groups, TILE_M) }
-                        } else {
-                            unsafe {
-                                widen(black_box(&input), black_box(panel), groups, TILE_M, true)
+                        let out = unsafe {
+                            match backend {
+                                Backend::NeonI8mm => {
+                                    i8mm(black_box(&input), black_box(panel), groups, TILE_M)
+                                }
+                                Backend::NeonDotprod => {
+                                    dot(black_box(&input), black_box(panel), groups, TILE_M)
+                                }
+                                _ => {
+                                    widen(black_box(&input), black_box(panel), groups, TILE_M, true)
+                                }
                             }
                         };
                         black_box(out);
@@ -193,31 +286,25 @@ mod tests {
                 }
                 start.elapsed()
             };
-            let probe = run(false, 4).as_secs_f64();
+            let probe = run(Backend::Neon, 4).as_secs_f64();
             let rounds = (0.25 * 4.0 / probe).clamp(4.0, 2048.0) as usize;
-            if dot_supported {
-                run(true, 4);
+            for (_, backend) in &tiers {
+                run(*backend, 4);
             }
-            let mut plain = Vec::new();
-            let mut dotprod = Vec::new();
-            for i in 0..5 {
-                for tier in [i % 2 == 1, i % 2 == 0] {
-                    if tier && !dot_supported {
-                        continue;
-                    }
-                    let elapsed = run(tier, rounds).as_secs_f64();
-                    let gmac = (TILE_M * n * k * rounds) as f64 / elapsed / 1e9;
-                    if tier { &mut dotprod } else { &mut plain }.push(gmac);
+            let mut observations = vec![vec![]; tiers.len()];
+            for i in 0..6 {
+                for j in 0..tiers.len() {
+                    let tier = (i + j) % tiers.len();
+                    let elapsed = run(tiers[tier].1, rounds).as_secs_f64();
+                    observations[tier].push((TILE_M * n * k * rounds) as f64 / elapsed / 1e9);
                 }
             }
-            for (tier, data) in [("neon", &mut plain), ("dotprod", &mut dotprod)] {
-                if !data.is_empty() {
-                    data.sort_by(f64::total_cmp);
-                    println!(
-                        "arm_affine tier={tier} m={TILE_M} n={n} k={k} samples={} median_gmac_s={:.3} min={:.3} max={:.3}",
-                        data.len(), data[2], data[0], data[4],
-                    );
-                }
+            for ((tier, _), mut data) in tiers.into_iter().zip(observations) {
+                data.sort_by(f64::total_cmp);
+                println!(
+                    "arm_affine tier={tier} m={TILE_M} n={n} k={k} samples={} median_gmac_s={:.3} min={:.3} max={:.3}",
+                    data.len(), (data[2] + data[3]) / 2.0, data[0], data[5],
+                );
             }
         }
     }

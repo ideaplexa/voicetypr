@@ -19,6 +19,7 @@ pub enum Backend {
     AvxVnni,
     NeonDotprod,
     Neon,
+    NeonI8mm,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,11 +90,15 @@ impl Backend {
             }
             #[cfg(target_arch = "aarch64")]
             Self::Neon => std::arch::is_aarch64_feature_detected!("neon"),
+            #[cfg(target_arch = "aarch64")]
+            Self::NeonI8mm => {
+                Self::NeonDotprod.is_supported() && std::arch::is_aarch64_feature_detected!("i8mm")
+            }
             _ => false,
         }
     }
 
-    fn resolve(self) -> Result<Self, Error> {
+    pub(crate) fn resolve(self) -> Result<Self, Error> {
         if self == Self::Auto {
             return Ok([Self::AvxVnni, Self::Avx2, Self::NeonDotprod, Self::Neon]
                 .into_iter()
@@ -214,7 +219,7 @@ fn q8_kernel(backend: Backend) -> Q8Tile {
         #[cfg(target_arch = "x86_64")]
         Backend::AvxVnni => x86::q8_vnni,
         #[cfg(target_arch = "aarch64")]
-        Backend::NeonDotprod => arm::q8,
+        Backend::NeonDotprod | Backend::NeonI8mm => arm::q8,
         _ => scalar::q8,
     }
 }
@@ -224,7 +229,7 @@ fn f32_kernel(backend: Backend) -> F32Tile {
         #[cfg(target_arch = "x86_64")]
         Backend::Avx2 | Backend::AvxVnni => x86::f32_avx2,
         #[cfg(target_arch = "aarch64")]
-        Backend::NeonDotprod | Backend::Neon => arm::f32_neon,
+        Backend::NeonDotprod | Backend::Neon | Backend::NeonI8mm => arm::f32_neon,
         _ => scalar::f32,
     }
 }

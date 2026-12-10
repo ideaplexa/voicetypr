@@ -5,6 +5,12 @@ use super::{
 use crate::kernels::matmul::{affine::AffineWeights, F32Weights, Q8Rows, Q8Weights};
 use std::{collections::BTreeMap, sync::Arc};
 
+#[cfg(feature = "arm-bench")]
+#[path = "w8.rs"]
+mod w8;
+#[cfg(feature = "arm-bench")]
+pub use w8::{ROWQ8_BYTES, ROWQ8_SHA256};
+
 pub const COMPACT_W7_BYTES: usize = 683_503_278;
 pub const COMPACT_W7_SHA: &str = "b40944502cb3c16589681aa0743f73cce8195da042cf60de7c560aaf9fcf4148";
 pub const COMPACT_W7_TABLE_SHA: &str =

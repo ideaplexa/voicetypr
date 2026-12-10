@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04-arm, macos-14, windows-11-arm]
+        runner: [ubuntu-24.04-arm, macos-26, windows-11-arm]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 18
     defaults:

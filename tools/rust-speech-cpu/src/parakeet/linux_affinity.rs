@@ -170,7 +170,7 @@ mod tests {
         assert_eq!(m4_pro_like.select(&[20, 30], 4), None);
 
         let phone = fixture("0-7", &hybrid(&[160, 160, 160, 160, 620, 620, 1024, 1024]));
-        assert_eq!(phone.select(&all, 8), Some(vec![6, 7, 4, 5]));
+        assert_eq!(phone.select(&all, 8), Some(vec![6, 7]));
         assert_eq!(phone.select(&all, 2), Some(vec![6, 7]));
 
         let partly_offline = fixture(

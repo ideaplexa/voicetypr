@@ -6,6 +6,9 @@ use crate::weights::{TensorData, Weights};
 mod fast_attention;
 #[path = "parakeet/layer_team.rs"]
 mod layer_team;
+#[cfg(feature = "arm-bench")]
+#[path = "parakeet/reference_attention.rs"]
+mod reference_attention;
 
 pub const WIDTH: usize = 1024;
 pub const HIDDEN: usize = 640;
@@ -63,6 +66,8 @@ pub struct Model {
     weights: Weights,
     max_samples: usize,
     pool: Pool,
+    #[cfg(feature = "arm-bench")]
+    w8_backend: Option<matmul::Backend>,
 }
 
 const BACKEND: matmul::Backend = matmul::Backend::Avx2;
@@ -173,6 +178,28 @@ impl Model {
             weights,
             max_samples,
             pool,
+            #[cfg(feature = "arm-bench")]
+            w8_backend: None,
+        })
+    }
+
+    #[cfg(feature = "arm-bench")]
+    pub(crate) fn load_rowq8(
+        bytes: &[u8],
+        max_samples: usize,
+        max_workers: u32,
+        backend: matmul::Backend,
+    ) -> Result<Self, Error> {
+        let weights =
+            Weights::load_rowq8(bytes, backend, &|| false).map_err(|error| match error {
+                crate::weights::Error::Allocation => Error::Limit,
+                _ => Error::Weights,
+            })?;
+        Ok(Self {
+            weights,
+            max_samples,
+            pool: Pool::new(max_workers)?,
+            w8_backend: Some(backend),
         })
     }
 
@@ -185,7 +212,23 @@ impl Model {
     }
 
     fn in_layer_team(&self) -> bool {
-        self.pool.info().workers > 1
+        !self.pinned_non_affine() && self.pool.info().workers > 1
+    }
+
+    fn pinned_non_affine(&self) -> bool {
+        #[cfg(feature = "arm-bench")]
+        if self.w8_backend.is_some() {
+            return true;
+        }
+        false
+    }
+
+    fn backend(&self) -> matmul::Backend {
+        #[cfg(feature = "arm-bench")]
+        if let Some(backend) = self.w8_backend {
+            return backend;
+        }
+        BACKEND
     }
 
     pub fn metadata(&self, name: &str) -> Option<&[u8]> {
@@ -235,16 +278,20 @@ impl Model {
         }
         let mut output = vec![0.0; output_len];
         match &tensor.data {
-            TensorData::F32(weights) if name != "encoder.pre_encode.out" => matmul::fast::linear(
-                input,
-                rows,
-                weights,
-                output_width,
-                input_width,
-                bias,
-                &mut output,
-                BACKEND,
-            )?,
+            TensorData::F32(weights)
+                if name != "encoder.pre_encode.out" && !self.pinned_non_affine() =>
+            {
+                matmul::fast::linear(
+                    input,
+                    rows,
+                    weights,
+                    output_width,
+                    input_width,
+                    bias,
+                    &mut output,
+                    self.backend(),
+                )?
+            }
             TensorData::F32(weights) => matmul::linear_f32_weights(
                 input,
                 rows,
@@ -253,16 +300,45 @@ impl Model {
                 input_width,
                 bias,
                 &mut output,
-                BACKEND,
+                self.backend(),
             )?,
             TensorData::RowQ8(weights) => matmul::linear_q8_weights(
                 &matmul::quantize_rows(input, rows, input_width)?,
                 weights,
                 bias,
                 &mut output,
-                BACKEND,
+                self.backend(),
             )?,
             TensorData::PackedAffine(weight) => {
+                #[cfg(feature = "arm-bench")]
+                if let Some(backend) = self.w8_backend {
+                    use matmul::affine::{linear_affine_widened, quantize_shared_chunks, TILE_M};
+                    use rayon::prelude::*;
+                    let chunk_rows = TILE_M * if rows >= 48 { 2 } else { 1 };
+                    let chunks = quantize_shared_chunks(
+                        input,
+                        rows,
+                        input_width,
+                        chunk_rows,
+                        backend,
+                        255,
+                        weight.uses_k4(),
+                    )?;
+                    chunks
+                        .par_iter()
+                        .zip_eq(output.par_chunks_mut(chunk_rows * output_width))
+                        .try_for_each(|(x, out)| {
+                            linear_affine_widened(
+                                x,
+                                weight,
+                                0..out.len() / output_width,
+                                bias,
+                                out,
+                                backend,
+                            )
+                        })?;
+                    return Ok(output);
+                }
                 let activations = matmul::affine::AffineActivations::quantize_range(
                     input,
                     rows,
@@ -289,16 +365,27 @@ impl Model {
     fn norm(&self, name: &str, input: &[f32]) -> Result<Vec<f32>, Error> {
         let weight = self.f32(&format!("{name}.weight"))?;
         let bias = self.f32(&format!("{name}.bias"))?;
+        if self.pinned_non_affine() {
+            return Ok(ops::layer_norm(input, WIDTH, weight, bias, 1e-5)?);
+        }
         let fast = ops::fast::FastOps::new().ok_or(Error::UnsupportedBackend)?;
         Ok(fast.layer_norm(input, WIDTH, weight, bias, 1e-5)?)
     }
 
     fn conv_glu(&self, input: &[f32]) -> Result<Vec<f32>, Error> {
+        #[cfg(feature = "arm-bench")]
+        if self.pinned_non_affine() {
+            return Ok(ops::glu(input, WIDTH * 2)?);
+        }
         let fast = ops::fast::FastOps::new().ok_or(Error::UnsupportedBackend)?;
         Ok(fast.glu(input, WIDTH * 2)?)
     }
 
     fn activate_silu(&self, input: &mut [f32]) -> Result<(), Error> {
+        if self.pinned_non_affine() {
+            input.iter_mut().for_each(|x| *x = ops::silu(*x));
+            return Ok(());
+        }
         let fast = ops::fast::FastOps::new().ok_or(Error::UnsupportedBackend)?;
         fast.silu_in_place(input);
         Ok(())
@@ -359,7 +446,7 @@ impl Model {
                 layer_team::strided_conv2d(&x, shape, weights, bias, config, depthwise)?
             } else if depthwise {
                 ops::depthwise_conv2d(&x, shape, weights, Some(bias), config)?
-            } else if !strided {
+            } else if !strided && !self.pinned_non_affine() {
                 let name = format!("encoder.pre_encode.conv.{index}.weight");
                 let tensor = self.weights.tensor(&name).map_err(|_| Error::Weights)?;
                 let TensorData::F32(weights) = &tensor.data else {
@@ -540,7 +627,7 @@ impl Model {
     ) -> Result<Vec<f32>, Error> {
         let name = format!("{prefix}.self_attn");
         let project = |part| self.linear(&format!("{name}.{part}"), x, frames, false);
-        let (q, k, v) = if prefix != "encoder.layers.17" {
+        let (q, k, v) = if prefix != "encoder.layers.17" && !self.pinned_non_affine() {
             let activations = matmul::affine::AffineActivations::quantize_range(
                 x, frames, WIDTH, false, BACKEND, 255, true,
             )?;
@@ -583,6 +670,12 @@ impl Model {
         )?;
         let u = self.f32(&format!("{name}.pos_bias_u"))?;
         let b = self.f32(&format!("{name}.pos_bias_v"))?;
+        #[cfg(feature = "arm-bench")]
+        if self.pinned_non_affine() {
+            let context =
+                reference_attention::context(&q, &k, &v, &p, u, b, frames, valid, cancelled)?;
+            return self.linear(&format!("{name}.linear_out"), &context, frames, false);
+        }
         let mut context = vec![0.0; frames * WIDTH];
 
         use fast_attention::{FastAttention, QUERY_TILE};
@@ -736,15 +829,22 @@ impl Model {
                 output,
                 BACKEND,
             )?,
-            TensorData::F32(w) => {
-                matmul::linear_f32_weights(input, 1, w, 4 * HIDDEN, HIDDEN, bias, output, BACKEND)?
-            }
+            TensorData::F32(w) => matmul::linear_f32_weights(
+                input,
+                1,
+                w,
+                4 * HIDDEN,
+                HIDDEN,
+                bias,
+                output,
+                self.backend(),
+            )?,
             TensorData::RowQ8(w) => matmul::linear_q8_weights(
                 &matmul::quantize_rows(input, 1, HIDDEN)?,
                 w,
                 bias,
                 output,
-                BACKEND,
+                self.backend(),
             )?,
             _ => return Err(Error::Weights),
         }

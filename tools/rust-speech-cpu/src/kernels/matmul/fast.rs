@@ -5,6 +5,7 @@ const TILE_N: usize = 16;
 const BLOCK_K: usize = 256;
 
 pub(crate) struct PackedWeights {
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     panel: Vec<f32>,
     n: usize,
     k: usize,
@@ -93,9 +94,9 @@ pub(crate) fn linear(
         return Ok(());
     }
     prepare(w, n, k)?;
-    let panel = w.fast.get().ok_or(Error::Allocation)?;
     #[cfg(target_arch = "x86_64")]
     unsafe {
+        let panel = w.fast.get().ok_or(Error::Allocation)?;
         gemm(a, m, panel, c);
     }
     if let Some(b) = bias {
