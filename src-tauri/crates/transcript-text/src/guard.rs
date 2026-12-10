@@ -9,6 +9,7 @@ use language::{
 mod clean_contract;
 mod indic;
 mod language;
+mod protected_content;
 pub use clean_contract::Projection as CleanProjection;
 pub use indic::{check_indic, check_transliterated};
 
@@ -53,12 +54,40 @@ pub fn check_clean_dictation(input: &str, output: &str) -> Result<(), OutputGuar
     if output.chars().count() > input.chars().count().saturating_mul(2).saturating_add(24) {
         return Err(OutputGuardReason::Answered);
     }
-    if clean_contract::preserves_words(input, output, language_of(input, &language_scores(input))) {
-        structure_changed(input, output, Author::BuiltIn).map_or(Ok(()), Err)
+    let scores = language_scores(input);
+    let language = language_of(input, &scores);
+    if clean_contract::preserves_words(input, output, language) {
+        structure_changed(input, output, Author::BuiltIn).map_or(Ok(()), Err)?;
     } else {
         Err(check(input, output, Author::BuiltIn)
             .err()
-            .unwrap_or(OutputGuardReason::ChangedContent))
+            .unwrap_or(OutputGuardReason::ChangedContent))?;
+    }
+    check_protected_content(input, output, protected_content_language(input, &scores))
+}
+
+fn check_protected_content(
+    input: &str,
+    output: &str,
+    language: &str,
+) -> Result<(), OutputGuardReason> {
+    protected_content::check(input, output, language)
+}
+
+pub fn check_local(input: &str, output: &str) -> Result<(), OutputGuardReason> {
+    check(input, output, Author::BuiltIn)?;
+    if input == output {
+        return Ok(());
+    }
+    let scores = language_scores(input);
+    check_protected_content(input, output, protected_content_language(input, &scores))
+}
+
+fn protected_content_language(input: &str, scores: &[usize]) -> &'static str {
+    if scores.iter().copied().max().unwrap_or_default() < 2 {
+        short_text_hint(input, scores).unwrap_or("")
+    } else {
+        language_of(input, scores)
     }
 }
 
@@ -1559,5 +1588,7 @@ fn structure_changed(input: &str, output: &str, author: Author) -> Option<Output
 
 #[cfg(test)]
 mod multilingual_tests;
+#[cfg(test)]
+mod protected_content_tests;
 #[cfg(test)]
 mod tests;
