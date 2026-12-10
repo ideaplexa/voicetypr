@@ -204,6 +204,11 @@ Only the converter uses files/mmap. The output's `.json` sidecar records
 converter hash, dependency versions, artifact hash and per-tensor hashes.
 Temporary extraction/payload files are removed after conversion.
 
+For the separate weight-only uniform W7 MSE benchmark table, see
+[`convert_nvidia/MSE_TABLES.md`](convert_nvidia/MSE_TABLES.md). That recipe pins
+the original F32 input and exact output bytes; it does not change this graph
+or the app.
+
 ## Maker oracle and numerical checks
 
 The reproducible independent Torch-functional graph check is:
