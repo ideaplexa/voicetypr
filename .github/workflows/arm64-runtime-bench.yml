@@ -56,3 +56,40 @@ jobs:
           path: ${{ runner.temp }}/kernel-receipt.txt
           if-no-files-found: error
           retention-days: 7
+
+  pair-build:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, macos-26, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 18
+    defaults:
+      run:
+        working-directory: tools/speech-bench
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Build native paired runner and test the protocol
+        shell: pwsh
+        env:
+          SPEECH_BENCH_SOURCE_COMMIT: ${{ github.sha }}
+        run: |
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw 'Expected a native ARM64 runner' }
+          cargo test --locked --release --features product-w8
+          if ($LASTEXITCODE -ne 0) { throw 'Pair protocol tests failed' }
+          cargo build --locked --release --features product-w8
+          if ($LASTEXITCODE -ne 0) { throw 'Pair build failed' }
+          $name = if ($IsWindows) { 'speech-bench.exe' } else { 'speech-bench' }
+          $binary = Join-Path 'target/release' $name
+          $receipt = Join-Path $env:RUNNER_TEMP 'pair-binary-receipt.txt'
+          $digest = (Get-FileHash -Algorithm SHA256 $binary).Hash.ToLowerInvariant()
+          "sha256=$digest bytes=$((Get-Item $binary).Length) source=$env:SPEECH_BENCH_SOURCE_COMMIT" |
+            Tee-Object -FilePath $receipt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arm64-pair-build-${{ matrix.runner }}
+          path: ${{ runner.temp }}/pair-binary-receipt.txt
+          if-no-files-found: error
+          retention-days: 7
