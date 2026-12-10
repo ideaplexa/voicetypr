@@ -152,9 +152,14 @@ fn too_slow(machine: Machine, engine: &str, model: &str) -> bool {
 /// Apple Silicon: per language, the measured order and why the first wins.
 /// Turbo and Parakeet V3 are within the 1.5 s stop-to-text limit; Large v3 is not.
 const APPLE_SILICON_MEASURED: &[(&str, &[&str], Reason, &str)] = &[
+    // Ultra sits directly ahead of V3 in en, nl and pl: VOIC-40, 10 Dec, Ultra vs V3 in one
+    // ONNX export recipe with `<unk>` removed, on unseen FLEURS test speech and the
+    // VoxPopuli test set, paired bootstrap per language. Turbo and V2 keep their places.
+    // en, Ultra / V3 WER %: FLEURS 4.95 / 5.60 (CI -0.90 to -0.42), VoxPopuli 6.05 / 6.70
+    // (-0.85 to -0.47).
     (
         "en",
-        &[V2, TURBO, V3],
+        &[V2, TURBO, ULTRA, V3],
         Reason::AsAccurateAndFaster,
         FLEURS_EN_V2,
     ),
@@ -166,9 +171,13 @@ const APPLE_SILICON_MEASURED: &[(&str, &[&str], Reason, &str)] = &[
         Reason::AsAccurateAndFaster,
         FLEURS_ULTRA,
     ),
-    // Ultra 5.9 does not clearly beat V3 6.3 (90%) and Turbo 4.8 is ahead of it (97%).
-    ("nl", &[TURBO, V3], Reason::MostAccurate, FLEURS),
-    ("pl", &[TURBO, V3], Reason::MostAccurate, FLEURS),
+    // VOIC-33, 25 clips: Turbo 4.8 is ahead of Ultra 5.9 (97%).
+    // nl, Ultra / V3: FLEURS 6.88 / 7.66 (CI -1.17 to -0.37), VoxPopuli 11.05 / 12.04
+    // (-1.25 to -0.74).
+    ("nl", &[TURBO, ULTRA, V3], Reason::MostAccurate, FLEURS),
+    // pl, Ultra / V3: FLEURS 6.25 / 7.20 (CI -1.27 to -0.63), VoxPopuli 6.54 / 7.64
+    // (-1.37 to -0.85).
+    ("pl", &[TURBO, ULTRA, V3], Reason::MostAccurate, FLEURS),
     // 4.8 / 5.2 / 7.1. Ultra ties Turbo and beats V3 (99.6%).
     (
         "de",
@@ -629,21 +638,56 @@ mod tests {
                 "{language}"
             );
         }
-        // Turbo is ahead of Ultra in Polish and Dutch, so those rows are
-        // unchanged; Swedish has no Ultra measurement.
-        for language in ["nl", "pl", "sv"] {
-            assert_ne!(
-                best(Machine::MacAppleSilicon, language).0,
-                ULTRA,
-                "{language}"
-            );
-        }
+        // Swedish has no Ultra measurement.
+        assert_ne!(best(Machine::MacAppleSilicon, "sv").0, ULTRA);
         // Windows has no Ultra rows yet.
         let windows = Machine::WindowsX64 {
             gpu: Gpu::None,
             parakeet_cpu: true,
         };
         assert_ne!(best(windows, "de").0, ULTRA);
+    }
+
+    #[test]
+    fn ultra_takes_v3s_place_behind_turbo_and_v2_in_english_dutch_and_polish() {
+        let mac = Machine::MacAppleSilicon;
+        let r = route_spoken(mac, "en", &["en"], &[], &[]);
+        let b = r.best.unwrap();
+        assert_eq!(
+            (b.model, b.reason, b.evidence),
+            (
+                V2,
+                Reason::AsAccurateAndFaster,
+                Evidence::Measured(FLEURS_EN_V2)
+            )
+        );
+        let multilingual_english = route_spoken(mac, "en", &["en", "de"], &[], &[]);
+        for (language, r) in [
+            ("en", multilingual_english),
+            ("nl", route_for(mac, "nl", &[], &[])),
+            ("pl", route_for(mac, "pl", &[], &[])),
+        ] {
+            let b = r.best.unwrap();
+            assert_eq!(
+                (b.model, b.reason),
+                (ULTRA, Reason::KeepsLongDictations),
+                "{language}"
+            );
+            let others: Vec<_> = r.others.iter().map(|c| c.model).collect();
+            let turbo = others.iter().position(|m| *m == TURBO).unwrap();
+            let v3 = others.iter().position(|m| *m == V3).unwrap();
+            assert!(turbo < v3, "{language}: {others:?}");
+        }
+        for (language, spoken) in [("en", &["en", "de"][..]), ("nl", &["nl"]), ("pl", &["pl"])] {
+            let r = route_spoken(mac, language, spoken, &[V3], &[]);
+            assert_eq!(r.best.unwrap().model, ULTRA, "{language}");
+            let ready = r.ready.unwrap();
+            assert_eq!(
+                (ready.model, ready.reason),
+                (V3, Reason::AlreadyDownloaded),
+                "{language}"
+            );
+        }
     }
 
     #[test]
@@ -654,7 +698,7 @@ mod tests {
             assert_eq!(
                 (b.model, b.reason, b.evidence),
                 (
-                    V3,
+                    ULTRA,
                     Reason::KeepsLongDictations,
                     Evidence::Measured(LONG_TAKES)
                 )
@@ -696,7 +740,7 @@ mod tests {
     fn english_only_models_are_chosen_only_for_someone_who_speaks_only_english() {
         let r = route_spoken(Machine::MacAppleSilicon, "en", &["en", "de"], &[V2], &[]);
         let b = r.best.unwrap();
-        assert_eq!((b.model, b.reason), (V3, Reason::KeepsLongDictations));
+        assert_eq!((b.model, b.reason), (ULTRA, Reason::KeepsLongDictations));
         assert!(
             r.ready.is_none(),
             "V2 alone never runs for someone who also speaks German"
