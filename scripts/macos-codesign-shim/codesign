@@ -3,23 +3,24 @@
 # helper gets its own (sidecar/local-polish/entitlements.plist): hardened
 # runtime with no exceptions. Every other call passes through unchanged.
 set -euo pipefail
+[ "$#" -gt 0 ] || exec /usr/bin/codesign
 args=("$@")
-if [ "${#args[@]}" -gt 0 ] && [[ "${args[${#args[@]}-1]}" == */Contents/MacOS/local-polish-sidecar ]]; then
+signing=0
+for a in "${args[@]}"; do
+  case "$a" in -s | --sign) signing=1 ;; esac
+done
+if [ "$signing" = 1 ] && [[ "${args[${#args[@]}-1]}" == */Contents/MacOS/local-polish-sidecar ]]; then
   : "${LOCAL_POLISH_ENTITLEMENTS:?LOCAL_POLISH_ENTITLEMENTS must name the helper entitlements file}"
   [ -f "$LOCAL_POLISH_ENTITLEMENTS" ] || { echo "codesign shim: $LOCAL_POLISH_ENTITLEMENTS not found" >&2; exit 1; }
   out=()
-  swapped=0
   for ((i = 0; i < ${#args[@]}; i++)); do
-    if [ "${args[$i]}" = --entitlements ]; then
-      out+=(--entitlements "$LOCAL_POLISH_ENTITLEMENTS")
-      i=$((i + 1))
-      swapped=1
-    else
-      out+=("${args[$i]}")
-    fi
+    case "${args[$i]}" in
+      --entitlements) i=$((i + 1)) ;;
+      --entitlements=*) ;;
+      *) out+=("${args[$i]}") ;;
+    esac
   done
-  [ "$swapped" = 1 ] || out=(--entitlements "$LOCAL_POLISH_ENTITLEMENTS" "${out[@]}")
-  args=("${out[@]}")
+  args=(--entitlements "$LOCAL_POLISH_ENTITLEMENTS" "${out[@]}")
   echo "codesign shim: local-polish-sidecar signed with the helper's own entitlements" >&2
 fi
 exec /usr/bin/codesign "${args[@]}"
