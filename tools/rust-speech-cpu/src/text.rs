@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use prost::Message;
@@ -22,6 +22,8 @@ struct ModelProto {
 struct PieceProto {
     #[prost(string, tag = "1")]
     text: String,
+    #[prost(float, tag = "2")]
+    score: f32,
     #[prost(int32, tag = "3", default = "1")]
     kind: i32,
 }
@@ -53,6 +55,14 @@ pub(crate) struct Tokenizer {
     pieces: Vec<Piece>,
     unk_surface: String,
     normalizer: Normalizer,
+    encoder: Encoder,
+}
+
+#[derive(Default)]
+struct Encoder {
+    text: HashMap<String, (u32, f32)>,
+    bytes: Vec<Option<u32>>,
+    max_chars: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,7 +121,15 @@ impl Tokenizer {
             }
         }
         let mut pieces = Vec::with_capacity(model.pieces.len());
-        for p in model.pieces {
+        let mut encoder = Encoder {
+            bytes: vec![None; 256],
+            ..Encoder::default()
+        };
+        for (id, p) in model.pieces.into_iter().enumerate() {
+            if matches!(p.kind, 1 | 4) && p.score.is_finite() {
+                encoder.max_chars = encoder.max_chars.max(p.text.chars().count());
+                encoder.text.insert(p.text.clone(), (id as u32, p.score));
+            }
             pieces.push(match p.kind {
                 1 | 4 | 5 => Piece::Text(p.text),
                 2 if !has_unk => {
@@ -130,6 +148,7 @@ impl Tokenizer {
                         .ok_or(())?;
                     let byte = u8::from_str_radix(hex, 16).map_err(|_| ())?;
                     has_byte[usize::from(byte)] = true;
+                    encoder.bytes[usize::from(byte)] = Some(id as u32);
                     Piece::Byte(byte)
                 }
                 _ => return Err(()),
@@ -146,7 +165,94 @@ impl Tokenizer {
             pieces,
             unk_surface,
             normalizer: model.normalizer.unwrap_or_default(),
+            encoder,
         })
+    }
+
+    /// Unigram Viterbi segmentation of one phrase, as the model would spell it
+    /// at the start of a word. Characters with no piece fall back to byte
+    /// pieces; `None` when the phrase is empty or cannot be spelled.
+    pub(crate) fn encode(&self, phrase: &str) -> Option<Vec<u32>> {
+        const BYTE_PENALTY: f32 = -1.0e3;
+        let mut text = String::new();
+        for word in phrase.split_whitespace() {
+            if !text.is_empty() || self.normalizer.add_dummy_prefix {
+                text.push(SPACE);
+            }
+            text.push_str(word);
+        }
+        let chars: Vec<(usize, char)> = text.char_indices().collect();
+        if chars.is_empty() || chars.iter().all(|&(_, c)| c == SPACE) {
+            return None;
+        }
+        let n = chars.len();
+        let offset = |i: usize| chars.get(i).map_or(text.len(), |&(at, _)| at);
+        let mut best: Vec<(f32, usize, Option<u32>)> = vec![(f32::NEG_INFINITY, 0, None); n + 1];
+        best[0].0 = 0.0;
+        for start in 0..n {
+            let base = best[start].0;
+            if base == f32::NEG_INFINITY {
+                continue;
+            }
+            let mut matched_single = false;
+            for len in 1..=self.encoder.max_chars.min(n - start) {
+                let piece = &text[offset(start)..offset(start + len)];
+                if let Some(&(id, score)) = self.encoder.text.get(piece) {
+                    matched_single |= len == 1;
+                    let total = base + score;
+                    if total > best[start + len].0 {
+                        best[start + len] = (total, start, Some(id));
+                    }
+                }
+            }
+            if !matched_single {
+                let bytes = chars[start].1.len_utf8();
+                let total = base + BYTE_PENALTY * bytes as f32;
+                if total > best[start + 1].0 {
+                    best[start + 1] = (total, start, None);
+                }
+            }
+        }
+        if best[n].0 == f32::NEG_INFINITY {
+            return None;
+        }
+        let mut ids = Vec::new();
+        let mut at = n;
+        while at > 0 {
+            let (_, from, id) = best[at];
+            match id {
+                Some(id) => ids.push(id),
+                None => {
+                    let mut buf = [0u8; 4];
+                    for &b in chars[from].1.encode_utf8(&mut buf).as_bytes().iter().rev() {
+                        ids.push(self.encoder.bytes[usize::from(b)]?);
+                    }
+                }
+            }
+            at = from;
+        }
+        ids.reverse();
+        Some(ids)
+    }
+
+    /// Per token id: true when the piece starts a new word or is not part of
+    /// a word (punctuation, apostrophe suffixes, control and unknown pieces).
+    pub(crate) fn word_boundaries(&self) -> Vec<bool> {
+        self.pieces
+            .iter()
+            .map(|piece| match piece {
+                Piece::Text(s) => s
+                    .chars()
+                    .next()
+                    .is_none_or(|c| c == SPACE || c == '\'' || !c.is_alphanumeric()),
+                Piece::Byte(_) => false,
+                Piece::Unknown | Piece::Control => true,
+            })
+            .collect()
+    }
+
+    pub(crate) fn starts_word(&self, id: u32) -> bool {
+        matches!(self.pieces.get(id as usize), Some(Piece::Text(s)) if s.starts_with(SPACE))
     }
 
     pub(crate) fn decode(
@@ -237,6 +343,7 @@ mod tests {
             ],
             unk_surface: String::new(),
             normalizer: Normalizer::default(),
+            encoder: Encoder::default(),
         };
         let (text, words) = tokenizer
             .decode(
@@ -250,5 +357,57 @@ mod tests {
             .map(|w| (&text[w.byte_range], w.start_frame, w.end_frame))
             .collect();
         assert_eq!(words, [("café", 2, 6), ("works,", 8, 8), ("too", 8, 8)]);
+    }
+
+    #[test]
+    fn encode_takes_the_best_scoring_spelling_with_byte_fallback() {
+        let text = |s: &str| Piece::Text(s.into());
+        let mut pieces = vec![
+            text("▁Vo"),
+            text("ice"),
+            text("▁Voice"),
+            text("ty"),
+            text("pr"),
+            text("▁"),
+            text(","),
+        ];
+        let mut encoder = Encoder {
+            bytes: vec![None; 256],
+            max_chars: 6,
+            ..Encoder::default()
+        };
+        for (id, (piece, score)) in [
+            ("▁Vo", -3.0),
+            ("ice", -3.0),
+            ("▁Voice", -4.0),
+            ("ty", -2.0),
+            ("pr", -2.0),
+            ("▁", -1.0),
+            (",", -1.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            encoder.text.insert(piece.into(), (id as u32, score));
+        }
+        for byte in [0xc3u8, 0xa9] {
+            encoder.bytes[usize::from(byte)] = Some(pieces.len() as u32);
+            pieces.push(Piece::Byte(byte));
+        }
+        let tokenizer = Tokenizer {
+            pieces,
+            unk_surface: String::new(),
+            normalizer: Normalizer::default(),
+            encoder,
+        };
+        assert_eq!(tokenizer.encode("  Voicetypr "), Some(vec![2, 3, 4]));
+        assert_eq!(tokenizer.encode("Voice é"), Some(vec![2, 5, 7, 8]));
+        assert_eq!(tokenizer.encode(" \t "), None);
+        assert_eq!(tokenizer.encode("Voiceq"), None);
+        assert!(tokenizer.starts_word(2) && !tokenizer.starts_word(3));
+        assert_eq!(
+            tokenizer.word_boundaries(),
+            [true, false, true, false, false, true, true, false, false]
+        );
     }
 }
