@@ -336,8 +336,9 @@ impl Model {
 
 /// Settles every completed branch the plain path has caught up with (or all of
 /// them once the audio is finished). The plain side of each comparison is its
-/// score at the last step that ended at or before the branch's frame, since the
-/// branch was spawned. The best winner replaces the plain path and every other
+/// score when it first reached the branch's frame (before any symbols it
+/// emitted there), or at its last step before that frame, since the branch was
+/// spawned. The best winner replaces the plain path and every other
 /// branch is dropped with its credit.
 fn resolve(
     plain: &mut Path,
@@ -354,12 +355,13 @@ fn resolve(
             index += 1;
             continue;
         }
-        let plain_score = history
-            .get(branch.since..)
-            .unwrap_or_default()
-            .iter()
-            .rev()
-            .find(|&&(frame, _)| frame <= branch.path.walk.frame)
+        let frame = branch.path.walk.frame;
+        let steps = history.get(branch.since..).unwrap_or_default();
+        let before = steps.partition_point(|&(f, _)| f < frame);
+        let plain_score = steps
+            .get(before)
+            .filter(|&&(f, _)| f == frame)
+            .or_else(|| before.checked_sub(1).map(|i| &steps[i]))
             .map_or(branch.plain_base, |&(_, score)| score);
         let margin = branch.path.score + branch.credit - (plain_score - branch.plain_base);
         if margin > 0.0 && winner.is_none_or(|(best, _)| margin > best) {
@@ -421,6 +423,17 @@ mod tests {
         resolve(&mut plain, &mut branches, &history, &mut stats, false);
         assert_eq!(plain.result.tokens, [1]);
         assert!(branches.is_empty());
+        assert_eq!(stats.branches_accepted, 0);
+    }
+
+    #[test]
+    fn plain_symbols_at_the_branch_frame_are_not_charged_to_plain() {
+        let history = [(2, -0.5), (3, -1.0), (3, -6.0)];
+        let mut plain = path(3, -6.0, 1);
+        let mut branches = vec![branch(3, -3.0, 2, 1.5)];
+        let mut stats = BiasStats::default();
+        resolve(&mut plain, &mut branches, &history, &mut stats, false);
+        assert_eq!(plain.result.tokens, [1]);
         assert_eq!(stats.branches_accepted, 0);
     }
 
