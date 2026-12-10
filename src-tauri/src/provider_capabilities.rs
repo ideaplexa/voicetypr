@@ -141,7 +141,10 @@ pub struct BiasSettings {
 }
 
 /// Languages whose held-out harm stays within 0.15 points of WER at 20, 100
-/// and 500 absent entries. A language missing here is not biased.
+/// and 500 absent entries (VOIC-47). Settings were chosen on dev sets; de and
+/// it pass on their held-out sets but no dev setting passed the gate, so theirs
+/// is the dev setting with the smallest worst-case harm. A language missing
+/// here is not biased.
 const OWN_BIAS_LANGUAGES: &[(&str, BiasSettings)] = &[
     ("en", bias(4.0)),
     ("de", bias(2.0)),

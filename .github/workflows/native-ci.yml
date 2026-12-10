@@ -241,7 +241,7 @@ jobs:
 
       - name: Check vocabulary biasing (decoder, tokenizer, trie)
         shell: pwsh
-        run: cargo test --manifest-path tools/rust-speech-cpu/Cargo.toml --locked --features test-fixtures --lib --test bias_corpus -- biased:: bias:: bpe_
+        run: cargo test --manifest-path tools/rust-speech-cpu/Cargo.toml --locked --features test-fixtures --lib --test bias_corpus -- biased:: bias:: bpe_ encode_takes_the_best_scoring_spelling
 
       - name: Measure cold compact-model RSS when a verified CI-local pack is present
         if: ${{ github.event_name == 'pull_request' && github.head_ref == 'b9/own-parakeet-v3-pilot' }}

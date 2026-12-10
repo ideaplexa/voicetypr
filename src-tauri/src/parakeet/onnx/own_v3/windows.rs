@@ -10,7 +10,8 @@ use tauri::AppHandle;
 use tauri_plugin_store::StoreExt;
 
 use super::{
-    manifest, policy, verify_package, BiasCache, BiasList, Outcome, Pilot, BUNDLE, SOURCE,
+    manifest, policy, verify_package, BiasCache, BiasList, BiasReport, Outcome, Pilot, BUNDLE,
+    MAX_BIAS_WORDS, SOURCE,
 };
 use crate::parakeet::download::{self, DownloadRequest, Manifest};
 use crate::parakeet::onnx::download::{
@@ -137,9 +138,14 @@ pub(in crate::parakeet::onnx) struct OwnModel {
     model: Model,
     vocabularies: BiasCache<Vocabulary>,
     bias: Option<BiasOptions>,
+    take: BiasReport,
 }
 
 impl OwnModel {
+    pub(in crate::parakeet::onnx) fn bias_report(&self) -> BiasReport {
+        self.take
+    }
+
     pub(in crate::parakeet::onnx) fn placement(&self) -> Placement {
         let info = self.model.worker_pool_info();
         Placement {
@@ -155,15 +161,19 @@ impl slot::Model for OwnModel {
     }
 
     fn use_vocabulary(&mut self, list: Option<&BiasList>) {
+        self.take = BiasReport::default();
         self.bias = list.map(|list| {
             let model = &self.model;
-            self.vocabularies
+            let compiled = self
+                .vocabularies
                 .compiled(list, |words| model.vocabulary(words));
+            self.take.words = u32::try_from(compiled.len()).unwrap_or(u32::MAX);
+            self.take.dropped = list.dropped();
             let settings = list.settings();
             BiasOptions {
                 token_bonus: settings.token_bonus,
                 acoustic_floor: settings.acoustic_floor,
-                ..BiasOptions::default()
+                max_branches: 2,
             }
         });
     }
@@ -178,7 +188,11 @@ impl slot::Model for OwnModel {
             (Some(options), Some(vocabulary)) if !vocabulary.is_empty() => self
                 .model
                 .transcribe_compact_biased(samples, vocabulary, options, cancelled)
-                .map(|(output, _)| output),
+                .map(|(output, stats)| {
+                    self.take.started = self.take.started.saturating_add(stats.branches_started);
+                    self.take.accepted = self.take.accepted.saturating_add(stats.branches_accepted);
+                    output
+                }),
             _ => self.model.transcribe_compact(samples, cancelled),
         }
         .map_err(|error| {
@@ -255,6 +269,7 @@ pub(in crate::parakeet::onnx) fn build_model(
             model,
             vocabularies: BiasCache::default(),
             bias: None,
+            take: BiasReport::default(),
         })
         .map_err(|error| {
             if error == Error::Cancelled {
@@ -265,7 +280,7 @@ pub(in crate::parakeet::onnx) fn build_model(
         })
 }
 
-pub(crate) fn report(outcome: Outcome, rtf: f64, placement: Placement) {
+pub(crate) fn report(outcome: Outcome, rtf: f64, placement: Placement, bias: BiasReport) {
     let code = match outcome {
         Outcome::UnsupportedCpu => "fallback_unsupported_cpu",
         Outcome::UnverifiedPackage => "fallback_unverified_package",
@@ -276,11 +291,17 @@ pub(crate) fn report(outcome: Outcome, rtf: f64, placement: Placement) {
         Outcome::Ok => "ok",
     };
     log::info!(
-        "engine=own_v3 outcome={code} rtf={rtf:.6} pinned={} workers={}",
+        "engine=own_v3 outcome={code} rtf={rtf:.6} pinned={} workers={} bias_words={} bias_dropped={} bias_started={} bias_accepted={}",
         placement.pinned,
-        placement.workers
+        placement.workers,
+        bias.words,
+        bias.dropped,
+        bias.started,
+        bias.accepted
     );
 }
+
+const _: () = assert!(MAX_BIAS_WORDS <= rust_speech_cpu::MAX_VOCABULARY_WORDS);
 
 const _: () = assert!(BUNDLE.size == rust_speech_cpu::COMPACT_W7_BYTES as u64);
 

@@ -71,13 +71,27 @@ fn policy(beta: bool, model: &str, enabled: bool, supports_own: impl FnOnce() ->
     }
 }
 
+/// Most saved words one take biases toward: the largest list size the harm
+/// gate measured. Longer lists keep the newest words.
+pub(crate) const MAX_BIAS_WORDS: usize = 500;
+
 /// One take's vocabulary for the own runtime: the user's words, kept in memory
 /// for this take only, the key of the trie they compile to, and the language's
 /// bias settings.
 pub(crate) struct BiasList {
     key: u64,
     words: Vec<String>,
+    dropped: u32,
     settings: BiasSettings,
+}
+
+/// Content-free counts for one take's biasing, for the own-runtime log line.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct BiasReport {
+    pub words: u32,
+    pub dropped: u32,
+    pub started: u32,
+    pub accepted: u32,
 }
 
 impl BiasList {
@@ -93,18 +107,27 @@ impl BiasList {
             return None;
         }
         let settings = parakeet_vocabulary_bias(ParakeetBackend::Own, language)?;
-        let words: Vec<String> = terms.iter().map(|term| term.text.clone()).collect();
+        let dropped = terms.len().saturating_sub(MAX_BIAS_WORDS);
+        let words: Vec<String> = terms[dropped..]
+            .iter()
+            .map(|term| term.text.clone())
+            .collect();
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         words.hash(&mut hasher);
         Some(Self {
             key: hasher.finish(),
             words,
+            dropped: u32::try_from(dropped).unwrap_or(u32::MAX),
             settings,
         })
     }
 
     pub(crate) fn settings(&self) -> BiasSettings {
         self.settings
+    }
+
+    pub(crate) fn dropped(&self) -> u32 {
+        self.dropped
     }
 }
 
@@ -226,23 +249,40 @@ mod tests {
         let mut compiles = 0;
         let mut compile = |words: &[String]| {
             compiles += 1;
-            words.len()
+            words.join(" ")
         };
-        let first = BiasList::for_take(true, Pilot::TryOwn, Some("en"), &terms(&["Alpha", "Beta"]))
-            .unwrap();
-        let changed = BiasList::for_take(
-            true,
-            Pilot::TryOwn,
-            Some("en"),
-            &terms(&["Alpha", "Gamma", "Delta"]),
-        )
-        .unwrap();
-        assert_eq!(*cache.compiled(&first, &mut compile), 2);
-        assert_eq!(*cache.compiled(&first, &mut compile), 2);
-        assert_eq!(*cache.compiled(&changed, &mut compile), 3);
-        assert_eq!(*cache.compiled(&changed, &mut compile), 3);
-        assert_eq!(*cache.compiled(&first, &mut compile), 2);
+        let list = |words: &[&str]| {
+            BiasList::for_take(true, Pilot::TryOwn, Some("en"), &terms(words)).unwrap()
+        };
+        let first = list(&["Alpha", "Beta"]);
+        let same_length = list(&["Alpha", "Bets"]);
+        let same_words_again = list(&["Alpha", "Beta"]);
+        assert_eq!(cache.compiled(&first, &mut compile), "Alpha Beta");
+        assert_eq!(
+            cache.compiled(&same_words_again, &mut compile),
+            "Alpha Beta"
+        );
+        assert_eq!(cache.compiled(&same_length, &mut compile), "Alpha Bets");
+        assert_eq!(cache.compiled(&same_length, &mut compile), "Alpha Bets");
+        assert_eq!(cache.compiled(&first, &mut compile), "Alpha Beta");
         assert_eq!(compiles, 3);
+    }
+
+    #[test]
+    fn bias_list_keeps_the_newest_words_up_to_the_measured_size() {
+        let words: Vec<String> = (0..MAX_BIAS_WORDS + 7)
+            .map(|n| format!("word{n}"))
+            .collect();
+        let saved: Vec<&str> = words.iter().map(String::as_str).collect();
+        let list = BiasList::for_take(true, Pilot::TryOwn, Some("en"), &terms(&saved)).unwrap();
+        assert_eq!(list.dropped(), 7);
+        assert_eq!(list.words.len(), MAX_BIAS_WORDS);
+        assert_eq!(list.words.first().map(String::as_str), Some("word7"));
+        let newest = format!("word{}", MAX_BIAS_WORDS + 6);
+        assert_eq!(list.words.last(), Some(&newest));
+        let short =
+            BiasList::for_take(true, Pilot::TryOwn, Some("en"), &terms(&saved[..20])).unwrap();
+        assert_eq!((short.dropped(), short.words.len()), (0, 20));
     }
 
     #[test]

@@ -8,7 +8,9 @@ use tauri::AppHandle;
 use super::{ParakeetManager, ParakeetTranscriptionOptions};
 use crate::parakeet::error::ParakeetError;
 use crate::parakeet::messages::{ParakeetResponse, ParakeetSegment};
-use crate::parakeet::onnx::own_v3::{self, BiasList, Outcome, Pilot, Placement, WindowsPilot};
+use crate::parakeet::onnx::own_v3::{
+    self, BiasList, BiasReport, Outcome, Pilot, Placement, WindowsPilot,
+};
 use crate::parakeet::onnx::{session::Admission, LOCAL_MODEL_GATE};
 use crate::whisper::cache::TranscriberCache;
 
@@ -18,6 +20,7 @@ type RemoteCache = Option<Arc<Mutex<TranscriberCache>>>;
 struct Counter {
     outcome: Option<Outcome>,
     placement: Placement,
+    bias: BiasReport,
     rtf: f64,
 }
 
@@ -37,7 +40,7 @@ impl Counter {
 impl Drop for Counter {
     fn drop(&mut self) {
         if let Some(outcome) = self.outcome {
-            own_v3::report(outcome, self.rtf, self.placement);
+            own_v3::report(outcome, self.rtf, self.placement, self.bias);
         }
     }
 }
@@ -308,8 +311,9 @@ impl ParakeetManager {
                 counter.outcome = Some(Outcome::InferenceFailed);
             }
         }
-        let (output, duration, placement) = result.map_err(ParakeetError::Unavailable)?;
+        let (output, duration, (placement, bias)) = result.map_err(ParakeetError::Unavailable)?;
         counter.placement = placement;
+        counter.bias = bias;
         let elapsed = started.elapsed();
         self.last_inference_ms
             .store(elapsed.as_millis() as u64, Ordering::Relaxed);

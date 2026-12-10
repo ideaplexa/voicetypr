@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use parakeet_rs::{ExecutionConfig, ExecutionProvider, ParakeetTDT, TimestampMode, Transcriber};
 
-use super::own_v3::{self, BiasList, FallbackLatch, Outcome, OwnModel, Placement};
+use super::own_v3::{self, BiasList, BiasReport, FallbackLatch, Outcome, OwnModel, Placement};
 use super::slot::{Admitted, Model, Output, Slot, Word};
 
 struct TdtModel {
@@ -168,14 +168,17 @@ impl OnnxSession {
         path: PathBuf,
         cancel: Arc<AtomicBool>,
         vocabulary: Option<Arc<BiasList>>,
-    ) -> Result<(Output, f32, Placement), String> {
+    ) -> Result<(Output, f32, (Placement, BiasReport)), String> {
         self.slot
             .transcribe_wav_described(admission.0, path, cancel, vocabulary, |model| match model {
-                BackendModel::Ort(model) => Placement {
-                    workers: model.threads as u32,
-                    pinned: false,
-                },
-                BackendModel::Own(model) => model.placement(),
+                BackendModel::Ort(model) => (
+                    Placement {
+                        workers: model.threads as u32,
+                        pinned: false,
+                    },
+                    BiasReport::default(),
+                ),
+                BackendModel::Own(model) => (model.placement(), model.bias_report()),
             })
             .await
     }
