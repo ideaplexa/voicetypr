@@ -280,17 +280,8 @@ async fn route_once(
                 return Err(cancelled(source));
             }
 
-            let custom_vocabulary = if cfg!(target_os = "macos")
-                && model_name.starts_with("parakeet-tdt-") {
-                crate::writing::load_writing_settings(app)
-                    .map(|settings| crate::writing::compile_parakeet_custom_vocabulary(
-                        &settings,
-                        request.spoken_language.as_deref(),
-                    ))
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
+            let custom_vocabulary =
+                parakeet_custom_vocabulary(app, model_name, request.spoken_language.as_deref());
 
             match manager
                 .transcribe_with_custom_vocabulary(
@@ -313,12 +304,13 @@ async fn route_once(
                     duration,
                 }) => {
                     let timings = manager.latest_timing_snapshot();
-                    let result = TranscriptionResult::new(job, text)
-                        .with_transcript_language(language)
-                        .with_segments(parakeet_segments_to_transcription_segments(segments))
-                        .with_audio_duration_ms(effective_parakeet_audio_duration_ms(
-                            duration, input_path,
-                        ));
+                    let result = parakeet_transcription(
+                        job,
+                        text,
+                        segments,
+                        language,
+                        effective_parakeet_audio_duration_ms(duration, input_path),
+                    );
                     let result = if matches!(source, TranscriptionSource::AudioFile) {
                         result.with_span_timings_ms(serde_json::json!({
                             "model_load": timings.model_load_ms,
@@ -590,6 +582,37 @@ fn wav_duration_ms(path: &Path) -> Option<u64> {
             .saturating_add(spec.sample_rate as u64 - 1)
             / spec.sample_rate as u64,
     )
+}
+
+/// The custom vocabulary a Parakeet transcribe of this model and language sends.
+pub(crate) fn parakeet_custom_vocabulary(
+    app: &AppHandle,
+    model_name: &str,
+    spoken_language: Option<&str>,
+) -> Vec<crate::parakeet::messages::ParakeetVocabularyTerm> {
+    if cfg!(target_os = "macos") && model_name.starts_with("parakeet-tdt-") {
+        crate::writing::load_writing_settings(app)
+            .map(|settings| {
+                crate::writing::compile_parakeet_custom_vocabulary(&settings, spoken_language)
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    }
+}
+
+/// The result a Parakeet transcription response becomes.
+pub(crate) fn parakeet_transcription(
+    job: &TranscriptionJob,
+    text: String,
+    segments: Vec<crate::parakeet::messages::ParakeetSegment>,
+    language: Option<String>,
+    audio_duration_ms: Option<u64>,
+) -> TranscriptionResult {
+    TranscriptionResult::new(job, text)
+        .with_transcript_language(language)
+        .with_segments(parakeet_segments_to_transcription_segments(segments))
+        .with_audio_duration_ms(audio_duration_ms)
 }
 
 /// Returns the audio duration in milliseconds for a Parakeet transcription.
