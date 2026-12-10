@@ -211,6 +211,10 @@ def _memoized_kmeans():
 
     cached.memoized = True
     qp.palettize_weights.blockwise_compress = staticmethod(cached)
+    # coremltools forks its k-means pool after OpenMP is initialised, which hangs the
+    # workers; a spawn-context pool avoids that.
+    import multiprocessing
+    qp.palettize_weights._compress_pool = multiprocessing.get_context('spawn').Pool(os.cpu_count())
 
 
 def compress(path, out_path, variant):
@@ -222,7 +226,7 @@ def compress(path, out_path, variant):
         _memoized_kmeans()
         config = cto.OptimizationConfig(global_config=cto.OpPalettizerConfig(
             mode='kmeans', nbits=int(variant[3:]), granularity='per_grouped_channel', group_size=16,
-            num_kmeans_workers=1))
+            num_kmeans_workers=os.cpu_count()))
         cto.palettize_weights(model, config).save(out_path)
     elif variant == 'w8':
         config = cto.OptimizationConfig(global_config=cto.OpLinearQuantizerConfig(

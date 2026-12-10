@@ -7,7 +7,9 @@ Arms, all on the incumbent chunker's slices and the product frontend (GgmlPinned
   fp32_ggml       every frame the product frontend marks valid (samples/160 + 1)
   fp32_nemo_len   the last frame dropped (NeMo's samples/160 valid frames)
   <v>_sim         fp32_ggml with every weight the package compressed (4/6-bit LUT or int8)
-                  replaced by its decoded value, read from that package
+                  replaced by its decoded value, read from that package. Compressed constants that
+                  are not module weights (int8 also quantizes the folded per-bucket positional
+                  projections) are counted as not simulated and stay FP32.
 Writes one JSON line per clip and arm to stdout ({clip, arm, text, tokens_sha256}) for the
 score subcommand's stdin; texts never touch a file. The PCM handed to the mel binary lives in
 --tmp only for the call. Aggregates go to stderr.
@@ -76,11 +78,14 @@ def compressed_encoder(model, package):
     by_mil = {'encoder_' + name.replace('.', '_'): name for name in params}
     for op in ops:
         op.core = op.name.split('_to_fp16')[0]
-    replaced, unnamed = 0, []
+    replaced, unnamed, skipped = 0, [], 0
     for op in ops:
         dense = np.asarray(op.materialized_val_inference(), dtype=np.float32)
         if op.core not in by_mil:
-            unnamed.append(dense)
+            if dense.shape == tuple(encoder.layers[0].conv.depthwise_conv.weight.shape):
+                unnamed.append(dense)
+            else:
+                skipped += 1
             continue
         name = by_mil[op.core]
         assert tuple(dense.shape) == tuple(params[name].shape), name
@@ -108,7 +113,7 @@ def compressed_encoder(model, package):
         replaced += 1
     assert len(taken) == len(unnamed) == len(encoder.layers), 'DEPTHWISE_MATCH'
     encoder.eval()
-    return encoder, replaced, len(params)
+    return encoder, replaced, len(params), skipped
 
 
 def mel(binary, window, fb, pcm, tmp):
@@ -174,9 +179,9 @@ def main():
     encoders = {'fp32_ggml': model.encoder, 'fp32_nemo_len': model.encoder}
     for variant, package in sims.items():
         if f'{variant}_sim' in arms:
-            encoders[f'{variant}_sim'], replaced, total = compressed_encoder(model, package)
-            print(json.dumps({'variant': variant, 'weights_replaced': replaced, 'encoder_parameters': total}),
-                  file=sys.stderr)
+            encoders[f'{variant}_sim'], replaced, total, skipped = compressed_encoder(model, package)
+            print(json.dumps({'variant': variant, 'weights_replaced': replaced, 'encoder_parameters': total,
+                              'compressed_constants_not_simulated': skipped}), file=sys.stderr)
     root = os.path.dirname(os.path.abspath(a.manifest))
     rows = [json.loads(line) for line in open(a.manifest)]
     chunks_total = 0
