@@ -1,6 +1,8 @@
 use super::{
-    expected_shapes, f32_values, hex, sha256::Digest, storage_shape, validate_source_metadata,
-    Error, Metadata, Reader, Tensor, TensorData, Weights,
+    expected_shapes, f32_values, hex,
+    models::{self, ModelPins},
+    sha256::Digest,
+    storage_shape, validate_source_metadata, Error, Metadata, Reader, Tensor, TensorData, Weights,
 };
 use crate::kernels::matmul::{affine::AffineWeights, F32Weights, Q8Rows, Q8Weights};
 use std::{collections::BTreeMap, sync::Arc};
@@ -10,13 +12,13 @@ pub const COMPACT_W7_SHA: &str = "b40944502cb3c16589681aa0743f73cce8195da042cf60
 pub const COMPACT_W7_TABLE_SHA: &str =
     "f65106c5afab4e94c233a93280256565b5d218a5d54b1efdb08eca4ed5a4d06e";
 const TABLE_PACKED_BYTES: usize = 508_594_394;
-const METADATA_BYTES: usize = 670_654;
+pub(super) const METADATA_BYTES: usize = 670_654;
 const RETAINED_BYTES: usize = 174_238_062;
 const TYPES: [(&str, usize); 7] = [
     ("converter.sha256", 64),
     ("model_config.yaml", 161386),
     ("precision.txt", 41),
-    ("source.txt", 282),
+    ("source.txt", 0),
     ("tokenizer.model", 360916),
     ("tokenizer.vocab", 101024),
     ("vocab.txt", 46772),
@@ -70,13 +72,24 @@ fn digest_cancelable(bytes: &[u8], cancelled: &dyn Fn() -> bool) -> Result<[u8; 
     Ok(hash.finish())
 }
 
-fn load_metadata(bytes: &[u8]) -> Result<Metadata, Error> {
+fn load_metadata(bytes: &[u8], model: &ModelPins) -> Result<Metadata, Error> {
+    let result = read_metadata(bytes, model)?;
+    validate_source_metadata(&result)?;
+    Ok(result)
+}
+
+fn read_metadata(bytes: &[u8], model: &ModelPins) -> Result<Metadata, Error> {
     let mut r = Reader::new(bytes);
     if r.u32()? as usize != TYPES.len() {
         return Err(Error::Metadata);
     }
     let mut result = BTreeMap::new();
     for (name, size) in TYPES {
+        let size = if name == "source.txt" {
+            model.source_txt.len()
+        } else {
+            size
+        };
         if r.u16()? as usize != name.len()
             || r.usize64()? != size
             || r.take(name.len())? != name.as_bytes()
@@ -85,10 +98,10 @@ fn load_metadata(bytes: &[u8]) -> Result<Metadata, Error> {
         }
         result.insert(name.to_owned(), r.take(size)?.to_vec());
     }
-    if !r.done() {
+    if !r.done() || result.get("source.txt").map(Vec::as_slice) != Some(model.source_txt.as_bytes())
+    {
         return Err(Error::Metadata);
     }
-    validate_source_metadata(&result)?;
     Ok(result)
 }
 
@@ -275,25 +288,32 @@ impl Weights {
         bytes: &[u8],
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Self, Error> {
-        if bytes.len() != COMPACT_W7_BYTES
-            || hex(&digest_cancelable(bytes, cancelled)?) != COMPACT_W7_SHA
+        if !models::MODELS
+            .iter()
+            .any(|model| model.compact_w7.bytes == bytes.len())
         {
             return Err(Error::Hash);
         }
+        let model = models::by_compact_w7(bytes.len(), &hex(&digest_cancelable(bytes, cancelled)?))
+            .ok_or(Error::Hash)?;
         let [metadata, retained, w7] = sections(
             bytes,
-            [METADATA_BYTES, RETAINED_BYTES, TABLE_PACKED_BYTES],
-            COMPACT_W7_TABLE_SHA,
+            [
+                model.compact_w7_metadata_bytes,
+                RETAINED_BYTES,
+                TABLE_PACKED_BYTES,
+            ],
+            model.compact_w7_table_sha256,
             cancelled,
         )?;
-        let metadata = load_metadata(metadata)?;
+        let metadata = load_metadata(metadata, model)?;
         let mut expected = expected_shapes();
         let mut tensors = BTreeMap::new();
         load_w7(
             w7,
             &mut expected,
             &mut tensors,
-            COMPACT_W7_TABLE_SHA,
+            model.compact_w7_table_sha256,
             cancelled,
         )?;
         load_retained(retained, &mut expected, &mut tensors, cancelled)?;
@@ -486,5 +506,167 @@ mod tests {
             sections(&data, sizes, &table_sha, &|| false),
             Err(Error::Hash)
         ));
+    }
+
+    fn metadata_blob(source_txt: &str) -> Vec<u8> {
+        let mut data = (TYPES.len() as u32).to_le_bytes().to_vec();
+        for (name, size) in TYPES {
+            let value = if name == "source.txt" {
+                source_txt.as_bytes().to_vec()
+            } else {
+                vec![b'0'; size]
+            };
+            data.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            data.extend_from_slice(&(value.len() as u64).to_le_bytes());
+            data.extend_from_slice(name.as_bytes());
+            data.extend_from_slice(&value);
+        }
+        data
+    }
+
+    fn pack_header(model: &ModelPins, table_sha: &str) -> Vec<u8> {
+        let mut data = b"VCW7PK01".to_vec();
+        data.extend_from_slice(&1u32.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        for n in pinned_sizes(model) {
+            data.extend_from_slice(&(n as u64).to_le_bytes());
+        }
+        data.extend_from_slice(&[0; 96]);
+        data.extend(
+            (0..table_sha.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&table_sha[i..i + 2], 16).unwrap()),
+        );
+        data
+    }
+
+    fn pinned_sizes(model: &ModelPins) -> [usize; 3] {
+        [
+            model.compact_w7_metadata_bytes,
+            RETAINED_BYTES,
+            TABLE_PACKED_BYTES,
+        ]
+    }
+
+    fn pinned_sections<'a>(data: &'a [u8], model: &ModelPins) -> Result<[&'a [u8]; 3], Error> {
+        sections(
+            data,
+            pinned_sizes(model),
+            model.compact_w7_table_sha256,
+            &|| false,
+        )
+    }
+
+    #[test]
+    fn ultra_pack_selects_ultra_pins() {
+        let ultra = &models::PARAKEET_ULTRA;
+        let selected = models::by_compact_w7(683_503_489, ultra.compact_w7.sha256).unwrap();
+        assert_eq!(selected.name, "parakeet-ultra");
+        assert_eq!(
+            selected.compact_w7.sha256,
+            "5c29b7ab6ea1a0a9843484002d738d33a5ce27e85d10c96b1715be8dfb3cb00e"
+        );
+        assert_eq!(
+            selected.compact_w7_table_sha256,
+            "3283545133b11b47a951bbe31ddc13b62cbfc682d02b530090999346adf614e0"
+        );
+        assert!(models::by_compact_w7(683_503_489, COMPACT_W7_SHA).is_none());
+        assert!(models::by_compact_w7(COMPACT_W7_BYTES, ultra.compact_w7.sha256).is_none());
+        assert_eq!(
+            hex(&digest(ultra.source_txt.as_bytes())),
+            "789a17bc613f21733863594afe28f54d081c3f8d1a28775312480d78b43458d6"
+        );
+
+        let header = pack_header(selected, selected.compact_w7_table_sha256);
+        assert_eq!(
+            pinned_sections(&header, selected).err(),
+            Some(Error::Bounds)
+        );
+        assert_eq!(
+            pinned_sections(&header, &models::PARAKEET_V3).err(),
+            Some(Error::Bounds)
+        );
+
+        let metadata = metadata_blob(selected.source_txt);
+        assert_eq!(metadata.len(), selected.compact_w7_metadata_bytes);
+        let metadata = read_metadata(&metadata, selected).unwrap();
+        assert_eq!(metadata["source.txt"], ultra.source_txt.as_bytes());
+        assert!(metadata["source.txt"].starts_with(b"Moondream parakeet-ultra\n"));
+    }
+
+    #[test]
+    fn unknown_table_hash_is_rejected() {
+        let unknown = "5a".repeat(32);
+        for model in models::MODELS {
+            assert_eq!(
+                pinned_sections(&pack_header(model, &unknown), model).err(),
+                Some(Error::Hash)
+            );
+            assert!(models::by_compact_w7(model.compact_w7.bytes, &unknown).is_none());
+        }
+        let (v3, ultra) = (&models::PARAKEET_V3, &models::PARAKEET_ULTRA);
+        assert_eq!(
+            pinned_sections(&pack_header(ultra, v3.compact_w7_table_sha256), ultra).err(),
+            Some(Error::Hash)
+        );
+        assert_eq!(
+            pinned_sections(&pack_header(v3, ultra.compact_w7_table_sha256), v3).err(),
+            Some(Error::Hash)
+        );
+    }
+
+    #[test]
+    fn source_txt_must_match_selected_model() {
+        let (v3, ultra) = (&models::PARAKEET_V3, &models::PARAKEET_ULTRA);
+        assert_eq!(
+            read_metadata(&metadata_blob(v3.source_txt), ultra).err(),
+            Some(Error::Metadata)
+        );
+        assert_eq!(
+            read_metadata(&metadata_blob(ultra.source_txt), v3).err(),
+            Some(Error::Metadata)
+        );
+        for model in models::MODELS {
+            assert!(read_metadata(&metadata_blob(model.source_txt), model).is_ok());
+            let mut tampered = model.source_txt.as_bytes().to_vec();
+            tampered[0] ^= 1;
+            let tampered = String::from_utf8(tampered).unwrap();
+            assert_eq!(
+                read_metadata(&metadata_blob(&tampered), model).err(),
+                Some(Error::Metadata)
+            );
+        }
+    }
+
+    #[test]
+    fn v3_pack_identity_unchanged() {
+        let v3 = &models::PARAKEET_V3;
+        let selected = models::by_compact_w7(683_503_278, COMPACT_W7_SHA).unwrap();
+        assert_eq!(selected.name, "parakeet-v3");
+        assert_eq!(selected.compact_w7.bytes, 683_503_278);
+        assert_eq!(
+            selected.compact_w7.sha256,
+            "b40944502cb3c16589681aa0743f73cce8195da042cf60de7c560aaf9fcf4148"
+        );
+        assert_eq!(
+            selected.compact_w7_table_sha256,
+            "f65106c5afab4e94c233a93280256565b5d218a5d54b1efdb08eca4ed5a4d06e"
+        );
+        assert_eq!(selected.compact_w7_metadata_bytes, 670_654);
+        let source = format!("NVIDIA parakeet-tdt-0.6b-v3\nrevision={}\nsha256={}\nbytes=2509332480\nlicense=CC-BY-4.0\narchive_nemo=2.3.0rc5\noracle_nemo=2.4.0\noracle_revision={}\n", "541d1f99c6b0c3cd0b11a95167540bb8edefd82b", "3cbdc85877e668ca7b82d0d56770eb1fac76691f55d6b97545e8d61ca588d10d", "2381f42f6979449b5b99538f8f80135831009b51");
+        assert_eq!(v3.source_txt, source);
+        assert_eq!(v3.source_txt.len(), 282);
+        assert_eq!(
+            hex(&digest(v3.source_txt.as_bytes())),
+            "7c73ab32f04a1bfb686076ed362740210c98e5cd0019c0322888c478f1a40d75"
+        );
+        let metadata = metadata_blob(v3.source_txt);
+        assert_eq!(metadata.len(), METADATA_BYTES);
+        assert_eq!(
+            read_metadata(&metadata, v3).unwrap()["source.txt"],
+            source.as_bytes()
+        );
+        assert!(pinned_sections(&pack_header(v3, COMPACT_W7_TABLE_SHA), v3)
+            .is_err_and(|error| error == Error::Bounds));
     }
 }

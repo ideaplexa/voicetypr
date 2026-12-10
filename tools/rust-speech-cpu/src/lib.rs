@@ -15,6 +15,7 @@ pub use api::{
 pub use parakeet::WorkerPoolInfo;
 pub use text::WordSpan;
 pub use weights::compact::{COMPACT_W7_BYTES, COMPACT_W7_SHA};
+pub use weights::models::{Artifact, ModelPins, MODELS, PARAKEET_ULTRA, PARAKEET_V3};
 
 #[cfg(feature = "test-fixtures")]
 #[doc(hidden)]
