@@ -1,6 +1,199 @@
 use super::*;
+use crate::provider_capabilities::ProviderEngine;
+use crate::recording::start_source::StartSource;
+use crate::transcription::request::{
+    EngineSelection, RequestContext, TimeoutPolicy, TranscriptionAudio,
+};
 use std::path::PathBuf;
 use whisper_rs::{WhisperContext, WhisperContextParameters};
+
+fn lifecycle() -> std::sync::MutexGuard<'static, ()> {
+    crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+fn mock_app() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
+    let root = tempfile::tempdir().unwrap();
+    let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+    context.config_mut().identifier = root.path().to_str().unwrap().into();
+    let app = tauri::test::mock_builder()
+        .plugin(tauri_plugin_store::Builder::default().build())
+        .build(context)
+        .unwrap();
+    (app, root)
+}
+
+fn dictation_take() -> u64 {
+    let generation = crate::commands::audio::begin_recording_generation();
+    crate::recording::queue::claim(
+        &AppState::new(),
+        generation,
+        CancellationToken::new(),
+        StartSource::Hotkey,
+    );
+    assert!(crate::recording::queue::desktop_dictation(generation));
+    generation
+}
+
+fn take_request(generation: u64) -> TranscriptionRequest {
+    TranscriptionRequest {
+        source: TranscriptionSource::DesktopRecording,
+        audio: TranscriptionAudio::Bytes {
+            bytes: Vec::new(),
+            format_hint: None,
+        },
+        engine: EngineSelection::Explicit {
+            engine: ProviderEngine::Whisper,
+            model: TURBO.into(),
+        },
+        spoken_language: Some("en".into()),
+        task: TranscriptionTask::Transcribe,
+        context: RequestContext::default(),
+        timeout: TimeoutPolicy::Interactive,
+        cancellation: CancellationToken::new(),
+        initial_prompt: None,
+        audio_ctx: None,
+        speed_mode_override: None,
+        queue_wait: QueueWait::Take(generation),
+    }
+}
+
+fn turbo_job() -> TranscriptionJob {
+    TranscriptionJob {
+        source: TranscriptionSource::DesktopRecording,
+        engine: "whisper".into(),
+        model: TURBO.into(),
+        spoken_language: Some("en".into()),
+        task: TranscriptionTask::Transcribe,
+    }
+}
+
+fn turbo_at(path: &Path) -> ActiveEngineSelection {
+    ActiveEngineSelection::Whisper {
+        model_name: TURBO.into(),
+        model_path: path.to_owned(),
+    }
+}
+
+fn finish_on<R: Runtime>(
+    app: &AppHandle<R>,
+    generation: u64,
+    path: &Path,
+) -> Option<TranscriptionResult> {
+    tauri::async_runtime::block_on(finish(
+        app,
+        &take_request(generation),
+        &turbo_at(path),
+        &turbo_job(),
+    ))
+}
+
+fn model_path() -> PathBuf {
+    PathBuf::from(std::env::var_os("VOICETYPR_TEST_WHISPER_MODEL").expect("pinned CPU model"))
+}
+
+fn cpu_model() -> Arc<Transcriber> {
+    let model = Arc::new(Transcriber::cpu_for_test(&model_path()));
+    assert_eq!(model.backend(), "cpu");
+    model
+}
+
+fn speech_i16(seconds: usize) -> Vec<i16> {
+    let (_, utterance) = speech();
+    utterance
+        .iter()
+        .copied()
+        .cycle()
+        .take(seconds * 16_000 + 173)
+        .map(|x| (x * f32::from(i16::MAX)).round() as i16)
+        .collect()
+}
+
+struct CpuTake {
+    sink: Sink,
+    pending: Pending,
+    cancellation: CancellationToken,
+    raw: tempfile::NamedTempFile,
+}
+
+fn cpu_worker(
+    model: &Arc<Transcriber>,
+    generation: u64,
+) -> (Worker, CancellationToken, tempfile::NamedTempFile) {
+    let cancellation = CancellationToken::new();
+    let raw = tempfile::Builder::new().suffix(".wav").tempfile().unwrap();
+    let worker = Worker {
+        cancellation: cancellation.clone(),
+        generation,
+        raw: raw.path().to_owned(),
+        rate: 16_000,
+        language: "en",
+        prompt: String::new(),
+        model: Arc::downgrade(model),
+        gpu: false,
+    };
+    (worker, cancellation, raw)
+}
+
+fn cpu_take(model: &Arc<Transcriber>, generation: u64) -> CpuTake {
+    let (worker, cancellation, raw) = cpu_worker(model, generation);
+    let (sink, pending) = worker.start().unwrap();
+    CpuTake {
+        sink,
+        pending,
+        cancellation,
+        raw,
+    }
+}
+
+impl CpuTake {
+    fn feed(&mut self, samples: &[i16]) {
+        for chunk in samples.chunks(512) {
+            wait_for(|| {
+                self.sink.signals.queued.load(Ordering::Acquire) + chunk.len()
+                    <= self.sink.budget / 2
+                    || self.sink.signals.abort.load(Ordering::Acquire)
+            });
+            self.sink.send_frame(chunk);
+        }
+    }
+
+    fn signals(&self) -> &Signals {
+        &self.pending.stop
+    }
+
+    fn result(&mut self) -> Result<Output, Reason> {
+        self.pending.result.take().unwrap().blocking_recv().unwrap()
+    }
+
+    fn write_raw(&self, samples: &[i16]) {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(self.raw.path(), spec).unwrap();
+        for &sample in samples {
+            writer.write_sample(sample).unwrap();
+        }
+        writer.finalize().unwrap();
+        self.signals().wav_ready.store(true, Ordering::Release);
+    }
+}
+
+fn wait_for(done: impl Fn() -> bool) {
+    let started = Instant::now();
+    while !done() {
+        assert!(started.elapsed() < Duration::from_secs(300), "timed out");
+        std::thread::sleep(TICK);
+    }
+}
+
+fn first_window() -> usize {
+    native::WINDOW + native::LOOKAHEAD + 1
+}
 
 fn signals_and_pending() -> (
     Arc<Signals>,
@@ -40,6 +233,7 @@ fn run_worker(samples: usize) -> (Result<Output, Reason>, u32) {
         language: "en",
         prompt: String::new(),
         model: Weak::new(),
+        gpu: false,
     };
     let (mut sink, mut pending) = worker.start().unwrap();
     let frame = [0_i16; 512];
@@ -212,6 +406,73 @@ fn eager_off_uses_existing_whisper_final() {
     event
         .recv_timeout(Duration::from_secs(2))
         .expect("without an eager session, stock preview and finals never wait on each other");
+
+    let _guard = lifecycle();
+    let (app, _root) = mock_app();
+    let generation = dictation_take();
+    let compiled = std::cell::Cell::new(false);
+    let factory = sink_factory(
+        app.handle(),
+        false,
+        TURBO,
+        "en",
+        generation,
+        Path::new("raw.wav"),
+        |_| {
+            compiled.set(true);
+            None
+        },
+    );
+    assert!(factory.is_none());
+    assert!(!compiled.get(), "flag off compiles no eager prompt");
+    assert_eq!(
+        with_record(generation, |r| r.eager_final.is_none()),
+        Some(true)
+    );
+    assert!(!retains_capture(generation));
+    assert!(finish_on(app.handle(), generation, Path::new("turbo.bin")).is_none());
+}
+
+#[test]
+#[ignore = "requires hash-checked public speech and a CPU Whisper model; runs in native CI"]
+fn eager_off_cpu_backend_keeps_stock_final_on_cpu_fixture() {
+    let _guard = lifecycle();
+    let (app, _root) = mock_app();
+    let generation = dictation_take();
+    assert!(sink_factory(
+        app.handle(),
+        true,
+        TURBO,
+        "en",
+        generation,
+        Path::new("raw.wav"),
+        |_| None
+    )
+    .is_some());
+    let model = cpu_model();
+    let (worker, _cancel, _raw) = cpu_worker(&model, generation);
+    let key = Key {
+        model: model_path(),
+        speed: false,
+        language: "en",
+        prompt: String::new(),
+    };
+    assert!(start_on_metal(generation, worker, &model, key).is_none());
+    assert_eq!(
+        with_record(generation, |r| r
+            .eager_final
+            .as_ref()
+            .map(|t| t.pending.is_none())),
+        Some(Some(true)),
+        "a CPU backend starts no eager worker"
+    );
+    assert!(!retains_capture(generation));
+    assert!(finish_on(app.handle(), generation, &model_path()).is_none());
+    assert_eq!(
+        with_record(generation, |r| r.eager_final.as_ref().map(|t| t.reason)),
+        Some(Some(Reason::NoModel)),
+        "the counter line reports the stock route"
+    );
 }
 
 #[tokio::test]
@@ -238,6 +499,26 @@ async fn eager_cancel_discards_committed_windows_without_delivery() {
 
 #[tokio::test]
 async fn eager_final_failure_uses_full_retained_audio_once() {
+    let lost_frames = tokio::task::spawn_blocking(|| {
+        let _guard = lifecycle();
+        let worker = Worker {
+            cancellation: CancellationToken::new(),
+            generation: crate::commands::audio::begin_recording_generation(),
+            raw: PathBuf::new(),
+            rate: 48_000,
+            language: "en",
+            prompt: String::new(),
+            model: Weak::new(),
+            gpu: false,
+        };
+        let (mut sink, mut pending) = worker.start().unwrap();
+        sink.send_frame(&[1; 512]);
+        sink.finalize(1);
+        pending.result.take().unwrap().blocking_recv().unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(matches!(lost_frames, Err(Reason::TapGap)));
     for failure in [Reason::TapGap, Reason::Mismatch, Reason::Native] {
         let (stop, send, mut pending) = signals_and_pending();
         admitted(&pending);
@@ -260,7 +541,7 @@ async fn eager_final_failure_uses_full_retained_audio_once() {
     let started = Instant::now();
     assert!(matches!(
         settle(&mut pending, true, || false, EAGER_WAIT).await,
-        Err(Reason::NoEarly)
+        Err(Reason::Short)
     ));
     assert!(
         started.elapsed() < EAGER_WAIT,
@@ -305,6 +586,120 @@ fn eager_preview_serializes_gpu_and_never_owns_pill() {
     };
     sink.send_frame(&[1, 2, 3]);
     assert_eq!(sink.finalize(0), None);
+}
+
+#[test]
+#[ignore = "requires hash-checked public speech and a CPU Whisper model; runs in native CI"]
+fn eager_cancel_after_committed_window_delivers_nothing_on_cpu_fixture() {
+    let _guard = lifecycle();
+    let model = cpu_model();
+    let speech = speech_i16(65);
+    for stale in [false, true] {
+        let generation = dictation_take();
+        let mut take = cpu_take(&model, generation);
+        take.feed(&speech[..first_window()]);
+        wait_for(|| take.signals().windows.load(Ordering::Acquire) >= 1);
+        if stale {
+            crate::commands::audio::begin_recording_generation();
+        } else {
+            take.cancellation.cancel();
+        }
+        let cancelled = || take.cancellation.is_cancelled() || take::abandoned(generation);
+        assert!(matches!(
+            tauri::async_runtime::block_on(settle(&mut take.pending, true, cancelled, EAGER_WAIT)),
+            Err(Reason::Cancelled)
+        ));
+        assert!(
+            matches!(take.result(), Err(Reason::Cancelled)),
+            "stale={stale}"
+        );
+    }
+
+    let generation = dictation_take();
+    let mut next = cpu_take(&model, generation);
+    next.feed(&speech);
+    wait_for(|| next.signals().admitted.load(Ordering::Acquire) >= 1);
+    next.sink.finalize(0);
+    next.write_raw(&speech);
+    let output = next
+        .result()
+        .expect("the next take decodes on a fresh state");
+    assert_eq!(output.samples, speech.len());
+    let wav = read_pre_gain_pcm(next.raw.path()).unwrap();
+    let context = model.eager_context();
+    let mut batch = context.create_state().unwrap();
+    let mut feed = |first, need, _| native::batch_window(&wav, first, need);
+    native::run(
+        &mut batch,
+        native::params("en"),
+        &mut feed,
+        &|| false,
+        c"",
+        false,
+    )
+    .unwrap();
+    let mut expected = native::segments(&batch, false);
+    let gain = whisper_gain(&wav);
+    let gained: Vec<f32> = wav.iter().map(|x| (x * gain).clamp(-1.0, 1.0)).collect();
+    native::repair(
+        context,
+        native::params("en"),
+        &gained,
+        &mut expected,
+        &|| false,
+        c"",
+        false,
+    )
+    .unwrap();
+    assert!(!expected.is_empty(), "fixture must yield speech");
+    same_segments(&output.pieces, &expected);
+}
+
+#[test]
+#[ignore = "requires hash-checked public speech and a CPU Whisper model; runs in native CI"]
+fn eager_tap_overflow_reports_tap_gap_on_cpu_fixture() {
+    let _guard = lifecycle();
+    let model = cpu_model();
+    let speech = speech_i16(65);
+    let held = ENGINE.acquire_blocking(EngineUse::Dictation);
+    let mut take = cpu_take(&model, dictation_take());
+    take.feed(&speech[..first_window()]);
+    std::thread::sleep(Duration::from_millis(200));
+    for chunk in speech[first_window()..].chunks(512) {
+        take.sink.send_frame(chunk);
+    }
+    assert!(take.signals().dropped.load(Ordering::Acquire));
+    drop(held);
+    assert!(matches!(take.result(), Err(Reason::TapGap)));
+    assert_eq!(take.signals().admitted.load(Ordering::Acquire), 0);
+}
+
+#[test]
+#[ignore = "closes native admission for the whole process; runs alone in native CI"]
+fn eager_quit_closes_admission_and_delivers_nothing_on_cpu_fixture() {
+    let _guard = lifecycle();
+    let model = cpu_model();
+    let speech = speech_i16(65);
+    let mut take = cpu_take(&model, dictation_take());
+    take.feed(&speech[..first_window()]);
+    wait_for(|| take.signals().admitted.load(Ordering::Acquire) >= 1);
+    let mut quit = vad_shadow::begin_shutdown();
+    assert!(
+        vad_shadow::admit_native().is_none(),
+        "quit closes admission"
+    );
+    quit.drain();
+    assert!(matches!(
+        tauri::async_runtime::block_on(settle(
+            &mut take.pending,
+            true,
+            vad_shadow::native_stopping,
+            EAGER_WAIT
+        )),
+        Err(Reason::Cancelled)
+    ));
+    assert!(matches!(take.result(), Err(Reason::Cancelled)));
+    drop(quit);
 }
 
 #[test]

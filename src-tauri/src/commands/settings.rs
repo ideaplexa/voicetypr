@@ -356,7 +356,7 @@ pub(crate) fn read_transcript_remove_fillers(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
-pub(crate) fn read_whisper_speed_mode(app: &AppHandle) -> bool {
+pub(crate) fn read_whisper_speed_mode<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
     app.store("settings")
         .ok()
         .and_then(|store| store.get("whisper_speed_mode"))
