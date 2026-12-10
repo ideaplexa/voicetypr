@@ -374,6 +374,7 @@ fn cost_of(name: &str, list: &dyn Fn(&Clip) -> Vec<String>) {
     let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
     let mut sorted = added.clone();
     sorted.sort_by(f64::total_cmp);
+    let ratio = (mean(&plain_ms) + mean(&added)) / mean(&plain_ms);
     println!(
         "{name}: clips {} plain decoder {:.2} ms mean; added {:.2} ms mean, p50 {:.2}, p95 {:.2}, max {:.2}; ratio {:.3}; compile {:.2} ms mean",
         clips.len(),
@@ -382,10 +383,10 @@ fn cost_of(name: &str, list: &dyn Fn(&Clip) -> Vec<String>) {
         sorted[sorted.len() / 2],
         sorted[sorted.len() * 95 / 100],
         sorted[sorted.len() - 1],
-        (mean(&plain_ms) + mean(&added)) / mean(&plain_ms),
+        ratio,
         mean(&compile_ms)
     );
-    assert!(mean(&added) <= 6.0);
+    assert!(ratio <= 1.15, "biased / plain decoder {ratio:.3} > 1.15");
 }
 
 #[test]

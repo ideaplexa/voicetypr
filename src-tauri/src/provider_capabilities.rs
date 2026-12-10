@@ -138,28 +138,44 @@ pub enum ParakeetBackend {
 pub struct BiasSettings {
     pub token_bonus: f32,
     pub acoustic_floor: f32,
+    /// Most saved words one take biases toward in this language.
+    pub max_words: usize,
 }
 
-/// Languages whose held-out harm stays within 0.15 points of WER at 20, 100
-/// and 500 absent entries (VOIC-47). Settings were chosen on dev sets; de and
-/// it pass on their held-out sets but no dev setting passed the gate, so theirs
-/// is the dev setting with the smallest worst-case harm. A language missing
-/// here is not biased.
+/// Languages and list sizes where biasing is on (VOIC-47). A size is enabled
+/// only when, with 20/100/500 absent entries, all three hold for all-word harm
+/// in WER points: the held-out upper 95% bound is at most 0.15, it stays at
+/// most 0.15 with any single clip removed, and the dev point estimate is at
+/// most 0.15. The cap is the largest passing size and is lifted only on a
+/// larger held-out set. Numbers below are (held-out upper, one-out upper, dev)
+/// at the cap, then at the first failing size. Bonus and floor were chosen on
+/// dev; for de and it no dev setting passed the old gate, so theirs is the dev
+/// setting with the smallest worst-case harm. A language missing here is not
+/// biased.
 const OWN_BIAS_LANGUAGES: &[(&str, BiasSettings)] = &[
-    ("en", bias(4.0)),
-    ("de", bias(2.0)),
-    ("es", bias(4.0)),
-    ("fr", bias(2.0)),
-    ("it", bias(2.0)),
-    ("pt", bias(4.0)),
-    ("nl", bias(4.0)),
-    ("pl", bias(2.0)),
+    // 500: (0.040, 0.041, 0.076); 1,000 held-out clips.
+    ("en", bias(4.0, 500)),
+    // 500: (0.028, 0.000, 0.087).
+    ("de", bias(2.0, 500)),
+    // 100: (0.000, 0.000, 0.028); 500 fails: (0.125, 0.150, 0.000).
+    ("es", bias(4.0, 100)),
+    // 500: (0.094, 0.085, 0.026).
+    ("fr", bias(2.0, 500)),
+    // 100: (0.000, 0.000, 0.000); 500 fails: (0.115, 0.103, 0.156).
+    ("it", bias(2.0, 100)),
+    // 500: (0.075, 0.065, 0.057).
+    ("pt", bias(4.0, 500)),
+    // 500: (0.000, 0.000, 0.000).
+    ("nl", bias(4.0, 500)),
+    // 500: (0.050, 0.031, 0.000).
+    ("pl", bias(2.0, 500)),
 ];
 
-const fn bias(token_bonus: f32) -> BiasSettings {
+const fn bias(token_bonus: f32, max_words: usize) -> BiasSettings {
     BiasSettings {
         token_bonus,
         acoustic_floor: -4.0,
+        max_words,
     }
 }
 
@@ -238,6 +254,7 @@ mod tests {
         let english = Some(BiasSettings {
             token_bonus: 4.0,
             acoustic_floor: -4.0,
+            max_words: 500,
         });
         for language in ["en", "EN", "en-US", " en_gb "] {
             assert_eq!(
@@ -245,20 +262,21 @@ mod tests {
                 english
             );
         }
-        for (language, token_bonus) in [
-            ("de", 2.0),
-            ("es", 4.0),
-            ("fr", 2.0),
-            ("it", 2.0),
-            ("pt", 4.0),
-            ("nl", 4.0),
-            ("pl", 2.0),
+        for (language, token_bonus, max_words) in [
+            ("de", 2.0, 500),
+            ("es", 4.0, 100),
+            ("fr", 2.0, 500),
+            ("it", 2.0, 100),
+            ("pt", 4.0, 500),
+            ("nl", 4.0, 500),
+            ("pl", 2.0, 500),
         ] {
             assert_eq!(
                 parakeet_vocabulary_bias(ParakeetBackend::Own, Some(language)),
                 Some(BiasSettings {
                     token_bonus,
                     acoustic_floor: -4.0,
+                    max_words,
                 })
             );
         }

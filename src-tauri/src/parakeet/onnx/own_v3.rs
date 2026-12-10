@@ -71,8 +71,9 @@ fn policy(beta: bool, model: &str, enabled: bool, supports_own: impl FnOnce() ->
     }
 }
 
-/// Most saved words one take biases toward: the largest list size the harm
-/// gate measured. Longer lists keep the newest words.
+/// Most saved words any take biases toward: the largest list size the harm
+/// gate measured. Each language's cap (`BiasSettings::max_words`) is at most
+/// this; longer lists keep the newest words.
 pub(crate) const MAX_BIAS_WORDS: usize = 500;
 
 /// One take's vocabulary for the own runtime: the user's words, kept in memory
@@ -107,7 +108,9 @@ impl BiasList {
             return None;
         }
         let settings = parakeet_vocabulary_bias(ParakeetBackend::Own, language)?;
-        let dropped = terms.len().saturating_sub(MAX_BIAS_WORDS);
+        let dropped = terms
+            .len()
+            .saturating_sub(settings.max_words.min(MAX_BIAS_WORDS));
         let words: Vec<String> = terms[dropped..]
             .iter()
             .map(|term| term.text.clone())
@@ -283,6 +286,10 @@ mod tests {
         let short =
             BiasList::for_take(true, Pilot::TryOwn, Some("en"), &terms(&saved[..20])).unwrap();
         assert_eq!((short.dropped(), short.words.len()), (0, 20));
+        let capped =
+            BiasList::for_take(true, Pilot::TryOwn, Some("es"), &terms(&saved[..150])).unwrap();
+        assert_eq!((capped.dropped(), capped.words.len()), (50, 100));
+        assert_eq!(capped.words.first().map(String::as_str), Some("word50"));
     }
 
     #[test]
