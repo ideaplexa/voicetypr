@@ -41,7 +41,7 @@ static IS_INSERTING: AtomicBool = AtomicBool::new(false);
 /// - `x = y.` → `x = y.` (code-like, skip)
 /// - `One.\n\nTwo.` → `One.\n\nTwo. ` (paragraphed prose; guards check the last line)
 /// - `One.\nTwo.` → unchanged (single newlines are caller structure)
-fn ensure_trailing_sentence_space(text: &str) -> String {
+pub(crate) fn ensure_trailing_sentence_space(text: &str) -> String {
     let without_trailing_spaces = text.trim_end_matches(' ');
     if without_trailing_spaces.is_empty() {
         return text.to_string();
@@ -567,6 +567,24 @@ fn run_committed_insertion(
     Ok(Err(held))
 }
 
+/// Block until the clipboard restore of the last paste has run, for a process
+/// about to exit (the hidden `return-probe` CLI).
+#[cfg(target_os = "windows")]
+pub(crate) fn wait_for_clipboard_restore() {
+    legacy::wait_for_restore();
+}
+
+/// The cursor paste with no running app, for the hidden `return-probe` CLI:
+/// the same clipboard paste, restore and last check at the key (`commit`) as
+/// a take's, with no take, Enter, cue or pill. Blocking.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn paste_without_app(
+    text: String,
+    commit: &dyn Fn() -> Commit,
+) -> Result<Result<PasteOutcome, HeldReason>, String> {
+    insert_via_clipboard(text, true, None, false, None, SendRequest::Never, commit)
+}
+
 fn insert_via_clipboard(
     text: String,
     has_accessibility_permission: bool,
@@ -618,11 +636,14 @@ fn insert_via_clipboard(
                 return Err("Secure Input is on".to_string());
             }
             // An older take's window is judged again right before the key itself.
-            if let Commit::Hold(reason) = commit() {
-                held_at_key.set(Some(reason));
-                return Err("Held at the paste".to_string());
+            match commit() {
+                Commit::Hold(reason) => {
+                    held_at_key.set(Some(reason));
+                    Err("Held at the paste".to_string())
+                }
+                Commit::Cancelled | Commit::Rejudge => Err("Dictation discarded".to_string()),
+                Commit::Paste => Ok(()),
             }
-            Ok(())
         };
         // Check if we have accessibility permissions before attempting to paste
         if !has_accessibility_permission {

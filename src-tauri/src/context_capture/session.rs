@@ -129,7 +129,18 @@ pub(crate) fn begin(app: &AppHandle, generation: u64) {
                     tokio::time::Instant::from_std(deadline),
                     tauri::async_runtime::spawn_blocking(move || {
                         let _worker = worker;
-                        super::macos::capture(local, deadline, &cancelled)
+                        // Never an older take's field while its return holds focus.
+                        let clear =
+                            || crate::insertion::return_to_field::unless_returning(|| ()).is_some();
+                        if !clear() {
+                            return Err(Status::TargetChanged);
+                        }
+                        let read = super::macos::capture(local, deadline, &cancelled);
+                        if clear() {
+                            read
+                        } else {
+                            Err(Status::TargetChanged)
+                        }
                     }),
                 )
                 .await

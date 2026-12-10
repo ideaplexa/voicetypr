@@ -532,14 +532,13 @@ fn a_failure_whose_recording_was_kept_has_no_second_notice() {
     ));
 }
 
-/// The dictation queue (MOI-1284) at its shipped limit of 1: a refused start
+/// The dictation queue (MOI-1284) at a limit of 1: a refused start
 /// presents exactly #270's still-finishing press, with the pill on and off.
 #[test]
 fn at_the_shipped_limit_a_refused_start_is_exactly_the_still_finishing_press() {
-    use crate::recording::queue::{refusal, SHIPPED_LIMIT};
+    use crate::recording::queue::refusal;
     for pill_off in [false, true] {
-        let ours =
-            super::wire::finishing_press(Outcome::Ignored(refusal(SHIPPED_LIMIT, 1)), || pill_off);
+        let ours = super::wire::finishing_press(Outcome::Ignored(refusal(1, 1)), || pill_off);
         let theirs =
             super::wire::finishing_press(Outcome::Ignored(Ignored::StillFinishing), || pill_off);
         assert_eq!(

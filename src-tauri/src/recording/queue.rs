@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    LazyLock, Mutex, MutexGuard,
+    Arc, LazyLock, Mutex, MutexGuard,
 };
 use std::time::Duration;
 
@@ -28,6 +28,7 @@ use tokio::sync::watch;
 
 use crate::commands::ai_lifecycle::PolishLifecycle;
 use crate::context_capture::Session;
+use crate::insertion::return_to_field::Field;
 use crate::insertion::voice_keys::Focus;
 use crate::menu::languages::LanguageResolution;
 use crate::recording::take::TakeId;
@@ -35,9 +36,9 @@ use crate::transcription::request::CancellationToken;
 use crate::writing::ContextHint;
 use crate::{AppState, RecordingState};
 
-/// Unfinished takes a shipped build admits: a start while one is still
-/// finishing is refused with `Ignored::QueueFull`.
-pub(crate) const SHIPPED_LIMIT: usize = 1;
+/// Unfinished takes a shipped build admits: a start while this many are
+/// still finishing is refused with `Ignored::QueueFull` (frame 12).
+pub(crate) const SHIPPED_LIMIT: usize = 5;
 /// The most unfinished takes the queue is built and tested for.
 pub(crate) const MAX_LIMIT: usize = 5;
 /// Undocumented, for hardware smoke only: read once at startup, clamped.
@@ -95,10 +96,11 @@ impl Phase {
     }
 }
 
-/// Where a take was started: the front app and window, in memory only.
+/// Where a take was started: the front app, window and field, in memory only.
 #[derive(Clone, Default)]
 pub(crate) struct Destination {
     focus: Option<Focus>,
+    field: Option<Arc<Field>>,
     app_name: Option<String>,
     process_path: Option<String>,
     icon_key: Option<String>,
@@ -431,7 +433,7 @@ fn changed() {
         .send_modify(|version| *version = version.wrapping_add(1));
 }
 
-fn newest(generation: u64) -> bool {
+pub(crate) fn newest(generation: u64) -> bool {
     !crate::commands::audio::recording_generation_is_stale(generation)
 }
 
@@ -539,10 +541,10 @@ pub(crate) fn set_phase<R: RecordingRuntime>(app: &AppHandle<R>, generation: u64
     }
 }
 
-/// What a refused start presents. At the shipped limit it is exactly the
-/// still-finishing press (#270); the queue's own card only when the limit is raised.
+/// What a refused start presents. At a limit of one it is exactly the
+/// still-finishing press (#270); above it, the queue's own card.
 pub(crate) fn refusal(limit: usize, unfinished: usize) -> crate::outcome::Ignored {
-    if limit > SHIPPED_LIMIT {
+    if limit > 1 {
         crate::outcome::Ignored::QueueFull { unfinished }
     } else {
         crate::outcome::Ignored::StillFinishing
@@ -765,13 +767,36 @@ pub(crate) async fn wait_until_mic_free<R: RecordingRuntime>(app: &AppHandle<R>)
     .unwrap_or(false)
 }
 
-/// Remember the front app and window this take started in. Runs off the
-/// start path; reads no title and no text.
+/// Remember the front app, window and field this take started in. Runs off
+/// the start path, after any return to an older take's field has given focus
+/// back; reads no title and no text.
 pub(crate) fn capture_destination(generation: u64) {
     tauri::async_runtime::spawn_blocking(move || {
-        let focus = crate::insertion::voice_keys::frontmost();
-        with_record(generation, |record| record.destination.focus = focus);
+        let (field, focus) =
+            crate::insertion::return_to_field::capture(crate::insertion::voice_keys::frontmost);
+        with_record(generation, |record| {
+            record.destination.focus = focus;
+            record.destination.field = field.map(Arc::new);
+        });
     });
+}
+
+/// The field an older take started in, if it was captured.
+pub(crate) fn field(generation: u64) -> Option<Arc<Field>> {
+    with_record(generation, |r| r.destination.field.clone()).flatten()
+}
+
+/// The last check before an older take's text is written straight into its
+/// field: the same as a paste's, without the window check, since no focus moves.
+pub(crate) fn commit_written(generation: u64) -> bool {
+    let mut queue = queue();
+    let current = crate::commands::audio::current_recording_generation();
+    queue.commit(generation, false, Verdict::Paste, current) == Commit::Paste
+}
+
+/// The write was refused outright, so nothing landed: the take can be cancelled again.
+pub(crate) fn uncommit_written(generation: u64) {
+    with_record(generation, |r| r.committed = false);
 }
 
 /// Why a take's text is held instead of pasted.
@@ -831,15 +856,18 @@ pub(crate) fn commit_delivery(generation: u64) -> Commit {
         let judged = if judged_newest {
             Verdict::Paste
         } else {
-            let Some(started) = with_record(generation, |r| r.destination.focus.clone()) else {
+            let Some((started, field)) = with_record(generation, |r| {
+                (r.destination.focus.clone(), r.destination.field.clone())
+            }) else {
                 return Commit::Paste; // Not a queued take: it pastes as it always did.
             };
-            verdict(
+            let window = verdict(
                 false,
                 started.as_ref(),
                 crate::insertion::voice_keys::frontmost().as_ref(),
                 crate::insertion::voice_keys::window_exists,
-            )
+            );
+            crate::insertion::return_to_field::at_key(field.as_deref(), window)
         };
         // The generation is read under the queue lock that a take's begin takes.
         let mut queue = queue();

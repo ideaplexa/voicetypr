@@ -26,6 +26,9 @@ pub(super) static CLIPBOARD_GUARD: Mutex<Option<PendingClipboardRestore>> = Mute
 /// restore can detect when a newer insertion has superseded it.
 pub(super) static CLIPBOARD_GENERATION: AtomicU64 = AtomicU64::new(0);
 
+/// The latest scheduled restore, so a process about to exit can let it run.
+static RESTORE_THREAD: Mutex<Option<thread::JoinHandle<()>>> = Mutex::new(None);
+
 /// Decide which ORIGINAL clipboard text an insertion must eventually restore.
 ///
 /// If the clipboard currently holds a transcript from a prior, not-yet-restored
@@ -84,7 +87,7 @@ pub(super) fn deferred_restore_action(
 /// present, then clears the pending state. Fails closed on any clipboard error,
 /// so it never clobbers a user copy or a newer dictation's transcript.
 pub(super) fn spawn_deferred_clipboard_restore(generation: u64) {
-    if let Err(e) = thread::Builder::new()
+    let spawned = thread::Builder::new()
         .name("clipboard-restore".into())
         .spawn(move || {
             thread::sleep(CLIPBOARD_RESTORE_DELAY);
@@ -128,9 +131,27 @@ pub(super) fn spawn_deferred_clipboard_restore(generation: u64) {
                     log::debug!("clipboard-restore: superseded by a newer insertion, skipping")
                 }
             }
-        })
-    {
-        log::debug!("Failed to spawn clipboard-restore thread: {}", e);
+        });
+    match spawned {
+        Ok(handle) => {
+            *RESTORE_THREAD
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()) = Some(handle);
+        }
+        Err(e) => log::debug!("Failed to spawn clipboard-restore thread: {}", e),
+    }
+}
+
+/// Block until the latest scheduled restore has run. Exiting before it would
+/// cancel it and leave the transcript on the clipboard. Only a superseded
+/// restore, which does nothing, can still be running afterwards.
+pub(super) fn wait_for_restore() {
+    let handle = RESTORE_THREAD
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .take();
+    if let Some(handle) = handle {
+        let _ = handle.join();
     }
 }
 
@@ -229,6 +250,29 @@ pub(super) fn insert(
 #[cfg(not(target_os = "macos"))]
 mod legacy_restore_tests {
     use super::*;
+
+    /// The return-probe exits right after this wait: it must not return while
+    /// the paste's restore is still due, or the exit cancels the restore.
+    #[test]
+    fn waiting_for_the_restore_returns_only_once_it_resolved_its_paste() {
+        let generation = CLIPBOARD_GENERATION
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1);
+        *CLIPBOARD_GUARD
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(PendingClipboardRestore {
+            generation,
+            transcript: "VT-TEST-transcript".into(),
+            original: "VT-TEST-original".into(),
+        });
+        spawn_deferred_clipboard_restore(generation);
+        wait_for_restore();
+        let pending = CLIPBOARD_GUARD
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        assert!(pending.is_none_or(|p| p.generation != generation));
+    }
 
     #[test]
     fn resolve_uses_current_clipboard_when_nothing_pending() {

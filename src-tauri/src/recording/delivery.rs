@@ -48,10 +48,28 @@ pub(crate) async fn deliver_dictation(
     held: Option<HeldReason>,
     auto_paste: bool,
 ) -> Delivery {
+    use crate::insertion::return_to_field::{self, Landing};
     let state = app.state::<AppState>();
-    if let Some(reason) =
-        held.or_else(|| crate::recording::queue::held_reason(generation, auto_paste))
-    {
+    let held = held.or_else(|| crate::recording::queue::held_reason(generation, auto_paste));
+    // An older take whose field lost focus is written or returned to first.
+    let landing = if auto_paste {
+        return_to_field::land(app, generation, held, text).await
+    } else {
+        Landing::AsBefore(held)
+    };
+    let held = match landing {
+        Landing::AsBefore(held) => held,
+        Landing::Discarded => return Delivery::Discarded,
+        Landing::Written { ms } => return written(app, generation, text, polished, ms),
+        Landing::Returned(give_back) => {
+            let delivery = paste(app, &state, generation, text, polished).await;
+            give_back
+                .finish(matches!(delivery, Delivery::Pasted { posted: true, .. }))
+                .await;
+            return delivery;
+        }
+    };
+    if let Some(reason) = held {
         let held_now = persist_if_current(&state, generation, || {
             crate::recording::queue::hold(app, generation, text.to_owned());
         });
@@ -138,6 +156,23 @@ async fn paste(
             ms: elapsed_ms(started),
         },
     }
+}
+
+/// An older take written straight into its field: shown as pasted. No key
+/// was pressed, so Enter and the agent note never follow it.
+fn written(app: &AppHandle, generation: u64, text: &str, polished: bool, ms: u64) -> Delivery {
+    log::debug!("Take {generation} written into its field");
+    crate::insertion::return_to_field::after_write(generation);
+    crate::outcome::present(
+        app,
+        crate::outcome::Scope::take(generation),
+        crate::outcome::Outcome::Delivered(Delivered::Text {
+            paste: crate::commands::text::PasteOutcome::Pasted,
+            words: text.split_whitespace().count() as u32,
+            polished,
+        }),
+    );
+    Delivery::Pasted { posted: true, ms }
 }
 
 async fn copy(
