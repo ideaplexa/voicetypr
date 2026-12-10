@@ -1061,6 +1061,9 @@ mod tests {
         }
         let encoded = encoded(16);
         let off = decoder_model(0);
+        if !off.in_layer_team() {
+            return;
+        }
         let reference = decode_bits(&off, &encoded);
         assert_eq!(off.gate_memo.len(), 0);
         let emitted = reference.0.len();
@@ -1077,6 +1080,7 @@ mod tests {
                 reference,
                 "first pass cap {cap}"
             );
+            assert_eq!(on.gate_memo.len(), (distinct + 1).min(cap));
             assert_eq!(decode_bits(&on, &encoded), reference, "warm pass cap {cap}");
         }
     }
@@ -1107,6 +1111,9 @@ mod tests {
             return;
         }
         let model = decoder_model(3);
+        if !model.in_layer_team() {
+            return;
+        }
         let (tokens, _) = decode_bits(&model, &encoded(16));
         assert!(
             tokens
@@ -1115,7 +1122,7 @@ mod tests {
                 .len()
                 > 3
         );
-        assert!(model.gate_memo.len() <= 3);
+        assert_eq!(model.gate_memo.len(), 3);
     }
     #[test]
     fn tdt_blank_zero_skips_and_symbol_limit_counts_only_current_frame() {

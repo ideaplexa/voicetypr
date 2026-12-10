@@ -29,6 +29,9 @@ impl GateMemo {
     }
 
     pub(super) fn get(&self, token: usize, out: &mut [f32]) -> bool {
+        if self.cap == 0 {
+            return false;
+        }
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         inner.clock += 1;
         let clock = inner.clock;
