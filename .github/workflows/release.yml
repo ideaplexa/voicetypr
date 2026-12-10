@@ -272,7 +272,7 @@ jobs:
             exit 1
           fi
           log=""
-          for attempt in 1 2 3; do
+          for _ in 1 2 3; do
             log=$(xcrun notarytool log "$id" --apple-id "$APPLE_ID" \
               --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID") && break
             log=""
