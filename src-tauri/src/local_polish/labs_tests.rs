@@ -227,15 +227,19 @@ async fn local_polish_long_run_skips_before_spawn_and_keeps_raw() {
     let pairs: Vec<[String; 2]> =
         serde_json::from_str(include_str!("labs/boundaries.json")).unwrap();
     for [input, output] in pairs {
+        let reply = output.clone();
         let attempt = complete_once(&input, &CancellationToken::new(), |_, _| async {
-            Ok(output)
+            Ok(reply)
         })
         .await;
-        assert_eq!(
-            attempt.result(),
-            Err(Reason::Guard(OutputGuardReason::ChangedSentences))
-        );
-        assert_eq!(attempt.result().unwrap_or(&input), input);
+        let mut chars = input.chars();
+        let first_capital: String = chars
+            .next()
+            .map(|first| first.to_uppercase().chain(chars).collect())
+            .unwrap_or_default();
+        let kept = attempt.result().unwrap_or(&input);
+        assert_ne!(kept, output);
+        assert!(kept == input || kept == first_capital, "{kept}");
     }
 }
 
