@@ -19,6 +19,10 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 const CONTROL_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const SIDECAR_ABORT_ERROR: &str = "Vulkan sidecar request aborted";
+/// How long an aborted transcription may take to stop inside the sidecar before
+/// the process is killed instead. Stopping keeps the model loaded; a kill costs
+/// a reload of seconds on the next request.
+const CANCEL_GRACE: Duration = Duration::from_secs(1);
 const DEFAULT_TRANSCRIPTION_TIMEOUT: Duration = Duration::from_secs(180);
 const MIN_TRANSCRIPTION_TIMEOUT_SECS: u64 = 180;
 const MAX_TRANSCRIPTION_TIMEOUT_SECS: u64 = 30 * 60;
@@ -260,6 +264,12 @@ impl GpuSidecarProcess {
             .map_err(|err| format!("failed to read Vulkan sidecar response: {err}"))?
             .ok_or_else(|| "Vulkan sidecar exited before responding".to_string())?;
         parse_response(&line)
+    }
+
+    /// Ask the sidecar to stop request `id` and wait for that request's reply.
+    /// False when it did not answer in time: the caller kills it.
+    async fn cancel(&mut self, id: u64, grace: Duration) -> bool {
+        cancel_and_drain(&mut self.stdin, &mut self.stdout, id, grace).await
     }
 
     async fn kill_and_wait(&mut self) {
@@ -625,6 +635,7 @@ impl GpuSidecarClient {
 
         lease.awaiting_reply = true;
         let guard = &mut lease.process;
+        let mut stopped_in_place = false;
         let result = match guard.as_mut() {
             Some(process) => {
                 let abort_notified = self.abort_notify.notified();
@@ -632,10 +643,21 @@ impl GpuSidecarClient {
                 if self.abort_requested.load(Ordering::SeqCst) {
                     Err(SIDECAR_ABORT_ERROR.to_string())
                 } else {
-                    tokio::select! {
+                    let aborted = tokio::select! {
                         biased;
-                        _ = &mut abort_notified => Err(SIDECAR_ABORT_ERROR.to_string()),
-                        res = process.request(request) => res,
+                        _ = &mut abort_notified => None,
+                        res = process.request(request) => Some(res),
+                    };
+                    match aborted {
+                        Some(res) => res,
+                        None => {
+                            // A transcription can stop inside the sidecar and keep
+                            // the model loaded; anything else, or no answer in
+                            // time, still kills the process below.
+                            stopped_in_place = matches!(request, SidecarRequest::Transcribe { .. })
+                                && process.cancel(request.id(), CANCEL_GRACE).await;
+                            Err(SIDECAR_ABORT_ERROR.to_string())
+                        }
                     }
                 }
             }
@@ -643,6 +665,11 @@ impl GpuSidecarClient {
         };
         lease.awaiting_reply = false;
         let guard = &mut lease.process;
+        if stopped_in_place {
+            log::info!("Whisper Vulkan sidecar stopped an aborted request and stays loaded");
+            self.abort_requested.store(false, Ordering::SeqCst);
+            return Err(SIDECAR_ABORT_ERROR.to_string());
+        }
 
         let response = match result {
             Ok(response) => {
@@ -754,6 +781,35 @@ pub(crate) fn should_attempt_vulkan_warm_on_preload(
 }
 
 /// Serde quotes what it could not parse, so report only where it failed.
+/// Send a cancel for `id`, then read until that request's reply. Lines for other
+/// ids are skipped. False on a write failure, EOF or no reply within `grace`.
+async fn cancel_and_drain<W, R>(
+    stdin: &mut W,
+    stdout: &mut Lines<R>,
+    id: u64,
+    grace: Duration,
+) -> bool
+where
+    W: tokio::io::AsyncWrite + Unpin,
+    R: tokio::io::AsyncBufRead + Unpin,
+{
+    let mut line = serde_json::json!({ "type": "cancel", "id": id }).to_string();
+    line.push('\n');
+    if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+        return false;
+    }
+    tokio::time::timeout(grace, async {
+        while let Ok(Some(line)) = stdout.next_line().await {
+            if parse_response(&line).is_ok_and(|response| response.id() == id) {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false)
+}
+
 fn parse_response(line: &str) -> Result<SidecarResponse, String> {
     serde_json::from_str::<SidecarResponse>(line).map_err(|err| {
         format!(
@@ -1119,6 +1175,70 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::Duration;
+
+    use super::{cancel_and_drain, CANCEL_GRACE};
+    use tokio::io::Lines;
+
+    /// A fake sidecar on the far end of a pipe: it answers a cancel for the
+    /// running request after `stop_after`, or never when `None`.
+    fn fake_sidecar(
+        stop_after: Option<Duration>,
+    ) -> (
+        tokio::io::DuplexStream,
+        Lines<tokio::io::BufReader<tokio::io::DuplexStream>>,
+        tokio::task::JoinHandle<Option<String>>,
+    ) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let (host_in, sidecar_in) = tokio::io::duplex(4096);
+        let (mut sidecar_out, host_out) = tokio::io::duplex(4096);
+        let task = tokio::spawn(async move {
+            let mut lines = tokio::io::BufReader::new(sidecar_in).lines();
+            let cancel = lines.next_line().await.ok().flatten()?;
+            let Some(stop_after) = stop_after else {
+                // A hung sidecar keeps its pipes open and never answers.
+                std::future::pending::<()>().await;
+                return None;
+            };
+            tokio::time::sleep(stop_after).await;
+            // An unrelated line first: the host skips it.
+            sidecar_out
+                .write_all(b"{\"type\":\"health\",\"id\":3,\"ok\":true,\"backend\":\"vulkan\"}\n")
+                .await
+                .ok()?;
+            sidecar_out
+                .write_all(b"{\"type\":\"error\",\"id\":9,\"ok\":false,\"code\":\"cancelled\",\"message\":\"transcription cancelled\"}\n")
+                .await
+                .ok()?;
+            Some(cancel)
+        });
+        (host_in, tokio::io::BufReader::new(host_out).lines(), task)
+    }
+
+    /// Stated bound: an aborted transcription either stops inside the sidecar and
+    /// keeps the process, or is given up on within CANCEL_GRACE (1 s) and killed.
+    #[tokio::test]
+    async fn a_cancelled_transcription_stops_in_place_within_the_grace() {
+        let (mut stdin, mut stdout, sidecar) = fake_sidecar(Some(Duration::from_millis(30)));
+        let started = std::time::Instant::now();
+        assert!(cancel_and_drain(&mut stdin, &mut stdout, 9, CANCEL_GRACE).await);
+        assert!(started.elapsed() < Duration::from_millis(500));
+        let cancel: serde_json::Value =
+            serde_json::from_str(&sidecar.await.unwrap().unwrap()).unwrap();
+        assert_eq!(cancel, serde_json::json!({ "type": "cancel", "id": 9 }));
+    }
+
+    #[tokio::test]
+    async fn a_sidecar_that_does_not_stop_is_given_up_after_the_grace() {
+        let (mut stdin, mut stdout, _sidecar) = fake_sidecar(None);
+        let grace = Duration::from_millis(200);
+        let started = std::time::Instant::now();
+        assert!(!cancel_and_drain(&mut stdin, &mut stdout, 9, grace).await);
+        let waited = started.elapsed();
+        assert!(
+            waited >= grace && waited < grace + Duration::from_millis(300),
+            "{waited:?}"
+        );
+    }
 
     #[tokio::test]
     async fn abort_sets_flag_and_is_consumed() {
