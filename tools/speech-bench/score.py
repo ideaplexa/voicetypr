@@ -66,7 +66,7 @@ def quality_interval(rng, per_clip, statistic, rounds):
     return [samples[int(0.025 * rounds)], samples[min(rounds - 1, int(0.975 * rounds))]]
 
 
-def score(path, min_accepted, rounds, seed, max_tolerance=0.05, reference=None):
+def score(path, min_accepted, rounds, seed, max_tolerance=0.05, reference=None, require_exact=False):
     header, warmup, pairs, footer = load(path)
     check(header.get('kind') == 'run' and header.get('schema') == SCHEMA, 'HEADER')
     check(warmup.get('kind') == 'warmup' and warmup['rounds'] == header['plan']['warmup'] >= 1, 'WARMUP')
@@ -118,6 +118,8 @@ def score(path, min_accepted, rounds, seed, max_tolerance=0.05, reference=None):
         'plan': header['plan'], 'corpus': {k: header['corpus'].get(k) for k in
                                            ('manifest_sha256', 'references_sha256', 'clips', 'words', 'audio_seconds')},
         'ort': header['ort'], 'own': header['own'], 'load_ms': header.get('load_ms'),
+        'placement_parity': (header['own'].get('placement') == 'neutral'
+                             and header['ort'].get('placement') == 'os-default'),
         'harness': header.get('harness'),
         'calibration': {
             'baseline_median_ns': base, 'tolerance': tolerance,
@@ -141,6 +143,7 @@ def score(path, min_accepted, rounds, seed, max_tolerance=0.05, reference=None):
         },
     }
     if reference is not None:
+        check(header['own'].get('math') == 'fast', 'REFERENCE_SELF')
         refh, _, refrows, _ = load(reference)
         score(reference, min_accepted, rounds, seed, max_tolerance)
         check(all(refh['corpus'][k] == header['corpus'][k] for k in ('manifest_sha256', 'references_sha256')),
@@ -149,18 +152,24 @@ def score(path, min_accepted, rounds, seed, max_tolerance=0.05, reference=None):
         check(refh['own']['pack_sha256'] == header['own']['pack_sha256'], 'REFERENCE_MODEL')
         check(refh['target'] == header['target'] and refh['host'] == header['host']
               and refh['threads'] == header['threads'], 'REFERENCE_TARGET')
+        check(refh['harness'] == header['harness'] and refh['ort'] == header['ort']
+              and refh['own'].get('placement') == header['own'].get('placement'), 'REFERENCE_PROVENANCE')
         comparison = {r['clip']: r for r in refrows if r['repeat'] == 0}
-        excess = []
+        excess, mismatches = [], 0
         for i, clip in per_clip.items():
             data, r = clip['identity'], comparison[i]
             check((r['runtime_id'], r['samples'], r['words'], r.get('language', '')) ==
                   (data[0], data[1], data[2], data[7]), 'REFERENCE_PAIR')
             excess.append(data[5] - r['own']['errors'])
+            mismatches += r['own']['digest'] != data[3]
         ref_errors = sum(r['own']['errors'] for r in comparison.values())
         result['quality'].update(reference_errors=ref_errors, max_clip_excess_vs_reference=max(excess),
                                  clips_over_reference_limit=sum(n > 3 for n in excess),
+                                 clips_bit_different_from_reference=mismatches,
+                                 exact_reference_required=require_exact,
                                  passes_quality_gate=(own_errors <= ort_errors and max(excess) <= 3
                                                       and repeats >= 2 and refh['plan']['repeats'] >= 2
+                                                      and (not require_exact or mismatches == 0)
                                                       and all(c['identity'][7] for c in per_clip.values())))
     scored = accepted / len(pairs) >= min_accepted and uncovered == 0
     result['verdict'] = 'SCORED' if scored else 'UNACCEPTED'
@@ -204,7 +213,10 @@ def score(path, min_accepted, rounds, seed, max_tolerance=0.05, reference=None):
     }
     result['beats_ort_and_passes_quality_gate'] = (
         result['quality'].get('passes_quality_gate', False)
+        and result['placement_parity']
         and result['speed']['ort_over_own_median_rtf'] > 1
+        and result['speed']['ort_over_own_geomean_ci95'][0] > 1
+        and all((v['geomean_ort_over_own'] or 0) > 1 for v in order.values())
     )
     return result
 
@@ -217,11 +229,12 @@ def main():
     p.add_argument('--seed', type=int, default=4301645)
     p.add_argument('--max-tolerance', type=float, default=0.05)
     p.add_argument('--reference-rows')
+    p.add_argument('--require-exact-reference', action='store_true')
     a = p.parse_args()
-    if not (0 < a.min_accepted <= 1 and a.bootstrap >= 1000):
+    if not (0 < a.min_accepted <= 1 and a.bootstrap >= 1000) or (a.require_exact_reference and not a.reference_rows):
         sys.exit('ARGUMENTS')
     try:
-        result = score(a.rows, a.min_accepted, a.bootstrap, a.seed, a.max_tolerance, a.reference_rows)
+        result = score(a.rows, a.min_accepted, a.bootstrap, a.seed, a.max_tolerance, a.reference_rows, a.require_exact_reference)
     except Invalid as e:
         sys.exit(str(e))
     except Exception:

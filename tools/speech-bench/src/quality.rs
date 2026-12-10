@@ -29,7 +29,11 @@ pub fn normalize(text: &str) -> Vec<String> {
         .filter(|&c| c != '\'')
         .map(|c| if punctuation_or_symbol(c) { ' ' } else { c })
         .collect();
-    spaced.split_whitespace().map(str::to_owned).collect()
+    spaced
+        .split(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 pub fn word_errors(reference: &[String], hypothesis: &[String]) -> u32 {
@@ -59,6 +63,10 @@ mod tests {
         assert_eq!(words("Don't stop—now!"), ["dont", "stop", "now"]);
         assert_eq!(words("ＡＢＣ ½"), ["abc", "1", "2"]);
         assert_eq!(words("  "), Vec::<String>::new());
+        assert_eq!(
+            words("a\u{1c}b\u{1d}c\u{1e}d\u{1f}e"),
+            ["a", "b", "c", "d", "e"]
+        );
     }
 
     #[test]

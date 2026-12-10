@@ -41,7 +41,7 @@ jobs:
             Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores, NumberOfLogicalProcessors | Format-List
           }
       - name: Test release kernels
-        run: cargo test --locked --release --lib
+        run: cargo test --locked --release --lib --features arm-bench
       - name: Measure one worker per arm
         shell: pwsh
         run: |
@@ -49,6 +49,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Kernel benchmark failed' }
           $rows = $result | Select-String '^arm_affine tier=' | ForEach-Object { $_.Line }
           if (($rows | Measure-Object).Count -lt 3) { throw 'Missing kernel benchmark rows' }
+          if (($rows | Select-String 'tier=dotprod ' | Measure-Object).Count -ne 3) { throw 'Missing SDOT evidence' }
+          if ($IsLinux -and ($rows | Select-String 'tier=i8mm ' | Measure-Object).Count -ne 3) { throw 'Missing I8MM evidence on Neoverse-N2' }
           $rows | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'kernel-receipt.txt')
       - uses: actions/upload-artifact@v4
         with:

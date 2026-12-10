@@ -83,6 +83,7 @@ pub struct RowQ8Options {
     pub max_workers: u32,
     pub math: Math,
     pub backend: Backend,
+    pub neutral_placement: bool,
 }
 
 impl Default for CompactW7Options {
@@ -215,6 +216,7 @@ impl Model {
             options.max_samples as usize,
             options.max_workers,
             kernel,
+            options.neutral_placement,
         )?;
         let tokenizer = Tokenizer::load(graph.metadata("tokenizer.model").ok_or(Error::Model)?)
             .map_err(|_| Error::Tokenizer)?;

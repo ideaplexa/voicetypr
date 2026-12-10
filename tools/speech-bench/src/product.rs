@@ -103,14 +103,7 @@ fn rowq8(args: &mut Args, threads: u32) -> Result<Own> {
     };
     let backend_label = args.choice(
         "own-backend",
-        &[
-            "auto",
-            "scalar",
-            "neon",
-            "neon-dotprod",
-            "neon-i8mm",
-            "avx2",
-        ],
+        &["auto", "scalar", "neon", "neon-dotprod", "neon-i8mm"],
         "auto",
     )?;
     let backend = match backend_label {
@@ -118,9 +111,9 @@ fn rowq8(args: &mut Args, threads: u32) -> Result<Own> {
         "neon" => Backend::Neon,
         "neon-dotprod" => Backend::NeonDotprod,
         "neon-i8mm" => Backend::NeonI8mm,
-        "avx2" => Backend::Avx2,
         _ => Backend::Auto,
     };
+    let placement = args.choice("own-placement", &["performance", "neutral"], "performance")?;
     let path = args.path("own-model")?;
     let bytes = pinned_read(&path, ROWQ8_BYTES as u64, ROWQ8_SHA256)?;
     let options = RowQ8Options {
@@ -128,6 +121,7 @@ fn rowq8(args: &mut Args, threads: u32) -> Result<Own> {
         max_workers: threads,
         math,
         backend,
+        neutral_placement: placement == "neutral",
     };
     let model = Model::load_rowq8(&bytes, options).map_err(|e| match e {
         Error::Backend => speech_bench::failure::OWN_UNSUPPORTED,
@@ -145,6 +139,7 @@ fn rowq8(args: &mut Args, threads: u32) -> Result<Own> {
         "backend": format!("{:?}", model.backend()),
         "workers": pool.workers,
         "pinned": pool.pinned,
+        "placement": placement,
         "threads": threads,
     });
     Ok(Own {

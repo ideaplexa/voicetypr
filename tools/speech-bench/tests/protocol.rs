@@ -184,21 +184,31 @@ fn interleaves_balances_order_and_closes_with_a_footer() {
 
     if Command::new("python3").arg("--version").output().is_ok() {
         let score = Path::new(env!("CARGO_MANIFEST_DIR")).join("score.py");
-        let header = serde_json::json!({ "kind": "run", "schema": "speech-bench/rows/v1", "threads": 4,
+        let mut header = serde_json::json!({ "kind": "run", "schema": "speech-bench/rows/v1", "threads": 4,
             "calibration": { "baseline_median_ns": 1000, "tolerance": 0.05 }, "plan": { "warmup": 2, "repeats": 3 },
             "corpus": { "clips": 4, "words": 12, "manifest_sha256": "m", "references_sha256": "r" },
             "host": {"cpu": "fixture"}, "target": {"os": "linux", "arch": "aarch64"},
-            "own": {"math": "reference", "backend": "Scalar", "pack_sha256": "fixture"}, "ort": {} });
+            "harness": {"source_commit": "fixture"},
+            "own": {"math": "reference", "backend": "Scalar", "pack_sha256": "fixture", "placement": "neutral"},
+            "ort": {"placement": "os-default"} });
         let with_header = scratch.0.join("with-header.jsonl");
-        let mut full = header.to_string() + "\n" + body;
-        let digest = hex(&Sha256::digest(full.as_bytes()));
-        full.push_str(&serde_json::json!({ "kind": "end", "pairs": 12, "lines_before": full.lines().count(), "sha256_before": digest }).to_string());
-        full.push('\n');
-        std::fs::write(&with_header, full).unwrap();
+        let reference = scratch.0.join("reference.jsonl");
+        let write = |path, header: &serde_json::Value| {
+            let mut full = header.to_string() + "\n" + body;
+            let digest = hex(&Sha256::digest(full.as_bytes()));
+            full.push_str(&serde_json::json!({ "kind": "end", "pairs": 12, "lines_before": full.lines().count(), "sha256_before": digest }).to_string());
+            full.push('\n');
+            std::fs::write(path, full).unwrap();
+        };
+        write(&reference, &header);
+        header["own"]["math"] = serde_json::json!("fast");
+        header["own"]["backend"] = serde_json::json!("NeonDotprod");
+        write(&with_header, &header);
         let output = Command::new("python3")
             .args(["-I", "-B"])
             .arg(&score)
             .arg(&with_header)
+            .arg("--require-exact-reference")
             .args([
                 "--min-accepted",
                 "0.5",
@@ -206,7 +216,7 @@ fn interleaves_balances_order_and_closes_with_a_footer() {
                 "1000",
                 "--reference-rows",
             ])
-            .arg(&with_header)
+            .arg(&reference)
             .output()
             .unwrap();
         assert!(
@@ -225,8 +235,23 @@ fn interleaves_balances_order_and_closes_with_a_footer() {
         assert_eq!(summary["quality"]["bootstrap"], "language-stratified");
         assert_eq!(summary["quality"]["max_clip_excess_vs_reference"], 0);
         assert_eq!(summary["quality"]["passes_quality_gate"], true);
+        assert_eq!(summary["placement_parity"], true);
         assert_eq!(summary["speed"]["clips"], 4);
         assert_eq!(summary["verdict"], "SCORED");
+        let rejected = Command::new("python3")
+            .args(["-I", "-B"])
+            .arg(&score)
+            .arg(&reference)
+            .arg("--reference-rows")
+            .arg(&reference)
+            .args(["--bootstrap", "1000"])
+            .output()
+            .unwrap();
+        assert!(!rejected.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&rejected.stderr).trim(),
+            "REFERENCE_SELF"
+        );
     }
 }
 

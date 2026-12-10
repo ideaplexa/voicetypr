@@ -189,6 +189,7 @@ impl Model {
         max_samples: usize,
         max_workers: u32,
         backend: matmul::Backend,
+        neutral_placement: bool,
     ) -> Result<Self, Error> {
         let weights =
             Weights::load_rowq8(bytes, backend, &|| false).map_err(|error| match error {
@@ -198,7 +199,11 @@ impl Model {
         Ok(Self {
             weights,
             max_samples,
-            pool: Pool::new(max_workers)?,
+            pool: if neutral_placement {
+                Pool::neutral(max_workers)?
+            } else {
+                Pool::new(max_workers)?
+            },
             w8_backend: Some(backend),
         })
     }

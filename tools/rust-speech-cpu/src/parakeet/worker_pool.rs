@@ -57,12 +57,21 @@ impl Pool {
             any(target_os = "linux", target_os = "android")
         ))]
         if let Some(selected) = linux_affinity::high_capacity_cpus(count) {
-            return Self::try_pinned(selected.len(), &selected, linux_affinity::pin);
+            return Self::try_pinned(count, &selected, linux_affinity::pin);
         }
         #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
         return Self::try_preferred(count, apple_qos::prefer_performance);
         #[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
         Self::build(count)
+    }
+
+    #[cfg(feature = "arm-bench")]
+    pub(super) fn neutral(max_workers: u32) -> Result<Self, Error> {
+        if !(1..=MAX_WORKERS).contains(&max_workers) {
+            return Err(Error::Limit);
+        }
+        let available = thread::available_parallelism().map_or(1, |count| count.get());
+        Self::build(worker_count(max_workers, available, None))
     }
 
     #[cfg(any(
@@ -210,9 +219,9 @@ fn select_high_capacity(
     }
     let mut eligible: Vec<_> = cpus
         .iter()
-        .filter(|cpu| cpu.capacity == fastest && allowed.contains(&cpu.cpu))
+        .filter(|cpu| 4 * cpu.capacity >= 3 * fastest && allowed.contains(&cpu.cpu))
         .collect();
-    eligible.sort_unstable_by_key(|cpu| cpu.cpu);
+    eligible.sort_unstable_by_key(|cpu| (std::cmp::Reverse(cpu.capacity), cpu.cpu));
     let selected: Vec<_> = eligible
         .into_iter()
         .take(count)
@@ -368,6 +377,19 @@ mod tests {
         };
         assert_eq!(MAX_WORKERS, expected);
         assert!(matches!(Pool::new(MAX_WORKERS + 1), Err(Error::Limit)));
+    }
+
+    #[cfg(feature = "arm-bench")]
+    #[test]
+    fn own_v3_neutral_benchmark_pool_has_no_pinning() {
+        assert_eq!(
+            Pool::neutral(1).unwrap().info(),
+            WorkerPoolInfo {
+                workers: 1,
+                pinned: false
+            }
+        );
+        assert!(matches!(Pool::neutral(0), Err(Error::Limit)));
     }
 
     #[test]

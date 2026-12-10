@@ -173,6 +173,9 @@ mod tests {
         assert_eq!(phone.select(&all, 8), Some(vec![6, 7]));
         assert_eq!(phone.select(&all, 2), Some(vec![6, 7]));
 
+        let prime = fixture("0-7", &hybrid(&[1024, 880, 880, 880, 600, 600, 250, 250]));
+        assert_eq!(prime.select(&all, 4), Some(vec![0, 1, 2, 3]));
+
         let partly_offline = fixture(
             "0-1,4-7",
             &hybrid(&[300, 300, 0, 0, 1024, 1024, 1024, 1024]),

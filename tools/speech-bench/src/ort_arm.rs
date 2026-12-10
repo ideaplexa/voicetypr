@@ -141,6 +141,9 @@ pub fn load(library: &Path, models: &Path, config: Config) -> Result<(OrtArm, Va
         }
     }
     let (pin, committed) = init_library(library)?;
+    if !committed {
+        return Err(ORT_LIB);
+    }
     let Config {
         intra_threads,
         spin,
@@ -171,13 +174,14 @@ pub fn load(library: &Path, models: &Path, config: Config) -> Result<(OrtArm, Va
         "build_info_commit": RELEASE_COMMIT_SHORT,
         "environment_committed": committed,
         "execution_provider": "cpu",
+        "placement": "os-default",
         "binding": "parakeet-rs=0.3.8 ort=2.0.0-rc.13 load-dynamic",
         "graph_optimization": "level3",
         "intra_threads": intra_threads,
         "inter_threads": 1,
         "intra_spinning": match spin { Spin::Default => "ort-default", Spin::On => "on", Spin::Off => "off" },
         "dynamic_block_base": dynamic_block_base,
-        "package": MODEL_FILES.iter().map(|(n, l, s)| json!({"file": n, "bytes": l, "sha256": s})).collect::<Vec<_>>(),
+        "package": MODEL_FILES.iter().map(|(_, l, s)| json!({"bytes": l, "sha256": s})).collect::<Vec<_>>(),
         "timestamps": "words",
     });
     Ok((OrtArm { model }, identity))

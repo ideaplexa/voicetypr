@@ -65,6 +65,12 @@ strict identity per clip, word total) and prints one JSON:
   identical repeats per clip in both runs, own errors no greater than ORT, and
   no clip more than three errors worse than REFERENCE. Do not select candidates
   or ORT tuning parameters using the acceptance corpus.
+  For exact arithmetic candidates, also pass `--require-exact-reference` to
+  reject any per-clip difference in tokens, steps, margins or text. For an
+  equal-placement speed claim, run both own math modes with `--own-placement neutral`;
+  the performance-placement default remains a separately labelled diagnostic.
+  A win requires a median RTF advantage, a paired geomean interval above one,
+  and both first-arm cohorts above one.
 
 A `SCORED` ratio is evidence for that runner class only. Hosted runners are
 shared VMs: report ratios with the calibration spread beside them. Runs under
@@ -118,7 +124,7 @@ int8 package (`MODEL_FILES`, same digests as `src-tauri/.../download.rs`).
 | Binary | `--own-engine` | Inputs | Notes |
 | --- | --- | --- | --- |
 | `speech-bench` (feature `product-w7`) | `compact-w7` | compact W7 file (`COMPACT_W7_SHA`) | Shipping x86 AVX2/FMA pilot; fails closed (3013) on ARM. |
-| `speech-bench` (feature `product-w8`) | `rowq8` | derived W8 bench pack (`ROWQ8_SHA256`), `--own-math reference\|fast` (required), `--own-backend auto\|scalar\|neon\|neon-dotprod\|neon-i8mm\|avx2` | Needs the crate's `arm-bench` seam. |
+| `speech-bench` (feature `product-w8`) | `rowq8` | derived W8 bench pack (`ROWQ8_SHA256`), `--own-math reference\|fast` (required), `--own-backend auto\|scalar\|neon\|neon-dotprod\|neon-i8mm` | x86 builds run REFERENCE only. |
 | `speech-bench-research-w8` | (n/a) | `--own-policy w8-affine-l17\|rowq8`, `--own-model` RowQ8 GGUF `c909799d…`, `--own-affine` table `29ce76f7…`, `--own-layer17` F32 GGUF `3cace5a1…`, `--own-math reference\|fast`, `--own-backend auto\|scalar\|neon-dotprod\|avx2` | Research runtime 0bbb75a, pre-seam baseline. |
 
 The research wrapper refuses to start if any `VT_*` variable is set (the
