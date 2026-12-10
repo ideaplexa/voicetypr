@@ -70,7 +70,7 @@ jobs:
           done
           tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$sha" --jq '.tree.sha')
           runs=$(for event in workflow_dispatch push; do
-            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?status=success&event=$event&per_page=100" --jq ".workflow_runs[] | select(.conclusion == \"success\" and .head_commit.tree_id == \"$tree\") | \"\\(.id) \\(.head_sha)\""
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?status=success&event=$event&per_page=100" --jq ".workflow_runs[] | select(.conclusion == \"success\" and .head_commit.tree_id == \"$tree\") | \"\\(.id) \\(.head_sha)\"" || exit 1
           done)
           while read -r run run_sha; do
             [ -n "$run" ] || continue
