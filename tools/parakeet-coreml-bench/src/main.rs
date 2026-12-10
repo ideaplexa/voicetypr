@@ -8,6 +8,7 @@ mod bucket;
 mod commands;
 #[cfg(target_os = "macos")]
 mod engines;
+mod score;
 #[cfg(target_os = "macos")]
 mod shim;
 
@@ -49,6 +50,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("mel") => mel(&args[1..]),
+        Some("score") => score::run(&args[1..]),
         #[cfg(target_os = "macos")]
         Some(command) => commands::run(command, &args[1..]),
         _ => Err("ARGUMENTS"),

@@ -213,14 +213,23 @@ def _memoized_kmeans():
     qp.palettize_weights.blockwise_compress = staticmethod(cached)
 
 
-def palettize(path, out_path):
+def compress(path, out_path, variant):
+    """pgc4 / pgc6: k-means palettization, per_grouped_channel, group 16; w8: int8 per-channel symmetric."""
     import coremltools as ct
     import coremltools.optimize.coreml as cto
-    _memoized_kmeans()
-    config = cto.OptimizationConfig(global_config=cto.OpPalettizerConfig(
-        mode='kmeans', nbits=4, granularity='per_grouped_channel', group_size=16, num_kmeans_workers=1))
     model = ct.models.MLModel(path, skip_model_load=True)
-    cto.palettize_weights(model, config).save(out_path)
+    if variant.startswith('pgc'):
+        _memoized_kmeans()
+        config = cto.OptimizationConfig(global_config=cto.OpPalettizerConfig(
+            mode='kmeans', nbits=int(variant[3:]), granularity='per_grouped_channel', group_size=16,
+            num_kmeans_workers=1))
+        cto.palettize_weights(model, config).save(out_path)
+    elif variant == 'w8':
+        config = cto.OptimizationConfig(global_config=cto.OpLinearQuantizerConfig(
+            mode='linear_symmetric', dtype='int8', granularity='per_channel'))
+        cto.linear_quantize_weights(model, config).save(out_path)
+    else:
+        raise ValueError(variant)
 
 
 def multifunction(paths, out_path):
@@ -240,6 +249,7 @@ def main():
     p.add_argument('--check-mel', nargs='*', default=[],
                    help='frame-major f32 mel files (name.<valid>.f32) to check padded vs NeMo encoder')
     p.add_argument('--skip-export', action='store_true')
+    p.add_argument('--variants', default='fp16,pgc4', help='fp16 plus any of pgc4, pgc6, w8')
     a = p.parse_args()
     buckets = [int(s) for s in a.buckets.split(',')]
     os.makedirs(a.out, exist_ok=True)
@@ -262,22 +272,27 @@ def main():
     if not a.skip_export:
         work = os.path.join(a.out, 'work')
         os.makedirs(work, exist_ok=True)
-        fp16, pgc4 = [], []
+        variants = [v for v in a.variants.split(',') if v != 'fp16']
+        paths = {v: [] for v in ['fp16'] + variants}
         for s in buckets:
             t = time.time()
             path = convert(model, s, work)
-            fp16.append((s, path))
-            t1 = time.time()
-            pal = os.path.join(work, f'enc_{s}s_pgc4.mlpackage')
-            palettize(path, pal)
-            pgc4.append((s, pal))
-            print(json.dumps({'bucket_s': s, 'convert_s': round(t1 - t, 1), 'palettize_s': round(time.time() - t1, 1)}),
-                  file=sys.stderr)
-        for variant, paths in (('fp16', fp16), ('pgc4', pgc4)):
+            paths['fp16'].append((s, path))
+            timing = {'bucket_s': s, 'convert_s': round(time.time() - t, 1)}
+            for variant in variants:
+                t = time.time()
+                out = os.path.join(work, f'enc_{s}s_{variant}.mlpackage')
+                compress(path, out, variant)
+                paths[variant].append((s, out))
+                timing[f'{variant}_s'] = round(time.time() - t, 1)
+            print(json.dumps(timing), file=sys.stderr)
+        for variant, variant_paths in paths.items():
+            if variant == 'fp16' and 'fp16' not in a.variants.split(','):
+                continue
             out = os.path.join(a.out, f'parakeet_v3_encoder_{variant}.mlpackage')
             if os.path.exists(out):
                 shutil.rmtree(out)
-            multifunction(paths, out)
+            multifunction(variant_paths, out)
             report[variant] = {'package': os.path.basename(out), 'files': tree_manifest(out)}
         shutil.rmtree(work)
     import coremltools

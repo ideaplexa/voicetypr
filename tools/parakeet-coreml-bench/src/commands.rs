@@ -493,7 +493,11 @@ fn parity(mut args: Args) -> Result<()> {
     let manifest_sha = args
         .sha256("dir-manifest-sha256")
         .map_err(|_| "ARGUMENTS")?;
-    let ctx = Context::from_args(&mut args, &["coreml-fp16", "coreml-pgc4"])?;
+    let variants = arm_list(&mut args, "variants")?;
+    if variants.is_empty() || variants.iter().any(|v| !v.starts_with("coreml")) {
+        return Err("ARGUMENTS");
+    }
+    let ctx = Context::from_args(&mut args, &variants)?;
     args.finish().map_err(|_| "ARGUMENTS")?;
     let manifest = std::fs::read(dir.join("SHA256SUMS")).map_err(|_| "PARITY_DIR")?;
     if hex(&sha256(&manifest)) != manifest_sha {
@@ -519,18 +523,19 @@ fn parity(mut args: Args) -> Result<()> {
         json!({ "window_sha256": table_hash(window), "filterbank_sha256": table_hash(filterbank) });
     let shim = &ctx.shim.as_ref().ok_or("ARGUMENTS")?.0;
     let units = Units::CpuAndNeuralEngine;
-    let (mut fp16, _) = CoreMl::load(
-        Rc::clone(&ctx.model),
-        shim,
-        &ctx.fp16.as_ref().ok_or("ARGUMENTS")?.0,
-        units,
-    )?;
-    let (mut pgc4, _) = CoreMl::load(
-        Rc::clone(&ctx.model),
-        shim,
-        &ctx.pgc4.as_ref().ok_or("ARGUMENTS")?.0,
-        units,
-    )?;
+    let mut loaded = Vec::new();
+    for &variant in &variants {
+        let (path, _) = if variant == "coreml-fp16" {
+            ctx.fp16.as_ref()
+        } else {
+            ctx.pgc4.as_ref()
+        }
+        .ok_or("ARGUMENTS")?;
+        loaded.push((
+            &variant[7..],
+            CoreMl::load(Rc::clone(&ctx.model), shim, path, units)?.0,
+        ));
+    }
     let mut clips = Vec::new();
     let (mut min_cos, mut same) = (f64::INFINITY, 0usize);
     for k in 0.. {
@@ -564,7 +569,7 @@ fn parity(mut args: Args) -> Result<()> {
             .model
             .transcribe_compact(&pcm, &|| false)
             .map_err(|_| "CPU")?;
-        for (name, arm) in [("fp16", &mut fp16), ("pgc4", &mut pgc4)] {
+        for (name, arm) in loaded.iter_mut() {
             let encoder = arm
                 .encoders
                 .iter_mut()
@@ -583,12 +588,12 @@ fn parity(mut args: Args) -> Result<()> {
                 .map_err(|_| "DECODE")?;
             let identical = hex(&sha256(out.text.as_bytes())) == reference_text
                 && out.tokens == reference.tokens;
-            if name == "fp16" {
+            if **name == variants[0][7..] {
                 min_cos = min_cos.min(cos);
                 same += usize::from(identical);
             }
             per_variant.insert(
-                name.into(),
+                name.to_string(),
                 json!({
                     "cosine_vs_torch_fp32": cos, "max_abs_vs_torch_fp32": max_abs,
                     "transcript_identical_to_torch_fp32_decode": identical,
@@ -605,8 +610,10 @@ fn parity(mut args: Args) -> Result<()> {
     }
     let n = clips.len();
     print(&json!({
-        "test": "coreml_fp16_encoder_parity", "clips": clips, "pack_frontend_tables": tables,
-        "fp16_min_cosine": min_cos, "fp16_identical_transcripts": same, "n": n,
+        "test": "coreml_encoder_parity_vs_torch_fp32", "gated_variant": variants[0],
+        "rule": "spec coreml_fp16_encoder_parity: cosine >= 0.999 and identical transcripts on 5/5, applied to gated_variant",
+        "clips": clips, "pack_frontend_tables": tables,
+        "min_cosine": min_cos, "identical_transcripts": same, "n": n,
         "pass": n == 5 && min_cos >= 0.999 && same == n,
     }))
 }
@@ -644,100 +651,176 @@ fn teardown(mut args: Args) -> Result<()> {
     }))
 }
 
-/// Untimed: every arm's text per chunk in memory; errors vs truth and vs the
-/// Core ML FP16 reference. Prints aggregates only.
+/// Token digest shared with reference_run.py: per clip, every chunk's token ids.
+fn tokens_digest(chunks: &[Vec<u32>]) -> String {
+    let mut bytes = b"tok-v1\0".to_vec();
+    bytes.extend_from_slice(&(chunks.len() as u64).to_le_bytes());
+    for tokens in chunks {
+        bytes.extend_from_slice(&(tokens.len() as u64).to_le_bytes());
+        for t in tokens {
+            bytes.extend_from_slice(&t.to_le_bytes());
+        }
+    }
+    hex(&sha256(&bytes))
+}
+
+/// Untimed accuracy: every arm's text per clip in memory, word errors vs truth
+/// and per-clip deltas vs the cloud FP32 reference (NeMo encoder on the same
+/// product mel, greedy TDT), whose per-clip error counts and token digests
+/// come in a pinned file. Prints aggregates only.
 fn quality(mut args: Args) -> Result<()> {
     let arms = arm_list(&mut args, "arms")?;
+    let reference_path = args.path("reference").map_err(|_| "ARGUMENTS")?;
+    let reference_sha = args.sha256("reference-sha256").map_err(|_| "ARGUMENTS")?;
     let corpus = corpus_args(&mut args)?;
     let ctx = Context::from_args(&mut args, &arms)?;
     args.finish().map_err(|_| "ARGUMENTS")?;
-    if arms.first() != Some(&"coreml-fp16") {
-        return Err("ARGUMENTS");
+    let reference_bytes = std::fs::read(&reference_path).map_err(|_| "REFERENCE")?;
+    if hex(&sha256(&reference_bytes)) != reference_sha {
+        return Err("REFERENCE_SHA256");
     }
-    let mut loaded: Vec<Loaded> = arms.iter().map(|a| ctx.load(a)).collect::<Result<_>>()?;
-    let mut stats: Vec<Value> = Vec::new();
-    let mut texts: Vec<Vec<Vec<String>>> = vec![Vec::new(); arms.len()];
-    for clip in &corpus.clips {
-        for (i, arm) in loaded.iter_mut().enumerate() {
-            let mut parts = Vec::new();
-            for chunk in speech_bench::chunking::split(&clip.samples) {
-                parts.push(
-                    arm.engine
-                        .chunk(&clip.samples[chunk.start..chunk.end])
-                        .map_err(failure)?
-                        .text,
-                );
-            }
-            texts[i].push(normalize(&parts.join(" ")));
-        }
+    let reference: Value = serde_json::from_slice(&reference_bytes).map_err(|_| "REFERENCE")?;
+    let rows = reference["clips"].as_array().ok_or("REFERENCE")?;
+    if reference["manifest_sha256"] != json!(corpus.manifest_sha256)
+        || reference["references_sha256"] != json!(corpus.references_sha256)
+        || rows.len() != corpus.clips.len()
+    {
+        return Err("REFERENCE_CORPUS");
     }
+    let ref_errors: Vec<i64> = rows
+        .iter()
+        .map(|r| r["errors"].as_i64())
+        .collect::<Option<_>>()
+        .ok_or("REFERENCE")?;
+    let ref_tokens: Vec<&str> = rows
+        .iter()
+        .map(|r| r["tokens_sha256"].as_str())
+        .collect::<Option<_>>()
+        .ok_or("REFERENCE")?;
     let words = corpus.words();
-    let reference_words: usize = texts[0].iter().map(Vec::len).sum();
-    let truth_errors = |i: usize| -> Vec<u32> {
-        corpus
-            .clips
-            .iter()
-            .zip(&texts[i])
-            .map(|(c, t)| word_errors(&c.reference_words, t))
-            .collect()
-    };
-    let fp16_truth = truth_errors(0);
-    for (i, arm) in arms.iter().enumerate() {
-        let truth = truth_errors(i);
-        let vs_ref: Vec<u32> = texts[0]
-            .iter()
-            .zip(&texts[i])
-            .map(|(r, t)| word_errors(r, t))
-            .collect();
-        let deltas: Vec<i64> = truth
-            .iter()
-            .zip(&fp16_truth)
-            .map(|(&a, &b)| i64::from(a) - i64::from(b))
-            .collect();
+    let mut stats = Vec::new();
+    let mut all_texts: Vec<Vec<Vec<String>>> = Vec::new();
+    for &arm in &arms {
+        let mut loaded = ctx.load(arm)?;
+        let mut coreml = match arm {
+            "coreml-fp16" | "coreml-pgc4" => {
+                let (path, _) = if arm == "coreml-fp16" {
+                    ctx.fp16.as_ref()
+                } else {
+                    ctx.pgc4.as_ref()
+                }
+                .ok_or("ARGUMENTS")?;
+                Some(
+                    CoreMl::load(
+                        Rc::clone(&ctx.model),
+                        &ctx.shim.as_ref().ok_or("ARGUMENTS")?.0,
+                        path,
+                        Units::CpuAndNeuralEngine,
+                    )?
+                    .0,
+                )
+            }
+            _ => None,
+        };
+        let (mut errors, mut digests, mut texts) = (Vec::new(), Vec::new(), Vec::new());
+        for clip in &corpus.clips {
+            let mut parts = Vec::new();
+            let mut tokens = Vec::new();
+            for chunk in speech_bench::chunking::split(&clip.samples) {
+                let samples = &clip.samples[chunk.start..chunk.end];
+                match (arm, coreml.as_mut()) {
+                    (_, Some(engine)) => {
+                        let out = engine.transcribe(samples)?;
+                        tokens.push(out.tokens);
+                        parts.push(out.text);
+                    }
+                    ("rowq8", None) => {
+                        let out = ctx
+                            .model
+                            .transcribe_compact(samples, &|| false)
+                            .map_err(|_| "CPU")?;
+                        tokens.push(out.tokens);
+                        parts.push(out.text);
+                    }
+                    _ => parts.push(loaded.engine.chunk(samples).map_err(failure)?.text),
+                }
+            }
+            let hyp = normalize(&parts.join(" "));
+            errors.push(i64::from(word_errors(&clip.reference_words, &hyp)));
+            digests.push((!tokens.is_empty()).then(|| tokens_digest(&tokens)));
+            texts.push(hyp);
+        }
+        drop(coreml.take());
+        drop(loaded);
+        let deltas: Vec<i64> = errors.iter().zip(&ref_errors).map(|(a, b)| a - b).collect();
+        let total: i64 = errors.iter().sum();
         let mut by_bucket = serde_json::Map::new();
         for (k, clip) in corpus.clips.iter().enumerate() {
-            let label = match speech_bench::chunking::split(&clip.samples)
+            let label = speech_bench::chunking::split(&clip.samples)
                 .iter()
-                .map(|c| {
-                    bucket::select((c.end - c.start) / bucket::HOP + 1).map_or(0, |b| b.seconds)
+                .filter_map(|c| {
+                    bucket::select((c.end - c.start) / bucket::HOP + 1).map(|b| b.seconds)
                 })
                 .max()
-            {
-                Some(s) => format!("{s}s"),
-                None => "none".into(),
-            };
+                .map_or("none".to_string(), |s| format!("{s}s"));
             let entry = by_bucket.entry(label).or_insert(
-                json!({"clips": 0, "words": 0, "errors_vs_truth": 0, "errors_vs_fp16": 0}),
+                json!({ "clips": 0, "words": 0, "errors": 0, "delta_vs_fp32_reference": 0 }),
             );
             for (key, add) in [
-                ("clips", 1u64),
-                ("words", clip.reference_words.len() as u64),
-                ("errors_vs_truth", u64::from(truth[k])),
-                ("errors_vs_fp16", u64::from(vs_ref[k])),
+                ("clips", 1),
+                ("words", clip.reference_words.len() as i64),
+                ("errors", errors[k]),
+                ("delta_vs_fp32_reference", deltas[k]),
             ] {
-                entry[key] = json!(entry[key].as_u64().unwrap_or(0) + add);
+                entry[key] = json!(entry[key].as_i64().unwrap_or(0) + add);
             }
         }
-        let total: u64 = truth.iter().map(|&e| u64::from(e)).sum();
-        let vs: u64 = vs_ref.iter().map(|&e| u64::from(e)).sum();
         stats.push(json!({
-            "arm": arm, "identity": loaded[i].identity,
+            "arm": arm, "identity": ctx_identity(&ctx, arm)?,
             "errors_vs_truth": total, "wer_pct_vs_truth": 100.0 * total as f64 / words as f64,
-            "word_errors_vs_coreml_fp16": vs, "wer_pct_vs_coreml_fp16": 100.0 * vs as f64 / reference_words.max(1) as f64,
-            "clips_text_identical_to_fp16": texts[0].iter().zip(&texts[i]).filter(|(a, b)| a == b).count(),
-            "wer_delta_pp_vs_fp16_on_truth": 100.0 * deltas.iter().sum::<i64>() as f64 / words as f64,
-            "clips_worse_than_fp16_by_more_than_2_words": deltas.iter().filter(|&&d| d > 2).count(),
+            "delta_errors_vs_fp32_reference": deltas.iter().sum::<i64>(),
+            "delta_wer_pp_vs_fp32_reference": 100.0 * deltas.iter().sum::<i64>() as f64 / words as f64,
+            "max_clip_delta_vs_fp32_reference": deltas.iter().max(),
+            "clips_worse_than_fp32_reference": deltas.iter().filter(|&&d| d > 0).count(),
+            "clips_better_than_fp32_reference": deltas.iter().filter(|&&d| d < 0).count(),
+            "clips_worse_by_more_than_2_words": deltas.iter().filter(|&&d| d > 2).count(),
+            "clips_token_identical_to_fp32_reference": digests.iter().all(Option::is_some).then(|| digests.iter().zip(&ref_tokens).filter(|(d, r)| d.as_deref() == Some(**r)).count()),
             "by_bucket": by_bucket,
         }));
+        all_texts.push(texts);
     }
-    for arm in loaded.drain(..) {
-        drop(arm);
+    let mut identical = serde_json::Map::new();
+    for i in 0..arms.len() {
+        for j in i + 1..arms.len() {
+            identical.insert(
+                format!("{}|{}", arms[i], arms[j]),
+                json!(all_texts[i]
+                    .iter()
+                    .zip(&all_texts[j])
+                    .filter(|(a, b)| a == b)
+                    .count()),
+            );
+        }
     }
     print(&json!({
-        "kind": "quality", "corpus": { "manifest_sha256": corpus.manifest_sha256, "references_sha256": corpus.references_sha256,
+        "kind": "quality",
+        "reference": { "sha256": reference_sha, "arm": reference["arm"], "errors": ref_errors.iter().sum::<i64>() },
+        "corpus": { "manifest_sha256": corpus.manifest_sha256, "references_sha256": corpus.references_sha256,
             "clips": corpus.clips.len(), "words": words, "audio_seconds": corpus.audio_seconds() },
-        "arms": stats,
+        "arms": stats, "clips_normalised_text_identical": identical,
     }))
+}
+
+fn ctx_identity(ctx: &Context, arm: &str) -> Result<Value> {
+    Ok(match arm {
+        "fluid" => json!({ "binary_sha256": ctx.fluid.as_ref().map(|f| f.1.clone()) }),
+        "rowq8" => {
+            json!({ "pack_sha256": ROWQ8_SHA256, "backend": format!("{:?}", ctx.model.backend()) })
+        }
+        _ => {
+            json!({ "fp16_tree": ctx.fp16.as_ref().map(|m| m.1.clone()), "pgc4_tree": ctx.pgc4.as_ref().map(|m| m.1.clone()) })
+        }
+    })
 }
 
 /// One arm alone in this process over every clip once: load time and peak RSS
