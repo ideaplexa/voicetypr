@@ -122,6 +122,17 @@ pub fn remove_finished_audio(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
 
+pub(crate) fn remove_after_preparing(generation: u64, path: &Path) {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if crate::whisper::eager_final::retains_capture(generation) {
+        return;
+    }
+    let _ = generation;
+    if let Err(error) = std::fs::remove_file(path) {
+        log::debug!("Failed to remove raw audio: {error}");
+    }
+}
+
 fn capture_name(path: &Path) -> bool {
     crate::audio::decode::is_temp_path(path)
         || path.extension().is_some_and(|e| e == "wav")

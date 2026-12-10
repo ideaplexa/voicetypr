@@ -281,6 +281,14 @@ pub(crate) fn admit_native() -> Option<NativeLease> {
     WORKERS.enter().map(NativeLease)
 }
 
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+pub(crate) fn for_native_drain_test(test: impl FnOnce(NativeLease, &dyn Fn() -> bool)) {
+    let workers = Box::leak(Box::new(Workers::new()));
+    let lease = NativeLease(workers.enter().unwrap());
+    let drain = || workers.shutdown(Duration::ZERO);
+    test(lease, &drain);
+}
+
 pub(crate) fn native_stopping() -> bool {
     WORKERS.stopping()
 }

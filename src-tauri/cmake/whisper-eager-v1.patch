@@ -1,0 +1,167 @@
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -3178,7 +3178,9 @@
+               const int   n_threads,
+               const whisper_filters & filters,
+               const bool   debug,
+-              whisper_mel & mel) {
++              whisper_mel & mel,
++              const int floor_begin = 0,
++              const int floor_count = 0) {
+     const int64_t t_start_us = ggml_time_us();
+ 
+     // Hann window
+@@ -3227,10 +3229,19 @@
+ 
+     // clamping and normalization
+     double mmax = -1e20;
+-    for (int i = 0; i < mel.n_mel*mel.n_len; i++) {
+-        if (mel.data[i] > mmax) {
+-            mmax = mel.data[i];
++    if (floor_count == 0) {
++        for (int i = 0; i < mel.n_mel*mel.n_len; i++) {
++            if (mel.data[i] > mmax) {
++                mmax = mel.data[i];
++            }
+         }
++    } else {
++        const int end = std::min(floor_begin + floor_count, mel.n_len);
++        for (int j = 0; j < mel.n_mel; ++j) {
++            for (int i = floor_begin; i < end; ++i) {
++                mmax = std::max(mmax, double(mel.data[j * mel.n_len + i]));
++            }
++        }
+     }
+ 
+     mmax -= 8.0;
+@@ -6787,20 +6798,91 @@
+ 
+     whisper_vad_free_segments(vad_segments);
+     return true;
++}
++
++using window_ready = bool (*)(void * user, int first, int required, const float ** samples, int * available, bool * eof);
++
++struct eager_feed_v1 {
++    window_ready ready;
++    void * user;
++    const char * prompt;
++    bool require_gpu;
++};
++
++extern "C" void voicetypr_whisper_eager_marker_v1(whisper_context *, whisper_state *, int, void *) {}
++
++static float window_gain(const float * samples, int n) {
++    std::vector<float> rms;
++    float peak = 0;
++    for (int i = 0; i < n; i += 320) {
++        const int end = std::min(n, i + 320);
++        float squares = 0;
++        for (int j = i; j < end; ++j) {
++            peak = std::max(peak, std::abs(samples[j]));
++            squares += samples[j] * samples[j];
++        }
++        rms.push_back(std::sqrt(squares / (end - i)));
++    }
++    if (peak == 0) return 1;
++    const auto voiced = std::count_if(rms.begin(), rms.end(), [](float v) { return v >= .005f; });
++    std::sort(rms.begin(), rms.end());
++    const bool speech_like = voiced >= 15 && rms[rms.size() * 9 / 10] >= 4 * std::max(.0001f, rms[rms.size() / 10]);
++    return std::min(.8f / peak, speech_like ? 32.f : 10.f);
+ }
+ 
++static float window_dither(uint64_t absolute_sample) {
++    auto sample = [](uint64_t x) {
++        x += 0x9e3779b97f4a7c15ULL;
++        x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
++        x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
++        return float((x ^ (x >> 31)) >> 40) / 16777216.f;
++    };
++    return (sample(absolute_sample * 2) - .5f) + (sample(absolute_sample * 2 + 1) - .5f);
++}
++
++static bool window_mel(whisper_context &ctx, whisper_state &state, const float *pcm,
++        int first, int samples, int seek, int threads, int &mel_offset) {
++    const int core_begin = seek * WHISPER_HOP_LENGTH;
++    const int core_end = std::min(samples, core_begin + WHISPER_SAMPLE_RATE * WHISPER_CHUNK_SIZE);
++    const int last = std::min(samples, core_end + WHISPER_N_FFT / 2);
++    if (core_end <= core_begin || last - first <= WHISPER_N_FFT / 2) return false;
++    const float gain = window_gain(pcm + core_begin - first, core_end - core_begin);
++    std::vector<float> audio;
++    audio.reserve(last - first);
++    for (int i = first; i < last; ++i) {
++        const float y = std::min(std::max(pcm[i - first] * gain, -1.f), 1.f);
++        const float q = std::min(std::max(y * 32767.f + window_dither(i), -32768.f), 32767.f);
++        audio.push_back(static_cast<int16_t>(q) / 32768.f);
++    }
++    mel_offset = seek - first / WHISPER_HOP_LENGTH;
++    const int encoder_frames = 2 * (state.exp_n_audio_ctx > 0 ? state.exp_n_audio_ctx : ctx.model.hparams.n_audio_ctx);
++    return log_mel_spectrogram(state, audio.data(), int(audio.size()), WHISPER_SAMPLE_RATE,
++        WHISPER_N_FFT, WHISPER_HOP_LENGTH, ctx.model.filters.n_mel, threads,
++        ctx.model.filters, false, state.mel, mel_offset, encoder_frames);
++}
++
+ int whisper_full_with_state(
+         struct whisper_context * ctx,
+           struct whisper_state * state,
+     struct whisper_full_params   params,
+                    const float * samples,
+                            int   n_samples) {
++    eager_feed_v1 * feed = nullptr;
++    if (params.progress_callback == voicetypr_whisper_eager_marker_v1) {
++        feed = static_cast<eager_feed_v1 *>(params.progress_callback_user_data);
++        if (!feed || !feed->ready || !params.language || !*params.language || strcmp(params.language, "auto") == 0
++            || params.detect_language || params.vad || params.token_timestamps || ctx->params.dtw_token_timestamps
++            || params.offset_ms != 0 || params.duration_ms != 0 || (feed->require_gpu &&
++                (state->backends.empty() || ggml_backend_dev_type(ggml_backend_get_device(state->backends[0])) != GGML_BACKEND_DEVICE_TYPE_GPU))) return -50;
++        params.progress_callback = nullptr;
++        params.initial_prompt = feed->prompt;
++    }
+     // clear old results
+     auto & result_all = state->result_all;
+ 
+     result_all.clear();
+ 
+-    if (n_samples > 0) {
++    if (!feed && n_samples > 0) {
+         // compute log mel spectrogram
+         if (whisper_pcm_to_mel_with_state(ctx, state, samples, n_samples, params.n_threads) != 0) {
+             WHISPER_LOG_ERROR("%s: failed to compute log mel spectrogram\n", __func__);
+@@ -6836,7 +6918,8 @@
+     }
+ 
+     const int seek_start = params.offset_ms/10;
+-    const int seek_end = params.duration_ms == 0 ? whisper_n_len_from_state(state) : seek_start + params.duration_ms/10;
++    int seek_end = feed ? INT_MAX / 4 :
++        (params.duration_ms == 0 ? whisper_n_len_from_state(state) : seek_start + params.duration_ms/10);
+ 
+     // if length of spectrogram is less than 100ms (10 frames), then return
+     // basically don't process anything that is less than 100ms
+@@ -6997,6 +7080,18 @@
+ 
+     // main loop
+     while (true) {
++        int mel_offset = seek;
++        if (feed) {
++            const auto need = int64_t(seek) * WHISPER_HOP_LENGTH + WHISPER_SAMPLE_RATE * WHISPER_CHUNK_SIZE + WHISPER_N_FFT / 2;
++            if (need > INT_MAX) return -51;
++            const int first = std::max(0, seek - 2) * WHISPER_HOP_LENGTH;
++            bool eof = false;
++            if (!feed->ready(feed->user, first, int(need), &samples, &n_samples, &eof)) return -51;
++            if ((!eof && n_samples < need) || n_samples < 0 || n_samples > need) return -52;
++            const bool final_partial = eof && n_samples < need;
++            seek_end = final_partial ? 1 + (n_samples - WHISPER_N_FFT / 2) / WHISPER_HOP_LENGTH : INT_MAX / 4;
++            if (seek + delta_min < seek_end && (!samples || !window_mel(*ctx, *state, samples, first, n_samples, seek, params.n_threads, mel_offset))) return -53;
++        }
+         if (params.progress_callback) {
+             const int progress_cur = (100*(seek - seek_start))/(seek_end - seek_start);
+ 
+@@ -7017,7 +7112,7 @@
+         }
+ 
+         // encode audio features starting at offset seek
+-        if (!whisper_encode_internal(*ctx, *state, seek, params.n_threads, params.abort_callback, params.abort_callback_user_data)) {
++        if (!whisper_encode_internal(*ctx, *state, mel_offset, params.n_threads, params.abort_callback, params.abort_callback_user_data)) {
+             WHISPER_LOG_ERROR("%s: failed to encode\n", __func__);
+             return -6;
+         }

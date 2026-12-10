@@ -142,7 +142,7 @@ jobs:
           )
           if [ -n "$clang_runtime" ]; then
             echo "Linking compiler-rt archive: $clang_runtime"
-            echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }--cfg voicetypr_vad_cpu_only_v1 -C link-arg=$clang_runtime" >> "$GITHUB_ENV"
+            echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }--cfg voicetypr_vad_cpu_only_v1 --cfg voicetypr_whisper_eager_v1 -C link-arg=$clang_runtime" >> "$GITHUB_ENV"
           else
             echo "No libclang_rt.osx.a in $xcode; continuing without explicit compiler-rt."
           fi
@@ -177,7 +177,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
-          prefix-key: v0-rust-cpu-vad-v1
+          prefix-key: v0-rust-whisper-eager-v1
           workspaces: src-tauri
 
       - name: Install dependencies
@@ -334,7 +334,7 @@ jobs:
           )
           if [ -n "$clang_runtime" ]; then
             echo "Linking compiler-rt archive: $clang_runtime"
-            echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }--cfg voicetypr_vad_cpu_only_v1 -C link-arg=$clang_runtime" >> "$GITHUB_ENV"
+            echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }--cfg voicetypr_vad_cpu_only_v1 --cfg voicetypr_whisper_eager_v1 -C link-arg=$clang_runtime" >> "$GITHUB_ENV"
           else
             echo "No libclang_rt.osx.a in $xcode; continuing without explicit compiler-rt."
           fi
@@ -369,7 +369,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
-          prefix-key: v0-rust-cpu-vad-v1
+          prefix-key: v0-rust-whisper-eager-v1
           # whisper-rs-sys does not track GGML_* or CMAKE_* as Cargo rerun triggers.
           env-vars: GGML CMAKE
           workspaces: src-tauri

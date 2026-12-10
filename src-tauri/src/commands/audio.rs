@@ -6439,10 +6439,7 @@ pub(crate) async fn stop_take(
             );
             speech_evidence_attempt.set_prepared(prepared_metrics);
 
-            // Remove raw capture after successful normalization
-            if let Err(e) = std::fs::remove_file(&audio_path) {
-                log::debug!("Failed to remove raw audio: {}", e);
-            }
+            crate::recording::storage::remove_after_preparing(task_generation, &audio_path);
 
             // Determine min duration based on recording mode (PTT vs Toggle) once
             let (min_duration_s_f32, min_duration_label) = {
