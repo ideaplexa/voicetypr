@@ -254,13 +254,20 @@ fn bias_empty_list_is_bit_identical_to_greedy() {
         let (biased, stats) = model
             .transcribe_compact_biased(&samples, &empty, options(), &|| false)
             .unwrap();
+        let (data, frames, valid) =
+            Model::encoder_output_fixture(&model.encode_fixture(&samples).unwrap());
+        let (external, external_stats) = model
+            .decode_encoder_output_biased(data, frames, valid, &empty, options(), &|| false)
+            .unwrap();
         identical += usize::from(
-            plain.text == biased.text
-                && plain.tokens == biased.tokens
-                && plain.timestamps == biased.timestamps
-                && plain.words == biased.words
-                && plain.steps == biased.steps
-                && stats == Default::default(),
+            [&biased, &external].iter().all(|b| {
+                plain.text == b.text
+                    && plain.tokens == b.tokens
+                    && plain.timestamps == b.timestamps
+                    && plain.words == b.words
+                    && plain.steps == b.steps
+            }) && stats == Default::default()
+                && external_stats == Default::default(),
         );
     }
     println!("identical {identical}/{}", clips.len());

@@ -1,6 +1,6 @@
 use crate::{
-    kernels::matmul::affine::K4Dot, parakeet, text::Tokenizer, BiasOptions, BiasStats,
-    Vocabulary, WordSpan, WorkerPoolInfo,
+    kernels::matmul::affine::K4Dot, parakeet, text::Tokenizer, BiasOptions, BiasStats, Vocabulary,
+    WordSpan, WorkerPoolInfo,
 };
 use std::time::Instant;
 
@@ -200,6 +200,35 @@ impl Model {
         self.transcribe(samples, Some((vocabulary, options)), cancelled)
     }
 
+    /// Biased decode of an encoder output produced elsewhere (a Core ML
+    /// encoder): `data` is `frames` x 1024, row-major, after subsampling, with
+    /// `valid_frames` in `1..=frames`. With an empty vocabulary the output is
+    /// the plain greedy decode's.
+    pub fn decode_encoder_output_biased(
+        &self,
+        data: Vec<f32>,
+        frames: usize,
+        valid_frames: usize,
+        vocabulary: &Vocabulary,
+        options: BiasOptions,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<(CompactOutput, BiasStats), Error> {
+        if !options.valid()
+            || !(1..=frames).contains(&valid_frames)
+            || frames.checked_mul(parakeet::WIDTH) != Some(data.len())
+        {
+            return Err(Error::Argument);
+        }
+        check_cancelled(cancelled)?;
+        let encoded = parakeet::Encoded {
+            data,
+            frames,
+            valid_frames,
+        };
+        self.graph
+            .run(|| self.decode_stage(&encoded, [0, 0], Some((vocabulary, options)), cancelled))
+    }
+
     fn transcribe(
         &self,
         samples: &[f32],
@@ -281,6 +310,12 @@ impl Model {
     pub fn encode_fixture(&self, samples: &[f32]) -> Result<EncodedFixture, Error> {
         let (encoded, stage_ns) = self.graph.run(|| self.encode_stage(samples, &|| false))?;
         Ok(EncodedFixture { encoded, stage_ns })
+    }
+
+    /// The encoder output as `decode_encoder_output_biased` takes it.
+    pub fn encoder_output_fixture(fixture: &EncodedFixture) -> (Vec<f32>, usize, usize) {
+        let e = &fixture.encoded;
+        (e.data.clone(), e.frames, e.valid_frames)
     }
 
     /// The SentencePiece model inside the pack, for tokenizer checks.
