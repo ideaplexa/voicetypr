@@ -20,7 +20,7 @@ impl Default for BiasOptions {
     fn default() -> Self {
         Self {
             token_bonus: 4.0,
-            acoustic_floor: -6.0,
+            acoustic_floor: -4.0,
             max_branches: 2,
         }
     }

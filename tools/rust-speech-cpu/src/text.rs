@@ -30,6 +30,8 @@ struct PieceProto {
 
 #[derive(Message)]
 struct Trainer {
+    #[prost(int32, tag = "3", default = "1")]
+    model_type: i32,
     #[prost(bool, tag = "35")]
     byte_fallback: bool,
     #[prost(string, optional, tag = "44")]
@@ -63,6 +65,7 @@ struct Encoder {
     text: HashMap<String, (u32, f32)>,
     bytes: Vec<Option<u32>>,
     max_chars: usize,
+    bpe: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,10 +126,11 @@ impl Tokenizer {
         let mut pieces = Vec::with_capacity(model.pieces.len());
         let mut encoder = Encoder {
             bytes: vec![None; 256],
+            bpe: trainer.model_type == 2,
             ..Encoder::default()
         };
         for (id, p) in model.pieces.into_iter().enumerate() {
-            if matches!(p.kind, 1 | 4) && p.score.is_finite() {
+            if p.kind == 1 && p.score.is_finite() {
                 encoder.max_chars = encoder.max_chars.max(p.text.chars().count());
                 encoder.text.insert(p.text.clone(), (id as u32, p.score));
             }
@@ -169,11 +173,11 @@ impl Tokenizer {
         })
     }
 
-    /// Unigram Viterbi segmentation of one phrase, as the model would spell it
-    /// at the start of a word. Characters with no piece fall back to byte
-    /// pieces; `None` when the phrase is empty or cannot be spelled.
+    /// The pieces SentencePiece would spell one phrase with at the start of a
+    /// word: BPE merges for BPE models, unigram Viterbi otherwise. Characters
+    /// with no piece fall back to byte pieces; `None` when the phrase is empty
+    /// or cannot be spelled.
     pub(crate) fn encode(&self, phrase: &str) -> Option<Vec<u32>> {
-        const BYTE_PENALTY: f32 = -1.0e3;
         let mut text = String::new();
         for word in phrase.split_whitespace() {
             if !text.is_empty() || self.normalizer.add_dummy_prefix {
@@ -181,10 +185,54 @@ impl Tokenizer {
             }
             text.push_str(word);
         }
-        let chars: Vec<(usize, char)> = text.char_indices().collect();
-        if chars.is_empty() || chars.iter().all(|&(_, c)| c == SPACE) {
+        if text.is_empty() || text.chars().all(|c| c == SPACE) {
             return None;
         }
+        if self.encoder.bpe {
+            self.encode_bpe(&text)
+        } else {
+            self.encode_unigram(&text)
+        }
+    }
+
+    /// SentencePiece BPE: start from characters and keep merging the adjacent
+    /// pair whose joined piece scores highest (leftmost on ties).
+    fn encode_bpe(&self, text: &str) -> Option<Vec<u32>> {
+        let mut symbols: Vec<String> = text.chars().map(String::from).collect();
+        let mut joined = String::new();
+        loop {
+            let mut best: Option<(f32, usize)> = None;
+            for i in 0..symbols.len().saturating_sub(1) {
+                joined.clear();
+                joined.push_str(&symbols[i]);
+                joined.push_str(&symbols[i + 1]);
+                if let Some(&(_, score)) = self.encoder.text.get(joined.as_str()) {
+                    if best.is_none_or(|(s, _)| score > s) {
+                        best = Some((score, i));
+                    }
+                }
+            }
+            let Some((_, i)) = best else { break };
+            let right = symbols.remove(i + 1);
+            symbols[i].push_str(&right);
+        }
+        let mut ids = Vec::with_capacity(symbols.len());
+        for symbol in &symbols {
+            match self.encoder.text.get(symbol.as_str()) {
+                Some(&(id, _)) => ids.push(id),
+                None => {
+                    for byte in symbol.bytes() {
+                        ids.push(self.encoder.bytes[usize::from(byte)]?);
+                    }
+                }
+            }
+        }
+        Some(ids)
+    }
+
+    fn encode_unigram(&self, text: &str) -> Option<Vec<u32>> {
+        const BYTE_PENALTY: f32 = -1.0e3;
+        let chars: Vec<(usize, char)> = text.char_indices().collect();
         let n = chars.len();
         let offset = |i: usize| chars.get(i).map_or(text.len(), |&(at, _)| at);
         let mut best: Vec<(f32, usize, Option<u32>)> = vec![(f32::NEG_INFINITY, 0, None); n + 1];

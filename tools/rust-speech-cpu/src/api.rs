@@ -270,6 +270,16 @@ impl Model {
         Ok(EncodedFixture { encoded, stage_ns })
     }
 
+    /// The SentencePiece model inside the pack, for tokenizer checks.
+    pub fn tokenizer_model_fixture(&self) -> &[u8] {
+        self.graph.metadata("tokenizer.model").unwrap_or_default()
+    }
+
+    /// Token ids the bias trie would use for one phrase.
+    pub fn encode_fixture_phrase(&self, phrase: &str) -> Option<Vec<u32>> {
+        self.tokenizer.encode(phrase)
+    }
+
     /// Decodes exactly as \`transcribe_compact\` (bias \`None\`) or
     /// \`transcribe_compact_biased\` would after the same encoder pass.
     pub fn decode_fixture(
