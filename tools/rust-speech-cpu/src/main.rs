@@ -66,6 +66,10 @@ struct Row<'a, T> {
     #[cfg(feature = "affine-bench")]
     #[serde(skip_serializing_if = "Option::is_none")]
     affine_fixture_load_ms: Option<f64>,
+    #[cfg(feature = "affine-bench")]
+    replay_policy: &'a str,
+    #[cfg(feature = "affine-bench")]
+    replay_pointwise: bool,
     precision: &'a str,
     frontend: &'a str,
     semantics: T,
@@ -297,6 +301,10 @@ fn run() -> Result<()> {
     let threads = threads_arg(args)?;
     #[cfg(feature = "affine-bench")]
     let affine_fixture = env::var_os("VT_AFFINE_BENCH_WEIGHTS");
+    #[cfg(feature = "affine-bench")]
+    let replay_policy = env::var("VT_V7_REPLAY").unwrap_or_else(|_| "baseline".into());
+    #[cfg(feature = "affine-bench")]
+    let replay_pointwise = env::var_os("VT_V7_KEEP_F32_POINTWISE").is_none();
     let (precision, precision_name, expected_sha) = match precision_arg.to_str() {
         Some("f32") => (Precision::F32, "f32", F32_SHA),
         Some("rowq8") => (Precision::RowQ8, "rowq8", Q8_SHA),
@@ -395,6 +403,10 @@ fn run() -> Result<()> {
             affine_kernel,
             #[cfg(feature = "affine-bench")]
             affine_fixture_load_ms: fixture_load.map(ms),
+            #[cfg(feature = "affine-bench")]
+            replay_policy: &replay_policy,
+            #[cfg(feature = "affine-bench")]
+            replay_pointwise,
             precision: precision_name,
             frontend: frontend_name,
             semantics: SEMANTICS,

@@ -12,6 +12,8 @@ pub(crate) struct AffineWeights {
     n: usize,
     k: usize,
     pairs: usize,
+    k4: bool,
+    midpoint: u8,
 }
 
 pub(crate) struct AffineActivations {
@@ -21,6 +23,8 @@ pub(crate) struct AffineActivations {
     sums: Vec<i32>,
     rows: usize,
     k: usize,
+    k4: bool,
+    max_code: i32,
 }
 
 fn validate_k(k: usize) -> Result<(), Error> {
@@ -46,9 +50,26 @@ impl AffineWeights {
         zero_points: &[u8],
         k: usize,
     ) -> Result<Self, Error> {
+        Self::pack_range(values, scales, zero_points, k, 128, false)
+    }
+
+    pub(crate) fn pack_range(
+        values: &[u8],
+        scales: &[f32],
+        zero_points: &[u8],
+        k: usize,
+        midpoint: u8,
+        k4: bool,
+    ) -> Result<Self, Error> {
         validate_k(k)?;
         let n = scales.len();
-        if n == 0 || values.len() != area(n, k)? || zero_points.len() != n {
+        if n == 0
+            || values.len() != area(n, k)?
+            || zero_points.len() != n
+            || !matches!(midpoint, 64 | 128)
+            || (k4 && !k.is_multiple_of(4))
+            || (midpoint == 64 && values.iter().chain(zero_points).any(|&v| v > 127))
+        {
             return Err(Error::Shape);
         }
         finite(scales)?;
@@ -61,16 +82,21 @@ impl AffineWeights {
         for (ni, row) in values.chunks_exact(k).enumerate() {
             let column = ((ni / TILE_N) * pairs * TILE_N + ni % TILE_N) * 2;
             for (ki, &v) in row.iter().enumerate() {
-                let signed = (v ^ 128) as i8;
+                let signed = v.wrapping_sub(midpoint) as i8;
                 sums[ni] += i32::from(signed);
-                packed[column + ki / 2 * TILE_N * 2 + ki % 2] = signed;
+                let offset = if k4 {
+                    (ni / TILE_N) * k * TILE_N + ki / 4 * TILE_N * 4 + ni % TILE_N * 4 + ki % 4
+                } else {
+                    column + ki / 2 * TILE_N * 2 + ki % 2
+                };
+                packed[offset] = signed;
             }
         }
         let mut stored_scales = alloc(n, 0.0)?;
         stored_scales.copy_from_slice(scales);
         let mut stored_zero_points = alloc(n, 0)?;
         for (z, &original) in stored_zero_points.iter_mut().zip(zero_points) {
-            *z = i32::from(original) - 128;
+            *z = i32::from(original) - i32::from(midpoint);
         }
         Ok(Self {
             packed,
@@ -80,6 +106,8 @@ impl AffineWeights {
             n,
             k,
             pairs,
+            k4,
+            midpoint,
         })
     }
 
@@ -99,17 +127,32 @@ impl AffineActivations {
         per_frame: bool,
         backend: Backend,
     ) -> Result<Self, Error> {
+        Self::quantize_range(input, rows, k, per_frame, backend, 255, false)
+    }
+
+    pub(crate) fn quantize_range(
+        input: &[f32],
+        rows: usize,
+        k: usize,
+        per_frame: bool,
+        backend: Backend,
+        max_code: i32,
+        k4: bool,
+    ) -> Result<Self, Error> {
         validate_k(k)?;
-        if rows == 0 || input.len() != area(rows, k)? {
+        if rows == 0 || input.len() != area(rows, k)? || (k4 && !k.is_multiple_of(4)) {
             return Err(Error::Shape);
         }
         #[cfg(target_arch = "x86_64")]
         if uses_avx2(backend) {
-            return unsafe { quantize_x86(input, rows, k, per_frame) };
+            return unsafe { quantize_x86(input, rows, k, per_frame, max_code, k4) };
         }
         #[cfg(not(target_arch = "x86_64"))]
         let _ = backend;
-        Self::quantize_scalar(input, rows, k, per_frame)
+        if k4 {
+            return Err(Error::UnsupportedBackend);
+        }
+        Self::quantize_scalar(input, rows, k, per_frame, max_code)
     }
 
     fn quantize_scalar(
@@ -117,6 +160,7 @@ impl AffineActivations {
         rows: usize,
         k: usize,
         per_frame: bool,
+        max_code: i32,
     ) -> Result<Self, Error> {
         finite(input)?;
         let pairs = k.div_ceil(2);
@@ -127,18 +171,18 @@ impl AffineActivations {
         let shared = if per_frame {
             None
         } else {
-            Some(quant_params(input)?)
+            Some(quant_params(input, max_code)?)
         };
         for (mi, row) in input.chunks_exact(k).enumerate() {
             let (scale, zp) = match shared {
                 Some(pair) => pair,
-                None => quant_params(row)?,
+                None => quant_params(row, max_code)?,
             };
             scales[mi] = scale;
             zero_points[mi] = zp;
             for (ki, &v) in row.iter().enumerate() {
                 let q = ((v / scale)
-                    .clamp(-zp as f32, (255 - zp) as f32)
+                    .clamp(-zp as f32, (max_code - zp) as f32)
                     .round_ties_even() as i32
                     + zp) as u32;
                 packed[panel_pair(mi, ki / 2, rows, pairs)] |= q << (16 * (ki % 2));
@@ -152,6 +196,8 @@ impl AffineActivations {
             sums,
             rows,
             k,
+            k4: false,
+            max_code,
         })
     }
 }
@@ -163,6 +209,8 @@ unsafe fn quantize_x86(
     rows: usize,
     k: usize,
     per_frame: bool,
+    max_code: i32,
+    k4: bool,
 ) -> Result<AffineActivations, Error> {
     if per_frame {
         finite(input)?;
@@ -171,9 +219,9 @@ unsafe fn quantize_x86(
         None
     } else {
         let (lo, hi) = extrema_x86::<true>(input)?;
-        Some(params_from_extrema(lo, hi)?)
+        Some(params_from_extrema(lo, hi, max_code)?)
     };
-    pack_x86(input, rows, k, shared)
+    pack_x86(input, rows, k, shared, max_code, k4)
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -183,9 +231,11 @@ unsafe fn pack_x86(
     rows: usize,
     k: usize,
     shared: Option<(f32, i32)>,
+    max_code: i32,
+    k4: bool,
 ) -> Result<AffineActivations, Error> {
     use std::arch::x86_64::*;
-    let pairs = k.div_ceil(2);
+    let pairs = if k4 { k / 4 } else { k.div_ceil(2) };
     let mut packed = alloc(area(rows, pairs)?, 0u32)?;
     let mut scales = alloc(rows, 0.0)?;
     let mut zero_points = alloc(rows, 0)?;
@@ -195,7 +245,7 @@ unsafe fn pack_x86(
             Some(v) => v,
             None => {
                 let (lo, hi) = extrema_x86::<false>(values)?;
-                params_from_extrema(lo, hi)?
+                params_from_extrema(lo, hi, max_code)?
             }
         };
         scales[row] = scale;
@@ -205,7 +255,7 @@ unsafe fn pack_x86(
         let mut dst = packed.as_mut_ptr().add(first * pairs + row - first);
         let div = _mm256_set1_ps(scale);
         let lo = _mm256_set1_ps(-zp as f32);
-        let hi = _mm256_set1_ps((255 - zp) as f32);
+        let hi = _mm256_set1_ps((max_code - zp) as f32);
         let zero = _mm256_set1_epi32(zp);
         let mut sum = _mm256_setzero_si256();
         let end = k / 8 * 8;
@@ -218,12 +268,18 @@ unsafe fn pack_x86(
             sum = _mm256_add_epi32(sum, q);
             let words =
                 _mm_packus_epi32(_mm256_castsi256_si128(q), _mm256_extracti128_si256::<1>(q));
-            *dst = _mm_extract_epi32::<0>(words) as u32;
-            *dst.add(count) = _mm_extract_epi32::<1>(words) as u32;
-            *dst.add(2 * count) = _mm_extract_epi32::<2>(words) as u32;
-            *dst.add(3 * count) = _mm_extract_epi32::<3>(words) as u32;
+            if k4 {
+                let bytes = _mm_packus_epi16(words, words);
+                *dst = _mm_extract_epi32::<0>(bytes) as u32;
+                *dst.add(count) = _mm_extract_epi32::<1>(bytes) as u32;
+            } else {
+                *dst = _mm_extract_epi32::<0>(words) as u32;
+                *dst.add(count) = _mm_extract_epi32::<1>(words) as u32;
+                *dst.add(2 * count) = _mm_extract_epi32::<2>(words) as u32;
+                *dst.add(3 * count) = _mm_extract_epi32::<3>(words) as u32;
+            }
             if i + 8 < k {
-                dst = dst.add(4 * count);
+                dst = dst.add(if k4 { 2 * count } else { 4 * count });
             }
         }
         let mut sum8 = [0; 8];
@@ -231,10 +287,14 @@ unsafe fn pack_x86(
         sums[row] = sum8.iter().sum();
         for i in end..k {
             let q = ((values[i] / scale)
-                .clamp(-zp as f32, (255 - zp) as f32)
+                .clamp(-zp as f32, (max_code - zp) as f32)
                 .round_ties_even() as i32
                 + zp) as u32;
-            packed[panel_pair(row, i / 2, rows, pairs)] |= q << (16 * (i % 2));
+            if k4 {
+                packed[panel_pair(row, i / 4, rows, pairs)] |= q << (8 * (i % 4));
+            } else {
+                packed[panel_pair(row, i / 2, rows, pairs)] |= q << (16 * (i % 2));
+            }
             sums[row] += q as i32;
         }
     }
@@ -245,6 +305,8 @@ unsafe fn pack_x86(
         sums,
         rows,
         k,
+        k4,
+        max_code,
     })
 }
 
@@ -285,18 +347,24 @@ unsafe fn extrema_x86<const CHECK_FINITE: bool>(input: &[f32]) -> Result<(f32, f
     Ok((lower, upper))
 }
 
-pub(crate) fn params_from_extrema(lower: f32, upper: f32) -> Result<(f32, i32), Error> {
+pub(crate) fn params_from_extrema(
+    lower: f32,
+    upper: f32,
+    max_code: i32,
+) -> Result<(f32, i32), Error> {
     let scale = if lower == upper {
         1.0
     } else {
-        (upper - lower) / 255.0
+        (upper - lower) / max_code as f32
     };
     if !scale.is_finite() || scale <= 0.0 {
         return Err(Error::InvalidScale);
     }
     Ok((
         scale,
-        (-lower / scale).clamp(0.0, 255.0).round_ties_even() as i32,
+        (-lower / scale)
+            .clamp(0.0, max_code as f32)
+            .round_ties_even() as i32,
     ))
 }
 
@@ -306,6 +374,8 @@ pub(crate) fn quantize_shared_chunks(
     k: usize,
     chunk_rows: usize,
     backend: Backend,
+    max_code: i32,
+    k4: bool,
 ) -> Result<Vec<AffineActivations>, Error> {
     #[cfg(target_arch = "x86_64")]
     use rayon::prelude::*;
@@ -314,6 +384,7 @@ pub(crate) fn quantize_shared_chunks(
         || input.len() != area(rows, k)?
         || chunk_rows == 0
         || !chunk_rows.is_multiple_of(TILE_M)
+        || (k4 && !k.is_multiple_of(4))
     {
         return Err(Error::Shape);
     }
@@ -324,14 +395,14 @@ pub(crate) fn quantize_shared_chunks(
             .par_chunks(chunk)
             .map(|part| unsafe { extrema_x86::<true>(part) })
             .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))?;
-        let params = params_from_extrema(lo, hi)?;
+        let params = params_from_extrema(lo, hi, max_code)?;
         return input
             .par_chunks(chunk)
-            .map(|part| unsafe { pack_x86(part, part.len() / k, k, Some(params)) })
+            .map(|part| unsafe { pack_x86(part, part.len() / k, k, Some(params), max_code, k4) })
             .collect();
     }
     #[cfg(not(target_arch = "x86_64"))]
-    let _ = backend;
+    let _ = (backend, max_code);
     Err(Error::UnsupportedBackend)
 }
 
@@ -348,15 +419,21 @@ pub(crate) fn quantize_fixed_chunk(
     input: &[f32],
     k: usize,
     params: (f32, i32),
+    max_code: i32,
+    k4: bool,
 ) -> Result<AffineActivations, Error> {
     validate_k(k)?;
     if !std::is_x86_feature_detected!("avx2") {
         return Err(Error::UnsupportedBackend);
     }
-    if input.is_empty() || input.len() > TILE_M * k || !input.len().is_multiple_of(k) {
+    if input.is_empty()
+        || input.len() > TILE_M * k
+        || !input.len().is_multiple_of(k)
+        || (k4 && !k.is_multiple_of(4))
+    {
         return Err(Error::Shape);
     }
-    unsafe { pack_x86(input, input.len() / k, k, Some(params)) }
+    unsafe { pack_x86(input, input.len() / k, k, Some(params), max_code, k4) }
 }
 
 fn panel_pair(row: usize, k_pair: usize, rows: usize, pairs: usize) -> usize {
@@ -365,18 +442,11 @@ fn panel_pair(row: usize, k_pair: usize, rows: usize, pairs: usize) -> usize {
     first * pairs + k_pair * count + row - first
 }
 
-fn quant_params(input: &[f32]) -> Result<(f32, i32), Error> {
+fn quant_params(input: &[f32], max_code: i32) -> Result<(f32, i32), Error> {
     let (lo, hi) = input
         .iter()
         .fold((0.0_f32, 0.0_f32), |(lo, hi), &x| (lo.min(x), hi.max(x)));
-    let scale = if lo == hi { 1.0 } else { (hi - lo) / 255.0 };
-    if !scale.is_finite() || scale <= 0.0 {
-        return Err(Error::InvalidScale);
-    }
-    Ok((
-        scale,
-        (-lo / scale).clamp(0.0, 255.0).round_ties_even() as i32,
-    ))
+    params_from_extrema(lo, hi, max_code)
 }
 
 pub(crate) fn uses_avx2(backend: Backend) -> bool {
@@ -400,6 +470,8 @@ pub(crate) fn linear_affine_widened(
     backend: Backend,
 ) -> Result<(), Error> {
     if a.k != w.k
+        || a.k4 != w.k4
+        || (w.k4 && w.midpoint != 64 && a.max_code != 127)
         || rows.start > rows.end
         || rows.end > a.rows
         || (rows.start != rows.end
@@ -413,15 +485,21 @@ pub(crate) fn linear_affine_widened(
     let use_avx2 = uses_avx2(backend);
     #[cfg(not(target_arch = "x86_64"))]
     let _ = backend;
+    if w.k4 && !uses_avx2(backend) {
+        return Err(Error::UnsupportedBackend);
+    }
+    let groups = if w.k4 { w.k / 4 } else { w.pairs };
     for ni in (0..w.n).step_by(TILE_N) {
         let start = ni * w.pairs * 2;
         let weights = &w.packed[start..start + w.pairs * TILE_N * 2];
         let nc = (w.n - ni).min(TILE_N);
         for mi in (rows.start..rows.end).step_by(TILE_M) {
             let mc = (rows.end - mi).min(TILE_M);
-            let activations = &a.pairs[mi * w.pairs..(mi + mc) * w.pairs];
+            let activations = &a.pairs[mi * groups..(mi + mc) * groups];
             #[cfg(target_arch = "x86_64")]
-            let dots = if use_avx2 {
+            let dots = if w.k4 {
+                unsafe { x86_tile_k4(activations, weights, groups, mc) }
+            } else if use_avx2 {
                 unsafe { x86_tile(activations, weights, w.pairs, mc) }
             } else {
                 scalar_tile(activations, weights, w.pairs, mc)
@@ -553,9 +631,119 @@ unsafe fn x86_rows<const M: usize>(a: &[u32], w: &[i8], pairs: usize) -> [[i32; 
     out
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn x86_tile_k4(a: &[u32], w: &[i8], groups: usize, rows: usize) -> [[i32; TILE_N]; TILE_M] {
+    match rows {
+        1 => unsafe { x86_rows_k4::<1>(a, w, groups) },
+        2 => unsafe { x86_rows_k4::<2>(a, w, groups) },
+        3 => unsafe { x86_rows_k4::<3>(a, w, groups) },
+        4 => unsafe { x86_rows_k4::<4>(a, w, groups) },
+        5 => unsafe { x86_rows_k4::<5>(a, w, groups) },
+        6 => unsafe { x86_rows_k4::<6>(a, w, groups) },
+        _ => unreachable!(),
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn x86_rows_k4<const M: usize>(
+    a: &[u32],
+    w: &[i8],
+    groups: usize,
+) -> [[i32; TILE_N]; TILE_M] {
+    use std::arch::x86_64::*;
+
+    let z = _mm256_setzero_si256();
+    let one = _mm256_set1_epi16(1);
+    let mut acc = [[z; 2]; M];
+    for k in 0..groups {
+        let panel = w.as_ptr().add(k * TILE_N * 4);
+        let lo = _mm256_loadu_si256(panel.cast());
+        let hi = _mm256_loadu_si256(panel.add(32).cast());
+        for (m, dst) in acc.iter_mut().enumerate() {
+            let bytes = _mm256_set1_epi32(*a.get_unchecked(k * M + m) as i32);
+            dst[0] = _mm256_add_epi32(
+                dst[0],
+                _mm256_madd_epi16(_mm256_maddubs_epi16(bytes, lo), one),
+            );
+            dst[1] = _mm256_add_epi32(
+                dst[1],
+                _mm256_madd_epi16(_mm256_maddubs_epi16(bytes, hi), one),
+            );
+        }
+    }
+    let mut out = [[0; TILE_N]; TILE_M];
+    for (dst, acc) in out.iter_mut().zip(acc) {
+        _mm256_storeu_si256(dst.as_mut_ptr().cast(), acc[0]);
+        _mm256_storeu_si256(dst.as_mut_ptr().add(8).cast(), acc[1]);
+    }
+    out
+}
+
 #[cfg(test)]
 mod exact_probe {
     use super::*;
+
+    #[test]
+    fn reduced_range_k4_matches_widened_across_saturation_bounds_and_tails() {
+        if !uses_avx2(Backend::Avx2) {
+            return;
+        }
+        for (midpoint, max_code, a_edge) in [(64u8, 255, 255.0f32), (128, 127, 127.0)] {
+            for m in 1..=7 {
+                for k in [4, 8, 12, 64, 1024, 4096] {
+                    let n = 17;
+                    let w_hi = midpoint.saturating_sub(1) | midpoint;
+                    let weights: Vec<u8> = (0..n * k)
+                        .map(|i| match (i / 4 + i / k) % 4 {
+                            0 => 0,
+                            1 => w_hi,
+                            2 => (i as u8) & w_hi,
+                            _ => midpoint,
+                        })
+                        .collect();
+                    let x: Vec<_> = (0..m * k)
+                        .map(|i| match (i / 4 + i / k) % 4 {
+                            0 => a_edge,
+                            1 => 0.0,
+                            2 => a_edge * (i % 19) as f32 / 19.0,
+                            _ => a_edge,
+                        })
+                        .collect();
+                    let zp: Vec<u8> = (0..n).map(|i| (13 * i) as u8 & w_hi).collect();
+                    let scales = vec![0.017; n];
+                    let bias = vec![0.084; n];
+                    let mut expected = vec![0.0; m * n];
+                    let mut actual = vec![0.0; m * n];
+                    let backend = Backend::Avx2;
+                    for (layout, out) in [(false, &mut expected), (true, &mut actual)] {
+                        let a = AffineActivations::quantize_range(
+                            &x, m, k, false, backend, max_code, layout,
+                        )
+                        .unwrap();
+                        let w =
+                            AffineWeights::pack_range(&weights, &scales, &zp, k, midpoint, layout)
+                                .unwrap();
+                        linear_affine_widened(&a, &w, 0..m, Some(&bias), out, backend).unwrap();
+                    }
+                    assert!(actual
+                        .iter()
+                        .zip(&expected)
+                        .all(|(a, b)| a.to_bits() == b.to_bits()));
+                }
+            }
+        }
+        let a =
+            AffineActivations::quantize_range(&[255.0; 4], 1, 4, false, Backend::Avx2, 255, true)
+                .unwrap();
+        let w = AffineWeights::pack_range(&[0; 4], &[1.0], &[0], 4, 128, true).unwrap();
+        assert!(matches!(
+            linear_affine_widened(&a, &w, 0..1, None, &mut [0.0], Backend::Avx2),
+            Err(Error::Shape)
+        ));
+        assert!(AffineWeights::pack_range(&[128; 4], &[1.0], &[0], 4, 64, true).is_err());
+    }
 
     #[test]
     fn parallel_chunks_keep_one_tensor_range_and_panel_layout() {
@@ -573,7 +761,7 @@ mod exact_probe {
             .build()
             .unwrap();
         let parts = pool
-            .install(|| quantize_shared_chunks(&source, rows, k, 6, Backend::Avx2))
+            .install(|| quantize_shared_chunks(&source, rows, k, 6, Backend::Avx2, 255, false))
             .unwrap();
         assert_eq!(parts.len(), 4);
         for (i, part) in parts.iter().enumerate() {
@@ -608,6 +796,8 @@ mod exact_probe {
             scales: (0..rows).map(|i| (i + 1) as f32 * 0.017).collect(),
             rows,
             k,
+            k4: false,
+            max_code: 255,
         }
     }
 
@@ -763,10 +953,10 @@ mod exact_probe {
             .collect();
         for per_frame in [false, true] {
             let a = AffineActivations::quantize(&x, rows, k, per_frame, Backend::Scalar).unwrap();
-            let shared = quant_params(&x).unwrap();
+            let shared = quant_params(&x, 255).unwrap();
             for (r, row) in x.chunks_exact(k).enumerate() {
                 let (s, z) = if per_frame {
-                    quant_params(row).unwrap()
+                    quant_params(row, 255).unwrap()
                 } else {
                     shared
                 };
@@ -808,7 +998,7 @@ mod exact_probe {
                 .collect();
             for per_frame in [false, true] {
                 let expected =
-                    AffineActivations::quantize_scalar(&source, rows, k, per_frame).unwrap();
+                    AffineActivations::quantize_scalar(&source, rows, k, per_frame, 255).unwrap();
                 let actual =
                     AffineActivations::quantize(&source, rows, k, per_frame, Backend::Avx2)
                         .unwrap();

@@ -311,6 +311,11 @@ impl Model {
     }
 
     #[cfg(feature = "affine-bench")]
+    pub(crate) fn benchmark_uses_k4(&self) -> bool {
+        self.affine_fixture.as_ref().is_some_and(|f| f.uses_k4())
+    }
+
+    #[cfg(feature = "affine-bench")]
     fn affine_applies(&self, name: &str) -> bool {
         self.affine_fixture.is_some()
             && (!self.layer17_policy || name.starts_with("encoder.layers."))
@@ -422,19 +427,25 @@ impl Model {
         };
         #[cfg(feature = "affine-bench")]
         if let Some(fixture) = self.affine_fixture.as_ref().filter(|_| {
-            matches!(tensor.data, TensorData::RowQ8(_))
+            (matches!(tensor.data, TensorData::RowQ8(_))
+                || self
+                    .affine_fixture
+                    .as_ref()
+                    .is_some_and(|f| f.pointwise(name)))
                 && (!self.layer17_policy || name.starts_with("encoder.layers."))
         }) {
             let weight = fixture.weight(name).ok_or(Error::Weights)?;
             if weight.rows() != output_width || weight.cols() != input_width {
                 return Err(Error::Weights);
             }
-            let a = Arc::new(matmul::affine::AffineActivations::quantize(
+            let a = Arc::new(matmul::affine::AffineActivations::quantize_range(
                 input,
                 rows,
                 input_width,
                 name == "joint.enc",
                 self.options.backend,
+                fixture.activation_max(name),
+                fixture.k4(name),
             )?);
             return self.affine_dense(a, weight, rows, bias, output_len);
         }
@@ -939,12 +950,14 @@ impl Model {
             .as_ref()
             .filter(|_| !self.layer17_policy || prefix != "encoder.layers.17")
         {
-            let activations = Arc::new(matmul::affine::AffineActivations::quantize(
+            let activations = Arc::new(matmul::affine::AffineActivations::quantize_range(
                 x,
                 frames,
                 WIDTH,
                 false,
                 self.options.backend,
+                fixture.activation_max(prefix),
+                fixture.k4(prefix),
             )?);
             let project_affine = |part| {
                 let weight = fixture

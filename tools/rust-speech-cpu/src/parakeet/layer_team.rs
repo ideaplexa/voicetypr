@@ -495,6 +495,14 @@ impl Team<'_> {
             k,
             AFFINE_TILE,
             self.model.options.backend,
+            self.model
+                .affine_fixture
+                .as_ref()
+                .map_or(255, |f| f.activation_max(&self.prefix)),
+            self.model
+                .affine_fixture
+                .as_ref()
+                .is_some_and(|f| f.k4(&self.prefix)),
         )?)
     }
 
@@ -521,6 +529,36 @@ impl Team<'_> {
         let m = input.len() / k;
         let backend = self.model.options.backend;
         let mut output = Aligned::overwritten(m * n);
+        if let Some(fixture) = self.model.affine_fixture.as_ref().filter(|fixture| {
+            matches!(&tensor.data, TensorData::RowQ8(_)) || fixture.pointwise(&name)
+        }) {
+            let weight = fixture.weight(&name).ok_or(Error::Weights)?;
+            if weight.rows() != n || weight.cols() != k {
+                return Err(Error::Weights);
+            }
+            let owned;
+            let input = match shared {
+                Some(Shared::Affine(a)) => a,
+                _ => {
+                    owned = self.affine(input, k)?;
+                    &owned
+                }
+            };
+            input
+                .par_iter()
+                .zip_eq(output.as_mut().par_chunks_mut(AFFINE_TILE * n))
+                .try_for_each(|(x, y)| {
+                    matmul::affine::linear_affine_widened(
+                        x,
+                        &weight,
+                        0..y.len() / n,
+                        None,
+                        y,
+                        backend,
+                    )
+                })?;
+            return Ok(output);
+        }
         match &tensor.data {
             TensorData::F32(weights) => {
                 matmul::fast::prepare(weights, n, k)?;
@@ -534,33 +572,7 @@ impl Team<'_> {
             }
             TensorData::RowQ8(weights) => {
                 let block = AFFINE_TILE;
-                if let Some(fixture) = &self.model.affine_fixture {
-                    let weight = fixture.weight(&name).ok_or(Error::Weights)?;
-                    if weight.rows() != n || weight.cols() != k {
-                        return Err(Error::Weights);
-                    }
-                    let owned;
-                    let input = match shared {
-                        Some(Shared::Affine(a)) => a,
-                        _ => {
-                            owned = self.affine(input, k)?;
-                            &owned
-                        }
-                    };
-                    input
-                        .par_iter()
-                        .zip_eq(output.as_mut().par_chunks_mut(block * n))
-                        .try_for_each(|(x, y)| {
-                            matmul::affine::linear_affine_widened(
-                                x,
-                                &weight,
-                                0..y.len() / n,
-                                None,
-                                y,
-                                backend,
-                            )
-                        })?;
-                } else if let Some(Shared::RowQ8(parts)) = shared {
+                if let Some(Shared::RowQ8(parts)) = shared {
                     parts
                         .par_iter()
                         .zip_eq(output.as_mut().par_chunks_mut(block * n))
@@ -609,6 +621,8 @@ impl Team<'_> {
                     x,
                     &up,
                     &down,
+                    fixture.activation_max(&self.prefix),
+                    fixture.k4(&self.prefix),
                 );
             }
         }
@@ -624,6 +638,8 @@ impl Team<'_> {
         x: &mut [f32],
         up: &matmul::affine::AffineWeights,
         down: &matmul::affine::AffineWeights,
+        max_code: i32,
+        k4: bool,
     ) -> Result<(), Error> {
         use matmul::affine::{
             linear_affine_widened, params_from_extrema, quantize_fixed_chunk, shared_extrema,
@@ -648,26 +664,26 @@ impl Team<'_> {
                 Ok::<_, Error>(shared_extrema(out)?)
             })
             .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))?;
-        let input_params = params_from_extrema(input_range.0, input_range.1)?;
+        let input_params = params_from_extrema(input_range.0, input_range.1, max_code)?;
         let mut intermediate = Aligned::overwritten(x.len() / WIDTH * hidden);
         let hidden_range = intermediate
             .as_mut()
             .par_chunks_mut(AFFINE_TILE * hidden)
             .zip(normalized.as_slice().par_chunks(width_stride))
             .map(|(out, input)| {
-                let q = quantize_fixed_chunk(input, WIDTH, input_params)?;
+                let q = quantize_fixed_chunk(input, WIDTH, input_params, max_code, k4)?;
                 linear_affine_widened(&q, up, 0..input.len() / WIDTH, None, out, backend)?;
                 fast.silu_in_place(out);
                 Ok::<_, Error>(shared_extrema(out)?)
             })
             .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))?;
-        let hidden_params = params_from_extrema(hidden_range.0, hidden_range.1)?;
+        let hidden_params = params_from_extrema(hidden_range.0, hidden_range.1, max_code)?;
         x.par_chunks_mut(width_stride)
             .zip(intermediate.as_slice().par_chunks(AFFINE_TILE * hidden))
             .try_for_each_init(
                 || vec![0.0; width_stride],
                 |scratch, (dst, input)| {
-                    let q = quantize_fixed_chunk(input, hidden, hidden_params)?;
+                    let q = quantize_fixed_chunk(input, hidden, hidden_params, max_code, k4)?;
                     let scratch = &mut scratch[..dst.len()];
                     linear_affine_widened(&q, down, 0..dst.len() / WIDTH, None, scratch, backend)?;
                     add_scaled(dst, scratch, 0.5)
@@ -865,8 +881,16 @@ mod exact_team_tests {
                         .unwrap();
                     let (mut h, mut y) = (vec![0.0; frames * hidden], vec![0.0; frames * WIDTH]);
                     let project = |input: &[f32], k, w: &AffineWeights, dst: &mut [f32]| {
-                        let packed =
-                            quantize_shared_chunks(input, frames, k, AFFINE_TILE, backend).unwrap();
+                        let packed = quantize_shared_chunks(
+                            input,
+                            frames,
+                            k,
+                            AFFINE_TILE,
+                            backend,
+                            255,
+                            false,
+                        )
+                        .unwrap();
                         for (a, out) in packed.iter().zip(dst.chunks_mut(AFFINE_TILE * w.rows())) {
                             linear_affine_widened(
                                 a,
@@ -890,6 +914,8 @@ mod exact_team_tests {
                         &mut actual,
                         &up,
                         &down,
+                        255,
+                        false,
                     )
                     .unwrap();
                     assert!(source
@@ -905,7 +931,9 @@ mod exact_team_tests {
                     (&gamma, &beta),
                     &mut invalid,
                     &up,
-                    &down
+                    &down,
+                    255,
+                    false,
                 )
                 .is_err());
                 assert!(invalid.iter().all(|v| v.is_nan()));

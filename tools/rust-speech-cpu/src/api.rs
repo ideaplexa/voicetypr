@@ -674,7 +674,14 @@ impl Model {
     #[cfg(feature = "affine-bench")]
     pub fn affine_benchmark_kernel(&self) -> &'static str {
         if matmul::affine::uses_avx2(self.backend.kernel()) {
-            "avx2-vpmaddwd"
+            let Handle::Model(model) = (unsafe { self.owned.0.as_ref() }) else {
+                return "invalid";
+            };
+            if model.graph.benchmark_uses_k4() {
+                "avx2-vpmaddubsw-k4"
+            } else {
+                "avx2-vpmaddwd"
+            }
         } else {
             "scalar"
         }
