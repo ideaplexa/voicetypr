@@ -52,7 +52,11 @@ fn leg(engine: &mut dyn Engine, clip: &Clip) -> Result<Leg> {
             *total = total.saturating_add(part);
         }
     }
-    let text = outputs.iter().map(|o| o.text.as_str()).collect::<Vec<_>>().join(" ");
+    let text = outputs
+        .iter()
+        .map(|o| o.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
     let errors = word_errors(&clip.reference_words, &normalize(&text));
     Ok(Leg {
         ns,
@@ -87,7 +91,11 @@ pub fn run(
     let mut own_seen: Vec<Option<String>> = vec![None; clips.len()];
     let mut ort_seen: Vec<Option<String>> = vec![None; clips.len()];
     for round in 0..plan.warmup {
-        let order = if round % 2 == 0 { [true, false] } else { [false, true] };
+        let order = if round.is_multiple_of(2) {
+            [true, false]
+        } else {
+            [false, true]
+        };
         for is_own in order {
             if is_own {
                 strict(&mut own_seen[0], &leg(own, &clips[0])?.digest, STRICT_OWN)?;
@@ -102,7 +110,7 @@ pub fn run(
     let mut pairs = 0u64;
     for repeat in 0..plan.repeats {
         for (index, clip) in clips.iter().enumerate() {
-            let own_first = (index + repeat as usize) % 2 == 0;
+            let own_first = (index + repeat as usize).is_multiple_of(2);
             let (first, middle, second) = if own_first {
                 let a = leg(own, clip)?;
                 let m = calibrate()?;
@@ -113,7 +121,11 @@ pub fn run(
                 (a, m, leg(own, clip)?)
             };
             let after = calibrate()?;
-            let (own_leg, ort_leg) = if own_first { (first, second) } else { (second, first) };
+            let (own_leg, ort_leg) = if own_first {
+                (first, second)
+            } else {
+                (second, first)
+            };
             strict(&mut own_seen[index], &own_leg.digest, STRICT_OWN)?;
             strict(&mut ort_seen[index], &ort_leg.digest, STRICT_ORT)?;
             rows.write(&json!({

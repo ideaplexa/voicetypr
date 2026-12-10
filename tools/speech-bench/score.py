@@ -1,7 +1,7 @@
 """Scores a speech-bench rows file into one aggregate JSON on stdout.
 
 Run on the host that holds the rows, standard library only:
-    python3 -I score.py rows.jsonl [--min-accepted 0.9] [--bootstrap 10000] [--seed 4301645]
+    python3 -I score.py rows.jsonl [--min-accepted 0.9] [--max-tolerance 0.05] [--bootstrap 10000] [--seed 4301645]
 
 Exit 0 prints the aggregate (verdict SCORED or UNACCEPTED). Any integrity
 failure exits with a short code and prints nothing else. The output holds no
@@ -56,7 +56,7 @@ def interval(rng, items, statistic, rounds):
     return [samples[int(0.025 * rounds)], samples[min(rounds - 1, int(0.975 * rounds))]]
 
 
-def score(path, min_accepted, rounds, seed):
+def score(path, min_accepted, rounds, seed, max_tolerance=0.05):
     header, warmup, pairs, footer = load(path)
     check(header.get('kind') == 'run' and header.get('schema') == SCHEMA, 'HEADER')
     check(warmup.get('kind') == 'warmup' and warmup['rounds'] == header['plan']['warmup'] >= 1, 'WARMUP')
@@ -64,6 +64,7 @@ def score(path, min_accepted, rounds, seed):
     check(footer['pairs'] == len(pairs) == clips * repeats, 'PAIR_COUNT')
     base, tolerance = header['calibration']['baseline_median_ns'], header['calibration']['tolerance']
     check(base > 0 and 0 < tolerance < 0.5, 'CALIBRATION_HEADER')
+    check(tolerance <= max_tolerance, 'TOLERANCE_ABOVE_GATE')
 
     per_clip = {}
     previous_after = None
@@ -175,11 +176,12 @@ def main():
     p.add_argument('--min-accepted', type=float, default=0.9)
     p.add_argument('--bootstrap', type=int, default=10000)
     p.add_argument('--seed', type=int, default=4301645)
+    p.add_argument('--max-tolerance', type=float, default=0.05)
     a = p.parse_args()
     if not (0 < a.min_accepted <= 1 and a.bootstrap >= 1000):
         sys.exit('ARGUMENTS')
     try:
-        result = score(a.rows, a.min_accepted, a.bootstrap, a.seed)
+        result = score(a.rows, a.min_accepted, a.bootstrap, a.seed, a.max_tolerance)
     except Invalid as e:
         sys.exit(str(e))
     except Exception:

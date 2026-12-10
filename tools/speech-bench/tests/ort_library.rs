@@ -1,3 +1,5 @@
+#![cfg(feature = "ort")]
+
 //! The ORT pin. With `SPEECH_BENCH_ORT_LIB` pointing at this target's stock
 //! v1.28.0 library, also loads it and checks its build commit.
 
@@ -16,7 +18,9 @@ fn a_library_that_is_not_the_pinned_build_is_refused() {
 
 #[test]
 fn the_pinned_stock_library_loads_when_provided() {
-    let Some(path) = std::env::var_os("SPEECH_BENCH_ORT_LIB") else { return };
+    let Some(path) = std::env::var_os("SPEECH_BENCH_ORT_LIB") else {
+        return;
+    };
     let (pin, _) = ort_arm::init_library(std::path::Path::new(&path)).expect("pinned stock ORT");
     assert_eq!(pin.os, std::env::consts::OS);
 }

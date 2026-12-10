@@ -36,7 +36,12 @@ fn write_clip(dir: &Path, id: u32, seconds: f32) -> String {
     let samples: Vec<f32> = (0..(seconds * 16_000.0) as usize)
         .map(|i| 0.2 * (i as f32 * 0.05 + id as f32).sin())
         .collect();
-    let spec = hound::WavSpec { channels: 1, sample_rate: 16_000, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 16_000,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
     let mut w = hound::WavWriter::create(dir.join(format!("audio/{id}.wav")), spec).unwrap();
     let mut h = Sha256::new();
     h.update(b"pcm-f32le-16000-mono-v1\0");
@@ -51,7 +56,11 @@ fn write_clip(dir: &Path, id: u32, seconds: f32) -> String {
 
 fn corpus_files(dir: &Path) -> (PathBuf, String, PathBuf, String) {
     let lengths = [1.0f32, 2.5, 35.0, 0.5];
-    let manifest: Vec<String> = lengths.iter().enumerate().map(|(i, s)| write_clip(dir, i as u32 + 10, *s)).collect();
+    let manifest: Vec<String> = lengths
+        .iter()
+        .enumerate()
+        .map(|(i, s)| write_clip(dir, i as u32 + 10, *s))
+        .collect();
     let refs: Vec<String> = (0..lengths.len())
         .map(|i| serde_json::json!({ "id": i as u32 + 10, "lang": "en", "file": format!("{}.wav", i + 10), "reference": "alpha beta gamma" }).to_string())
         .collect();
@@ -77,12 +86,20 @@ impl Engine for Fake {
             text.push_str(" drift");
         }
         let tokens = [samples.len() as u32];
-        Ok(ChunkOutput { strict: own_strict(&tokens, std::iter::empty(), &text), text, stage_ns: [1, 2, 3] })
+        Ok(ChunkOutput {
+            strict: own_strict(&tokens, std::iter::empty(), &text),
+            text,
+            stage_ns: [1, 2, 3],
+        })
     }
 }
 
 fn fake(text: &'static str) -> Fake {
-    Fake { text, calls: Cell::new(0), diverge_on_call: None }
+    Fake {
+        text,
+        calls: Cell::new(0),
+        diverge_on_call: None,
+    }
 }
 
 #[test]
@@ -95,10 +112,26 @@ fn interleaves_balances_order_and_closes_with_a_footer() {
     let mut rows = Rows::create(&out).unwrap();
     assert!(Rows::create(&out).is_err(), "never overwrites rows");
     let (mut own, mut ort) = (fake("Alpha, beta gamma."), fake("alpha beta delta"));
-    let mut cal_values = [1000u64, 1010, 990, 1200, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000].into_iter();
+    let mut cal_values = [
+        1000u64, 1010, 990, 1200, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000,
+        1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000,
+    ]
+    .into_iter();
     let mut calibrate = || Ok(cal_values.next().unwrap());
     let mut seen = Vec::new();
-    let pairs = run(&corpus, &mut own, &mut ort, Plan { warmup: 2, repeats: 3 }, &mut calibrate, &mut rows, &mut |d, t| seen.push((d, t))).unwrap();
+    let pairs = run(
+        &corpus,
+        &mut own,
+        &mut ort,
+        Plan {
+            warmup: 2,
+            repeats: 3,
+        },
+        &mut calibrate,
+        &mut rows,
+        &mut |d, t| seen.push((d, t)),
+    )
+    .unwrap();
     rows.finish(pairs).unwrap();
     assert_eq!(pairs, 12);
     assert_eq!(seen.last(), Some(&(12, 12)));
@@ -107,14 +140,35 @@ fn interleaves_balances_order_and_closes_with_a_footer() {
     assert_eq!(ort.calls.get(), own.calls.get());
 
     let text = std::fs::read_to_string(&out).unwrap();
-    assert!(!text.contains("alpha") && !text.contains("audio/") && !text.contains("\"c10\"") && !text.contains(".wav"), "no text, paths or clip ids");
-    let lines: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert!(
+        !text.contains("alpha")
+            && !text.contains("audio/")
+            && !text.contains("\"c10\"")
+            && !text.contains(".wav"),
+        "no text, paths or clip ids"
+    );
+    let lines: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
     let pair_rows: Vec<_> = lines.iter().filter(|l| l["kind"] == "pair").collect();
-    assert_eq!(pair_rows[0]["calibration_ns"], serde_json::json!([1000, 1010, 990]));
-    assert_eq!(pair_rows[1]["calibration_ns"], serde_json::json!([990, 1200, 1000]));
-    assert_eq!(pair_rows.iter().filter(|r| r["own_first"] == true).count(), 6);
+    assert_eq!(
+        pair_rows[0]["calibration_ns"],
+        serde_json::json!([1000, 1010, 990])
+    );
+    assert_eq!(
+        pair_rows[1]["calibration_ns"],
+        serde_json::json!([990, 1200, 1000])
+    );
+    assert_eq!(
+        pair_rows.iter().filter(|r| r["own_first"] == true).count(),
+        6
+    );
     for row in &pair_rows {
-        let (c, rep) = (row["clip"].as_u64().unwrap(), row["repeat"].as_u64().unwrap());
+        let (c, rep) = (
+            row["clip"].as_u64().unwrap(),
+            row["repeat"].as_u64().unwrap(),
+        );
         assert_eq!(row["own_first"], (c + rep) % 2 == 0);
         // The two-chunk clip repeats each fake text once more (three extra words).
         let extra = if c == 2 { 3 } else { 0 };
@@ -123,7 +177,10 @@ fn interleaves_balances_order_and_closes_with_a_footer() {
     }
     let footer = lines.last().unwrap();
     let body = &text[..text.len() - text.lines().last().unwrap().len() - 1];
-    assert_eq!(footer["sha256_before"], hex(&Sha256::digest(body.as_bytes())));
+    assert_eq!(
+        footer["sha256_before"],
+        hex(&Sha256::digest(body.as_bytes()))
+    );
 
     if Command::new("python3").arg("--version").output().is_ok() {
         let score = Path::new(env!("CARGO_MANIFEST_DIR")).join("score.py");
@@ -136,11 +193,24 @@ fn interleaves_balances_order_and_closes_with_a_footer() {
         full.push_str(&serde_json::json!({ "kind": "end", "pairs": 12, "lines_before": full.lines().count(), "sha256_before": digest }).to_string());
         full.push('\n');
         std::fs::write(&with_header, full).unwrap();
-        let output = Command::new("python3").args(["-I", "-B"]).arg(&score).arg(&with_header).args(["--min-accepted", "0.5"]).output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let output = Command::new("python3")
+            .args(["-I", "-B"])
+            .arg(&score)
+            .arg(&with_header)
+            .args(["--min-accepted", "0.5"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         let summary: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(summary["pairs"]["total"], 12);
-        assert_eq!(summary["pairs"]["accepted"], 11, "the 1200 ns middle calibration rejects pair 1 only");
+        assert_eq!(
+            summary["pairs"]["accepted"], 11,
+            "the 1200 ns middle calibration rejects pair 1 only"
+        );
         assert_eq!(summary["quality"]["own"]["errors"], 3);
         assert_eq!(summary["quality"]["ort"]["errors"], 7);
         assert_eq!(summary["speed"]["clips"], 4);
@@ -155,8 +225,22 @@ fn a_repeat_that_differs_stops_the_run() {
     let corpus = corpus::load(&m, &ms, &r, &rs).unwrap();
     let mut rows = Rows::create(&scratch.0.join("rows.jsonl")).unwrap();
     let mut own = fake("a");
-    let mut ort = Fake { diverge_on_call: Some(9), ..fake("b") };
-    let error = run(&corpus, &mut own, &mut ort, Plan { warmup: 1, repeats: 2 }, &mut || Ok(1), &mut rows, &mut |_, _| {});
+    let mut ort = Fake {
+        diverge_on_call: Some(9),
+        ..fake("b")
+    };
+    let error = run(
+        &corpus,
+        &mut own,
+        &mut ort,
+        Plan {
+            warmup: 1,
+            repeats: 2,
+        },
+        &mut || Ok(1),
+        &mut rows,
+        &mut |_, _| {},
+    );
     assert_eq!(error.err(), Some(STRICT_ORT));
 }
 

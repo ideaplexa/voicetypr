@@ -19,6 +19,14 @@ pub mod output;
 pub mod protocol;
 pub mod quality;
 
+/// Thread budgets a run may use: one to ten performance cores.
+pub const THREADS: std::ops::RangeInclusive<u32> = 1..=10;
+
+/// CPUs this thread may run on now (Linux: affinity and cgroup quota).
+pub fn available_cpus() -> u32 {
+    std::thread::available_parallelism().map_or(0, |n| n.get() as u32)
+}
+
 /// SHA-256 of the incumbent chunking source compiled into this harness.
 pub fn chunking_source_sha256() -> String {
     corpus::hex(&corpus::sha256(include_bytes!(

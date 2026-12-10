@@ -22,8 +22,14 @@ use speech_bench::{
 };
 
 const SOURCE_COMMIT: &str = "0bbb75a5a94ef03e27e2c268f3effc64cfc5dc0f";
-const ROWQ8: (u64, &str) = (906_320_672, "c909799d578c3840bf2ec160bde26641a658d912e80ece2f85d6bb25b8b7dd93");
-const F32: (u64, &str) = (2_509_144_992, "3cace5a1c52bbe7316f0ebdc5bdd91261d6f42970a55dc618198d8ea2866269d");
+const ROWQ8: (u64, &str) = (
+    906_320_672,
+    "c909799d578c3840bf2ec160bde26641a658d912e80ece2f85d6bb25b8b7dd93",
+);
+const F32: (u64, &str) = (
+    2_509_144_992,
+    "3cace5a1c52bbe7316f0ebdc5bdd91261d6f42970a55dc618198d8ea2866269d",
+);
 const MAX_SAMPLES: u32 = 16_000 * 60;
 
 struct Research {
@@ -71,15 +77,25 @@ fn own(args: &mut Args, threads: u32) -> Result<Own> {
     }
     let policy = args.choice("own-policy", &["w8-affine-l17", "rowq8"], "w8-affine-l17")?;
     let math = args.choice("own-math", &["reference", "fast"], "reference")?;
-    let backend = match args.choice("own-backend", &["auto", "scalar", "neon-dotprod", "avx2"], "auto")? {
+    let backend = match args.choice(
+        "own-backend",
+        &["auto", "scalar", "neon-dotprod", "avx2"],
+        "auto",
+    )? {
         "scalar" => Backend::Scalar,
         "neon-dotprod" => Backend::NeonDotprod,
         "avx2" => Backend::Avx2,
         _ => Backend::Auto,
     };
     let gguf = args.path("own-model")?;
+    if !matches!(threads, 1 | 2 | 4 | 8) {
+        return Err(OWN_UNSUPPORTED);
+    }
     let (affine, layer17) = if policy == "w8-affine-l17" {
-        (Some(args.path("own-affine")?), Some(args.path("own-layer17")?))
+        (
+            Some(args.path("own-affine")?),
+            Some(args.path("own-layer17")?),
+        )
     } else {
         (None, None)
     };
@@ -95,9 +111,19 @@ fn own(args: &mut Args, threads: u32) -> Result<Own> {
         max_samples: MAX_SAMPLES,
         threads,
     };
-    let unsupported = |e: rust_speech_cpu::Error| if e == rust_speech_cpu::Error::Backend { OWN_UNSUPPORTED } else { OWN_MODEL };
+    let unsupported = |e: rust_speech_cpu::Error| {
+        if e == rust_speech_cpu::Error::Backend {
+            OWN_UNSUPPORTED
+        } else {
+            OWN_MODEL
+        }
+    };
     let mut model = match &affine {
-        Some(table) => Model::load_affine_benchmark(&bytes, options, table).map_err(unsupported)?.0,
+        Some(table) => {
+            Model::load_affine_benchmark(&bytes, options, table)
+                .map_err(unsupported)?
+                .0
+        }
         None => Model::load(&bytes, options).map_err(unsupported)?,
     };
     drop(bytes);
@@ -105,7 +131,9 @@ fn own(args: &mut Args, threads: u32) -> Result<Own> {
         model.set_benchmark_layer17(path).map_err(|_| OWN_MODEL)?;
     }
     let math_label = if math == "fast" {
-        model.set_benchmark_math(MathMode::Fast).map_err(|_| OWN_UNSUPPORTED)?;
+        model
+            .set_benchmark_math(MathMode::Fast)
+            .map_err(|_| OWN_UNSUPPORTED)?;
         "fast-f32-avx2-fma-v1"
     } else {
         "libm-0.2.16-soft-selected-v1"
@@ -128,8 +156,12 @@ fn own(args: &mut Args, threads: u32) -> Result<Own> {
         "pinned_worker_masks": model.benchmark_worker_affinity().len(),
     });
     Ok(Own {
-        engine: Box::new(Research { model, generation: 0 }),
+        engine: Box::new(Research {
+            model,
+            generation: 0,
+        }),
         identity,
+        workers: threads,
     })
 }
 

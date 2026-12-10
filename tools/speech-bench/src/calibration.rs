@@ -32,7 +32,9 @@ fn unit(seed: u32) -> u64 {
         }
         std::hint::black_box(&mut lanes);
     }
-    lanes.iter().fold(0u64, |acc, &v| acc.wrapping_mul(31).wrapping_add(u64::from(v)))
+    lanes.iter().fold(0u64, |acc, &v| {
+        acc.wrapping_mul(31).wrapping_add(u64::from(v))
+    })
 }
 
 /// Runs the workload on `threads` threads; returns wall nanoseconds and checksum.
@@ -45,7 +47,10 @@ pub fn measure(threads: u32) -> (u64, u64) {
             .map(|w| w.join().unwrap_or(0))
             .fold(0u64, |acc, v| acc.rotate_left(1) ^ v)
     });
-    (start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64, checksum)
+    (
+        start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64,
+        checksum,
+    )
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -66,7 +71,7 @@ pub fn median(values: &[u64]) -> u64 {
     let n = sorted.len();
     if n == 0 {
         0
-    } else if n % 2 == 1 {
+    } else if !n.is_multiple_of(2) {
         sorted[n / 2]
     } else {
         sorted[n / 2 - 1] / 2 + sorted[n / 2] / 2 + (sorted[n / 2 - 1] % 2 + sorted[n / 2] % 2) / 2
@@ -74,7 +79,7 @@ pub fn median(values: &[u64]) -> u64 {
 }
 
 pub fn freeze(threads: u32, warmup: u32, runs: u32) -> Result<Baseline> {
-    if !matches!(threads, 1 | 2 | 4 | 8) || runs < 15 {
+    if !crate::THREADS.contains(&threads) || runs < 15 {
         return Err(crate::failure::ARGUMENTS);
     }
     let (_, checksum) = measure(threads);
@@ -130,7 +135,11 @@ mod tests {
 
     #[test]
     fn checksum_is_platform_independent() {
-        assert_eq!(unit(0), 0xa133_8785_5dbe_4f75, "update only with a new WORKLOAD id");
+        assert_eq!(
+            unit(0),
+            0xa133_8785_5dbe_4f75,
+            "update only with a new WORKLOAD id"
+        );
         let (_, two) = measure(2);
         assert_eq!(two, unit(0).rotate_left(1) ^ unit(1));
     }

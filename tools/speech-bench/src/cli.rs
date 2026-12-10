@@ -6,7 +6,7 @@ use crate::{
     calibration,
     corpus::{self, file_sha256},
     engine::Own,
-    failure::{Failure, Result, ARGUMENTS, CALIBRATION, OUTPUT, PANIC},
+    failure::{Failure, Result, AFFINITY, ARGUMENTS, CALIBRATION, OUTPUT, PANIC, WORKERS},
     host, ort_arm,
     output::Rows,
     protocol::{self, Plan},
@@ -22,11 +22,12 @@ pub fn main(factory: OwnFactory) -> ExitCode {
     std::panic::set_hook(Box::new(|_| eprintln!("{}", PANIC.0)));
     let mut items = std::env::args_os().skip(1);
     let command = items.next();
-    let result = Args::parse(items).and_then(|args| match command.as_ref().and_then(|c| c.to_str()) {
-        Some("calibrate") => calibrate(args),
-        Some("run") => run(args, factory),
-        _ => Err(ARGUMENTS),
-    });
+    let result =
+        Args::parse(items).and_then(|args| match command.as_ref().and_then(|c| c.to_str()) {
+            Some("calibrate") => calibrate(args),
+            Some("run") => run(args, factory),
+            _ => Err(ARGUMENTS),
+        });
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure(code)) => {
@@ -38,7 +39,7 @@ pub fn main(factory: OwnFactory) -> ExitCode {
 
 fn threads(args: &mut Args) -> Result<u32> {
     let threads = args.number("threads", None)?;
-    if matches!(threads, 1 | 2 | 4 | 8) {
+    if crate::THREADS.contains(&threads) {
         Ok(threads)
     } else {
         Err(ARGUMENTS)
@@ -92,13 +93,17 @@ fn run(mut args: Args, factory: OwnFactory) -> Result<()> {
     let ort_library = args.path("ort-lib")?;
     let ort_models = args.path("ort-models")?;
     let ort_config = ort_arm::Config {
-        intra_threads: args.number("ort-intra", Some(threads))?,
+        intra_threads: threads,
         spin: match args.choice("ort-spin", &["default", "on", "off"], "default")? {
             "on" => ort_arm::Spin::On,
             "off" => ort_arm::Spin::Off,
             _ => ort_arm::Spin::Default,
         },
-        dynamic_block_base: args.opt_text("ort-dynamic-block-base")?.map(|v| v.parse()).transpose().map_err(|_| ARGUMENTS)?,
+        dynamic_block_base: args
+            .opt_text("ort-dynamic-block-base")?
+            .map(|v| v.parse())
+            .transpose()
+            .map_err(|_| ARGUMENTS)?,
     };
     let plan = Plan {
         warmup: args.number("warmup", Some(2))?,
@@ -113,6 +118,10 @@ fn run(mut args: Args, factory: OwnFactory) -> Result<()> {
         return Err(ARGUMENTS);
     }
 
+    let cpus = crate::available_cpus();
+    if threads > cpus {
+        return Err(AFFINITY);
+    }
     let (baseline, checksum) = calibration::load(&baseline_path, &baseline_sha256, threads)?;
     let corpus = corpus::load(&manifest, &manifest_sha256, &references, &references_sha256)?;
     let mut rows = Rows::create(&out)?;
@@ -121,9 +130,19 @@ fn run(mut args: Args, factory: OwnFactory) -> Result<()> {
     let (mut ort, ort_identity) = ort_arm::load(&ort_library, &ort_models, ort_config)?;
     let ort_load_ms = ms(started);
     let started = Instant::now();
-    let Own { engine: mut own, identity: own_identity } = factory(&mut own_args, threads)?;
+    let Own {
+        engine: mut own,
+        identity: own_identity,
+        workers: own_workers,
+    } = factory(&mut own_args, threads)?;
     let own_load_ms = ms(started);
     own_args.finish()?;
+    if own_workers != threads {
+        return Err(WORKERS);
+    }
+    if crate::available_cpus() != cpus {
+        return Err(AFFINITY);
+    }
 
     let ort_library_bytes = file_sha256(&ort_library).map_err(|_| OUTPUT)?.0;
     rows.write(&json!({
@@ -138,6 +157,12 @@ fn run(mut args: Args, factory: OwnFactory) -> Result<()> {
         "target": { "os": std::env::consts::OS, "arch": std::env::consts::ARCH },
         "host": host::fingerprint(),
         "threads": threads,
+        "workers": {
+            "own": own_workers,
+            "ort_intra_op": threads,
+            "available_cpus": cpus,
+            "rule": "own workers == ORT intra-op threads (caller included) == --threads; CPU set unchanged by loads and run",
+        },
         "plan": {
             "warmup": plan.warmup,
             "repeats": plan.repeats,
@@ -174,7 +199,18 @@ fn run(mut args: Args, factory: OwnFactory) -> Result<()> {
         }
     };
     let mut progress = |done: u64, total: u64| eprintln!("{done}/{total}");
-    let pairs = protocol::run(&corpus, own.as_mut(), &mut ort, plan, &mut calibrate, &mut rows, &mut progress)?;
+    let pairs = protocol::run(
+        &corpus,
+        own.as_mut(),
+        &mut ort,
+        plan,
+        &mut calibrate,
+        &mut rows,
+        &mut progress,
+    )?;
+    if crate::available_cpus() != cpus {
+        return Err(AFFINITY);
+    }
     rows.finish(pairs)?;
     println!("SPEECH_BENCH_COMPLETE pairs={pairs}");
     Ok(())

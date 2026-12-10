@@ -45,10 +45,16 @@ pub fn file_sha256(path: &Path) -> std::io::Result<(u64, String)> {
 }
 
 /// Reads a whole small file only if it hashes to `expected`.
-pub fn pinned_bytes(path: &Path, expected: &str, failure: crate::failure::Failure) -> Result<Vec<u8>> {
+pub fn pinned_bytes(
+    path: &Path,
+    expected: &str,
+    failure: crate::failure::Failure,
+) -> Result<Vec<u8>> {
     let file = File::open(path).map_err(|_| failure)?;
     let mut bytes = Vec::new();
-    file.take(MAX_LIST_BYTES + 1).read_to_end(&mut bytes).map_err(|_| failure)?;
+    file.take(MAX_LIST_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| failure)?;
     if bytes.is_empty() || bytes.len() as u64 > MAX_LIST_BYTES || hex(&sha256(&bytes)) != expected {
         return Err(failure);
     }
@@ -99,7 +105,11 @@ impl Corpus {
     }
 
     pub fn audio_seconds(&self) -> f64 {
-        self.clips.iter().map(|c| c.samples.len() as f64).sum::<f64>() / f64::from(SAMPLE_RATE)
+        self.clips
+            .iter()
+            .map(|c| c.samples.len() as f64)
+            .sum::<f64>()
+            / f64::from(SAMPLE_RATE)
     }
 }
 
@@ -114,11 +124,19 @@ fn lines(bytes: &[u8], failure: crate::failure::Failure) -> Result<Vec<&str>> {
 }
 
 fn is_sha(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Loads every clip once, checking each PCM digest, and pairs it with its reference.
-pub fn load(manifest: &Path, manifest_sha256: &str, references: &Path, references_sha256: &str) -> Result<Corpus> {
+pub fn load(
+    manifest: &Path,
+    manifest_sha256: &str,
+    references: &Path,
+    references_sha256: &str,
+) -> Result<Corpus> {
     let manifest_bytes = pinned_bytes(manifest, manifest_sha256, MANIFEST)?;
     let reference_bytes = pinned_bytes(references, references_sha256, REFERENCES)?;
     let mut refs = BTreeMap::new();
@@ -149,7 +167,12 @@ pub fn load(manifest: &Path, manifest_sha256: &str, references: &Path, reference
             return Err(MANIFEST);
         }
         let reference = refs.remove(&row.runtime_id).ok_or(REFERENCES)?;
-        if reference.lang != row.language || reference.file.as_ref().is_some_and(|f| !row.file.ends_with(f)) {
+        if reference.lang != row.language
+            || reference
+                .file
+                .as_ref()
+                .is_some_and(|f| !row.file.ends_with(f))
+        {
             return Err(REFERENCES);
         }
         let samples = audio(&root, &row.file, row.samples, &row.pcm_sha256)?;

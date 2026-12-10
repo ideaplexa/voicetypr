@@ -19,13 +19,19 @@ pub trait Engine {
 pub struct Own {
     pub engine: Box<dyn Engine>,
     pub identity: serde_json::Value,
+    /// Compute threads the engine actually runs, as the engine reports them.
+    pub workers: u32,
 }
 
 /// Every own-arm decoder step, as nine u32 fields with margins as F32 bits.
 pub type StepBits = [u32; 9];
 
 /// Strict bytes for an own engine: tokens, every step field, then text.
-pub fn own_strict(tokens: &[u32], steps: impl ExactSizeIterator<Item = StepBits>, text: &str) -> Vec<u8> {
+pub fn own_strict(
+    tokens: &[u32],
+    steps: impl ExactSizeIterator<Item = StepBits>,
+    text: &str,
+) -> Vec<u8> {
     let mut out = Vec::with_capacity(16 + tokens.len() * 4 + steps.len() * 36 + text.len());
     out.extend_from_slice(b"own-v1\0");
     out.extend_from_slice(&(tokens.len() as u64).to_le_bytes());

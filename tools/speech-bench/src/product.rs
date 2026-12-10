@@ -19,7 +19,10 @@ struct Compact(Model);
 
 impl Engine for Compact {
     fn chunk(&mut self, samples: &[f32]) -> Result<ChunkOutput> {
-        let out = self.0.transcribe_compact(samples, &|| false).map_err(|_| OWN_RUN)?;
+        let out = self
+            .0
+            .transcribe_compact(samples, &|| false)
+            .map_err(|_| OWN_RUN)?;
         let steps = out.steps.iter().map(|s| {
             [
                 s.frame,
@@ -82,7 +85,11 @@ fn compact_w7(args: &mut Args, threads: u32) -> Result<Own> {
         "pinned": pool.pinned,
         "threads": threads,
     });
-    Ok(Own { engine: Box::new(Compact(model)), identity })
+    Ok(Own {
+        engine: Box::new(Compact(model)),
+        identity,
+        workers: pool.workers,
+    })
 }
 
 #[cfg(feature = "product-w8")]
@@ -94,11 +101,23 @@ fn rowq8(args: &mut Args, threads: u32) -> Result<Own> {
         "fast" => Math::Fast,
         _ => return Err(ARGUMENTS),
     };
-    let backend_label = args.choice("own-backend", &["auto", "scalar", "neon", "neon-dotprod", "avx2"], "auto")?;
+    let backend_label = args.choice(
+        "own-backend",
+        &[
+            "auto",
+            "scalar",
+            "neon",
+            "neon-dotprod",
+            "neon-i8mm",
+            "avx2",
+        ],
+        "auto",
+    )?;
     let backend = match backend_label {
         "scalar" => Backend::Scalar,
         "neon" => Backend::Neon,
         "neon-dotprod" => Backend::NeonDotprod,
+        "neon-i8mm" => Backend::NeonI8mm,
         "avx2" => Backend::Avx2,
         _ => Backend::Auto,
     };
@@ -128,5 +147,9 @@ fn rowq8(args: &mut Args, threads: u32) -> Result<Own> {
         "pinned": pool.pinned,
         "threads": threads,
     });
-    Ok(Own { engine: Box::new(Compact(model)), identity })
+    Ok(Own {
+        engine: Box::new(Compact(model)),
+        identity,
+        workers: pool.workers,
+    })
 }

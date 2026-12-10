@@ -23,3 +23,5 @@ pub const STRICT_OWN: Failure = Failure(3015);
 pub const STRICT_ORT: Failure = Failure(3016);
 pub const ENVIRONMENT: Failure = Failure(3017);
 pub const PANIC: Failure = Failure(3018);
+pub const AFFINITY: Failure = Failure(3019);
+pub const WORKERS: Failure = Failure(3020);

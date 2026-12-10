@@ -59,9 +59,21 @@ pub const PINS: [Pin; 4] = [
 
 /// The incumbent int8 package (`src-tauri/src/parakeet/onnx/download.rs`, V3).
 pub const MODEL_FILES: [(&str, u64, &str); 3] = [
-    ("encoder-model.int8.onnx", 894_357_607, "0874bc2b15de1b2211c73778b3529d53cf7ee9d2fbde7679951857a64eae59c8"),
-    ("decoder_joint-model.int8.onnx", 53_648_619, "4b26676750d249071b24824d81744439e157a1771509d281403a4598db12be8d"),
-    ("vocab.txt", 93_939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
+    (
+        "encoder-model.int8.onnx",
+        894_357_607,
+        "0874bc2b15de1b2211c73778b3529d53cf7ee9d2fbde7679951857a64eae59c8",
+    ),
+    (
+        "decoder_joint-model.int8.onnx",
+        53_648_619,
+        "4b26676750d249071b24824d81744439e157a1771509d281403a4598db12be8d",
+    ),
+    (
+        "vocab.txt",
+        93_939,
+        "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+    ),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -115,7 +127,9 @@ pub fn load(library: &Path, models: &Path, config: Config) -> Result<(OrtArm, Va
     }
     for entry in std::fs::read_dir(models).map_err(|_| ORT_MODEL)? {
         let entry = entry.map_err(|_| ORT_MODEL)?;
-        let known = MODEL_FILES.iter().any(|(name, _, _)| entry.file_name() == *name);
+        let known = MODEL_FILES
+            .iter()
+            .any(|(name, _, _)| entry.file_name() == *name);
         if !known || !entry.file_type().map_err(|_| ORT_MODEL)?.is_file() {
             return Err(ORT_MODEL);
         }
@@ -127,7 +141,11 @@ pub fn load(library: &Path, models: &Path, config: Config) -> Result<(OrtArm, Va
         }
     }
     let (pin, committed) = init_library(library)?;
-    let Config { intra_threads, spin, dynamic_block_base } = config;
+    let Config {
+        intra_threads,
+        spin,
+        dynamic_block_base,
+    } = config;
     let execution = ExecutionConfig::new()
         .with_execution_provider(ExecutionProvider::Cpu)
         .with_intra_threads(intra_threads as usize)

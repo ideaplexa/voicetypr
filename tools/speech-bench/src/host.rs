@@ -37,8 +37,13 @@ fn cpu_name() -> Option<String> {
     if !model.is_empty() {
         return Some(model);
     }
-    let parts = [field("CPU implementer"), field("CPU variant"), field("CPU part")];
-    (!parts.iter().all(String::is_empty)).then(|| format!("arm impl {} var {} part {}", parts[0], parts[1], parts[2]))
+    let parts = [
+        field("CPU implementer"),
+        field("CPU variant"),
+        field("CPU part"),
+    ];
+    (!parts.iter().all(String::is_empty))
+        .then(|| format!("arm impl {} var {} part {}", parts[0], parts[1], parts[2]))
 }
 
 #[cfg(target_os = "macos")]
@@ -53,7 +58,9 @@ fn cpu_name() -> Option<String> {
 
 #[cfg(windows)]
 fn cpu_name() -> Option<String> {
-    std::env::var("PROCESSOR_IDENTIFIER").ok().filter(|s| !s.is_empty())
+    std::env::var("PROCESSOR_IDENTIFIER")
+        .ok()
+        .filter(|s| !s.is_empty())
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]

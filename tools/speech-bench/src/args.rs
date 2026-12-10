@@ -15,7 +15,11 @@ impl Args {
         while let Some(key) = items.next() {
             let key = key.into_string().map_err(|_| ARGUMENTS)?;
             let key = key.strip_prefix("--").ok_or(ARGUMENTS)?;
-            if key.is_empty() || !key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+            if key.is_empty()
+                || !key
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            {
                 return Err(ARGUMENTS);
             }
             let value = items.next().ok_or(ARGUMENTS)?;
@@ -28,7 +32,12 @@ impl Args {
 
     /// Moves every key starting with `prefix` into a new set.
     pub fn split_prefix(&mut self, prefix: &str) -> Self {
-        let keys: Vec<String> = self.values.keys().filter(|k| k.starts_with(prefix)).cloned().collect();
+        let keys: Vec<String> = self
+            .values
+            .keys()
+            .filter(|k| k.starts_with(prefix))
+            .cloned()
+            .collect();
         let values = keys
             .into_iter()
             .filter_map(|k| self.values.remove(&k).map(|v| (k, v)))
@@ -59,7 +68,12 @@ impl Args {
             .transpose()
     }
 
-    pub fn choice(&mut self, key: &str, allowed: &[&'static str], default: &'static str) -> Result<&'static str> {
+    pub fn choice(
+        &mut self,
+        key: &str,
+        allowed: &[&'static str],
+        default: &'static str,
+    ) -> Result<&'static str> {
         match self.opt_text(key)? {
             None => Ok(default),
             Some(v) => allowed.iter().copied().find(|a| *a == v).ok_or(ARGUMENTS),
@@ -75,7 +89,10 @@ impl Args {
 
     pub fn sha256(&mut self, key: &str) -> Result<String> {
         let v = self.text(key)?;
-        if v.len() == 64 && v.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        if v.len() == 64
+            && v.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
             Ok(v)
         } else {
             Err(ARGUMENTS)
@@ -113,7 +130,10 @@ mod tests {
     fn prefix_split_and_choices() {
         let mut args = parse(&["--own-math", "reference", "--threads", "4"]).unwrap();
         let mut own = args.split_prefix("own-");
-        assert_eq!(own.choice("own-math", &["reference", "fast"], "reference"), Ok("reference"));
+        assert_eq!(
+            own.choice("own-math", &["reference", "fast"], "reference"),
+            Ok("reference")
+        );
         assert!(own.finish().is_ok());
         assert_eq!(args.number::<u32>("threads", None), Ok(4));
         assert_eq!(args.choice("x", &["a"], "a"), Ok("a"));

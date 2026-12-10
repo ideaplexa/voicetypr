@@ -21,7 +21,11 @@ pub struct Rows {
 #[cfg(unix)]
 pub fn create(path: &Path) -> std::io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
-    File::options().write(true).create_new(true).mode(0o600).open(path)
+    File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
 }
 
 #[cfg(not(unix))]
@@ -56,6 +60,10 @@ impl Rows {
             "sha256_before": hex(&self.hasher.clone().finalize()),
         });
         self.write(&footer)?;
-        self.writer.into_inner().map_err(|_| OUTPUT)?.sync_all().map_err(|_| OUTPUT)
+        self.writer
+            .into_inner()
+            .map_err(|_| OUTPUT)?
+            .sync_all()
+            .map_err(|_| OUTPUT)
     }
 }

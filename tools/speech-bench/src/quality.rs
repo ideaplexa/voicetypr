@@ -76,7 +76,12 @@ mod tests {
             serde_json::from_str(include_str!("../tests/norm_vectors.json")).unwrap();
         assert!(vectors.len() > 100);
         for (input, expected) in vectors {
-            assert_eq!(normalize(&input), expected, "vector {:?}", input.escape_unicode().to_string());
+            assert_eq!(
+                normalize(&input),
+                expected,
+                "vector {:?}",
+                input.escape_unicode().to_string()
+            );
         }
     }
 }
