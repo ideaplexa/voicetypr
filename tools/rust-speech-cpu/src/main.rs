@@ -62,6 +62,9 @@ struct Row<'a, T> {
     affine_fixture_sha256: Option<&'static str>,
     #[cfg(feature = "affine-bench")]
     #[serde(skip_serializing_if = "Option::is_none")]
+    w7_table_sha256: Option<&'static str>,
+    #[cfg(feature = "affine-bench")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     affine_kernel: Option<&'static str>,
     #[cfg(feature = "affine-bench")]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -302,12 +305,23 @@ fn run() -> Result<()> {
     #[cfg(feature = "affine-bench")]
     let affine_fixture = env::var_os("VT_AFFINE_BENCH_WEIGHTS");
     #[cfg(feature = "affine-bench")]
-    let replay_policy = env::var("VT_V7_REPLAY").unwrap_or_else(|_| "baseline".into());
+    let replay_policy = if precision_arg == "compact-w7" {
+        "w7".into()
+    } else {
+        env::var("VT_V7_REPLAY").unwrap_or_else(|_| "baseline".into())
+    };
     #[cfg(feature = "affine-bench")]
-    let replay_pointwise = env::var_os("VT_V7_KEEP_F32_POINTWISE").is_none();
+    let replay_pointwise =
+        precision_arg == "compact-w7" || env::var_os("VT_V7_KEEP_F32_POINTWISE").is_none();
     let (precision, precision_name, expected_sha) = match precision_arg.to_str() {
         Some("f32") => (Precision::F32, "f32", F32_SHA),
         Some("rowq8") => (Precision::RowQ8, "rowq8", Q8_SHA),
+        #[cfg(feature = "affine-bench")]
+        Some("compact-w7") => (
+            Precision::RowQ8,
+            "compact-w7",
+            rust_speech_cpu::COMPACT_W7_SHA,
+        ),
         _ => return Err(ARGUMENTS),
     };
     let (frontend, frontend_name) = match frontend_arg.to_str() {
@@ -341,7 +355,22 @@ fn run() -> Result<()> {
         threads,
     };
     #[cfg(feature = "affine-bench")]
-    let (mut model, fixture_load) = if let Some(path) = affine_fixture.as_deref() {
+    let (mut model, fixture_load) = if precision_name == "compact-w7" {
+        if affine_fixture.is_some()
+            || env::var_os("VT_BENCH_LAYER17_F32").is_some()
+            || env::var_os("VT_BENCH_MATH").is_some()
+            || env::var_os("VT_V7_REPLAY").is_some()
+            || env::var_os("VT_V7_KEEP_F32_POINTWISE").is_some()
+            || env::var_os("VT_V7_WIDENED").is_some()
+            || env::var_os("VT_V7_W7_WEIGHTS").is_some()
+        {
+            return Err(ARGUMENTS);
+        }
+        (
+            Model::load_compact_w7(&bytes, options).map_err(|e| e as u32)?,
+            None,
+        )
+    } else if let Some(path) = affine_fixture.as_deref() {
         let (model, load) =
             Model::load_affine_benchmark(&bytes, options, Path::new(path)).map_err(|e| e as u32)?;
         (model, Some(load))
@@ -355,7 +384,9 @@ fn run() -> Result<()> {
             .map_err(|e| e as u32)?;
     }
     #[cfg(feature = "affine-bench")]
-    let math_policy = if let Some(mode) = env::var_os("VT_BENCH_MATH") {
+    let math_policy = if precision_name == "compact-w7" {
+        "fast-f32-avx2-fma-v1"
+    } else if let Some(mode) = env::var_os("VT_BENCH_MATH") {
         use rust_speech_cpu::MathMode;
         let (mode, label) = match mode.to_str() {
             Some("reference") => (MathMode::Reference, "libm-0.2.16-soft-selected-v1"),
@@ -377,7 +408,16 @@ fn run() -> Result<()> {
         .saturating_sub(fixture_load.unwrap_or_default()));
     let backend = format!("{:?}", model.backend());
     #[cfg(feature = "affine-bench")]
-    let affine_kernel = fixture_load.map(|_| model.affine_benchmark_kernel());
+    let affine_kernel = (fixture_load.is_some() || precision_name == "compact-w7")
+        .then(|| model.affine_benchmark_kernel());
+    #[cfg(feature = "affine-bench")]
+    let w7_table_sha256 = if precision_name == "compact-w7" {
+        Some(rust_speech_cpu::COMPACT_W7_TABLE_SHA)
+    } else if fixture_load.is_some() && replay_policy == "w7" {
+        option_env!("VT_V7_W7_SHA")
+    } else {
+        None
+    };
     let mut writer = BufWriter::new(private_output(Path::new(&output_path))?);
     for (index, clip) in clips.iter().enumerate() {
         let start = Instant::now();
@@ -399,6 +439,8 @@ fn run() -> Result<()> {
             affine_fixture_sha256: affine_fixture
                 .as_ref()
                 .map(|_| rust_speech_cpu::AFFINE_FIXTURE_SHA256),
+            #[cfg(feature = "affine-bench")]
+            w7_table_sha256,
             #[cfg(feature = "affine-bench")]
             affine_kernel,
             #[cfg(feature = "affine-bench")]

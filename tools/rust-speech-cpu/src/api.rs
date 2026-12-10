@@ -594,6 +594,50 @@ pub struct Model {
     backend: Backend,
 }
 impl Model {
+    #[cfg(feature = "affine-bench")]
+    pub fn load_compact_w7(bytes: &[u8], options: LoadOptions) -> Result<Self, Error> {
+        if !crate::math::environment_supported() {
+            return Err(Error::FloatingPoint);
+        }
+        if options.precision != Precision::RowQ8
+            || options.frontend != Frontend::GgmlPinned
+            || !matches!(options.backend, Backend::Auto | Backend::Avx2)
+            || !matches!(options.threads, 1 | 2 | 4 | 8)
+            || !(320..=MAX_SAMPLES).contains(&options.max_samples)
+        {
+            return Err(Error::Argument);
+        }
+        if bytes.len() != crate::weights::COMPACT_W7_BYTES
+            || !crate::weights::digest(bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+                .eq(crate::weights::COMPACT_W7_SHA)
+        {
+            return Err(Error::Model);
+        }
+        let backend = Backend::Avx2.resolve(options.precision)?;
+        let mut graph = parakeet::Model::load_compact_w7(
+            bytes,
+            parakeet::Options {
+                precision: parakeet::Precision::RowQ8WeightsAndActivationsExperimental,
+                backend: backend.kernel(),
+                frontend: ReferenceMode::GgmlPinned,
+                max_samples: options.max_samples as usize,
+                max_weight_bytes: bytes.len(),
+            },
+        )?;
+        graph.set_math_mode(parakeet::MathMode::Fast)?;
+        graph.set_threads(options.threads)?;
+        let tokenizer = Tokenizer::load(graph.metadata("tokenizer.model").ok_or(Error::Model)?)
+            .map_err(|_| Error::Tokenizer)?;
+        let model = Box::new(Handle::Model(Arc::new(ReadyModel { graph, tokenizer })));
+        Ok(Self {
+            owned: Owned(NonNull::from(Box::leak(model))),
+            backend,
+        })
+    }
+
     pub fn load(bytes: &[u8], options: LoadOptions) -> Result<Self, Error> {
         let opt = OptionsV2 {
             base: OptionsV1 {

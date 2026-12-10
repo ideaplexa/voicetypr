@@ -226,6 +226,10 @@ impl Model {
                 crate::weights::Error::Limit | crate::weights::Error::Allocation => Error::Limit,
                 _ => Error::Weights,
             })?;
+        Self::from_weights(weights, options)
+    }
+
+    fn from_weights(weights: Weights, options: Options) -> Result<Self, Error> {
         weights.validate_parakeet().map_err(|_| Error::Weights)?;
         if weights.has_q8()
             != (options.precision == Precision::RowQ8WeightsAndActivationsExperimental)
@@ -248,6 +252,24 @@ impl Model {
             #[cfg(feature = "affine-bench")]
             threads: 1,
         })
+    }
+
+    #[cfg(feature = "affine-bench")]
+    pub(crate) fn load_compact_w7(bytes: &[u8], options: Options) -> Result<Self, Error> {
+        if options.backend != matmul::Backend::Avx2 || !matmul::fast::available(options.backend) {
+            return Err(Error::UnsupportedBackend);
+        }
+        if options.max_samples < 320 || options.max_samples > 16_000 * 60 * 30 {
+            return Err(Error::Limit);
+        }
+        let (weights, fixture) = Weights::load_compact_w7(bytes).map_err(|error| match error {
+            crate::weights::Error::Limit | crate::weights::Error::Allocation => Error::Limit,
+            _ => Error::Weights,
+        })?;
+        let mut model = Self::from_weights(weights, options)?;
+        model.set_affine_fixture(fixture)?;
+        model.layer17_policy = true;
+        Ok(model)
     }
 
     #[cfg(feature = "affine-bench")]
@@ -427,7 +449,7 @@ impl Model {
         };
         #[cfg(feature = "affine-bench")]
         if let Some(fixture) = self.affine_fixture.as_ref().filter(|_| {
-            (matches!(tensor.data, TensorData::RowQ8(_))
+            (tensor.data.affine_projection()
                 || self
                     .affine_fixture
                     .as_ref()
@@ -523,7 +545,7 @@ impl Model {
                             Ok::<_, matmul::Error>(out)
                         })
                     }
-                    TensorData::I64(_) => return Err(Error::Weights),
+                    _ => return Err(Error::Weights),
                 }
                 .map_err(|e| match e {
                     crate::executor::RunError::Job(e) => Error::from(e),
@@ -561,7 +583,7 @@ impl Model {
                     self.options.backend,
                 )?;
             }
-            TensorData::I64(_) => return Err(Error::Weights),
+            _ => return Err(Error::Weights),
         }
         Ok(output)
     }
@@ -1205,7 +1227,7 @@ impl Model {
                 output,
                 self.options.backend,
             )?,
-            TensorData::I64(_) => return Err(Error::Weights),
+            _ => return Err(Error::Weights),
         }
         Ok(())
     }

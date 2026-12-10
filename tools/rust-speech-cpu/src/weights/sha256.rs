@@ -50,29 +50,66 @@ fn block(state: &mut [u32; 8], bytes: &[u8]) {
     }
 }
 
+const INITIAL: [u32; 8] = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+];
+
+pub(super) struct Digest {
+    state: [u32; 8],
+    tail: [u8; 64],
+    bytes: u64,
+}
+
+impl Digest {
+    pub(super) fn new() -> Self {
+        Self {
+            state: INITIAL,
+            tail: [0; 64],
+            bytes: 0,
+        }
+    }
+
+    pub(super) fn update(&mut self, mut bytes: &[u8]) {
+        let filled = self.bytes as usize % 64;
+        self.bytes = self.bytes.wrapping_add(bytes.len() as u64);
+        if filled != 0 {
+            let take = bytes.len().min(64 - filled);
+            self.tail[filled..filled + take].copy_from_slice(&bytes[..take]);
+            if filled + take < 64 {
+                return;
+            }
+            block(&mut self.state, &self.tail);
+            bytes = &bytes[take..];
+        }
+        let mut chunks = bytes.chunks_exact(64);
+        for chunk in &mut chunks {
+            block(&mut self.state, chunk);
+        }
+        self.tail[..chunks.remainder().len()].copy_from_slice(chunks.remainder());
+    }
+
+    pub(super) fn finish(mut self) -> [u8; 32] {
+        let filled = self.bytes as usize % 64;
+        let mut padded = [0u8; 128];
+        padded[..filled].copy_from_slice(&self.tail[..filled]);
+        padded[filled] = 0x80;
+        let length = if filled < 56 { 64 } else { 128 };
+        padded[length - 8..length].copy_from_slice(&self.bytes.wrapping_mul(8).to_be_bytes());
+        for chunk in padded[..length].chunks_exact(64) {
+            block(&mut self.state, chunk);
+        }
+        let mut result = [0; 32];
+        for (chunk, word) in result.chunks_exact_mut(4).zip(self.state) {
+            chunk.copy_from_slice(&word.to_be_bytes());
+        }
+        result
+    }
+}
+
 pub fn digest(bytes: &[u8]) -> [u8; 32] {
-    let mut state = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
-    let mut chunks = bytes.chunks_exact(64);
-    for chunk in &mut chunks {
-        block(&mut state, chunk);
-    }
-    let tail = chunks.remainder();
-    let mut padded = [0u8; 128];
-    padded[..tail.len()].copy_from_slice(tail);
-    padded[tail.len()] = 0x80;
-    let length = if tail.len() < 56 { 64 } else { 128 };
-    padded[length - 8..length].copy_from_slice(&(bytes.len() as u64).wrapping_mul(8).to_be_bytes());
-    for chunk in padded[..length].chunks_exact(64) {
-        block(&mut state, chunk);
-    }
-    let mut result = [0; 32];
-    for (chunk, word) in result.chunks_exact_mut(4).zip(state) {
-        chunk.copy_from_slice(&word.to_be_bytes());
-    }
-    result
+    let mut hash = Digest::new();
+    hash.update(bytes);
+    hash.finish()
 }
 
 #[cfg(test)]
@@ -98,5 +135,15 @@ mod tests {
             super::super::hex(&digest(&vec![b'a'; 1_000_000])),
             "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
         );
+    }
+
+    #[test]
+    fn streamed_sha256_crosses_multiple_partial_blocks() {
+        let data = vec![b'a'; 1_000_000];
+        let mut stream = Digest::new();
+        for chunk in data.chunks(73) {
+            stream.update(chunk);
+        }
+        assert_eq!(stream.finish(), digest(&data));
     }
 }

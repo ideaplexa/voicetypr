@@ -49,6 +49,8 @@ pub(crate) enum TensorData {
     F32(Arc<F32Weights>),
     RowQ8(Arc<Q8Weights>),
     I64(Vec<i64>),
+    #[cfg(feature = "affine-bench")]
+    PackedAffine,
 }
 pub(crate) struct Tensor {
     pub shape: Vec<usize>,
@@ -58,6 +60,21 @@ pub struct Weights {
     metadata: BTreeMap<String, Vec<u8>>,
     tensors: BTreeMap<String, Tensor>,
 }
+
+impl TensorData {
+    #[cfg(feature = "affine-bench")]
+    pub(crate) fn affine_projection(&self) -> bool {
+        matches!(self, Self::RowQ8(_) | Self::PackedAffine)
+    }
+}
+
+#[cfg(feature = "affine-bench")]
+#[path = "weights/compact.rs"]
+pub(crate) mod compact;
+#[cfg(feature = "affine-bench")]
+pub(crate) use compact::COMPACT_W7_BYTES;
+#[cfg(feature = "affine-bench")]
+pub use compact::COMPACT_W7_SHA;
 
 struct Reader<'a> {
     data: &'a [u8],
@@ -568,6 +585,11 @@ fn parse_metadata(
     if !hashes_reader.done() {
         return Err(Error::Metadata);
     }
+    validate_source_metadata(&result)?;
+    Ok((result, hashes, payload_hash))
+}
+
+fn validate_source_metadata(result: &Metadata) -> Result<(), Error> {
     for (name, hash) in [
         (
             "model_config.yaml",
@@ -602,7 +624,7 @@ fn parse_metadata(
     if !valid_hex(converter) {
         return Err(Error::Metadata);
     }
-    Ok((result, hashes, payload_hash))
+    Ok(())
 }
 
 fn valid_hex(bytes: &[u8]) -> bool {

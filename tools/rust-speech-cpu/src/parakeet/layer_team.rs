@@ -529,9 +529,12 @@ impl Team<'_> {
         let m = input.len() / k;
         let backend = self.model.options.backend;
         let mut output = Aligned::overwritten(m * n);
-        if let Some(fixture) = self.model.affine_fixture.as_ref().filter(|fixture| {
-            matches!(&tensor.data, TensorData::RowQ8(_)) || fixture.pointwise(&name)
-        }) {
+        if let Some(fixture) = self
+            .model
+            .affine_fixture
+            .as_ref()
+            .filter(|fixture| tensor.data.affine_projection() || fixture.pointwise(&name))
+        {
             let weight = fixture.weight(&name).ok_or(Error::Weights)?;
             if weight.rows() != n || weight.cols() != k {
                 return Err(Error::Weights);
@@ -589,7 +592,7 @@ impl Team<'_> {
                         })?;
                 }
             }
-            TensorData::I64(_) => return Err(Error::Weights),
+            _ => return Err(Error::Weights),
         }
         Ok(output)
     }
@@ -609,7 +612,7 @@ impl Team<'_> {
                 self.model
                     .weights
                     .tensor(&format!("{n}.weight"))
-                    .is_ok_and(|t| matches!(&t.data, TensorData::RowQ8(_)))
+                    .is_ok_and(|t| t.data.affine_projection())
             });
             if quantized {
                 let up = fixture.weight(&up_name).ok_or(Error::Weights)?;
@@ -621,8 +624,10 @@ impl Team<'_> {
                     x,
                     &up,
                     &down,
-                    fixture.activation_max(&self.prefix),
-                    fixture.k4(&self.prefix),
+                    (
+                        fixture.activation_max(&self.prefix),
+                        fixture.k4(&self.prefix),
+                    ),
                 );
             }
         }
@@ -638,8 +643,7 @@ impl Team<'_> {
         x: &mut [f32],
         up: &matmul::affine::AffineWeights,
         down: &matmul::affine::AffineWeights,
-        max_code: i32,
-        k4: bool,
+        (max_code, k4): (i32, bool),
     ) -> Result<(), Error> {
         use matmul::affine::{
             linear_affine_widened, params_from_extrema, quantize_fixed_chunk, shared_extrema,
@@ -914,8 +918,7 @@ mod exact_team_tests {
                         &mut actual,
                         &up,
                         &down,
-                        255,
-                        false,
+                        (255, false),
                     )
                     .unwrap();
                     assert!(source
@@ -932,8 +935,7 @@ mod exact_team_tests {
                     &mut invalid,
                     &up,
                     &down,
-                    255,
-                    false,
+                    (255, false),
                 )
                 .is_err());
                 assert!(invalid.iter().all(|v| v.is_nan()));

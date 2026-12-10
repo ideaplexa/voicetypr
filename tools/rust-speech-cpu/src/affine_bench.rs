@@ -96,6 +96,15 @@ fn layer_index(name: &str) -> Option<u32> {
 }
 
 impl Fixture {
+    pub(crate) fn compact_w7(weights: BTreeMap<String, Arc<AffineWeights>>) -> Arc<Self> {
+        Arc::new(Self {
+            weights,
+            a7_layers: 0,
+            reduced_range: true,
+            k4_layers: true,
+        })
+    }
+
     pub(crate) fn weight(&self, name: &str) -> Option<Arc<AffineWeights>> {
         self.weights.get(name).cloned()
     }
