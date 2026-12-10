@@ -539,7 +539,7 @@ pub(crate) fn release_all_holds_without_key_up(app_state: &AppState) -> Option<u
 /// takes its release from them, as before.
 pub(crate) fn key_ups_lost(app: &tauri::AppHandle) {
     let app_state = app.state::<AppState>();
-    if first_try_takes_lost_key_ups(&app_state, super::onboarding_try::step_in_front(app)) {
+    if first_try_owns_hold(&app_state, super::onboarding_try::step_in_front(app)) {
         return;
     }
     if let Some(take) = release_all_holds_without_key_up(&app_state) {
@@ -547,9 +547,9 @@ pub(crate) fn key_ups_lost(app: &tauri::AppHandle) {
     }
 }
 
-/// Lost key-ups are the First try's only while it is in front and the
-/// recorder holds nothing: a hold the recorder took still ends.
-fn first_try_takes_lost_key_ups(app_state: &AppState, try_in_front: bool) -> bool {
+/// A hold is the First try's only while the try is in front and the recorder
+/// holds nothing: a hold the recorder took still ends as the recorder's.
+pub(crate) fn first_try_owns_hold(app_state: &AppState, try_in_front: bool) -> bool {
     try_in_front && !app_state.ptt_key_held.load(Ordering::SeqCst)
 }
 

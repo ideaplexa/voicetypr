@@ -303,7 +303,7 @@ fn a_hold_the_recorder_took_stops_on_release_with_the_first_try_in_front() {
         ptt_route(&state, true, KeyPhase::Released),
         PttRoute::Recorder
     );
-    assert!(!first_try_takes_lost_key_ups(&state, true));
+    assert!(!first_try_owns_hold(&state, true));
 }
 
 #[test]
@@ -317,7 +317,7 @@ fn the_first_try_keeps_the_release_of_the_press_it_took() {
         ptt_route(&state, true, KeyPhase::Released),
         PttRoute::FirstTry
     );
-    assert!(first_try_takes_lost_key_ups(&state, true));
+    assert!(first_try_owns_hold(&state, true));
 }
 
 #[test]
