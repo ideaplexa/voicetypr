@@ -18,7 +18,11 @@ use tauri::{AppHandle, Manager};
 use crate::commands::audio::transcribe_audio_file_for_cli;
 use crate::parakeet::messages::{ParakeetResponse, ParakeetStreamEngine};
 use crate::parakeet::ParakeetManager;
-use crate::transcription::pause_spans::{PauseSpanConfig, PauseSpans, SpanEvent, SAMPLE_RATE};
+use crate::transcription::pause_spans::{
+    decode_input, PauseSpanConfig, PauseSpans, SpanEvent, SAMPLE_RATE,
+};
+use crate::transcription::span_result::{sample_ms, spans_result, SpanDecode};
+use crate::transcription::{TranscriptionJob, TranscriptionSource, TranscriptionTask};
 use crate::whisper::cache::TranscriberCache;
 use crate::whisper::manager::WhisperManager;
 use crate::whisper::transcriber::Transcriber;
@@ -142,31 +146,6 @@ async fn batch_text(
     )
     .await?;
     Ok(result.text)
-}
-
-/// The app's writing pass (cleanup, spoken punctuation, library rules) on the
-/// joined span text, the same pass the batch arm's text goes through.
-async fn written_text(
-    app: &AppHandle,
-    args: &StopBenchArgs,
-    raw: String,
-) -> Result<String, Box<dyn Error>> {
-    let job = crate::transcription::TranscriptionJob {
-        source: crate::transcription::TranscriptionSource::AudioFile,
-        engine: args.engine.clone(),
-        model: args.model.clone(),
-        spoken_language: Some(args.language.clone()),
-        task: crate::transcription::TranscriptionTask::from_translate_to_english(false),
-    };
-    let result = crate::writing::process_upload_transcription_at(
-        app.clone(),
-        crate::transcription::TranscriptionResult::new(&job, raw),
-        crate::commands::audio::current_recording_generation(),
-        None,
-    )
-    .await
-    .map_err(|_| "writing pass failed")?;
-    Ok(result.final_text)
 }
 
 async fn whisper_model_path(app: &AppHandle, model: &str) -> Result<PathBuf, Box<dyn Error>> {
@@ -501,11 +480,13 @@ struct SpanJob {
     silent_from: Option<usize>,
 }
 
+type SpanAttempt = (usize, usize, Result<SpanDecode, String>);
+
 #[derive(Default)]
 struct SpanState {
     committed_start: usize,
-    committed: Vec<(usize, usize, String)>,
-    results: HashMap<usize, (usize, usize, Result<String, String>)>,
+    committed: Vec<(usize, usize, SpanDecode)>,
+    results: HashMap<usize, SpanAttempt>,
     final_id: Option<usize>,
     decode_ms: u64,
     decodes: usize,
@@ -554,7 +535,7 @@ fn spawn_span_worker(
                 let prompt = state
                     .committed
                     .iter()
-                    .map(|(_, _, text)| text.as_str())
+                    .map(|(_, _, span)| span.text.trim())
                     .filter(|text| !text.is_empty())
                     .collect::<Vec<_>>()
                     .join(" ");
@@ -569,7 +550,7 @@ fn spawn_span_worker(
                     state.skipped += 1;
                     state
                         .results
-                        .insert(job.id, (start, job.end, Ok(String::new())));
+                        .insert(job.id, (start, job.end, Ok(SpanDecode::default())));
                 }
                 done.notify_waiters();
                 continue;
@@ -579,12 +560,14 @@ fn spawn_span_worker(
                     state.skipped += 1;
                     let is_final = state.final_id == Some(job.id);
                     if !is_final && job.forced {
-                        state.committed.push((start, job.end, String::new()));
+                        state
+                            .committed
+                            .push((start, job.end, SpanDecode::default()));
                         state.committed_start = job.end;
                     }
                     state
                         .results
-                        .insert(job.id, (start, job.end, Ok(String::new())));
+                        .insert(job.id, (start, job.end, Ok(SpanDecode::default())));
                 }
                 done.notify_waiters();
                 continue;
@@ -612,14 +595,13 @@ fn spawn_span_worker(
             if let Ok(mut state) = state.lock() {
                 state.decode_ms += ms(started.elapsed());
                 state.decodes += 1;
-                if let Ok(text) = &text {
+                if let Ok(decoded) = &text {
                     let is_final = state.final_id == Some(job.id);
                     if !is_final
-                        && (job.forced || (job.end - start >= min_commit && ends_sentence(text)))
+                        && (job.forced
+                            || (job.end - start >= min_commit && ends_sentence(&decoded.text)))
                     {
-                        state
-                            .committed
-                            .push((start, job.end, text.trim().to_string()));
+                        state.committed.push((start, job.end, decoded.clone()));
                         state.committed_start = job.end;
                     }
                 }
@@ -639,7 +621,7 @@ async fn decode_span(
     samples: &[f32],
     whisper: Option<PathBuf>,
     previous: &str,
-) -> Result<String, String> {
+) -> Result<SpanDecode, String> {
     let spec = hound::WavSpec {
         channels: 1,
         sample_rate: SAMPLE_RATE as u32,
@@ -647,8 +629,7 @@ async fn decode_span(
         sample_format: hound::SampleFormat::Int,
     };
     let mut writer = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
-    let padding = (SAMPLE_RATE / 2).saturating_sub(samples.len());
-    for sample in samples.iter().chain(std::iter::repeat_n(&0.0, padding)) {
+    for sample in decode_input(samples) {
         writer
             .write_sample((sample * 32767.0).clamp(-32768.0, 32767.0) as i16)
             .map_err(|e| e.to_string())?;
@@ -675,7 +656,10 @@ async fn decode_span(
             || false,
         )
         .await
-        .map(|output| output.raw_text);
+        .map(|output| SpanDecode {
+            text: output.raw_text,
+            segments: output.segments,
+        });
     }
     match app
         .state::<ParakeetManager>()
@@ -689,7 +673,12 @@ async fn decode_span(
         )
         .await
     {
-        Ok(ParakeetResponse::Transcription { text, .. }) => Ok(text),
+        Ok(ParakeetResponse::Transcription { text, segments, .. }) => Ok(SpanDecode {
+            text,
+            segments: crate::transcription::engines::parakeet_segments_to_transcription_segments(
+                segments,
+            ),
+        }),
         Ok(_) => Err("unexpected Parakeet response".into()),
         Err(error) => Err(error.to_string()),
     }
@@ -799,34 +788,52 @@ async fn run_spans(
         }
         notified.await;
     }
-    let (raw, span_log, decodes, skipped, decode_ms) = {
+    let (result, span_log, decodes, skipped, decode_ms) = {
         let state = worker.state.lock().map_err(|_| "poisoned")?;
         let (final_start, final_end, final_result) = &state.results[&final_id];
-        let final_text = final_result
+        let final_span = final_result
             .as_ref()
             .map_err(|error| format!("span decode failed: {error}"))?;
-        let mut parts: Vec<String> = state.committed.iter().map(|(_, _, t)| t.clone()).collect();
-        let mut span_log: Vec<serde_json::Value> = state
+        let spans = state
             .committed
             .iter()
-            .map(|(s, e, t)| json!({"start_ms": s * 1000 / SAMPLE_RATE, "end_ms": e * 1000 / SAMPLE_RATE, "text": t}))
-            .collect();
+            .map(|(start, end, decoded)| (*start, *end, decoded));
         let final_is_committed = state
             .committed
             .last()
             .is_some_and(|(_, e, _)| e == final_end && *final_start < *final_end);
-        if !final_is_committed {
-            parts.push(final_text.trim().to_string());
-            span_log.push(json!({"start_ms": final_start * 1000 / SAMPLE_RATE, "end_ms": final_end * 1000 / SAMPLE_RATE, "text": final_text, "final": true}));
+        let tail = (!final_is_committed).then_some((*final_start, *final_end, final_span));
+        let job = TranscriptionJob {
+            source: TranscriptionSource::AudioFile,
+            engine: args.engine.clone(),
+            model: args.model.clone(),
+            spoken_language: Some(args.language.clone()),
+            task: TranscriptionTask::Transcribe,
+        };
+        let result = spans_result(&job, samples.len(), spans.clone().chain(tail));
+        let mut span_log: Vec<_> = spans.map(|(start, end, decoded)| {
+            json!({"start_ms": sample_ms(start), "end_ms": sample_ms(end), "text": decoded.text.trim()})
+        }).collect();
+        if let Some((start, end, decoded)) = tail {
+            span_log.push(json!({"start_ms": sample_ms(start), "end_ms": sample_ms(end), "text": decoded.text, "final": true}));
         }
-        let raw = parts
-            .into_iter()
-            .filter(|p| !p.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
-        (raw, span_log, state.decodes, state.skipped, state.decode_ms)
+        (
+            result,
+            span_log,
+            state.decodes,
+            state.skipped,
+            state.decode_ms,
+        )
     };
-    let text = written_text(app, args, raw).await?;
+    let text = crate::writing::process_upload_transcription_at(
+        app.clone(),
+        result,
+        crate::commands::audio::current_recording_generation(),
+        None,
+    )
+    .await
+    .map_err(|_| "writing pass failed")?
+    .final_text;
     let after_end_ms = ms(Instant::now().saturating_duration_since(end));
     Ok(json!({
         "after_end_ms": after_end_ms,

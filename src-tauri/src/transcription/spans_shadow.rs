@@ -40,7 +40,9 @@ use crate::audio::vad_shadow;
 use crate::parakeet::manager::ParakeetManager;
 use crate::parakeet::messages::ParakeetVocabularyTerm;
 use crate::transcription::engine_priority::{EngineTurn, EngineUse, ENGINE};
-use crate::transcription::pause_spans::{PauseSpanConfig, PauseSpans, SpanEvent, SAMPLE_RATE};
+use crate::transcription::pause_spans::{
+    decode_input, PauseSpanConfig, PauseSpans, SpanEvent, SAMPLE_RATE,
+};
 use crate::whisper::cache::TranscriberCache;
 use crate::whisper::manager::WhisperManager;
 use crate::whisper::transcriber::Transcriber;
@@ -59,8 +61,6 @@ const FINAL_WAIT: Duration = Duration::from_secs(120);
 /// How long the tail waits for delivery, then for the engine.
 const ENGINE_WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(50);
-/// The transcriber rejects shorter audio; shorter spans are padded with silence.
-const MIN_DECODE_SAMPLES: usize = SAMPLE_RATE / 2;
 const SCRATCH_DIR: &str = "spans-shadow";
 /// A replayed take is fed to the cutter in pieces of this many samples (20 ms).
 const REPLAY_CHUNK: usize = SAMPLE_RATE / 50;
@@ -883,12 +883,7 @@ fn span_wav(scratch: &Path, samples: &[f32]) -> Option<PathBuf> {
         sample_format: hound::SampleFormat::Int,
     };
     let mut writer = hound::WavWriter::create(file.path(), spec).ok()?;
-    let padding = MIN_DECODE_SAMPLES.saturating_sub(samples.len());
-    for sample in samples
-        .iter()
-        .copied()
-        .chain(std::iter::repeat_n(0.0, padding))
-    {
+    for sample in decode_input(samples) {
         writer
             .write_sample((sample * 32767.0).clamp(-32768.0, 32767.0) as i16)
             .ok()?;
