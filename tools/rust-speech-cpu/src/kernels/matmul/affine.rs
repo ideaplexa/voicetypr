@@ -1078,6 +1078,75 @@ mod exact_probe {
     }
 
     #[test]
+    fn column_ranges_match_full_width_bits_and_reject_bad_ranges() {
+        let backends: &[Backend] = if uses_avx2(Backend::Avx2) {
+            &[Backend::Scalar, Backend::Avx2]
+        } else {
+            &[Backend::Scalar]
+        };
+        for &backend in backends {
+            for k4 in [false, true] {
+                if k4 && backend == Backend::Scalar {
+                    continue;
+                }
+                let (midpoint, max_code) = if k4 { (64u8, 255) } else { (128, 255) };
+                let (m, k, n) = (13, 64, 41);
+                let weights: Vec<u8> = (0..n * k).map(|i| (i * 37 % 127) as u8).collect();
+                let zp: Vec<u8> = (0..n).map(|i| (11 * i % 61) as u8).collect();
+                let scales: Vec<f32> = (0..n).map(|i| 0.003 + i as f32 * 1e-4).collect();
+                let bias: Vec<f32> = (0..n).map(|i| i as f32 * 0.25 - 4.0).collect();
+                let x: Vec<f32> = (0..m * k)
+                    .map(|i| ((i * 29 % 113) as f32 - 40.0) / 7.0)
+                    .collect();
+                let a = AffineActivations::quantize_range(&x, m, k, false, backend, max_code, k4)
+                    .unwrap();
+                let w = AffineWeights::pack_range(&weights, &scales, &zp, k, midpoint, k4).unwrap();
+                let mut full = vec![0.0; 6 * n];
+                linear_affine_widened(&a, &w, 6..12, Some(&bias), &mut full, backend).unwrap();
+                for cols in [0..16, 16..32, 16..n, 32..n, 0..n] {
+                    let mut part = vec![0.0; 6 * cols.len()];
+                    linear_affine_columns(
+                        &a,
+                        &w,
+                        6..12,
+                        cols.clone(),
+                        Some(&bias),
+                        &mut part,
+                        backend,
+                    )
+                    .unwrap();
+                    for (row, values) in part.chunks_exact(cols.len()).enumerate() {
+                        let expected = &full[row * n + cols.start..row * n + cols.end];
+                        assert!(values
+                            .iter()
+                            .zip(expected)
+                            .all(|(a, b)| a.to_bits() == b.to_bits()));
+                    }
+                }
+                for cols in [0..0, 8..16, 0..20, 16..n + 16] {
+                    let mut part = vec![0.0; 6 * cols.len()];
+                    assert!(matches!(
+                        linear_affine_columns(&a, &w, 6..12, cols, None, &mut part, backend),
+                        Err(Error::Shape)
+                    ));
+                }
+                let mut bad = bias.clone();
+                bad[n - 1] = f32::NAN;
+                assert!(linear_affine_columns(
+                    &a,
+                    &w,
+                    6..12,
+                    0..16,
+                    Some(&bad),
+                    &mut [0.0; 96],
+                    backend
+                )
+                .is_err());
+            }
+        }
+    }
+
+    #[test]
     fn parallel_chunks_keep_one_tensor_range_and_panel_layout() {
         if !uses_avx2(Backend::Avx2) {
             return;

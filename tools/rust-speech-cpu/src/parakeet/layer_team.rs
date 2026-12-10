@@ -637,7 +637,8 @@ impl Team<'_> {
                     linear_affine_columns(&q, up, 0..r.len(), c.clone(), None, tile, backend)?;
                     fast.silu_in_place(tile);
                     let range = shared_extrema(tile)?;
-                    Sink::Store(up_out).write(r, c, tile)?;
+                    // SAFETY: `for_each_share` hands this call a disjoint rectangle.
+                    unsafe { Sink::Store(up_out).write(r, c, tile) }?;
                     Ok(range)
                 })
             })
@@ -650,7 +651,8 @@ impl Team<'_> {
                 let q = quantize_fixed_chunk(input, hidden, hidden_params, max_code, k4)?;
                 with_tile(r.len() * c.len(), |tile| {
                     linear_affine_columns(&q, down, 0..r.len(), c.clone(), None, tile, backend)?;
-                    Sink::Add(down_out, 0.5).write(r, c, tile)?;
+                    // SAFETY: `for_each_share` hands this call a disjoint rectangle.
+                    unsafe { Sink::Add(down_out, 0.5).write(r, c, tile) }?;
                     Ok((0.0, 0.0))
                 })
             })
@@ -919,7 +921,8 @@ impl Team<'_> {
                             tile,
                             BACKEND,
                         )?;
-                        sink.write(rows.clone(), cols.clone(), tile)?;
+                        // SAFETY: `for_each_share` hands this call a disjoint rectangle.
+                        unsafe { sink.write(rows.clone(), cols.clone(), tile) }?;
                     }
                     Ok((0.0, 0.0))
                 })
@@ -1019,18 +1022,20 @@ impl Sink<'_> {
         out.rows() == rows && out.cols() == cols
     }
 
-    fn write(
+    /// # Safety
+    /// No other thread may write the (rows, cols) rectangle during the call;
+    /// `for_each_share` hands each caller a disjoint one.
+    unsafe fn write(
         &self,
         rows: std::ops::Range<usize>,
         cols: std::ops::Range<usize>,
         tile: &[f32],
     ) -> Result<(), Error> {
         let width = cols.len();
-        if tile.len() != rows.len() * width {
+        if width == 0 || tile.len() != rows.len() * width {
             return Err(Error::Shape);
         }
         for (row, values) in rows.zip(tile.chunks_exact(width)) {
-            // SAFETY: `for_each_share` hands each caller a disjoint (rows, cols) rectangle.
             unsafe {
                 self.shared()
                     .with_segment(row, cols.clone(), |dst| match self {

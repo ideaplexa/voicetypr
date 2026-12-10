@@ -120,25 +120,25 @@ mod tests {
                 .unwrap();
             for rows in [1, 5, 6, 7, 13, 24, 125, 126, 250] {
                 for cols in [16, 48, 512, 1024, 4096] {
-                    let mut hits = vec![0.0f32; rows * cols];
-                    let shared = Shared::new(&mut hits, cols).unwrap();
+                    let shares = std::sync::Mutex::new(Vec::new());
                     pool.install(|| {
                         for_each_share(rows, cols, |r, c| {
-                            assert!(r.start.is_multiple_of(AFFINE_TILE) && !r.is_empty());
-                            assert!(c.start.is_multiple_of(LANES) && c.end.is_multiple_of(LANES));
-                            for row in r {
-                                unsafe {
-                                    shared.with_segment(row, c.clone(), |s| {
-                                        s.iter_mut().for_each(|v| *v += 1.0)
-                                    })
-                                }
-                                .unwrap();
-                            }
+                            shares.lock().unwrap().push((r, c));
                             Ok((0.0, 0.0))
                         })
                     })
                     .unwrap();
-                    assert!(hits.iter().all(|&h| h == 1.0), "{workers} {rows} {cols}");
+                    let mut hits = vec![0u8; rows * cols];
+                    for (r, c) in shares.into_inner().unwrap() {
+                        assert!(r.start.is_multiple_of(AFFINE_TILE) && !r.is_empty());
+                        assert!(c.start.is_multiple_of(LANES) && c.end.is_multiple_of(LANES));
+                        for row in r {
+                            for cell in &mut hits[row * cols + c.start..row * cols + c.end] {
+                                *cell += 1;
+                            }
+                        }
+                    }
+                    assert!(hits.iter().all(|&h| h == 1), "{workers} {rows} {cols}");
                 }
             }
         }
