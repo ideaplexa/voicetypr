@@ -289,19 +289,26 @@ fn lifecycle() -> std::sync::MutexGuard<'static, ()> {
 fn a_new_take_captures_only_after_a_return_gives_focus_back() {
     let _lifecycle = lifecycle();
     let gate = Gate::close();
+    let (waiting, entered) = std::sync::mpsc::channel();
     let capture = std::thread::spawn(|| {
-        let started = Instant::now();
-        let (_, window) = capture_within(Duration::from_secs(2), || Some(started.elapsed()));
-        window
+        let mut waiting = Some(waiting);
+        read_after_return_wait(
+            Duration::from_secs(30),
+            || (),
+            || {
+                if let Some(waiting) = waiting.take() {
+                    let _ = waiting.send(());
+                }
+            },
+        )
     });
-    std::thread::sleep(Duration::from_millis(150));
+    entered.recv_timeout(Duration::from_secs(10)).unwrap();
     drop(gate);
-    let read_at = capture.join().unwrap().expect("read once the return ended");
-    assert!(read_at >= Duration::from_millis(100), "{read_at:?}");
+    assert_eq!(capture.join().unwrap(), Some(()));
 
     // A return that outlasts the wait leaves nothing captured, never its field.
     let gate = Gate::close();
-    let (field, window) = capture_within(Duration::from_millis(50), || Some(()));
+    let (field, window) = capture_within::<()>(Duration::ZERO, || panic!("read during a return"));
     assert!(field.is_none() && window.is_none());
     drop(gate);
 }
@@ -310,13 +317,19 @@ fn a_new_take_captures_only_after_a_return_gives_focus_back() {
 /// was still queued, and the paste landed in the window the user was in.
 #[test]
 fn after_a_posted_paste_focus_stays_on_the_field_before_it_goes_back() {
-    let given_back_after = |posted| {
-        let started = Instant::now();
-        let mut at = None;
-        after_paste(posted, || at = Some(started.elapsed()));
-        at.expect("focus goes back")
+    let given_back_after = |posted, expected_wait| {
+        let waited = std::cell::Cell::new(None);
+        let mut returned = false;
+        after_paste(
+            posted,
+            |duration| waited.set(Some(duration)),
+            || {
+                assert_eq!(waited.get(), expected_wait);
+                returned = true;
+            },
+        );
+        assert!(returned);
     };
-    assert!(given_back_after(true) >= PASTE_LANDS);
-    // Nothing was sent: nothing can follow focus, so it goes back at once.
-    assert!(given_back_after(false) < PASTE_LANDS);
+    given_back_after(true, Some(PASTE_LANDS));
+    given_back_after(false, None);
 }

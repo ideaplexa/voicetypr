@@ -631,6 +631,7 @@ pub(crate) async fn first_try_with<R: tauri::Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai::runtime_tests::with_frozen_clock;
     use crate::commands::license::CachedLicense;
     use crate::license::LicenseStatus;
     use wiremock::matchers::{body_json, method, path};
@@ -894,29 +895,38 @@ mod tests {
     async fn a_first_try_that_ends_while_its_request_is_out_gets_nothing_back() {
         let server = MockServer::start().await;
         offer_first_try(&server).await;
-        Mock::given(method("POST"))
+        let request_seen = Mock::given(method("POST"))
             .and(path("/polish/onboarding"))
-            .respond_with(cleaned_reply().set_delay(Duration::from_secs(5)))
-            .mount(&server)
+            .respond_with(cleaned_reply().set_delay(Duration::from_secs(60)))
+            .expect(1)
+            .mount_as_scoped(&server)
             .await;
         let dir = tempfile::tempdir().unwrap();
         let app = mock_app(dir.path());
         licence(&app, ready(LicenseState::None)).await;
-        let started = Instant::now();
-        let cleaned = first_try_with(
-            app.handle(),
-            &reqwest::Client::new(),
-            &server.uri(),
-            identity(false),
-            HEARD,
-            || started.elapsed() < Duration::from_millis(200),
-        )
+        let current = std::cell::Cell::new(true);
+        let client = reqwest::Client::new();
+        let base_url = server.uri();
+        with_frozen_clock(async {
+            let run = first_try_with(
+                app.handle(),
+                &client,
+                &base_url,
+                identity(false),
+                HEARD,
+                || current.get(),
+            );
+            tokio::pin!(run);
+            tokio::select! {
+                biased;
+                result = &mut run => panic!("first try finished before sending: {result:?}"),
+                () = request_seen.wait_until_satisfied() => {}
+            }
+            current.set(false);
+            tokio::time::advance(Duration::from_millis(26)).await;
+            assert_eq!(run.await, None);
+        })
         .await;
-        assert_eq!(cleaned, None);
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "the request is dropped when the try ends"
-        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! The running app's side of `voicetypr dictate`: the same toggle route as the
 //! tray and the in-app shortcut, the same licence gate inside `start_recording`.
-use super::{accepted_line, parse_forwarded, reply_line, DictateAction, Forwarded, Reply};
+use super::{accepted_line, parse_forwarded, reply_line, DictateAction, Forwarded, Reply, Request};
 use crate::commands::recording_runtime::RecordingRuntime;
 use crate::outcome::{Ignored, MicFailure, Outcome, Refusal, StartFailure};
 use crate::recording::{start_source::StartSource, toggle::ToggleRoute};
@@ -26,26 +26,28 @@ pub(crate) fn handle_second_instance<R: RecordingRuntime>(
         Forwarded::Dictate(request) => request,
     };
     let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        // Connect before acting: a CLI that already gave up has closed its port,
-        // and its request must not start or stop anything now.
-        let Some(mut stream) = accept_request(request.port, &request.token).await else {
-            log::info!("dictate CLI: requester gone; nothing done");
-            return;
-        };
-        let reply = run(&app, request.action).await;
-        log::info!(
-            "dictate CLI: {} -> {}",
-            request.action.as_str(),
-            reply.code()
-        );
-        let line = reply_line(&request.token, reply);
-        if let Err(error) = stream.write_all(line.as_bytes()).await {
-            log::warn!("dictate CLI: reply not delivered ({})", error.kind());
-        }
-        let _ = stream.shutdown().await;
-    });
+    tauri::async_runtime::spawn(async move { serve_request(&app, request).await });
     true
+}
+
+pub(super) async fn serve_request<R: RecordingRuntime>(app: &AppHandle<R>, request: Request) {
+    // Connect before acting: a CLI that already gave up has closed its port,
+    // and its request must not start or stop anything now.
+    let Some(mut stream) = accept_request(request.port, &request.token).await else {
+        log::info!("dictate CLI: requester gone; nothing done");
+        return;
+    };
+    let reply = run(app, request.action).await;
+    log::info!(
+        "dictate CLI: {} -> {}",
+        request.action.as_str(),
+        reply.code()
+    );
+    let line = reply_line(&request.token, reply);
+    if let Err(error) = stream.write_all(line.as_bytes()).await {
+        log::warn!("dictate CLI: reply not delivered ({})", error.kind());
+    }
+    let _ = stream.shutdown().await;
 }
 
 async fn accept_request(port: u16, token: &str) -> Option<tokio::net::TcpStream> {

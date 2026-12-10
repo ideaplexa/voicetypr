@@ -177,17 +177,18 @@ fn blocked_exit_io_releases_store_and_cannot_extend_the_exit_wait() {
     let (store, _, path) = retained(data.path());
     let worker_store = store;
     let (release, blocked) = std::sync::mpsc::channel();
+    let (ready, entered) = std::sync::mpsc::channel();
     let (done, finished) = std::sync::mpsc::channel();
-    let start = Instant::now();
     assert!(!run_exit_work(Duration::from_millis(20), move |deadline| {
         let mut owned = take_for_exit(worker_store);
         assert!(!claim_terminal(&owned.clips[0].terminal));
+        ready.send(()).unwrap();
         blocked.recv_timeout(Duration::from_secs(5)).unwrap();
         owned.preserve_on_exit_until(deadline);
         owned.clear();
         done.send(()).unwrap();
     }));
-    assert!(start.elapsed() < Duration::from_secs(1));
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(store.try_lock().is_ok());
     release.send(()).unwrap();
     finished.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -233,12 +234,15 @@ fn blocked_store_lock_cannot_extend_the_exit_wait() {
     let held = store.lock().unwrap();
     let worker_store = store;
     let (done, finished) = std::sync::mpsc::channel();
-    let start = Instant::now();
-    assert!(!run_exit_work(Duration::from_millis(20), move |_| {
-        drop(take_for_exit(worker_store));
-        done.send(()).unwrap();
-    }));
-    assert!(start.elapsed() < Duration::from_secs(1));
+    let (returned, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let completed = run_exit_work(Duration::from_millis(20), move |_| {
+            drop(take_for_exit(worker_store));
+            let _ = done.send(());
+        });
+        let _ = returned.send(completed);
+    });
+    assert!(!result.recv_timeout(Duration::from_secs(5)).unwrap());
     drop(held);
     finished.recv_timeout(Duration::from_secs(5)).unwrap();
 }

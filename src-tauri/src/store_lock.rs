@@ -53,7 +53,7 @@ fn try_lock(file: &std::fs::File) -> Result<bool, String> {
 /// runtime. `busy` is the error when another process holds it longer.
 pub async fn acquire(store: &Path, wait: Duration, busy: &str) -> Result<FileLock, String> {
     let file = open(store)?;
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     while !try_lock(&file)? {
         if started.elapsed() >= wait {
             return Err(busy.to_string());

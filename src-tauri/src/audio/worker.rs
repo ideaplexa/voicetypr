@@ -49,35 +49,35 @@ impl<T> Worker<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     #[test]
     fn early_result_returns_before_the_worker_exits() {
-        let worker = spawn_worker(|tx| {
+        let (release, held) = mpsc::channel::<()>();
+        let worker = spawn_worker(move |tx| {
             let _ = tx.send(1);
-            thread::sleep(Duration::from_millis(500));
-            1
+            let _ = held.recv_timeout(Duration::from_secs(30));
+            2
         });
-        let started = Instant::now();
         assert_eq!(
-            worker.join_within(Duration::from_secs(2)).unwrap().unwrap(),
+            worker
+                .join_within(Duration::from_secs(10))
+                .unwrap()
+                .unwrap(),
             1
         );
-        assert!(started.elapsed() < Duration::from_millis(250));
+        release.send(()).unwrap();
     }
 
     #[test]
     fn worker_exit_wakes_the_joiner_without_a_send() {
-        let worker = spawn_worker(|_| {
-            thread::sleep(Duration::from_millis(20));
-            7
-        });
-        let started = Instant::now();
+        let worker = spawn_worker(|_| 7);
         assert_eq!(
-            worker.join_within(Duration::from_secs(2)).unwrap().unwrap(),
+            worker
+                .join_within(Duration::from_secs(10))
+                .unwrap()
+                .unwrap(),
             7
         );
-        assert!(started.elapsed() < Duration::from_millis(250));
     }
 
     #[test]

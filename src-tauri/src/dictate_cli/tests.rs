@@ -177,12 +177,17 @@ fn exit_code_is_zero_only_when_something_changed() {
 
 #[test]
 fn no_running_app_is_reported_at_once_and_never_waited_on() {
-    let started = Instant::now();
-    let reply = request(DictateAction::Toggle, Duration::from_secs(10), |_| {
-        Err(ForwardError::NotRunning)
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let reply = request(DictateAction::Toggle, Duration::from_secs(30), |_| {
+            Err(ForwardError::NotRunning)
+        });
+        let _ = send.send(reply);
     });
-    assert_eq!(reply, Reply::NotRunning);
-    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(
+        receive.recv_timeout(Duration::from_secs(5)).unwrap(),
+        Reply::NotRunning
+    );
 }
 
 #[test]
@@ -269,18 +274,24 @@ fn a_slow_local_connection_cannot_hold_the_answer_back() {
 #[test]
 fn an_app_that_takes_the_request_but_never_answers_ends_as_no_answer() {
     use std::io::Write;
+    let mut unanswered = None;
     let reply = request(
         DictateAction::Toggle,
         Duration::from_millis(500),
-        answered_by(|req| {
+        |forwarded| {
+            let Forwarded::Dictate(req) = parse_forwarded(forwarded) else {
+                panic!("the CLI must forward a well-formed request");
+            };
             let mut stream = connect(req.port);
             stream
                 .write_all(accepted_line(&req.token).as_bytes())
                 .unwrap();
-            std::thread::sleep(Duration::from_secs(2));
-        }),
+            unanswered = Some(stream);
+            Ok(())
+        },
     );
     assert_eq!(reply, Reply::NoAnswer);
+    drop(unanswered);
 }
 
 #[cfg(target_os = "macos")]
@@ -535,8 +546,8 @@ fn a_forwarded_request_reaches_the_app_and_its_answer_reaches_the_cli() {
     assert_eq!(reply, Reply::StillFinishing);
 }
 
-#[test]
-fn a_request_the_cli_gave_up_on_does_nothing() {
+#[tokio::test]
+async fn a_request_the_cli_gave_up_on_does_nothing() {
     let (_dir, app) = mock_app();
     let handle = app.handle().clone();
     let state = app.state::<AppState>();
@@ -552,11 +563,12 @@ fn a_request_the_cli_gave_up_on_does_nothing() {
     let gone = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = gone.local_addr().unwrap().port();
     drop(gone);
-    assert!(handle_second_instance(
-        &handle,
-        &forwarded_args(DictateAction::Stop, port, TOKEN)
-    ));
-    std::thread::sleep(Duration::from_millis(500));
+    let Forwarded::Dictate(request) =
+        parse_forwarded(&forwarded_args(DictateAction::Stop, port, TOKEN))
+    else {
+        panic!("expected a forwarded stop request");
+    };
+    super::app::serve_request(&handle, request).await;
     // A late stop would have cancelled the start that is still validating.
     assert!(state.pending_start.cancel(), "the late request acted");
     drop(pending);

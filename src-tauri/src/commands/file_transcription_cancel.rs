@@ -289,38 +289,52 @@ mod tests {
         }
     }
 
-    fn cancel_soon(token: &CancellationToken) {
-        let token = token.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            token.cancel();
-        });
-    }
-
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn cancel_stops_a_running_polish_within_a_second_and_keeps_nothing() {
         let token = CancellationToken::new();
         let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        cancel_soon(&token);
-
-        let started = std::time::Instant::now();
-        let result = writing_until_cancelled(Some(&token), gated_polish(stopped.clone())).await;
+        let writing = writing_until_cancelled(Some(&token), gated_polish(stopped.clone()));
+        tokio::pin!(writing);
+        assert!(futures_util::poll!(&mut writing).is_pending());
+        token.cancel();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(1), writing)
+            .await
+            .expect("cancel did not stop writing");
 
         assert_eq!(result, Err(Cancelled));
         assert!(stopped.load(std::sync::atomic::Ordering::SeqCst));
-        assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_polish_that_ignores_cancel_is_dropped_after_its_grace() {
         let token = CancellationToken::new();
-        cancel_soon(&token);
+        let (held, mut dropped) = tokio::sync::oneshot::channel::<()>();
+        let writing = writing_until_cancelled(Some(&token), async {
+            let _held = held;
+            std::future::pending::<()>().await;
+        });
+        tokio::pin!(writing);
+        assert!(futures_util::poll!(&mut writing).is_pending());
+        token.cancel();
+        tokio::time::advance(std::time::Duration::from_millis(60)).await;
+        assert!(futures_util::poll!(&mut writing).is_pending());
 
-        let started = std::time::Instant::now();
-        let result = writing_until_cancelled(Some(&token), std::future::pending::<()>()).await;
+        let margin = std::time::Duration::from_millis(10);
+        tokio::time::advance(POLISH_STOP_GRACE - margin).await;
+        assert!(futures_util::poll!(&mut writing).is_pending());
+        assert_eq!(
+            dropped.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        );
 
+        let result = tokio::time::timeout(margin * 2, writing)
+            .await
+            .expect("writing outlasted the cancellation grace");
         assert_eq!(result, Err(Cancelled));
-        assert!(started.elapsed() < std::time::Duration::from_millis(1500));
+        assert_eq!(
+            dropped.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        );
     }
 
     #[tokio::test]
@@ -336,9 +350,12 @@ mod tests {
     #[tokio::test]
     async fn dictation_polish_still_runs_after_a_cancelled_file_job() {
         let token = CancellationToken::new();
-        cancel_soon(&token);
         let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let _ = writing_until_cancelled(Some(&token), gated_polish(stopped)).await;
+        let writing = writing_until_cancelled(Some(&token), gated_polish(stopped));
+        tokio::pin!(writing);
+        assert!(futures_util::poll!(&mut writing).is_pending());
+        token.cancel();
+        assert_eq!(writing.await, Err(Cancelled));
 
         crate::commands::ai_lifecycle::begin_recording(41);
         let dictation = crate::commands::ai_lifecycle::recording_polish(41, async {
