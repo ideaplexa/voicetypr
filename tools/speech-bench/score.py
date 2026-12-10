@@ -1,0 +1,192 @@
+"""Scores a speech-bench rows file into one aggregate JSON on stdout.
+
+Run on the host that holds the rows, standard library only:
+    python3 -I score.py rows.jsonl [--min-accepted 0.9] [--bootstrap 10000] [--seed 4301645]
+
+Exit 0 prints the aggregate (verdict SCORED or UNACCEPTED). Any integrity
+failure exits with a short code and prints nothing else. The output holds no
+clip ids, digests, text or paths, so it is the only file that may be shared.
+"""
+import argparse
+import hashlib
+import json
+import math
+import random
+import statistics
+import sys
+
+SCHEMA = 'speech-bench/rows/v1'
+
+
+class Invalid(Exception):
+    pass
+
+
+def check(condition, code):
+    if not condition:
+        raise Invalid(code)
+
+
+def load(path):
+    with open(path, 'rb') as f:
+        raw = f.read()
+    check(raw.endswith(b'\n'), 'TRUNCATED')
+    lines = raw[:-1].split(b'\n')
+    check(len(lines) >= 4, 'TRUNCATED')
+    rows = [json.loads(line) for line in lines]
+    footer = rows[-1]
+    body = raw[:len(raw) - len(lines[-1]) - 1]
+    check(footer.get('kind') == 'end', 'NO_FOOTER')
+    check(footer['sha256_before'] == hashlib.sha256(body).hexdigest(), 'FOOTER_HASH')
+    check(footer['lines_before'] == len(rows) - 1, 'FOOTER_LINES')
+    return rows[0], rows[1], rows[2:-1], footer
+
+
+def within(ns, base, tolerance):
+    return (1 - tolerance) <= ns / base <= (1 + tolerance)
+
+
+def geomean(values):
+    return math.exp(statistics.fmean(math.log(v) for v in values))
+
+
+def interval(rng, items, statistic, rounds):
+    n = len(items)
+    samples = sorted(statistic([items[rng.randrange(n)] for _ in range(n)]) for _ in range(rounds))
+    return [samples[int(0.025 * rounds)], samples[min(rounds - 1, int(0.975 * rounds))]]
+
+
+def score(path, min_accepted, rounds, seed):
+    header, warmup, pairs, footer = load(path)
+    check(header.get('kind') == 'run' and header.get('schema') == SCHEMA, 'HEADER')
+    check(warmup.get('kind') == 'warmup' and warmup['rounds'] == header['plan']['warmup'] >= 1, 'WARMUP')
+    clips, repeats = header['corpus']['clips'], header['plan']['repeats']
+    check(footer['pairs'] == len(pairs) == clips * repeats, 'PAIR_COUNT')
+    base, tolerance = header['calibration']['baseline_median_ns'], header['calibration']['tolerance']
+    check(base > 0 and 0 < tolerance < 0.5, 'CALIBRATION_HEADER')
+
+    per_clip = {}
+    previous_after = None
+    for k, row in enumerate(pairs):
+        check(row.get('kind') == 'pair' and row['pair'] == k, 'PAIR_ORDER')
+        check(row['repeat'] == k // clips and row['clip'] == k % clips, 'SCHEDULE')
+        check(row['own_first'] == ((row['clip'] + row['repeat']) % 2 == 0), 'ARM_ORDER')
+        cal = row['calibration_ns']
+        check(len(cal) == 3 and all(isinstance(c, int) and c > 0 for c in cal), 'CALIBRATION_VALUES')
+        check(previous_after is None or cal[0] == previous_after, 'CALIBRATION_CHAIN')
+        previous_after = cal[2]
+        check(row['own']['ns'] > 0 and row['ort']['ns'] > 0 and row['samples'] > 0, 'TIME')
+        identity = (row['runtime_id'], row['samples'], row['words'], row['own']['digest'], row['ort']['digest'],
+                    row['own']['errors'], row['ort']['errors'])
+        clip = per_clip.setdefault(row['clip'], {'identity': identity, 'accepted': []})
+        check(clip['identity'] == identity, 'STRICT_DIVERGENCE')
+        if all(within(c, base, tolerance) for c in cal):
+            clip['accepted'].append(row)
+    check(len(per_clip) == clips, 'CLIP_COUNT')
+    words = sum(c['identity'][2] for c in per_clip.values())
+    check(words == header['corpus']['words'] and words > 0, 'WORD_COUNT')
+
+    accepted = sum(len(c['accepted']) for c in per_clip.values())
+    uncovered = sum(1 for c in per_clip.values() if not c['accepted'])
+    all_cal = [c for row in pairs for c in row['calibration_ns'][1:]] + [pairs[0]['calibration_ns'][0]]
+    rng = random.Random(seed)
+
+    quality_rows = [(c['identity'][2], c['identity'][5], c['identity'][6]) for c in per_clip.values()]
+    own_errors = sum(r[1] for r in quality_rows)
+    ort_errors = sum(r[2] for r in quality_rows)
+    deltas = [r[1] - r[2] for r in quality_rows]
+
+    def wer_delta_pp(items):
+        w = sum(i[0] for i in items)
+        return 100.0 * (sum(i[1] for i in items) - sum(i[2] for i in items)) / w if w else 0.0
+
+    result = {
+        'schema': 'speech-bench/score/v1',
+        'rows_sha256': hashlib.sha256(open(path, 'rb').read()).hexdigest(),
+        'target': header['target'], 'host': header.get('host'), 'threads': header['threads'],
+        'plan': header['plan'], 'corpus': {k: header['corpus'].get(k) for k in
+                                           ('manifest_sha256', 'references_sha256', 'clips', 'words', 'audio_seconds')},
+        'ort': header['ort'], 'own': header['own'], 'load_ms': header.get('load_ms'),
+        'harness': header.get('harness'),
+        'calibration': {
+            'baseline_median_ns': base, 'tolerance': tolerance,
+            'median_over_baseline': statistics.median(all_cal) / base,
+            'min_over_baseline': min(all_cal) / base, 'max_over_baseline': max(all_cal) / base,
+            'samples_within': sum(within(c, base, tolerance) for c in all_cal), 'samples': len(all_cal),
+        },
+        'pairs': {'total': len(pairs), 'accepted': accepted, 'accepted_fraction': accepted / len(pairs),
+                  'clips_without_accepted_pair': uncovered, 'min_accepted': min_accepted},
+        'quality': {
+            'words': words,
+            'own': {'errors': own_errors, 'wer_pct': 100.0 * own_errors / words},
+            'ort': {'errors': ort_errors, 'wer_pct': 100.0 * ort_errors / words},
+            'own_minus_ort_errors': own_errors - ort_errors,
+            'own_minus_ort_wer_pp_ci95': interval(rng, quality_rows, wer_delta_pp, rounds),
+            'clips_own_worse': sum(d > 0 for d in deltas), 'clips_own_better': sum(d < 0 for d in deltas),
+            'clips_own_worse_by_2_or_more': sum(d >= 2 for d in deltas), 'max_clip_excess_errors': max(deltas),
+            'strict_repeats': 'every repeat identical per arm (tokens, steps, margins, text)',
+        },
+    }
+    scored = accepted / len(pairs) >= min_accepted and uncovered == 0
+    result['verdict'] = 'SCORED' if scored else 'UNACCEPTED'
+    if not scored:
+        result['speed'] = None
+        return result
+
+    def rtf(ns, samples):
+        return ns / 1e9 / (samples / 16000.0)
+
+    clip_rows = []
+    for c in per_clip.values():
+        samples = c['identity'][1]
+        own_ns = statistics.median(r['own']['ns'] for r in c['accepted'])
+        ort_ns = statistics.median(r['ort']['ns'] for r in c['accepted'])
+        stages = [statistics.fmean(r['own']['stage_ns'][i] for r in c['accepted']) for i in range(3)]
+        clip_rows.append({'samples': samples, 'own': rtf(own_ns, samples), 'ort': rtf(ort_ns, samples),
+                          'own_ns': own_ns, 'ort_ns': ort_ns, 'stages': stages})
+    ratios = [r['ort'] / r['own'] for r in clip_rows]
+    order = {}
+    for first in (True, False):
+        values = [rr['ort']['ns'] / rr['own']['ns'] for c in per_clip.values() for rr in c['accepted']
+                  if rr['own_first'] == first]
+        order['own_first' if first else 'ort_first'] = {'pairs': len(values),
+                                                         'geomean_ort_over_own': geomean(values) if values else None}
+    audio = sum(r['samples'] for r in clip_rows) / 16000.0
+    result['speed'] = {
+        'own': {'median_rtf': statistics.median(r['own'] for r in clip_rows),
+                'aggregate_rtf': sum(r['own_ns'] for r in clip_rows) / 1e9 / audio,
+                'mean_stage_ms_per_clip': [statistics.fmean(r['stages'][i] for r in clip_rows) / 1e6 for i in range(3)]},
+        'ort': {'median_rtf': statistics.median(r['ort'] for r in clip_rows),
+                'aggregate_rtf': sum(r['ort_ns'] for r in clip_rows) / 1e9 / audio},
+        'ort_over_own_median_rtf': statistics.median(r['ort'] for r in clip_rows) /
+                                   statistics.median(r['own'] for r in clip_rows),
+        'ort_over_own_geomean': geomean(ratios),
+        'ort_over_own_geomean_ci95': interval(rng, ratios, geomean, rounds),
+        'own_faster_clips': sum(x > 1 for x in ratios), 'clips': len(ratios),
+        'order_cohorts': order,
+        'clip_time': 'median of accepted repeats per clip and arm; RTF = seconds / audio seconds',
+    }
+    return result
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('rows')
+    p.add_argument('--min-accepted', type=float, default=0.9)
+    p.add_argument('--bootstrap', type=int, default=10000)
+    p.add_argument('--seed', type=int, default=4301645)
+    a = p.parse_args()
+    if not (0 < a.min_accepted <= 1 and a.bootstrap >= 1000):
+        sys.exit('ARGUMENTS')
+    try:
+        result = score(a.rows, a.min_accepted, a.bootstrap, a.seed)
+    except Invalid as e:
+        sys.exit(str(e))
+    except Exception:
+        sys.exit('INVALID_ROWS')
+    json.dump(result, sys.stdout, indent=2, allow_nan=False)
+    sys.stdout.write('\n')
+
+
+if __name__ == '__main__':
+    main()
