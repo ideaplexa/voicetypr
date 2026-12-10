@@ -622,11 +622,13 @@ impl K4Dot {
         groups: usize,
         rows: usize,
     ) -> [[i32; TILE_N]; TILE_M] {
+        let mut out = [[0; TILE_N]; TILE_M];
         match self {
-            Self::Avx2 => x86_tile_k4(a, w, groups, rows),
-            Self::AvxVnni => avx_vnni_k4(a, w, groups, rows),
-            Self::Avx512VnniVl => avx512_vnni_vl_k4(a, w, groups, rows),
+            Self::Avx2 => return x86_tile_k4(a, w, groups, rows),
+            Self::AvxVnni => avx_vnni_k4(a, w, groups, rows, &mut out),
+            Self::Avx512VnniVl => avx512_vnni_vl_k4(a, w, groups, rows, &mut out),
         }
+        out
     }
 }
 
@@ -783,14 +785,15 @@ macro_rules! vnni_k4_tile {
             w: &[i8],
             groups: usize,
             rows: usize,
-        ) -> [[i32; TILE_N]; TILE_M] {
+            out: &mut [[i32; TILE_N]; TILE_M],
+        ) {
             match rows {
-                1 => $rows::<1>(a, w, groups),
-                2 => $rows::<2>(a, w, groups),
-                3 => $rows::<3>(a, w, groups),
-                4 => $rows::<4>(a, w, groups),
-                5 => $rows::<5>(a, w, groups),
-                6 => $rows::<6>(a, w, groups),
+                1 => $rows::<1>(a, w, groups, out),
+                2 => $rows::<2>(a, w, groups, out),
+                3 => $rows::<3>(a, w, groups, out),
+                4 => $rows::<4>(a, w, groups, out),
+                5 => $rows::<5>(a, w, groups, out),
+                6 => $rows::<6>(a, w, groups, out),
                 _ => unreachable!(),
             }
         }
@@ -800,7 +803,8 @@ macro_rules! vnni_k4_tile {
             a: &[u32],
             w: &[i8],
             groups: usize,
-        ) -> [[i32; TILE_N]; TILE_M] {
+            out: &mut [[i32; TILE_N]; TILE_M],
+        ) {
             use std::arch::x86_64::*;
 
             let z = _mm256_setzero_si256();
@@ -815,12 +819,10 @@ macro_rules! vnni_k4_tile {
                     dst[1] = $dot(dst[1], bytes, hi);
                 }
             }
-            let mut out = [[0; TILE_N]; TILE_M];
             for (dst, acc) in out.iter_mut().zip(acc) {
                 _mm256_storeu_si256(dst.as_mut_ptr().cast(), acc[0]);
                 _mm256_storeu_si256(dst.as_mut_ptr().add(8).cast(), acc[1]);
             }
-            out
         }
     };
 }
