@@ -547,6 +547,15 @@ async fn eager_final_failure_uses_full_retained_audio_once() {
         started.elapsed() < EAGER_WAIT,
         "no early window means no eager wait"
     );
+    let (_stop, failed, mut pending) = signals_and_pending();
+    assert!(failed.send(Err(Reason::TapGap)).is_ok());
+    assert!(
+        matches!(
+            settle(&mut pending, true, || false, EAGER_WAIT).await,
+            Err(Reason::TapGap)
+        ),
+        "a worker that failed before any window keeps its own reason"
+    );
     let (_stop, _send, mut pending) = signals_and_pending();
     admitted(&pending);
     assert!(matches!(

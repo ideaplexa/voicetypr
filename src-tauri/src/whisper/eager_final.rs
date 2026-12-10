@@ -656,7 +656,11 @@ async fn settle(
         return Err(Reason::Cancelled);
     }
     if pending.stop.admitted.load(Ordering::Relaxed) == 0 {
-        return Err(Reason::Short);
+        let reported = pending.result.as_mut().and_then(|r| r.try_recv().ok());
+        return Err(match reported {
+            Some(Err(reason)) => reason,
+            _ => Reason::Short,
+        });
     }
     let result = wait_with_budget(pending, budget).await;
     if cancelled() {

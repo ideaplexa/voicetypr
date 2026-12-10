@@ -106,8 +106,11 @@ fi
 
 # Copy with Tauri-expected naming: parakeet-sidecar-$TARGET_TRIPLE
 OUTPUT_PATH="$DIST_DIR/parakeet-sidecar-$TARGET_TRIPLE"
-cp "$BUILD_PATH" "$OUTPUT_PATH"
-echo "✅ Binary copied to: $OUTPUT_PATH"
+# tauri-build watches this file; a fresh mtime would rebuild voicetypr_lib on every cargo run.
+if ! cmp -s "$BUILD_PATH" "$OUTPUT_PATH"; then
+    cp -p "$BUILD_PATH" "$OUTPUT_PATH"
+fi
+echo "✅ Binary at: $OUTPUT_PATH"
 
 # Make executable
 chmod +x "$OUTPUT_PATH"
