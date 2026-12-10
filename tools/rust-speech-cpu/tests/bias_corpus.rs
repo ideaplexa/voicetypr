@@ -329,6 +329,13 @@ fn bias_cost() {
     cost_of("500 absent", &|c| c.distractors.clone());
 }
 
+const COST_ROUNDS: usize = 9;
+
+fn median(values: &mut [f64]) -> f64 {
+    values.sort_by(f64::total_cmp);
+    values[values.len() / 2]
+}
+
 fn cost_of(name: &str, list: &dyn Fn(&Clip) -> Vec<String>) {
     let clips: Vec<Clip> = clips("bias-corpus.tsv")
         .into_iter()
@@ -345,38 +352,36 @@ fn cost_of(name: &str, list: &dyn Fn(&Clip) -> Vec<String>) {
         let vocabulary = model.vocabulary(&words);
         compile_ms.push(start.elapsed().as_secs_f64() * 1e3);
         assert!(vocabulary.len() >= 500);
-        let (mut a, mut b) = (Vec::new(), Vec::new());
-        for round in 0..5 {
-            let mut run_plain =
-                || a.push(model.decode_fixture(&encoded, None).unwrap().0.stage_ns[2]);
-            let mut run_biased = || {
-                b.push(
-                    model
-                        .decode_fixture(&encoded, Some((&vocabulary, options())))
-                        .unwrap()
-                        .0
-                        .stage_ns[2],
-                )
-            };
-            if round % 2 == 0 {
-                run_plain();
-                run_biased();
+        let plain = || model.decode_fixture(&encoded, None).unwrap().0.stage_ns[2] as f64 / 1e6;
+        let biased = || {
+            model
+                .decode_fixture(&encoded, Some((&vocabulary, options())))
+                .unwrap()
+                .0
+                .stage_ns[2] as f64
+                / 1e6
+        };
+        let (mut a, mut d) = (Vec::new(), Vec::new());
+        for round in 0..COST_ROUNDS {
+            let (p, b) = if round % 2 == 0 {
+                let p = plain();
+                (p, biased())
             } else {
-                run_biased();
-                run_plain();
-            }
+                let b = biased();
+                (plain(), b)
+            };
+            a.push(p);
+            d.push(b - p);
         }
-        a.sort_unstable();
-        b.sort_unstable();
-        plain_ms.push(a[2] as f64 / 1e6);
-        added.push((b[2] as f64 - a[2] as f64) / 1e6);
+        plain_ms.push(median(&mut a));
+        added.push(median(&mut d));
     }
     let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
     let mut sorted = added.clone();
     sorted.sort_by(f64::total_cmp);
     let ratio = (mean(&plain_ms) + mean(&added)) / mean(&plain_ms);
     println!(
-        "{name}: clips {} plain decoder {:.2} ms mean; added {:.2} ms mean, p50 {:.2}, p95 {:.2}, max {:.2}; ratio {:.3}; compile {:.2} ms mean",
+        "{name}: clips {} rounds {COST_ROUNDS}; plain decoder median {:.2} ms mean; paired added median {:.2} ms mean, p50 {:.2}, p95 {:.2}, max {:.2}; ratio {:.3}; compile {:.2} ms mean",
         clips.len(),
         mean(&plain_ms),
         mean(&added),
