@@ -1,0 +1,58 @@
+name: ARM64 runtime benchmarks
+
+on:
+  push:
+    branches: [b9/own-runtime-arm64]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arm64-runtime-bench-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kernels:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, macos-14, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 18
+    defaults:
+      run:
+        working-directory: tools/rust-speech-cpu
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Identify native ARM64 CPU
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw 'Expected a native ARM64 runner' }
+          $hostArch = rustc -vV | Select-String '^host: aarch64-'
+          if (!$hostArch) { throw 'Expected a native AArch64 Rust toolchain' }
+          if ($IsLinux) {
+            lscpu | Select-String 'Architecture:|Model name:|^CPU\(s\):'
+            Get-Content /proc/cpuinfo | Select-String '^CPU (implementer|part)' | Sort-Object -Unique
+          } elseif ($IsMacOS) {
+            sysctl machdep.cpu.brand_string hw.perflevel0.physicalcpu hw.perflevel1.physicalcpu
+          } else {
+            Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores, NumberOfLogicalProcessors | Format-List
+          }
+      - name: Test release kernels
+        run: cargo test --locked --release --lib
+      - name: Measure one worker per arm
+        shell: pwsh
+        run: |
+          $result = cargo test --quiet --locked --release --lib arm_affine_throughput -- --ignored --nocapture --test-threads=1
+          if ($LASTEXITCODE -ne 0) { throw 'Kernel benchmark failed' }
+          $rows = $result | Select-String '^arm_affine tier=' | ForEach-Object { $_.Line }
+          if (($rows | Measure-Object).Count -lt 3) { throw 'Missing kernel benchmark rows' }
+          $rows | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'kernel-receipt.txt')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arm64-kernels-${{ matrix.runner }}
+          path: ${{ runner.temp }}/kernel-receipt.txt
+          if-no-files-found: error
+          retention-days: 7

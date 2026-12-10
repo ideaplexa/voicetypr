@@ -18,6 +18,7 @@ pub enum Backend {
     Avx2,
     AvxVnni,
     NeonDotprod,
+    Neon,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,13 +87,15 @@ impl Backend {
                 std::arch::is_aarch64_feature_detected!("neon")
                     && std::arch::is_aarch64_feature_detected!("dotprod")
             }
+            #[cfg(target_arch = "aarch64")]
+            Self::Neon => std::arch::is_aarch64_feature_detected!("neon"),
             _ => false,
         }
     }
 
     fn resolve(self) -> Result<Self, Error> {
         if self == Self::Auto {
-            return Ok([Self::AvxVnni, Self::Avx2, Self::NeonDotprod]
+            return Ok([Self::AvxVnni, Self::Avx2, Self::NeonDotprod, Self::Neon]
                 .into_iter()
                 .find(|b| b.is_supported())
                 .unwrap_or(Self::Scalar));
@@ -221,7 +224,7 @@ fn f32_kernel(backend: Backend) -> F32Tile {
         #[cfg(target_arch = "x86_64")]
         Backend::Avx2 | Backend::AvxVnni => x86::f32_avx2,
         #[cfg(target_arch = "aarch64")]
-        Backend::NeonDotprod => arm::f32_neon,
+        Backend::NeonDotprod | Backend::Neon => arm::f32_neon,
         _ => scalar::f32,
     }
 }

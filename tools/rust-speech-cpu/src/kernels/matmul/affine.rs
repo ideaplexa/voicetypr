@@ -1,5 +1,9 @@
 use super::{area, finite, validate_output, Backend, Error};
 
+#[cfg(target_arch = "aarch64")]
+#[path = "affine_arm.rs"]
+mod arm;
+
 const TILE_N: usize = 16;
 pub(crate) const TILE_M: usize = 6;
 const MAX_K: usize = 4096;
@@ -149,12 +153,16 @@ impl AffineActivations {
         if uses_avx2(backend) {
             return unsafe { quantize_x86(input, rows, k, per_frame, max_code, k4) };
         }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         let _ = backend;
+        #[cfg(target_arch = "aarch64")]
+        if matches!(backend.resolve()?, Backend::Neon | Backend::NeonDotprod) {
+            return Self::quantize_scalar(input, rows, k, per_frame, max_code, k4);
+        }
         if k4 {
             return Err(Error::UnsupportedBackend);
         }
-        Self::quantize_scalar(input, rows, k, per_frame, max_code)
+        Self::quantize_scalar(input, rows, k, per_frame, max_code, false)
     }
 
     fn quantize_scalar(
@@ -163,9 +171,11 @@ impl AffineActivations {
         k: usize,
         per_frame: bool,
         max_code: i32,
+        k4: bool,
     ) -> Result<Self, Error> {
         finite(input)?;
-        let pairs = k.div_ceil(2);
+        let group = if k4 { 4 } else { 2 };
+        let pairs = k.div_ceil(group);
         let mut packed = alloc(area(rows, pairs)?, 0u32)?;
         let mut scales = alloc(rows, 0.0)?;
         let mut zero_points = alloc(rows, 0)?;
@@ -187,7 +197,7 @@ impl AffineActivations {
                     .clamp(-zp as f32, (max_code - zp) as f32)
                     .round_ties_even() as i32
                     + zp) as u32;
-                packed[panel_pair(mi, ki / 2, rows, pairs)] |= q << (16 * (ki % 2));
+                packed[panel_pair(mi, ki / group, rows, pairs)] |= q << (32 / group * (ki % group));
                 sums[mi] += q as i32;
             }
         }
@@ -198,7 +208,7 @@ impl AffineActivations {
             sums,
             rows,
             k,
-            k4: false,
+            k4,
             max_code,
         })
     }
@@ -473,7 +483,7 @@ pub(crate) fn linear_affine_widened(
 ) -> Result<(), Error> {
     if a.k != w.k
         || a.k4 != w.k4
-        || (w.k4 && w.midpoint != 64 && a.max_code != 127)
+        || (w.k4 && cfg!(target_arch = "x86_64") && w.midpoint != 64 && a.max_code != 127)
         || rows.start > rows.end
         || rows.end > a.rows
         || (rows.start != rows.end
@@ -485,11 +495,20 @@ pub(crate) fn linear_affine_widened(
     validate_output(rows.len(), w.n, bias, out)?;
     #[cfg(target_arch = "x86_64")]
     let use_avx2 = uses_avx2(backend);
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     let _ = backend;
+    #[cfg(not(target_arch = "aarch64"))]
     if w.k4 && !uses_avx2(backend) {
         return Err(Error::UnsupportedBackend);
     }
+    #[cfg(target_arch = "aarch64")]
+    let backend = backend.resolve()?;
+    #[cfg(target_arch = "aarch64")]
+    if w.k4 && backend == Backend::Scalar {
+        return Err(Error::UnsupportedBackend);
+    }
+    #[cfg(target_arch = "aarch64")]
+    let centered = w.k4 && backend == Backend::NeonDotprod;
     let groups = if w.k4 { w.k / 4 } else { w.pairs };
     for ni in (0..w.n).step_by(TILE_N) {
         let start = ni * w.pairs * 2;
@@ -506,7 +525,15 @@ pub(crate) fn linear_affine_widened(
             } else {
                 scalar_tile(activations, weights, w.pairs, mc)
             };
-            #[cfg(not(target_arch = "x86_64"))]
+            #[cfg(target_arch = "aarch64")]
+            let dots = if centered {
+                unsafe { arm::dot(activations, weights, groups, mc) }
+            } else if matches!(backend, Backend::Neon | Backend::NeonDotprod) {
+                unsafe { arm::widen(activations, weights, groups, mc, w.k4) }
+            } else {
+                scalar_tile(activations, weights, w.pairs, mc)
+            };
+            #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
             let dots = scalar_tile(activations, weights, w.pairs, mc);
             for (m, dots) in dots.iter().take(mc).enumerate() {
                 let row = mi + m;
@@ -523,6 +550,12 @@ pub(crate) fn linear_affine_widened(
                 for (n, &raw) in dots.iter().take(nc).enumerate() {
                     let col = ni + n;
                     let zw = w.zero_points[col];
+                    #[cfg(target_arch = "aarch64")]
+                    let raw = if centered {
+                        raw + 128 * w.sums[col]
+                    } else {
+                        raw
+                    };
                     let dot = raw - a.sums[row] * zw - za * w.sums[col] + (w.k as i32) * za * zw;
                     let value =
                         (f64::from(dot) * f64::from(a.scales[row]) * f64::from(w.scales[col])
@@ -1000,7 +1033,8 @@ mod exact_probe {
                 .collect();
             for per_frame in [false, true] {
                 let expected =
-                    AffineActivations::quantize_scalar(&source, rows, k, per_frame, 255).unwrap();
+                    AffineActivations::quantize_scalar(&source, rows, k, per_frame, 255, false)
+                        .unwrap();
                 let actual =
                     AffineActivations::quantize(&source, rows, k, per_frame, Backend::Avx2)
                         .unwrap();

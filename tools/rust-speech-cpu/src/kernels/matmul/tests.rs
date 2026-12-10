@@ -115,12 +115,13 @@ fn immutable_validated_weights_preserve_public_results_and_reject_nonfinite() {
     }
 }
 
-const BACKENDS: [Backend; 5] = [
+const BACKENDS: [Backend; 6] = [
     Backend::Scalar,
     Backend::Auto,
     Backend::Avx2,
     Backend::AvxVnni,
     Backend::NeonDotprod,
+    Backend::Neon,
 ];
 
 fn supported() -> impl Iterator<Item = Backend> {
