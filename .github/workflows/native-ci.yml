@@ -293,6 +293,8 @@ jobs:
   # Only on pull requests labelled return-probe: the hidden return-probe CLI of
   # the build above, driven by scripts/return-probe-rows.ps1 in throwaway windows
   # on this runner. Fails on a marker outside its field or an unrestored clipboard.
+  # Its evidence (each row's JSON and field text, sentinels and markers only) is
+  # in the step summary; it uploads no artifact.
   return-probe-rows:
     needs: build-windows
     if: ${{ contains(github.event.pull_request.labels.*.name, 'return-probe') }}
@@ -314,11 +316,3 @@ jobs:
         shell: powershell
         run: ./scripts/return-probe-rows.ps1 -Exe "$env:RUNNER_TEMP\probe-bin\voicetypr.exe" -Out "$env:RUNNER_TEMP\return-probe"
 
-      - name: Upload the rows' JSON and screenshots
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: return-probe-rows
-          path: ${{ runner.temp }}/return-probe
-          if-no-files-found: warn
-          retention-days: 30

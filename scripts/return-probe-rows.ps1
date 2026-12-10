@@ -137,14 +137,6 @@ function Key-Combo([byte[]]$keys) {
   foreach ($k in $keys) { [Native]::keybd_event($k, 0, 2, [UIntPtr]::Zero) }
   Start-Sleep -Milliseconds 700
 }
-function Shot($row) {
-  $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
-  $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-  $g = [System.Drawing.Graphics]::FromImage($bmp)
-  $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
-  $bmp.Save((Join-Path $Out "$row.png"), [System.Drawing.Imaging.ImageFormat]::Png)
-  $g.Dispose(); $bmp.Dispose()
-}
 
 # Runs one probe: focus is on the start field when it is called. $move moves
 # focus elsewhere after the probe has captured. Returns the probe's JSON.
@@ -179,7 +171,7 @@ try {
   Click 'A'
   if (-not (Focused-On 'A')) { throw 'Could not put focus in A: the desktop does not deliver clicks' }
   $run = Probe 1 { Click 'B'; if (-not (Focused-On 'B')) { throw 'Could not put focus in B' } }
-  $s = Host-State; Shot 'P1'
+  $s = Host-State
   $j = $run.json
   $inA = $s.A -like 'A-start|*VT-PROBE-1'; $bClean = $s.B -eq 'B-start|'
   if (-not $bClean -or ($s.A -ne 'A-start|' -and -not $inA)) { Record 'P1' 'FAIL' 'the marker landed outside A' $run $s }
@@ -190,7 +182,7 @@ try {
   # --- P2: A minimised after the capture; Alt fallback expected --------------
   Click 'A'
   $run = Probe 2 { [Native]::ShowWindow((Hwnd 'A'), 6) | Out-Null; Start-Sleep -Milliseconds 300; Click 'B' }
-  $s = Host-State; Shot 'P2'
+  $s = Host-State
   $j = $run.json
   $inA = $s.A -like 'A-start|*VT-PROBE-2'; $bClean = $s.B -eq 'B-start|'
   $aBefore = $s.A -like 'A-start|*VT-PROBE-1'
@@ -206,7 +198,7 @@ try {
   # --- P3: a password box is held -------------------------------------------
   Click 'P'
   $run = Probe 3 { Click 'B' }
-  $s = Host-State; Shot 'P3'
+  $s = Host-State
   $j = $run.json
   $quiet = ($s.P -eq '<length 0>') -and ($s.B -eq 'B-start|')
   if (-not $quiet) { Record 'P3' 'FAIL' 'something landed in the password box or in B' $run $s }
@@ -227,7 +219,7 @@ try {
     Click 'A2'
     $run = Probe 4 { Key-Combo @(0x5B, 0x11, 0x25); Click 'B' } 5   # Win+Ctrl+Left, then B
     $onA2 = [Desktops]::OnCurrent($a2Hwnd); $onB = [Desktops]::OnCurrent($bHwnd)
-    $s = Host-State; Shot 'P4'
+    $s = Host-State
     $j = $run.json
     $quiet = ($s.A2 -eq 'A2-start|') -and ($s.B -eq 'B-start|')
     if (-not $quiet) { Record 'P4' 'FAIL' 'something landed in A2 or in B' $run $s }
