@@ -5,10 +5,8 @@ use std::sync::Arc;
 #[path = "weights/sha256.rs"]
 mod sha256;
 pub use sha256::digest;
-
-pub const SOURCE_REVISION: &str = "541d1f99c6b0c3cd0b11a95167540bb8edefd82b";
-pub const SOURCE_SHA256: &str = "3cbdc85877e668ca7b82d0d56770eb1fac76691f55d6b97545e8d61ca588d10d";
-pub const NEMO_REVISION: &str = "2381f42f6979449b5b99538f8f80135831009b51";
+#[path = "weights/models.rs"]
+pub mod models;
 pub const MAGIC: &[u8; 4] = b"GGUF";
 pub const VERSION: u32 = 3;
 pub const ARCHITECTURE: &str = "voicetypr-parakeet-tdt";
@@ -71,10 +69,6 @@ impl TensorData {
 #[cfg(feature = "affine-bench")]
 #[path = "weights/compact.rs"]
 pub(crate) mod compact;
-#[cfg(feature = "affine-bench")]
-pub(crate) use compact::COMPACT_W7_BYTES;
-#[cfg(feature = "affine-bench")]
-pub use compact::COMPACT_W7_SHA;
 
 struct Reader<'a> {
     data: &'a [u8],
@@ -165,11 +159,12 @@ impl Weights {
     #[cfg(feature = "affine-bench")]
     pub(crate) fn benchmark_layer17(
         path: &std::path::Path,
-    ) -> Result<BTreeMap<String, Tensor>, Error> {
+    ) -> Result<(Vec<u8>, BTreeMap<String, Tensor>), Error> {
         use std::io::{Read, Seek, SeekFrom};
 
         let mut file = std::fs::File::open(path).map_err(|_| Error::Bounds)?;
-        if file.metadata().map_err(|_| Error::Bounds)?.len() != 2_509_144_992 {
+        let len = file.metadata().map_err(|_| Error::Bounds)?.len();
+        if !models::MODELS.iter().any(|m| m.f32.bytes as u64 == len) {
             return Err(Error::Bounds);
         }
         let mut header = vec![0; MAX_METADATA + MAX_DIRECTORY + 32];
@@ -213,8 +208,12 @@ impl Weights {
         if selected.len() != 9 {
             return Err(Error::Tensor);
         }
+        let source = metadata.get("source.txt").ok_or(Error::Metadata)?.clone();
+        if models::by_source(&source).map(|m| m.f32.bytes as u64) != Some(len) {
+            return Err(Error::Bounds);
+        }
         let payload = align32(reader.cursor)?;
-        selected
+        let tensors = selected
             .into_iter()
             .map(|(name, (shape, offset))| {
                 file.seek(SeekFrom::Start(
@@ -235,14 +234,18 @@ impl Weights {
                     },
                 ))
             })
-            .collect()
+            .collect::<Result<_, _>>()?;
+        Ok((source, tensors))
     }
 
     #[cfg(feature = "affine-bench")]
     pub(crate) fn apply_benchmark_layer17(
         &mut self,
-        replacements: BTreeMap<String, Tensor>,
+        (source, replacements): (Vec<u8>, BTreeMap<String, Tensor>),
     ) -> Result<(), Error> {
+        if self.metadata.get("source.txt") != Some(&source) {
+            return Err(Error::Metadata);
+        }
         for (name, tensor) in &replacements {
             let before = self.tensor(name)?;
             if !matches!(before.data, TensorData::RowQ8(_)) || before.shape != tensor.shape {
@@ -613,8 +616,8 @@ fn validate_source_metadata(result: &Metadata) -> Result<(), Error> {
             return Err(Error::Metadata);
         }
     }
-    let expected_source = format!("NVIDIA parakeet-tdt-0.6b-v3\nrevision={SOURCE_REVISION}\nsha256={SOURCE_SHA256}\nbytes=2509332480\nlicense=CC-BY-4.0\narchive_nemo=2.3.0rc5\noracle_nemo=2.4.0\noracle_revision={NEMO_REVISION}\n");
-    if result.get("source.txt").map(Vec::as_slice) != Some(expected_source.as_bytes()) {
+    let source = result.get("source.txt").ok_or(Error::Metadata)?;
+    if models::by_source(source).is_none() {
         return Err(Error::Metadata);
     }
     if !result.contains_key("precision.txt") {

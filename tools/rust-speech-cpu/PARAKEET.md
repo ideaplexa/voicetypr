@@ -25,6 +25,23 @@ not the default recommendation.
 | Declared oracle | NVIDIA NeMo **v2.4.0**, commit `2381f42f6979449b5b99538f8f80135831009b51` |
 | Separate ggml reference | whisper.cpp `45acbbae461c975622bdb6093176b6ddabd1b9ff` |
 
+### Second source: Parakeet Ultra
+
+`--source parakeet-ultra` selects Moondream (M87 Labs) `moondream/parakeet-ultra`
+at revision `73175eb7aeb0d82f1e2a6b53b3aabc10a90bcd0b` (CC-BY-4.0), a
+post-training of the V3 model above with the same architecture and tokenizer.
+Its input is NVIDIA's V3 archive with only `model_weights.ckpt` replaced
+(Ultra's six unused `vad_head` tensors dropped, V3's featurizer kept):
+2,509,322,240 bytes, SHA-256
+`4367fbaefd6d2fb0569540dc57e643e4318ec9f26a488bd383e5e6df0aa0b0e2`, checkpoint
+member 2,508,636,053 bytes. The other four members are V3's, so
+`METADATA_HASHES` is unchanged. `parakeet.source.txt` names Ultra, its revision
+and archive, and V3 `@541d1f99` as its base. Each source has its own complete
+pin set in `convert_nvidia.py`, the table/pack tools and
+`src/weights/models.rs`; the runtime selects the pin set by artifact hash and
+checks the embedded `source.txt` against it. Ultra artifact pins are marked
+pending review.
+
 The pinned model card lists NeMo 2.4. The archive records 2.3.0rc5, for which
 no public tag was found. **The chosen NeMo 2.4 oracle is not asserted to be the
 exact training/export source revision.** Source inspected: NVIDIA's pinned
@@ -194,7 +211,13 @@ itself only needs Torch and NumPy.
 ```sh
 python convert_nvidia.py ORIGINAL.nemo OUTPUT.gguf --precision f32
 python convert_nvidia.py ORIGINAL.nemo EXPERIMENTAL.gguf --precision rowq8
+# Parakeet Ultra: add --source parakeet-ultra (default parakeet-v3)
 ```
+
+The GGUF embeds this converter's own SHA-256, so the V3 F32/RowQ8 pins below
+are reproduced by the converter at commit `d8aea40` (`converter.sha256`
+`797c0af8…`). Later converter revisions emit the same tensor payload with a
+different `converter.sha256` value.
 
 The converter refuses an existing output, validates the exact archive hash
 and size, rejects tar links/traversal/duplicate/unexpected members, loads
@@ -285,6 +308,8 @@ Converted experimental artifacts (not committed/bundled):
 |---|---:|---|
 | Original F32 GGUF | 2,509,144,992 | `3cace5a1c52bbe7316f0ebdc5bdd91261d6f42970a55dc618198d8ea2866269d` |
 | Own RowQ8 + dynamic A8 GGUF | 906,320,672 | `c909799d578c3840bf2ec160bde26641a658d912e80ece2f85d6bb25b8b7dd93` |
+| Ultra original F32 GGUF (pending review) | 2,509,145,184 | `845f8edafe1a1f7e8bd2837f0366da1a536c8e4dee7f3b4ba73b2693bb030f8c` |
+| Ultra own RowQ8 + dynamic A8 GGUF (pending review) | 906,320,864 | `5115e4dd680cc9a1ab40da611215cb07b7e0a4b746b52fa32ae94b71f949f48e` |
 
 Remaining gates: full pinned NeMo oracle,
 real-speech F32 words/tokens/margins, real-speech RowQ8 accuracy before

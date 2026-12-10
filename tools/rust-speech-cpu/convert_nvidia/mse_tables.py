@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the pinned, weight-only uniform W7 MSE table from original F32 GGUF."""
+"""Generate a pinned, weight-only uniform W7 MSE table from an original F32 GGUF."""
 import argparse
 import hashlib
 import json
@@ -15,10 +15,23 @@ except (ImportError, MemoryError, OSError):
     raise SystemExit("MSE_TABLE_ENVIRONMENT_FAILED: check the documented Python and NumPy setup") from None
 
 
-F32_BYTES = 2_509_144_992
-F32_SHA256 = "3cace5a1c52bbe7316f0ebdc5bdd91261d6f42970a55dc618198d8ea2866269d"
-TABLE_BYTES = 580_946_138
-TABLE_SHA256 = "f65106c5afab4e94c233a93280256565b5d218a5d54b1efdb08eca4ed5a4d06e"
+MODELS = {
+    "parakeet-v3": {
+        "pin": "reviewed",
+        "f32_bytes": 2_509_144_992,
+        "f32_sha256": "3cace5a1c52bbe7316f0ebdc5bdd91261d6f42970a55dc618198d8ea2866269d",
+        "table_bytes": 580_946_138,
+        "table_sha256": "f65106c5afab4e94c233a93280256565b5d218a5d54b1efdb08eca4ed5a4d06e",
+    },
+    # PENDING REVIEW: first-generation Ultra identities, reproduced twice; awaiting review confirmation.
+    "parakeet-ultra": {
+        "pin": "pending-review",
+        "f32_bytes": 2_509_145_184,
+        "f32_sha256": "845f8edafe1a1f7e8bd2837f0366da1a536c8e4dee7f3b4ba73b2693bb030f8c",
+        "table_bytes": 580_946_138,
+        "table_sha256": "3283545133b11b47a951bbe31ddc13b62cbfc682d02b530090999346adf614e0",
+    },
+}
 TENSOR_COUNT = 253
 CLIPS = (
     (1., 1.), (.99, .99), (.98, .98), (.96, .96), (.94, .94), (.91, .91),
@@ -122,13 +135,14 @@ def write_tensor(stream, name, codes, zp, scales):
     stream.write(scales.astype("<f4", copy=False).tobytes())
 
 
-def convert(model_path, output):
+def convert(model_path, output, source="parakeet-v3"):
+    pins = MODELS[source]
     if output.exists():
         raise ValueError("output already exists")
     with model_path.open("rb") as model:
-        if os.fstat(model.fileno()).st_size != F32_BYTES:
+        if os.fstat(model.fileno()).st_size != pins["f32_bytes"]:
             raise ValueError("original F32 size mismatch")
-        if hashlib.file_digest(model, "sha256").hexdigest() != F32_SHA256:
+        if hashlib.file_digest(model, "sha256").hexdigest() != pins["f32_sha256"]:
             raise ValueError("original F32 SHA-256 mismatch")
         with tempfile.TemporaryDirectory(prefix="mse-tables-", dir=output.parent) as temp:
             artifact = Path(temp) / "mse.bin"
@@ -148,11 +162,12 @@ def convert(model_path, output):
             with artifact.open("rb") as stream:
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
             if (summary["tensors"], artifact.stat().st_size, digest) != (
-                TENSOR_COUNT, TABLE_BYTES, TABLE_SHA256
+                TENSOR_COUNT, pins["table_bytes"], pins["table_sha256"]
             ):
                 raise ValueError("generated table does not match the pinned artifact")
             os.link(artifact, output)
-    return {**summary, "bytes": TABLE_BYTES, "sha256": digest, "numpy": np.__version__}
+    return {**summary, "source": source, "pin": pins["pin"], "bytes": pins["table_bytes"], "sha256": digest,
+            "numpy": np.__version__}
 
 
 class Parser(argparse.ArgumentParser):
@@ -164,10 +179,11 @@ def main(argv=None):
     parser = Parser(prog="mse_tables.py", description=__doc__)
     parser.add_argument("model", type=Path, help="pinned original F32 GGUF")
     parser.add_argument("output", type=Path, help="new table file in an existing directory")
+    parser.add_argument("--source", choices=sorted(MODELS), default="parakeet-v3")
     args = parser.parse_args(argv)
     os.umask(0o077)
     try:
-        summary = convert(args.model, args.output)
+        summary = convert(args.model, args.output, args.source)
     except (OSError, ValueError, KeyError, struct.error, MemoryError):
         parser.exit(1, "MSE_TABLE_GENERATION_FAILED: check input identity, output availability and recipe environment\n")
     print(json.dumps(summary, indent=2, allow_nan=False))

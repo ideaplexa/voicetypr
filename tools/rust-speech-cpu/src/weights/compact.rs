@@ -1,6 +1,8 @@
 use super::{
-    digest, expected_shapes, f32_values, hex, sha256::Digest, storage_shape,
-    validate_source_metadata, Error, Metadata, Reader, Tensor, TensorData, Weights,
+    digest, expected_shapes, f32_values, hex,
+    models::{self, ModelPins},
+    sha256::Digest,
+    storage_shape, validate_source_metadata, Error, Metadata, Reader, Tensor, TensorData, Weights,
 };
 use crate::{
     affine_bench::Fixture,
@@ -8,50 +10,58 @@ use crate::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 
-pub(crate) const COMPACT_W7_BYTES: usize = 683_503_278;
-pub const COMPACT_W7_SHA: &str = "b40944502cb3c16589681aa0743f73cce8195da042cf60de7c560aaf9fcf4148";
-pub const COMPACT_W7_TABLE_SHA: &str =
-    "f65106c5afab4e94c233a93280256565b5d218a5d54b1efdb08eca4ed5a4d06e";
 const TABLE_PACKED_BYTES: usize = 508_594_394;
-const METADATA_BYTES: usize = 670_654;
 const RETAINED_BYTES: usize = 174_238_062;
 const TYPES: [(&str, usize); 7] = [
     ("converter.sha256", 64),
     ("model_config.yaml", 161386),
     ("precision.txt", 41),
-    ("source.txt", 282),
+    ("source.txt", 0),
     ("tokenizer.model", 360916),
     ("tokenizer.vocab", 101024),
     ("vocab.txt", 46772),
 ];
 
-fn sections(data: &[u8]) -> Result<[&[u8]; 3], Error> {
+fn sections(data: &[u8]) -> Result<([&[u8]; 3], &'static ModelPins), Error> {
     let mut r = Reader::new(data);
     if r.take(8)? != b"VCW7PK01" || r.u32()? != 1 || r.u32()? != 0 {
         return Err(Error::Header);
     }
     let sizes = [r.usize64()?, r.usize64()?, r.usize64()?];
-    if sizes != [METADATA_BYTES, RETAINED_BYTES, TABLE_PACKED_BYTES] {
-        return Err(Error::Bounds);
-    }
     let hashes = [r.take(32)?, r.take(32)?, r.take(32)?];
-    if hex(r.take(32)?) != COMPACT_W7_TABLE_SHA {
-        return Err(Error::Hash);
+    let table = hex(r.take(32)?);
+    let model = models::MODELS
+        .into_iter()
+        .find(|m| m.compact_w7_table_sha256 == table)
+        .ok_or(Error::Hash)?;
+    if sizes
+        != [
+            model.compact_w7_metadata_bytes,
+            RETAINED_BYTES,
+            TABLE_PACKED_BYTES,
+        ]
+    {
+        return Err(Error::Bounds);
     }
     let parts = [r.take(sizes[0])?, r.take(sizes[1])?, r.take(sizes[2])?];
     if !r.done() || parts.iter().zip(hashes).any(|(x, h)| digest(x) != h) {
         return Err(Error::Hash);
     }
-    Ok(parts)
+    Ok((parts, model))
 }
 
-fn load_metadata(bytes: &[u8]) -> Result<Metadata, Error> {
+fn load_metadata(bytes: &[u8], model: &ModelPins) -> Result<Metadata, Error> {
     let mut r = Reader::new(bytes);
     if r.u32()? as usize != TYPES.len() {
         return Err(Error::Metadata);
     }
     let mut result = BTreeMap::new();
     for (name, size) in TYPES {
+        let size = if name == "source.txt" {
+            model.source_txt.len()
+        } else {
+            size
+        };
         if r.u16()? as usize != name.len()
             || r.usize64()? != size
             || r.take(name.len())? != name.as_bytes()
@@ -64,6 +74,9 @@ fn load_metadata(bytes: &[u8]) -> Result<Metadata, Error> {
         return Err(Error::Metadata);
     }
     validate_source_metadata(&result)?;
+    if result.get("source.txt").map(Vec::as_slice) != Some(model.source_txt.as_bytes()) {
+        return Err(Error::Metadata);
+    }
     Ok(result)
 }
 
@@ -93,6 +106,7 @@ fn w7_scope(name: &str) -> bool {
 
 fn load_w7(
     bytes: &[u8],
+    table_sha256: &str,
     expected: &mut BTreeMap<String, Vec<usize>>,
     tensors: &mut BTreeMap<String, Tensor>,
 ) -> Result<Arc<Fixture>, Error> {
@@ -139,7 +153,7 @@ fn load_w7(
             },
         );
     }
-    if !r.done() || hex(&canonical.finish()) != COMPACT_W7_TABLE_SHA {
+    if !r.done() || hex(&canonical.finish()) != table_sha256 {
         return Err(Error::Hash);
     }
     Ok(Fixture::compact_w7(table))
@@ -226,11 +240,16 @@ fn load_retained(
 
 impl Weights {
     pub(crate) fn load_compact_w7(bytes: &[u8]) -> Result<(Self, Arc<Fixture>), Error> {
-        let [metadata, retained, w7] = sections(bytes)?;
-        let metadata = load_metadata(metadata)?;
+        let ([metadata, retained, w7], model) = sections(bytes)?;
+        let metadata = load_metadata(metadata, model)?;
         let mut expected = expected_shapes();
         let mut tensors = BTreeMap::new();
-        let fixture = load_w7(w7, &mut expected, &mut tensors)?;
+        let fixture = load_w7(
+            w7,
+            model.compact_w7_table_sha256,
+            &mut expected,
+            &mut tensors,
+        )?;
         load_retained(retained, &mut expected, &mut tensors)?;
         let model = Self { metadata, tensors };
         model.validate_parakeet()?;
@@ -266,10 +285,33 @@ mod tests {
         let mut data = b"VCW7PK01".to_vec();
         data.extend_from_slice(&1u32.to_le_bytes());
         data.extend_from_slice(&0u32.to_le_bytes());
-        for n in [METADATA_BYTES, 0, TABLE_PACKED_BYTES] {
+        for n in [
+            models::PARAKEET_V3.compact_w7_metadata_bytes,
+            0,
+            TABLE_PACKED_BYTES,
+        ] {
             data.extend_from_slice(&(n as u64).to_le_bytes());
         }
         assert!(sections(&data).is_err());
+        for model in models::MODELS {
+            let mut header = data.clone();
+            header.extend_from_slice(&[0; 96]);
+            header.extend_from_slice(&hex_bytes(model.compact_w7_table_sha256));
+            assert_eq!(sections(&header).err(), Some(Error::Bounds));
+            let mut sizes = header.clone();
+            sizes[24..32].copy_from_slice(&(RETAINED_BYTES as u64).to_le_bytes());
+            assert_eq!(sections(&sizes).err(), Some(Error::Bounds));
+        }
+        let mut unknown = data.clone();
+        unknown.extend_from_slice(&[0; 128]);
+        assert_eq!(sections(&unknown).err(), Some(Error::Hash));
+    }
+
+    fn hex_bytes(value: &str) -> Vec<u8> {
+        (0..value.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&value[i..i + 2], 16).unwrap())
+            .collect()
     }
 
     #[test]
@@ -277,14 +319,17 @@ mod tests {
     fn compact_w7_loads_verified_real_artifact() {
         let path = std::env::var_os("VT_COMPACT_W7_TEST_FILE").expect("compact artifact required");
         let bytes = std::fs::read(path).expect("compact artifact read failed");
-        let (metadata, retained, w7) = {
-            let [metadata, retained, w7] = sections(&bytes).expect("invalid sections");
-            (metadata, retained, w7)
-        };
-        load_metadata(metadata).expect("invalid compact metadata");
+        let ([metadata, retained, w7], model) = sections(&bytes).expect("invalid sections");
+        load_metadata(metadata, model).expect("invalid compact metadata");
         let mut expected = expected_shapes();
         let mut tensors = BTreeMap::new();
-        load_w7(w7, &mut expected, &mut tensors).expect("invalid packed W7");
+        load_w7(
+            w7,
+            model.compact_w7_table_sha256,
+            &mut expected,
+            &mut tensors,
+        )
+        .expect("invalid packed W7");
         load_retained(retained, &mut expected, &mut tensors)
             .expect("invalid compact retained tensors");
         assert_eq!(tensors.len(), 725);

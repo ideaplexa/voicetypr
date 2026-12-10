@@ -9,11 +9,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rust_speech_cpu::{digest, Backend, Frontend, LoadOptions, Model, Precision, Step, SEMANTICS};
+use rust_speech_cpu::{
+    digest, Artifact, Backend, Frontend, LoadOptions, Model, ModelPins, Precision, Step, MODELS,
+    SEMANTICS,
+};
 use serde::{Deserialize, Serialize};
 
-const F32_SHA: &str = "3cace5a1c52bbe7316f0ebdc5bdd91261d6f42970a55dc618198d8ea2866269d";
-const Q8_SHA: &str = "c909799d578c3840bf2ec160bde26641a658d912e80ece2f85d6bb25b8b7dd93";
 const MAX_MODEL_BYTES: u64 = 3 << 30;
 const MAX_MANIFEST_BYTES: u64 = 8 << 20;
 const MAX_ROW_BYTES: usize = 16 << 10;
@@ -56,6 +57,7 @@ struct Row<'a, T> {
     language: &'a str,
     samples: u32,
     pcm_sha256: String,
+    model: &'static str,
     model_sha256: &'a str,
     #[cfg(feature = "affine-bench")]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -313,17 +315,14 @@ fn run() -> Result<()> {
     #[cfg(feature = "affine-bench")]
     let replay_pointwise =
         precision_arg == "compact-w7" || env::var_os("VT_V7_KEEP_F32_POINTWISE").is_none();
-    let (precision, precision_name, expected_sha) = match precision_arg.to_str() {
-        Some("f32") => (Precision::F32, "f32", F32_SHA),
-        Some("rowq8") => (Precision::RowQ8, "rowq8", Q8_SHA),
-        #[cfg(feature = "affine-bench")]
-        Some("compact-w7") => (
-            Precision::RowQ8,
-            "compact-w7",
-            rust_speech_cpu::COMPACT_W7_SHA,
-        ),
-        _ => return Err(ARGUMENTS),
-    };
+    let (precision, precision_name, artifact): (_, _, fn(&ModelPins) -> &Artifact) =
+        match precision_arg.to_str() {
+            Some("f32") => (Precision::F32, "f32", |m| &m.f32),
+            Some("rowq8") => (Precision::RowQ8, "rowq8", |m| &m.rowq8),
+            #[cfg(feature = "affine-bench")]
+            Some("compact-w7") => (Precision::RowQ8, "compact-w7", |m| &m.compact_w7),
+            _ => return Err(ARGUMENTS),
+        };
     let (frontend, frontend_name) = match frontend_arg.to_str() {
         Some("ggml-pinned") => (Frontend::GgmlPinned, "ggml-pinned"),
         Some("nemo240") => (Frontend::Nemo240, "nemo240"),
@@ -342,9 +341,10 @@ fn run() -> Result<()> {
     let verified_at = Instant::now();
     let bytes = bounded_bytes(Path::new(&model_path), MAX_MODEL_BYTES, MODEL_READ)?;
     let actual_sha = hex_digest(&bytes);
-    if actual_sha != expected_sha {
-        return Err(MODEL_HASH);
-    }
+    let pins = MODELS
+        .into_iter()
+        .find(|&m| artifact(m).sha256 == actual_sha && artifact(m).bytes == bytes.len())
+        .ok_or(MODEL_HASH)?;
     let verify_ms = ms(verified_at.elapsed());
     let load_at = Instant::now();
     let options = LoadOptions {
@@ -412,7 +412,7 @@ fn run() -> Result<()> {
         .then(|| model.affine_benchmark_kernel());
     #[cfg(feature = "affine-bench")]
     let w7_table_sha256 = if precision_name == "compact-w7" {
-        Some(rust_speech_cpu::COMPACT_W7_TABLE_SHA)
+        Some(pins.compact_w7_table_sha256)
     } else if fixture_load.is_some() && replay_policy == "w7" {
         option_env!("VT_V7_W7_SHA")
     } else {
@@ -434,6 +434,7 @@ fn run() -> Result<()> {
             language: &clip.language,
             samples: clip.samples,
             pcm_sha256,
+            model: pins.name,
             model_sha256: &actual_sha,
             #[cfg(feature = "affine-bench")]
             affine_fixture_sha256: affine_fixture

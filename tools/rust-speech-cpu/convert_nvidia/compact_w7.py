@@ -13,24 +13,45 @@ import tempfile
 
 try:
     import numpy as np
-    from mse_tables import F32_BYTES, F32_SHA256, TABLE_BYTES, TABLE_SHA256, SUFFIXES
+    from mse_tables import MODELS as TABLE_MODELS, SUFFIXES
 except (ImportError, MemoryError, OSError, KeyboardInterrupt):
     raise SystemExit("COMPACT_W7_ENVIRONMENT_FAILED: check the documented Python and NumPy setup") from None
 
-ROWQ8_BYTES = 906_320_672
-ROWQ8_SHA256 = "c909799d578c3840bf2ec160bde26641a658d912e80ece2f85d6bb25b8b7dd93"
 MAX_BYTES = 750_000_000
-PACK_BYTES = 683_503_278
-PACK_SHA256 = "b40944502cb3c16589681aa0743f73cce8195da042cf60de7c560aaf9fcf4148"
 HEADER = struct.Struct("<8sIIQQQ32s32s32s32s")
-METADATA_HASHES = {
-    "converter.sha256": "3313c72572cc02d57240a1645df8963d756a1839fa7cd825bab17acabb500c6c",
+SHARED_METADATA = {
     "model_config.yaml": "eadae985ef97451402be2faef3b240c2cae7d9cc0362c5bd00e64dfc4265ed09",
     "precision.txt": "863bb9ee355a41918016807deed2c72b3b3a99e953a083a8ae6b7a8e6b6c00b4",
-    "source.txt": "7c73ab32f04a1bfb686076ed362740210c98e5cd0019c0322888c478f1a40d75",
     "tokenizer.model": "eacec2b0a77f336d4a2ca4a25a7047575d3c2b74de47e997f4c205126ed3135e",
     "tokenizer.vocab": "41130ff456706304a1adec782ccc9e003c4d417e8e324353d281be958cac4e17",
     "vocab.txt": "3cde1409fd78783a79b29ed4d32da57c746993856f7c8263bcb905d2e5839db7",
+}
+MODELS = {
+    "parakeet-v3": {
+        **TABLE_MODELS["parakeet-v3"],
+        "rowq8_bytes": 906_320_672,
+        "rowq8_sha256": "c909799d578c3840bf2ec160bde26641a658d912e80ece2f85d6bb25b8b7dd93",
+        "pack_bytes": 683_503_278,
+        "pack_sha256": "b40944502cb3c16589681aa0743f73cce8195da042cf60de7c560aaf9fcf4148",
+        "metadata": {
+            **SHARED_METADATA,
+            "converter.sha256": "3313c72572cc02d57240a1645df8963d756a1839fa7cd825bab17acabb500c6c",
+            "source.txt": "7c73ab32f04a1bfb686076ed362740210c98e5cd0019c0322888c478f1a40d75",
+        },
+    },
+    # PENDING REVIEW: first-generation Ultra identities, reproduced twice; awaiting review confirmation.
+    "parakeet-ultra": {
+        **TABLE_MODELS["parakeet-ultra"],
+        "rowq8_bytes": 906_320_864,
+        "rowq8_sha256": "5115e4dd680cc9a1ab40da611215cb07b7e0a4b746b52fa32ae94b71f949f48e",
+        "pack_bytes": 683_503_489,
+        "pack_sha256": "5c29b7ab6ea1a0a9843484002d738d33a5ce27e85d10c96b1715be8dfb3cb00e",
+        "metadata": {
+            **SHARED_METADATA,
+            "converter.sha256": "2b4f9fd6c7fe8464abfad0ed4e5044680771f079c4f71d6ea178f8142001840e",
+            "source.txt": "789a17bc613f21733863594afe28f54d081c3f8d1a28775312480d78b43458d6",
+        },
+    },
 }
 
 
@@ -93,12 +114,12 @@ def gguf(data):
     return metadata, result
 
 
-def metadata_section(metadata):
-    if set(metadata) != set(METADATA_HASHES):
+def metadata_section(metadata, expected):
+    if set(metadata) != set(expected):
         raise ValueError("metadata keys")
     result = bytearray(struct.pack("<I", len(metadata)))
     for name, value in sorted(metadata.items()):
-        if hashlib.sha256(value).hexdigest() != METADATA_HASHES[name]:
+        if hashlib.sha256(value).hexdigest() != expected[name]:
             raise ValueError("metadata identity")
         key = name.encode("ascii")
         result.extend(struct.pack("<HQ", len(key), len(value)) + key + value)
@@ -129,7 +150,7 @@ def unpack_codes(packed):
     return codes.tobytes()
 
 
-def write_w7(data, stream):
+def write_w7(data, stream, table_sha256):
     reader = Reader(data)
     if reader.unpack("8sI") != (b"VCAFF007", 253):
         raise ValueError("W7 header")
@@ -161,7 +182,7 @@ def write_w7(data, stream):
         stream.write(tail)
         canonical.update(tail)
         shapes[expected + ".weight"] = (rows, cols)
-    if reader.pos != len(data) or canonical.hexdigest() != TABLE_SHA256:
+    if reader.pos != len(data) or canonical.hexdigest() != table_sha256:
         raise ValueError("canonical table identity")
     return shapes
 
@@ -216,14 +237,15 @@ def section_digest(stream, start, size):
     return digest.digest()
 
 
-def convert(original_path, rowq8_path, table_path, output):
+def convert(original_path, rowq8_path, table_path, output, model="parakeet-v3"):
+    pins = MODELS[model]
     if output.exists():
         raise ValueError("output exists")
     with ExitStack() as stack:
         inputs = []
-        for path, size, digest in [(original_path, F32_BYTES, F32_SHA256),
-                                   (rowq8_path, ROWQ8_BYTES, ROWQ8_SHA256),
-                                   (table_path, TABLE_BYTES, TABLE_SHA256)]:
+        for path, size, digest in [(original_path, pins["f32_bytes"], pins["f32_sha256"]),
+                                   (rowq8_path, pins["rowq8_bytes"], pins["rowq8_sha256"]),
+                                   (table_path, pins["table_bytes"], pins["table_sha256"])]:
             source = stack.enter_context(path.open("rb"))
             if os.fstat(source.fileno()).st_size != size or hashlib.file_digest(source, "sha256").hexdigest() != digest:
                 raise ValueError("input identity")
@@ -231,7 +253,7 @@ def convert(original_path, rowq8_path, table_path, output):
         original, rowq8, table = inputs
         _, f32_tensors = gguf(original)
         metadata, q8_tensors = gguf(rowq8)
-        meta = metadata_section(metadata)
+        meta = metadata_section(metadata, pins["metadata"])
         directory = stack.enter_context(tempfile.TemporaryDirectory(prefix="compact-w7-", dir=output.parent))
         artifact = Path(directory) / "compact.bin"
         with artifact.open("x+b") as stream:
@@ -242,7 +264,7 @@ def convert(original_path, rowq8_path, table_path, output):
                          if layer != 17 for suffix in SUFFIXES}
             counts = write_retained(original, rowq8, f32_tensors, q8_tensors, w7_shapes, stream)
             w7_start = stream.tell()
-            write_w7(table, stream)
+            write_w7(table, stream, pins["table_sha256"])
             total = stream.tell()
             lengths = (len(meta), w7_start - retained_start, total - w7_start)
             if total > MAX_BYTES:
@@ -250,17 +272,18 @@ def convert(original_path, rowq8_path, table_path, output):
             hashes = [section_digest(stream, start, size) for start, size in
                       zip((HEADER.size, retained_start, w7_start), lengths)]
             stream.seek(0)
-            stream.write(HEADER.pack(b"VCW7PK01", 1, 0, *lengths, *hashes, bytes.fromhex(TABLE_SHA256)))
+            stream.write(HEADER.pack(b"VCW7PK01", 1, 0, *lengths, *hashes, bytes.fromhex(pins["table_sha256"])))
             stream.flush()
             os.fsync(stream.fileno())
             stream.seek(0)
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            if (total, digest) != (PACK_BYTES, PACK_SHA256):
+            if (total, digest) != (pins["pack_bytes"], pins["pack_sha256"]):
                 raise ValueError("compact artifact identity")
         os.link(artifact, output)
     return {"bytes": total, "sha256": digest, "header_bytes": HEADER.size,
             "metadata_bytes": lengths[0], "retained_bytes": lengths[1], "packed_w7_bytes": lengths[2],
-            "section_sha256": [value.hex() for value in hashes], "canonical_w7_sha256": TABLE_SHA256,
+            "section_sha256": [value.hex() for value in hashes], "canonical_w7_sha256": pins["table_sha256"],
+            "source": model, "pin": pins["pin"],
             "retained_tensors": counts, "w7_tensors": 253}
 
 
@@ -273,10 +296,11 @@ def main(argv=None):
     parser = Parser(prog="compact_w7.py", description=__doc__)
     for name in ("original", "rowq8", "table", "output"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--source", choices=sorted(MODELS), default="parakeet-v3")
     args = parser.parse_args(argv)
     os.umask(0o077)
     try:
-        summary = convert(args.original, args.rowq8, args.table, args.output)
+        summary = convert(args.original, args.rowq8, args.table, args.output, args.source)
     except (OSError, ValueError, KeyError, struct.error, MemoryError, OverflowError, KeyboardInterrupt):
         parser.exit(1, "COMPACT_W7_GENERATION_FAILED: check input identity and output availability\n")
     print(json.dumps(summary, indent=2, allow_nan=False))

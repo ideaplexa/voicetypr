@@ -12,6 +12,7 @@ Use Python 3.12 and NumPy 1.26.4 in a virtual environment. From this directory:
 
 ```sh
 python compact_w7.py "$ORIGINAL_F32_GGUF" "$ROWQ8_GGUF" "$MSE_W7_TABLE" "$NEW_COMPACT_FILE"
+# Parakeet Ultra: append --source parakeet-ultra
 python -m unittest test_compact_w7 test_mse_tables
 ```
 
@@ -87,7 +88,7 @@ Metadata, retained, and packed W7 sections immediately follow, in that order.
 
 The seven names (no `parakeet.` prefix) and value lengths are:
 `converter.sha256` (64), `model_config.yaml` (161386), `precision.txt` (41),
-`source.txt` (282), `tokenizer.model` (360916), `tokenizer.vocab` (101024),
+`source.txt` (282 for V3, 493 for Ultra), `tokenizer.model` (360916), `tokenizer.vocab` (101024),
 `vocab.txt` (46772). Values are copied exactly from the pinned RowQ8 GGUF;
 `precision.txt` still describes that source, not a second tensor encoding.
 The compact magic/version defines this pack's mixed W7/F32/RowQ8 recipe.
@@ -147,3 +148,12 @@ The real private model conversion validates all pinned identities and W7
 roundtrip bytes. Runtime loader parity is proved separately by
 `own_v3_compact_bundle_matches_bench_bits`; exporter success alone does not
 claim runtime inference, native latency, or download integration.
+
+## Parakeet Ultra pack (pending review)
+
+Same layout and recipe from Ultra's own F32 GGUF, RowQ8 GGUF and W7 table.
+683,503,489 bytes, SHA-256
+`5c29b7ab6ea1a0a9843484002d738d33a5ce27e85d10c96b1715be8dfb3cb00e`; metadata
+section 670,865 bytes; canonical W7
+`3283545133b11b47a951bbe31ddc13b62cbfc682d02b530090999346adf614e0`. The header
+names the canonical W7 table, which selects the model's pin set at load.

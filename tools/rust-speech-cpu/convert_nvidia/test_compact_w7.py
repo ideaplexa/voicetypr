@@ -13,7 +13,7 @@ from unittest.mock import patch
 import compact_w7
 
 from compact_w7 import (
-    HEADER, PACK_BYTES, MAX_BYTES, Reader, convert, main, metadata_section,
+    HEADER, MAX_BYTES, MODELS, Reader, convert, main, metadata_section,
     pack_codes, unpack_codes, write_retained, write_w7,
 )
 
@@ -72,7 +72,8 @@ class CompactW7(unittest.TestCase):
 
     def test_pinned_input_and_output_fail_closed(self):
         self.assertEqual(HEADER.size, 168)
-        self.assertLess(PACK_BYTES, MAX_BYTES)
+        for pins in MODELS.values():
+            self.assertLess(pins["pack_bytes"], MAX_BYTES)
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "input"
             source.write_bytes(b"not a model")
@@ -84,10 +85,11 @@ class CompactW7(unittest.TestCase):
             with self.assertRaises(ValueError):
                 convert(source, source, source, output)
             self.assertEqual(output.read_bytes(), b"existing")
-        with self.assertRaises(ValueError):
-            metadata_section({})
-        with self.assertRaises(ValueError):
-            write_w7(b"VCAFF008" + struct.pack("<I", 253), io.BytesIO())
+        for pins in MODELS.values():
+            with self.assertRaises(ValueError):
+                metadata_section({}, pins["metadata"])
+            with self.assertRaises(ValueError):
+                write_w7(b"VCAFF008" + struct.pack("<I", 253), io.BytesIO(), pins["table_sha256"])
         with self.assertRaises(ValueError):
             Reader(b"x").take(2)
 
@@ -126,16 +128,29 @@ class CompactW7(unittest.TestCase):
             source.write_bytes(b"valid size but incorrect bytes")
             size = source.stat().st_size
             digest = hashlib.sha256(source.read_bytes()).hexdigest()
-            for index, key in enumerate(("F32_SHA256", "ROWQ8_SHA256", "TABLE_SHA256")):
-                pins = {"F32_BYTES": size, "ROWQ8_BYTES": size, "TABLE_BYTES": size,
-                        "F32_SHA256": digest, "ROWQ8_SHA256": digest, "TABLE_SHA256": digest}
+            for model, (index, key) in [(m, k) for m in MODELS for k in enumerate(("f32_sha256", "rowq8_sha256", "table_sha256"))]:
+                pins = {"f32_bytes": size, "rowq8_bytes": size, "table_bytes": size,
+                        "f32_sha256": digest, "rowq8_sha256": digest, "table_sha256": digest}
                 pins[key] = "0" * 64
                 output = Path(directory) / "output"
-                with self.subTest(key=key), patch.multiple(compact_w7, **pins), patch("compact_w7.hashlib.file_digest", wraps=hashlib.file_digest) as hashed:
+                with self.subTest(model=model, key=key), patch.dict(MODELS[model], pins), patch("compact_w7.hashlib.file_digest", wraps=hashlib.file_digest) as hashed:
                     with self.assertRaisesRegex(ValueError, "input identity"):
-                        convert(source, source, source, output)
+                        convert(source, source, source, output, model)
                     self.assertEqual(hashed.call_count, index + 1)
                     self.assertFalse(output.exists())
+
+    def test_each_source_rejects_the_other_sources_inputs(self):
+        self.assertEqual(sorted(MODELS), ["parakeet-ultra", "parakeet-v3"])
+        v3, ultra = MODELS["parakeet-v3"], MODELS["parakeet-ultra"]
+        for key in ("f32_sha256", "rowq8_sha256", "table_sha256", "pack_sha256"):
+            self.assertNotEqual(v3[key], ultra[key])
+        self.assertEqual(v3["pack_sha256"], "b40944502cb3c16589681aa0743f73cce8195da042cf60de7c560aaf9fcf4148")
+        self.assertEqual(v3["metadata"]["source.txt"], "7c73ab32f04a1bfb686076ed362740210c98e5cd0019c0322888c478f1a40d75")
+        self.assertEqual(v3["metadata"]["converter.sha256"], "3313c72572cc02d57240a1645df8963d756a1839fa7cd825bab17acabb500c6c")
+        self.assertEqual(ultra["pin"], "pending-review")
+        for model, other in [("parakeet-v3", ultra), ("parakeet-ultra", v3)]:
+            with self.subTest(model=model), self.assertRaisesRegex(ValueError, "metadata identity"):
+                metadata_section({name: b"x" for name in other["metadata"]}, MODELS[model]["metadata"])
 
     def test_publication_race_never_replaces_existing_destination(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -145,9 +160,9 @@ class CompactW7(unittest.TestCase):
             digest = hashlib.sha256(b"x").hexdigest()
             section_hashes = [hashlib.sha256(value).digest() for value in (b"m", b"r", b"w")]
             artifact = HEADER.pack(b"VCW7PK01", 1, 0, 1, 1, 1, *section_hashes, bytes.fromhex(digest)) + b"mrw"
-            pins = {"F32_BYTES": 1, "ROWQ8_BYTES": 1, "TABLE_BYTES": 1,
-                    "F32_SHA256": digest, "ROWQ8_SHA256": digest, "TABLE_SHA256": digest,
-                    "PACK_BYTES": len(artifact), "PACK_SHA256": hashlib.sha256(artifact).hexdigest()}
+            pins = {"f32_bytes": 1, "rowq8_bytes": 1, "table_bytes": 1,
+                    "f32_sha256": digest, "rowq8_sha256": digest, "table_sha256": digest,
+                    "pack_bytes": len(artifact), "pack_sha256": hashlib.sha256(artifact).hexdigest()}
             real_link = os.link
 
             def race(temporary, destination):
@@ -155,7 +170,7 @@ class CompactW7(unittest.TestCase):
                 destination.write_bytes(b"other writer")
                 real_link(temporary, destination)
 
-            with patch.multiple(compact_w7, **pins), patch("compact_w7.gguf", return_value=({}, {})), patch("compact_w7.metadata_section", return_value=b"m"), patch("compact_w7.write_retained", side_effect=lambda *args: args[-1].write(b"r")), patch("compact_w7.write_w7", side_effect=lambda _data, stream: stream.write(b"w")), patch("compact_w7.os.link", side_effect=race) as linked:
+            with patch.dict(MODELS["parakeet-v3"], pins), patch("compact_w7.gguf", return_value=({}, {})), patch("compact_w7.metadata_section", return_value=b"m"), patch("compact_w7.write_retained", side_effect=lambda *args: args[-1].write(b"r")), patch("compact_w7.write_w7", side_effect=lambda _data, stream, _sha: stream.write(b"w")), patch("compact_w7.os.link", side_effect=race) as linked:
                 with self.assertRaises(FileExistsError):
                     convert(source, source, source, output)
                 linked.assert_called_once()

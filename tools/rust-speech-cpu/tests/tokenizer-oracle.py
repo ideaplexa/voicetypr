@@ -111,7 +111,7 @@ def compare(exe, path, serialized, cases):
     data = bytearray()
     count = 0
     for ids in cases(sp):
-        filtered = [i for i in ids if i != BLANK]
+        filtered = [i for i in ids if i not in (BLANK, sp.unk_id())]
         data.extend(struct.pack(f"<{1 + len(ids)}I", len(ids), *ids))
         if any(i >= sp.get_piece_size() for i in filtered):
             data.extend(struct.pack("<I", 0xFFFFFFFF))
@@ -140,7 +140,7 @@ def main():
             with path.open(encoding="utf-8") as f:
                 for line in f:
                     row = json.loads(line)
-                    if sp.decode_ids(row["tokens"]) != row["text"]:
+                    if sp.decode_ids([i for i in row["tokens"] if i != sp.unk_id()]) != row["text"]:
                         raise ValueError("decoder mismatch")
                     count += 1
         print(count)

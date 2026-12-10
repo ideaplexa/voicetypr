@@ -2,8 +2,6 @@
 mod affine_bench;
 #[cfg(feature = "affine-bench")]
 pub use affine_bench::TABLE_SHA256 as AFFINE_FIXTURE_SHA256;
-#[cfg(feature = "affine-bench")]
-pub use weights::{compact::COMPACT_W7_TABLE_SHA, COMPACT_W7_SHA};
 mod api;
 #[cfg(feature = "host")]
 mod executor;
@@ -24,5 +22,6 @@ mod weights;
 pub use api::{Backend, Error, Frontend, LoadOptions, Model, Output, Precision, Session, Step};
 #[cfg(feature = "affine-bench")]
 pub use parakeet::MathMode;
+pub use weights::models::{Artifact, ModelPins, MODELS, PARAKEET_ULTRA, PARAKEET_V3};
 #[cfg(feature = "host")]
 pub use weights::{digest, SEMANTICS};

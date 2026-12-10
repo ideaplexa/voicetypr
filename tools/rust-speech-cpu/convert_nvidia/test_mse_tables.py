@@ -4,12 +4,13 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
 import numpy as np
 
-from mse_tables import main, mse_clip, write_tensor
+from mse_tables import MODELS, convert, main, mse_clip, write_tensor
 
 
 class MseTables(unittest.TestCase):
@@ -56,6 +57,23 @@ class MseTables(unittest.TestCase):
                 self.assertIn("MSE_TABLE_", stderr.getvalue())
                 self.assertNotIn("/private/", stderr.getvalue())
                 self.assertNotIn("Traceback", stderr.getvalue())
+
+    def test_each_source_rejects_a_wrong_f32_hash_even_when_size_matches(self):
+        self.assertEqual(sorted(MODELS), ["parakeet-ultra", "parakeet-v3"])
+        self.assertEqual(MODELS["parakeet-v3"]["table_sha256"], "f65106c5afab4e94c233a93280256565b5d218a5d54b1efdb08eca4ed5a4d06e")
+        self.assertNotEqual(MODELS["parakeet-v3"]["f32_sha256"], MODELS["parakeet-ultra"]["f32_sha256"])
+        self.assertNotEqual(MODELS["parakeet-v3"]["table_sha256"], MODELS["parakeet-ultra"]["table_sha256"])
+        with tempfile.TemporaryDirectory() as directory:
+            model = Path(directory) / "model"
+            model.write_bytes(b"valid size but incorrect bytes")
+            output = Path(directory) / "output"
+            for source in MODELS:
+                with self.subTest(source=source), patch.dict(MODELS[source], {"f32_bytes": model.stat().st_size}):
+                    with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                        convert(model, output, source)
+                    self.assertFalse(output.exists())
+                with self.subTest(source=source, check="size"), self.assertRaisesRegex(ValueError, "size mismatch"):
+                    convert(model, output, source)
 
     def test_missing_numpy_emits_generic_error(self):
         script = Path(__file__).with_name("mse_tables.py").resolve()

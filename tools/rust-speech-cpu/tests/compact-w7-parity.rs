@@ -38,15 +38,14 @@ fn decoded_bits_equal(a: &Value, b: &Value) -> bool {
         })
 }
 
-#[test]
-#[ignore = "requires matching private validated benchmark and compact parity runs"]
-fn own_v3_compact_bundle_matches_bench_bits() {
+fn assert_compact_matches_bench(model: &rust_speech_cpu::ModelPins, bench: &str, compact: &str) {
     const ID: &[&str] = &[
         "runtime_id",
         "clip_id",
         "language",
         "samples",
         "pcm_sha256",
+        "model",
         "semantics",
         "generation",
         "threads",
@@ -56,8 +55,8 @@ fn own_v3_compact_bundle_matches_bench_bits() {
         "affine_kernel",
         "w7_table_sha256",
     ];
-    let mut baseline = rows("VT_COMPACT_W7_BENCH_ROWS");
-    let mut compact = rows("VT_COMPACT_W7_ROWS");
+    let mut baseline = rows(bench);
+    let mut compact = rows(compact);
     for generation in 1..=100 {
         let a = baseline.next().expect("benchmark rows incomplete");
         let b = compact.next().expect("compact rows incomplete");
@@ -68,15 +67,15 @@ fn own_v3_compact_bundle_matches_bench_bits() {
         );
         assert!(
             a["generation"] == generation
+                && a["model"] == model.name
                 && a["precision"] == "rowq8"
                 && a["replay_policy"] == "w7"
                 && a["replay_pointwise"] == true
-                && a["model_sha256"]
-                    == "c909799d578c3840bf2ec160bde26641a658d912e80ece2f85d6bb25b8b7dd93"
+                && a["model_sha256"] == model.rowq8.sha256
                 && a["affine_kernel"] == "avx2-vpmaddubsw-k4"
-                && a["w7_table_sha256"] == rust_speech_cpu::COMPACT_W7_TABLE_SHA
+                && a["w7_table_sha256"] == model.compact_w7_table_sha256
                 && b["precision"] == "compact-w7"
-                && b["model_sha256"] == rust_speech_cpu::COMPACT_W7_SHA
+                && b["model_sha256"] == model.compact_w7.sha256
                 && b["replay_policy"] == "w7"
                 && b["replay_pointwise"] == true,
             "parity policy mismatch"
@@ -93,5 +92,25 @@ fn own_v3_compact_bundle_matches_bench_bits() {
     assert!(
         baseline.next().is_none() && compact.next().is_none(),
         "extra parity rows"
+    );
+}
+
+#[test]
+#[ignore = "requires matching private validated benchmark and compact parity runs"]
+fn own_v3_compact_bundle_matches_bench_bits() {
+    assert_compact_matches_bench(
+        &rust_speech_cpu::PARAKEET_V3,
+        "VT_COMPACT_W7_BENCH_ROWS",
+        "VT_COMPACT_W7_ROWS",
+    );
+}
+
+#[test]
+#[ignore = "requires matching private validated Ultra benchmark and compact parity runs"]
+fn own_ultra_compact_bundle_matches_bench_bits() {
+    assert_compact_matches_bench(
+        &rust_speech_cpu::PARAKEET_ULTRA,
+        "VT_ULTRA_COMPACT_W7_BENCH_ROWS",
+        "VT_ULTRA_COMPACT_W7_ROWS",
     );
 }

@@ -29,8 +29,6 @@ struct PieceProto {
 struct Trainer {
     #[prost(bool, tag = "35")]
     byte_fallback: bool,
-    #[prost(string, optional, tag = "44")]
-    unk_surface: Option<String>,
 }
 
 #[derive(Message)]
@@ -50,7 +48,6 @@ enum Piece {
 
 pub(crate) struct Tokenizer {
     pieces: Vec<Piece>,
-    unk_surface: String,
     normalizer: Normalizer,
 }
 
@@ -100,13 +97,8 @@ impl Tokenizer {
         if !has_unk || (trainer.byte_fallback && !has_byte.iter().all(|&v| v)) {
             return Err(());
         }
-        let unk_surface = trainer.unk_surface.unwrap_or_else(|| " ⁇ ".to_owned());
-        if unk_surface.contains('\0') {
-            return Err(());
-        }
         Ok(Self {
             pieces,
-            unk_surface,
             normalizer: model.normalizer.unwrap_or_default(),
         })
     }
@@ -120,9 +112,13 @@ impl Tokenizer {
                 continue;
             }
             let piece = self.pieces.get(id as usize).ok_or(())?;
-            if let Piece::Byte(byte) = piece {
-                bytes.push(*byte);
-                continue;
+            match piece {
+                Piece::Byte(byte) => {
+                    bytes.push(*byte);
+                    continue;
+                }
+                Piece::Unknown => continue,
+                _ => (),
             }
             flush_bytes(&mut bytes, &mut out);
             match piece {
@@ -145,9 +141,8 @@ impl Tokenizer {
                         out.push_str(part);
                     }
                 }
-                Piece::Unknown => out.push_str(&self.unk_surface),
                 Piece::Control => (),
-                Piece::Byte(_) => unreachable!(),
+                Piece::Unknown | Piece::Byte(_) => unreachable!(),
             }
         }
         flush_bytes(&mut bytes, &mut out);
@@ -163,4 +158,27 @@ fn flush_bytes(bytes: &mut Vec<u8>, out: &mut String) {
         }
     }
     bytes.clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_pieces_are_dropped_from_text() {
+        let tokenizer = Tokenizer {
+            pieces: vec![
+                Piece::Text("\u{2581}amolai".into()),
+                Piece::Unknown,
+                Piece::Text(",".into()),
+                Piece::Text("\u{2581}bread".into()),
+            ],
+            normalizer: Normalizer::default(),
+        };
+        assert_eq!(
+            tokenizer.decode(&[1, 0, 1, 2, 1, 3, 1]).unwrap(),
+            "amolai, bread"
+        );
+        assert_eq!(tokenizer.decode(&[1, 1]).unwrap(), "");
+    }
 }

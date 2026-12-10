@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert only the pinned original NVIDIA Parakeet V3 archive. CPU adapters only."""
+"""Convert only a pinned original Parakeet archive (V3 or Ultra). CPU adapters only."""
 import argparse
 import hashlib
 import json
@@ -10,10 +10,36 @@ import struct
 import tarfile
 import tempfile
 
-REVISION = "541d1f99c6b0c3cd0b11a95167540bb8edefd82b"
-SOURCE_HASH = "3cbdc85877e668ca7b82d0d56770eb1fac76691f55d6b97545e8d61ca588d10d"
-SOURCE_SIZE = 2509332480
 NEMO_REVISION = "2381f42f6979449b5b99538f8f80135831009b51"
+V3_REVISION = "541d1f99c6b0c3cd0b11a95167540bb8edefd82b"
+V3_HASH = "3cbdc85877e668ca7b82d0d56770eb1fac76691f55d6b97545e8d61ca588d10d"
+V3_SIZE = 2509332480
+ORACLE = f"archive_nemo=2.3.0rc5\noracle_nemo=2.4.0\noracle_revision={NEMO_REVISION}\n"
+SOURCES = {
+    "parakeet-v3": {
+        "revision": V3_REVISION,
+        "sha256": V3_HASH,
+        "bytes": V3_SIZE,
+        "checkpoint_bytes": 2508649346,
+        "source_txt": (
+            f"NVIDIA parakeet-tdt-0.6b-v3\nrevision={V3_REVISION}\nsha256={V3_HASH}\n"
+            f"bytes={V3_SIZE}\nlicense=CC-BY-4.0\n{ORACLE}"
+        ),
+    },
+    "parakeet-ultra": {
+        "revision": "73175eb7aeb0d82f1e2a6b53b3aabc10a90bcd0b",
+        "sha256": "4367fbaefd6d2fb0569540dc57e643e4318ec9f26a488bd383e5e6df0aa0b0e2",
+        "bytes": 2509322240,
+        "checkpoint_bytes": 2508636053,
+        "source_txt": (
+            "Moondream parakeet-ultra\nrevision=73175eb7aeb0d82f1e2a6b53b3aabc10a90bcd0b\n"
+            "sha256=4367fbaefd6d2fb0569540dc57e643e4318ec9f26a488bd383e5e6df0aa0b0e2\n"
+            "bytes=2509322240\nlicense=CC-BY-4.0\n"
+            f"base=NVIDIA parakeet-tdt-0.6b-v3\nbase_revision={V3_REVISION}\nbase_sha256={V3_HASH}\n"
+            f"archive=v3_members_with_ultra_model_weights_ckpt\n{ORACLE}"
+        ),
+    },
+}
 MAGIC = b"GGUF"
 ARCHITECTURE = "voicetypr-parakeet-tdt"
 SEMANTICS = (
@@ -93,7 +119,7 @@ def q8_eligible(name, shape):
     )
 
 
-def safe_extract(source, destination):
+def safe_extract(source, destination, checkpoint_bytes):
     metadata = {}
     checkpoint = destination / "model_weights.ckpt"
     with tarfile.open(source, "r:*") as archive:
@@ -127,7 +153,7 @@ def safe_extract(source, destination):
                     raise ValueError("original metadata digest mismatch")
                 metadata[key] = value
             elif path.name == "model_weights.ckpt":
-                if member.size != 2508649346:
+                if member.size != checkpoint_bytes:
                     raise ValueError("unexpected checkpoint size")
                 with checkpoint.open("xb") as output:
                     shutil.copyfileobj(stream, output, 8 * 1024 * 1024)
@@ -168,25 +194,22 @@ def gguf_metadata(metadata, hashes, payload_hash):
     return len(entries), data
 
 
-def convert(source, output, precision):
+def convert(source, output, precision, model="parakeet-v3"):
     import numpy as np
     import torch
 
     torch.set_num_threads(1)
-    if source.stat().st_size != SOURCE_SIZE or digest_file(source) != SOURCE_HASH:
+    pins = SOURCES[model]
+    if source.stat().st_size != pins["bytes"] or digest_file(source) != pins["sha256"]:
         raise ValueError("original archive size or digest mismatch")
     if output.exists():
         raise ValueError("output already exists")
-    disk_guard(output.parent, SOURCE_SIZE * 3)
-    source_info = (
-        f"NVIDIA parakeet-tdt-0.6b-v3\nrevision={REVISION}\nsha256={SOURCE_HASH}\n"
-        f"bytes={SOURCE_SIZE}\nlicense=CC-BY-4.0\narchive_nemo=2.3.0rc5\n"
-        f"oracle_nemo=2.4.0\noracle_revision={NEMO_REVISION}\n"
-    ).encode("ascii")
+    disk_guard(output.parent, pins["bytes"] * 3)
+    source_info = pins["source_txt"].encode("ascii")
     recipe = b"f32_original_v1" if precision == "f32" else b"rowq8_dense_activation_q8_experimental_v1"
     with tempfile.TemporaryDirectory(prefix=".parakeet-convert-", dir=output.parent) as temporary:
         temporary = Path(temporary)
-        checkpoint, metadata = safe_extract(source, temporary)
+        checkpoint, metadata = safe_extract(source, temporary, pins["checkpoint_bytes"])
         state = torch.load(checkpoint, map_location="cpu", weights_only=True, mmap=True)
         expected = expected_shapes()
         if set(state) != set(expected) or any(list(state[n].shape) != s for n, s in expected.items()):
@@ -261,7 +284,7 @@ def convert(source, output, precision):
             os.fsync(stream.fileno())
         artifact_hash = digest_file(artifact)
         validation = {
-            "source_sha256": SOURCE_HASH, "source_revision": REVISION,
+            "source": model, "source_sha256": pins["sha256"], "source_revision": pins["revision"],
             "artifact_sha256": artifact_hash, "artifact_bytes": artifact.stat().st_size,
             "converter_sha256": digest_file(Path(__file__)), "precision": recipe.decode(),
             "torch": torch.__version__, "numpy": np.__version__,
@@ -280,8 +303,9 @@ def main():
     parser.add_argument("original_nemo", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--precision", choices=["f32", "rowq8"], default="f32")
+    parser.add_argument("--source", choices=sorted(SOURCES), default="parakeet-v3")
     args = parser.parse_args()
-    convert(args.original_nemo, args.output, args.precision)
+    convert(args.original_nemo, args.output, args.precision, args.source)
 
 
 if __name__ == "__main__":

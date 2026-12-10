@@ -140,14 +140,13 @@ mod parakeet {
 #[path = "../src/executor.rs"]
 mod executor;
 mod text {
-    include!("../src/text.rs");
     pub fn fixture() -> Tokenizer {
         Tokenizer {
             pieces: vec![Piece::Unknown],
-            unk_surface: String::new(),
             normalizer: Normalizer::default(),
         }
     }
+    include!("../src/text.rs");
 }
 mod api {
     include!("../src/api.rs");

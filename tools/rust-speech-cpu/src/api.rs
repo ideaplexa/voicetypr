@@ -1,3 +1,4 @@
+use crate::weights::models::{ModelPins, MODELS};
 use crate::{frontend::ReferenceMode, kernels::matmul, parakeet, text::Tokenizer};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::{self, NonNull};
@@ -234,6 +235,21 @@ fn version<T>(size: u32, version: u32) -> Result<(), Error> {
     }
 }
 
+fn hex_digest(bytes: &[u8]) -> String {
+    crate::weights::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn check_source(graph: &parakeet::Model, model: &ModelPins) -> Result<(), Error> {
+    if graph.metadata("source.txt") == Some(model.source_txt.as_bytes()) {
+        Ok(())
+    } else {
+        Err(Error::Model)
+    }
+}
+
 unsafe fn run<'a>(handle: *const Handle, generation: u64) -> Result<&'a Run, Error> {
     match unsafe { handle.as_ref() } {
         Some(Handle::Session(s)) if s.generation == generation => Ok(s),
@@ -275,18 +291,11 @@ unsafe extern "C" fn vt_speech_v1_load(
         if !(320..=MAX_SAMPLES).contains(&opt.max_samples) {
             return Err(Error::Limit);
         }
-        let (precision, graph_precision, expected_bytes, expected_hash) = match opt.precision {
-            1 => (
-                Precision::F32,
-                parakeet::Precision::F32,
-                2_509_144_992,
-                "3cace5a1c52bbe7316f0ebdc5bdd91261d6f42970a55dc618198d8ea2866269d",
-            ),
+        let (precision, graph_precision) = match opt.precision {
+            1 => (Precision::F32, parakeet::Precision::F32),
             2 => (
                 Precision::RowQ8,
                 parakeet::Precision::RowQ8WeightsAndActivationsExperimental,
-                906_320_672,
-                "c909799d578c3840bf2ec160bde26641a658d912e80ece2f85d6bb25b8b7dd93",
             ),
             _ => return Err(Error::Argument),
         };
@@ -296,19 +305,19 @@ unsafe extern "C" fn vt_speech_v1_load(
             _ => return Err(Error::Argument),
         };
         let backend = Backend::parse(opt.backend)?.resolve(precision)?;
-        if len != expected_bytes {
+        let artifact = |model: &ModelPins| match precision {
+            Precision::F32 => (model.f32.bytes, model.f32.sha256),
+            Precision::RowQ8 => (model.rowq8.bytes, model.rowq8.sha256),
+        };
+        if !MODELS.iter().any(|&m| artifact(m).0 as u64 == len) {
             return Err(Error::Model);
         }
         let bytes = unsafe { input(bytes, usize::try_from(len).map_err(|_| Error::Limit)?)? };
-        let hash = crate::weights::digest(bytes);
-        if !hash
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-            .eq(expected_hash)
-        {
-            return Err(Error::Model);
-        }
+        let hash = hex_digest(bytes);
+        let model = MODELS
+            .into_iter()
+            .find(|&m| artifact(m) == (bytes.len(), hash.as_str()))
+            .ok_or(Error::Model)?;
         let mut graph = parakeet::Model::load(
             bytes,
             parakeet::Options {
@@ -320,6 +329,7 @@ unsafe extern "C" fn vt_speech_v1_load(
             },
         )?;
         graph.set_threads(threads)?;
+        check_source(&graph, model)?;
         let tokenizer = Tokenizer::load(graph.metadata("tokenizer.model").ok_or(Error::Model)?)
             .map_err(|_| Error::Tokenizer)?;
         info.backend = backend as u32;
@@ -607,15 +617,14 @@ impl Model {
         {
             return Err(Error::Argument);
         }
-        if bytes.len() != crate::weights::COMPACT_W7_BYTES
-            || !crate::weights::digest(bytes)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>()
-                .eq(crate::weights::COMPACT_W7_SHA)
-        {
+        if !MODELS.iter().any(|m| m.compact_w7.bytes == bytes.len()) {
             return Err(Error::Model);
         }
+        let hash = hex_digest(bytes);
+        let model = MODELS
+            .into_iter()
+            .find(|m| (m.compact_w7.bytes, m.compact_w7.sha256) == (bytes.len(), hash.as_str()))
+            .ok_or(Error::Model)?;
         let backend = Backend::Avx2.resolve(options.precision)?;
         let mut graph = parakeet::Model::load_compact_w7(
             bytes,
@@ -629,6 +638,7 @@ impl Model {
         )?;
         graph.set_math_mode(parakeet::MathMode::Fast)?;
         graph.set_threads(options.threads)?;
+        check_source(&graph, model)?;
         let tokenizer = Tokenizer::load(graph.metadata("tokenizer.model").ok_or(Error::Model)?)
             .map_err(|_| Error::Tokenizer)?;
         let model = Box::new(Handle::Model(Arc::new(ReadyModel { graph, tokenizer })));
