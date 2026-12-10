@@ -141,6 +141,15 @@ pub(crate) fn speech_probabilities(samples: &[f32]) -> Result<Vec<f32>, &'static
     runtime::speech_probabilities(samples)
 }
 
+/// The same mono 16 kHz reader as [`analyze`], without gain or trimming, for
+/// measurement only.
+pub(crate) fn read_mono_16k(
+    input: impl Read + Seek,
+    budget: Duration,
+) -> Result<Vec<f32>, &'static str> {
+    runtime::read_wav(input, Instant::now(), budget)
+}
+
 pub fn analyze(input: impl Read + Seek, budget: Duration) -> Summary {
     if budget.is_zero() {
         return Summary::skipped("budget");

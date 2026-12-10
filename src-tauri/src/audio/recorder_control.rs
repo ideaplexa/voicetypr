@@ -165,6 +165,10 @@ pub(super) fn stop_with_post_roll_wait(
         Some(RecorderCommand::Stop { post_roll }) => *post_roll,
         None => Duration::ZERO,
     };
+    capture_metrics.samples_at_post_roll_start.store(
+        capture_metrics.sample_count.load(Ordering::SeqCst),
+        Ordering::SeqCst,
+    );
     capture_metrics
         .post_roll_ms
         .store(post_roll.as_millis() as u64, Ordering::SeqCst);

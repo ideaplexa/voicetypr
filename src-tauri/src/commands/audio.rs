@@ -5819,6 +5819,7 @@ pub(crate) async fn stop_take(
             }
         };
         capture_metrics = recorder.take_last_capture_metrics();
+        crate::audio::tail_shadow::released(task_generation, stop_start);
         log::info!("{}", stop_message);
         if let Some(metrics) = capture_metrics {
             if let Some(first_audio_ms) = metrics.start_to_first_audio_ms {
@@ -6438,6 +6439,7 @@ pub(crate) async fn stop_take(
                 normalization_started.elapsed().as_millis()
             );
             speech_evidence_attempt.set_prepared(prepared_metrics);
+            crate::audio::tail_shadow::prepared(task_generation, normalization_started.elapsed());
 
             // Remove raw capture after successful normalization
             if let Err(e) = std::fs::remove_file(&audio_path) {
@@ -6842,6 +6844,7 @@ pub(crate) async fn stop_take(
             }
         }
         drop(decode_journey);
+        crate::audio::tail_shadow::decoded(task_generation, decode_started);
 
         speech_evidence_attempt.set_outcome(if transcription_result.is_ok() {
             SpeechEvidenceOutcome::EngineSuccess

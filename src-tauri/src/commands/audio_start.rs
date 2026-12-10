@@ -50,6 +50,9 @@ pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option
         state
             .recording_live_preview
             .store(live, AtomicOrdering::SeqCst);
+        if enabled(crate::audio::tail_shadow::STORE_FLAG) {
+            crate::audio::tail_shadow::arm(generation);
+        }
         if enabled("pause_media_during_recording") {
             MEDIA_CONTROLLER.pause_if_playing();
         } else {
@@ -108,6 +111,10 @@ pub(super) fn construct(
                 return Err("Already recording".into());
             }
             let path = setup.path.to_str().ok_or("Invalid path encoding")?;
+            crate::audio::tail_shadow::note_microphone(
+                setup.generation,
+                setup.microphone.as_deref(),
+            );
             let config = setup.config;
             let realtime = config.current_engine == "soniox"
                 && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE
