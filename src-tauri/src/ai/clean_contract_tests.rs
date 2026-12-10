@@ -1,4 +1,129 @@
-use super::{super::check_clean_dictation, preserves_words};
+use super::{super::check_clean_dictation, preserves_words, project};
+
+#[test]
+fn g2_reverts_name_splitting_commas_keeps_a_safe_terminal_period() {
+    let raw = "We met Nina Maria Weber at the station";
+    let draft = "We met Nina, Maria, Weber at the station.";
+    let p = project(raw, draft, "de").unwrap();
+    assert_eq!(p.text, "We met Nina Maria Weber at the station.");
+    assert_eq!((p.kept, p.reverted), (1, 2));
+}
+
+#[test]
+fn g2_reverts_german_adjective_that_became_a_noun() {
+    let raw = "Der Wagen ist orange und langsam.";
+    assert_eq!(
+        project(raw, "Der Wagen ist Orange und langsam.", "de")
+            .unwrap()
+            .text,
+        raw
+    );
+}
+
+#[test]
+fn g2_reverts_german_case_that_changes_a_pronoun_referent() {
+    let raw = "Dort haben sie ihre eigene Tasche vergessen.";
+    assert_eq!(
+        project(raw, "Dort haben Sie Ihre eigene Tasche vergessen.", "de")
+            .unwrap()
+            .text,
+        raw
+    );
+}
+
+#[test]
+fn g2_reverts_comma_in_french_time_phrase() {
+    let raw = "Au début du mois de mars nous étions à Lyon.";
+    assert_eq!(
+        project(raw, "Au début du mois, de mars nous étions à Lyon.", "fr")
+            .unwrap()
+            .text,
+        raw
+    );
+}
+
+#[test]
+fn g2_reverts_comma_between_dutch_verb_and_object() {
+    let raw = "Daarvoor bestellen we vier blauwe pennen.";
+    assert_eq!(
+        project(raw, "Daarvoor bestellen we, vier blauwe pennen.", "nl")
+            .unwrap()
+            .text,
+        raw
+    );
+}
+
+#[test]
+fn g2_reverts_comma_inside_polish_compound() {
+    let raw = "Widziałem świnkę morską w ogrodzie.";
+    assert_eq!(
+        project(raw, "Widziałem świnkę, morską w ogrodzie.", "pl")
+            .unwrap()
+            .text,
+        raw
+    );
+}
+
+#[test]
+fn g2_does_not_infer_a_list_after_a_polish_comma() {
+    let raw = "Mamy ciasto, świeże jabłka i czerwone winogrona.";
+    assert_eq!(
+        project(
+            raw,
+            "Mamy ciasto, świeże, jabłka i czerwone winogrona.",
+            "pl"
+        )
+        .unwrap()
+        .text,
+        raw
+    );
+}
+
+#[test]
+fn g2_reverts_portuguese_comma_that_reinterprets_conjunction() {
+    let raw = "Enquanto isso acontece vamos ficar aqui.";
+    assert_eq!(
+        project(raw, "Enquanto isso, acontece vamos ficar aqui.", "pt")
+            .unwrap()
+            .text,
+        raw
+    );
+}
+
+#[test]
+fn g2_reverts_portuguese_comma_inside_noun_phrase() {
+    let raw = "Buscamos a primeira edição impressa do livro.";
+    assert_eq!(
+        project(raw, "Buscamos a primeira edição, impressa do livro.", "pt")
+            .unwrap()
+            .text,
+        raw
+    );
+}
+
+#[test]
+fn g2_keeps_mechanical_separator_and_reverts_unrelated_changes() {
+    let raw = "Das ist ein guter Plan auch wenn wir später gehen";
+    let reply = "Das ist ein guter Plan, auch wenn wir, später gehen.";
+    let p = project(raw, reply, "de").unwrap();
+    assert_eq!(
+        p.text,
+        "Das ist ein guter Plan, auch wenn wir später gehen."
+    );
+    assert_eq!((p.kept, p.reverted), (2, 1));
+}
+
+#[test]
+fn g2_rejects_unalignable_words_and_keeps_raw_existing_marks() {
+    assert!(project("Send the first file.", "Send the last file.", "en").is_none());
+    let p = project(
+        "Is that the key? Then proceed.",
+        "Is that the key? then proceed.",
+        "en",
+    )
+    .unwrap();
+    assert_eq!(p.text, "Is that the key? Then proceed.");
+}
 
 #[test]
 fn clean_guard_rejects_dropped_list_item() {
