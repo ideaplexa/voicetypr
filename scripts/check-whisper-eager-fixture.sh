@@ -28,7 +28,7 @@ export VOICETYPR_TEST_WHISPER_MODEL="$fixture_dir/ggml-tiny.en.bin"
 export VOICETYPR_TEST_SPEECH_WAV="$fixture_dir/jfk.wav"
 
 cd "$(dirname "$0")/../src-tauri"
-for test in eager_window_local_batch_matches_bytes_on_cpu_fixture; do
+for test in eager_window_local_batch_matches_bytes_on_cpu_fixture overlap_discards_when_post_roll_holds_speech; do
   if ! result=$(cargo test --locked --lib "$test" -- --ignored --color never); then
     echo "::error::Whisper CPU fixture test failed: $test" >&2
     exit 1
