@@ -1,4 +1,7 @@
-use super::{super::check_clean_dictation, preserves_words, project};
+use super::{
+    super::{check_clean_dictation, project_clean_dictation},
+    preserves_words, project,
+};
 
 #[test]
 fn g2_reverts_name_splitting_commas_keeps_a_safe_terminal_period() {
@@ -129,6 +132,33 @@ fn g2_capitalizes_sentence_starts_but_never_a_formal_pronoun() {
         project(raw, "Wir gingen. Sie kam später", "").unwrap().text,
         raw
     );
+}
+
+#[test]
+fn g2_leading_gap_comma_removal_vetoed() {
+    let raw = ", und das ist gut auch wenn wir gehen";
+    let p = project(raw, "und das ist gut, auch wenn wir gehen", "de").unwrap();
+    assert_eq!(p.text, raw);
+}
+
+#[test]
+fn g2_first_word_formal_pronoun_not_capitalised() {
+    let raw = "sie kommen morgen mit dem Zug";
+    assert_eq!(
+        project(raw, "Sie kommen morgen mit dem Zug", "de")
+            .unwrap()
+            .text,
+        raw
+    );
+}
+
+#[test]
+fn g2_project_clean_dictation_reverts_every_no_edit() {
+    let raw = "Der Bericht ist fertig, und wir senden ihn heute";
+    let p =
+        project_clean_dictation(raw, "Der Bericht ist Fertig und wir, senden ihn heute").unwrap();
+    assert_eq!(p.text, raw);
+    assert_eq!((p.kept, p.reverted), (0, 3));
 }
 
 #[test]

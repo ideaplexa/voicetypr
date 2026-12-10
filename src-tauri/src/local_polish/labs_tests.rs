@@ -272,6 +272,35 @@ async fn local_polish_output_pastes_once() {
 }
 
 #[tokio::test]
+async fn g2_labs_delivery_uses_projection_only_when_flag_on() {
+    const RAW: &str = "We met Nina Maria Weber at the station";
+    const REPLY: &str = "We met Nina, Maria, Weber at the station.";
+    for flag in [true, false] {
+        let selected = selection(flag, true, true, false, true, CleanDictation, false);
+        let text = dispatch(
+            selected,
+            RAW,
+            |input| async move {
+                complete_once(input, &CancellationToken::new(), |_, _| async {
+                    Ok(REPLY.to_owned())
+                })
+                .await
+                .report(|_| {})
+                .unwrap_or_else(|_| input.to_owned())
+            },
+            |_| async { REPLY.to_owned() },
+        )
+        .await;
+        let expected = if flag {
+            "We met Nina Maria Weber at the station."
+        } else {
+            REPLY
+        };
+        assert_eq!(text, expected);
+    }
+}
+
+#[tokio::test]
 async fn local_polish_worker_holds_verified_lease_until_reaped() {
     super::labs::worker_test::lease_through_idle_and_reap().await;
 }
