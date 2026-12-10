@@ -61,7 +61,7 @@ jobs:
             jq -e '[.[].jobs[] | select(.status == "completed" and .conclusion == "success") | .name] as $names |
               all(["changes", "workflow", "frontend", "native / build-macos", "native / build-windows"][]; . as $required | $names | index($required) != null)' <<< "$jobs" > /dev/null
           }
-          runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&status=success&per_page=100" --jq '.workflow_runs[] | select(.status == "completed" and .conclusion == "success") | .id')
+          runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&status=success&per_page=100" --jq '.workflow_runs[] | select(.status == "completed" and .conclusion == "success" and .event != "pull_request") | .id')
           for run in $runs; do
             if full_ci "$run"; then
               echo "Full CI run $run passed for $sha."
@@ -69,7 +69,9 @@ jobs:
             fi
           done
           tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$sha" --jq '.tree.sha')
-          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?status=success&per_page=100" --jq ".workflow_runs[] | select(.conclusion == \"success\" and (.event == \"push\" or .event == \"workflow_dispatch\") and .head_commit.tree_id == \"$tree\") | \"\\(.id) \\(.head_sha)\"")
+          runs=$(for event in workflow_dispatch push; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?status=success&event=$event&per_page=100" --jq ".workflow_runs[] | select(.conclusion == \"success\" and .head_commit.tree_id == \"$tree\") | \"\\(.id) \\(.head_sha)\""
+          done)
           while read -r run run_sha; do
             [ -n "$run" ] || continue
             [ "$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$run_sha" --jq '.tree.sha')" = "$tree" ] || continue
