@@ -494,7 +494,35 @@ impl Transcriber {
             .samples::<i16>()
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("Failed to read audio samples: {}", e))?;
+        self.transcribe_samples(
+            &samples_i16,
+            spec,
+            language,
+            translate,
+            initial_prompt,
+            audio_ctx,
+            should_cancel,
+            (transcription_start, audio_read_start),
+        )
+    }
 
+    /// Decodes i16 samples in `spec`'s layout exactly as a WAV file's samples
+    /// are decoded. The caller holds the final's model lease.
+    #[allow(clippy::too_many_arguments)]
+    fn transcribe_samples<F>(
+        &self,
+        samples_i16: &[i16],
+        spec: hound::WavSpec,
+        language: Option<&str>,
+        translate: bool,
+        initial_prompt: Option<&str>,
+        audio_ctx: Option<i32>,
+        should_cancel: F,
+        (transcription_start, audio_read_start): (Instant, Instant),
+    ) -> Result<WhisperTranscriptionOutput, String>
+    where
+        F: Fn() -> bool + Clone + 'static,
+    {
         // Check cancellation after reading samples
         if should_cancel() {
             log::info!("[TRANSCRIPTION_DEBUG] Transcription cancelled after reading samples");
@@ -505,7 +533,7 @@ impl Transcriber {
         2) i16 → f32  (range -1.0 … 1.0)
         ---------------------------------------------- */
         let mut audio: Vec<f32> = vec![0.0; samples_i16.len()];
-        convert_integer_to_float_audio(&samples_i16, &mut audio).map_err(|e| e.to_string())?;
+        convert_integer_to_float_audio(samples_i16, &mut audio).map_err(|e| e.to_string())?;
 
         // Check cancellation after conversion
         if should_cancel() {
