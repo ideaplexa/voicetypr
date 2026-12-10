@@ -63,6 +63,7 @@ pub struct Model {
     weights: Weights,
     max_samples: usize,
     pool: Pool,
+    input_gates: Box<[std::sync::OnceLock<Box<[f32]>>]>,
 }
 
 const BACKEND: matmul::Backend = matmul::Backend::Avx2;
@@ -173,6 +174,7 @@ impl Model {
             weights,
             max_samples,
             pool,
+            input_gates: (0..=BLANK).map(|_| std::sync::OnceLock::new()).collect(),
         })
     }
 
@@ -643,16 +645,7 @@ impl Model {
             let (input, (first, second)) =
                 crate::handoff_trace::region(crate::handoff_trace::Site::DecoderJoin, || {
                     rayon::join(
-                        || {
-                            crate::handoff_trace::task(|| {
-                                self.lstm_linear(
-                                    &format!("{prefix}.weight_ih_l0"),
-                                    &format!("{prefix}.bias_ih_l0"),
-                                    &x,
-                                    &mut gates,
-                                )
-                            })
-                        },
+                        || crate::handoff_trace::task(|| self.layer0_input_gates(token, &x)),
                         || {
                             rayon::join(
                                 || {
@@ -679,22 +672,21 @@ impl Model {
                         },
                     )
                 });
-            input?;
+            let input = input?;
             first?;
             second?;
-            for (layer, recurrent) in recurrent.iter().enumerate() {
-                if layer == 1 {
-                    self.lstm_linear(
-                        &format!("{prefix}.weight_ih_l1"),
-                        &format!("{prefix}.bias_ih_l1"),
-                        &x,
-                        &mut gates,
-                    )?;
-                }
-                let [cell, hidden] = [&mut next.cell[layer], &mut next.hidden[layer]];
-                layer_team::lstm_cells(&gates, recurrent, &state.cell[layer], cell, hidden);
-                x.clone_from(&next.hidden[layer]);
-            }
+            let [cell, hidden] = [&mut next.cell[0], &mut next.hidden[0]];
+            layer_team::lstm_cells(input, r0, &state.cell[0], cell, hidden);
+            x.clone_from(&next.hidden[0]);
+            self.lstm_linear(
+                &format!("{prefix}.weight_ih_l1"),
+                &format!("{prefix}.bias_ih_l1"),
+                &x,
+                &mut gates,
+            )?;
+            let [cell, hidden] = [&mut next.cell[1], &mut next.hidden[1]];
+            layer_team::lstm_cells(&gates, r1, &state.cell[1], cell, hidden);
+            x.clone_from(&next.hidden[1]);
             return Ok((x, next));
         }
         for layer in 0..2 {
@@ -724,6 +716,21 @@ impl Model {
             x.clone_from(&next.hidden[layer]);
         }
         Ok((x, next))
+    }
+
+    fn layer0_input_gates(&self, token: usize, embedding: &[f32]) -> Result<&[f32], Error> {
+        let slot = self.input_gates.get(token).ok_or(Error::Shape)?;
+        if let Some(gates) = slot.get() {
+            return Ok(gates);
+        }
+        let mut gates = vec![0.0; 4 * HIDDEN];
+        self.lstm_linear(
+            "decoder.prediction.dec_rnn.lstm.weight_ih_l0",
+            "decoder.prediction.dec_rnn.lstm.bias_ih_l0",
+            embedding,
+            &mut gates,
+        )?;
+        Ok(slot.get_or_init(|| gates.into_boxed_slice()))
     }
 
     fn lstm_linear(
@@ -766,19 +773,23 @@ impl Model {
             .zip(predictor)
             .map(|(a, b)| (a + b).max(0.0))
             .collect();
+        self.joint_row("joint.joint_net.2", &input)
+    }
+
+    fn joint_row(&self, name: &str, input: &[f32]) -> Result<Vec<f32>, Error> {
         if self.in_layer_team() {
             let tensor = self
                 .weights
-                .tensor("joint.joint_net.2.weight")
+                .tensor(&format!("{name}.weight"))
                 .map_err(|_| Error::Weights)?;
-            let bias = self.f32("joint.joint_net.2.bias")?;
+            let bias = self.f32(&format!("{name}.bias"))?;
             if let (TensorData::RowQ8(weights), &[n, k]) = (&tensor.data, tensor.shape.as_slice()) {
                 if k != input.len() {
                     return Err(Error::Shape);
                 }
                 let mut output = vec![0.0; n];
                 layer_team::matvec_q8(
-                    &matmul::quantize_rows(&input, 1, input.len())?,
+                    &matmul::quantize_rows(input, 1, input.len())?,
                     weights,
                     bias,
                     &mut output,
@@ -787,7 +798,7 @@ impl Model {
                 return Ok(output);
             }
         }
-        self.linear("joint.joint_net.2", &input, 1, true)
+        self.linear(name, input, 1, true)
     }
 
     pub fn decode(
@@ -805,7 +816,7 @@ impl Model {
         }
         let encoder = self.linear("joint.enc", &encoded.data, encoded.frames, true)?;
         let (prediction, mut state) = self.predict(BLANK, &PredictorState::default())?;
-        let mut prediction = self.linear("joint.pred", &prediction, 1, true)?;
+        let mut prediction = self.joint_row("joint.pred", &prediction)?;
         let mut walk = GreedyWalk::default();
         let mut result = DecodeResult::default();
         while walk.frame < encoded.valid_frames {
@@ -823,7 +834,7 @@ impl Model {
                 result.tokens.push(token as u32);
                 let (next_prediction, next_state) = self.predict(token, &state)?;
                 state = next_state;
-                prediction = self.linear("joint.pred", &next_prediction, 1, true)?;
+                prediction = self.joint_row("joint.pred", &next_prediction)?;
             }
         }
         Ok(result)
