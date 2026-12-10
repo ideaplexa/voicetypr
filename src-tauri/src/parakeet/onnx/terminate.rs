@@ -18,6 +18,15 @@ pub(crate) fn run_terminable<T>(
 ) -> T {
     let done = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        /// Stops the watcher however `run` ends, a panic included, so the scope
+        /// never waits on it.
+        struct Finished<'a>(&'a AtomicBool, std::thread::Thread);
+        impl Drop for Finished<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+                self.1.unpark();
+            }
+        }
         let watcher = scope.spawn(|| {
             while !done.load(Ordering::Acquire) {
                 if cancelled() {
@@ -27,10 +36,8 @@ pub(crate) fn run_terminable<T>(
                 std::thread::park_timeout(POLL);
             }
         });
-        let result = run();
-        done.store(true, Ordering::Release);
-        watcher.thread().unpark();
-        result
+        let _finished = Finished(&done, watcher.thread().clone());
+        run()
     })
 }
 
@@ -104,12 +111,14 @@ mod tests {
             .unwrap();
         let options = RunOptions::new().unwrap();
         let input = Tensor::from_array(([512usize, 512], vec![0.01f32; 512 * 512])).unwrap();
+        let terminated_at = std::sync::Mutex::new(None);
         let started = Instant::now();
         let cancel_at = Duration::from_millis(100);
         let result = run_terminable(
             &|| started.elapsed() >= cancel_at,
             || {
-                let _ = options.terminate();
+                options.terminate().unwrap();
+                *terminated_at.lock().unwrap() = Some(started.elapsed());
             },
             || {
                 session
@@ -117,8 +126,18 @@ mod tests {
                     .map(|_| ())
             },
         );
-        let after_cancel = started.elapsed().saturating_sub(cancel_at);
-        assert!(result.is_err(), "the run finished instead of terminating");
+        let returned_at = started.elapsed();
+        let error = result.expect_err("the run finished instead of terminating");
+        assert!(
+            error.to_string().contains("terminate"),
+            "failed for another reason: {error}"
+        );
+        let terminated_at = terminated_at
+            .into_inner()
+            .unwrap()
+            .expect("terminate was called");
+        assert!(terminated_at >= cancel_at);
+        let after_cancel = returned_at - cancel_at;
         assert!(
             after_cancel < Duration::from_millis(250),
             "terminated {after_cancel:?} after the cancel"

@@ -41,7 +41,9 @@ impl Model for TdtModel {
         cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<Output, String> {
         let options = self.model.run_options();
-        let _ = options.unterminate();
+        options
+            .unterminate()
+            .map_err(|_| "Could not reset the ONNX Runtime run options".to_string())?;
         let result = super::terminate::run_terminable(
             cancelled,
             || {

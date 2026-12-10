@@ -12,7 +12,8 @@ speculative final is discarded. Upstream runs with default options, so a
 Windows ONNX transcription could not be stopped before it finished.
 
 The examples, tests, scripts and the crate's `Cargo.lock` were left out. The
-`[[example]]` and `[[test]]` entries were removed from `Cargo.toml` to match.
+`[[example]]` and `[[test]]` entries and the empty `[dev-dependencies]` table
+were removed from `Cargo.toml` to match.
 The licence file is kept unchanged: the crate is `MIT OR Apache-2.0`, used here
 under MIT.
 

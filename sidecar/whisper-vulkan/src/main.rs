@@ -269,6 +269,9 @@ fn handle_request(
             initial_prompt,
         } => {
             let started = Instant::now();
+            if cancelled.get() {
+                return cancelled_response(id);
+            }
             match ensure_context(cache, &model_path) {
                 Err(message) => Response::Error {
                     id,
@@ -276,6 +279,7 @@ fn handle_request(
                     code: "context_failed",
                     message,
                 },
+                Ok(_) if cancelled.get() => cancelled_response(id),
                 Ok(ctx) => match transcribe_with_context(
                     ctx,
                     Path::new(&audio_path),
@@ -355,8 +359,10 @@ fn ensure_preferred_vulkan_device_selected() {
 
     match select_preferred_vulkan_device() {
         Ok(Some((index, descriptor))) => {
-            // SAFETY: sidecar main() is a single-threaded stdin loop with no concurrent
-            // env readers; unsafe is required under edition 2024, harmless under 2021.
+            // SAFETY: the only other thread is the stdin reader, which reads lines and
+            // sends them on a channel and never reads or writes the environment;
+            // ggml starts no threads before this. unsafe is required under edition
+            // 2024, harmless under 2021.
             unsafe {
                 std::env::set_var("GGML_VK_VISIBLE_DEVICES", index.to_string());
             }

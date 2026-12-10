@@ -210,6 +210,10 @@ jobs:
             throw "Whisper Vulkan sidecar binary not found: $sidecarExe"
           }
           Copy-Item $sidecarExe "sidecar/whisper-vulkan/dist/whisper-vulkan-sidecar-x86_64-pc-windows-msvc.exe"
+          cargo test --manifest-path sidecar/whisper-vulkan/Cargo.toml --release
+          if ($LASTEXITCODE -ne 0) {
+            throw "Whisper Vulkan sidecar tests failed with exit code $LASTEXITCODE"
+          }
 
       - name: Stage Visual C++ runtime DLLs
         shell: pwsh

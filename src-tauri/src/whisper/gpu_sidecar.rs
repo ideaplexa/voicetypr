@@ -244,7 +244,7 @@ impl GpuSidecarProcess {
         })
     }
 
-    async fn request(&mut self, request: &SidecarRequest<'_>) -> Result<SidecarResponse, String> {
+    async fn write_request(&mut self, request: &SidecarRequest<'_>) -> Result<(), String> {
         let mut payload = serde_json::to_vec(request)
             .map_err(|err| format!("failed to encode Vulkan sidecar request: {err}"))?;
         payload.push(b'\n');
@@ -256,20 +256,19 @@ impl GpuSidecarProcess {
         self.stdin
             .flush()
             .await
-            .map_err(|err| format!("failed to flush Vulkan sidecar request: {err}"))?;
+            .map_err(|err| format!("failed to flush Vulkan sidecar request: {err}"))
+    }
 
+    async fn read_response(
+        &mut self,
+        request: &SidecarRequest<'_>,
+    ) -> Result<SidecarResponse, String> {
         let line = tokio::time::timeout(request.response_timeout(), self.stdout.next_line())
             .await
             .map_err(|_| "Vulkan sidecar request timed out".to_string())?
             .map_err(|err| format!("failed to read Vulkan sidecar response: {err}"))?
             .ok_or_else(|| "Vulkan sidecar exited before responding".to_string())?;
         parse_response(&line)
-    }
-
-    /// Ask the sidecar to stop request `id` and wait for that request's reply.
-    /// False when it did not answer in time: the caller kills it.
-    async fn cancel(&mut self, id: u64, grace: Duration) -> bool {
-        cancel_and_drain(&mut self.stdin, &mut self.stdout, id, grace).await
     }
 
     async fn kill_and_wait(&mut self) {
@@ -308,26 +307,99 @@ pub struct GpuTranscribeRequest<'a> {
 
 pub struct GpuSidecarClient {
     next_id: AtomicU64,
-    process: AsyncMutex<Option<GpuSidecarProcess>>,
+    process: Arc<AsyncMutex<Option<GpuSidecarProcess>>>,
     status: AsyncRwLock<AccelerationRuntimeStatus>,
     abort_requested: AtomicBool,
     abort_notify: tokio::sync::Notify,
     active_owner: std::sync::Mutex<Option<Arc<AtomicBool>>>,
 }
 
-/// Holds the sidecar for one request. A request dropped while it waits for its
-/// reply (its task was aborted) discards the process, so a child still decoding
-/// an abandoned request never serves the next one.
-struct ProcessLease<'a, T> {
-    process: tokio::sync::MutexGuard<'a, Option<T>>,
-    awaiting_reply: bool,
+/// A sidecar that can be asked to stop a running transcription and keep its
+/// loaded model.
+trait StopInPlace: Send + 'static {
+    /// Stop request `id` (sending the cancel unless it was already sent) and
+    /// wait for its reply. False when it did not stop in time.
+    fn stop_in_place(
+        &mut self,
+        id: u64,
+        cancel_sent: bool,
+    ) -> impl std::future::Future<Output = bool> + Send;
 }
 
-impl<T> Drop for ProcessLease<'_, T> {
-    fn drop(&mut self) {
-        if self.awaiting_reply && self.process.take().is_some() {
-            log::info!("Discarding Whisper Vulkan sidecar after an abandoned request");
+impl StopInPlace for GpuSidecarProcess {
+    async fn stop_in_place(&mut self, id: u64, cancel_sent: bool) -> bool {
+        if !cancel_sent && !send_cancel(&mut self.stdin, id).await {
+            return false;
         }
+        drain_reply(&mut self.stdout, id, CANCEL_GRACE).await
+    }
+}
+
+/// Where the request holding the sidecar stands.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum InFlight {
+    Idle,
+    /// A request line is being written or answered and cannot be stopped in
+    /// place: an abandoned one discards the process.
+    Unstoppable,
+    /// Transcription `id` is running in the sidecar.
+    Transcribing(u64),
+    /// The cancel for transcription `id` has been written.
+    Cancelling(u64),
+}
+
+/// Holds the sidecar for one request. A request dropped while the sidecar
+/// still works on it (its task was aborted) never hands that child to the next
+/// request: a running transcription is stopped in place by a short task that
+/// keeps holding the lock, and the process is kept only if it stops within
+/// CANCEL_GRACE; anything else discards the process.
+struct ProcessLease<T: StopInPlace> {
+    process: Option<tokio::sync::OwnedMutexGuard<Option<T>>>,
+    in_flight: InFlight,
+}
+
+impl<T: StopInPlace> ProcessLease<T> {
+    fn new(process: tokio::sync::OwnedMutexGuard<Option<T>>) -> Self {
+        Self {
+            process: Some(process),
+            in_flight: InFlight::Idle,
+        }
+    }
+
+    fn slot(&mut self) -> &mut Option<T> {
+        self.process
+            .as_mut()
+            .expect("the lease holds its process until dropped")
+    }
+}
+
+impl<T: StopInPlace> Drop for ProcessLease<T> {
+    fn drop(&mut self) {
+        let Some(mut process) = self.process.take() else {
+            return;
+        };
+        let (id, cancel_sent) = match self.in_flight {
+            InFlight::Idle => return,
+            InFlight::Unstoppable => {
+                if process.take().is_some() {
+                    log::info!("Discarding Whisper Vulkan sidecar after an abandoned request");
+                }
+                return;
+            }
+            InFlight::Transcribing(id) => (id, false),
+            InFlight::Cancelling(id) => (id, true),
+        };
+        tauri::async_runtime::spawn(async move {
+            let stopped = match process.as_mut() {
+                Some(child) => child.stop_in_place(id, cancel_sent).await,
+                None => return,
+            };
+            if stopped {
+                log::info!("Whisper Vulkan sidecar stopped an abandoned request and stays loaded");
+            } else if process.take().is_some() {
+                log::info!("Discarding Whisper Vulkan sidecar after an abandoned request");
+            }
+        });
     }
 }
 
@@ -350,7 +422,7 @@ impl GpuSidecarClient {
     pub fn new() -> Self {
         Self {
             next_id: AtomicU64::new(1),
-            process: AsyncMutex::new(None),
+            process: Arc::new(AsyncMutex::new(None)),
             status: AsyncRwLock::new(AccelerationRuntimeStatus::default()),
             abort_requested: AtomicBool::new(false),
             abort_notify: tokio::sync::Notify::new(),
@@ -623,53 +695,72 @@ impl GpuSidecarClient {
         request: &SidecarRequest<'_>,
         owner: Option<Arc<AtomicBool>>,
     ) -> Result<SidecarResponse, String> {
-        let mut lease = ProcessLease {
-            process: crate::transcription::engine_clock::queue(self.process.lock()).await,
-            awaiting_reply: false,
-        };
+        let mut lease = ProcessLease::new(
+            crate::transcription::engine_clock::queue(self.process.clone().lock_owned()).await,
+        );
         let _active = self.admit(owner);
-        let guard = &mut lease.process;
-        if guard.is_none() {
-            guard.replace(GpuSidecarProcess::spawn(app, request.kind()).await?);
+        if lease.slot().is_none() {
+            lease
+                .slot()
+                .replace(GpuSidecarProcess::spawn(app, request.kind()).await?);
         }
 
-        lease.awaiting_reply = true;
-        let guard = &mut lease.process;
-        let mut stopped_in_place = false;
-        let result = match guard.as_mut() {
-            Some(process) => {
-                let abort_notified = self.abort_notify.notified();
-                tokio::pin!(abort_notified);
-                if self.abort_requested.load(Ordering::SeqCst) {
-                    Err(SIDECAR_ABORT_ERROR.to_string())
-                } else {
-                    let aborted = tokio::select! {
-                        biased;
-                        _ = &mut abort_notified => None,
-                        res = process.request(request) => Some(res),
-                    };
-                    match aborted {
-                        Some(res) => res,
-                        None => {
-                            // A transcription can stop inside the sidecar and keep
-                            // the model loaded; anything else, or no answer in
-                            // time, still kills the process below.
-                            stopped_in_place = matches!(request, SidecarRequest::Transcribe { .. })
-                                && process.cancel(request.id(), CANCEL_GRACE).await;
-                            Err(SIDECAR_ABORT_ERROR.to_string())
-                        }
-                    }
-                }
-            }
-            None => Err("Vulkan sidecar was not started".to_string()),
-        };
-        lease.awaiting_reply = false;
-        let guard = &mut lease.process;
-        if stopped_in_place {
-            log::info!("Whisper Vulkan sidecar stopped an aborted request and stays loaded");
-            self.abort_requested.store(false, Ordering::SeqCst);
+        let abort_notified = self.abort_notify.notified();
+        tokio::pin!(abort_notified);
+        abort_notified.as_mut().enable();
+        if self.abort_requested.swap(false, Ordering::SeqCst) {
+            // Nothing was sent, so the idle process stays warm.
             return Err(SIDECAR_ABORT_ERROR.to_string());
         }
+
+        let stoppable = matches!(request, SidecarRequest::Transcribe { .. });
+        lease.in_flight = InFlight::Unstoppable;
+        let Some(process) = lease.slot().as_mut() else {
+            return Err("Vulkan sidecar was not started".to_string());
+        };
+        let result = match process.write_request(request).await {
+            Err(error) => Err(error),
+            Ok(()) => {
+                if stoppable {
+                    lease.in_flight = InFlight::Transcribing(request.id());
+                }
+                let Some(process) = lease.slot().as_mut() else {
+                    return Err("Vulkan sidecar was not started".to_string());
+                };
+                let answered = tokio::select! {
+                    biased;
+                    _ = &mut abort_notified => None,
+                    res = process.read_response(request) => Some(res),
+                };
+                match answered {
+                    Some(res) => res,
+                    None if stoppable => {
+                        let id = request.id();
+                        let Some(process) = lease.slot().as_mut() else {
+                            return Err(SIDECAR_ABORT_ERROR.to_string());
+                        };
+                        if send_cancel(&mut process.stdin, id).await {
+                            lease.in_flight = InFlight::Cancelling(id);
+                            let Some(process) = lease.slot().as_mut() else {
+                                return Err(SIDECAR_ABORT_ERROR.to_string());
+                            };
+                            if process.stop_in_place(id, true).await {
+                                lease.in_flight = InFlight::Idle;
+                                self.abort_requested.store(false, Ordering::SeqCst);
+                                log::info!(
+                                    "Whisper Vulkan sidecar stopped an aborted request and stays loaded"
+                                );
+                                return Err(SIDECAR_ABORT_ERROR.to_string());
+                            }
+                        }
+                        Err(SIDECAR_ABORT_ERROR.to_string())
+                    }
+                    None => Err(SIDECAR_ABORT_ERROR.to_string()),
+                }
+            }
+        };
+        lease.in_flight = InFlight::Idle;
+        let guard = lease.slot();
 
         let response = match result {
             Ok(response) => {
@@ -710,6 +801,10 @@ impl GpuSidecarClient {
             ));
         }
 
+        if matches!(&response, SidecarResponse::Error { code, .. } if code == "cancelled") {
+            // Only a cancel this client sent produces this; it is never a GPU fault.
+            return Err(SIDECAR_ABORT_ERROR.to_string());
+        }
         if !response.ok() {
             return Ok(response);
         }
@@ -780,24 +875,20 @@ pub(crate) fn should_attempt_vulkan_warm_on_preload(
     true
 }
 
-/// Serde quotes what it could not parse, so report only where it failed.
-/// Send a cancel for `id`, then read until that request's reply. Lines for other
-/// ids are skipped. False on a write failure, EOF or no reply within `grace`.
-async fn cancel_and_drain<W, R>(
-    stdin: &mut W,
+/// Ask the sidecar to stop request `id`. False when the line could not be written.
+async fn send_cancel<W: tokio::io::AsyncWrite + Unpin>(stdin: &mut W, id: u64) -> bool {
+    let mut line = serde_json::json!({ "type": "cancel", "id": id }).to_string();
+    line.push('\n');
+    stdin.write_all(line.as_bytes()).await.is_ok() && stdin.flush().await.is_ok()
+}
+
+/// Read until request `id`'s reply. Lines for other ids are skipped. False on
+/// EOF or no reply within `grace`.
+async fn drain_reply<R: tokio::io::AsyncBufRead + Unpin>(
     stdout: &mut Lines<R>,
     id: u64,
     grace: Duration,
-) -> bool
-where
-    W: tokio::io::AsyncWrite + Unpin,
-    R: tokio::io::AsyncBufRead + Unpin,
-{
-    let mut line = serde_json::json!({ "type": "cancel", "id": id }).to_string();
-    line.push('\n');
-    if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
-        return false;
-    }
+) -> bool {
     tokio::time::timeout(grace, async {
         while let Ok(Some(line)) = stdout.next_line().await {
             if parse_response(&line).is_ok_and(|response| response.id() == id) {
@@ -810,6 +901,7 @@ where
     .unwrap_or(false)
 }
 
+/// Serde quotes what it could not parse, so report only where it failed.
 fn parse_response(line: &str) -> Result<SidecarResponse, String> {
     serde_json::from_str::<SidecarResponse>(line).map_err(|err| {
         format!(
@@ -822,7 +914,8 @@ fn parse_response(line: &str) -> Result<SidecarResponse, String> {
 }
 
 /// The codes the Vulkan sidecar sends with an error.
-const SIDECAR_ERROR_CODES: [&str; 5] = [
+const SIDECAR_ERROR_CODES: [&str; 6] = [
+    "cancelled",
     "stdin_read_failed",
     "invalid_request",
     "probe_failed",
@@ -1176,7 +1269,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use super::{cancel_and_drain, CANCEL_GRACE};
+    use super::{drain_reply, send_cancel, InFlight, ProcessLease, StopInPlace, CANCEL_GRACE};
     use tokio::io::Lines;
 
     /// A fake sidecar on the far end of a pipe: it answers a cancel for the
@@ -1220,7 +1313,8 @@ mod tests {
     async fn a_cancelled_transcription_stops_in_place_within_the_grace() {
         let (mut stdin, mut stdout, sidecar) = fake_sidecar(Some(Duration::from_millis(30)));
         let started = std::time::Instant::now();
-        assert!(cancel_and_drain(&mut stdin, &mut stdout, 9, CANCEL_GRACE).await);
+        assert!(send_cancel(&mut stdin, 9).await);
+        assert!(drain_reply(&mut stdout, 9, CANCEL_GRACE).await);
         assert!(started.elapsed() < Duration::from_millis(500));
         let cancel: serde_json::Value =
             serde_json::from_str(&sidecar.await.unwrap().unwrap()).unwrap();
@@ -1232,7 +1326,8 @@ mod tests {
         let (mut stdin, mut stdout, _sidecar) = fake_sidecar(None);
         let grace = Duration::from_millis(200);
         let started = std::time::Instant::now();
-        assert!(!cancel_and_drain(&mut stdin, &mut stdout, 9, grace).await);
+        assert!(send_cancel(&mut stdin, 9).await);
+        assert!(!drain_reply(&mut stdout, 9, grace).await);
         let waited = started.elapsed();
         assert!(
             waited >= grace && waited < grace + Duration::from_millis(300),
@@ -1297,16 +1392,39 @@ mod tests {
         assert!(!next.abort_pending());
     }
 
-    #[tokio::test]
-    async fn an_abandoned_request_discards_the_process_it_was_waiting_on() {
-        let process = tokio::sync::Mutex::new(Some("decoding take A"));
+    /// A stand-in child: `stops` says whether it answers a cancel in time.
+    struct FakeChild {
+        stops: bool,
+        asked: Asked,
+    }
+
+    impl StopInPlace for FakeChild {
+        async fn stop_in_place(&mut self, id: u64, cancel_sent: bool) -> bool {
+            self.asked.lock().unwrap().push((id, cancel_sent));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            self.stops
+        }
+    }
+
+    type Asked = Arc<std::sync::Mutex<Vec<(u64, bool)>>>;
+    type FakeProcess = Arc<tokio::sync::Mutex<Option<FakeChild>>>;
+
+    fn fake(stops: bool) -> (FakeProcess, Asked) {
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let child = FakeChild {
+            stops,
+            asked: asked.clone(),
+        };
+        (Arc::new(tokio::sync::Mutex::new(Some(child))), asked)
+    }
+
+    /// Abandon a request whose task is aborted while it is `in_flight`.
+    async fn abandon(process: &FakeProcess, in_flight: InFlight) {
         let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-        let abandoned = async {
-            let mut lease = super::ProcessLease {
-                process: process.lock().await,
-                awaiting_reply: true,
-            };
-            let _ = &mut lease;
+        let process = process.clone();
+        let abandoned = async move {
+            let mut lease = ProcessLease::new(process.lock_owned().await);
+            lease.in_flight = in_flight;
             entered_tx.send(()).unwrap();
             std::future::pending::<()>().await;
         };
@@ -1314,19 +1432,50 @@ mod tests {
             _ = abandoned => unreachable!(),
             _ = entered_rx => {}
         }
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_request_discards_the_process_it_was_waiting_on() {
+        let (process, asked) = fake(true);
+        abandon(&process, InFlight::Unstoppable).await;
         assert!(
             process.lock().await.is_none(),
             "take B never inherits A's child"
         );
+        assert!(asked.lock().unwrap().is_empty());
 
-        let finished = tokio::sync::Mutex::new(Some("idle"));
-        drop(super::ProcessLease {
-            process: finished.lock().await,
-            awaiting_reply: false,
-        });
+        let (finished, _) = fake(true);
+        drop(ProcessLease::new(finished.clone().lock_owned().await));
         assert!(
             finished.lock().await.is_some(),
             "a completed request keeps the warm process"
+        );
+    }
+
+    /// The production cancel paths abort the task that owns the request. The
+    /// abandoned transcription is still stopped in place, the next request
+    /// waits for that stop, and the model stays loaded only when it stopped.
+    #[tokio::test]
+    async fn an_abandoned_transcription_is_stopped_in_place_before_the_next_request() {
+        let (process, asked) = fake(true);
+        abandon(&process, InFlight::Transcribing(7)).await;
+        assert!(process.lock().await.is_some(), "the warm child is kept");
+        assert_eq!(*asked.lock().unwrap(), vec![(7, false)]);
+
+        let (process, asked) = fake(true);
+        abandon(&process, InFlight::Cancelling(8)).await;
+        assert!(process.lock().await.is_some());
+        assert_eq!(
+            *asked.lock().unwrap(),
+            vec![(8, true)],
+            "the cancel is not sent twice"
+        );
+
+        let (process, _) = fake(false);
+        abandon(&process, InFlight::Transcribing(9)).await;
+        assert!(
+            process.lock().await.is_none(),
+            "a child that does not stop never serves the next request"
         );
     }
 
