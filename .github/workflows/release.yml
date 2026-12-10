@@ -271,6 +271,19 @@ jobs:
             echo "::error::DMG submission failed with exit code $submit_exit"
             exit 1
           fi
+          log=""
+          for attempt in 1 2 3; do
+            log=$(xcrun notarytool log "$id" --apple-id "$APPLE_ID" \
+              --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID") && break
+            log=""
+            sleep 20
+          done
+          helper_cdhash=$(codesign -dvvv src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Voicetypr.app/Contents/MacOS/local-polish-sidecar 2>&1 | sed -n 's/^CDHash=//p')
+          if ! jq -e --arg cd "$helper_cdhash" '.status == "Accepted" and ([.ticketContents[]? | select((.path | endswith("/Contents/MacOS/local-polish-sidecar")) and .cdhash == $cd)] | length > 0)' <<< "$log" > /dev/null; then
+            echo "::error::The DMG's notarization log does not list the shipped Local Polish helper (cdhash ${helper_cdhash:-unknown}) as accepted"
+            exit 1
+          fi
+          jq -r '.ticketContents[] | select(.path | endswith("/Contents/MacOS/local-polish-sidecar")) | "Notarized helper: \(.path) \(.arch) cdhash \(.cdhash)"' <<< "$log"
           xcrun stapler staple "$dmg"
           xcrun stapler validate "$dmg"
           spctl -a -t open --context context:primary-signature -v "$dmg"
