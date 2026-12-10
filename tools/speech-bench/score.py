@@ -148,7 +148,7 @@ def score(path, min_accepted, rounds, seed, max_tolerance=0.05, reference=None, 
     if reference is not None:
         check(header['own'].get('math') == 'fast', 'REFERENCE_SELF')
         refh, _, refrows, _ = load(reference)
-        score(reference, min_accepted, rounds, seed, max_tolerance)
+        score(reference, min_accepted, rounds, seed, max_tolerance, development_retry=development_retry)
         check(all(refh['corpus'][k] == header['corpus'][k] for k in ('manifest_sha256', 'references_sha256')),
               'REFERENCE_CORPUS')
         check(refh['own']['math'] == 'reference' and refh['own']['backend'] == 'Scalar', 'REFERENCE_BACKEND')
@@ -267,8 +267,7 @@ def main():
     p.add_argument('--development-retry', action='store_true')
     a = p.parse_args()
     if (not (0 < a.min_accepted <= 1 and a.bootstrap >= 1000)
-            or (a.require_exact_reference and not a.reference_rows)
-            or (a.development_retry and a.reference_rows)):
+            or (a.require_exact_reference and not a.reference_rows)):
         sys.exit('ARGUMENTS')
     try:
         result = score(a.rows, a.min_accepted, a.bootstrap, a.seed, a.max_tolerance, a.reference_rows,

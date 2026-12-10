@@ -80,7 +80,8 @@ For exactly 25 development clips and two opposite-order sweeps, `score.py
 ROWS --development-retry` selects the first bracket-qualified pair per clip.
 It reports at most one retry per clip. If fewer than 15 clips qualify, it
 reports raw first-attempt ratios as `DEVELOPMENT_UNQUALIFIED`; these must not
-be used as acceptance evidence. The option never changes quality scoring.
+be used as acceptance evidence. The option never changes quality scoring and
+combines with `--reference-rows`, whose rows must follow the same 25-clip plan.
 
 ## Runbook
 
