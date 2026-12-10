@@ -92,42 +92,7 @@ pub fn normalize_to_whisper_wav_with_metrics(
 
     fs::create_dir_all(out_dir).map_err(|e| format!("Failed to create out_dir: {}", e))?;
 
-    // Open source wav (expect our recorder: PCM 16-bit interleaved)
-    let reader = WavReader::open(input_wav).map_err(|e| format!("Failed to open WAV: {}", e))?;
-    let spec = reader.spec();
-
-    if spec.sample_format != SampleFormat::Int || spec.bits_per_sample != 16 {
-        // For now we handle our own 16-bit files; other formats can be extended later.
-        // Avoid surprising runtime errors by surfacing a clear message.
-        log::warn!(
-            "Normalizer expected 16-bit PCM. Got {:?} {}-bit; proceeding best-effort.",
-            spec.sample_format,
-            spec.bits_per_sample
-        );
-    }
-
-    let channels = spec.channels.max(1);
-    let sample_rate = spec.sample_rate.max(1);
-
-    let samples_f32 =
-        read_samples_f32(reader).map_err(|e| format!("Failed to read samples: {}", e))?;
-    if samples_f32.is_empty() {
-        return Err("WAV contains no samples".to_string());
-    }
-
-    // If multi-channel, compute per-channel RMS and ignore near-silent channels.
-    let mono: Vec<f32> = if channels == 1 {
-        samples_f32
-    } else {
-        downmix_equal_power_ignore_silent(&samples_f32, channels as usize)
-    };
-
-    // Resample to 16 kHz using our high-quality rubato resampler
-    let resampled = if sample_rate != TARGET_RATE {
-        resample_to_16khz(&mono, sample_rate)?
-    } else {
-        mono
-    };
+    let resampled = read_pre_gain_pcm(input_wav)?;
 
     // Peak-normalize to TARGET_PEAK with the historical 10x safety cap. Only unlock
     // the larger quiet-speech cap when the clip is modulated like real speech
@@ -190,6 +155,39 @@ pub fn normalize_to_whisper_wav_with_metrics(
         path: out_path,
         metrics,
     })
+}
+
+pub(crate) fn read_pre_gain_pcm(input_wav: &Path) -> Result<Vec<f32>, String> {
+    let reader = WavReader::open(input_wav).map_err(|e| format!("Failed to open WAV: {}", e))?;
+    let spec = reader.spec();
+    if spec.sample_format != SampleFormat::Int || spec.bits_per_sample != 16 {
+        log::warn!(
+            "Normalizer expected 16-bit PCM. Got {:?} {}-bit; proceeding best-effort.",
+            spec.sample_format,
+            spec.bits_per_sample
+        );
+    }
+    let channels = spec.channels.max(1);
+    let sample_rate = spec.sample_rate.max(1);
+    let samples = read_samples_f32(reader).map_err(|e| format!("Failed to read samples: {}", e))?;
+    if samples.is_empty() {
+        return Err("WAV contains no samples".to_string());
+    }
+    let mono = if channels == 1 {
+        samples
+    } else {
+        downmix_equal_power_ignore_silent(&samples, usize::from(channels))
+    };
+    if sample_rate != TARGET_RATE {
+        resample_to_16khz(&mono, sample_rate)
+    } else {
+        Ok(mono)
+    }
+}
+
+pub(crate) fn whisper_gain(samples: &[f32]) -> f32 {
+    let peak = samples.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+    peak_normalization_gain(peak, has_speech_like_modulation(samples))
 }
 
 pub(crate) fn peak_normalization_gain(peak: f32, speech_like: bool) -> f32 {

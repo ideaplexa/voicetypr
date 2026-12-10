@@ -116,6 +116,8 @@ pub(crate) struct Record {
     start_source: Option<super::start_source::StartSource>,
     pub(crate) polish: Option<PolishLifecycle>,
     pub(crate) context: Option<Session>,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) eager_final: Option<crate::whisper::eager_final::Take>,
     hint: Option<ContextHint>,
     language: Option<LanguageResolution>,
     destination: Destination,
@@ -215,6 +217,8 @@ impl Queue {
             record.phase = Phase::Settled;
             record.task = None;
             record.audio = None;
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            drop(record.eager_final.take());
             // Its kept-index entry goes now, dropped by the caller outside the lock.
             let waiting = record.waiting.take()?;
             return Some(Record {
