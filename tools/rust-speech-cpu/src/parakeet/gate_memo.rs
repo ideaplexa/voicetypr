@@ -11,7 +11,7 @@ pub(super) const DECODER_MEMO_CAP: usize = 2048;
 /// an eviction all give the same bits.
 pub(super) struct GateMemo {
     cap: usize,
-    inner: Mutex<Inner>,
+    inner: Box<Mutex<Inner>>,
 }
 
 #[derive(Default)]
@@ -24,7 +24,7 @@ impl GateMemo {
     pub(super) fn new(cap: usize) -> Self {
         Self {
             cap,
-            inner: Mutex::new(Inner::default()),
+            inner: Box::new(Mutex::new(Inner::default())),
         }
     }
 
