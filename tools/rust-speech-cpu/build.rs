@@ -9,6 +9,8 @@ fn main() {
         "third_party/kleidiai/kai_matmul_clamp_f32_f32p2vlx1_f32p2vlx1biasf32_sme2_mopa_asm.S",
         "third_party/kleidiai/kai_lhs_pack_f32p2vlx1_f32_sme_asm.S",
         "third_party/kleidiai/kai_rhs_pack_nxk_f32p2vlx1biasf32_f32_f32_sme_asm.S",
+        "third_party/kleidiai/kai_kernel_matmul_i32_u8p4vsx4_u8p4vsx4_i32_i32_8vsx8vs_sme2_mopa_asm.S",
+        "third_party/kleidiai/kai_matmul_pack_rows_x8p4vsx4_x8_sme_asm.S",
     ];
     for file in files {
         println!("cargo::rerun-if-changed={file}");

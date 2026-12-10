@@ -59,6 +59,7 @@ pub(crate) enum F32Tier {
 }
 
 impl F32Tier {
+    #[cfg_attr(not(feature = "arm-bench"), allow(dead_code))]
     pub(crate) fn sme2_supported() -> bool {
         #[cfg(kleidiai_sme)]
         {

@@ -61,6 +61,7 @@ impl Weights {
     pub(crate) fn load_rowq8(
         bytes: &[u8],
         backend: Backend,
+        int8_sme: bool,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(Self, RowQ8Model), Error> {
         let source = pinned_pack(bytes, cancelled)?;
@@ -98,12 +99,20 @@ impl Weights {
             let values = r.take(n * k)?;
             let zero_points = r.take(n)?;
             let scales = f32_values(r.take(n * 4)?)?;
-            let packed =
+            let map = |err| match err {
+                crate::kernels::matmul::Error::Allocation => Error::Allocation,
+                _ => Error::Tensor,
+            };
+            #[allow(unused_mut)]
+            let mut packed =
                 AffineWeights::pack_for_backend(values, &scales, zero_points, k, 128, k4, backend)
-                    .map_err(|err| match err {
-                        crate::kernels::matmul::Error::Allocation => Error::Allocation,
-                        _ => Error::Tensor,
-                    })?;
+                    .map_err(map)?;
+            if int8_sme {
+                #[cfg(kleidiai_sme)]
+                packed.use_sme_u8(values).map_err(map)?;
+                #[cfg(not(kleidiai_sme))]
+                return Err(Error::Tensor);
+            }
             tensors.insert(
                 name.to_owned(),
                 Tensor {

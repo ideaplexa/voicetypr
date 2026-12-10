@@ -68,6 +68,8 @@ pub struct Model {
     pool: Pool,
     #[cfg(feature = "arm-bench")]
     w8_backend: Option<matmul::Backend>,
+    #[cfg(feature = "arm-bench")]
+    int8_sme: bool,
     f32_tier: matmul::F32Tier,
 }
 
@@ -181,6 +183,8 @@ impl Model {
             pool,
             #[cfg(feature = "arm-bench")]
             w8_backend: None,
+            #[cfg(feature = "arm-bench")]
+            int8_sme: false,
             f32_tier: matmul::F32Tier::Neon,
         })
     }
@@ -192,13 +196,15 @@ impl Model {
         max_workers: u32,
         backend: matmul::Backend,
         f32_tier: matmul::F32Tier,
+        int8_sme: bool,
         neutral_placement: bool,
     ) -> Result<(Self, crate::weights::compact::RowQ8Model), Error> {
-        let (weights, source) =
-            Weights::load_rowq8(bytes, backend, &|| false).map_err(|error| match error {
+        let (weights, source) = Weights::load_rowq8(bytes, backend, int8_sme, &|| false).map_err(
+            |error| match error {
                 crate::weights::Error::Allocation => Error::Limit,
                 _ => Error::Weights,
-            })?;
+            },
+        )?;
         let model = Self {
             weights,
             max_samples,
@@ -208,6 +214,7 @@ impl Model {
                 Pool::new(max_workers)?
             },
             w8_backend: Some(backend),
+            int8_sme,
             f32_tier,
         };
         Ok((model, source))
@@ -240,6 +247,11 @@ impl Model {
             return true;
         }
         false
+    }
+
+    #[cfg(feature = "arm-bench")]
+    pub(crate) fn int8_sme(&self) -> bool {
+        self.int8_sme
     }
 
     pub(crate) fn f32_tier(&self) -> matmul::F32Tier {

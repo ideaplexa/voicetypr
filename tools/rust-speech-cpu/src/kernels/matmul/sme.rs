@@ -1,7 +1,8 @@
-//! SME2 f32 GEMM through Arm KleidiAI v1.20.0 kernels (Apache-2.0, `third_party/kleidiai`).
+//! SME2 GEMMs through Arm KleidiAI v1.29.0 kernels (Apache-2.0, `third_party/kleidiai`).
 //!
-//! Weights are packed once with a zero bias, so every output is the in-order fused
+//! f32: weights are packed once with a zero bias, so every output is the in-order fused
 //! multiply-add chain from zero that `fast::gemm` computes; the caller adds the bias.
+//! u8: exact `u8 × u8 → i32` dot products plus a per-row integer bias.
 //! Nothing here runs an SME instruction unless the host reports FEAT_SME2.
 
 use super::{area, Error};
@@ -37,6 +38,34 @@ unsafe extern "C" {
         out: *mut f32,
         bias: *const f32,
     );
+    fn kai_kernel_matmul_i32_u8p4vsx4_u8p4vsx4_i32_i32_8vsx8vs_sme2_mopa(args: *const U8Args);
+    fn kai_matmul_pack_rows_x8p4vsx4_x8_sme(
+        height: usize,
+        width: usize,
+        rows: *const *const u8,
+        out: *mut u8,
+    );
+}
+
+#[repr(C)]
+struct U8Args {
+    flags: u64,
+    m: usize,
+    n: usize,
+    k: usize,
+    lhs: *const u8,
+    lhs_stride: usize,
+    rhs: *const u8,
+    rhs_stride: usize,
+    dst: *mut i32,
+    dst_stride: usize,
+    acc: *mut c_void,
+    acc_bias_m: *const i32,
+    acc_bias_n: *const i32,
+    dst_bias_n: *const c_void,
+    dst_scale: *const c_void,
+    min: *const c_void,
+    max: *const c_void,
 }
 
 pub(crate) struct Panel {
@@ -92,11 +121,21 @@ pub(crate) fn step() -> usize {
     })
 }
 
-fn zeroed(len: usize) -> Result<Vec<f32>, Error> {
+fn zeroed<T: Copy + Default>(len: usize) -> Result<Vec<T>, Error> {
     let mut data = Vec::new();
     data.try_reserve_exact(len).map_err(|_| Error::Allocation)?;
-    data.resize(len, 0.0);
+    data.resize(len, T::default());
     Ok(data)
+}
+
+fn grow<T: Copy + Default>(buffer: &mut Vec<T>, len: usize) -> Result<(), Error> {
+    if buffer.len() < len {
+        buffer
+            .try_reserve_exact(len - buffer.len())
+            .map_err(|_| Error::Allocation)?;
+        buffer.resize(len, T::default());
+    }
+    Ok(())
 }
 
 pub(crate) fn pack(weights: &[f32], n: usize, k: usize) -> Result<Panel, Error> {
@@ -108,8 +147,8 @@ pub(crate) fn pack(weights: &[f32], n: usize, k: usize) -> Result<Panel, Error> 
     }
     let step = step();
     let stride = k + 1;
-    let mut data = zeroed(area(n.div_ceil(step) * step, stride)?)?;
-    let bias = zeroed(step)?;
+    let mut data: Vec<f32> = zeroed(area(n.div_ceil(step) * step, stride)?)?;
+    let bias: Vec<f32> = zeroed(step)?;
     let mut rows = Vec::with_capacity(step);
     for block in (0..n).step_by(step) {
         let height = step.min(n - block);
@@ -141,13 +180,7 @@ pub(crate) fn gemm(a: &[f32], m: usize, panel: &Panel, c: &mut [f32]) -> Result<
     let step = step();
     LHS.with(|lhs| {
         let mut lhs = lhs.borrow_mut();
-        let len = area(m.div_ceil(step) * step, k)?;
-        if lhs.len() < len {
-            let extra = len - lhs.len();
-            lhs.try_reserve_exact(extra)
-                .map_err(|_| Error::Allocation)?;
-            lhs.resize(len, 0.0);
-        }
+        grow(&mut lhs, area(m.div_ceil(step) * step, k)?)?;
         let mut rows = Vec::with_capacity(step);
         for block in (0..m).step_by(step) {
             let height = step.min(m - block);
@@ -178,4 +211,157 @@ pub(crate) fn gemm(a: &[f32], m: usize, panel: &Panel, c: &mut [f32]) -> Result<
         unsafe { kai_kernel_matmul_clamp_f32_f32p2vlx1_f32p2vlx1biasf32_sme2_mopa(&args) };
         Ok(())
     })
+}
+
+/// Rows (and columns) per u8 pack block: one streaming vector of 32-bit lanes.
+pub(crate) fn u8_block() -> usize {
+    step() / 2
+}
+
+pub(crate) struct PanelU8 {
+    data: Vec<u8>,
+    zero_bias: Vec<i32>,
+    n: usize,
+    k: usize,
+}
+
+impl PanelU8 {
+    pub(crate) fn shape(&self) -> (usize, usize) {
+        (self.n, self.k)
+    }
+}
+
+/// Packs `n` rows of `k` unsigned weight codes; depth is zero-padded to a multiple of 4.
+#[cfg_attr(not(feature = "arm-bench"), allow(dead_code))]
+pub(crate) fn pack_u8(weights: &[u8], n: usize, k: usize) -> Result<PanelU8, Error> {
+    if !available() {
+        return Err(Error::UnsupportedBackend);
+    }
+    if n == 0 || k == 0 || weights.len() != area(n, k)? {
+        return Err(Error::Shape);
+    }
+    let block = u8_block();
+    let stride = area(block, k.next_multiple_of(4))?;
+    let blocks = n.div_ceil(block);
+    let mut data: Vec<u8> = zeroed(area(blocks, stride)?)?;
+    let mut rows = Vec::with_capacity(block);
+    for (index, start) in (0..n).step_by(block).enumerate() {
+        let height = block.min(n - start);
+        rows.clear();
+        rows.extend((start..start + height).map(|r| weights[r * k..].as_ptr()));
+        unsafe {
+            kai_matmul_pack_rows_x8p4vsx4_x8_sme(
+                height,
+                k,
+                rows.as_ptr(),
+                data.as_mut_ptr().add(index * stride),
+            )
+        };
+    }
+    Ok(PanelU8 {
+        data,
+        zero_bias: zeroed(blocks * block)?,
+        n,
+        k,
+    })
+}
+
+/// `c[m][n] = row_bias[m] + Σ_k a[m][k] · w[n][k]`, exact in `i32`.
+pub(crate) fn gemm_u8(
+    a: &[u8],
+    m: usize,
+    panel: &PanelU8,
+    row_bias: &[i32],
+    c: &mut [i32],
+) -> Result<(), Error> {
+    let (n, k) = panel.shape();
+    if m == 0 || a.len() != area(m, k)? || row_bias.len() != m || c.len() != area(m, n)? {
+        return Err(Error::Shape);
+    }
+    thread_local! {
+        static LHS: RefCell<(Vec<u8>, Vec<i32>)> = const { RefCell::new((Vec::new(), Vec::new())) };
+    }
+    let block = u8_block();
+    let stride = area(block, k.next_multiple_of(4))?;
+    let blocks = m.div_ceil(block);
+    LHS.with(|scratch| {
+        let (lhs, bias) = &mut *scratch.borrow_mut();
+        grow(lhs, area(blocks, stride)?)?;
+        grow(bias, blocks * block)?;
+        bias[..m].copy_from_slice(row_bias);
+        let mut rows = Vec::with_capacity(block);
+        for (index, start) in (0..m).step_by(block).enumerate() {
+            let height = block.min(m - start);
+            rows.clear();
+            rows.extend((start..start + height).map(|r| a[r * k..].as_ptr()));
+            unsafe {
+                kai_matmul_pack_rows_x8p4vsx4_x8_sme(
+                    height,
+                    k,
+                    rows.as_ptr(),
+                    lhs.as_mut_ptr().add(index * stride),
+                )
+            };
+        }
+        let args = U8Args {
+            flags: 0,
+            m,
+            n,
+            k,
+            lhs: lhs.as_ptr(),
+            lhs_stride: stride,
+            rhs: panel.data.as_ptr(),
+            rhs_stride: stride,
+            dst: c.as_mut_ptr(),
+            dst_stride: n * std::mem::size_of::<i32>(),
+            acc: std::ptr::null_mut(),
+            acc_bias_m: bias.as_ptr(),
+            acc_bias_n: panel.zero_bias.as_ptr(),
+            dst_bias_n: std::ptr::null(),
+            dst_scale: std::ptr::null(),
+            min: std::ptr::null(),
+            max: std::ptr::null(),
+        };
+        unsafe { kai_kernel_matmul_i32_u8p4vsx4_u8p4vsx4_i32_i32_8vsx8vs_sme2_mopa(&args) };
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn codes(len: usize, seed: u32) -> Vec<u8> {
+        let mut state = seed;
+        (0..len)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            })
+            .collect()
+    }
+
+    #[test]
+    fn u8_gemm_is_exact() {
+        if !available() {
+            assert_eq!(pack_u8(&[1], 1, 1).err(), Some(Error::UnsupportedBackend));
+            return;
+        }
+        for (m, n, k) in [(1, 1, 1), (33, 17, 13), (70, 300, 1024), (137, 64, 4096)] {
+            let a = codes(m * k, 3);
+            let w = codes(n * k, 5);
+            let bias: Vec<i32> = (0..m).map(|i| i as i32 * 977 - 40_000).collect();
+            let panel = pack_u8(&w, n, k).unwrap();
+            let mut c = vec![0; m * n];
+            gemm_u8(&a, m, &panel, &bias, &mut c).unwrap();
+            for i in 0..m {
+                for j in 0..n {
+                    let dot: i32 = (0..k)
+                        .map(|q| i32::from(a[i * k + q]) * i32::from(w[j * k + q]))
+                        .sum();
+                    assert_eq!(c[i * n + j], dot + bias[i], "m={m} n={n} k={k} at {i},{j}");
+                }
+            }
+        }
+    }
 }

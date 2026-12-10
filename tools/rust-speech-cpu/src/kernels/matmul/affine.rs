@@ -20,6 +20,8 @@ pub(crate) struct AffineWeights {
     midpoint: u8,
     #[cfg(target_arch = "aarch64")]
     i8mm: bool,
+    #[cfg(kleidiai_sme)]
+    sme: Option<super::sme::PanelU8>,
 }
 
 pub(crate) struct AffineActivations {
@@ -148,7 +150,21 @@ impl AffineWeights {
             midpoint,
             #[cfg(target_arch = "aarch64")]
             i8mm,
+            #[cfg(kleidiai_sme)]
+            sme: None,
         })
+    }
+
+    /// Moves these weights to the SME2 u8 kernel; `values` are the codes they were packed from.
+    #[cfg(kleidiai_sme)]
+    #[cfg_attr(not(feature = "arm-bench"), allow(dead_code))]
+    pub(crate) fn use_sme_u8(&mut self, values: &[u8]) -> Result<(), Error> {
+        if !self.k4 || values.len() != area(self.n, self.k)? {
+            return Err(Error::Shape);
+        }
+        self.sme = Some(super::sme::pack_u8(values, self.n, self.k)?);
+        self.packed = Vec::new();
+        Ok(())
     }
 
     pub(crate) fn rows(&self) -> usize {
@@ -647,6 +663,13 @@ pub(crate) fn linear_affine_widened(
     }
     #[cfg(target_arch = "aarch64")]
     let backend = backend.resolve()?;
+    #[cfg(kleidiai_sme)]
+    if let Some(panel) = &w.sme {
+        if backend == Backend::Scalar {
+            return Err(Error::UnsupportedBackend);
+        }
+        return linear_affine_sme(a, w, panel, rows, bias, out);
+    }
     #[cfg(target_arch = "aarch64")]
     if (w.k4 && backend == Backend::Scalar) || (w.i8mm && backend != Backend::NeonI8mm) {
         return Err(Error::UnsupportedBackend);
@@ -686,6 +709,7 @@ pub(crate) fn linear_affine_widened(
             let dots = scalar_tile(activations, weights, w.pairs, mc);
             for (m, dots) in dots.iter().take(mc).enumerate() {
                 let row = mi + m;
+                #[cfg(target_arch = "aarch64")]
                 let za = a.zero_points[row];
                 #[cfg(target_arch = "x86_64")]
                 if use_avx2 && nc == TILE_N {
@@ -722,27 +746,108 @@ pub(crate) fn linear_affine_widened(
                 }
                 for (n, &raw) in dots.iter().take(nc).enumerate() {
                     let col = ni + n;
-                    let zw = w.zero_points[col];
                     #[cfg(target_arch = "aarch64")]
                     let raw = if centered {
                         raw + 128 * w.sums[col]
                     } else {
                         raw
                     };
-                    let dot = raw - a.sums[row] * zw - za * w.sums[col] + (w.k as i32) * za * zw;
-                    let value =
-                        (f64::from(dot) * f64::from(a.scales[row]) * f64::from(w.scales[col])
-                            + f64::from(bias.map_or(0.0, |b| b[col])))
-                            as f32;
-                    if !value.is_finite() {
-                        return Err(Error::NonFinite);
-                    }
-                    out[(row - rows.start) * w.n + col] = value;
+                    out[(row - rows.start) * w.n + col] = affine_value(a, w, row, col, raw, bias)?;
                 }
             }
         }
     }
     Ok(())
+}
+
+fn affine_value(
+    a: &AffineActivations,
+    w: &AffineWeights,
+    row: usize,
+    col: usize,
+    raw: i32,
+    bias: Option<&[f32]>,
+) -> Result<f32, Error> {
+    let (za, zw) = (a.zero_points[row], w.zero_points[col]);
+    let dot = raw - a.sums[row] * zw - za * w.sums[col] + (w.k as i32) * za * zw;
+    let value = (f64::from(dot) * f64::from(a.scales[row]) * f64::from(w.scales[col])
+        + f64::from(bias.map_or(0.0, |b| b[col]))) as f32;
+    if !value.is_finite() {
+        return Err(Error::NonFinite);
+    }
+    Ok(value)
+}
+
+/// The SME2 path: exact `Σ a·(w − midpoint)` from the u8 kernel, then the same epilogue.
+#[cfg(kleidiai_sme)]
+fn linear_affine_sme(
+    a: &AffineActivations,
+    w: &AffineWeights,
+    panel: &super::sme::PanelU8,
+    rows: std::ops::Range<usize>,
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+) -> Result<(), Error> {
+    use std::cell::RefCell;
+    type Scratch = (Vec<u8>, Vec<i32>, Vec<i32>);
+    thread_local! {
+        static SCRATCH: RefCell<Scratch> = const { RefCell::new((Vec::new(), Vec::new(), Vec::new())) };
+    }
+    let (m, n, k) = (rows.len(), w.n, w.k);
+    if m == 0 {
+        return Ok(());
+    }
+    let groups = k / 4;
+    SCRATCH.with(|scratch| {
+        let (codes, row_bias, dots) = &mut *scratch.borrow_mut();
+        codes.clear();
+        row_bias.clear();
+        dots.clear();
+        codes
+            .try_reserve(area(m, k)?)
+            .map_err(|_| Error::Allocation)?;
+        dots.try_reserve(area(m, n)?)
+            .map_err(|_| Error::Allocation)?;
+        for row in rows.clone() {
+            for g in 0..groups {
+                codes.extend_from_slice(&a.pairs[panel_pair(row, g, a.rows, groups)].to_le_bytes());
+            }
+            row_bias.push(-i32::from(w.midpoint) * a.sums[row]);
+        }
+        dots.resize(m * n, 0);
+        super::sme::gemm_u8(codes, m, panel, row_bias, dots)?;
+        let full = n / TILE_N * TILE_N;
+        for (i, row) in rows.enumerate() {
+            let line = &dots[i * n..(i + 1) * n];
+            let output = &mut out[i * n..(i + 1) * n];
+            let za = a.zero_points[row];
+            let affine = k as i32 * za - a.sums[row];
+            for ni in (0..full).step_by(TILE_N) {
+                let tile = ni..ni + TILE_N;
+                let finite = unsafe {
+                    arm::epilogue(
+                        line[tile.clone()].try_into().unwrap(),
+                        false,
+                        za,
+                        affine,
+                        a.scales[row],
+                        &w.zero_points[tile.clone()],
+                        &w.sums[tile.clone()],
+                        &w.scales[tile.clone()],
+                        bias.map(|b| &b[tile.clone()]),
+                        &mut output[tile],
+                    )
+                };
+                if !finite {
+                    return Err(Error::NonFinite);
+                }
+            }
+            for col in full..n {
+                output[col] = affine_value(a, w, row, col, line[col], bias)?;
+            }
+        }
+        Ok(())
+    })
 }
 
 #[cfg(target_arch = "x86_64")]
