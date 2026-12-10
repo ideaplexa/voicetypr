@@ -1413,6 +1413,7 @@ fn structure_changed(input: &str, output: &str, author: Author) -> Option<Output
         std::sync::LazyLock::new(|| word_set(LIST_JOINS));
     let said = marked_words(input);
     let written = marked_words(output);
+    let unbroken = marked_words(&output.replace('\n', " "));
     let (before, after) = (&said.words, &written.words);
     let Some(pairs) = align(before, after) else {
         return Some(OutputGuardReason::ChangedSentences);
@@ -1475,7 +1476,10 @@ fn structure_changed(input: &str, output: &str, author: Author) -> Option<Output
         let (Some(left), Some(right)) = written_at.around(j) else {
             continue;
         };
-        if author == Author::Hosted && !said.marks[left..right].contains(&Mark::Pause) {
+        if author == Author::Hosted
+            && (!said.marks[left..right].contains(&Mark::Pause)
+                || unbroken.marks.get(j) != Some(&Mark::End))
+        {
             continue;
         }
         let corrected = (left..=right).any(|x| TAKES_BACK.contains(&before[x]));
