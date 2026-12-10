@@ -1,0 +1,141 @@
+use super::check_local as check;
+
+#[test]
+fn polish_guard_rejects_dropped_digits() {
+    for (input, output) in [
+        ("Use extension five five two.", "Use extension five two."),
+        ("Keep ticket 7700 no wait use 7701.", "Use ticket 7701."),
+    ] {
+        assert!(check(input, output).is_err());
+    }
+}
+
+#[test]
+fn polish_guard_rejects_changed_digits() {
+    for (input, output) in [
+        (
+            "Use the code three two three.",
+            "Use the code three three two.",
+        ),
+        ("The port is eight two two.", "The port is 823."),
+    ] {
+        assert!(check(input, output).is_err());
+    }
+}
+
+#[test]
+fn polish_guard_rejects_dropped_spelled_letters() {
+    for (input, output) in [
+        (
+            "The reference is Q Q Z and it is ready.",
+            "The reference is Q Z and it is ready.",
+        ),
+        ("The letters are m m z.", "The letters are m z."),
+        ("Press y to confirm.", "Press n to confirm."),
+        (
+            "Please use option A for this.",
+            "Please use option O for this.",
+        ),
+        ("Take vitamin d each day.", "Take vitamin c each day."),
+    ] {
+        assert!(check(input, output).is_err());
+    }
+}
+
+#[test]
+fn polish_guard_rejects_dropped_command_separator() {
+    assert!(check(
+        "Run tool double dash double dash target preview.",
+        "Run tool double dash target preview.",
+    )
+    .is_err());
+}
+
+#[test]
+fn polish_guard_allows_number_formatting() {
+    for (input, output) in [
+        ("Send 1000 boxes today.", "Send 1,000 boxes today."),
+        ("We have three boxes today.", "We have 3 boxes today."),
+        ("Use extension five five two.", "Use extension 552."),
+        ("We need twenty three boxes.", "We need twenty-three boxes."),
+        ("We need one thousand boxes.", "We need 1,000 boxes."),
+        ("Set it to one point five.", "Set it to 1.5."),
+    ] {
+        assert!(check(input, output).is_ok());
+    }
+}
+
+#[test]
+fn polish_guard_preserves_spoken_decimal_separators() {
+    assert!(check("Set it to one point five.", "Set it to one five.").is_err());
+    assert!(check("Set the gain to point five.", "Set the gain to five.").is_err());
+    assert!(check("Set the gain to point five.", "Set the gain to 0.5.").is_ok());
+}
+
+#[test]
+fn polish_guard_allows_ordinary_letter_word_cleanup() {
+    assert!(check("I I think it is ready.", "I think it is ready.").is_ok());
+    assert!(check("It is a a problem.", "It is a problem.").is_ok());
+    assert!(check("w domu jest cicho", "W domu jest cicho.").is_ok());
+    assert!(check("y luego lo tienes", "Y luego lo tienes.").is_ok());
+}
+
+#[test]
+fn polish_guard_preserves_identifiers_and_acronyms() {
+    for (input, output) in [
+        ("Use config value AB901.", "Use config value AB902."),
+        (
+            "Use endpoint https://example.invalid/v1/item.",
+            "Use endpoint https://example.invalid/v1/items.",
+        ),
+        (
+            "Use team@example.invalid for this.",
+            "Use team@example.test for this.",
+        ),
+        (
+            "Read data/alpha/report.txt now.",
+            "Read data/beta/report.txt now.",
+        ),
+        (
+            "Send the update to NASA now.",
+            "Send the update to Nasa now.",
+        ),
+        ("The port is eight two two.", "The port is eight two."),
+        (
+            "Use ground slash maple slash archive.",
+            "Use ground slash slash archive.",
+        ),
+    ] {
+        assert!(check(input, output).is_err());
+    }
+    assert!(check("Use the tag A B C today.", "Use the tag ABC today.").is_ok());
+}
+
+#[test]
+fn polish_guard_protects_the_frozen_real_speech_replay() {
+    let Some(path) = std::env::var_os("VOICETYPR_PROTECTED_CONTENT_REPLAY") else {
+        return;
+    };
+    #[derive(serde::Deserialize)]
+    struct Pair {
+        input: String,
+        forced_reply: String,
+    }
+    let rejected = |file: &str, count: usize| {
+        let rows = std::fs::read_to_string(std::path::Path::new(&path).join(file))
+            .expect("private replay is available");
+        assert_eq!(rows.lines().count(), count);
+        rows.lines()
+            .filter(|line| {
+                let Pair {
+                    input,
+                    forced_reply,
+                } = serde_json::from_str(line).expect("valid pair");
+                assert!(super::check(&input, &forced_reply, super::Author::BuiltIn).is_ok());
+                check(&input, &forced_reply).is_err()
+            })
+            .count()
+    };
+    assert_eq!(rejected("protection-original-critical.jsonl", 22), 22);
+    assert!(rejected("protection-original-good.jsonl", 30) <= 2);
+}

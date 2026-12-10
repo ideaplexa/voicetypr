@@ -1,6 +1,13 @@
 //! Content-only safety check. Reasons never contain input or provider output.
 use std::collections::BTreeSet;
 
+#[path = "protected_content.rs"]
+mod protected_content;
+
+#[cfg(test)]
+#[path = "protected_content_tests.rs"]
+mod protected_content_tests;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum OutputGuardReason {
     #[error("meta_reply")]
@@ -191,6 +198,20 @@ pub enum Author {
 
 pub fn check(input: &str, output: &str, author: Author) -> Result<(), OutputGuardReason> {
     check_with_terms(input, output, false, "", author)
+}
+
+pub(crate) fn check_local(input: &str, output: &str) -> Result<(), OutputGuardReason> {
+    check(input, output, Author::BuiltIn)?;
+    if input == output {
+        return Ok(());
+    }
+    let scores = language_scores(input);
+    let language = if scores.iter().copied().max().unwrap_or_default() < 2 {
+        short_text_hint(input, &scores).unwrap_or("")
+    } else {
+        language_of(input, &scores)
+    };
+    protected_content::check(input, output, language)
 }
 
 /// As `check`, where the output may be a translation, and where Polish may
