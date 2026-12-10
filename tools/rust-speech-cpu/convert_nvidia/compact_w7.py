@@ -39,7 +39,7 @@ MODELS = {
             "source.txt": "7c73ab32f04a1bfb686076ed362740210c98e5cd0019c0322888c478f1a40d75",
         },
     },
-    # PENDING REVIEW: first-generation Ultra identities, reproduced twice; awaiting review confirmation.
+    # First-generation Ultra identities, reproduced twice; reviewed (VOIC-41 review 75).
     "parakeet-ultra": {
         **TABLE_MODELS["parakeet-ultra"],
         "rowq8_bytes": 906_320_864,

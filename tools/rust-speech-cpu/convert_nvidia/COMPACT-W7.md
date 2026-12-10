@@ -149,7 +149,7 @@ roundtrip bytes. Runtime loader parity is proved separately by
 `own_v3_compact_bundle_matches_bench_bits`; exporter success alone does not
 claim runtime inference, native latency, or download integration.
 
-## Parakeet Ultra pack (pending review)
+## Parakeet Ultra pack
 
 Same layout and recipe from Ultra's own F32 GGUF, RowQ8 GGUF and W7 table.
 683,503,489 bytes, SHA-256

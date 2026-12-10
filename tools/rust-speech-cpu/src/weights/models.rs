@@ -40,7 +40,7 @@ pub const PARAKEET_V3: ModelPins = ModelPins {
     compact_w7_metadata_bytes: 670_654,
 };
 
-// PENDING REVIEW: first-generation Parakeet Ultra identities, reproduced twice; awaiting review confirmation.
+// First-generation Parakeet Ultra identities, reproduced twice; reviewed (VOIC-41 review 75).
 pub const PARAKEET_ULTRA: ModelPins = ModelPins {
     name: "parakeet-ultra",
     revision: "73175eb7aeb0d82f1e2a6b53b3aabc10a90bcd0b",

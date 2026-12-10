@@ -23,9 +23,9 @@ MODELS = {
         "table_bytes": 580_946_138,
         "table_sha256": "f65106c5afab4e94c233a93280256565b5d218a5d54b1efdb08eca4ed5a4d06e",
     },
-    # PENDING REVIEW: first-generation Ultra identities, reproduced twice; awaiting review confirmation.
+    # First-generation Ultra identities, reproduced twice; reviewed (VOIC-41 review 75).
     "parakeet-ultra": {
-        "pin": "pending-review",
+        "pin": "reviewed",
         "f32_bytes": 2_509_145_184,
         "f32_sha256": "845f8edafe1a1f7e8bd2837f0366da1a536c8e4dee7f3b4ba73b2693bb030f8c",
         "table_bytes": 580_946_138,

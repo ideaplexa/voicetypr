@@ -54,8 +54,8 @@ script and it cross-checks the mapping against VOIC-40's
 and archive, and V3 `@541d1f99` as its base. Each source has its own complete
 pin set in `convert_nvidia.py`, the table/pack tools and
 `src/weights/models.rs`; the runtime selects the pin set by artifact hash and
-checks the embedded `source.txt` against it. Ultra artifact pins are marked
-pending review.
+checks the embedded `source.txt` against it. Ultra artifact pins were
+reviewed in VOIC-41 review 75.
 
 The pinned model card lists NeMo 2.4. The archive records 2.3.0rc5, for which
 no public tag was found. **The chosen NeMo 2.4 oracle is not asserted to be the
@@ -323,8 +323,8 @@ Converted experimental artifacts (not committed/bundled):
 |---|---:|---|
 | Original F32 GGUF | 2,509,144,992 | `3cace5a1c52bbe7316f0ebdc5bdd91261d6f42970a55dc618198d8ea2866269d` |
 | Own RowQ8 + dynamic A8 GGUF | 906,320,672 | `c909799d578c3840bf2ec160bde26641a658d912e80ece2f85d6bb25b8b7dd93` |
-| Ultra original F32 GGUF (pending review) | 2,509,145,184 | `845f8edafe1a1f7e8bd2837f0366da1a536c8e4dee7f3b4ba73b2693bb030f8c` |
-| Ultra own RowQ8 + dynamic A8 GGUF (pending review) | 906,320,864 | `5115e4dd680cc9a1ab40da611215cb07b7e0a4b746b52fa32ae94b71f949f48e` |
+| Ultra original F32 GGUF | 2,509,145,184 | `845f8edafe1a1f7e8bd2837f0366da1a536c8e4dee7f3b4ba73b2693bb030f8c` |
+| Ultra own RowQ8 + dynamic A8 GGUF | 906,320,864 | `5115e4dd680cc9a1ab40da611215cb07b7e0a4b746b52fa32ae94b71f949f48e` |
 
 Remaining gates: full pinned NeMo oracle,
 real-speech F32 words/tokens/margins, real-speech RowQ8 accuracy before

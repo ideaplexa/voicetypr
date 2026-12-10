@@ -147,7 +147,7 @@ class CompactW7(unittest.TestCase):
         self.assertEqual(v3["pack_sha256"], "b40944502cb3c16589681aa0743f73cce8195da042cf60de7c560aaf9fcf4148")
         self.assertEqual(v3["metadata"]["source.txt"], "7c73ab32f04a1bfb686076ed362740210c98e5cd0019c0322888c478f1a40d75")
         self.assertEqual(v3["metadata"]["converter.sha256"], "3313c72572cc02d57240a1645df8963d756a1839fa7cd825bab17acabb500c6c")
-        self.assertEqual(ultra["pin"], "pending-review")
+        self.assertEqual(ultra["pin"], "reviewed")
         for model, other in [("parakeet-v3", ultra), ("parakeet-ultra", v3)]:
             with self.subTest(model=model), self.assertRaisesRegex(ValueError, "metadata identity"):
                 metadata_section({name: b"x" for name in other["metadata"]}, MODELS[model]["metadata"])

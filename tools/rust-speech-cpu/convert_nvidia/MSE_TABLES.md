@@ -32,8 +32,8 @@ original-archive converter uses PyTorch (BSD-3-Clause).
 | Original F32 GGUF | 2,509,144,992 | `3cace5a1c52bbe7316f0ebdc5bdd91261d6f42970a55dc618198d8ea2866269d` |
 | Uniform W7 MSE table | 580,946,138 | `f65106c5afab4e94c233a93280256565b5d218a5d54b1efdb08eca4ed5a4d06e` |
 | Ultra `.nemo` archive (V3 members, Ultra checkpoint) | 2,509,322,240 | `4367fbaefd6d2fb0569540dc57e643e4318ec9f26a488bd383e5e6df0aa0b0e2` |
-| Ultra F32 GGUF (pending review) | 2,509,145,184 | `845f8edafe1a1f7e8bd2837f0366da1a536c8e4dee7f3b4ba73b2693bb030f8c` |
-| Ultra W7 MSE table (pending review) | 580,946,138 | `3283545133b11b47a951bbe31ddc13b62cbfc682d02b530090999346adf614e0` |
+| Ultra F32 GGUF | 2,509,145,184 | `845f8edafe1a1f7e8bd2837f0366da1a536c8e4dee7f3b4ba73b2693bb030f8c` |
+| Ultra W7 MSE table | 580,946,138 | `3283545133b11b47a951bbe31ddc13b62cbfc682d02b530090999346adf614e0` |
 
 Pass `--source parakeet-ultra` to `convert_nvidia.py` and `mse_tables.py` for
 Parakeet Ultra; the default is `parakeet-v3`. Each source checks only its own
