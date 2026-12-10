@@ -28,7 +28,9 @@ param(
 
     [string]$InstallDir = '',
 
-    [string]$ExpectedExe = ''
+    [string]$ExpectedExe = '',
+
+    [switch]$RequireLocalPolish
 )
 
 $ErrorActionPreference = 'Stop'
@@ -261,6 +263,19 @@ try {
     $sidecars = @(Get-ChildItem -LiteralPath $InstallDir -File -Filter 'whisper-vulkan-sidecar*.exe')
     if ($sidecars.Count -eq 0) { throw 'The Vulkan sidecar exe was not installed.' }
 
+    if ($RequireLocalPolish) {
+        $polish = Join-Path $InstallDir 'local-polish-sidecar.exe'
+        if (-not (Test-Path -LiteralPath $polish)) { throw 'Local Polish sidecar was not installed beside the app.' }
+        & node (Join-Path $PSScriptRoot '../sidecar/local-polish/verify.mjs') $polish
+        if ($LASTEXITCODE -ne 0) { throw 'Installed Local Polish binary verification failed.' }
+        $notice = Join-Path $InstallDir '_up_\sidecar\local-polish\NOTICE'
+        $sourceNotice = Join-Path $PSScriptRoot '../sidecar/local-polish/NOTICE'
+        if (-not (Test-Path -LiteralPath $notice)) { throw 'Local Polish notice was not installed.' }
+        if ((Get-FileHash -LiteralPath $notice).Hash -ne (Get-FileHash -LiteralPath $sourceNotice).Hash) {
+            throw 'Installed Local Polish notice does not match the source notice.'
+        }
+    }
+
     $bundledDir = Join-Path $InstallDir 'windows\resources\vcredist'
     $staged = @(Get-ChildItem -LiteralPath $bundledDir -File -Filter '*.dll' -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
     if ($staged.Count -eq 0) { throw "No bundled runtime DLLs found in $bundledDir." }
@@ -328,7 +343,8 @@ try {
     if ($code -ne 0) { throw "Uninstaller exited with code $code." }
 
     $leftovers = @()
-    foreach ($name in @($staged) + @('voicetypr.exe', 'voicetypr.pdb')) {
+    $polishFiles = if ($RequireLocalPolish) { @('local-polish-sidecar.exe', '_up_\sidecar\local-polish\NOTICE') } else { @() }
+    foreach ($name in @($staged) + @('voicetypr.exe', 'voicetypr.pdb') + $polishFiles) {
         $path = Join-Path $InstallDir $name
         if (Test-Path -LiteralPath $path) { $leftovers += "$name ($(Format-Holders $path))" }
     }

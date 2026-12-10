@@ -83,6 +83,58 @@ pub fn is_downloaded(directory: &Path, revision: &str, files: &[ModelFile]) -> b
     })
 }
 
+pub(crate) async fn verify_installed(
+    directory: &Path,
+    manifest: &Manifest<'_>,
+    cancel: Option<&AtomicBool>,
+) -> bool {
+    use tokio::io::AsyncReadExt;
+
+    if !fs::symlink_metadata(directory)
+        .await
+        .is_ok_and(|meta| meta.is_dir())
+        || !fs::symlink_metadata(directory.join(MARKER))
+            .await
+            .is_ok_and(|meta| meta.is_file())
+        || !is_downloaded(directory, manifest.revision, manifest.files)
+    {
+        return false;
+    }
+    let mut buffer = vec![0; 128 * 1024];
+    for file in manifest.files {
+        let path = directory.join(file.name);
+        if !fs::symlink_metadata(&path)
+            .await
+            .is_ok_and(|meta| meta.is_file())
+        {
+            return false;
+        }
+        let Ok(input) = fs::File::open(path).await else {
+            return false;
+        };
+        let mut input = input.take(file.size.saturating_add(1));
+        let mut hash = Sha256::new();
+        let mut length = 0;
+        loop {
+            if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+                return false;
+            }
+            match input.read(&mut buffer).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    length += n as u64;
+                    hash.update(&buffer[..n]);
+                }
+                Err(_) => return false,
+            }
+        }
+        if length != file.size || format!("{:x}", hash.finalize()) != file.sha256 {
+            return false;
+        }
+    }
+    true
+}
+
 // A backup's marker was written only after its files were verified. An older
 // revision may have different file sizes, so do not compare it to today's pin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -385,8 +437,35 @@ pub(crate) async fn download_with_hook(
     request: DownloadRequest<'_>,
     url_for: impl Fn(&str) -> String,
     unload: impl std::future::Future<Output = ()>,
+    progress: impl FnMut(u64, u64),
+    hook: impl Fn(PublishPoint),
+) -> Result<(), String> {
+    download_inner(request, url_for, unload, progress, hook, false).await
+}
+
+pub(crate) async fn download_verified(
+    request: DownloadRequest<'_>,
+    url_for: impl Fn(&str) -> String,
+    progress: impl FnMut(u64, u64),
+) -> Result<(), String> {
+    download_inner(
+        request,
+        url_for,
+        std::future::ready(()),
+        progress,
+        |_| {},
+        true,
+    )
+    .await
+}
+
+async fn download_inner(
+    request: DownloadRequest<'_>,
+    url_for: impl Fn(&str) -> String,
+    unload: impl std::future::Future<Output = ()>,
     mut progress: impl FnMut(u64, u64),
     hook: impl Fn(PublishPoint),
+    verify_existing: bool,
 ) -> Result<(), String> {
     let DownloadRequest {
         client,
@@ -401,12 +480,25 @@ pub(crate) async fn download_with_hook(
     let _operation = lock_gate_with_cancel(operation_lock, &cancel).await?;
     let destination = model_directory(root, manifest.model);
     let total = total_size(manifest.files);
+    let is_valid = || async {
+        if verify_existing {
+            let valid = verify_installed(&destination, manifest, Some(&cancel)).await;
+            cancelled(&cancel)?;
+            Ok::<_, String>(valid)
+        } else {
+            Ok(is_downloaded(
+                &destination,
+                manifest.revision,
+                manifest.files,
+            ))
+        }
+    };
     fs::create_dir_all(root)
         .await
         .map_err(|_| format!("Cannot create the {label} model directory"))?;
     reclaim_transactions(root, manifest).await?;
     cancelled(&cancel)?;
-    if is_downloaded(&destination, manifest.revision, manifest.files) {
+    if is_valid().await? {
         progress(total, total);
         return Ok(());
     }
@@ -497,7 +589,7 @@ pub(crate) async fn download_with_hook(
         unload.await;
         // Another operation or process may have installed a complete revision
         // while bytes were in flight. Recheck while publication is protected.
-        if is_downloaded(&destination, manifest.revision, manifest.files) {
+        if is_valid().await? {
             progress(total, total);
             return Ok(());
         }

@@ -209,6 +209,9 @@ jobs:
           chmod +x dist/parakeet-sidecar-aarch64-apple-darwin
           ln -sfn parakeet-sidecar-aarch64-apple-darwin dist/parakeet-sidecar
 
+      - name: Build and verify pinned Local Polish sidecar (Apple Silicon only)
+        run: node sidecar/local-polish/build.mjs
+
       - name: Build Tauri app
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -219,7 +222,15 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
         run: |
           TAURI_CONFIG_OVERRIDE=$(jq -nc --arg identity "$APPLE_SIGNING_IDENTITY" '{bundle:{macOS:{signingIdentity:$identity}}}')
-          pnpm tauri build --target aarch64-apple-darwin --bundles app,dmg --config src-tauri/tauri.macos.conf.json --config "$TAURI_CONFIG_OVERRIDE" --ci --verbose
+          pnpm tauri build --target aarch64-apple-darwin --bundles app,dmg --config src-tauri/tauri.macos.conf.json --config src-tauri/tauri.macos.local-polish.conf.json --config "$TAURI_CONFIG_OVERRIDE" --ci --verbose
+
+      - name: Verify packaged Local Polish runtime and measure installer
+        run: |
+          app=src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Voicetypr.app
+          node sidecar/local-polish/verify.mjs "$app/Contents/MacOS/local-polish-sidecar"
+          codesign --verify --strict "$app/Contents/MacOS/local-polish-sidecar"
+          cmp sidecar/local-polish/NOTICE "$app/Contents/Resources/_up_/sidecar/local-polish/NOTICE"
+          node sidecar/local-polish/installer-size.mjs src-tauri/target/aarch64-apple-darwin/release/bundle/dmg
 
       - name: Notarize and verify DMG
         env:
@@ -544,6 +555,11 @@ jobs:
           }
           Copy-Item $sidecarExe "sidecar/whisper-vulkan/dist/whisper-vulkan-sidecar-x86_64-pc-windows-msvc.exe"
 
+      - name: Build and verify pinned Local Polish sidecar
+        env:
+          LOCAL_POLISH_SCRATCH: D:\b\local-polish
+        run: node sidecar/local-polish/build.mjs
+
       # App-local Visual C++ runtime (CRT + OpenMP DLLs from the VS redist folder),
       # bundled into the installer and copied beside voicetypr.exe by the NSIS
       # hook. Replaces the vc_redist.x64.exe and VulkanRT installers: nothing is
@@ -565,7 +581,7 @@ jobs:
           $targetRoot = [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR).Replace('\', '/')
           $env:RUSTFLAGS = "$env:RUSTFLAGS -C target-feature=+crt-static -C link-arg=/PDBALTPATH:%_PDB%".Trim()
           $env:VOICETYPR_MAIN_MAP = "$targetRoot/voicetypr.map"
-          pnpm tauri build --target x86_64-pc-windows-msvc --ci --config src-tauri/tauri.windows.conf.json
+          pnpm tauri build --target x86_64-pc-windows-msvc --ci --config src-tauri/tauri.windows.conf.json --config src-tauri/tauri.windows.local-polish.conf.json
           if ($LASTEXITCODE -ne 0) { throw "Tauri build failed: $LASTEXITCODE" }
 
       - name: Assert CPU build does not import vulkan-1.dll
@@ -590,7 +606,9 @@ jobs:
           if (-not $installer) {
             throw "No NSIS installer found at $env:CARGO_TARGET_DIR\x86_64-pc-windows-msvc\release\bundle\nsis\*.exe"
           }
-          & ./scripts/check-windows-install.ps1 -Installer $installer.FullName
+          & ./scripts/check-windows-install.ps1 -Installer $installer.FullName -RequireLocalPolish
+          node sidecar/local-polish/installer-size.mjs "$env:CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release/bundle/nsis"
+          if ($LASTEXITCODE -ne 0) { throw 'Installer measurement failed.' }
       - name: Assert ONNX Runtime is lazy-loaded, not imported or statically linked
         shell: pwsh
         run: |

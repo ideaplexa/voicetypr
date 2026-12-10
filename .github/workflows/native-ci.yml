@@ -99,6 +99,9 @@ jobs:
       - name: Build frontend
         run: pnpm build
 
+      - name: Build and verify pinned Local Polish sidecar
+        run: node sidecar/local-polish/build.mjs
+
       - name: Rust tests
         run: cd src-tauri && cargo test --workspace
 
@@ -107,6 +110,13 @@ jobs:
 
       - name: Build Tauri (release)
         run: cd src-tauri && cargo build --release
+
+      - name: Bundle arm64 app and measure installer
+        run: |
+          pnpm tauri bundle --bundles app,dmg --ci --config src-tauri/tauri.macos.conf.json --config src-tauri/tauri.macos.local-polish.conf.json
+          node sidecar/local-polish/verify.mjs src-tauri/target/release/bundle/macos/Voicetypr.app/Contents/MacOS/local-polish-sidecar
+          cmp sidecar/local-polish/NOTICE src-tauri/target/release/bundle/macos/Voicetypr.app/Contents/Resources/_up_/sidecar/local-polish/NOTICE
+          node sidecar/local-polish/installer-size.mjs src-tauri/target/release/bundle/dmg
 
       - name: Upload preview artifact
         uses: actions/upload-artifact@v6
@@ -174,6 +184,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Build and verify pinned Local Polish sidecar
+        env:
+          LOCAL_POLISH_SCRATCH: D:\b\local-polish
+        run: node sidecar/local-polish/build.mjs
+
       - name: Build Whisper Vulkan sidecar
         shell: pwsh
         env:
@@ -221,7 +236,7 @@ jobs:
           $targetRoot = [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR).Replace('\', '/')
           $env:RUSTFLAGS = "$env:RUSTFLAGS -C target-feature=+crt-static -C link-arg=/PDBALTPATH:%_PDB%".Trim()
           $env:VOICETYPR_MAIN_MAP = "$targetRoot/voicetypr.map"
-          pnpm tauri build --bundles nsis --ci --config src-tauri/tauri.windows.conf.json
+          pnpm tauri build --bundles nsis --ci --config src-tauri/tauri.windows.conf.json --config src-tauri/tauri.windows.local-polish.conf.json
           if ($LASTEXITCODE -ne 0) { throw "Tauri build failed: $LASTEXITCODE" }
 
       - name: Assert CPU build does not import vulkan-1.dll
@@ -244,7 +259,9 @@ jobs:
           if (-not $installer) {
             throw "No NSIS installer found at $env:CARGO_TARGET_DIR\release\bundle\nsis\*.exe"
           }
-          & ./scripts/check-windows-install.ps1 -Installer $installer.FullName
+          & ./scripts/check-windows-install.ps1 -Installer $installer.FullName -RequireLocalPolish
+          node sidecar/local-polish/installer-size.mjs "$env:CARGO_TARGET_DIR/release/bundle/nsis"
+          if ($LASTEXITCODE -ne 0) { throw 'Installer measurement failed.' }
 
       - name: Assert ONNX Runtime is lazy-loaded, not imported or statically linked
         shell: pwsh
