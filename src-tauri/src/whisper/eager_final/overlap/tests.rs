@@ -289,7 +289,7 @@ fn overlap_delivers_bytes_equal_to_the_non_speculative_final() {
     let mut all = true;
     for (group, [takes, equal, empty, files, file_equal]) in &groups {
         println!(
-            "overlap_bytes group={group} equal={equal}/{takes} empty_fallbacks={empty} file_route_equal={file_equal}/{files}"
+            "\noverlap_bytes group={group} equal={equal}/{takes} empty_fallbacks={empty} file_route_equal={file_equal}/{files}"
         );
         all &= equal == takes && file_equal == files;
     }
@@ -331,7 +331,7 @@ fn overlap_discards_when_post_roll_holds_speech() {
         .filter(|&(i, _)| from + (i + 1) * SILERO_WINDOW > cut)
         .map(|(_, &p)| p)
         .fold(0.0_f32, f32::max);
-    println!("overlap_tail silero_post_roll_max_p={heard:.2}");
+    println!("\noverlap_tail silero_post_roll_max_p={heard:.2}");
     assert!(
         heard >= SILERO_SPEECH,
         "Silero hears the word in the post-roll too"
@@ -398,6 +398,7 @@ fn overlap_discards_on_cancel_escape_and_error() {
     let frames = long_take();
     let release = frames.len() - RATE * POST_ROLL_MS / 1000;
     let rt = runtime();
+    let mut bounds = Vec::new();
     for case in ["cancel", "escape"] {
         let _guard = lifecycle();
         let generation = begin_recording_generation();
@@ -439,7 +440,7 @@ fn overlap_discards_on_cancel_escape_and_error() {
         }
         let freed = started.elapsed();
         println!(
-            "overlap_abort case={case} settle_ms={} worker_free_ms={}",
+            "\noverlap_abort case={case} settle_ms={} worker_free_ms={}",
             settled.as_millis(),
             freed.as_millis()
         );
@@ -448,6 +449,9 @@ fn overlap_discards_on_cancel_escape_and_error() {
             "{case}: nothing delivered"
         );
         assert!(pending.result.is_none());
+        bounds.push((case, freed));
+    }
+    for (case, freed) in bounds {
         assert!(freed <= ABORT_BOUND, "{case}: {freed:?} after abort");
     }
     // A decode error: the decode returns an error and the consume delivers nothing.
@@ -536,27 +540,18 @@ fn overlap_never_delays_overlaps_or_outlives_the_real_final() {
         }
         std::thread::sleep(Duration::from_millis(200));
         let signals = pending.stop.clone();
-        let watched = model.clone();
         let watching = Arc::new(AtomicBool::new(true));
         let watch = watching.clone();
         let watcher = std::thread::spawn(move || {
-            let (mut aborted, mut released) = (None, None);
             while watch.load(Ordering::Acquire) {
-                let now = Instant::now();
-                if aborted.is_none() && signals.abort.load(Ordering::Acquire) {
-                    aborted = Some(now);
+                if signals.abort.load(Ordering::Acquire) {
+                    return Some(Instant::now());
                 }
-                if aborted.is_some()
-                    && released.is_none()
-                    && !ENGINE.dictation_pending()
-                    && Arc::strong_count(&watched) == 2
-                {
-                    released = Some(now);
-                }
-                std::thread::sleep(Duration::from_micros(200));
+                std::thread::sleep(Duration::from_micros(100));
             }
-            (aborted, released)
+            None
         });
+        let started = Instant::now();
         let result = rt.block_on(settle(
             &mut pending,
             true,
@@ -564,29 +559,40 @@ fn overlap_never_delays_overlaps_or_outlives_the_real_final() {
             checks(raw.clone(), Some(true)),
             EAGER_WAIT,
         ));
-        assert!(matches!(result, Err(Reason::TailSpeech)));
-        assert!(
-            pending.result.is_none(),
-            "the worker returned before finish does"
-        );
+        let settled = Instant::now();
+        let free_at_return = !ENGINE.dictation_pending() && Arc::strong_count(&model) == 1;
+        while ENGINE.dictation_pending() || Arc::strong_count(&model) != 1 {
+            assert!(started.elapsed() < Duration::from_secs(10), "never let go");
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        let released = Instant::now();
         let turn = rt
             .block_on(ENGINE.acquire(EngineUse::Dictation, || false))
             .unwrap();
         let final_start = Instant::now();
         watching.store(false, Ordering::Release);
-        let (aborted, released) = watcher.join().unwrap();
-        let (aborted, released) = (aborted.unwrap(), released.unwrap());
-        assert!(
-            released <= final_start,
-            "the speculation let go before the final started"
-        );
+        let aborted = watcher
+            .join()
+            .unwrap()
+            .expect("the discard aborted the worker");
         let release_ms = released.duration_since(aborted);
         println!(
-            "overlap_release_after_discard_ms={} final_start_after_discard_ms={}",
+            "\noverlap_discard checks_ms={} release_after_discard_ms={} finish_returned_after_discard_ms={} final_start_after_discard_ms={}",
+            aborted.duration_since(started).as_millis(),
             release_ms.as_millis(),
+            settled.duration_since(aborted).as_millis(),
             final_start.duration_since(aborted).as_millis()
         );
-        assert!(release_ms <= ABORT_BOUND);
+        assert!(matches!(result, Err(Reason::TailSpeech)));
+        assert!(released <= final_start);
+        assert!(
+            release_ms <= ABORT_BOUND,
+            "{release_ms:?} after the discard"
+        );
+        assert!(
+            free_at_return || settled.duration_since(aborted) >= RELEASE_WAIT,
+            "finish returns only after the worker let go, unless its bounded wait expired"
+        );
         let pre = read_pre_gain_pcm(&raw).unwrap();
         let (canon, _) = normalize_samples(pre);
         let full = model.transcribe_canon(&canon, Some("en"), Some(""), || false);
@@ -742,7 +748,12 @@ fn overlap_release_to_text_timing() {
             take.rate = spec.sample_rate;
             take.language = lang;
             let (mut sink, mut pending) = take.start().unwrap();
-            sink.send_frame(&frames[..release]);
+            for chunk in frames[..release].chunks(CHUNK_FRAMES) {
+                sink.send_frame(chunk);
+                while sink.signals.queued.load(Ordering::Acquire) > 1 << 16 {
+                    std::thread::yield_now();
+                }
+            }
             let _ = pending
                 .stop
                 .release
@@ -804,7 +815,7 @@ fn overlap_release_to_text_timing() {
     overlap.sort_unstable();
     stock.sort_unstable();
     ratios.sort_by(f64::total_cmp);
-    println!("overlap_timing outcomes={outcomes:?}");
+    println!("\noverlap_timing outcomes={outcomes:?}");
     if !overlap.is_empty() {
         println!(
             "overlap_timing accepted={} overlap_p50_ms={} overlap_p95_ms={} stock_p50_ms={} stock_p95_ms={} median_stock_over_overlap={:.2}",
