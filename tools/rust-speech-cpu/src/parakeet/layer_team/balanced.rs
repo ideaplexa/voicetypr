@@ -25,7 +25,7 @@ pub(super) fn with_tile<T>(len: usize, f: impl FnOnce(&mut [f32]) -> T) -> T {
     })
 }
 
-const UNITS_PER_THREAD: usize = 8;
+const UNITS_PER_THREAD: usize = 16;
 
 /// Splits a `rows` x `cols` output into (row tile, column block) units, enough
 /// for every worker to take several, and lets the workers steal them one by one.
