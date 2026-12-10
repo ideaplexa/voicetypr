@@ -171,7 +171,7 @@ const APPLE_SILICON_MEASURED: &[(&str, &[&str], Reason, &str)] = &[
         Reason::AsAccurateAndFaster,
         FLEURS_ULTRA,
     ),
-    // VOIC-33, 25 clips: Turbo 4.8 is ahead of Ultra 5.9 (97%).
+    // VOIC-25, 9 Dec, 100 FLEURS clips: Turbo 4.8 is ahead of Ultra 5.9 (97%).
     // nl, Ultra / V3: FLEURS 6.88 / 7.66 (CI -1.17 to -0.37), VoxPopuli 11.05 / 12.04
     // (-1.25 to -0.74).
     ("nl", &[TURBO, ULTRA, V3], Reason::MostAccurate, FLEURS),
@@ -661,11 +661,13 @@ mod tests {
                 Evidence::Measured(FLEURS_EN_V2)
             )
         );
+        let others: Vec<_> = r.others.iter().map(|c| c.model).collect();
+        assert_eq!(others[..3], [TURBO, ULTRA, V3]);
         let multilingual_english = route_spoken(mac, "en", &["en", "de"], &[], &[]);
-        for (language, r) in [
-            ("en", multilingual_english),
-            ("nl", route_for(mac, "nl", &[], &[])),
-            ("pl", route_for(mac, "pl", &[], &[])),
+        for (language, r, ahead) in [
+            ("en", multilingual_english, &[V2, TURBO, V3][..]),
+            ("nl", route_for(mac, "nl", &[], &[]), &[TURBO, V3]),
+            ("pl", route_for(mac, "pl", &[], &[]), &[TURBO, V3]),
         ] {
             let b = r.best.unwrap();
             assert_eq!(
@@ -674,9 +676,7 @@ mod tests {
                 "{language}"
             );
             let others: Vec<_> = r.others.iter().map(|c| c.model).collect();
-            let turbo = others.iter().position(|m| *m == TURBO).unwrap();
-            let v3 = others.iter().position(|m| *m == V3).unwrap();
-            assert!(turbo < v3, "{language}: {others:?}");
+            assert_eq!(others[..ahead.len()], *ahead, "{language}");
         }
         for (language, spoken) in [("en", &["en", "de"][..]), ("nl", &["nl"]), ("pl", &["pl"])] {
             let r = route_spoken(mac, language, spoken, &[V3], &[]);
