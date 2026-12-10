@@ -5,7 +5,8 @@
 //! greedy choice, a branch follows that spelling beside the plain path. A branch
 //! that leaves the vocabulary before a word ends is dropped with all of its
 //! credit. A completed branch replaces the plain path only if its acoustic score
-//! plus credit beats the plain path's acoustic score over the same audio.
+//! plus credit beats the plain path's acoustic score over no more audio than
+//! the branch covered, so the comparison never favours the branch.
 
 use super::{
     winning_margin, DecodeResult, Encoded, Error, GreedyWalk, Model, PredictorState, StepMargin,
@@ -30,6 +31,7 @@ struct Branch {
     node: u32,
     credit: f64,
     plain_base: f64,
+    since: usize,
     blanks: u32,
     complete: bool,
 }
@@ -111,6 +113,7 @@ impl Model {
             node: None,
         };
         let mut branches: Vec<Branch> = Vec::new();
+        let mut history: Vec<(usize, f64)> = Vec::new();
         let mut stats = BiasStats::default();
         loop {
             if cancelled() {
@@ -122,8 +125,7 @@ impl Model {
                 .filter(|(_, b)| !b.complete)
                 .min_by_key(|(_, b)| b.path.walk.frame)
                 .map(|(i, b)| (i, b.path.walk.frame));
-            if let Some((index, frame)) = next_branch.filter(|&(_, f)| f < plain.walk.frame) {
-                debug_assert!(frame < encoded.valid_frames);
+            if let Some((index, _)) = next_branch.filter(|&(_, f)| f < plain.walk.frame) {
                 stats.branch_steps += 1;
                 if !self.step_branch(
                     &encoder,
@@ -135,7 +137,7 @@ impl Model {
                 )? {
                     branches.swap_remove(index);
                 }
-                resolve(&mut plain, &mut branches, &mut stats, false);
+                resolve(&mut plain, &mut branches, &history, &mut stats, false);
                 continue;
             }
             if plain.walk.frame >= encoded.valid_frames {
@@ -146,13 +148,16 @@ impl Model {
                     branch.complete = branch.complete || vocabulary.terminal(branch.node);
                 }
                 branches.retain(|b| b.complete);
-                resolve(&mut plain, &mut branches, &mut stats, true);
+                resolve(&mut plain, &mut branches, &history, &mut stats, true);
                 continue;
             }
             let logits = self.joint_at(&encoder, &plain)?;
             let before = plain.walk.clone();
             let step = plain.walk.step(&logits[..=BLANK], &logits[BLANK + 1..])?;
             let mut scores = None;
+            if branches.is_empty() {
+                history.clear();
+            }
             if !vocabulary.is_empty() && branches.len() < usize::from(options.max_branches) {
                 if let Some(branch) = self.start_branch(
                     &plain,
@@ -165,12 +170,16 @@ impl Model {
                     floor,
                 )? {
                     stats.branches_started += 1;
-                    branches.push(branch);
+                    branches.push(Branch {
+                        since: history.len(),
+                        ..branch
+                    });
                 }
             }
             if !branches.is_empty() {
                 let scores = scores.get_or_insert_with(|| Scores::of(&logits));
                 plain.score += scores.step(&logits, step.token, step.duration);
+                history.push((plain.walk.frame, plain.score));
             }
             let token = step.token;
             plain.result.steps.push(step);
@@ -181,7 +190,7 @@ impl Model {
                     .and_then(|n| vocabulary.child(n, token as u32))
                     .or_else(|| vocabulary.child(ROOT, token as u32));
             }
-            resolve(&mut plain, &mut branches, &mut stats, false);
+            resolve(&mut plain, &mut branches, &history, &mut stats, false);
         }
         Ok((plain.result, stats))
     }
@@ -246,6 +255,7 @@ impl Model {
             node,
             credit: bonus,
             plain_base: plain.score,
+            since: 0,
             blanks: 0,
             complete: false,
         }))
@@ -325,9 +335,18 @@ impl Model {
 }
 
 /// Settles every completed branch the plain path has caught up with (or all of
-/// them once the audio is finished). The best-scoring winner replaces the
-/// plain path and every other branch is dropped with its credit.
-fn resolve(plain: &mut Path, branches: &mut Vec<Branch>, stats: &mut BiasStats, finished: bool) {
+/// them once the audio is finished). The plain side of each comparison is its
+/// score at the last step that ended at or before the branch's frame, since the
+/// branch was spawned. The best winner replaces the plain path and every other
+/// branch is dropped with its credit.
+fn resolve(
+    plain: &mut Path,
+    branches: &mut Vec<Branch>,
+    history: &[(usize, f64)],
+    stats: &mut BiasStats,
+    finished: bool,
+) {
+    let mut winner: Option<(f64, usize)> = None;
     let mut index = 0;
     while index < branches.len() {
         let branch = &branches[index];
@@ -335,14 +354,100 @@ fn resolve(plain: &mut Path, branches: &mut Vec<Branch>, stats: &mut BiasStats, 
             index += 1;
             continue;
         }
-        let branch = branches.swap_remove(index);
-        if branch.path.score + branch.credit > plain.score - branch.plain_base {
-            stats.branches_accepted += 1;
-            let base = branch.plain_base;
-            *plain = branch.path;
-            plain.score += base;
-            branches.clear();
-            return;
+        let plain_score = history
+            .get(branch.since..)
+            .unwrap_or_default()
+            .iter()
+            .rev()
+            .find(|&&(frame, _)| frame <= branch.path.walk.frame)
+            .map_or(branch.plain_base, |&(_, score)| score);
+        let margin = branch.path.score + branch.credit - (plain_score - branch.plain_base);
+        if margin > 0.0 && winner.is_none_or(|(best, _)| margin > best) {
+            winner = Some((margin, index));
         }
+        index += 1;
+    }
+    if let Some((_, index)) = winner {
+        stats.branches_accepted += 1;
+        let branch = branches.swap_remove(index);
+        let base = branch.plain_base;
+        *plain = branch.path;
+        plain.score += base;
+        branches.clear();
+        return;
+    }
+    branches.retain(|b| !(b.complete && (finished || b.path.walk.frame <= plain.walk.frame)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn path(frame: usize, score: f64, token: u32) -> Path {
+        Path {
+            walk: GreedyWalk {
+                frame,
+                ..GreedyWalk::default()
+            },
+            state: PredictorState::default(),
+            prediction: Vec::new(),
+            result: DecodeResult {
+                tokens: vec![token],
+                steps: Vec::new(),
+            },
+            score,
+            node: None,
+        }
+    }
+
+    fn branch(frame: usize, score: f64, token: u32, credit: f64) -> Branch {
+        Branch {
+            path: path(frame, score, token),
+            node: 0,
+            credit,
+            plain_base: 0.0,
+            since: 0,
+            blanks: 0,
+            complete: true,
+        }
+    }
+
+    #[test]
+    fn plain_is_compared_over_no_more_audio_than_the_branch() {
+        let history = [(3, -0.5), (7, -6.0)];
+        let mut plain = path(7, -6.0, 1);
+        let mut branches = vec![branch(3, -4.0, 2, 3.0)];
+        let mut stats = BiasStats::default();
+        resolve(&mut plain, &mut branches, &history, &mut stats, false);
+        assert_eq!(plain.result.tokens, [1]);
+        assert!(branches.is_empty());
+        assert_eq!(stats.branches_accepted, 0);
+    }
+
+    #[test]
+    fn the_best_ready_branch_wins_not_the_first() {
+        let history = [(5, -9.0)];
+        let mut plain = path(5, -9.0, 1);
+        let mut branches = vec![branch(5, -8.0, 2, 1.0), branch(5, -3.0, 3, 1.0)];
+        let mut stats = BiasStats::default();
+        resolve(&mut plain, &mut branches, &history, &mut stats, false);
+        assert_eq!(plain.result.tokens, [3]);
+        assert!(branches.is_empty());
+        assert_eq!(stats.branches_accepted, 1);
+    }
+
+    #[test]
+    fn branches_ahead_of_plain_wait_and_incomplete_ones_stay() {
+        let history = [(4, -2.0)];
+        let mut plain = path(4, -2.0, 1);
+        let mut ahead = branch(6, 0.0, 2, 4.0);
+        let mut open = branch(2, 0.0, 3, 4.0);
+        open.complete = false;
+        ahead.since = 0;
+        let mut branches = vec![ahead, open];
+        let mut stats = BiasStats::default();
+        resolve(&mut plain, &mut branches, &history, &mut stats, false);
+        assert_eq!(plain.result.tokens, [1]);
+        assert_eq!(branches.len(), 2);
     }
 }

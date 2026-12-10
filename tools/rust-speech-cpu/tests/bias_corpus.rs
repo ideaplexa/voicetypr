@@ -316,6 +316,13 @@ fn bias_does_not_hurt_other_words() {
 #[test]
 #[ignore = "needs RUST_SPEECH_BIAS_DIR"]
 fn bias_cost() {
+    cost_of("targets+500", &|c| {
+        c.targets.iter().chain(&c.distractors).cloned().collect()
+    });
+    cost_of("500 absent", &|c| c.distractors.clone());
+}
+
+fn cost_of(name: &str, list: &dyn Fn(&Clip) -> Vec<String>) {
     let clips: Vec<Clip> = clips("bias-corpus.tsv")
         .into_iter()
         .filter(|c| c.set.starts_with("en-eval"))
@@ -325,12 +332,12 @@ fn bias_cost() {
     let mut plain_ms = Vec::new();
     let mut compile_ms = Vec::new();
     for clip in &clips {
-        let words: Vec<String> = clip.distractors.clone();
+        let words = list(clip);
         let encoded = model.encode_fixture(&wav(&clip.wav)).unwrap();
         let start = Instant::now();
         let vocabulary = model.vocabulary(&words);
         compile_ms.push(start.elapsed().as_secs_f64() * 1e3);
-        assert_eq!(vocabulary.len(), 500);
+        assert!(vocabulary.len() >= 500);
         let (mut a, mut b) = (Vec::new(), Vec::new());
         for round in 0..5 {
             let mut run_plain =
@@ -361,7 +368,7 @@ fn bias_cost() {
     let mut sorted = added.clone();
     sorted.sort_by(f64::total_cmp);
     println!(
-        "clips {} plain decoder {:.2} ms mean; added {:.2} ms mean, p50 {:.2}, p95 {:.2}, max {:.2}; ratio {:.3}; compile 500 words {:.2} ms mean",
+        "{name}: clips {} plain decoder {:.2} ms mean; added {:.2} ms mean, p50 {:.2}, p95 {:.2}, max {:.2}; ratio {:.3}; compile {:.2} ms mean",
         clips.len(),
         mean(&plain_ms),
         mean(&added),

@@ -63,6 +63,8 @@ pub(crate) struct Tokenizer {
 #[derive(Default)]
 struct Encoder {
     text: HashMap<String, (u32, f32)>,
+    user: HashMap<String, u32>,
+    max_user_chars: usize,
     bytes: Vec<Option<u32>>,
     max_chars: usize,
     bpe: bool,
@@ -134,6 +136,10 @@ impl Tokenizer {
                 encoder.max_chars = encoder.max_chars.max(p.text.chars().count());
                 encoder.text.insert(p.text.clone(), (id as u32, p.score));
             }
+            if p.kind == 4 {
+                encoder.max_user_chars = encoder.max_user_chars.max(p.text.chars().count());
+                encoder.user.insert(p.text.clone(), id as u32);
+            }
             pieces.push(match p.kind {
                 1 | 4 | 5 => Piece::Text(p.text),
                 2 if !has_unk => {
@@ -195,14 +201,49 @@ impl Tokenizer {
         }
     }
 
-    /// SentencePiece BPE: start from characters and keep merging the adjacent
-    /// pair whose joined piece scores highest (leftmost on ties).
+    /// Longest user-defined piece at the start of `text`, in characters.
+    fn user_prefix(&self, text: &str) -> Option<(usize, u32)> {
+        let ends: Vec<usize> = text
+            .char_indices()
+            .skip(1)
+            .map(|(at, _)| at)
+            .chain([text.len()])
+            .take(self.encoder.max_user_chars)
+            .collect();
+        ends.iter()
+            .enumerate()
+            .rev()
+            .find_map(|(n, &end)| self.encoder.user.get(&text[..end]).map(|&id| (n + 1, id)))
+    }
+
+    /// SentencePiece BPE: user-defined pieces (Parakeet's digits) are frozen
+    /// whole symbols; the rest starts from characters and keeps merging the
+    /// adjacent pair whose joined piece scores highest (leftmost on ties).
     fn encode_bpe(&self, text: &str) -> Option<Vec<u32>> {
-        let mut symbols: Vec<String> = text.chars().map(String::from).collect();
+        let mut symbols: Vec<String> = Vec::new();
+        let mut frozen: Vec<Option<u32>> = Vec::new();
+        let mut rest = text;
+        while let Some(first) = rest.chars().next() {
+            let (len, id) = match self.user_prefix(rest) {
+                Some((chars, id)) => (
+                    rest.char_indices()
+                        .nth(chars)
+                        .map_or(rest.len(), |(at, _)| at),
+                    Some(id),
+                ),
+                None => (first.len_utf8(), None),
+            };
+            symbols.push(rest[..len].to_owned());
+            frozen.push(id);
+            rest = &rest[len..];
+        }
         let mut joined = String::new();
         loop {
             let mut best: Option<(f32, usize)> = None;
             for i in 0..symbols.len().saturating_sub(1) {
+                if frozen[i].is_some() || frozen[i + 1].is_some() {
+                    continue;
+                }
                 joined.clear();
                 joined.push_str(&symbols[i]);
                 joined.push_str(&symbols[i + 1]);
@@ -214,10 +255,15 @@ impl Tokenizer {
             }
             let Some((_, i)) = best else { break };
             let right = symbols.remove(i + 1);
+            frozen.remove(i + 1);
             symbols[i].push_str(&right);
         }
         let mut ids = Vec::with_capacity(symbols.len());
-        for symbol in &symbols {
+        for (symbol, frozen) in symbols.iter().zip(frozen) {
+            if let Some(id) = frozen {
+                ids.push(id);
+                continue;
+            }
             match self.encoder.text.get(symbol.as_str()) {
                 Some(&(id, _)) => ids.push(id),
                 None => {
@@ -405,6 +451,36 @@ mod tests {
             .map(|w| (&text[w.byte_range], w.start_frame, w.end_frame))
             .collect();
         assert_eq!(words, [("café", 2, 6), ("works,", 8, 8), ("too", 8, 8)]);
+    }
+
+    #[test]
+    fn bpe_keeps_user_defined_digits_whole_and_unmerged() {
+        let mut encoder = Encoder {
+            bytes: vec![None; 256],
+            bpe: true,
+            max_user_chars: 1,
+            ..Encoder::default()
+        };
+        for (id, (piece, score)) in [("▁", -1.0), ("▁v", -2.0), ("v2", 5.0), ("2", -0.5)]
+            .into_iter()
+            .enumerate()
+        {
+            encoder.text.insert(piece.into(), (id as u32, score));
+        }
+        for (id, digit) in [(4, "2"), (5, "0")] {
+            encoder.user.insert(digit.into(), id);
+        }
+        let tokenizer = Tokenizer {
+            pieces: ["▁", "▁v", "v2", "2", "2", "0"]
+                .into_iter()
+                .map(|p| Piece::Text(p.into()))
+                .collect(),
+            unk_surface: String::new(),
+            normalizer: Normalizer::default(),
+            encoder,
+        };
+        assert_eq!(tokenizer.encode("v20"), Some(vec![1, 4, 5]));
+        assert_eq!(tokenizer.encode("v2 2"), Some(vec![1, 4, 0, 4]));
     }
 
     #[test]
