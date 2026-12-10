@@ -23,6 +23,8 @@ pub(crate) const SIDECAR_ABORT_ERROR: &str = "Vulkan sidecar request aborted";
 /// the process is killed instead. Stopping keeps the model loaded; a kill costs
 /// a reload of seconds on the next request.
 const CANCEL_GRACE: Duration = Duration::from_secs(1);
+/// How long a cancel waits for the sidecar lock before giving up on reaping.
+const REAP_LOCK_WAIT: Duration = Duration::from_millis(250);
 const DEFAULT_TRANSCRIPTION_TIMEOUT: Duration = Duration::from_secs(180);
 const MIN_TRANSCRIPTION_TIMEOUT_SECS: u64 = 180;
 const MAX_TRANSCRIPTION_TIMEOUT_SECS: u64 = 30 * 60;
@@ -475,7 +477,10 @@ impl GpuSidecarClient {
 
     pub async fn abort_active_process(&self) {
         self.request_abort();
-        self.reap_aborted_process_if(|| true).await;
+        // An abandoned transcription's stop task may hold the process for up to
+        // CANCEL_GRACE; wait it out so the process is unloaded either way.
+        self.reap_process_within(CANCEL_GRACE + REAP_LOCK_WAIT, || true)
+            .await;
     }
 
     pub(crate) fn request_abort(&self) {
@@ -484,9 +489,11 @@ impl GpuSidecarClient {
     }
 
     pub(crate) async fn reap_aborted_process_if(&self, is_current: impl FnOnce() -> bool) {
-        if let Ok(mut guard) =
-            tokio::time::timeout(Duration::from_millis(250), self.process.lock()).await
-        {
+        self.reap_process_within(REAP_LOCK_WAIT, is_current).await;
+    }
+
+    async fn reap_process_within(&self, wait: Duration, is_current: impl FnOnce() -> bool) {
+        if let Ok(mut guard) = tokio::time::timeout(wait, self.process.lock()).await {
             // Check after waiting AND inside the process lock. A delayed cancel
             // must not kill a replacement's process or clear its abort flag.
             if !is_current() {
@@ -500,7 +507,7 @@ impl GpuSidecarClient {
             self.abort_requested.store(false, Ordering::SeqCst);
         } else {
             log::warn!(
-                "abort_active_process: timed out acquiring process lock after 250ms; \
+                "abort_active_process: timed out acquiring process lock; \
                  GPU sidecar may remain resident (CPU fallback could double-load the model)"
             );
         }
@@ -699,18 +706,17 @@ impl GpuSidecarClient {
             crate::transcription::engine_clock::queue(self.process.clone().lock_owned()).await,
         );
         let _active = self.admit(owner);
-        if lease.slot().is_none() {
-            lease
-                .slot()
-                .replace(GpuSidecarProcess::spawn(app, request.kind()).await?);
-        }
-
         let abort_notified = self.abort_notify.notified();
         tokio::pin!(abort_notified);
         abort_notified.as_mut().enable();
         if self.abort_requested.swap(false, Ordering::SeqCst) {
-            // Nothing was sent, so the idle process stays warm.
+            // Nothing was sent, so an idle process stays warm.
             return Err(SIDECAR_ABORT_ERROR.to_string());
+        }
+        if lease.slot().is_none() {
+            lease
+                .slot()
+                .replace(GpuSidecarProcess::spawn(app, request.kind()).await?);
         }
 
         let stoppable = matches!(request, SidecarRequest::Transcribe { .. });
@@ -736,6 +742,7 @@ impl GpuSidecarClient {
                     Some(res) => res,
                     None if stoppable => {
                         let id = request.id();
+                        lease.in_flight = InFlight::Unstoppable;
                         let Some(process) = lease.slot().as_mut() else {
                             return Err(SIDECAR_ABORT_ERROR.to_string());
                         };
@@ -759,41 +766,40 @@ impl GpuSidecarClient {
                 }
             }
         };
+        // From here every path that gives the child up takes it out of the slot
+        // before awaiting its exit, so an abort mid-kill never leaves it behind.
         lease.in_flight = InFlight::Idle;
         let guard = lease.slot();
 
         let response = match result {
             Ok(response) => {
                 if self.abort_requested.swap(false, Ordering::SeqCst) {
-                    if let Some(process) = guard.as_mut() {
+                    if let Some(mut process) = guard.take() {
                         log::info!("Stopping Whisper Vulkan sidecar after an aborted request");
                         process.kill_and_wait().await;
                     }
-                    guard.take();
                     return Err(SIDECAR_ABORT_ERROR.to_string());
                 }
                 response
             }
             Err(error) => {
-                if let Some(process) = guard.as_mut() {
+                if error == SIDECAR_ABORT_ERROR {
+                    self.abort_requested.store(false, Ordering::SeqCst);
+                }
+                if let Some(mut process) = guard.take() {
                     if error == SIDECAR_ABORT_ERROR {
                         log::info!("Stopping Whisper Vulkan sidecar after an aborted request");
                     }
                     process.kill_and_wait().await;
-                }
-                guard.take();
-                if error == SIDECAR_ABORT_ERROR {
-                    self.abort_requested.store(false, Ordering::SeqCst);
                 }
                 return Err(error);
             }
         };
 
         if response.id() != request.id() {
-            if let Some(process) = guard.as_mut() {
+            if let Some(mut process) = guard.take() {
                 process.kill_and_wait().await;
             }
-            guard.take();
             return Err(format!(
                 "Vulkan sidecar response id mismatch: expected {}, got {}",
                 request.id(),
@@ -875,11 +881,16 @@ pub(crate) fn should_attempt_vulkan_warm_on_preload(
     true
 }
 
-/// Ask the sidecar to stop request `id`. False when the line could not be written.
+/// Ask the sidecar to stop request `id`. False when the line could not be
+/// written within CANCEL_GRACE.
 async fn send_cancel<W: tokio::io::AsyncWrite + Unpin>(stdin: &mut W, id: u64) -> bool {
     let mut line = serde_json::json!({ "type": "cancel", "id": id }).to_string();
     line.push('\n');
-    stdin.write_all(line.as_bytes()).await.is_ok() && stdin.flush().await.is_ok()
+    tokio::time::timeout(CANCEL_GRACE, async {
+        stdin.write_all(line.as_bytes()).await.is_ok() && stdin.flush().await.is_ok()
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// Read until request `id`'s reply. Lines for other ids are skipped. False on
