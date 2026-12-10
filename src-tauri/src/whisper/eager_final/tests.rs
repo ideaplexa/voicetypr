@@ -22,6 +22,7 @@ fn output() -> Output {
         samples: native::WINDOW + 1,
         tail: Duration::ZERO,
         cut: None,
+        sidecar: None,
     }
 }
 
@@ -42,6 +43,7 @@ fn run_worker(samples: usize) -> (Result<Output, Reason>, u32) {
         language: "en",
         prompt: String::new(),
         model: Weak::new(),
+        sidecar: None,
     };
     let (mut sink, mut pending) = worker.start().unwrap();
     let frame = [0_i16; 512];

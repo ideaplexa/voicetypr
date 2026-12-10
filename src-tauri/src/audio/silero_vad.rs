@@ -114,6 +114,53 @@ unsafe extern "C" fn native_log(
 #[cfg(test)]
 static METAL_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+type NativeLogCallback =
+    Option<unsafe extern "C" fn(NativeLogLevel, *const std::ffi::c_char, *mut std::ffi::c_void)>;
+
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+unsafe extern "C" {
+    fn ggml_log_get(callback: *mut NativeLogCallback, data: *mut *mut std::ffi::c_void);
+    fn ggml_log_set(callback: NativeLogCallback, data: *mut std::ffi::c_void);
+}
+
+/// Whether whisper/ggml native logs, which carry decoded tokens, go only to
+/// the discard-only hook right now.
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+pub(crate) fn native_logs_discarded() -> bool {
+    let mut callback: NativeLogCallback = None;
+    let mut data = std::ptr::null_mut();
+    // SAFETY: ggml_log_get only writes the current callback and its data.
+    unsafe { ggml_log_get(&mut callback, &mut data) };
+    callback.is_some_and(|callback| callback as usize == native_log as usize)
+}
+
+/// Runs `f` with ggml logging pointed away from the discard-only hook, at a
+/// callback that also drops every message, then puts the previous one back.
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+pub(crate) fn with_native_logs_rerouted<T>(f: impl FnOnce() -> T) -> T {
+    unsafe extern "C" fn elsewhere(
+        _level: NativeLogLevel,
+        _text: *const std::ffi::c_char,
+        _data: *mut std::ffi::c_void,
+    ) {
+    }
+    struct Restore(NativeLogCallback, *mut std::ffi::c_void);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            // SAFETY: puts back the callback and data ggml held before.
+            unsafe { ggml_log_set(self.0, self.1) };
+        }
+    }
+    let mut previous = Restore(None, std::ptr::null_mut());
+    // SAFETY: reads the current callback, then installs a static no-op one.
+    unsafe {
+        ggml_log_get(&mut previous.0, &mut previous.1);
+        ggml_log_set(Some(elsewhere), std::ptr::null_mut());
+    }
+    f()
+}
+
 #[cfg(test)]
 thread_local! {
     static FORCE_UNSUPPORTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };

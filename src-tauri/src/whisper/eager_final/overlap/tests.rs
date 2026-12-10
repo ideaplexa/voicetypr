@@ -4,24 +4,28 @@ use crate::transcription::engine_priority::ENGINE;
 use std::path::PathBuf;
 
 /// The post-roll the corpus takes are cut at: C = end - 250 ms.
-const POST_ROLL_MS: usize = 250;
+pub(super) const POST_ROLL_MS: usize = 250;
 /// Abort to worker exit, the brief's bound.
-const ABORT_BOUND: Duration = Duration::from_millis(150);
+pub(super) const ABORT_BOUND: Duration = Duration::from_millis(150);
 
-fn lifecycle() -> std::sync::MutexGuard<'static, ()> {
+pub(super) fn lifecycle() -> std::sync::MutexGuard<'static, ()> {
     crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner())
 }
 
-fn runtime() -> tokio::runtime::Runtime {
+pub(super) fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
 }
 
-fn worker(generation: u64, model: Weak<Transcriber>, cancellation: CancellationToken) -> Worker {
+pub(super) fn worker(
+    generation: u64,
+    model: Weak<Transcriber>,
+    cancellation: CancellationToken,
+) -> Worker {
     Worker {
         mode: Mode::Overlap,
         cancellation,
@@ -31,12 +35,13 @@ fn worker(generation: u64, model: Weak<Transcriber>, cancellation: CancellationT
         language: "en",
         prompt: String::new(),
         model,
+        sidecar: None,
     }
 }
 
 /// The tap's delivery of one take in irregular frames, with the release mark set
 /// when exactly `release` frames have been delivered.
-fn feed(sink: &mut Sink, frames: &[i16], release: usize, pending: &Pending) {
+pub(super) fn feed(sink: &mut Sink, frames: &[i16], release: usize, pending: &mut Pending) {
     let mut sent = 0;
     let mut step = 0_usize;
     while sent < frames.len() {
@@ -54,25 +59,61 @@ fn feed(sink: &mut Sink, frames: &[i16], release: usize, pending: &Pending) {
                 .release
                 .set(pending.stop.delivered.load(Ordering::Acquire));
         }
-        while sent < release && sink.signals.queued.load(Ordering::Acquire) > 1 << 16 {
-            std::thread::yield_now();
+        if sent < release {
+            keep_pace(sink, pending);
         }
     }
     sink.finalize(0);
 }
 
-fn quantize(samples: &[f32]) -> Vec<i16> {
+/// Waits while the worker is more than 64 Ki samples behind the tap, unless it
+/// has already returned; its result stays where the consume finds it.
+pub(super) fn keep_pace(sink: &Sink, pending: &mut Pending) {
+    while sink.signals.queued.load(Ordering::Acquire) > 1 << 16 {
+        match pending.result.as_mut().map(|r| r.try_recv()) {
+            Some(Ok(result)) => {
+                let (send, receive) = oneshot::channel();
+                let _ = send.send(result);
+                pending.result = Some(receive);
+                return;
+            }
+            Some(Err(oneshot::error::TryRecvError::Empty)) => std::thread::yield_now(),
+            _ => return,
+        }
+    }
+}
+
+pub(super) fn quantize(samples: &[f32]) -> Vec<i16> {
     samples
         .iter()
         .map(|&x| (x * f32::from(i16::MAX)).round() as i16)
         .collect()
 }
 
-fn speech() -> Vec<f32> {
-    crate::audio::silero_vad::initialize_logging();
+/// Native whisper/ggml logs carry decoded tokens. Every take and fixture is
+/// opened through here, and only while they go to the discard-only hook.
+pub(super) fn quiet_native_logs() {
+    silero_vad::initialize_logging();
+    assert!(
+        silero_vad::native_logs_discarded(),
+        "whisper/ggml logging is on; no take is opened"
+    );
+}
+
+pub(super) fn open_take(path: &Path) -> hound::WavReader<std::io::BufReader<std::fs::File>> {
+    quiet_native_logs();
+    hound::WavReader::open(path).unwrap()
+}
+
+pub(super) fn take_pcm(path: &Path) -> Vec<f32> {
+    quiet_native_logs();
+    read_pre_gain_pcm(path).unwrap()
+}
+
+pub(super) fn speech() -> Vec<f32> {
     let path =
         PathBuf::from(std::env::var_os("VOICETYPR_TEST_SPEECH_WAV").expect("pinned speech WAV"));
-    let pcm = read_pre_gain_pcm(&path).unwrap();
+    let pcm = take_pcm(&path);
     // The 16 bits the tap would deliver.
     quantize(&pcm)
         .iter()
@@ -81,21 +122,24 @@ fn speech() -> Vec<f32> {
 }
 
 /// Real speech long enough that its decode is still running when it is stopped.
-fn long_take() -> Vec<i16> {
+pub(super) fn long_take() -> Vec<i16> {
+    take_of(60)
+}
+
+pub(super) fn take_of(seconds: usize) -> Vec<i16> {
     let utterance = speech();
     quantize(
         &utterance
             .iter()
             .copied()
             .cycle()
-            .take(60 * 16_000)
+            .take(seconds * 16_000)
             .collect::<Vec<_>>(),
     )
 }
 
-/// Native logs carry decoded tokens; the app discards them and so do these tests.
 fn metal_model() -> Arc<Transcriber> {
-    crate::audio::silero_vad::initialize_logging();
+    quiet_native_logs();
     let path =
         PathBuf::from(std::env::var_os("VOICETYPR_OVERLAP_MODEL").expect("a Whisper model file"));
     let model =
@@ -104,7 +148,7 @@ fn metal_model() -> Arc<Transcriber> {
     Arc::new(model)
 }
 
-fn write_wav(path: &Path, frames: &[i16]) {
+pub(super) fn write_wav(path: &Path, frames: &[i16]) {
     let spec = hound::WavSpec {
         channels: 1,
         sample_rate: 16_000,
@@ -118,7 +162,7 @@ fn write_wav(path: &Path, frames: &[i16]) {
     writer.finalize().unwrap();
 }
 
-fn scratch() -> tempfile::TempDir {
+pub(super) fn scratch() -> tempfile::TempDir {
     match std::env::var_os("VOICETYPR_OVERLAP_SCRATCH") {
         Some(dir) => tempfile::tempdir_in(dir).unwrap(),
         None => tempfile::tempdir().unwrap(),
@@ -134,9 +178,17 @@ fn armed(signals: &Signals, cut: usize, wav: &[f32]) {
     });
 }
 
-type Scorer = fn(&[f32]) -> Result<Vec<f32>, &'static str>;
+/// The non-speculative final's own budget for this take.
+pub(super) fn final_budget(raw: &Path) -> Option<Duration> {
+    crate::transcription::executor::watchdog_budget_for(
+        raw,
+        &crate::transcription::request::TimeoutPolicy::Interactive,
+    )
+}
 
-fn checks(raw: PathBuf, post_roll_speech: Option<bool>) -> Checks<Scorer> {
+pub(super) type Scorer = fn(&[f32]) -> Result<Vec<f32>, &'static str>;
+
+pub(super) fn checks(raw: PathBuf, post_roll_speech: Option<bool>) -> Checks<Scorer> {
     Checks {
         raw,
         post_roll_speech,
@@ -174,14 +226,14 @@ fn endless_speculation(signals: Arc<Signals>) -> (Pending, Arc<AtomicBool>) {
 }
 
 /// Silence after the speech: a pause, then the post-roll.
-fn pause_then_post_roll(frames: &mut Vec<i16>) -> usize {
+pub(super) fn pause_then_post_roll(frames: &mut Vec<i16>) -> usize {
     frames.extend(std::iter::repeat_n(0, RATE / 2));
     let release = frames.len();
     frames.extend(std::iter::repeat_n(0, RATE * POST_ROLL_MS / 1000));
     release
 }
 
-fn row_id(group: &str, path: &Path) -> String {
+pub(super) fn row_id(group: &str, path: &Path) -> String {
     let name = path.file_name().unwrap().to_string_lossy();
     let digest = Sha256::digest(format!("{group}\0{name}").as_bytes());
     hex::encode(digest)[..16].to_owned()
@@ -219,7 +271,7 @@ fn overlap_delivers_bytes_equal_to_the_non_speculative_final() {
         let counts = groups.entry(group.clone()).or_default();
         counts[0] += 1;
         let lang = language(Some(lang.as_str()));
-        let mut reader = hound::WavReader::open(path).unwrap();
+        let mut reader = open_take(path);
         let spec = reader.spec();
         assert_eq!(spec.channels, 1);
         let frames: Vec<i16> = reader.samples::<i16>().map(Result::unwrap).collect();
@@ -230,11 +282,11 @@ fn overlap_delivers_bytes_equal_to_the_non_speculative_final() {
         take.rate = spec.sample_rate;
         take.language = lang;
         let (mut sink, mut pending) = take.start().unwrap();
-        feed(&mut sink, &frames, release, &pending);
+        feed(&mut sink, &frames, release, &mut pending);
         let speculative = pending.result.take().unwrap().blocking_recv().unwrap();
 
         let cut = release * RATE / spec.sample_rate as usize;
-        let pre = read_pre_gain_pcm(path).unwrap();
+        let pre = take_pcm(path);
         let (canon, _) = normalize_samples(pre[..cut].to_vec());
         let stock = model.transcribe_canon(&canon, Some(lang), Some(""), || false);
         let equal = match (&speculative, &stock) {
@@ -362,7 +414,7 @@ fn overlap_discards_when_post_roll_holds_speech() {
     let dir = scratch();
     let raw = dir.path().join("recording.wav");
     write_wav(&raw, &quantize(spoken));
-    let wav = read_pre_gain_pcm(&raw).unwrap();
+    let wav = take_pcm(&raw);
     let signals = Arc::new(Signals::default());
     armed(&signals, cut, &wav);
     let (mut pending, returned) = endless_speculation(signals.clone());
@@ -372,7 +424,7 @@ fn overlap_discards_when_post_roll_holds_speech() {
         true,
         || None,
         checks(raw, Some(false)),
-        EAGER_WAIT,
+        Some(EAGER_WAIT),
     ));
     assert!(matches!(verdict, Err(Reason::TailSpeech)));
     assert!(
@@ -405,7 +457,7 @@ fn overlap_discards_on_cancel_escape_and_error() {
         let token = CancellationToken::new();
         let take = worker(generation, Arc::downgrade(&model), token.clone());
         let (mut sink, mut pending) = take.start().unwrap();
-        feed(&mut sink, &frames, release, &pending);
+        feed(&mut sink, &frames, release, &mut pending);
         while !ENGINE.dictation_pending() {
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -428,7 +480,7 @@ fn overlap_discards_on_cancel_escape_and_error() {
             true,
             stopped,
             checks(PathBuf::new(), Some(false)),
-            EAGER_WAIT,
+            Some(EAGER_WAIT),
         ));
         let settled = started.elapsed();
         while ENGINE.dictation_pending() || Arc::strong_count(&model) != 1 {
@@ -467,14 +519,14 @@ fn overlap_discards_on_cancel_escape_and_error() {
     let raw = dir.path().join("recording.wav");
     let quiet = vec![0_i16; 2 * RATE];
     write_wav(&raw, &quiet);
-    armed(&signals, RATE, &read_pre_gain_pcm(&raw).unwrap());
+    armed(&signals, RATE, &take_pcm(&raw));
     assert!(send.send(error).is_ok());
     let result = rt.block_on(settle(
         &mut pending,
         true,
         || None,
         checks(raw, Some(false)),
-        EAGER_WAIT,
+        Some(EAGER_WAIT),
     ));
     assert!(matches!(result, Err(Reason::Native)));
 }
@@ -496,7 +548,7 @@ fn overlap_discards_on_stale_generation() {
         true,
         || take::abandoned(generation).then_some(Reason::Stale),
         checks(PathBuf::new(), Some(false)),
-        EAGER_WAIT,
+        Some(EAGER_WAIT),
     ));
     assert!(matches!(result, Err(Reason::Stale)));
     assert!(signals.abort.load(Ordering::Acquire));
@@ -534,7 +586,7 @@ fn overlap_never_delays_overlaps_or_outlives_the_real_final() {
         let generation = begin_recording_generation();
         let take = worker(generation, Arc::downgrade(&model), CancellationToken::new());
         let (mut sink, mut pending) = take.start().unwrap();
-        feed(&mut sink, &frames, release, &pending);
+        feed(&mut sink, &frames, release, &mut pending);
         while !ENGINE.dictation_pending() {
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -557,7 +609,7 @@ fn overlap_never_delays_overlaps_or_outlives_the_real_final() {
             true,
             || None,
             checks(raw.clone(), Some(true)),
-            EAGER_WAIT,
+            Some(EAGER_WAIT),
         ));
         let settled = Instant::now();
         let free_at_return = !ENGINE.dictation_pending() && Arc::strong_count(&model) == 1;
@@ -593,7 +645,7 @@ fn overlap_never_delays_overlaps_or_outlives_the_real_final() {
             free_at_return || settled.duration_since(aborted) >= RELEASE_WAIT,
             "finish returns only after the worker let go, unless its bounded wait expired"
         );
-        let pre = read_pre_gain_pcm(&raw).unwrap();
+        let pre = take_pcm(&raw);
         let (canon, _) = normalize_samples(pre);
         let full = model.transcribe_canon(&canon, Some("en"), Some(""), || false);
         drop(turn);
@@ -622,13 +674,14 @@ fn overlap_never_delays_overlaps_or_outlives_the_real_final() {
         starts
     });
     let (mut sink, mut pending) = take.start().unwrap();
-    feed(&mut sink, &frames, release, &pending);
+    feed(&mut sink, &frames, release, &mut pending);
+    let budget = final_budget(&raw);
     let accepted = rt.block_on(settle(
         &mut pending,
         true,
         || None,
         checks(raw, Some(false)),
-        EAGER_WAIT,
+        budget,
     ));
     watching.store(false, Ordering::Release);
     assert_eq!(
@@ -637,6 +690,81 @@ fn overlap_never_delays_overlaps_or_outlives_the_real_final() {
         "engine starts for an accepted take"
     );
     assert!(accepted.is_ok_and(|o| o.cut == Some(release)));
+}
+
+#[test]
+#[ignore = "Mac Metal: VOICETYPR_OVERLAP_MODEL and VOICETYPR_TEST_SPEECH_WAV, under the crew GPU lock"]
+fn overlap_long_take_is_delivered_from_the_speculation_past_three_seconds() {
+    let model = metal_model();
+    let rt = runtime();
+    let dir = scratch();
+    let mut frames = take_of(300);
+    let release = pause_then_post_roll(&mut frames);
+    let raw = dir.path().join("recording.wav");
+    write_wav(&raw, &frames);
+    let budget = final_budget(&raw);
+    assert!(budget.is_some_and(|budget| budget > EAGER_WAIT));
+
+    let _guard = lifecycle();
+    let generation = begin_recording_generation();
+    let take = worker(generation, Arc::downgrade(&model), CancellationToken::new());
+    let watching = Arc::new(AtomicBool::new(true));
+    let watch = watching.clone();
+    let counter = std::thread::spawn(move || {
+        let (mut starts, mut held) = (0, false);
+        while watch.load(Ordering::Acquire) {
+            let now = ENGINE.dictation_pending();
+            if now && !held {
+                starts += 1;
+            }
+            held = now;
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        starts
+    });
+    let (mut sink, mut pending) = take.start().unwrap();
+    feed(&mut sink, &frames, release, &mut pending);
+    let started = Instant::now();
+    let accepted = rt.block_on(settle(
+        &mut pending,
+        true,
+        || None,
+        checks(raw, Some(false)),
+        budget,
+    ));
+    let waited = started.elapsed();
+    watching.store(false, Ordering::Release);
+    let starts = counter.join().unwrap();
+    println!(
+        "\noverlap_long waited_ms={} engine_starts={starts}",
+        waited.as_millis()
+    );
+    assert!(
+        waited > EAGER_WAIT,
+        "the speculation must outlast 3 s for this test to mean anything"
+    );
+    assert!(
+        accepted.is_ok_and(|o| o.cut == Some(release)),
+        "delivered from the speculation"
+    );
+    assert_eq!(starts, 1, "engine starts for the take");
+}
+
+#[test]
+fn overlap_opens_no_take_while_native_logging_is_on() {
+    let dir = scratch();
+    let path = dir.path().join("founder.wav");
+    write_wav(&path, &[0; 1600]);
+    assert_eq!(open_take(&path).duration(), 1600);
+    let opened = silero_vad::with_native_logs_rerouted(|| {
+        std::panic::catch_unwind(|| open_take(&path).duration())
+    });
+    assert!(opened.is_err(), "a take opened while logging was on");
+    assert!(
+        silero_vad::native_logs_discarded(),
+        "the discard-only hook is back"
+    );
+    assert_eq!(take_pcm(&path).len(), 1600);
 }
 
 #[test]
@@ -701,12 +829,13 @@ fn overlap_leaves_recorder_callback_and_stop_join_untouched() {
     assert!(telemetry.contains("eager_final::post_roll("));
 }
 
-fn percentile(sorted: &[u128], q: f64) -> u128 {
+pub(super) fn percentile(sorted: &[u128], q: f64) -> u128 {
     sorted[((sorted.len() - 1) as f64 * q).round() as usize]
 }
 
 /// Release to text, paired on the same takes, arm order alternating. Both arms
-/// see the post-roll as 250 ms of real time after the release.
+/// see the post-roll as 250 ms of real time after the release, and both prepare
+/// the full take as the stop does before the final.
 #[test]
 #[ignore = "Mac Metal timing: VOICETYPR_OVERLAP_MODEL and VOICETYPR_OVERLAP_TAKES, under the GPU lock"]
 fn overlap_release_to_text_timing() {
@@ -734,10 +863,11 @@ fn overlap_release_to_text_timing() {
         .unwrap_or((0, rows.len()));
     let post_roll = Duration::from_millis(POST_ROLL_MS as u64);
     let (mut overlap, mut stock, mut ratios) = (Vec::new(), Vec::new(), Vec::new());
+    let mut past_expiry = Vec::new();
     let mut outcomes: std::collections::BTreeMap<String, usize> = Default::default();
     for (index, (lang, path)) in rows[from..to.min(rows.len())].iter().enumerate() {
         let lang = language(Some(lang.as_str()));
-        let mut reader = hound::WavReader::open(path).unwrap();
+        let mut reader = open_take(path);
         let spec = reader.spec();
         let frames: Vec<i16> = reader.samples::<i16>().map(Result::unwrap).collect();
         let release = frames.len() - spec.sample_rate as usize * POST_ROLL_MS / 1000;
@@ -750,9 +880,7 @@ fn overlap_release_to_text_timing() {
             let (mut sink, mut pending) = take.start().unwrap();
             for chunk in frames[..release].chunks(CHUNK_FRAMES) {
                 sink.send_frame(chunk);
-                while sink.signals.queued.load(Ordering::Acquire) > 1 << 16 {
-                    std::thread::yield_now();
-                }
+                keep_pace(&sink, &mut pending);
             }
             let _ = pending
                 .stop
@@ -762,18 +890,19 @@ fn overlap_release_to_text_timing() {
             std::thread::sleep(post_roll);
             sink.send_frame(&frames[release..]);
             sink.finalize(0);
+            let (canon, _) = normalize_samples(take_pcm(path));
+            let settling = Instant::now();
             let result = rt.block_on(settle(
                 &mut pending,
                 true,
                 || None,
                 checks(path.clone(), Some(false)),
-                EAGER_WAIT,
+                final_budget(path),
             ));
+            let waited = settling.elapsed();
             let result = match result {
-                Ok(_) => Ok(()),
+                Ok(_) => Ok(waited),
                 Err(reason) => {
-                    let pre = read_pre_gain_pcm(path).unwrap();
-                    let (canon, _) = normalize_samples(pre);
                     let _turn = final_turn(&|| false).unwrap();
                     model
                         .transcribe_canon(&canon, Some(lang), Some(""), || false)
@@ -786,7 +915,7 @@ fn overlap_release_to_text_timing() {
         let non_speculative = || {
             let released = Instant::now();
             std::thread::sleep(post_roll);
-            let pre = read_pre_gain_pcm(path).unwrap();
+            let pre = take_pcm(path);
             let (canon, _) = normalize_samples(pre);
             let _turn = final_turn(&|| false).unwrap();
             model
@@ -802,15 +931,29 @@ fn overlap_release_to_text_timing() {
             (speculative(), b)
         };
         let outcome = match result {
-            Ok(()) => "accepted".to_owned(),
+            Ok(_) => "accepted".to_owned(),
             Err(reason) => format!("{reason:?}"),
         };
         *outcomes.entry(outcome).or_default() += 1;
-        if result.is_ok() {
+        if let Ok(waited) = result {
             overlap.push(a.as_millis());
             stock.push(b.as_millis());
             ratios.push(b.as_secs_f64() / a.as_secs_f64());
+            if waited > EAGER_WAIT {
+                past_expiry.push((a.as_millis(), b.as_millis()));
+            }
         }
+    }
+    past_expiry.sort_unstable();
+    let mut past_stock: Vec<u128> = past_expiry.iter().map(|&(_, b)| b).collect();
+    past_stock.sort_unstable();
+    if !past_expiry.is_empty() {
+        println!(
+            "overlap_timing past_3s_expiry accepted={} overlap_p50_ms={} stock_p50_ms={}",
+            past_expiry.len(),
+            past_expiry[(past_expiry.len() - 1) / 2].0,
+            percentile(&past_stock, 0.5)
+        );
     }
     overlap.sort_unstable();
     stock.sort_unstable();

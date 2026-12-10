@@ -233,7 +233,7 @@ impl ParakeetManager {
     /// The transcribe request names its model so the sidecar decodes with it
     /// even if another job loaded a different model, or the child was respawned.
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
-    fn transcribe_command(
+    pub(crate) fn transcribe_command(
         definition: &ParakeetModelDefinition,
         audio_path: &Path,
         language: Option<String>,

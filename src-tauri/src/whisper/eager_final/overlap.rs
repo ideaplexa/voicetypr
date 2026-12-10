@@ -3,11 +3,19 @@
 //! consumes the result once, and only when the post-roll held no speech.
 use super::*;
 use crate::audio::{normalizer::normalize_samples, silero_vad};
+use crate::parakeet::messages::{ParakeetResponse, ParakeetSegment};
 use crate::whisper::transcriber::MIN_AUDIO_SAMPLES;
 
 const RATE: usize = 16_000;
 /// Longest take the overlap keeps in memory (16 kHz f32, about 38 MiB).
 pub(super) const MAX_SAMPLES: usize = 10 * 60 * RATE;
+/// Longest take a Parakeet speculation runs for. Nothing aborts a sidecar
+/// decode, so a discard waits for whatever is left of it. Uncapped, on 98 real
+/// takes (V3 and Ultra, M4 Pro, load 5–28, comparative), the full take's decode
+/// first started over 150 ms after a discard at 93 s (152 ms), and 20 of the 22
+/// takes of 112–189 s waited 180–583 ms. With this cap the worst take waited
+/// 160 ms (62 s) and the p95 of takes of 60 s and over was 108–118 ms.
+pub(super) const SIDECAR_MAX_SAMPLES: usize = 90 * RATE;
 /// 20 ms level windows.
 const LEVEL_WINDOW: usize = 320;
 const SILERO_WINDOW: usize = 512;
@@ -19,6 +27,19 @@ const SILERO_SPEECH: f32 = 0.5;
 const SILERO_CONTEXT: usize = 2 * RATE;
 /// How long a discard waits for the worker to give back its engine turn and lease.
 pub(super) const RELEASE_WAIT: Duration = Duration::from_secs(1);
+
+/// One plain sidecar transcribe of a 16 kHz WAV file, sent only while the
+/// check says to proceed: `Busy` when it did not run, `Native` when it failed.
+pub(super) type SidecarDecode =
+    Arc<dyn Fn(&Path, &dyn Fn() -> bool) -> Result<ParakeetResponse, Reason> + Send + Sync>;
+
+/// A Parakeet speculation, as the plain sidecar decode returned it.
+pub(super) struct Transcript {
+    pub(super) text: String,
+    pub(super) segments: Vec<ParakeetSegment>,
+    pub(super) language: Option<String>,
+    pub(super) audio_ms: Option<u64>,
+}
 
 /// The tap's pre-gain 16 kHz samples [0, cut), by hash.
 pub(super) struct Prefix {
@@ -68,6 +89,10 @@ impl Worker {
         stopped: impl Fn() -> bool + Clone + Send + 'static,
     ) -> Result<Output, Reason> {
         let cancelled = || stopped() || signals.dropped.load(Ordering::Acquire);
+        let max = match self.sidecar {
+            Some(_) => SIDECAR_MAX_SAMPLES,
+            None => MAX_SAMPLES,
+        };
         let mut pcm = Pcm::new(self.rate)?;
         let cut = loop {
             if let Some(cut) = release_cut(signals) {
@@ -76,12 +101,12 @@ impl Worker {
             if pcm.eof {
                 return Err(Reason::NoEarly);
             }
-            if pcm.total >= MAX_SAMPLES {
+            if pcm.total >= max {
                 return Err(Reason::Long);
             }
             pcm.fill(&rx, signals, pcm.total + 1, &cancelled)?;
         };
-        if cut > MAX_SAMPLES {
+        if cut > max {
             return Err(Reason::Long);
         }
         pcm.fill(&rx, signals, cut, &cancelled)?;
@@ -93,6 +118,12 @@ impl Worker {
         }
         let (canon, _) = normalize_samples(samples.to_vec());
         drop(pcm);
+        if let Some(decode) = &self.sidecar {
+            let path = self
+                .raw
+                .with_file_name(format!("recording_{}.wav", self.generation));
+            return speculate_sidecar(decode, &canon, &path, cut, stopped);
+        }
         let _exit = vad_shadow::admit_native().ok_or(Reason::Cancelled)?;
         let model = self.model.upgrade().ok_or(Reason::NoModel)?;
         speculate(&model, &canon, self.language, &self.prompt, cut, stopped)
@@ -136,7 +167,85 @@ pub(super) fn speculate(
         samples: canon.len(),
         tail: started.elapsed(),
         cut: Some(cut),
+        sidecar: None,
     })
+}
+
+/// The plain sidecar decode of `canon` on a dictation engine turn, from a WAV
+/// file that lives only for that decode. Nothing aborts it: a discard leaves it
+/// to finish, and the full take's decode starts when it lets go of the turn.
+pub(super) fn speculate_sidecar(
+    decode: &SidecarDecode,
+    canon: &[i16],
+    path: &Path,
+    cut: usize,
+    stopped: impl Fn() -> bool,
+) -> Result<Output, Reason> {
+    let started = Instant::now();
+    let file = CutFile::write(path, canon).map_err(|_| Reason::Native)?;
+    let turn = final_turn(&stopped)?;
+    let response = decode(&file.0, &|| !stopped()).map_err(|reason| {
+        if stopped() {
+            Reason::Cancelled
+        } else {
+            reason
+        }
+    })?;
+    drop(turn);
+    let ParakeetResponse::Transcription {
+        text,
+        segments,
+        language,
+        duration,
+    } = response
+    else {
+        return Err(Reason::Native);
+    };
+    let audio_ms =
+        crate::transcription::executor::effective_parakeet_audio_duration_ms(duration, &file.0);
+    drop(file);
+    if stopped() {
+        return Err(Reason::Cancelled);
+    }
+    Ok(Output {
+        pieces: Vec::new(),
+        samples: canon.len(),
+        tail: started.elapsed(),
+        cut: Some(cut),
+        sidecar: Some(Transcript {
+            text,
+            segments,
+            language,
+            audio_ms,
+        }),
+    })
+}
+
+/// The cut's engine WAV, removed when dropped.
+struct CutFile(PathBuf);
+
+impl CutFile {
+    fn write(path: &Path, samples: &[i16]) -> Result<Self, hound::Error> {
+        let file = Self(path.to_owned());
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: RATE as u32,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(path, spec)?;
+        for &sample in samples {
+            writer.write_sample(sample)?;
+        }
+        writer.finalize()?;
+        Ok(file)
+    }
+}
+
+impl Drop for CutFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 fn final_turn(
@@ -213,14 +322,16 @@ pub(super) fn tail(
 }
 
 /// The overlap's consume, in order: key, cancel or stale, tap prefix against
-/// the raw WAV, tail rule, then the bounded wait. Any failure discards the
-/// speculation and waits for its worker before the normal final runs.
+/// the raw WAV, tail rule, then the wait. An accepted speculation is the decode
+/// the final would run, so it is waited for with the final's own budget (`None`
+/// runs unbounded, as the final would). Any failure discards the speculation and
+/// waits for its worker before the normal final runs.
 pub(super) async fn settle<S>(
     pending: &mut Pending,
     matching: bool,
     stopped: impl Fn() -> Option<Reason>,
     checks: Checks<S>,
-    budget: Duration,
+    budget: Option<Duration>,
 ) -> Result<Output, Reason>
 where
     S: FnOnce(&[f32]) -> Result<Vec<f32>, &'static str> + Send + 'static,
@@ -237,7 +348,7 @@ async fn consume<S>(
     matching: bool,
     stopped: &impl Fn() -> Option<Reason>,
     checks: Checks<S>,
-    budget: Duration,
+    budget: Option<Duration>,
 ) -> Result<Output, Reason>
 where
     S: FnOnce(&[f32]) -> Result<Vec<f32>, &'static str> + Send + 'static,
@@ -265,7 +376,11 @@ where
     .map_err(|_| Reason::Native)?;
     verdict?;
     let mut receiver = pending.result.take().ok_or(Reason::Native)?;
-    let output = match tokio::time::timeout(budget, &mut receiver).await {
+    let received = match budget {
+        Some(budget) => tokio::time::timeout(budget, &mut receiver).await,
+        None => Ok((&mut receiver).await),
+    };
+    let output = match received {
         Ok(received) => received.map_err(|_| Reason::Native)??,
         Err(_) => {
             pending.result = Some(receiver);
@@ -297,5 +412,7 @@ async fn discard(pending: &mut Pending) {
     pending.result = None;
 }
 
+#[cfg(test)]
+mod sidecar_tests;
 #[cfg(test)]
 mod tests;

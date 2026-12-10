@@ -207,7 +207,7 @@ pub(super) fn construct(
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             let (tap, factory) = {
                 let eager = (!setup.remote_online
-                    && config.current_engine == "whisper"
+                    && matches!(config.current_engine.as_str(), "whisper" | "parakeet")
                     && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE)
                     .then(|| {
                         crate::whisper::eager_final::sink_factory(
