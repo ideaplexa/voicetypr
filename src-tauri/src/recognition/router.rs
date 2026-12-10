@@ -72,7 +72,7 @@ pub enum Reason {
 }
 
 impl Reason {
-    fn allows_automatic_choice(self) -> bool {
+    pub(super) fn allows_automatic_choice(self) -> bool {
         !matches!(self, Self::TooSlowHere | Self::NotRecommendedForAccuracy)
     }
 }
@@ -281,8 +281,11 @@ fn todays_order(machine: Machine) -> Vec<(&'static str, &'static str)> {
         .collect()
 }
 
-fn qualifies(wer: Option<f32>) -> bool {
-    wer.is_some_and(|wer| wer <= 30.0)
+const MAX_RECOMMENDED_WER: f32 = 30.0;
+const SMALL_WER_MARGIN: f32 = 9.0;
+
+fn qualifies(wer: Option<f32>, ceiling: f32) -> bool {
+    wer.is_some_and(|wer| wer <= ceiling)
 }
 
 fn whisper_wer(language: &str) -> (Option<f32>, Option<f32>) {
@@ -290,6 +293,17 @@ fn whisper_wer(language: &str) -> (Option<f32>, Option<f32>) {
         .iter()
         .find_map(|&(code, small, large_v2)| (code == language).then_some((small, large_v2)))
         .unwrap_or_default()
+}
+
+fn small_meets_cutoff(language: &str) -> bool {
+    qualifies(
+        whisper_wer(language).0,
+        MAX_RECOMMENDED_WER - SMALL_WER_MARGIN,
+    )
+}
+
+pub(super) fn small_may_be_auto_selected(machine: Machine, language: &str) -> bool {
+    !matches!(machine, Machine::WindowsX64 { gpu: Gpu::None, .. }) || small_meets_cutoff(language)
 }
 
 pub fn route(facts: &Facts) -> Route {
@@ -302,7 +316,9 @@ pub fn route(facts: &Facts) -> Route {
         }
         let (reason, evidence) = if too_slow(facts.machine, engine, model) {
             (Reason::TooSlowHere, Evidence::Measured(WINDOWS_LAPTOP))
-        } else if model == MULTILINGUAL_SMALL && !qualifies(whisper_wer(language).0) {
+        } else if model == MULTILINGUAL_SMALL
+            && !small_may_be_auto_selected(facts.machine, language)
+        {
             (Reason::NotRecommendedForAccuracy, Evidence::Unproven)
         } else {
             ordered.push((engine, model));
@@ -455,10 +471,10 @@ pub(crate) fn recommendation(facts: &Facts) -> Option<Choice> {
         choice.reason.allows_automatic_choice()
             && !(small_is_fallback && choice.model == MULTILINGUAL_SMALL)
             && matches!(choice.engine, "whisper" | "parakeet")
-            && facts
-                .spoken
-                .iter()
-                .all(|language| speaks(choice.engine, choice.model, language))
+            && facts.spoken.iter().all(|language| {
+                speaks(choice.engine, choice.model, language)
+                    && (choice.model != MULTILINGUAL_SMALL || small_meets_cutoff(language))
+            })
     })
 }
 
@@ -478,7 +494,9 @@ pub(crate) fn language_download_choice(route: &Route, language: &str) -> Languag
         .iter()
         .find(|choice| choice.model == TURBO && choice.reason == Reason::TooSlowHere);
     match turbo {
-        Some(choice) if qualifies(whisper_wer(language).1) => LanguageDownload::Model(*choice),
+        Some(choice) if qualifies(whisper_wer(language).1, MAX_RECOMMENDED_WER) => {
+            LanguageDownload::Model(*choice)
+        }
         Some(_) => LanguageDownload::Cloud,
         None => LanguageDownload::None,
     }
@@ -880,6 +898,84 @@ mod tests {
             .collect();
         assert_eq!(rows.len(), WHISPER_FLEURS.len(), "no duplicate WER rows");
         assert_eq!(rows, picker);
+    }
+
+    #[test]
+    fn small_cutoff_uses_measured_margin() {
+        let windows_without_parakeet = Machine::WindowsX64 {
+            gpu: Gpu::None,
+            parakeet_cpu: false,
+        };
+        let romanian = route_for(windows_without_parakeet, "ro", &[MULTILINGUAL_SMALL], &[]);
+        assert_eq!((romanian.best, romanian.ready), (None, None));
+        assert!(romanian.others.iter().any(|choice| {
+            choice.model == MULTILINGUAL_SMALL && !choice.reason.allows_automatic_choice()
+        }));
+        for language in ["ja", "tr", "zh"] {
+            let route = route_for(WINDOWS_CPU, language, &[MULTILINGUAL_SMALL], &[]);
+            assert_eq!(
+                route.best.map(|choice| choice.model),
+                Some(MULTILINGUAL_SMALL),
+                "{language}"
+            );
+            assert_eq!(
+                route.ready.map(|choice| choice.model),
+                Some(MULTILINGUAL_SMALL),
+                "{language}"
+            );
+        }
+        assert!(recommendation(&Facts {
+            machine: WINDOWS_CPU,
+            language: "tr",
+            spoken: &["tr", "no"],
+            downloaded: &BTreeSet::new(),
+            cloud_keys: &[],
+            cloud_allowed: false,
+        })
+        .is_none());
+    }
+
+    #[test]
+    fn catalog_coverage_preserves_explicit_downloads_after_small_margin() {
+        let catalog = todays_order(WINDOWS_CPU);
+        for (language, _) in crate::menu::languages::supported(TURBO, "whisper", None) {
+            assert!(
+                catalog
+                    .iter()
+                    .any(|(engine, model)| speaks(engine, model, &language)),
+                "{language}"
+            );
+        }
+        for language in ["no", "th", "tl", "vi"] {
+            let route = route_for(WINDOWS_CPU, language, &[MULTILINGUAL_SMALL, TURBO], &[]);
+            assert_eq!((route.best, route.ready), (None, None), "{language}");
+            assert!(
+                route
+                    .others
+                    .iter()
+                    .any(|choice| choice.model == MULTILINGUAL_SMALL),
+                "{language}"
+            );
+            assert!(
+                matches!(
+                    language_download_choice(&route, language),
+                    LanguageDownload::Model(Choice {
+                        model: TURBO,
+                        reason: Reason::TooSlowHere,
+                        ..
+                    })
+                ),
+                "{language}"
+            );
+        }
+        for language in ["fi", "ro"] {
+            let route = route_for(WINDOWS_CPU, language, &[V3, MULTILINGUAL_SMALL], &[]);
+            assert_eq!(
+                route.best.map(|choice| choice.model),
+                Some(V3),
+                "{language}"
+            );
+        }
     }
 
     #[test]
