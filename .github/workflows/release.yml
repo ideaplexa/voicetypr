@@ -222,6 +222,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
         run: |
           TAURI_CONFIG_OVERRIDE=$(jq -nc --arg identity "$APPLE_SIGNING_IDENTITY" '{bundle:{macOS:{signingIdentity:$identity}}}')
+          export LOCAL_POLISH_ENTITLEMENTS="$GITHUB_WORKSPACE/sidecar/local-polish/entitlements.plist"
+          export PATH="$GITHUB_WORKSPACE/scripts/macos-codesign-shim:$PATH"
           pnpm tauri build --target aarch64-apple-darwin --bundles app,dmg --config src-tauri/tauri.macos.conf.json --config src-tauri/tauri.macos.local-polish.conf.json --config "$TAURI_CONFIG_OVERRIDE" --ci --verbose
 
       - name: Verify packaged Local Polish runtime and measure installer
@@ -229,6 +231,12 @@ jobs:
           app=src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Voicetypr.app
           node sidecar/local-polish/verify.mjs "$app/Contents/MacOS/local-polish-sidecar"
           codesign --verify --strict "$app/Contents/MacOS/local-polish-sidecar"
+          codesign -dv "$app/Contents/MacOS/local-polish-sidecar" 2>&1 | grep -q 'flags=0x10000(runtime)' || { echo "::error::Local Polish helper lacks the hardened runtime"; exit 1; }
+          if codesign -d --entitlements - --xml "$app/Contents/MacOS/local-polish-sidecar" 2>/dev/null | grep -q '<key>'; then
+            echo "::error::Local Polish helper carries entitlements; it must have none"
+            exit 1
+          fi
+          codesign -d --entitlements - --xml "$app/Contents/MacOS/voicetypr" 2>/dev/null | grep -q 'com.apple.security.device.audio-input' || { echo "::error::Voicetypr lost its microphone entitlement"; exit 1; }
           cmp sidecar/local-polish/NOTICE "$app/Contents/Resources/_up_/sidecar/local-polish/NOTICE"
           node sidecar/local-polish/installer-size.mjs src-tauri/target/aarch64-apple-darwin/release/bundle/dmg
 
