@@ -6192,22 +6192,41 @@ pub(crate) async fn stop_take(
                 }
             }
             _ => {
-                let downloaded_models = whisper_manager.read().await.get_downloaded_model_names();
-                log::debug!("Downloaded Whisper models: {:?}", downloaded_models);
+                let mut downloaded_models =
+                    whisper_manager.read().await.get_downloaded_model_names();
+                let any_downloaded = !downloaded_models.is_empty();
+                crate::recognition::filter_whisper_dictation_candidates(
+                    &app,
+                    &mut downloaded_models,
+                    &config.current_model,
+                    &config.speech_language,
+                )
+                .await;
 
                 if downloaded_models.is_empty() {
                     dictation_telemetry.facts.outcome =
                         crate::product_analytics::DictationOutcome::Failed;
                     finalizer.settled();
+                    let (title, message) = if any_downloaded {
+                        (
+                            "Selected model unavailable",
+                            "The selected model is unavailable.",
+                        )
+                    } else {
+                        (
+                            "No speech recognition models installed",
+                            "Please download at least one speech recognition model from Models to use Voicetypr.",
+                        )
+                    };
                     return refuse_missing_engine(
-                    &app,
-                    &audio_path,
+                        &app,
+                        &audio_path,
                         task_generation,
-                    "No speech recognition models installed",
-                    "Please download at least one speech recognition model from Models to use Voicetypr.",
-                    ticket,
-                )
-                .await;
+                        title,
+                        message,
+                        ticket,
+                    )
+                    .await;
                 }
 
                 log_start("MODEL_SELECTION");

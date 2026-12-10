@@ -7,4 +7,6 @@ pub use model_selection::{
     get_recognition_availability_snapshot, recognition_availability_snapshot,
     validate_selected_model, RecognitionAvailabilitySnapshot,
 };
-pub(crate) use model_selection::{is_downloaded, recommend_for_settings, route_now};
+pub(crate) use model_selection::{
+    filter_whisper_dictation_candidates, is_downloaded, recommend_for_settings, route_now,
+};

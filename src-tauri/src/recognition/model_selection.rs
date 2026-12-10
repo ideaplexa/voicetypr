@@ -325,12 +325,19 @@ async fn should_prefer_cpu_whisper_models(app: &tauri::AppHandle) -> bool {
 async fn pick_best_whisper_model(
     app: &tauri::AppHandle,
     manager: &AsyncRwLock<whisper::manager::WhisperManager>,
+    route: &super::router::Route,
 ) -> Option<String> {
     let manager = manager.read().await;
     let mut downloaded: Vec<_> = manager
         .get_models_status()
         .into_iter()
-        .filter(|(_, info)| info.downloaded)
+        .filter(|(name, info)| {
+            info.downloaded
+                && !(name == whisper::manager::MULTILINGUAL_SMALL
+                    && route.others.iter().any(|choice| {
+                        choice.model == name && !choice.reason.allows_automatic_choice()
+                    }))
+        })
         .collect();
     if should_prefer_cpu_whisper_models(app).await {
         downloaded.sort_by(|a, b| {
@@ -386,6 +393,21 @@ async fn current_machine(app: &tauri::AppHandle) -> super::router::Machine {
             parakeet_cpu: crate::onnx_runtime::require_cpu().is_ok(),
         },
         _ => Machine::Other,
+    }
+}
+
+pub(crate) async fn filter_whisper_dictation_candidates(
+    app: &tauri::AppHandle,
+    downloaded: &mut Vec<String>,
+    selected: &str,
+    language: &str,
+) {
+    let small = whisper::manager::MULTILINGUAL_SMALL;
+    if selected != small
+        && downloaded.iter().any(|name| name == small)
+        && !super::router::small_may_be_auto_selected(current_machine(app).await, language)
+    {
+        downloaded.retain(|name| name != small);
     }
 }
 
@@ -501,11 +523,10 @@ pub async fn auto_select_model_if_needed(
         settings.spoken_languages.clone(),
         &settings.speech_language,
     );
-    let mut selection: Option<(String, String)> =
-        route_with(app, &settings.speech_language, &spoken, &downloaded)
-            .await
-            .ready
-            .map(|choice| (choice.engine.to_string(), choice.model.to_string()));
+    let route = route_with(app, &settings.speech_language, &spoken, &downloaded).await;
+    let mut selection: Option<(String, String)> = route
+        .ready
+        .map(|choice| (choice.engine.to_string(), choice.model.to_string()));
 
     if selection.is_none() && availability.parakeet_available {
         if let Some(parakeet_manager) = app.try_state::<parakeet::ParakeetManager>() {
@@ -519,7 +540,7 @@ pub async fn auto_select_model_if_needed(
         if let Some(whisper_state) =
             app.try_state::<AsyncRwLock<whisper::manager::WhisperManager>>()
         {
-            if let Some(model) = pick_best_whisper_model(app, &whisper_state).await {
+            if let Some(model) = pick_best_whisper_model(app, &whisper_state, &route).await {
                 selection = Some(("whisper".to_string(), model));
             }
         }
