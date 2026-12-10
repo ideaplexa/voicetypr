@@ -1,0 +1,26 @@
+#!/bin/bash
+# Tauri signs every externalBin with the app's entitlements. The Local Polish
+# helper gets its own (sidecar/local-polish/entitlements.plist): hardened
+# runtime with no exceptions. Every other call passes through unchanged.
+set -euo pipefail
+[ "$#" -gt 0 ] || exec /usr/bin/codesign
+args=("$@")
+signing=0
+for a in "${args[@]}"; do
+  case "$a" in -s | --sign | --sign=* | -[!-]*s*) signing=1 ;; esac
+done
+if [ "$signing" = 1 ] && [[ "${args[${#args[@]}-1]}" == */Contents/MacOS/local-polish-sidecar ]]; then
+  : "${LOCAL_POLISH_ENTITLEMENTS:?LOCAL_POLISH_ENTITLEMENTS must name the helper entitlements file}"
+  [ -f "$LOCAL_POLISH_ENTITLEMENTS" ] || { echo "codesign shim: $LOCAL_POLISH_ENTITLEMENTS not found" >&2; exit 1; }
+  out=()
+  for ((i = 0; i < ${#args[@]}; i++)); do
+    case "${args[$i]}" in
+      --entitlements) i=$((i + 1)) ;;
+      --entitlements=*) ;;
+      *) out+=("${args[$i]}") ;;
+    esac
+  done
+  args=(--entitlements "$LOCAL_POLISH_ENTITLEMENTS" "${out[@]}")
+  echo "codesign shim: local-polish-sidecar signed with the helper's own entitlements" >&2
+fi
+exec /usr/bin/codesign "${args[@]}"

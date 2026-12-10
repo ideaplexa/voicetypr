@@ -144,10 +144,13 @@
 - `windows-check.yml` only stubs the resources (`vcredist/placeholder.dll`,
   `voicetypr.pdb`, a sidecar) so clippy and tests compile; it builds no installer.
 
-macOS native builds apply the CPU-only whisper.cpp VAD patch through
-`.cargo/config.toml`. Preserve `--cfg voicetypr_vad_cpu_only_v1` when appending
-Rust linker flags and keep the CPU-VAD cache epoch separate from pre-patch
-artifacts; the native link sentinel rejects stale archives. No ORT ships on Mac.
+macOS native builds apply the CPU-only whisper.cpp VAD patch and the hidden
+Whisper `eager_final` window feed (`src-tauri/cmake/whisper-eager-v1.*`, which
+includes the VAD patch) through `.cargo/config.toml`. Preserve
+`--cfg voicetypr_vad_cpu_only_v1 --cfg voicetypr_whisper_eager_v1` when
+appending Rust linker flags and keep the cache epoch (`v0-rust-whisper-eager-v1`)
+separate from pre-patch artifacts; the native link sentinels reject stale
+archives. No ORT ships on Mac.
 
 ## Discipline
 
