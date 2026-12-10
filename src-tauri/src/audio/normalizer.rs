@@ -22,8 +22,10 @@ const MIN_TRAILING_SILENCE_TO_TRIM_WINDOWS: usize = 35; // 700ms
 const RETAIN_TRAILING_CONTEXT_WINDOWS: usize = 15; // keep 300ms after last speech
 const MIN_RETAINED_SAMPLES_AFTER_TRIM: usize = TARGET_RATE as usize / 2; // 0.5s floor
 /// The dither is seeded by the first second of the input at most, so the same
-/// audio always gives the same bytes, and a cut of a take that keeps that
-/// second dithers its samples exactly as the whole take does.
+/// audio always gives the same bytes, and a prefix of a take that keeps that
+/// second draws the same dither value for each shared output sample. (The
+/// samples themselves can still differ where the rest of the take changes the
+/// gain, the downmix choice or the trim.)
 const DITHER_SEED_SECONDS: usize = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -196,7 +198,7 @@ pub fn normalize_to_whisper_wav_with_metrics(
 
 /// A seed taken from the take's own first second of samples, never from time
 /// or an RNG, so a final is repeatable for the same audio.
-fn dither_seed(samples: &[f32], sample_rate: u32, channels: u16) -> u64 {
+pub(super) fn dither_seed(samples: &[f32], sample_rate: u32, channels: u16) -> u64 {
     let seed_len = (sample_rate as usize)
         .saturating_mul(usize::from(channels))
         .saturating_mul(DITHER_SEED_SECONDS)

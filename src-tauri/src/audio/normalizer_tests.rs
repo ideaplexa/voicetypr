@@ -674,16 +674,31 @@ fn normaliser_same_audio_same_bytes() {
 
     let _ = fs::remove_file(&input);
     let _ = fs::remove_file(&other);
+
+    // The seed is the take's own first second: equal for the same samples and for
+    // any prefix that keeps that second, different for other audio or a shorter cut.
+    use super::normalizer::dither_seed;
+    let take: Vec<f32> = (0..48_000 * 2 * 3)
+        .map(|i| ((i as f32 * 0.37).sin() * 0.2 * 32767.0).round() / 32767.0)
+        .collect();
+    let seed = dither_seed(&take, 48_000, 2);
+    assert_eq!(seed, dither_seed(&take, 48_000, 2));
+    assert_eq!(seed, dither_seed(&take[..48_000 * 2 * 3 / 2], 48_000, 2));
+    assert_ne!(seed, dither_seed(&take[..48_000], 48_000, 2));
+    let mut other_take = take.clone();
+    other_take[1] += 1.0 / 32767.0;
+    assert_ne!(seed, dither_seed(&other_take, 48_000, 2));
 }
 
 #[test]
 fn normaliser_dither_statistics_unchanged() {
-    use rand::Rng;
+    use rand::{Rng, SeedableRng};
     const N: usize = 1 << 20;
     let seeded: Vec<f64> = (0..N as u64)
         .map(|index| f64::from(super::normalizer::tpdf_dither(0x5eed_0fa7_a4e1, index)))
         .collect();
-    let mut rng = rand::thread_rng();
+    // The old draw, from a fixed-seed generator so the test is deterministic.
+    let mut rng = rand::rngs::StdRng::seed_from_u64(0x01dd_d17e);
     let previous: Vec<f64> = (0..N)
         .map(|_| f64::from((rng.gen::<f32>() - 0.5) + (rng.gen::<f32>() - 0.5)))
         .collect();
@@ -693,15 +708,16 @@ fn normaliser_dither_statistics_unchanged() {
         let m = mean(v);
         v.iter().map(|x| (x - m) * (x - m)).sum::<f64>() / v.len() as f64
     };
-    // TPDF of two uniform LSBs: mean 0, variance 1/6 LSB^2, support (-1, 1).
+    // TPDF of two uniform LSBs: mean 0, variance 1/6 LSB^2, support [-1, 1).
     assert!(mean(&seeded).abs() < 0.005, "mean {}", mean(&seeded));
     let var = variance(&seeded);
     assert!((var - 1.0 / 6.0).abs() < 0.01 / 6.0, "variance {var}");
-    assert!(seeded.iter().all(|x| *x > -1.0 && *x < 1.0));
+    assert!(seeded.iter().all(|x| (-1.0..1.0).contains(x)));
     assert!((var / variance(&previous) - 1.0).abs() < 0.02);
 
-    // White: no correlation between neighbouring samples (flat spectrum).
-    for lag in 1..=16 {
+    // White: no correlation at short lags, nor at power-of-two periods a counter
+    // generator could leak (a flat spectrum has none at any lag).
+    for lag in (1..=64).chain([128, 256, 512, 1024, 2048, 4096]) {
         let r = seeded
             .iter()
             .zip(&seeded[lag..])
