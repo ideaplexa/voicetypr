@@ -3,10 +3,13 @@
     allow(dead_code)
 )]
 
+use std::hash::{Hash, Hasher};
 use std::path::Path;
 
 use super::download::MODEL_ID;
 use crate::parakeet::download::{self, Manifest, ModelFile, Published};
+use crate::parakeet::messages::ParakeetVocabularyTerm;
+use crate::provider_capabilities::{parakeet_vocabulary_bias, BiasSettings, ParakeetBackend};
 
 const BUNDLE: ModelFile = ModelFile {
     name: "parakeet-v3-w7-mse.bin",
@@ -68,6 +71,74 @@ fn policy(beta: bool, model: &str, enabled: bool, supports_own: impl FnOnce() ->
     }
 }
 
+/// One take's vocabulary for the own runtime: the user's words, kept in memory
+/// for this take only, the key of the trie they compile to, and the language's
+/// bias settings.
+pub(crate) struct BiasList {
+    key: u64,
+    words: Vec<String>,
+    settings: BiasSettings,
+}
+
+impl BiasList {
+    /// The take's list, only when the hidden flag is on, the take tries the own
+    /// runtime, its language is enabled and the list is not empty.
+    pub(crate) fn for_take(
+        flag: bool,
+        pilot: Pilot,
+        language: Option<&str>,
+        terms: &[ParakeetVocabularyTerm],
+    ) -> Option<Self> {
+        if !flag || pilot != Pilot::TryOwn || terms.is_empty() {
+            return None;
+        }
+        let settings = parakeet_vocabulary_bias(ParakeetBackend::Own, language)?;
+        let words: Vec<String> = terms.iter().map(|term| term.text.clone()).collect();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        words.hash(&mut hasher);
+        Some(Self {
+            key: hasher.finish(),
+            words,
+            settings,
+        })
+    }
+
+    pub(crate) fn settings(&self) -> BiasSettings {
+        self.settings
+    }
+}
+
+/// The compiled list cached beside the loaded model: the list's key and its
+/// compiled form (token ids), never the words.
+#[derive(Debug)]
+pub(crate) struct BiasCache<V> {
+    entry: Option<(u64, V)>,
+}
+
+impl<V> Default for BiasCache<V> {
+    fn default() -> Self {
+        Self { entry: None }
+    }
+}
+
+impl<V> BiasCache<V> {
+    /// The last compiled form, if any.
+    pub(crate) fn current(&self) -> Option<&V> {
+        self.entry.as_ref().map(|(_, value)| value)
+    }
+
+    /// The compiled form of `list`, compiling only when the list changed.
+    pub(crate) fn compiled(&mut self, list: &BiasList, compile: impl FnOnce(&[String]) -> V) -> &V {
+        if self.entry.as_ref().is_some_and(|(key, _)| *key != list.key) {
+            self.entry = None;
+        }
+        &self
+            .entry
+            .get_or_insert_with(|| (list.key, compile(&list.words)))
+            .1
+    }
+}
+
 async fn verify_package(
     directory: &Path,
     manifest: &Manifest<'_>,
@@ -79,9 +150,9 @@ async fn verify_package(
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 mod windows;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-pub(super) use windows::{build_model, OwnModel};
+pub(crate) use windows::{bias_enabled, candidate, enabled, report, Placement, WindowsPilot};
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-pub(crate) use windows::{candidate, enabled, report, Placement, WindowsPilot};
+pub(super) use windows::{build_model, OwnModel};
 
 #[cfg(test)]
 mod tests {
@@ -104,6 +175,94 @@ mod tests {
             Pilot::Off
         );
         assert_eq!(policy(true, MODEL_ID, true, || true), Pilot::TryOwn);
+    }
+
+    fn terms(words: &[&str]) -> Vec<ParakeetVocabularyTerm> {
+        words
+            .iter()
+            .map(|word| ParakeetVocabularyTerm {
+                text: (*word).to_owned(),
+                aliases: Vec::new(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn bias_flag_off_changes_nothing() {
+        let list = terms(&["Voicetypr", "Nishat"]);
+        for pilot in [
+            Pilot::Off,
+            Pilot::TryOwn,
+            Pilot::Fallback(Outcome::LoadFailed),
+        ] {
+            assert!(BiasList::for_take(false, pilot, Some("en"), &list).is_none());
+        }
+    }
+
+    #[test]
+    fn bias_requires_own_runtime_backend() {
+        let list = terms(&["Voicetypr"]);
+        for pilot in [
+            Pilot::Off,
+            Pilot::Fallback(Outcome::UnsupportedCpu),
+            Pilot::Fallback(Outcome::UnverifiedPackage),
+            Pilot::Fallback(Outcome::LoadFailed),
+        ] {
+            assert!(BiasList::for_take(true, pilot, Some("en"), &list).is_none());
+        }
+        assert!(BiasList::for_take(true, Pilot::TryOwn, Some("en"), &[]).is_none());
+        assert!(BiasList::for_take(true, Pilot::TryOwn, None, &list).is_none());
+        assert!(BiasList::for_take(true, Pilot::TryOwn, Some("ja"), &list).is_none());
+        let english = BiasList::for_take(true, Pilot::TryOwn, Some("en"), &list).unwrap();
+        assert_eq!(
+            Some(english.settings()),
+            parakeet_vocabulary_bias(ParakeetBackend::Own, Some("en"))
+        );
+    }
+
+    #[test]
+    fn bias_list_change_recompiles_once() {
+        let mut cache = BiasCache::default();
+        let mut compiles = 0;
+        let mut compile = |words: &[String]| {
+            compiles += 1;
+            words.len()
+        };
+        let first = BiasList::for_take(true, Pilot::TryOwn, Some("en"), &terms(&["Alpha", "Beta"]))
+            .unwrap();
+        let changed = BiasList::for_take(
+            true,
+            Pilot::TryOwn,
+            Some("en"),
+            &terms(&["Alpha", "Gamma", "Delta"]),
+        )
+        .unwrap();
+        assert_eq!(*cache.compiled(&first, &mut compile), 2);
+        assert_eq!(*cache.compiled(&first, &mut compile), 2);
+        assert_eq!(*cache.compiled(&changed, &mut compile), 3);
+        assert_eq!(*cache.compiled(&changed, &mut compile), 3);
+        assert_eq!(*cache.compiled(&first, &mut compile), 2);
+        assert_eq!(compiles, 3);
+    }
+
+    #[test]
+    fn bias_cache_never_contains_plain_words() {
+        let words = ["Zebulonquist", "Marrowfeld"];
+        let list = BiasList::for_take(true, Pilot::TryOwn, Some("en"), &terms(&words)).unwrap();
+        let mut cache = BiasCache::default();
+        cache.compiled(&list, |words| {
+            words
+                .iter()
+                .map(|word| word.len() as u32)
+                .collect::<Vec<_>>()
+        });
+        drop(list);
+        let stored = format!("{cache:?}");
+        assert!(stored.contains("10"));
+        for word in words {
+            assert!(!stored.contains(word));
+            assert!(!stored.to_lowercase().contains(&word.to_lowercase()));
+        }
     }
 
     #[test]

@@ -280,17 +280,11 @@ async fn route_once(
                 return Err(cancelled(source));
             }
 
-            let custom_vocabulary = if cfg!(target_os = "macos")
-                && model_name.starts_with("parakeet-tdt-") {
-                crate::writing::load_writing_settings(app)
-                    .map(|settings| crate::writing::compile_parakeet_custom_vocabulary(
-                        &settings,
-                        request.spoken_language.as_deref(),
-                    ))
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
+            let custom_vocabulary = crate::writing::load_parakeet_vocabulary(
+                app,
+                model_name,
+                request.spoken_language.as_deref(),
+            );
 
             match manager
                 .transcribe_with_custom_vocabulary(

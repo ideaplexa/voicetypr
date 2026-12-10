@@ -54,10 +54,6 @@ impl ProviderEngine {
     }
 
     pub fn capabilities(self) -> ProviderCapabilities {
-        self.capabilities_for_platform(std::env::consts::OS)
-    }
-
-    pub fn capabilities_for_platform(self, os: &str) -> ProviderCapabilities {
         match self {
             Self::Whisper => ProviderCapabilities {
                 shareable_remote: true,
@@ -70,7 +66,7 @@ impl ProviderEngine {
                 shareable_remote: true,
                 supports_initial_prompt: false,
                 supports_structured_terms: false,
-                supports_vocabulary_terms: os == "macos",
+                supports_vocabulary_terms: false,
                 supports_translate_task: false,
             },
             Self::Soniox => ProviderCapabilities {
@@ -123,6 +119,54 @@ pub fn capabilities_for_engine(engine: &str) -> Option<ProviderCapabilities> {
     ProviderEngine::from_engine_str(engine).map(|engine| engine.capabilities())
 }
 
+/// The Parakeet runtime that decodes a take. Whether the user's vocabulary
+/// biases recognition depends on the runtime and the spoken language, not on
+/// the engine or the OS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParakeetBackend {
+    /// FluidAudio Core ML sidecar on macOS.
+    Sidecar,
+    /// ONNX Runtime through parakeet-rs on Windows.
+    Ort,
+    /// Voicetypr's own runtime (rust-speech-cpu), whose TDT decode loop is ours.
+    Own,
+}
+
+/// Shallow-fusion settings for one language, measured on that language's
+/// hard-word sets (VOIC-47).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BiasSettings {
+    pub token_bonus: f32,
+    pub acoustic_floor: f32,
+}
+
+/// Languages whose held-out harm stays within 0.15 points of WER at 20, 100
+/// and 500 absent entries. A language missing here is not biased.
+const OWN_BIAS_LANGUAGES: &[(&str, BiasSettings)] = &[(
+    "en",
+    BiasSettings {
+        token_bonus: 4.0,
+        acoustic_floor: -4.0,
+    },
+)];
+
+/// Bias settings when this runtime applies a vocabulary list to a take in
+/// `language`; `None` means the list does not reach recognition.
+pub fn parakeet_vocabulary_bias(
+    backend: ParakeetBackend,
+    language: Option<&str>,
+) -> Option<BiasSettings> {
+    if backend != ParakeetBackend::Own {
+        return None;
+    }
+    let language = language?.trim().to_ascii_lowercase();
+    let base = language.split(['-', '_']).next()?;
+    OWN_BIAS_LANGUAGES
+        .iter()
+        .find(|(code, _)| *code == base)
+        .map(|(_, settings)| *settings)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,17 +211,37 @@ mod tests {
     }
 
     #[test]
-    fn capabilities_match_static_truth_table() {
+    fn parakeet_capability_follows_backend_not_os() {
         assert!(
             !ProviderEngine::Parakeet
-                .capabilities_for_platform("windows")
+                .capabilities()
                 .supports_vocabulary_terms
         );
-        assert!(
-            ProviderEngine::Parakeet
-                .capabilities_for_platform("macos")
-                .supports_vocabulary_terms
-        );
+        for backend in [ParakeetBackend::Sidecar, ParakeetBackend::Ort] {
+            for language in [Some("en"), Some("de"), None] {
+                assert_eq!(parakeet_vocabulary_bias(backend, language), None);
+            }
+        }
+        let english = Some(BiasSettings {
+            token_bonus: 4.0,
+            acoustic_floor: -4.0,
+        });
+        for language in ["en", "EN", "en-US", " en_gb "] {
+            assert_eq!(
+                parakeet_vocabulary_bias(ParakeetBackend::Own, Some(language)),
+                english
+            );
+        }
+        for language in [None, Some(""), Some("auto"), Some("ja"), Some("eng")] {
+            assert_eq!(
+                parakeet_vocabulary_bias(ParakeetBackend::Own, language),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn capabilities_match_static_truth_table() {
         assert_eq!(
             ProviderEngine::Whisper.capabilities(),
             ProviderCapabilities {
@@ -194,7 +258,7 @@ mod tests {
                 shareable_remote: true,
                 supports_initial_prompt: false,
                 supports_structured_terms: false,
-                supports_vocabulary_terms: cfg!(target_os = "macos"),
+                supports_vocabulary_terms: false,
                 supports_translate_task: false,
             }
         );
@@ -309,13 +373,7 @@ mod tests {
             .copied()
             .filter(|engine| engine.capabilities().supports_vocabulary_terms)
             .collect();
-        // Parakeet vocabulary uses the macOS sidecar's CTC boosting only.
-        let expected_vocabulary_engines = if cfg!(target_os = "macos") {
-            vec![ProviderEngine::Parakeet, ProviderEngine::Deepgram]
-        } else {
-            vec![ProviderEngine::Deepgram]
-        };
-        assert_eq!(vocabulary_terms_engines, expected_vocabulary_engines);
+        assert_eq!(vocabulary_terms_engines, vec![ProviderEngine::Deepgram]);
 
         let translate_task_engines: Vec<_> = engines
             .iter()

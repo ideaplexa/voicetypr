@@ -36,6 +36,7 @@ pub use settings::{
 #[allow(unused_imports)]
 pub use vocabulary::{
     compile_context_for_target, compile_deepgram_keyterms, compile_parakeet_custom_vocabulary,
+    load_parakeet_vocabulary, parakeet_vocabulary_for_model,
     compile_soniox_context, strip_whisper_style_hint, with_whisper_style_hint,
     ProviderContextCapabilities, ProviderContextTarget, SonioxContext, SonioxContextField,
     WHISPER_STYLE_HINT,

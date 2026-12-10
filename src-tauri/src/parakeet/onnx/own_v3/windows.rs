@@ -3,11 +3,15 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use rust_speech_cpu::{CompactW7Options, Error, Model, ENCODER_FRAME_SECONDS};
+use rust_speech_cpu::{
+    BiasOptions, CompactW7Options, Error, Model, Vocabulary, ENCODER_FRAME_SECONDS,
+};
 use tauri::AppHandle;
 use tauri_plugin_store::StoreExt;
 
-use super::{manifest, policy, verify_package, Outcome, Pilot, BUNDLE, SOURCE};
+use super::{
+    manifest, policy, verify_package, BiasCache, BiasList, Outcome, Pilot, BUNDLE, SOURCE,
+};
 use crate::parakeet::download::{self, DownloadRequest, Manifest};
 use crate::parakeet::onnx::download::{
     own_u8_v3_manifest, published_own_u8_v3_manifest, MODEL_ID, V3,
@@ -21,6 +25,13 @@ pub(crate) fn enabled(app: &AppHandle, model: &str) -> bool {
             .store("settings")
             .ok()
             .is_some_and(|store| crate::commands::settings::load_own_parakeet_v3(&store))
+}
+
+/// The hidden vocabulary-bias opt-in; it only matters on own-runtime takes.
+pub(crate) fn bias_enabled(app: &AppHandle) -> bool {
+    app.store("settings")
+        .ok()
+        .is_some_and(|store| crate::commands::settings::load_parakeet_vocabulary_bias(&store))
 }
 
 pub(crate) fn candidate(app: &AppHandle, model: &str) -> Pilot {
@@ -122,11 +133,15 @@ pub(crate) struct Placement {
     pub workers: u32,
 }
 
-pub(in crate::parakeet::onnx) struct OwnModel(Model);
+pub(in crate::parakeet::onnx) struct OwnModel {
+    model: Model,
+    vocabularies: BiasCache<Vocabulary>,
+    bias: Option<BiasOptions>,
+}
 
 impl OwnModel {
     pub(in crate::parakeet::onnx) fn placement(&self) -> Placement {
-        let info = self.0.worker_pool_info();
+        let info = self.model.worker_pool_info();
         Placement {
             pinned: info.pinned,
             workers: info.workers,
@@ -139,21 +154,40 @@ impl slot::Model for OwnModel {
         self.transcribe_chunk_with_cancel(samples, &|| false)
     }
 
+    fn use_vocabulary(&mut self, list: Option<&BiasList>) {
+        self.bias = list.map(|list| {
+            let model = &self.model;
+            self.vocabularies
+                .compiled(list, |words| model.vocabulary(words));
+            let settings = list.settings();
+            BiasOptions {
+                token_bonus: settings.token_bonus,
+                acoustic_floor: settings.acoustic_floor,
+                ..BiasOptions::default()
+            }
+        });
+    }
+
     fn transcribe_chunk_with_cancel(
         &mut self,
         samples: &[f32],
         cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<Output, String> {
-        let result = self
-            .0
-            .transcribe_compact(samples, cancelled)
-            .map_err(|error| {
-                if matches!(error, Error::Cancelled) {
-                    "Transcription cancelled"
-                } else {
-                    "Parakeet could not transcribe this audio"
-                }
-            })?;
+        let vocabulary = self.vocabularies.current();
+        let result = match (self.bias, vocabulary) {
+            (Some(options), Some(vocabulary)) if !vocabulary.is_empty() => self
+                .model
+                .transcribe_compact_biased(samples, vocabulary, options, cancelled)
+                .map(|(output, _)| output),
+            _ => self.model.transcribe_compact(samples, cancelled),
+        }
+        .map_err(|error| {
+            if matches!(error, Error::Cancelled) {
+                "Transcription cancelled"
+            } else {
+                "Parakeet could not transcribe this audio"
+            }
+        })?;
         let words = result
             .words
             .into_iter()
@@ -217,7 +251,11 @@ pub(in crate::parakeet::onnx) fn build_model(
         bytes.extend_from_slice(&page[..count]);
     }
     Model::load_compact_w7_cancelable(&bytes, CompactW7Options::default(), cancelled)
-        .map(OwnModel)
+        .map(|model| OwnModel {
+            model,
+            vocabularies: BiasCache::default(),
+            bias: None,
+        })
         .map_err(|error| {
             if error == Error::Cancelled {
                 cancellation()

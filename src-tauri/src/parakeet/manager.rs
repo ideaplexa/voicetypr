@@ -1103,7 +1103,7 @@ impl ParakeetManager {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         {
             return self
-                .transcribe_windows(app, model_name, audio_path, options.cancel_flag)
+                .transcribe_windows(app, model_name, audio_path, options)
                 .await;
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
