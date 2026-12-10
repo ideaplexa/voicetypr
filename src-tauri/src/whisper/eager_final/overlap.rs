@@ -10,13 +10,15 @@ const RATE: usize = 16_000;
 /// Longest take the overlap keeps in memory (16 kHz f32, about 38 MiB).
 pub(super) const MAX_SAMPLES: usize = 10 * 60 * RATE;
 /// Longest take a Parakeet speculation runs for. Nothing aborts a sidecar
-/// decode, so a discard waits for whatever is left of it. Uncapped, on 98 real
-/// takes (V3 and Ultra, M4 Pro, load 9–28, comparative), 20 of the 22 takes of
-/// 112–189 s waited 180–583 ms for the full take's decode after a discard, while
-/// shorter takes stayed under 150 ms but for single load outliers (435 ms at
-/// 62 s). With this cap (load 5–6) the worst take waited 160 ms (62 s) and the
-/// p95 of takes of 60 s and over was 108–118 ms.
-pub(super) const SIDECAR_MAX_SAMPLES: usize = 90 * RATE;
+/// decode, so a discard waits for whatever is left of it, and the bound is that
+/// no discard delays the full take's decode by more than 150 ms. On 98 real
+/// takes (V3 and Ultra, M4 Pro, paired, comparative at load 5–28): uncapped, 20
+/// of the 22 takes of 112–189 s waited 180–583 ms. Capped at 90 s (load 5–6) the
+/// discard delay p50/p95 was 1/1–0/3 ms under 10 s, 2/2–3/3 ms at 10–20 s,
+/// 3/5–4/5 ms at 20–30 s, 6/8–6/9 ms at 30–60 s and 9/108–9/118 ms at 60 s and
+/// over, but single takes over 60 s still waited 160 ms (V3, 62 s) and 151 ms
+/// (Ultra, 67 s), while every recorded take under 60 s stayed at or under 63 ms.
+pub(super) const SIDECAR_MAX_SAMPLES: usize = 60 * RATE;
 /// 20 ms level windows.
 const LEVEL_WINDOW: usize = 320;
 const SILERO_WINDOW: usize = 512;
