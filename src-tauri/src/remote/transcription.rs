@@ -527,10 +527,22 @@ impl RealTranscriptionContext {
         let result = tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
                 // First, ensure the model is loaded
-                parakeet_manager
-                    .load_model(&app_handle_clone, &model_name_owned)
-                    .await
-                    .map_err(|e| format!("Failed to load Parakeet model: {}", e))?;
+                let admission_loads_model = {
+                    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+                    {
+                        ParakeetManager::uses_pilot_admission(&app_handle_clone, &model_name_owned)
+                    }
+                    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+                    {
+                        false
+                    }
+                };
+                if !admission_loads_model {
+                    parakeet_manager
+                        .load_model(&app_handle_clone, &model_name_owned)
+                        .await
+                        .map_err(|e| format!("Failed to load Parakeet model: {}", e))?;
+                }
 
                 // Perform transcription
                 let response = parakeet_manager

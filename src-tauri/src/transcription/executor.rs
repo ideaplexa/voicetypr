@@ -241,7 +241,13 @@ async fn route_once(
             let manager = app.state::<ParakeetManager>();
             let cancel = request.cancellation.as_arc();
 
-            let load = manager.load_model_with_cancel(app, model_name, Some(cancel.clone()));
+            let load = async {
+                #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+                if ParakeetManager::uses_pilot_admission(app, model_name) {
+                    return Ok(());
+                }
+                manager.load_model_with_cancel(app, model_name, Some(cancel.clone())).await
+            };
             let loaded = if cfg!(target_os = "macos")
                 && matches!(source, TranscriptionSource::DesktopRecording)
             {

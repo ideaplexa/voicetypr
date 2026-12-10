@@ -45,6 +45,25 @@ const V3_FILES: [ModelFile; 3] = [
     VOCAB,
 ];
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+pub(super) fn own_u8_v3_manifest() -> Manifest<'static> {
+    Manifest {
+        model: "parakeet-v3-ort-local",
+        label: LABEL,
+        revision: "own-u8-v3-v1",
+        files: &V3_FILES,
+    }
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+pub(super) fn published_own_u8_v3_manifest() -> Option<Manifest<'static>> {
+    V3_PUBLISHED.map(|source| Manifest {
+        model: MODEL_ID,
+        revision: source.revision,
+        ..own_u8_v3_manifest()
+    })
+}
+
 /// Parakeet Ultra by Moondream, converted and quantized the same way.
 const ULTRA_FILES: [ModelFile; 3] = [
     ModelFile {

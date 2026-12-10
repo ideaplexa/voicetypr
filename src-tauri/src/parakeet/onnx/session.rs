@@ -5,14 +5,18 @@ use std::sync::Arc;
 
 use parakeet_rs::{ExecutionConfig, ExecutionProvider, ParakeetTDT, TimestampMode, Transcriber};
 
+use super::own_v3::{self, FallbackLatch, Outcome, OwnModel, Placement};
 use super::slot::{Admitted, Model, Output, Slot, Word};
 
-struct TdtModel(ParakeetTDT);
+struct TdtModel {
+    model: ParakeetTDT,
+    threads: usize,
+}
 
 impl Model for TdtModel {
     fn transcribe_chunk(&mut self, samples: &[f32]) -> Result<Output, String> {
         let result = self
-            .0
+            .model
             .transcribe_samples(samples.to_vec(), 16_000, 1, Some(TimestampMode::Words))
             .map_err(|error| classify_model_error(&error.to_string()))?;
         Ok(Output {
@@ -70,28 +74,76 @@ fn build_model(directory: &Path) -> Result<TdtModel, String> {
         .with_intra_threads(threads)
         .with_inter_threads(1);
     let model = ParakeetTDT::from_pretrained(directory, Some(config))
-        .map(TdtModel)
         .map_err(|error| classify_model_error(&error.to_string()))?;
     super::threads::record(threads);
-    Ok(model)
+    Ok(TdtModel { model, threads })
 }
 
 /// One take admitted on the loaded model; see `Slot::admit`.
-pub struct Admission(Admitted<TdtModel>);
+pub struct Admission(Admitted<BackendModel>);
+
+enum BackendModel {
+    Ort(Box<TdtModel>),
+    Own(OwnModel),
+}
+
+impl Model for BackendModel {
+    fn transcribe_chunk(&mut self, samples: &[f32]) -> Result<Output, String> {
+        self.transcribe_chunk_with_cancel(samples, &|| false)
+    }
+
+    fn transcribe_chunk_with_cancel(
+        &mut self,
+        samples: &[f32],
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Output, String> {
+        match self {
+            Self::Ort(model) => model.transcribe_chunk(samples),
+            Self::Own(model) => model.transcribe_chunk_with_cancel(samples, cancelled),
+        }
+    }
+}
 
 pub struct OnnxSession {
-    slot: Slot<TdtModel>,
+    slot: Slot<BackendModel>,
+    pilot_fallback: FallbackLatch,
 }
 
 impl OnnxSession {
     pub fn new() -> Self {
         Self {
-            slot: Slot::new(build_model),
+            slot: Slot::with_cancellable_factory(|directory, cancelled| {
+                if directory
+                    .file_name()
+                    .is_some_and(|name| name == own_v3::MODEL)
+                {
+                    own_v3::build_model(directory, cancelled).map(BackendModel::Own)
+                } else {
+                    build_model(directory).map(Box::new).map(BackendModel::Ort)
+                }
+            }),
+            pilot_fallback: FallbackLatch::default(),
         }
+    }
+
+    pub(crate) fn pilot_fallback(&self) -> Option<Outcome> {
+        self.pilot_fallback.get()
+    }
+
+    pub(crate) fn latch_pilot_fallback(&self, reason: Outcome) {
+        self.pilot_fallback.set(Some(reason));
+    }
+
+    pub(crate) fn reset_pilot_fallback(&self) {
+        self.pilot_fallback.set(None);
     }
 
     pub fn ensure_not_shutdown(&self) -> Result<(), String> {
         self.slot.ensure_not_shutdown()
+    }
+
+    pub(crate) fn is_loaded(&self, directory: &Path) -> bool {
+        self.slot.is_loaded(directory)
     }
 
     pub async fn load(&self, directory: PathBuf, cancel: Arc<AtomicBool>) -> Result<(), String> {
@@ -107,8 +159,16 @@ impl OnnxSession {
         admission: Admission,
         path: PathBuf,
         cancel: Arc<AtomicBool>,
-    ) -> Result<(Output, f32), String> {
-        self.slot.transcribe_wav(admission.0, path, cancel).await
+    ) -> Result<(Output, f32, Placement), String> {
+        self.slot
+            .transcribe_wav_described(admission.0, path, cancel, |model| match model {
+                BackendModel::Ort(model) => Placement {
+                    workers: model.threads as u32,
+                    pinned: false,
+                },
+                BackendModel::Own(model) => model.placement(),
+            })
+            .await
     }
 
     pub async fn unload(&self) {

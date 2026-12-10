@@ -1,0 +1,229 @@
+use crate::{parakeet, text::Tokenizer, WordSpan, WorkerPoolInfo};
+use std::time::Instant;
+
+const MAX_SAMPLES: u32 = 16_000 * 60;
+pub const ENCODER_FRAME_SECONDS: f32 = 0.08;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backend {
+    Avx2,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Argument,
+    Backend,
+    Cancelled,
+    FloatingPoint,
+    Frontend,
+    Limit,
+    Model,
+    Numerical,
+    Tokenizer,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Argument => "invalid compact W7 options",
+            Self::Backend => "compact W7 requires AVX2 and FMA",
+            Self::Cancelled => "compact W7 transcription cancelled",
+            Self::FloatingPoint => "unsupported floating-point mode",
+            Self::Frontend => "invalid compact W7 audio features",
+            Self::Limit => "compact W7 runtime limit exceeded",
+            Self::Model => "invalid compact W7 model",
+            Self::Numerical => "invalid compact W7 inference result",
+            Self::Tokenizer => "invalid compact W7 tokenizer data",
+        })
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<parakeet::Error> for Error {
+    fn from(error: parakeet::Error) -> Self {
+        match error {
+            parakeet::Error::Weights => Self::Model,
+            parakeet::Error::Shape | parakeet::Error::Numerical => Self::Numerical,
+            parakeet::Error::Frontend => Self::Frontend,
+            parakeet::Error::Cancelled => Self::Cancelled,
+            parakeet::Error::Limit => Self::Limit,
+            parakeet::Error::UnsupportedBackend => Self::Backend,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CompactW7Options {
+    pub max_samples: u32,
+    pub max_workers: u32,
+}
+
+impl Default for CompactW7Options {
+    fn default() -> Self {
+        Self {
+            max_samples: MAX_SAMPLES,
+            max_workers: parakeet::MAX_WORKERS,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Step {
+    pub frame: u32,
+    pub token: u32,
+    pub token_runner_up: u32,
+    pub token_margin: f32,
+    pub duration: u32,
+    pub duration_runner_up: u32,
+    pub duration_margin: f32,
+    pub advanced_frames: u32,
+    pub forced_symbol_limit: u32,
+}
+
+impl From<parakeet::StepMargin> for Step {
+    fn from(step: parakeet::StepMargin) -> Self {
+        Self {
+            frame: step.frame as u32,
+            token: step.token as u32,
+            token_runner_up: step.token_runner_up as u32,
+            token_margin: step.token_margin,
+            duration: step.duration as u32,
+            duration_runner_up: step.duration_runner_up as u32,
+            duration_margin: step.duration_margin,
+            advanced_frames: step.advanced_frames as u32,
+            forced_symbol_limit: step.forced_symbol_limit.into(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct CompactOutput {
+    pub text: String,
+    pub tokens: Vec<u32>,
+    pub timestamps: Vec<i64>,
+    pub words: Vec<WordSpan>,
+    pub steps: Vec<Step>,
+    pub stage_ns: [u64; 3],
+}
+
+pub struct Model {
+    graph: parakeet::Model,
+    tokenizer: Tokenizer,
+}
+
+impl Model {
+    pub fn require_cpu() -> Result<(), Error> {
+        parakeet::Model::require_cpu().map_err(Error::from)
+    }
+
+    pub fn load_compact_w7(bytes: &[u8], options: CompactW7Options) -> Result<Self, Error> {
+        Self::load_compact_w7_cancelable(bytes, options, &|| false)
+    }
+
+    pub fn load_compact_w7_cancelable(
+        bytes: &[u8],
+        options: CompactW7Options,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Self, Error> {
+        check_cancelled(cancelled)?;
+        if !(320..=MAX_SAMPLES).contains(&options.max_samples)
+            || !(1..=parakeet::MAX_WORKERS).contains(&options.max_workers)
+        {
+            return Err(Error::Argument);
+        }
+        if !crate::math::environment_supported() {
+            return Err(Error::FloatingPoint);
+        }
+        let graph = parakeet::Model::load_compact_w7(
+            bytes,
+            options.max_samples as usize,
+            options.max_workers,
+            cancelled,
+        )?;
+        let tokenizer = Tokenizer::load(graph.metadata("tokenizer.model").ok_or(Error::Model)?)
+            .map_err(|_| Error::Tokenizer)?;
+        check_cancelled(cancelled)?;
+        Ok(Self { graph, tokenizer })
+    }
+
+    pub fn backend(&self) -> Backend {
+        Backend::Avx2
+    }
+
+    pub fn worker_pool_info(&self) -> WorkerPoolInfo {
+        self.graph.worker_pool_info()
+    }
+
+    pub fn transcribe_compact(
+        &self,
+        samples: &[f32],
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<CompactOutput, Error> {
+        check_cancelled(cancelled)?;
+        self.graph.run(|| {
+            check_cancelled(cancelled)?;
+            let (mel, frontend_ns) = timed(|| self.graph.frontend(samples))?;
+            let (encoded, encoder_ns) = timed(|| {
+                self.graph
+                    .encode(&mel.data, mel.padded_frames, mel.valid_frames, cancelled)
+            })?;
+            drop(mel);
+            let (decoded, decoder_ns) = timed(|| self.graph.decode(&encoded, cancelled))?;
+            check_cancelled(cancelled)?;
+            let token_spans: Vec<_> = decoded
+                .steps
+                .iter()
+                .filter(|s| s.token != parakeet::BLANK)
+                .map(|s| (s.frame as i64, (s.frame + s.advanced_frames) as i64))
+                .collect();
+            let (text, words) = self
+                .tokenizer
+                .decode(&decoded.tokens, &token_spans)
+                .map_err(|_| Error::Tokenizer)?;
+            check_cancelled(cancelled)?;
+            Ok(CompactOutput {
+                text,
+                tokens: decoded.tokens,
+                timestamps: token_spans.into_iter().map(|(start, _)| start).collect(),
+                words,
+                steps: decoded.steps.into_iter().map(Step::from).collect(),
+                stage_ns: [frontend_ns, encoder_ns, decoder_ns],
+            })
+        })
+    }
+}
+
+fn check_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
+    if cancelled() {
+        Err(Error::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+fn timed<T, E>(run: impl FnOnce() -> Result<T, E>) -> Result<(T, u64), E> {
+    let start = Instant::now();
+    let value = run()?;
+    Ok((
+        value,
+        start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64,
+    ))
+}
+
+#[cfg(feature = "test-fixtures")]
+pub fn decode_step_logits(
+    rows: impl IntoIterator<Item = (Vec<f32>, [f32; 5])>,
+) -> Result<Vec<Step>, Error> {
+    let mut walk = parakeet::GreedyWalk::default();
+    let mut blank = None;
+    rows.into_iter()
+        .map(|(tokens, durations)| {
+            let last = tokens.len().checked_sub(1).ok_or(Error::Argument)?;
+            if *blank.get_or_insert(last) != last || last > parakeet::BLANK {
+                return Err(Error::Argument);
+            }
+            Ok(walk.step(&tokens, &durations)?.into())
+        })
+        .collect()
+}

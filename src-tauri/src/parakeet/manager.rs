@@ -28,6 +28,9 @@ use super::sidecar::{
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 use crate::utils::logger::log_performance;
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+mod windows;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ParakeetModelStatus {
     pub name: String,
@@ -170,6 +173,11 @@ pub struct ParakeetStreamRequest<'a> {
 }
 
 impl ParakeetManager {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    pub(crate) fn uses_pilot_admission(app: &AppHandle, model_name: &str) -> bool {
+        super::onnx::own_v3::enabled(app, model_name)
+    }
+
     pub fn new(root_dir: PathBuf) -> Self {
         Self {
             client: ParakeetClient::new("parakeet-sidecar"),
@@ -794,22 +802,21 @@ impl ParakeetManager {
         app: &AppHandle,
         model_name: &str,
     ) -> Result<PreloadOutcome, ParakeetError> {
+        if Self::is_selected_onnx(app, model_name) {
+            self.stage_published_pilot(app, model_name).await;
+        }
         let _gate = super::onnx::LOCAL_MODEL_GATE.lock().await;
         let remote_cache = crate::remote::lifecycle::remote_whisper_cache_handle();
         if !Self::is_selected_onnx(app, model_name) {
             return Ok(PreloadOutcome::Superseded);
         }
-        let directory = match self.onnx_model_dir(model_name) {
-            Ok(directory) => directory,
-            Err(_) if !Self::is_selected_onnx(app, model_name) => {
-                return Ok(PreloadOutcome::Superseded);
-            }
-            Err(error) => return Err(error),
-        };
+        if Self::uses_pilot_admission(app, model_name) {
+            self.onnx.reset_pilot_fallback();
+        }
         let load_result = self
-            .load_onnx_locked(
+            .preload_windows_locked(
                 app,
-                directory,
+                model_name,
                 Arc::new(AtomicBool::new(false)),
                 remote_cache,
             )
@@ -880,11 +887,10 @@ impl ParakeetManager {
             let _gate =
                 Self::lock_local_model_gate_with_cancel(&super::onnx::LOCAL_MODEL_GATE, &cancel)
                     .await?;
-            let directory = self.onnx_model_dir(model_name)?;
             let remote_cache = crate::remote::lifecycle::remote_whisper_cache_handle();
-            self.load_onnx_locked(app, directory, cancel, remote_cache)
-                .await?;
-            return Ok(());
+            return self
+                .preload_windows_locked(app, model_name, cancel, remote_cache)
+                .await;
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
         {
@@ -1096,59 +1102,9 @@ impl ParakeetManager {
     ) -> Result<ParakeetResponse, ParakeetError> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         {
-            let cancel = options
-                .cancel_flag
-                .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
-            // Admit under the load gate so an update or Repair of this model
-            // waits for the take; reload if one published since this take's load.
-            // The gate also keeps the files' check clear of a publish in progress.
-            let admitted = {
-                let _gate = Self::lock_local_model_gate_with_cancel(
-                    &super::onnx::LOCAL_MODEL_GATE,
-                    &cancel,
-                )
-                .await?;
-                let directory = self.onnx_model_dir(model_name)?;
-                match self.onnx.admit(&directory, &cancel) {
-                    Ok(admitted) => admitted,
-                    Err(_) => {
-                        let remote_cache = crate::remote::lifecycle::remote_whisper_cache_handle();
-                        self.load_onnx_locked(
-                            app,
-                            directory.clone(),
-                            Arc::clone(&cancel),
-                            remote_cache,
-                        )
-                        .await?;
-                        self.onnx
-                            .admit(&directory, &cancel)
-                            .map_err(ParakeetError::Unavailable)?
-                    }
-                }
-            };
-            let started = Instant::now();
-            let (output, duration) = self
-                .onnx
-                .transcribe_wav(admitted, audio_path, cancel)
-                .await
-                .map_err(ParakeetError::Unavailable)?;
-            self.last_inference_ms
-                .store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
-            return Ok(ParakeetResponse::Transcription {
-                text: output.text,
-                segments: output
-                    .words
-                    .into_iter()
-                    .map(|word| super::messages::ParakeetSegment {
-                        text: word.text,
-                        start: Some(word.start),
-                        end: Some(word.end),
-                        tokens: None,
-                    })
-                    .collect(),
-                language: None,
-                duration: Some(duration),
-            });
+            return self
+                .transcribe_windows(app, model_name, audio_path, options.cancel_flag)
+                .await;
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
         {
