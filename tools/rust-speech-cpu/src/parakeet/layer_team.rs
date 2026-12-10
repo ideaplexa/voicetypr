@@ -8,6 +8,12 @@ use crate::handoff_trace::{self as trace, Site};
 use rayon::prelude::*;
 use std::{cell::RefCell, mem::size_of};
 
+#[cfg(target_arch = "x86_64")]
+#[path = "layer_team/balanced.rs"]
+mod balanced;
+#[cfg(target_arch = "x86_64")]
+use balanced::{for_each_share, merge, with_tile, Extrema, Shared};
+
 const AFFINE_TILE: usize = matmul::affine::TILE_M;
 const GEMM_TILE: usize = matmul::fast::TILE_M;
 const QUERY_TILE: usize = super::fast_attention::QUERY_TILE;
@@ -145,6 +151,13 @@ pub(super) fn layer(
     let mut x = Aligned::overwritten(input.data.len());
     x.as_mut().copy_from_slice(&input.data);
     team.ffn_residual("feed_forward1", "norm_feed_forward1", x.as_mut())?;
+    #[cfg(target_arch = "x86_64")]
+    if team.prefix != "encoder.layers.17" {
+        team.attention_residual(x.as_mut(), input.valid_frames, positions, cancelled)?;
+        team.conv_residual(x.as_mut(), input.valid_frames)?;
+        team.ffn_residual("feed_forward2", "norm_feed_forward2", x.as_mut())?;
+        return Ok(team.norm("norm_out", x.as_slice())?.into_vec());
+    }
     let y = team.attention(
         &team.norm("norm_self_att", x.as_slice())?,
         input.valid_frames,
@@ -579,7 +592,7 @@ impl Team<'_> {
         (max_code, k4): (i32, bool),
     ) -> Result<(), Error> {
         use matmul::affine::{
-            linear_affine_widened, params_from_extrema, quantize_fixed_chunk, shared_extrema,
+            linear_affine_columns, params_from_extrema, quantize_fixed_chunk, shared_extrema,
         };
         let hidden = up.rows();
         if x.is_empty()
@@ -606,46 +619,36 @@ impl Team<'_> {
                 .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))
         })?;
         let input_params = params_from_extrema(input_range.0, input_range.1, max_code)?;
-        let mut intermediate = Aligned::overwritten(x.len() / WIDTH * hidden);
+        let rows = x.len() / WIDTH;
+        let mut intermediate = Aligned::overwritten(rows * hidden);
+        let up_out = Shared::new(intermediate.as_mut(), hidden)?;
         let hidden_range = trace::region(Site::FfnUp, || {
-            intermediate
-                .as_mut()
-                .par_chunks_mut(AFFINE_TILE * hidden)
-                .zip(normalized.as_slice().par_chunks(width_stride))
-                .map(|(out, input)| {
-                    trace::task(|| {
-                        let q = quantize_fixed_chunk(input, WIDTH, input_params, max_code, k4)?;
-                        linear_affine_widened(&q, up, 0..input.len() / WIDTH, None, out, backend)?;
-                        fast.silu_in_place(out);
-                        Ok::<_, Error>(shared_extrema(out)?)
-                    })
+            for_each_share(rows, hidden, |r, c| {
+                let input = &normalized.as_slice()[r.start * WIDTH..r.end * WIDTH];
+                let q = quantize_fixed_chunk(input, WIDTH, input_params, max_code, k4)?;
+                with_tile(r.len() * c.len(), |tile| {
+                    linear_affine_columns(&q, up, 0..r.len(), c.clone(), None, tile, backend)?;
+                    fast.silu_in_place(tile);
+                    let range = shared_extrema(tile)?;
+                    Sink::Store(up_out).write(r, c, tile)?;
+                    Ok(range)
                 })
-                .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))
+            })
         })?;
         let hidden_params = params_from_extrema(hidden_range.0, hidden_range.1, max_code)?;
+        let down_out = Shared::new(x, WIDTH)?;
         trace::region(Site::FfnDown, || {
-            x.par_chunks_mut(width_stride)
-                .zip(intermediate.as_slice().par_chunks(AFFINE_TILE * hidden))
-                .try_for_each_init(
-                    || vec![0.0; width_stride],
-                    |scratch, (dst, input)| {
-                        trace::task(|| {
-                            let q =
-                                quantize_fixed_chunk(input, hidden, hidden_params, max_code, k4)?;
-                            let scratch = &mut scratch[..dst.len()];
-                            linear_affine_widened(
-                                &q,
-                                down,
-                                0..dst.len() / WIDTH,
-                                None,
-                                scratch,
-                                backend,
-                            )?;
-                            add_scaled(dst, scratch, 0.5)
-                        })
-                    },
-                )
-        })
+            for_each_share(rows, WIDTH, |r, c| {
+                let input = &intermediate.as_slice()[r.start * hidden..r.end * hidden];
+                let q = quantize_fixed_chunk(input, hidden, hidden_params, max_code, k4)?;
+                with_tile(r.len() * c.len(), |tile| {
+                    linear_affine_columns(&q, down, 0..r.len(), c.clone(), None, tile, backend)?;
+                    Sink::Add(down_out, 0.5).write(r, c, tile)?;
+                    Ok((0.0, 0.0))
+                })
+            })
+        })?;
+        Ok(())
     }
 
     fn silu(&self, input: &mut [f32]) {
@@ -675,15 +678,31 @@ impl Team<'_> {
         let k = project("self_attn.linear_k")?;
         let v = project("self_attn.linear_v")?;
         let p = self.project("self_attn.linear_pos", positions, None)?;
+        let (context, _) = self.attend(
+            [q.as_slice(), k.as_slice(), v.as_slice(), p.as_slice()],
+            frames,
+            valid,
+            cancelled,
+        )?;
+        self.project("self_attn.linear_out", context.as_slice(), None)
+    }
+
+    fn attend(
+        &self,
+        [q, k, v, p]: [&[f32]; 4],
+        frames: usize,
+        valid: usize,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<(Aligned, (f32, f32)), Error> {
         let u = self.get("self_attn", "pos_bias_u")?;
         let b = self.get("self_attn", "pos_bias_v")?;
-        let pack = FastAttention::new_team(&k, &p, &v, frames, valid).ok_or(Error::Shape)?;
-        let mut context = Aligned::new(input.len());
-        trace::region(Site::Attention, || {
+        let pack = FastAttention::new_team(k, p, v, frames, valid).ok_or(Error::Shape)?;
+        let mut context = Aligned::new(frames * WIDTH);
+        let range = trace::region(Site::Attention, || {
             context.as_mut()[..valid * WIDTH]
                 .par_chunks_mut(QUERY_TILE * WIDTH)
                 .enumerate()
-                .try_for_each_init(
+                .map_init(
                     || {
                         (
                             vec![0.0; QUERY_TILE * frames],
@@ -699,26 +718,39 @@ impl Team<'_> {
                             let scores = &mut scores[..count];
                             let probs = &mut probs[..count];
                             for head in 0..8 {
-                                pack.scores(&q, u, b, block * QUERY_TILE, head, scores);
+                                pack.scores(q, u, b, block * QUERY_TILE, head, scores);
                                 for row in scores.chunks_exact_mut(frames) {
                                     row[valid..].fill(f32::NEG_INFINITY);
                                 }
                                 self.fast.softmax_into(scores, frames, probs)?;
                                 pack.av_local(probs, head, dst);
                             }
-                            Ok::<_, Error>(())
+                            #[cfg(target_arch = "x86_64")]
+                            return Ok::<_, Error>(matmul::affine::shared_extrema(dst)?);
+                            #[cfg(not(target_arch = "x86_64"))]
+                            Ok::<_, Error>((0.0, 0.0))
                         })
                     },
                 )
+                .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))
         })?;
-        self.project("self_attn.linear_out", context.as_slice(), None)
+        Ok((context, range))
     }
 
     fn conv(&self, input: &[f32], valid: usize) -> Result<Aligned, Error> {
         let x = self.project("conv.pointwise_conv1", input, None)?;
-        let frames = input.len() / WIDTH;
+        let (mixed, _) = self.glu_depthwise(&x, input.len() / WIDTH, valid)?;
+        self.project("conv.pointwise_conv2", mixed.as_slice(), None)
+    }
+
+    fn glu_depthwise(
+        &self,
+        x: &[f32],
+        frames: usize,
+        valid: usize,
+    ) -> Result<(Aligned, (f32, f32)), Error> {
         let block = row_block(frames, 4);
-        let mut y = Aligned::overwritten(input.len());
+        let mut y = Aligned::overwritten(frames * WIDTH);
         trace::region(Site::ConvGlu, || {
             y.as_mut()
                 .par_chunks_mut(block * WIDTH)
@@ -739,12 +771,12 @@ impl Team<'_> {
         let mean = self.get("conv.batch_norm", "running_mean")?;
         let var = self.get("conv.batch_norm", "running_var")?;
         let mut mixed = Aligned::overwritten(y.len());
-        trace::region(Site::ConvDepthwise, || {
+        let range = trace::region(Site::ConvDepthwise, || {
             mixed
                 .as_mut()
                 .par_chunks_mut(block * WIDTH)
                 .enumerate()
-                .try_for_each(|(i, dst)| {
+                .map(|(i, dst)| {
                     trace::task(|| {
                         let start = i * block;
                         let end = start + dst.len() / WIDTH;
@@ -774,11 +806,236 @@ impl Team<'_> {
                         )?;
                         self.fast.silu_in_place(&mut z);
                         dst.copy_from_slice(&z);
-                        Ok::<_, Error>(())
+                        #[cfg(target_arch = "x86_64")]
+                        return Ok::<_, Error>(matmul::affine::shared_extrema(dst)?);
+                        #[cfg(not(target_arch = "x86_64"))]
+                        Ok::<_, Error>((0.0, 0.0))
                     })
                 })
+                .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))
         })?;
-        self.project("conv.pointwise_conv2", mixed.as_slice(), None)
+        Ok((mixed, range))
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn packed(&self, name: &str) -> Result<&matmul::affine::AffineWeights, Error> {
+        let tensor = self
+            .model
+            .weights
+            .tensor(&format!("{}.{name}.weight", self.prefix))
+            .map_err(|_| Error::Weights)?;
+        let TensorData::PackedAffine(weight) = &tensor.data else {
+            return Err(Error::Weights);
+        };
+        Ok(weight)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn norm_extrema(
+        &self,
+        name: &str,
+        input: &[f32],
+        extra: Option<&[f32]>,
+    ) -> Result<(Aligned, Extrema, Extrema), Error> {
+        let weight = self.get(name, "weight")?;
+        let bias = self.get(name, "bias")?;
+        let block = row_block(input.len() / WIDTH, 4) * WIDTH;
+        let mut output = Aligned::overwritten(input.len());
+        let out = output.as_mut();
+        let (range, extra) = trace::region(Site::Norm, || {
+            rayon::join(
+                || {
+                    out.par_chunks_mut(block)
+                        .zip(input.par_chunks(block))
+                        .map(|(dst, x)| {
+                            trace::task(|| {
+                                let y = self.fast.layer_norm(x, WIDTH, weight, bias, 1e-5)?;
+                                dst.copy_from_slice(&y);
+                                Ok::<_, Error>(matmul::affine::shared_extrema(dst)?)
+                            })
+                        })
+                        .try_reduce(|| (0.0, 0.0), |a, b| Ok(merge(a, b)))
+                },
+                || {
+                    extra.map_or(Ok((0.0, 0.0)), |extra| {
+                        extra
+                            .par_chunks(block)
+                            .map(|x| {
+                                trace::task(|| Ok::<_, Error>(matmul::affine::shared_extrema(x)?))
+                            })
+                            .try_reduce(|| (0.0, 0.0), |a, b| Ok(merge(a, b)))
+                    })
+                },
+            )
+        });
+        Ok((output, range?, extra?))
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn project_shared(
+        &self,
+        input: &[f32],
+        range: Extrema,
+        outputs: &[(&matmul::affine::AffineWeights, Sink<'_>)],
+    ) -> Result<(), Error> {
+        use matmul::affine::{linear_affine_columns, params_from_extrema, quantize_fixed_chunk};
+        let (first, _) = outputs.first().ok_or(Error::Shape)?;
+        let (n, k) = (first.rows(), first.cols());
+        if input.is_empty()
+            || !input.len().is_multiple_of(k)
+            || !n.is_multiple_of(16)
+            || !k.is_multiple_of(16)
+            || outputs
+                .iter()
+                .any(|(w, sink)| w.rows() != n || w.cols() != k || !sink.fits(input.len() / k, n))
+        {
+            return Err(Error::Shape);
+        }
+        let params = params_from_extrema(range.0, range.1, 255)?;
+        trace::region(Site::ProjectAffine, || {
+            for_each_share(input.len() / k, n, |rows, cols| {
+                let q = quantize_fixed_chunk(
+                    &input[rows.start * k..rows.end * k],
+                    k,
+                    params,
+                    255,
+                    true,
+                )?;
+                with_tile(rows.len() * cols.len(), |tile| {
+                    for (weight, sink) in outputs {
+                        linear_affine_columns(
+                            &q,
+                            weight,
+                            0..rows.len(),
+                            cols.clone(),
+                            None,
+                            tile,
+                            BACKEND,
+                        )?;
+                        sink.write(rows.clone(), cols.clone(), tile)?;
+                    }
+                    Ok((0.0, 0.0))
+                })
+            })
+        })?;
+        Ok(())
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn attention_residual(
+        &self,
+        x: &mut [f32],
+        valid: usize,
+        positions: &[f32],
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<(), Error> {
+        let frames = x.len() / WIDTH;
+        let (normalized, range, position_range) =
+            self.norm_extrema("norm_self_att", x, Some(positions))?;
+        let weight = |name| self.packed(&format!("self_attn.{name}"));
+        let (wq, wk, wv) = (
+            weight("linear_q")?,
+            weight("linear_k")?,
+            weight("linear_v")?,
+        );
+        let (wp, wo) = (weight("linear_pos")?, weight("linear_out")?);
+        let mut q = Aligned::overwritten(frames * wq.rows());
+        let mut k = Aligned::overwritten(frames * wk.rows());
+        let mut v = Aligned::overwritten(frames * wv.rows());
+        let mut p = Aligned::overwritten(positions.len() / wp.cols() * wp.rows());
+        self.project_shared(
+            normalized.as_slice(),
+            range,
+            &[
+                (wq, Sink::Store(Shared::new(q.as_mut(), wq.rows())?)),
+                (wk, Sink::Store(Shared::new(k.as_mut(), wk.rows())?)),
+                (wv, Sink::Store(Shared::new(v.as_mut(), wv.rows())?)),
+            ],
+        )?;
+        self.project_shared(
+            positions,
+            position_range,
+            &[(wp, Sink::Store(Shared::new(p.as_mut(), wp.rows())?))],
+        )?;
+        let (context, range) = self.attend(
+            [q.as_slice(), k.as_slice(), v.as_slice(), p.as_slice()],
+            frames,
+            valid,
+            cancelled,
+        )?;
+        self.project_shared(
+            context.as_slice(),
+            range,
+            &[(wo, Sink::Add(Shared::new(x, wo.rows())?, 1.0))],
+        )
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn conv_residual(&self, x: &mut [f32], valid: usize) -> Result<(), Error> {
+        let frames = x.len() / WIDTH;
+        let (normalized, range, _) = self.norm_extrema("norm_conv", x, None)?;
+        let (w1, w2) = (
+            self.packed("conv.pointwise_conv1")?,
+            self.packed("conv.pointwise_conv2")?,
+        );
+        let mut hidden = Aligned::overwritten(frames * w1.rows());
+        self.project_shared(
+            normalized.as_slice(),
+            range,
+            &[(w1, Sink::Store(Shared::new(hidden.as_mut(), w1.rows())?))],
+        )?;
+        let (mixed, range) = self.glu_depthwise(&hidden, frames, valid)?;
+        self.project_shared(
+            mixed.as_slice(),
+            range,
+            &[(w2, Sink::Add(Shared::new(x, w2.rows())?, 1.0))],
+        )
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+enum Sink<'a> {
+    Store(Shared<'a>),
+    Add(Shared<'a>, f32),
+}
+
+#[cfg(target_arch = "x86_64")]
+impl Sink<'_> {
+    fn shared(&self) -> &Shared<'_> {
+        match self {
+            Self::Store(out) | Self::Add(out, _) => out,
+        }
+    }
+
+    fn fits(&self, rows: usize, cols: usize) -> bool {
+        let out = self.shared();
+        out.rows() == rows && out.cols() == cols
+    }
+
+    fn write(
+        &self,
+        rows: std::ops::Range<usize>,
+        cols: std::ops::Range<usize>,
+        tile: &[f32],
+    ) -> Result<(), Error> {
+        let width = cols.len();
+        if tile.len() != rows.len() * width {
+            return Err(Error::Shape);
+        }
+        for (row, values) in rows.zip(tile.chunks_exact(width)) {
+            // SAFETY: `for_each_share` hands each caller a disjoint (rows, cols) rectangle.
+            unsafe {
+                self.shared()
+                    .with_segment(row, cols.clone(), |dst| match self {
+                        Self::Store(_) => {
+                            dst.copy_from_slice(values);
+                            Ok(())
+                        }
+                        Self::Add(_, factor) => add_scaled(dst, values, *factor),
+                    })
+            }??;
+        }
+        Ok(())
     }
 }
 

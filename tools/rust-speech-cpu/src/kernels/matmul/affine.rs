@@ -437,11 +437,7 @@ pub(crate) fn quantize_fixed_chunk(
     if !std::is_x86_feature_detected!("avx2") {
         return Err(Error::UnsupportedBackend);
     }
-    if input.is_empty()
-        || input.len() > TILE_M * k
-        || !input.len().is_multiple_of(k)
-        || (k4 && !k.is_multiple_of(4))
-    {
+    if input.is_empty() || !input.len().is_multiple_of(k) || (k4 && !k.is_multiple_of(4)) {
         return Err(Error::Shape);
     }
     unsafe { pack_x86(input, input.len() / k, k, Some(params), max_code, k4) }
@@ -480,7 +476,19 @@ pub(crate) fn linear_affine_widened(
     out: &mut [f32],
     backend: Backend,
 ) -> Result<(), Error> {
-    linear_affine(a, w, rows, bias, out, backend, K4Dot::active())
+    linear_affine_columns(a, w, rows, 0..w.n, bias, out, backend)
+}
+
+pub(crate) fn linear_affine_columns(
+    a: &AffineActivations,
+    w: &AffineWeights,
+    rows: std::ops::Range<usize>,
+    cols: std::ops::Range<usize>,
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+    backend: Backend,
+) -> Result<(), Error> {
+    linear_affine(a, w, (rows, cols), bias, out, backend, K4Dot::active())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -548,12 +556,21 @@ impl K4Dot {
 fn linear_affine(
     a: &AffineActivations,
     w: &AffineWeights,
-    rows: std::ops::Range<usize>,
+    (rows, cols): (std::ops::Range<usize>, std::ops::Range<usize>),
     bias: Option<&[f32]>,
     out: &mut [f32],
     backend: Backend,
     k4_dot: K4Dot,
 ) -> Result<(), Error> {
+    if cols.start >= cols.end
+        || cols.end > w.n
+        || !cols.start.is_multiple_of(TILE_N)
+        || (cols.end != w.n && !cols.end.is_multiple_of(TILE_N))
+        || bias.is_some_and(|b| b.len() != w.n)
+    {
+        return Err(Error::Shape);
+    }
+    let width = cols.len();
     if a.k != w.k
         || a.k4 != w.k4
         || (w.k4 && w.midpoint != 64 && a.max_code != 127)
@@ -565,7 +582,10 @@ fn linear_affine(
     {
         return Err(Error::Shape);
     }
-    validate_output(rows.len(), w.n, bias, out)?;
+    validate_output(rows.len(), width, None, out)?;
+    if let Some(b) = bias {
+        finite(b)?;
+    }
     #[cfg(target_arch = "x86_64")]
     let use_avx2 = uses_avx2(backend);
     #[cfg(not(target_arch = "x86_64"))]
@@ -574,10 +594,10 @@ fn linear_affine(
         return Err(Error::UnsupportedBackend);
     }
     let groups = if w.k4 { w.k / 4 } else { w.pairs };
-    for ni in (0..w.n).step_by(TILE_N) {
+    for ni in cols.clone().step_by(TILE_N) {
         let start = ni * w.pairs * 2;
         let weights = &w.packed[start..start + w.pairs * TILE_N * 2];
-        let nc = (w.n - ni).min(TILE_N);
+        let nc = (cols.end - ni).min(TILE_N);
         for mi in (rows.start..rows.end).step_by(TILE_M) {
             let mc = (rows.end - mi).min(TILE_M);
             let activations = &a.pairs[mi * groups..(mi + mc) * groups];
@@ -596,7 +616,7 @@ fn linear_affine(
                 let za = a.zero_points[row];
                 #[cfg(target_arch = "x86_64")]
                 if use_avx2 && nc == TILE_N {
-                    let output = &mut out[(row - rows.start) * w.n + ni..][..TILE_N];
+                    let output = &mut out[(row - rows.start) * width + ni - cols.start..][..TILE_N];
                     let b = bias.map(|b| &b[ni..ni + TILE_N]);
                     if !unsafe { x86_epilogue(a, w, row, ni, dots, b, output) } {
                         return Err(Error::NonFinite);
@@ -614,7 +634,7 @@ fn linear_affine(
                     if !value.is_finite() {
                         return Err(Error::NonFinite);
                     }
-                    out[(row - rows.start) * w.n + col] = value;
+                    out[(row - rows.start) * width + col - cols.start] = value;
                 }
             }
         }
@@ -943,7 +963,7 @@ mod exact_probe {
                         linear_affine(
                             &a,
                             &w,
-                            0..m,
+                            (0..m, 0..n),
                             Some(&bias),
                             &mut base,
                             Backend::Avx2,
@@ -955,7 +975,7 @@ mod exact_probe {
                             linear_affine(
                                 &a,
                                 &w,
-                                0..m,
+                                (0..m, 0..n),
                                 Some(&bias),
                                 &mut test,
                                 Backend::Avx2,
