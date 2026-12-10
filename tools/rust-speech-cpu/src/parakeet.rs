@@ -4,6 +4,8 @@ use crate::weights::{TensorData, Weights};
 
 #[path = "parakeet/fast_attention.rs"]
 mod fast_attention;
+#[path = "parakeet/gate_memo.rs"]
+mod gate_memo;
 #[path = "parakeet/layer_team.rs"]
 mod layer_team;
 
@@ -63,7 +65,7 @@ pub struct Model {
     weights: Weights,
     max_samples: usize,
     pool: Pool,
-    input_gates: Box<[std::sync::OnceLock<Box<[f32]>>]>,
+    gate_memo: gate_memo::GateMemo,
 }
 
 const BACKEND: matmul::Backend = matmul::Backend::Avx2;
@@ -174,7 +176,7 @@ impl Model {
             weights,
             max_samples,
             pool,
-            input_gates: (0..=BLANK).map(|_| std::sync::OnceLock::new()).collect(),
+            gate_memo: gate_memo::GateMemo::new(gate_memo::DECODER_MEMO_CAP),
         })
     }
 
@@ -645,7 +647,11 @@ impl Model {
             let (input, (first, second)) =
                 crate::handoff_trace::region(crate::handoff_trace::Site::DecoderJoin, || {
                     rayon::join(
-                        || crate::handoff_trace::task(|| self.layer0_input_gates(token, &x)),
+                        || {
+                            crate::handoff_trace::task(|| {
+                                self.layer0_input_gates(token, &x, &mut gates)
+                            })
+                        },
                         || {
                             rayon::join(
                                 || {
@@ -672,11 +678,11 @@ impl Model {
                         },
                     )
                 });
-            let input = input?;
+            input?;
             first?;
             second?;
             let [cell, hidden] = [&mut next.cell[0], &mut next.hidden[0]];
-            layer_team::lstm_cells(input, r0, &state.cell[0], cell, hidden);
+            layer_team::lstm_cells(&gates, r0, &state.cell[0], cell, hidden);
             x.clone_from(&next.hidden[0]);
             self.lstm_linear(
                 &format!("{prefix}.weight_ih_l1"),
@@ -718,19 +724,23 @@ impl Model {
         Ok((x, next))
     }
 
-    fn layer0_input_gates(&self, token: usize, embedding: &[f32]) -> Result<&[f32], Error> {
-        let slot = self.input_gates.get(token).ok_or(Error::Shape)?;
-        if let Some(gates) = slot.get() {
-            return Ok(gates);
+    fn layer0_input_gates(
+        &self,
+        token: usize,
+        embedding: &[f32],
+        gates: &mut [f32],
+    ) -> Result<(), Error> {
+        if self.gate_memo.get(token, gates) {
+            return Ok(());
         }
-        let mut gates = vec![0.0; 4 * HIDDEN];
         self.lstm_linear(
             "decoder.prediction.dec_rnn.lstm.weight_ih_l0",
             "decoder.prediction.dec_rnn.lstm.bias_ih_l0",
             embedding,
-            &mut gates,
+            gates,
         )?;
-        Ok(slot.get_or_init(|| gates.into_boxed_slice()))
+        self.gate_memo.insert(token, gates);
+        Ok(())
     }
 
     fn lstm_linear(
@@ -941,6 +951,172 @@ impl GreedyWalk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn data(len: usize, seed: u32) -> Vec<f32> {
+        let mut state = seed;
+        (0..len)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                ((state >> 8) as f32 / (1 << 24) as f32 - 0.5) * 0.25
+            })
+            .collect()
+    }
+
+    fn decoder_model(memo_cap: usize) -> Model {
+        use crate::weights::Tensor;
+        use std::sync::Arc;
+        let f32_tensor = |shape: Vec<usize>, seed: u32| {
+            let len = shape.iter().product();
+            Tensor {
+                shape,
+                data: TensorData::F32(Arc::new(matmul::F32Weights::new(data(len, seed)).unwrap())),
+            }
+        };
+        let q8_tensor = |n: usize, k: usize, seed: u32| Tensor {
+            shape: vec![n, k],
+            data: TensorData::RowQ8(Arc::new(
+                matmul::Q8Weights::new(matmul::quantize_rows(&data(n * k, seed), n, k).unwrap())
+                    .unwrap(),
+            )),
+        };
+        let mut tensors = std::collections::BTreeMap::new();
+        let lstm = "decoder.prediction.dec_rnn.lstm";
+        tensors.insert(
+            "decoder.prediction.embed.weight".into(),
+            f32_tensor(vec![BLANK + 1, HIDDEN], 3),
+        );
+        for (index, name) in ["ih_l0", "hh_l0", "ih_l1", "hh_l1"].iter().enumerate() {
+            let seed = 10 + index as u32;
+            tensors.insert(
+                format!("{lstm}.weight_{name}"),
+                f32_tensor(vec![4 * HIDDEN, HIDDEN], seed),
+            );
+            tensors.insert(
+                format!("{lstm}.bias_{name}"),
+                f32_tensor(vec![4 * HIDDEN], seed + 20),
+            );
+        }
+        tensors.insert("joint.enc.weight".into(), q8_tensor(HIDDEN, WIDTH, 40));
+        tensors.insert("joint.enc.bias".into(), f32_tensor(vec![HIDDEN], 41));
+        tensors.insert("joint.pred.weight".into(), q8_tensor(HIDDEN, HIDDEN, 42));
+        tensors.insert("joint.pred.bias".into(), f32_tensor(vec![HIDDEN], 43));
+        let outputs = BLANK + 1 + 5;
+        tensors.insert(
+            "joint.joint_net.2.weight".into(),
+            q8_tensor(outputs, HIDDEN, 44),
+        );
+        let mut bias = data(outputs, 45);
+        for (token, value) in bias.iter_mut().enumerate().take(BLANK) {
+            *value += if token % 211 == 1 { 6.0 } else { -6.0 };
+        }
+        tensors.insert(
+            "joint.joint_net.2.bias".into(),
+            Tensor {
+                shape: vec![outputs],
+                data: TensorData::F32(Arc::new(matmul::F32Weights::new(bias).unwrap())),
+            },
+        );
+        Model {
+            weights: Weights::from_tensors(tensors),
+            max_samples: 0,
+            pool: Pool::new(4).unwrap(),
+            gate_memo: gate_memo::GateMemo::new(memo_cap),
+        }
+    }
+
+    fn decode_bits(model: &Model, encoded: &Encoded) -> (Vec<u32>, Vec<[u64; 9]>) {
+        let result = model.run(|| model.decode(encoded, &|| false)).unwrap();
+        let steps = result
+            .steps
+            .iter()
+            .map(|s| {
+                [
+                    s.frame as u64,
+                    s.token as u64,
+                    s.token_runner_up as u64,
+                    u64::from(s.token_margin.to_bits()),
+                    s.duration as u64,
+                    s.duration_runner_up as u64,
+                    u64::from(s.duration_margin.to_bits()),
+                    s.advanced_frames as u64,
+                    u64::from(s.forced_symbol_limit),
+                ]
+            })
+            .collect();
+        (result.tokens, steps)
+    }
+
+    fn encoded(frames: usize) -> Encoded {
+        Encoded {
+            data: data(frames * WIDTH, 7).iter().map(|x| x * 8.0).collect(),
+            frames,
+            valid_frames: frames,
+        }
+    }
+
+    #[test]
+    fn decoder_memo_on_off_bit_identical() {
+        if !matmul::fast::available(BACKEND) {
+            return;
+        }
+        let encoded = encoded(16);
+        let off = decoder_model(0);
+        let reference = decode_bits(&off, &encoded);
+        assert_eq!(off.gate_memo.len(), 0);
+        let emitted = reference.0.len();
+        let distinct = reference
+            .0
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        assert!(emitted > distinct && distinct > 3, "{emitted} {distinct}");
+        for cap in [2, gate_memo::DECODER_MEMO_CAP] {
+            let on = decoder_model(cap);
+            assert_eq!(
+                decode_bits(&on, &encoded),
+                reference,
+                "first pass cap {cap}"
+            );
+            assert_eq!(decode_bits(&on, &encoded), reference, "warm pass cap {cap}");
+        }
+    }
+
+    #[test]
+    fn decoder_memo_never_exceeds_cap() {
+        let memo = gate_memo::GateMemo::new(4);
+        let mut out = [0.0f32; 3];
+        for token in 0..64 {
+            memo.insert(token, &[token as f32, 1.0, 2.0]);
+            assert!(memo.len() <= 4);
+            assert!(memo.get(token, &mut out));
+            assert_eq!(out, [token as f32, 1.0, 2.0]);
+            if token >= 4 {
+                assert!(!memo.get(token - 4, &mut out));
+            }
+        }
+        assert!(memo.get(61, &mut out));
+        memo.insert(64, &[64.0, 1.0, 2.0]);
+        assert!(memo.get(61, &mut out) && !memo.get(60, &mut out));
+        assert_eq!(memo.len(), 4);
+        let off = gate_memo::GateMemo::new(0);
+        off.insert(1, &[1.0, 2.0, 3.0]);
+        assert_eq!(off.len(), 0);
+        assert!(!off.get(1, &mut out));
+
+        if !matmul::fast::available(BACKEND) {
+            return;
+        }
+        let model = decoder_model(3);
+        let (tokens, _) = decode_bits(&model, &encoded(16));
+        assert!(
+            tokens
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                > 3
+        );
+        assert!(model.gate_memo.len() <= 3);
+    }
     #[test]
     fn tdt_blank_zero_skips_and_symbol_limit_counts_only_current_frame() {
         let mut walk = GreedyWalk::default();
