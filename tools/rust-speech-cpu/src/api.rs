@@ -268,6 +268,10 @@ mod backend_fixture_tests {
                 assert_eq!(force_backend(tier), Err(Error::Backend));
             }
         }
+        if !avx2 {
+            assert_eq!(force_backend(Backend::Avx2), Err(Error::Backend));
+            return;
+        }
         let best = K4Dot::active();
         assert_eq!(force_backend(best.into()), Ok(()));
         assert_eq!(K4Dot::active(), best);
