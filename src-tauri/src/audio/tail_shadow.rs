@@ -695,14 +695,18 @@ pub(super) fn measure(take: &Take<'_>, facts: &Facts) -> Record {
         for floor in FLOORS_MS {
             let evidence_from = cut.saturating_sub(ms_samples(gap));
             let evidence_to = (cut + ms_samples(floor)).min(end);
+            // Rule (c), the recorder's 0.005 RMS veto, is applied causally: a level-quiet
+            // span holds no window above 0.003 RMS, so the recorder cannot have fired
+            // inside it. A flag set at the end of the post-roll therefore marks speech
+            // after the floor, which ending early would have lost.
             let end_early = facts.route.short_latency()
-                && !facts.recorder_post_roll_speech
                 && floor < post_roll
                 && cut >= ms_samples(gap)
                 && cut + ms_samples(floor) <= end
                 && windows.quiet(evidence_from, evidence_to);
             let rest_speech = windows.level_speech_in(evidence_to, end)
-                || windows.silero_speech_in(evidence_to, end).unwrap_or(true);
+                || windows.silero_speech_in(evidence_to, end).unwrap_or(true)
+                || facts.recorder_post_roll_speech;
             step2.push(Step2Cell {
                 gap_ms: gap,
                 floor_ms: floor,
@@ -1052,6 +1056,12 @@ mod tests {
             .collect()
     }
 
+    fn flagged_facts() -> Facts {
+        let mut flagged = facts(Route::BuiltIn);
+        flagged.recorder_post_roll_speech = true;
+        flagged
+    }
+
     fn measure_with(samples: &[f32], cut_ms: u64, probs: &[f32], facts: &Facts) -> Record {
         let take = Take {
             samples,
@@ -1085,16 +1095,38 @@ mod tests {
             ]
         );
 
-        // The recorder's flag vetoes every cell.
+        // A word after the floor that only the recorder's gate saw: the decision
+        // at the floor could not know it, so the cells still end early and the
+        // word is counted as lost.
         let samples = audio(1500, &[(200, 1000)]);
         let probs = probabilities(0, samples.len(), &[(200, 1000)]);
         let mut flagged = facts(Route::BuiltIn);
         flagged.recorder_post_roll_speech = true;
         let flagged = measure_with(&samples, 1250, &probs, &flagged);
-        assert!(flagged
+        let cells: Vec<(bool, bool)> = flagged
             .step2
             .iter()
-            .all(|c| !c.end_early && c.saved_ms == 0));
+            .take(3)
+            .map(|c| (c.end_early, c.lost_speech))
+            .collect();
+        assert_eq!(cells, vec![(true, true); 3]);
+        assert_eq!(flagged.step1_accept, Some(false));
+
+        // A loud word starting 70 ms after the release, with the recorder flag
+        // set: the 50 ms floor ends early and loses it; the longer floors see it.
+        let late = audio(1500, &[(200, 1000), (1320, 1400)]);
+        let probs = probabilities(0, late.len(), &[(200, 1000), (1320, 1400)]);
+        let late = measure_with(&late, 1250, &probs, &flagged_facts());
+        let g150: Vec<(bool, bool, u64)> = late
+            .step2
+            .iter()
+            .take(3)
+            .map(|c| (c.end_early, c.lost_speech, c.saved_ms))
+            .collect();
+        assert_eq!(
+            g150,
+            vec![(true, true, 200), (false, false, 0), (false, false, 0)]
+        );
 
         // Silero between 0.3 and 0.5 is not speech but not quiet either.
         let mut unsure = probabilities(0, samples.len(), &[(200, 1000)]);
@@ -1104,8 +1136,8 @@ mod tests {
         assert_eq!(unsure.step1_accept, Some(true));
         assert!(unsure.step2.iter().all(|c| !c.end_early));
 
-        // A soft word in the tail, under 24 dB below the peak but above the
-        // absolute ceiling, is speech.
+        // A soft word in the tail, more than 24 dB below the peak (28.5 dB) but
+        // above the absolute ceiling, is speech.
         let soft = tone(1500, &[(200, 1000, 0.3), (1300, 1400, 0.0113)]);
         let probs = probabilities(0, soft.len(), &[(200, 1000)]);
         let soft = measure_with(&soft, 1250, &probs, &facts(Route::BuiltIn));
@@ -1264,6 +1296,12 @@ mod tests {
         assert_eq!(route_for_transport(code(b"blue")), Route::Bluetooth);
         assert_eq!(route_for_transport(code(b"blea")), Route::Bluetooth);
         assert_eq!(route_for_transport(code(b"grup")), Route::Virtual);
+        assert_eq!(route_for_transport(code(b"pci ")), Route::OtherWired);
+        assert_eq!(route_for_transport(code(b"thun")), Route::OtherWired);
+        for long_or_unknown in [b"1394", b"hdmi", b"dprt", b"eavb", b"ccwd"] {
+            assert_eq!(route_for_transport(code(long_or_unknown)), Route::Unknown);
+        }
+        assert!(Route::OtherWired.short_latency());
         assert_eq!(route_for_transport(0), Route::Unknown);
         assert!(!Route::Bluetooth.short_latency());
         assert!(Route::BuiltIn.short_latency());
