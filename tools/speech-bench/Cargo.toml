@@ -21,8 +21,7 @@ default = ["ort"]
 ort = ["dep:ort", "dep:parakeet-rs"]
 product = ["dep:rust-speech-cpu"]
 product-w7 = ["product"]
-# Integration: becomes ["product", "rust-speech-cpu/arm-bench"] with the crate seam.
-product-w8 = ["product"]
+product-w8 = ["product", "rust-speech-cpu/arm-bench"]
 
 [dependencies]
 hound = "=3.5.1"

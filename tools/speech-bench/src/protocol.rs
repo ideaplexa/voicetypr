@@ -134,6 +134,7 @@ pub fn run(
                 "repeat": repeat,
                 "clip": index,
                 "runtime_id": clip.runtime_id,
+                "language": clip.language,
                 "samples": clip.samples.len(),
                 "words": clip.reference_words.len(),
                 "own_first": own_first,

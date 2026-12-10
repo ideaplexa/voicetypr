@@ -186,7 +186,9 @@ fn interleaves_balances_order_and_closes_with_a_footer() {
         let score = Path::new(env!("CARGO_MANIFEST_DIR")).join("score.py");
         let header = serde_json::json!({ "kind": "run", "schema": "speech-bench/rows/v1", "threads": 4,
             "calibration": { "baseline_median_ns": 1000, "tolerance": 0.05 }, "plan": { "warmup": 2, "repeats": 3 },
-            "corpus": { "clips": 4, "words": 12 }, "target": {"os": "linux", "arch": "aarch64"}, "own": {}, "ort": {} });
+            "corpus": { "clips": 4, "words": 12, "manifest_sha256": "m", "references_sha256": "r" },
+            "host": {"cpu": "fixture"}, "target": {"os": "linux", "arch": "aarch64"},
+            "own": {"math": "reference", "backend": "Scalar", "pack_sha256": "fixture"}, "ort": {} });
         let with_header = scratch.0.join("with-header.jsonl");
         let mut full = header.to_string() + "\n" + body;
         let digest = hex(&Sha256::digest(full.as_bytes()));
@@ -197,7 +199,14 @@ fn interleaves_balances_order_and_closes_with_a_footer() {
             .args(["-I", "-B"])
             .arg(&score)
             .arg(&with_header)
-            .args(["--min-accepted", "0.5"])
+            .args([
+                "--min-accepted",
+                "0.5",
+                "--bootstrap",
+                "1000",
+                "--reference-rows",
+            ])
+            .arg(&with_header)
             .output()
             .unwrap();
         assert!(
@@ -213,6 +222,9 @@ fn interleaves_balances_order_and_closes_with_a_footer() {
         );
         assert_eq!(summary["quality"]["own"]["errors"], 3);
         assert_eq!(summary["quality"]["ort"]["errors"], 7);
+        assert_eq!(summary["quality"]["bootstrap"], "language-stratified");
+        assert_eq!(summary["quality"]["max_clip_excess_vs_reference"], 0);
+        assert_eq!(summary["quality"]["passes_quality_gate"], true);
         assert_eq!(summary["speed"]["clips"], 4);
         assert_eq!(summary["verdict"], "SCORED");
     }

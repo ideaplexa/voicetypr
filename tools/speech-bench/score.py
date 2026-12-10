@@ -1,7 +1,7 @@
 """Scores a speech-bench rows file into one aggregate JSON on stdout.
 
 Run on the host that holds the rows, standard library only:
-    python3 -I score.py rows.jsonl [--min-accepted 0.9] [--max-tolerance 0.05] [--bootstrap 10000] [--seed 4301645]
+    python3 -I score.py rows.jsonl [--reference-rows reference.jsonl] [--bootstrap 40000]
 
 Exit 0 prints the aggregate (verdict SCORED or UNACCEPTED). Any integrity
 failure exits with a short code and prints nothing else. The output holds no
@@ -56,7 +56,17 @@ def interval(rng, items, statistic, rounds):
     return [samples[int(0.025 * rounds)], samples[min(rounds - 1, int(0.975 * rounds))]]
 
 
-def score(path, min_accepted, rounds, seed, max_tolerance=0.05):
+def quality_interval(rng, per_clip, statistic, rounds):
+    groups = {}
+    for clip in per_clip.values():
+        data = clip['identity']
+        groups.setdefault(data[7], []).append((data[2], data[5], data[6]))
+    samples = sorted(statistic([g[rng.randrange(len(g))] for g in groups.values() for _ in g])
+                     for _ in range(rounds))
+    return [samples[int(0.025 * rounds)], samples[min(rounds - 1, int(0.975 * rounds))]]
+
+
+def score(path, min_accepted, rounds, seed, max_tolerance=0.05, reference=None):
     header, warmup, pairs, footer = load(path)
     check(header.get('kind') == 'run' and header.get('schema') == SCHEMA, 'HEADER')
     check(warmup.get('kind') == 'warmup' and warmup['rounds'] == header['plan']['warmup'] >= 1, 'WARMUP')
@@ -78,7 +88,7 @@ def score(path, min_accepted, rounds, seed, max_tolerance=0.05):
         previous_after = cal[2]
         check(row['own']['ns'] > 0 and row['ort']['ns'] > 0 and row['samples'] > 0, 'TIME')
         identity = (row['runtime_id'], row['samples'], row['words'], row['own']['digest'], row['ort']['digest'],
-                    row['own']['errors'], row['ort']['errors'])
+                    row['own']['errors'], row['ort']['errors'], row.get('language', ''))
         clip = per_clip.setdefault(row['clip'], {'identity': identity, 'accepted': []})
         check(clip['identity'] == identity, 'STRICT_DIVERGENCE')
         if all(within(c, base, tolerance) for c in cal):
@@ -122,14 +132,39 @@ def score(path, min_accepted, rounds, seed, max_tolerance=0.05):
             'own': {'errors': own_errors, 'wer_pct': 100.0 * own_errors / words},
             'ort': {'errors': ort_errors, 'wer_pct': 100.0 * ort_errors / words},
             'own_minus_ort_errors': own_errors - ort_errors,
-            'own_minus_ort_wer_pp_ci95': interval(rng, quality_rows, wer_delta_pp, rounds),
+            'own_minus_ort_wer_pp_ci95': quality_interval(rng, per_clip, wer_delta_pp, rounds),
+            'bootstrap': 'language-stratified' if all(c['identity'][7] for c in per_clip.values())
+                         else 'unstratified-legacy-rows',
             'clips_own_worse': sum(d > 0 for d in deltas), 'clips_own_better': sum(d < 0 for d in deltas),
             'clips_own_worse_by_2_or_more': sum(d >= 2 for d in deltas), 'max_clip_excess_errors': max(deltas),
-            'strict_repeats': 'every repeat identical per arm (tokens, steps, margins, text)',
+            'strict_repeats': repeats >= 2,
         },
     }
+    if reference is not None:
+        refh, _, refrows, _ = load(reference)
+        score(reference, min_accepted, rounds, seed, max_tolerance)
+        check(all(refh['corpus'][k] == header['corpus'][k] for k in ('manifest_sha256', 'references_sha256')),
+              'REFERENCE_CORPUS')
+        check(refh['own']['math'] == 'reference' and refh['own']['backend'] == 'Scalar', 'REFERENCE_BACKEND')
+        check(refh['own']['pack_sha256'] == header['own']['pack_sha256'], 'REFERENCE_MODEL')
+        check(refh['target'] == header['target'] and refh['host'] == header['host']
+              and refh['threads'] == header['threads'], 'REFERENCE_TARGET')
+        comparison = {r['clip']: r for r in refrows if r['repeat'] == 0}
+        excess = []
+        for i, clip in per_clip.items():
+            data, r = clip['identity'], comparison[i]
+            check((r['runtime_id'], r['samples'], r['words'], r.get('language', '')) ==
+                  (data[0], data[1], data[2], data[7]), 'REFERENCE_PAIR')
+            excess.append(data[5] - r['own']['errors'])
+        ref_errors = sum(r['own']['errors'] for r in comparison.values())
+        result['quality'].update(reference_errors=ref_errors, max_clip_excess_vs_reference=max(excess),
+                                 clips_over_reference_limit=sum(n > 3 for n in excess),
+                                 passes_quality_gate=(own_errors <= ort_errors and max(excess) <= 3
+                                                      and repeats >= 2 and refh['plan']['repeats'] >= 2
+                                                      and all(c['identity'][7] for c in per_clip.values())))
     scored = accepted / len(pairs) >= min_accepted and uncovered == 0
     result['verdict'] = 'SCORED' if scored else 'UNACCEPTED'
+    result['beats_ort_and_passes_quality_gate'] = False
     if not scored:
         result['speed'] = None
         return result
@@ -167,6 +202,10 @@ def score(path, min_accepted, rounds, seed, max_tolerance=0.05):
         'order_cohorts': order,
         'clip_time': 'median of accepted repeats per clip and arm; RTF = seconds / audio seconds',
     }
+    result['beats_ort_and_passes_quality_gate'] = (
+        result['quality'].get('passes_quality_gate', False)
+        and result['speed']['ort_over_own_median_rtf'] > 1
+    )
     return result
 
 
@@ -174,14 +213,15 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument('rows')
     p.add_argument('--min-accepted', type=float, default=0.9)
-    p.add_argument('--bootstrap', type=int, default=10000)
+    p.add_argument('--bootstrap', type=int, default=40000)
     p.add_argument('--seed', type=int, default=4301645)
     p.add_argument('--max-tolerance', type=float, default=0.05)
+    p.add_argument('--reference-rows')
     a = p.parse_args()
     if not (0 < a.min_accepted <= 1 and a.bootstrap >= 1000):
         sys.exit('ARGUMENTS')
     try:
-        result = score(a.rows, a.min_accepted, a.bootstrap, a.seed, a.max_tolerance)
+        result = score(a.rows, a.min_accepted, a.bootstrap, a.seed, a.max_tolerance, a.reference_rows)
     except Invalid as e:
         sys.exit(str(e))
     except Exception:

@@ -77,6 +77,7 @@ struct ManifestRow {
     file: PathBuf,
     samples: u32,
     pcm_sha256: String,
+    wav_sha256: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -85,10 +86,12 @@ struct ReferenceRow {
     lang: String,
     reference: String,
     file: Option<PathBuf>,
+    wav_sha256: Option<String>,
 }
 
 pub struct Clip {
     pub runtime_id: u32,
+    pub language: String,
     pub samples: Vec<f32>,
     pub reference_words: Vec<String>,
 }
@@ -159,6 +162,11 @@ pub fn load(
         if !ids.insert(row.runtime_id)
             || matches!(&row.clip_id, ClipId::Text(id) if id.is_empty())
             || row.language.is_empty()
+            || row.language.len() > 16
+            || !row
+                .language
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b'-')
             || row.file.as_os_str().is_empty()
             || row.file.is_absolute()
             || !(1..=MAX_CLIP_SAMPLES).contains(&row.samples)
@@ -171,13 +179,24 @@ pub fn load(
             || reference
                 .file
                 .as_ref()
-                .is_some_and(|f| !row.file.ends_with(f))
+                .is_some_and(|f| row.file.strip_prefix("audio").ok() != Some(f))
+            || reference
+                .wav_sha256
+                .as_ref()
+                .is_some_and(|h| row.wav_sha256.as_ref() != Some(h))
         {
             return Err(REFERENCES);
         }
-        let samples = audio(&root, &row.file, row.samples, &row.pcm_sha256)?;
+        let samples = audio(
+            &root,
+            &row.file,
+            row.samples,
+            &row.pcm_sha256,
+            row.wav_sha256.as_deref(),
+        )?;
         clips.push(Clip {
             runtime_id: row.runtime_id,
+            language: row.language,
             samples,
             reference_words: crate::quality::normalize(&reference.reference),
         });
@@ -192,7 +211,13 @@ pub fn load(
     })
 }
 
-fn audio(root: &Path, file: &Path, expected_samples: u32, expected_sha: &str) -> Result<Vec<f32>> {
+fn audio(
+    root: &Path,
+    file: &Path,
+    expected_samples: u32,
+    expected_sha: &str,
+    wav_sha: Option<&str>,
+) -> Result<Vec<f32>> {
     let path = root.join(file).canonicalize().map_err(|_| AUDIO)?;
     if !path.starts_with(root) {
         return Err(AUDIO);
@@ -206,6 +231,9 @@ fn audio(root: &Path, file: &Path, expected_samples: u32, expected_sha: &str) ->
         .map_err(|_| AUDIO)?;
     if bytes.len() as u64 > max_bytes {
         return Err(AUDIO);
+    }
+    if wav_sha.is_some_and(|digest| digest != hex(&sha256(&bytes))) {
+        return Err(PCM_HASH);
     }
     let mut wav = hound::WavReader::new(bytes.as_slice()).map_err(|_| AUDIO)?;
     let spec = wav.spec();

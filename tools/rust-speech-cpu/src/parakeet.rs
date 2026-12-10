@@ -212,7 +212,11 @@ impl Model {
     }
 
     fn in_layer_team(&self) -> bool {
-        !self.pinned_non_affine() && self.pool.info().workers > 1
+        !self.pinned_non_affine() && self.parallel()
+    }
+
+    fn parallel(&self) -> bool {
+        self.pool.info().workers > 1
     }
 
     fn pinned_non_affine(&self) -> bool {
@@ -264,7 +268,10 @@ impl Model {
         } else {
             None
         };
-        if self.in_layer_team() && name == "encoder.pre_encode.out" {
+        if self.parallel()
+            && rows > 1
+            && (self.pinned_non_affine() || name == "encoder.pre_encode.out")
+        {
             if let TensorData::F32(weights) = &tensor.data {
                 return layer_team::input_projection(
                     input,
@@ -272,7 +279,7 @@ impl Model {
                     output_width,
                     input_width,
                     bias,
-                    BACKEND,
+                    self.backend(),
                 );
             }
         }
@@ -441,7 +448,7 @@ impl Model {
             };
             let bias = self.f32(&format!("encoder.pre_encode.conv.{index}.bias"))?;
             let weights = self.f32(&format!("encoder.pre_encode.conv.{index}.weight"))?;
-            let team = self.in_layer_team() && strided;
+            let team = self.parallel() && strided;
             x = if team {
                 layer_team::strided_conv2d(&x, shape, weights, bias, config, depthwise)?
             } else if depthwise {
@@ -507,7 +514,7 @@ impl Model {
         }
         let _scratch = self.in_layer_team().then(layer_team::ScratchScope::new);
         let mut encoded = self.subsample(features, frames, valid)?;
-        let positions = if self.in_layer_team() {
+        let positions = if self.parallel() {
             layer_team::position_encoding(encoded.frames)?
         } else {
             position_encoding(encoded.frames)?

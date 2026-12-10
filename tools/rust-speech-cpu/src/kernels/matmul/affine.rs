@@ -195,7 +195,13 @@ impl AffineActivations {
             backend.resolve()?,
             Backend::Neon | Backend::NeonDotprod | Backend::NeonI8mm
         ) {
-            return Self::quantize_scalar(input, rows, k, per_frame, max_code, k4);
+            finite(input)?;
+            let shared = if per_frame {
+                None
+            } else {
+                Some(quant_params(input, max_code)?)
+            };
+            return Self::pack_generic::<true>(input, rows, k, shared, max_code, k4);
         }
         if k4 {
             return Err(Error::UnsupportedBackend);
@@ -217,10 +223,10 @@ impl AffineActivations {
         } else {
             Some(quant_params(input, max_code)?)
         };
-        Self::pack_scalar(input, rows, k, shared, max_code, k4)
+        Self::pack_generic::<false>(input, rows, k, shared, max_code, k4)
     }
 
-    fn pack_scalar(
+    fn pack_generic<const NEON: bool>(
         input: &[f32],
         rows: usize,
         k: usize,
@@ -241,7 +247,24 @@ impl AffineActivations {
             };
             scales[mi] = scale;
             zero_points[mi] = zp;
-            for (ki, &v) in row.iter().enumerate() {
+            let mut used = 0;
+            #[cfg(target_arch = "aarch64")]
+            if NEON {
+                for values in row.chunks_exact(8) {
+                    let codes = unsafe { arm::quantize8(values, scale, zp, max_code) };
+                    for (i, q) in codes.into_iter().enumerate() {
+                        let ki = used + i;
+                        packed[panel_pair(mi, ki / group, rows, pairs)] |=
+                            q << (32 / group * (ki % group));
+                        sums[mi] += q as i32;
+                    }
+                    used += 8;
+                }
+            }
+            #[cfg(not(target_arch = "aarch64"))]
+            let _ = &mut used;
+            for (i, &v) in row[used..].iter().enumerate() {
+                let ki = used + i;
                 let q = ((v / scale)
                     .clamp(-zp as f32, (max_code - zp) as f32)
                     .round_ties_even() as i32
@@ -464,12 +487,11 @@ pub(crate) fn quantize_shared_chunks(
     }
     #[cfg(feature = "arm-bench")]
     {
-        if k4
-            && !matches!(
-                backend.resolve()?,
-                Backend::Neon | Backend::NeonDotprod | Backend::NeonI8mm
-            )
-        {
+        let neon = matches!(
+            backend.resolve()?,
+            Backend::Neon | Backend::NeonDotprod | Backend::NeonI8mm
+        );
+        if k4 && !neon {
             return Err(Error::UnsupportedBackend);
         }
         finite(input)?;
@@ -477,7 +499,25 @@ pub(crate) fn quantize_shared_chunks(
         input
             .par_chunks(area(chunk_rows, k)?)
             .map(|part| {
-                AffineActivations::pack_scalar(part, part.len() / k, k, Some(params), max_code, k4)
+                if neon {
+                    AffineActivations::pack_generic::<true>(
+                        part,
+                        part.len() / k,
+                        k,
+                        Some(params),
+                        max_code,
+                        k4,
+                    )
+                } else {
+                    AffineActivations::pack_generic::<false>(
+                        part,
+                        part.len() / k,
+                        k,
+                        Some(params),
+                        max_code,
+                        k4,
+                    )
+                }
             })
             .collect()
     }

@@ -44,7 +44,7 @@ leave the machine.
 
 ## Acceptance and scoring
 
-`python3 -I score.py rows.jsonl [--min-accepted 0.9] [--max-tolerance 0.05] [--bootstrap 10000] [--seed 4301645]`
+`python3 -I score.py rows.jsonl [--reference-rows reference.jsonl] [--min-accepted 0.9] [--bootstrap 40000]`
 re-checks integrity (footer hash, schedule, order rule, calibration chain,
 strict identity per clip, word total) and prints one JSON:
 
@@ -58,9 +58,13 @@ strict identity per clip, word total) and prints one JSON:
   medians, geometric mean of per-clip ORT/own ratios with a seeded clip
   bootstrap 95% CI, own-faster clip count, both order cohorts separately, own
   stage means.
-- Quality (all clips, independent of load): errors and WER per arm, own minus
-  ORT with a bootstrap CI in points, clips worse/better, clips worse by ≥2,
-  worst clip excess.
+- Quality uses all clips regardless of timing acceptance. It reports errors and WER,
+  paired language-stratified 95% clip bootstrap in percentage points, and the per-clip
+  tail. Pass `--reference-rows` from the same host, pack, corpus and thread count with
+  `--own-math reference --own-backend scalar`. A quality pass needs at least two
+  identical repeats per clip in both runs, own errors no greater than ORT, and
+  no clip more than three errors worse than REFERENCE. Do not select candidates
+  or ORT tuning parameters using the acceptance corpus.
 
 A `SCORED` ratio is evidence for that runner class only. Hosted runners are
 shared VMs: report ratios with the calibration spread beside them. Runs under

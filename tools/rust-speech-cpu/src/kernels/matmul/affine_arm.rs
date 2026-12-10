@@ -3,6 +3,22 @@ use std::arch::aarch64::*;
 
 type Tile = [[i32; TILE_N]; TILE_M];
 
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn quantize8(values: &[f32], scale: f32, zp: i32, max: i32) -> [u32; 8] {
+    let scale = vdupq_n_f32(scale);
+    let lo = vdupq_n_f32(-zp as f32);
+    let hi = vdupq_n_f32((max - zp) as f32);
+    let zero = vdupq_n_s32(zp);
+    let mut out = [0; 8];
+    for i in [0, 4] {
+        let x = vdivq_f32(vld1q_f32(values.as_ptr().add(i)), scale);
+        let clamped = vminq_f32(hi, vmaxq_f32(lo, x));
+        let quantized = vaddq_s32(vcvtnq_s32_f32(clamped), zero);
+        vst1q_u32(out.as_mut_ptr().add(i), vreinterpretq_u32_s32(quantized));
+    }
+    out
+}
+
 #[target_feature(enable = "neon,i8mm")]
 pub(super) unsafe fn i8mm(a: &[u32], w: &[i8], groups: usize, rows: usize) -> Tile {
     match rows {
@@ -165,6 +181,32 @@ mod tests {
     use super::*;
     use crate::kernels::matmul::affine::{linear_affine_widened, AffineActivations, AffineWeights};
     use crate::kernels::matmul::Backend;
+
+    #[test]
+    fn arm_affine_neon_quantizer_matches_ties_and_subnormals() {
+        for scale in [f32::from_bits(1), f32::MIN_POSITIVE, 0.125, 1.0, f32::MAX] {
+            for (zp, max) in [(0, 255), (127, 255), (255, 255), (64, 127)] {
+                let values = [
+                    -1.5 * scale,
+                    -0.5 * scale,
+                    -0.0,
+                    0.5 * scale,
+                    1.5 * scale,
+                    2.5 * scale,
+                    f32::MAX,
+                    -f32::MAX,
+                ];
+                let actual = unsafe { quantize8(&values, scale, zp, max) };
+                let expected = values.map(|x| {
+                    ((x / scale)
+                        .clamp(-zp as f32, (max - zp) as f32)
+                        .round_ties_even() as i32
+                        + zp) as u32
+                });
+                assert_eq!(actual, expected);
+            }
+        }
+    }
 
     #[test]
     fn arm_affine_full_range_matches_scalar_with_tails() {
