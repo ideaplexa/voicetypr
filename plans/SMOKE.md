@@ -932,17 +932,20 @@ titlebar traffic-light/toggle alignment measured at 0.0px delta. Full
   1. Quit the test app. Verify and place the Q8 files and marker using the
      [manual setup](../sidecar/local-polish/README.md#manual-beta-smoke-setup-no-download-source)
      and set `labs_local_polish_enabled` to `true`. Choose built-in Clean
-     Dictation, same language, Keep my words off and no own provider; use no saved
-     vocabulary or library rules in this profile. Use a throwaway document as
-     the confirmed paste target. Turn off auto-paste outside the insert checks.
+     Dictation, same language, Keep my words and Spoken Punctuation off, no own
+     provider, vocabulary or library rules. Use a throwaway document as the
+     confirmed paste target. Turn off auto-paste outside the insert checks.
   2. Warm with one short real take. Dictate a second short take with an audible
      filler. In this take's History detail, privately check that **Before polish**
      contains the filler and the document has the same words without it, inserted
      exactly once. Match `route=local outcome=ok … cold=false` by take time in
      this account's `voicetypr-YYYY-MM-DD.log` (macOS `~/Library/Logs/com.ideaplexa.voicetypr/`;
      Windows `%LOCALAPPDATA%\com.ideaplexa.voicetypr\logs\`). `ok` alone also
-     covers unchanged text. If STT already removed the filler or there is no
-     **Before polish** comparison, use a new take.
+     covers unchanged text. To verify the filler reached the model, check only
+     the matching take's `writing.applied_operations` kinds in the private
+     `transcriptions.json` next to `settings`: require `ai_cleanup` with none
+     of `transcript_cleanup`, `voice_command`, `replacement` or `snippet`.
+     If the filler or this comparison is missing, use a new take.
   3. Dictate a continuous, single-clause invented passage of over 60 words
      without pauses or spoken sentence ends. Require `route=local
      outcome=long_unpunctuated` for this take and one insert matching its local
@@ -955,9 +958,12 @@ titlebar traffic-light/toggle alignment measured at 0.0px delta. Full
      of its last model request; then check that it exits. Idle expiry before
      Quit, PID reuse or unclear ownership is inconclusive. Never stop by name.
 
-  On borrowed hardware, unmute only for these spoken takes; restore and verify
-  mute immediately after. Record only the build, platform and matched outcome
-  codes, not log files, screenshots of text or transcript content. Delete the
+  On borrowed hardware, note the original microphone state before the test.
+  Unmute only for the spoken takes and only if nobody else can be recorded.
+  If anyone enters or speaks nearby, cancel immediately. Restore the original
+  state and read it back on success or abort; if these gates cannot be met,
+  leave the row unchecked. Record only build, platform and matched outcome
+  codes, not logs, screenshots of text or transcript content. Delete the
   throwaway document and reset only the disposable profile.
 
 ## Release rule
