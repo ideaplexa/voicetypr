@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use tokio::sync::Mutex as AsyncMutex;
 
-use super::chunking;
+use super::{chunking, unknown_token};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Word {
@@ -282,7 +282,7 @@ impl<M: Model> Slot<M> {
                 if cancelled() {
                     return Err("Transcription cancelled".into());
                 }
-                let result = result?;
+                let result = unknown_token::without_unknown_tokens(result?);
                 if !result.text.is_empty() {
                     text.push(result.text);
                 }
@@ -373,6 +373,7 @@ impl<M: Model> Slot<M> {
                 }
                 let result = model
                     .transcribe_chunk_with_cancel(&window[chunk.start..chunk.end], &cancelled)?;
+                let result = unknown_token::without_unknown_tokens(result);
                 if cancelled() {
                     return Err("Transcription cancelled".into());
                 }
