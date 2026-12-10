@@ -14,11 +14,22 @@ param(
   [Parameter(Mandatory)][string]$Out
 )
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+Add-Type -AssemblyName System.Windows.Forms
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public static class Native {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  [StructLayout(LayoutKind.Sequential)] public struct GUITHREADINFO {
+    public int cbSize; public int flags; public IntPtr hwndActive; public IntPtr hwndFocus;
+    public IntPtr hwndCapture; public IntPtr hwndMenuOwner; public IntPtr hwndMoveSize; public IntPtr hwndCaret; public RECT rcCaret;
+  }
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+  [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info);
+  public static IntPtr FocusedWindow() {
+    var info = new GUITHREADINFO(); info.cbSize = Marshal.SizeOf(info);
+    return GetGUIThreadInfo(0, ref info) ? info.hwndFocus : IntPtr.Zero;
+  }
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
@@ -54,6 +65,7 @@ $hostScript = Join-Path $Out 'host.ps1'
 param([string]$Dir)
 Add-Type -AssemblyName System.Windows.Forms
 $boxes = @{}
+$handles = @{}
 function Win($name, $x, $y, $password) {
   $f = New-Object Windows.Forms.Form
   $f.Text = "PR327-$name"; $f.Width = 400; $f.Height = 110
@@ -65,15 +77,16 @@ function Win($name, $x, $y, $password) {
   $t.Add_MouseUp({ $this.SelectionStart = $this.TextLength })
   $f.Controls.Add($t); $f.Show()
   $boxes[$name] = $t
+  $handles[$name] = @{ form = $f.Handle.ToInt64(); edit = $t.Handle.ToInt64() }
 }
 Win 'A' 20 120 $false
 Win 'B' 520 120 $false
 Win 'P' 20 330 $true
-Set-Content -Path "$Dir\host-ready" -Value 'ready'
+$handles | ConvertTo-Json | Set-Content -Path "$Dir\host-ready"
 while ($true) {
   [Windows.Forms.Application]::DoEvents()
   Start-Sleep -Milliseconds 15
-  if (Test-Path "$Dir\make-a2") { Remove-Item "$Dir\make-a2"; Win 'A2' 20 120 $false; Set-Content "$Dir\a2-ready" 'ready' }
+  if (Test-Path "$Dir\make-a2") { Remove-Item "$Dir\make-a2"; Win 'A2' 20 120 $false; $handles | ConvertTo-Json | Set-Content "$Dir\a2-ready" }
   if (Test-Path "$Dir\dump") {
     Remove-Item "$Dir\dump"
     $state = @{}
@@ -102,34 +115,26 @@ function Host-State {
   Get-Content (Join-Path $Out 'state.json') -Raw | ConvertFrom-Json
 }
 
-$root = [System.Windows.Automation.AutomationElement]::RootElement
-function Window($name) {
-  $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, "PR327-$name")
-  $deadline = (Get-Date).AddSeconds(10)
-  while ($true) {
-    $w = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $cond)
-    if ($w) { return $w }
-    if ((Get-Date) -gt $deadline) { throw "Window PR327-$name not found" }
-    Start-Sleep -Milliseconds 100
-  }
+$script:handles = $null
+function Load-Handles($file) {
+  Start-Sleep -Milliseconds 200
+  $script:handles = Get-Content $file -Raw | ConvertFrom-Json
 }
-function Box($name) {
-  $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
-  (Window $name).FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
-}
-function Hwnd($name) { [IntPtr](Window $name).Current.NativeWindowHandle }
+function Edit($name) { [IntPtr][int64]$script:handles.$name.edit }
+function Hwnd($name) { [IntPtr][int64]$script:handles.$name.form }
 
 function Click($name) {
-  $r = (Box $name).Current.BoundingRectangle
-  [Native]::SetCursorPos([int]($r.Right - 8), [int]($r.Top + $r.Height / 2)) | Out-Null
+  $r = New-Object Native+RECT
+  if (-not [Native]::GetWindowRect((Edit $name), [ref]$r)) { throw "No rectangle for $name" }
+  [Native]::SetCursorPos($r.Right - 8, [int](($r.Top + $r.Bottom) / 2)) | Out-Null
   Start-Sleep -Milliseconds 50
   [Native]::mouse_event(0x2, 0, 0, 0, [UIntPtr]::Zero)
   [Native]::mouse_event(0x4, 0, 0, 0, [UIntPtr]::Zero)
   Start-Sleep -Milliseconds 300
 }
-function Focused-On($name) {
-  $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
-  $focused -and [System.Windows.Automation.Automation]::Compare($focused, (Box $name))
+function Focused-On($name) { [Native]::FocusedWindow() -eq (Edit $name) }
+function Where-Focus {
+  "foreground $([Native]::GetForegroundWindow()), focus $([Native]::FocusedWindow()); A $(Edit 'A'), B $(Edit 'B'), P $(Edit 'P')"
 }
 function Key-Combo([byte[]]$keys) {
   foreach ($k in $keys) { [Native]::keybd_event($k, 0, 0, [UIntPtr]::Zero) }
@@ -165,12 +170,15 @@ function Record($row, $verdict, $why, $run, $state) {
 
 $hostProc = Start-Process powershell -ArgumentList @('-NoProfile', '-STA', '-File', $hostScript, '-Dir', $Out) -PassThru
 Wait-File (Join-Path $Out 'host-ready') 30
+Load-Handles (Join-Path $Out 'host-ready')
 Start-Sleep -Milliseconds 800
+Write-Host "Session $((Get-Process -Id $PID).SessionId), interactive $([Environment]::UserInteractive), screen $([System.Windows.Forms.SystemInformation]::VirtualScreen)"
+
 try {
   # --- P1: return via SetFocus (or Alt), marker in A, focus back in B --------
   Click 'A'
-  if (-not (Focused-On 'A')) { throw 'Could not put focus in A: the desktop does not deliver clicks' }
-  $run = Probe 1 { Click 'B'; if (-not (Focused-On 'B')) { throw 'Could not put focus in B' } }
+  if (-not (Focused-On 'A')) { throw "Could not put focus in A: the desktop does not deliver clicks ($(Where-Focus))" }
+  $run = Probe 1 { Click 'B'; if (-not (Focused-On 'B')) { throw "Could not put focus in B ($(Where-Focus))" } }
   $s = Host-State
   $j = $run.json
   $inA = $s.A -like 'A-start|*VT-PROBE-1'; $bClean = $s.B -eq 'B-start|'
@@ -179,19 +187,19 @@ try {
   elseif ($j.route -in @('returned via setfocus', 'returned via alt') -and $j.read_back -and $j.pasted -eq 'posted' -and $j.focus_ended -eq 'given_back' -and $inA -and (Focused-On 'B')) { Record 'P1' 'PASS' "$($j.route), marker in A, focus back in B" $run $s }
   else { Record 'P1' 'FAIL' 'no confirmed return with the marker in A and focus back in B' $run $s }
 
-  # --- P2: A minimised after the capture; Alt fallback expected --------------
+  # --- P2: A minimised after the capture is held, never restored -----------
+  # The Alt + SetForegroundWindow route is left to hardware: on this runner
+  # UIA SetFocus brings a background window forward on its own (P1).
   Click 'A'
+  $aBefore = (Host-State).A
   $run = Probe 2 { [Native]::ShowWindow((Hwnd 'A'), 6) | Out-Null; Start-Sleep -Milliseconds 300; Click 'B' }
   $s = Host-State
   $j = $run.json
-  $inA = $s.A -like 'A-start|*VT-PROBE-2'; $bClean = $s.B -eq 'B-start|'
-  $aBefore = $s.A -like 'A-start|*VT-PROBE-1'
-  if (-not $bClean -or (-not $inA -and $j.pasted -eq 'posted')) { Record 'P2' 'FAIL' 'the marker landed outside A' $run $s }
+  $quiet = ($s.A -eq $aBefore) -and ($s.B -eq 'B-start|')
+  if (-not $quiet) { Record 'P2' 'FAIL' 'something landed in the minimised A or in B' $run $s }
   elseif (-not $run.clipboard_back) { Record 'P2' 'FAIL' 'the clipboard sentinel was not restored' $run $s }
-  elseif ($j.route -eq 'returned via alt' -and $inA) { Record 'P2' 'PASS' 'returned via alt, marker in A' $run $s }
-  elseif ($j.route -eq 'returned via setfocus' -and $inA) { Record 'P2' 'INCONCLUSIVE' 'SetFocus alone brought the minimised window back: Alt route never needed' $run $s }
-  elseif ($j.route -like 'held*' -and $j.pasted -eq 'none') { Record 'P2' 'INCONCLUSIVE' 'held, nothing pasted' $run $s }
-  else { Record 'P2' 'FAIL' 'unexpected outcome' $run $s }
+  elseif ($j.route -eq 'held not_in_front' -and $j.pasted -eq 'none' -and (Focused-On 'B')) { Record 'P2' 'PASS' 'minimised window held, nothing typed, focus stayed in B' $run $s }
+  else { Record 'P2' 'FAIL' 'a minimised window was not held' $run $s }
   [Native]::ShowWindow((Hwnd 'A'), 9) | Out-Null
   Start-Sleep -Milliseconds 300
 
@@ -214,6 +222,7 @@ try {
   } else {
     Set-Content (Join-Path $Out 'make-a2') 'x'
     Wait-File (Join-Path $Out 'a2-ready')
+    Load-Handles (Join-Path $Out 'a2-ready')
     Start-Sleep -Milliseconds 500
     $a2Hwnd = Hwnd 'A2'
     Click 'A2'

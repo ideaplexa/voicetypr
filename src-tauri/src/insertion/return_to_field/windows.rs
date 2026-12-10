@@ -16,7 +16,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_MENU,
 };
 use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindow, SetForegroundWindow};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, IsIconic, IsWindow, SetForegroundWindow,
+};
 
 /// UIA's own IPC limit for each call to another app (a hung app).
 const TIMEOUT_MS: u32 = 250;
@@ -89,18 +91,21 @@ pub(super) fn focused() -> Option<(Element, bool)> {
     }
 }
 
+/// The field has UIA focus and its window is the one keys go to. UIA reports
+/// focus inside a minimised or background window too, where a paste would not
+/// land: P2 on a Windows runner (10 Dec) read back a SetFocus into a minimised
+/// window, and only the check at the key kept the paste from going astray.
 pub(super) fn is_focused(element: &Element) -> Option<bool> {
     let _apartment = Apartment::enter()?;
     let automation = automation()?;
-    // SAFETY: UIA calls inside an MTA apartment.
+    // SAFETY: UIA calls inside an MTA apartment; GetForegroundWindow only reads.
     unsafe {
         let focused = automation.GetFocusedElement().ok()?;
-        Some(
-            automation
-                .CompareElements(&element.element, &focused)
-                .ok()?
-                .as_bool(),
-        )
+        let same = automation
+            .CompareElements(&element.element, &focused)
+            .ok()?
+            .as_bool();
+        Some(same && GetForegroundWindow().0 as isize == element.window)
     }
 }
 
@@ -174,19 +179,28 @@ fn alt(up: bool) -> INPUT {
 
 /// Focus the field (R2: UIA SetFocus), else bring its window forward with an
 /// Alt press around SetForegroundWindow and focus it again (R1b). Accepted
-/// only when the focused element reads back as this one; an elevated app
-/// refuses both and the take is held.
+/// only when the focused element reads back as this one in the window in
+/// front; an elevated app refuses both and the take is held. A minimised
+/// window is held, never restored, and the Alt press is skipped once the user
+/// has moved to another window meanwhile.
 pub(super) fn focus(element: &Element) -> Option<Via> {
     let _apartment = Apartment::enter()?;
     let window = HWND(element.window as *mut core::ffi::c_void);
-    // SAFETY: IsWindow only reads whether the handle names a live window.
-    if !unsafe { IsWindow(Some(window)) }.as_bool() {
+    // SAFETY: IsWindow and IsIconic only read the window's state.
+    if !unsafe { IsWindow(Some(window)) }.as_bool() || unsafe { IsIconic(window) }.as_bool() {
         return None;
     }
+    // SAFETY: GetForegroundWindow only reads.
+    let front = unsafe { GetForegroundWindow() };
     // SAFETY: UIA call inside an MTA apartment.
     let _ = unsafe { element.element.SetFocus() };
     if read_back(element, 3) {
         return Some(Via::SetFocus);
+    }
+    // SAFETY: as above.
+    let now = unsafe { GetForegroundWindow() };
+    if now != front && now != window {
+        return None;
     }
     let size = std::mem::size_of::<INPUT>() as i32;
     // SAFETY: valid INPUT values of the stated size; the window was checked.
