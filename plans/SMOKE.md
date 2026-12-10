@@ -918,6 +918,23 @@ titlebar traffic-light/toggle alignment measured at 0.0px delta. Full
       start failure, no "still being released" warning, and quitting after the
       last take exits cleanly.
 
+## Plan 084 — hidden Local Polish on signed beta 19 (NEEDS-SMOKE)
+
+- [ ] **084-S1** Packaged 2.1.0-beta.19, Apple Silicon macOS and Windows x64:
+      in an isolated test profile, quit the app, verify and place the Q8 model
+      and marker using the [manual setup](../sidecar/local-polish/README.md#manual-beta-smoke-setup-no-download-source),
+      then set `labs_local_polish_enabled` to `true`. Use an entitled profile
+      with built-in Clean Dictation, same language, Keep my words off and no own
+      provider. In a throwaway document, warm the helper with a short real take;
+      once ready, dictate one short take with a filler and confirm it is polished
+      and inserted once. Force fallback with an unpunctuated run over 60 words;
+      confirm the pre-Polish text is inserted once. Check the code-only counters
+      for `ok` and `long_unpunctuated`, record the exact build and platform, then
+      quit and confirm that the helper PID observed for this run exits. Never
+      capture transcript text in evidence. Protect and restore the clipboard,
+      then reset the isolated profile. On borrowed hardware, use a physical mic
+      only for the real-speech rows and restore mute afterwards.
+
 ## Release rule
 
 015 + 016 + 046 smoke are ship gates for the AI-polish release; 004/008 smoke
