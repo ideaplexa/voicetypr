@@ -5759,6 +5759,8 @@ pub(crate) async fn stop_take(
     let mut stop_integrity_failure = false;
     // Stop recording (lock only within this scope to stay Send)
     log::info!("🛑 Stopping recording...");
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    crate::whisper::eager_final::release_mark(task_generation);
     {
         let mut recorder = state
             .inner()

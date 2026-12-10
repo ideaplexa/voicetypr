@@ -25,6 +25,8 @@ pub(super) struct PreviewSettings {
     pub spans_shadow: bool,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub eager_final: bool,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub overlap_final: bool,
 }
 
 pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option<PreviewSettings> {
@@ -69,6 +71,8 @@ pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option
             spans_shadow: enabled(crate::transcription::spans_shadow::STORE_FLAG),
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             eager_final: enabled(crate::whisper::eager_final::STORE_FLAG),
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            overlap_final: enabled(crate::whisper::eager_final::OVERLAP_FLAG),
         }
     })
 }
@@ -208,7 +212,7 @@ pub(super) fn construct(
                     .then(|| {
                         crate::whisper::eager_final::sink_factory(
                             app,
-                            setup.preview.eager_final,
+                            (setup.preview.eager_final, setup.preview.overlap_final),
                             config,
                             setup.generation,
                             setup.path,

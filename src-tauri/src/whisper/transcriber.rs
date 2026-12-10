@@ -506,6 +506,39 @@ impl Transcriber {
         )
     }
 
+    /// The stock final's decode of normalised 16 kHz mono samples held in memory,
+    /// as if they had been written to and read back from the engine WAV.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) fn transcribe_canon<F>(
+        &self,
+        samples: &[i16],
+        language: Option<&str>,
+        initial_prompt: Option<&str>,
+        should_cancel: F,
+    ) -> Result<WhisperTranscriptionOutput, String>
+    where
+        F: Fn() -> bool + Clone + 'static,
+    {
+        let _model = self.eager_model.final_decode();
+        let started = Instant::now();
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        self.transcribe_samples(
+            samples,
+            spec,
+            language,
+            false,
+            initial_prompt,
+            None,
+            should_cancel,
+            (started, started),
+        )
+    }
+
     /// Decodes i16 samples in `spec`'s layout exactly as a WAV file's samples
     /// are decoded. The caller holds the final's model lease.
     #[allow(clippy::too_many_arguments)]

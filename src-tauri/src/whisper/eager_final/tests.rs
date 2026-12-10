@@ -21,6 +21,7 @@ fn output() -> Output {
         pieces: vec![native::Segment("fixture".into(), 0, 100)],
         samples: native::WINDOW + 1,
         tail: Duration::ZERO,
+        cut: None,
     }
 }
 
@@ -33,6 +34,7 @@ fn run_worker(samples: usize) -> (Result<Output, Reason>, u32) {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let worker = Worker {
+        mode: Mode::Eager,
         cancellation: CancellationToken::new(),
         generation: crate::commands::audio::begin_recording_generation(),
         raw: PathBuf::new(),
