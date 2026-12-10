@@ -19,6 +19,62 @@ pub(super) unsafe fn quantize8(values: &[f32], scale: f32, zp: i32, max: i32) ->
     out
 }
 
+/// The affine epilogue for one full tile row, bit-identical to the scalar f64 path.
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn epilogue(
+    dots: &[i32; TILE_N],
+    centered: bool,
+    za: i32,
+    affine: i32,
+    scale_a: f32,
+    zero_points: &[i32],
+    sums: &[i32],
+    scales: &[f32],
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+) -> bool {
+    let za = vdupq_n_s32(za);
+    let affine = vdupq_n_s32(affine);
+    let centre = vdupq_n_s32(if centered { 128 } else { 0 });
+    let scale_a = vdupq_n_f64(f64::from(scale_a));
+    let limit = vdupq_n_f32(f32::MAX);
+    let mut finite = vdupq_n_u32(u32::MAX);
+    for i in (0..TILE_N).step_by(4) {
+        let sum = vld1q_s32(sums.as_ptr().add(i));
+        let raw = vmlaq_s32(vld1q_s32(dots.as_ptr().add(i)), centre, sum);
+        let fixed = vmlaq_s32(
+            vmlsq_s32(raw, za, sum),
+            affine,
+            vld1q_s32(zero_points.as_ptr().add(i)),
+        );
+        let scale_w = vld1q_f32(scales.as_ptr().add(i));
+        let bias = bias.map_or(vdupq_n_f32(0.0), |b| vld1q_f32(b.as_ptr().add(i)));
+        let half = |fixed: int32x2_t, scale_w: float32x2_t, bias: float32x2_t| {
+            let x = vmulq_f64(
+                vmulq_f64(vcvtq_f64_s64(vmovl_s32(fixed)), scale_a),
+                vcvt_f64_f32(scale_w),
+            );
+            vcvt_f32_f64(vaddq_f64(x, vcvt_f64_f32(bias)))
+        };
+        let values = vcombine_f32(
+            half(
+                vget_low_s32(fixed),
+                vget_low_f32(scale_w),
+                vget_low_f32(bias),
+            ),
+            half(
+                vget_high_s32(fixed),
+                vget_high_f32(scale_w),
+                vget_high_f32(bias),
+            ),
+        );
+        finite = vandq_u32(finite, vcaleq_f32(values, limit));
+        vst1q_f32(out.as_mut_ptr().add(i), values);
+    }
+    vminvq_u32(finite) == u32::MAX
+}
+
 #[target_feature(enable = "neon,i8mm")]
 pub(super) unsafe fn i8mm(a: &[u32], w: &[i8], groups: usize, rows: usize) -> Tile {
     match rows {

@@ -689,6 +689,30 @@ pub(crate) fn linear_affine_widened(
                     }
                     continue;
                 }
+                #[cfg(target_arch = "aarch64")]
+                if nc == TILE_N && backend != Backend::Scalar {
+                    let output = &mut out[(row - rows.start) * w.n + ni..][..TILE_N];
+                    let b = bias.map(|b| &b[ni..ni + TILE_N]);
+                    let affine = w.k as i32 * za - a.sums[row];
+                    let finite = unsafe {
+                        arm::epilogue(
+                            dots,
+                            centered,
+                            za,
+                            affine,
+                            a.scales[row],
+                            &w.zero_points[ni..ni + TILE_N],
+                            &w.sums[ni..ni + TILE_N],
+                            &w.scales[ni..ni + TILE_N],
+                            b,
+                            output,
+                        )
+                    };
+                    if !finite {
+                        return Err(Error::NonFinite);
+                    }
+                    continue;
+                }
                 for (n, &raw) in dots.iter().take(nc).enumerate() {
                     let col = ni + n;
                     let zw = w.zero_points[col];
@@ -1083,6 +1107,8 @@ mod exact_probe {
         assert_eq!(serial[TILE_N].to_bits(), (-0.0_f32).to_bits());
         let backend = if uses_avx2(Backend::Avx2) {
             Backend::Avx2
+        } else if cfg!(target_arch = "aarch64") {
+            Backend::Neon
         } else {
             Backend::Scalar
         };
