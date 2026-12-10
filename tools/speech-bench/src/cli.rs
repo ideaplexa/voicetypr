@@ -11,7 +11,7 @@ use crate::{
     output::Rows,
     protocol::{self, Plan},
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use std::{process::ExitCode, time::Instant};
 
 /// Builds the own arm from the `--own-*` arguments and the shared thread count.
@@ -137,6 +137,14 @@ fn run(mut args: Args, factory: OwnFactory) -> Result<()> {
     } = factory(&mut own_args, threads)?;
     let own_load_ms = ms(started);
     own_args.finish()?;
+    if own_identity
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("parakeet-v3")
+        != ort_identity["model"]
+    {
+        return Err(ARGUMENTS);
+    }
     if own_workers != threads {
         return Err(WORKERS);
     }

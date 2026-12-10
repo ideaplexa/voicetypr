@@ -123,14 +123,18 @@ The harness accepts only the library for its own target:
 | linux x86-64 | `onnxruntime-linux-x64-1.28.0.tgz` `a3e1b79d…8d6407` | `libonnxruntime.so.1.28.0` `1461ef7c…4bab` |
 
 Full digests are in `src/ort_arm.rs` (`PINS`). The ONNX package is the app's V3
-int8 package (`MODEL_FILES`, same digests as `src-tauri/.../download.rs`).
+int8 package (`MODEL_FILES`, same digests as `src-tauri/.../download.rs`) or Parakeet
+Ultra's int8 package (`ULTRA_MODEL_FILES`); the header names which (`ort.model`), and a
+run whose own model is not the same model exits 3001. ORT text is scored with
+parakeet-rs's `<unk>` removed, as the app delivers it (voicetypr#368); the own
+runtime's unknown surface `⁇` is punctuation to the scorer.
 
 ## Own engines
 
 | Binary | `--own-engine` | Inputs | Notes |
 | --- | --- | --- | --- |
 | `speech-bench` (feature `product-w7`) | `compact-w7` | compact W7 file (`COMPACT_W7_SHA`) | Shipping x86 AVX2/FMA pilot; fails closed (3013) on ARM. |
-| `speech-bench` (feature `product-w8`) | `rowq8` | derived W8 bench pack (`ROWQ8_SHA256`), `--own-math reference\|fast` (required), `--own-backend auto\|scalar\|neon\|neon-dotprod\|neon-i8mm` | x86 builds run REFERENCE only. |
+| `speech-bench` (feature `product-w8`) | `rowq8` | derived W8 bench pack, V3 or Ultra (`ROWQ8_PACKS`; header `own.model`), `--own-math reference\|fast` (required), `--own-backend auto\|scalar\|neon\|neon-dotprod\|neon-i8mm` | x86 builds run REFERENCE only. |
 | `speech-bench-research-w8` | (n/a) | `--own-policy w8-affine-l17\|rowq8`, `--own-model` RowQ8 GGUF `c909799d…`, `--own-affine` table `29ce76f7…`, `--own-layer17` F32 GGUF `3cace5a1…`, `--own-math reference\|fast`, `--own-backend auto\|scalar\|neon-dotprod\|avx2` | Research runtime 0bbb75a, pre-seam baseline. |
 
 The research wrapper refuses to start if any `VT_*` variable is set (the

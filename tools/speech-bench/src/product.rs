@@ -76,6 +76,7 @@ fn compact_w7(args: &mut Args, threads: u32) -> Result<Own> {
     let pool = model.worker_pool_info();
     let identity = serde_json::json!({
         "engine": "product-compact-w7",
+        "model": "parakeet-v3",
         "crate": "tools/rust-speech-cpu",
         "model_sha256": COMPACT_W7_SHA,
         "model_bytes": COMPACT_W7_BYTES,
@@ -93,8 +94,16 @@ fn compact_w7(args: &mut Args, threads: u32) -> Result<Own> {
 }
 
 #[cfg(feature = "product-w8")]
+fn model_name(model: rust_speech_cpu::RowQ8Model) -> &'static str {
+    match model {
+        rust_speech_cpu::RowQ8Model::ParakeetV3 => "parakeet-v3",
+        rust_speech_cpu::RowQ8Model::ParakeetUltra => "parakeet-ultra",
+    }
+}
+
+#[cfg(feature = "product-w8")]
 fn rowq8(args: &mut Args, threads: u32) -> Result<Own> {
-    use rust_speech_cpu::{Backend, Error, Math, RowQ8Options, ROWQ8_BYTES, ROWQ8_SHA256};
+    use rust_speech_cpu::{Backend, Error, Math, RowQ8Options, ROWQ8_PACKS};
     let math_label = args.text("own-math")?;
     let math = match math_label.as_str() {
         "reference" => Math::Reference,
@@ -115,7 +124,14 @@ fn rowq8(args: &mut Args, threads: u32) -> Result<Own> {
     };
     let placement = args.choice("own-placement", &["performance", "neutral"], "performance")?;
     let path = args.path("own-model")?;
-    let bytes = pinned_read(&path, ROWQ8_BYTES as u64, ROWQ8_SHA256)?;
+    let pack = match file_sha256(&path) {
+        Ok((length, sha)) => ROWQ8_PACKS
+            .iter()
+            .find(|pack| pack.bytes as u64 == length && pack.sha256 == sha)
+            .ok_or(OWN_MODEL)?,
+        Err(_) => return Err(OWN_MODEL),
+    };
+    let bytes = pinned_read(&path, pack.bytes as u64, pack.sha256)?;
     let options = RowQ8Options {
         max_samples: 16_000 * 60,
         max_workers: threads,
@@ -128,12 +144,16 @@ fn rowq8(args: &mut Args, threads: u32) -> Result<Own> {
         _ => OWN_MODEL,
     })?;
     drop(bytes);
+    if model.rowq8_model() != Some(pack.model) {
+        return Err(OWN_MODEL);
+    }
     let pool = model.worker_pool_info();
     let identity = serde_json::json!({
         "engine": "product-rowq8",
         "crate": "tools/rust-speech-cpu feature arm-bench",
-        "pack_sha256": ROWQ8_SHA256,
-        "pack_bytes": ROWQ8_BYTES,
+        "model": model_name(pack.model),
+        "pack_sha256": pack.sha256,
+        "pack_bytes": pack.bytes,
         "math": math_label,
         "backend_requested": backend_label,
         "backend": format!("{:?}", model.backend()),

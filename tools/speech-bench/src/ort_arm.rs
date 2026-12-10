@@ -76,6 +76,32 @@ pub const MODEL_FILES: [(&str, u64, &str); 3] = [
     ),
 ];
 
+/// Parakeet Ultra's int8 package (VOIC-40 export of `moondream/parakeet-ultra@73175eb7`).
+pub const ULTRA_MODEL_FILES: [(&str, u64, &str); 3] = [
+    (
+        "encoder-model.int8.onnx",
+        894_357_844,
+        "99b3a2b1616e33638c2c42e80f4af14dad4d92e2966869d5d24012d928dacc1b",
+    ),
+    (
+        "decoder_joint-model.int8.onnx",
+        53_648_622,
+        "7115c12838436296aefc3f2126b4ba1f54f55a8fcf13c9f0637103a60455141c",
+    ),
+    (
+        "vocab.txt",
+        93_939,
+        "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+    ),
+];
+
+type ModelFiles = [(&'static str, u64, &'static str); 3];
+
+pub const MODEL_PACKAGES: [(&str, ModelFiles); 2] = [
+    ("parakeet-v3", MODEL_FILES),
+    ("parakeet-ultra", ULTRA_MODEL_FILES),
+];
+
 #[derive(Clone, Copy, Debug)]
 pub enum Spin {
     Default,
@@ -134,12 +160,19 @@ pub fn load(library: &Path, models: &Path, config: Config) -> Result<(OrtArm, Va
             return Err(ORT_MODEL);
         }
     }
-    for (name, length, sha) in MODEL_FILES {
-        let (len, digest) = file_sha256(&models.join(name)).map_err(|_| ORT_MODEL)?;
-        if len != length || digest != sha {
-            return Err(ORT_MODEL);
-        }
+    let mut found = Vec::with_capacity(MODEL_FILES.len());
+    for (name, _, _) in MODEL_FILES {
+        found.push(file_sha256(&models.join(name)).map_err(|_| ORT_MODEL)?);
     }
+    let (package_model, files) = MODEL_PACKAGES
+        .iter()
+        .find(|(_, files)| {
+            files
+                .iter()
+                .zip(&found)
+                .all(|((_, length, sha), (len, digest))| len == length && digest == sha)
+        })
+        .ok_or(ORT_MODEL)?;
     let (pin, committed) = init_library(library)?;
     if !committed {
         return Err(ORT_LIB);
@@ -181,8 +214,10 @@ pub fn load(library: &Path, models: &Path, config: Config) -> Result<(OrtArm, Va
         "inter_threads": 1,
         "intra_spinning": match spin { Spin::Default => "ort-default", Spin::On => "on", Spin::Off => "off" },
         "dynamic_block_base": dynamic_block_base,
-        "package": MODEL_FILES.iter().map(|(_, l, s)| json!({"bytes": l, "sha256": s})).collect::<Vec<_>>(),
+        "model": package_model,
+        "package": files.iter().map(|(_, l, s)| json!({"bytes": l, "sha256": s})).collect::<Vec<_>>(),
         "timestamps": "words",
+        "scored_text": "unknown token removed as the app does (voicetypr#368)",
     });
     Ok((OrtArm { model }, identity))
 }
@@ -205,9 +240,31 @@ impl Engine for OrtArm {
             strict.extend_from_slice(&token.end.to_bits().to_le_bytes());
         }
         Ok(ChunkOutput {
-            text: result.text,
+            text: without_unknown(&result.text),
             strict,
             stage_ns: [0; 3],
         })
+    }
+}
+
+/// parakeet-rs keeps the unknown-token id in its text as `<unk>`; the app removes it
+/// before delivery (voicetypr#368), so the scored text is what the user would get.
+fn without_unknown(text: &str) -> String {
+    text.replace("<unk>", "")
+        .split(' ')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::without_unknown;
+
+    #[test]
+    fn scored_ort_text_drops_unknown_token_like_the_app() {
+        assert_eq!(without_unknown("a <unk>b c<unk>"), "a b c");
+        assert_eq!(without_unknown("<unk> word"), "word");
+        assert_eq!(without_unknown("unk words"), "unk words");
     }
 }
