@@ -99,3 +99,10 @@ jobs:
           path: ${{ runner.temp }}/pair-binary-receipt.txt
           if-no-files-found: error
           retention-days: 7
+      - if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm64-pair-binary-macos
+          path: tools/speech-bench/target/release/speech-bench
+          if-no-files-found: error
+          retention-days: 7
