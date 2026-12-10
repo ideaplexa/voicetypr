@@ -68,6 +68,7 @@ pub struct Model {
     pool: Pool,
     #[cfg(feature = "arm-bench")]
     w8_backend: Option<matmul::Backend>,
+    f32_tier: matmul::F32Tier,
 }
 
 const BACKEND: matmul::Backend = matmul::Backend::Avx2;
@@ -180,6 +181,7 @@ impl Model {
             pool,
             #[cfg(feature = "arm-bench")]
             w8_backend: None,
+            f32_tier: matmul::F32Tier::Neon,
         })
     }
 
@@ -189,6 +191,7 @@ impl Model {
         max_samples: usize,
         max_workers: u32,
         backend: matmul::Backend,
+        f32_tier: matmul::F32Tier,
         neutral_placement: bool,
     ) -> Result<(Self, crate::weights::compact::RowQ8Model), Error> {
         let (weights, source) =
@@ -205,6 +208,7 @@ impl Model {
                 Pool::new(max_workers)?
             },
             w8_backend: Some(backend),
+            f32_tier,
         };
         Ok((model, source))
     }
@@ -236,6 +240,10 @@ impl Model {
             return true;
         }
         false
+    }
+
+    pub(crate) fn f32_tier(&self) -> matmul::F32Tier {
+        self.f32_tier
     }
 
     fn backend(&self) -> matmul::Backend {
@@ -308,6 +316,7 @@ impl Model {
                     bias,
                     &mut output,
                     self.backend(),
+                    self.f32_tier(),
                 )?
             }
             TensorData::F32(weights) => matmul::linear_f32_weights(
@@ -487,6 +496,7 @@ impl Model {
                         Some(bias),
                         &mut out,
                         self.backend(),
+                        self.f32_tier(),
                     )
                     .map(|()| out)
                 };
@@ -1150,9 +1160,48 @@ mod tests {
                     matmul::linear_f32_weights(&x, m, &w, n, k, None, &mut y, backend).unwrap()
                 });
                 let fast = median_ms(&mut || {
-                    matmul::fast::linear(&x, m, &w, n, k, None, &mut y, backend).unwrap()
+                    matmul::fast::linear(
+                        &x,
+                        m,
+                        &w,
+                        n,
+                        k,
+                        None,
+                        &mut y,
+                        backend,
+                        matmul::F32Tier::Neon,
+                    )
+                    .unwrap()
                 });
                 report(op, reference, fast);
+            }
+            if matmul::F32Tier::sme2_supported() {
+                for (op, m, n, k) in [
+                    ("pointwise_conv1", frames, 2048, WIDTH),
+                    ("pointwise_conv2", frames, WIDTH, WIDTH),
+                    ("ffn_linear1", frames, 4096, WIDTH),
+                    ("ffn_linear2", frames, WIDTH, 4096),
+                    ("pre_encode_out", frames, WIDTH, 4096),
+                    ("subsample_conv6", 16 * frames, 256, 256),
+                ] {
+                    let x = fill(m * k, 3);
+                    let w = matmul::F32Weights::new(fill(n * k, 5)).unwrap();
+                    let mut y = vec![0.0; m * n];
+                    let mut time = |tier| {
+                        median_ms(&mut || {
+                            matmul::fast::linear(&x, m, &w, n, k, None, &mut y, backend, tier)
+                                .unwrap()
+                        })
+                    };
+                    let neon = time(matmul::F32Tier::Neon);
+                    let sme = time(matmul::F32Tier::Sme2);
+                    let gmac = (m * n * k) as f64 / 1e9;
+                    println!(
+                        "arm_sme_op op={op} m={m} n={n} k={k} workers=1 neon_ms={neon:.3} sme2_ms={sme:.3} neon_gmacs={:.1} sme2_gmacs={:.1}",
+                        gmac / neon * 1e3,
+                        gmac / sme * 1e3
+                    );
+                }
             }
             let [q, k, v] = [7, 11, 13].map(|seed| fill(frames * WIDTH, seed));
             let p = fill((2 * frames - 1) * WIDTH, 17);

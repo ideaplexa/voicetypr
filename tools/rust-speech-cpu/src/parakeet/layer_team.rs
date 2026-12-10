@@ -14,7 +14,6 @@ use rayon::prelude::*;
 use std::{cell::RefCell, mem::size_of};
 
 const AFFINE_TILE: usize = matmul::affine::TILE_M;
-const GEMM_TILE: usize = matmul::fast::TILE_M;
 const QUERY_TILE: usize = super::fast_attention::QUERY_TILE;
 const LINE_FLOATS: usize = 16;
 const MAX_SCRATCH_BUFFERS: usize = 12;
@@ -204,13 +203,24 @@ impl Model {
             .ok_or(matmul::Error::Shape)?;
         let n = 256;
         let k = shape.channels;
-        matmul::fast::prepare(weight, n, k)?;
+        let tier = self.f32_tier();
+        matmul::fast::prepare(weight, n, k, tier)?;
         let mut output = Aligned::new(rows * n);
-        let block = row_block(rows, 6);
+        let block = row_block(rows, matmul::fast::rows_per_call(tier));
         x.par_chunks(block * k)
             .zip(output.as_mut().par_chunks_mut(block * n))
             .try_for_each(|(x, y)| {
-                matmul::fast::linear(x, x.len() / k, weight, n, k, Some(bias), y, self.backend())
+                matmul::fast::linear(
+                    x,
+                    x.len() / k,
+                    weight,
+                    n,
+                    k,
+                    Some(bias),
+                    y,
+                    self.backend(),
+                    tier,
+                )
             })?;
         Ok(output.into_vec())
     }
@@ -460,13 +470,14 @@ impl Team<'_> {
         }
         match &tensor.data {
             TensorData::F32(weights) => {
-                matmul::fast::prepare(weights, n, k)?;
-                let block = GEMM_TILE;
+                let tier = self.model.f32_tier();
+                matmul::fast::prepare(weights, n, k, tier)?;
+                let block = matmul::fast::rows_per_call(tier);
                 input
                     .par_chunks(block * k)
                     .zip(output.as_mut().par_chunks_mut(block * n))
                     .try_for_each(|(x, y)| {
-                        matmul::fast::linear(x, x.len() / k, weights, n, k, None, y, backend)
+                        matmul::fast::linear(x, x.len() / k, weights, n, k, None, y, backend, tier)
                     })?;
             }
             TensorData::RowQ8(weights) => {

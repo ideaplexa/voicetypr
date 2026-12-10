@@ -17,6 +17,9 @@ prost = "=0.14.3"
 libm = { version = "=0.2.16", default-features = false }
 rayon = "=1.12.0"
 
+[build-dependencies]
+cc = "1.4"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 

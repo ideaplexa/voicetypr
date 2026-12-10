@@ -62,6 +62,22 @@ jobs:
           path: ${{ runner.temp }}/kernel-receipt.txt
           if-no-files-found: error
           retention-days: 7
+      - name: Keep the macOS kernel test binary for Apple SME2 hosts
+        if: runner.os == 'macOS'
+        shell: pwsh
+        run: |
+          $built = cargo test --locked --release --lib --features arm-bench --no-run --message-format=json |
+            ForEach-Object { $_ | ConvertFrom-Json -ErrorAction SilentlyContinue } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.target.name -eq 'rust_speech_cpu' }
+          if ($LASTEXITCODE -ne 0 -or !$built) { throw 'Kernel test binary build failed' }
+          Copy-Item $built[-1].executable (Join-Path $env:RUNNER_TEMP 'rust-speech-cpu-kernel-tests')
+      - if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm64-kernel-tests-macos
+          path: ${{ runner.temp }}/rust-speech-cpu-kernel-tests
+          if-no-files-found: error
+          retention-days: 7
 
   pair-build:
     strategy:
