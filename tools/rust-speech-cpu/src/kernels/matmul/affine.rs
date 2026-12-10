@@ -471,6 +471,80 @@ pub(crate) fn linear_affine_widened(
     out: &mut [f32],
     backend: Backend,
 ) -> Result<(), Error> {
+    linear_affine(a, w, rows, bias, out, backend, K4Dot::active())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum K4Dot {
+    Avx2,
+    AvxVnni,
+    Avx512VnniVl,
+}
+
+static K4_DOT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+impl K4Dot {
+    const ALL: [Self; 3] = [Self::Avx2, Self::AvxVnni, Self::Avx512VnniVl];
+
+    pub(crate) fn supported(self) -> bool {
+        #[cfg(target_arch = "x86_64")]
+        {
+            let avx2 = std::is_x86_feature_detected!("avx2");
+            match self {
+                Self::Avx2 => avx2,
+                Self::AvxVnni => avx2 && std::is_x86_feature_detected!("avxvnni"),
+                Self::Avx512VnniVl => {
+                    avx2 && std::is_x86_feature_detected!("avx512f")
+                        && std::is_x86_feature_detected!("avx512vl")
+                        && std::is_x86_feature_detected!("avx512vnni")
+                }
+            }
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            let _ = self;
+            false
+        }
+    }
+
+    fn detect() -> Self {
+        [Self::Avx512VnniVl, Self::AvxVnni]
+            .into_iter()
+            .find(|tier| tier.supported())
+            .unwrap_or(Self::Avx2)
+    }
+
+    pub(crate) fn active() -> Self {
+        use std::sync::atomic::Ordering::Relaxed;
+        match K4_DOT.load(Relaxed) {
+            0 => {
+                let tier = Self::detect();
+                let _ = K4_DOT.compare_exchange(0, tier as u8 + 1, Relaxed, Relaxed);
+                Self::ALL[usize::from(K4_DOT.load(Relaxed) - 1)]
+            }
+            stored => Self::ALL[usize::from(stored - 1)],
+        }
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    pub(crate) fn force(self) -> Result<(), Error> {
+        if !self.supported() {
+            return Err(Error::UnsupportedBackend);
+        }
+        K4_DOT.store(self as u8 + 1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+fn linear_affine(
+    a: &AffineActivations,
+    w: &AffineWeights,
+    rows: std::ops::Range<usize>,
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+    backend: Backend,
+    k4_dot: K4Dot,
+) -> Result<(), Error> {
     if a.k != w.k
         || a.k4 != w.k4
         || (w.k4 && w.midpoint != 64 && a.max_code != 127)
@@ -486,7 +560,7 @@ pub(crate) fn linear_affine_widened(
     #[cfg(target_arch = "x86_64")]
     let use_avx2 = uses_avx2(backend);
     #[cfg(not(target_arch = "x86_64"))]
-    let _ = backend;
+    let _ = (backend, k4_dot);
     if w.k4 && !uses_avx2(backend) {
         return Err(Error::UnsupportedBackend);
     }
@@ -500,7 +574,7 @@ pub(crate) fn linear_affine_widened(
             let activations = &a.pairs[mi * groups..(mi + mc) * groups];
             #[cfg(target_arch = "x86_64")]
             let dots = if w.k4 {
-                unsafe { x86_tile_k4(activations, weights, groups, mc) }
+                unsafe { k4_dot.tile(activations, weights, groups, mc) }
             } else if use_avx2 {
                 unsafe { x86_tile(activations, weights, w.pairs, mc) }
             } else {
@@ -537,6 +611,25 @@ pub(crate) fn linear_affine_widened(
         }
     }
     Ok(())
+}
+
+#[cfg(target_arch = "x86_64")]
+impl K4Dot {
+    unsafe fn tile(
+        self,
+        a: &[u32],
+        w: &[i8],
+        groups: usize,
+        rows: usize,
+    ) -> [[i32; TILE_N]; TILE_M] {
+        let mut out = [[0; TILE_N]; TILE_M];
+        match self {
+            Self::Avx2 => return x86_tile_k4(a, w, groups, rows),
+            Self::AvxVnni => avx_vnni_k4(a, w, groups, rows, &mut out),
+            Self::Avx512VnniVl => avx512_vnni_vl_k4(a, w, groups, rows, &mut out),
+        }
+        out
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -683,9 +776,219 @@ unsafe fn x86_rows_k4<const M: usize>(
     out
 }
 
+#[cfg(target_arch = "x86_64")]
+macro_rules! vnni_k4_tile {
+    ($tile:ident, $rows:ident, $features:literal, $dot:ident) => {
+        #[target_feature(enable = $features)]
+        unsafe fn $tile(
+            a: &[u32],
+            w: &[i8],
+            groups: usize,
+            rows: usize,
+            out: &mut [[i32; TILE_N]; TILE_M],
+        ) {
+            match rows {
+                1 => $rows::<1>(a, w, groups, out),
+                2 => $rows::<2>(a, w, groups, out),
+                3 => $rows::<3>(a, w, groups, out),
+                4 => $rows::<4>(a, w, groups, out),
+                5 => $rows::<5>(a, w, groups, out),
+                6 => $rows::<6>(a, w, groups, out),
+                _ => unreachable!(),
+            }
+        }
+
+        #[target_feature(enable = $features)]
+        unsafe fn $rows<const M: usize>(
+            a: &[u32],
+            w: &[i8],
+            groups: usize,
+            out: &mut [[i32; TILE_N]; TILE_M],
+        ) {
+            use std::arch::x86_64::*;
+
+            let z = _mm256_setzero_si256();
+            let mut acc = [[z; 2]; M];
+            for k in 0..groups {
+                let panel = w.as_ptr().add(k * TILE_N * 4);
+                let lo = _mm256_loadu_si256(panel.cast());
+                let hi = _mm256_loadu_si256(panel.add(32).cast());
+                for (m, dst) in acc.iter_mut().enumerate() {
+                    let bytes = _mm256_set1_epi32(*a.get_unchecked(k * M + m) as i32);
+                    dst[0] = $dot(dst[0], bytes, lo);
+                    dst[1] = $dot(dst[1], bytes, hi);
+                }
+            }
+            for (dst, acc) in out.iter_mut().zip(acc) {
+                _mm256_storeu_si256(dst.as_mut_ptr().cast(), acc[0]);
+                _mm256_storeu_si256(dst.as_mut_ptr().add(8).cast(), acc[1]);
+            }
+        }
+    };
+}
+
+#[cfg(target_arch = "x86_64")]
+vnni_k4_tile!(
+    avx_vnni_k4,
+    avx_vnni_rows,
+    "avx2,avxvnni",
+    _mm256_dpbusd_avx_epi32
+);
+#[cfg(target_arch = "x86_64")]
+vnni_k4_tile!(
+    avx512_vnni_vl_k4,
+    avx512_vnni_vl_rows,
+    "avx2,avx512f,avx512vl,avx512vnni",
+    _mm256_dpbusd_epi32
+);
+
 #[cfg(test)]
 mod exact_probe {
     use super::*;
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn vnni_k4_bitwise_matches_avx2_and_i64_oracle() {
+        if !K4Dot::Avx2.supported() {
+            return;
+        }
+        let tiers: Vec<_> = K4Dot::ALL.into_iter().filter(|t| t.supported()).collect();
+        for (midpoint, max_code) in [(64u8, 255), (128, 127)] {
+            let high = midpoint | (midpoint - 1);
+            for m in [1, 2, 3, 4, 5, 6, 7, 13, 24] {
+                for k in [4, 8, 12, 64, 1024, 4096] {
+                    for n in [1, 15, 16, 17, 64] {
+                        let weights: Vec<u8> = (0..n * k)
+                            .map(|i| match (i / 4 + i / k) % 6 {
+                                0 => 0,
+                                1 => high,
+                                2 => midpoint,
+                                3 => [0, high][i % 2],
+                                4 => high - 1,
+                                _ => (i as u8 ^ (i / k) as u8) & high,
+                            })
+                            .collect();
+                        let codes: Vec<i32> = (0..m * k)
+                            .map(|i| match (i / 4 + i / k) % 6 {
+                                0 => max_code,
+                                1 => 0,
+                                2 => [0, max_code][i % 2],
+                                3 => max_code - 1,
+                                4 => 1,
+                                _ => (i as i32 * 7 + (i / k) as i32) & max_code,
+                            })
+                            .collect();
+                        let source: Vec<f32> = codes.iter().map(|&c| c as f32).collect();
+                        let scales: Vec<f32> =
+                            (0..n).map(|i| [1.0e-39, 0.017, 3.0e4][i % 3]).collect();
+                        let zero_points: Vec<u8> = (0..n).map(|i| (13 * i) as u8 & high).collect();
+                        let w = AffineWeights::pack_range(
+                            &weights,
+                            &scales,
+                            &zero_points,
+                            k,
+                            midpoint,
+                            true,
+                        )
+                        .unwrap();
+                        let a = unsafe { pack_x86(&source, m, k, Some((1.0, 0)), max_code, true) }
+                            .unwrap();
+                        for (row, sum) in a.sums.iter().enumerate() {
+                            assert_eq!(*sum, codes[row * k..][..k].iter().sum::<i32>());
+                        }
+                        let groups = k / 4;
+                        for tier in &tiers {
+                            for ni in (0..n).step_by(TILE_N) {
+                                let panel = &w.packed[ni * w.pairs * 2..][..w.pairs * TILE_N * 2];
+                                for mi in (0..m).step_by(TILE_M) {
+                                    let mc = (m - mi).min(TILE_M);
+                                    let dots = unsafe {
+                                        tier.tile(
+                                            &a.pairs[mi * groups..(mi + mc) * groups],
+                                            panel,
+                                            groups,
+                                            mc,
+                                        )
+                                    };
+                                    for (r, row) in dots.iter().take(mc).enumerate() {
+                                        for (c, &dot) in
+                                            row.iter().take((n - ni).min(TILE_N)).enumerate()
+                                        {
+                                            let oracle: i64 = (0..k)
+                                                .map(|x| {
+                                                    i64::from(codes[(mi + r) * k + x])
+                                                        * (i64::from(weights[(ni + c) * k + x])
+                                                            - i64::from(midpoint))
+                                                })
+                                                .sum();
+                                            assert_eq!(
+                                                i64::from(dot),
+                                                oracle,
+                                                "{tier:?} m{m} k{k} n{n}"
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let bias: Vec<f32> = (0..n).map(|i| [0.084, -3.5e3, 0.0][i % 3]).collect();
+                        let mut base = vec![0.0; m * n];
+                        linear_affine(
+                            &a,
+                            &w,
+                            0..m,
+                            Some(&bias),
+                            &mut base,
+                            Backend::Avx2,
+                            K4Dot::Avx2,
+                        )
+                        .unwrap();
+                        for tier in &tiers {
+                            let mut test = vec![f32::NAN; m * n];
+                            linear_affine(
+                                &a,
+                                &w,
+                                0..m,
+                                Some(&bias),
+                                &mut test,
+                                Backend::Avx2,
+                                *tier,
+                            )
+                            .unwrap();
+                            assert!(
+                                base.iter()
+                                    .zip(&test)
+                                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                                "{tier:?} m{m} k{k} n{n}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn avx2_only_host_resolves_without_sigill() {
+        let expected = [K4Dot::Avx512VnniVl, K4Dot::AvxVnni]
+            .into_iter()
+            .find(|tier| tier.supported())
+            .unwrap_or(K4Dot::Avx2);
+        assert_eq!(K4Dot::active(), expected);
+        #[cfg(target_arch = "x86_64")]
+        if K4Dot::Avx2.supported()
+            && !K4Dot::AvxVnni.supported()
+            && !K4Dot::Avx512VnniVl.supported()
+        {
+            assert_eq!(K4Dot::active(), K4Dot::Avx2);
+        }
+        #[cfg(feature = "test-fixtures")]
+        for tier in K4Dot::ALL {
+            if !tier.supported() {
+                assert_eq!(tier.force(), Err(Error::UnsupportedBackend));
+            }
+        }
+    }
 
     #[test]
     fn reduced_range_k4_matches_widened_across_saturation_bounds_and_tails() {
