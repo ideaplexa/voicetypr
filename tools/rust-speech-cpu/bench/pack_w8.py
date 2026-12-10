@@ -1,4 +1,4 @@
-"""Build the W8 benchmark-only package from three verified VOIC-41 fixtures."""
+"""Build the W8 benchmark-only package from one pinned set of three verified fixtures."""
 
 import argparse
 import hashlib
@@ -8,11 +8,18 @@ import struct
 from contextlib import ExitStack
 from pathlib import Path
 
-INPUTS = (
-    (2_509_144_992, "3cace5a1c52bbe7316f0ebdc5bdd91261d6f42970a55dc618198d8ea2866269d"),
-    (906_320_672, "c909799d578c3840bf2ec160bde26641a658d912e80ece2f85d6bb25b8b7dd93"),
-    (536_695_320, "29ce76f768e567b9aaba818feb106cba78c19785e4ec998e72448bc72e998f00"),
-)
+INPUTS = {
+    "parakeet-v3": (
+        (2_509_144_992, "3cace5a1c52bbe7316f0ebdc5bdd91261d6f42970a55dc618198d8ea2866269d"),
+        (906_320_672, "c909799d578c3840bf2ec160bde26641a658d912e80ece2f85d6bb25b8b7dd93"),
+        (536_695_320, "29ce76f768e567b9aaba818feb106cba78c19785e4ec998e72448bc72e998f00"),
+    ),
+    "parakeet-ultra": (
+        (2_509_145_056, "86a5378872d14aef4224d1f79b53eddff311e0e6bb97003aee6375b9087c6250"),
+        (906_320_736, "f975f0b1f745f8dba6281dda5d2be1616dea09d98e7b43b7bf205cc3a211be0f"),
+        (536_695_320, "b5492c98e7342e6682432e07691568c5c6b1abb0e0d15bd587d191001292169f"),
+    ),
+}
 METADATA = (
     "converter.sha256", "model_config.yaml", "precision.txt", "source.txt", "tokenizer.model",
     "tokenizer.vocab", "vocab.txt",
@@ -138,10 +145,10 @@ def write_affine(out, table):
         write_file_region(out, table, start, size)
 
 
-def pack(paths, output):
+def pack(model, paths, output):
     with ExitStack() as stack:
         inputs = []
-        for path, (size, digest) in zip(paths, INPUTS, strict=True):
+        for path, (size, digest) in zip(paths, INPUTS[model], strict=True):
             source = stack.enter_context(path.open("rb"))
             if path.stat().st_size != size or hashlib.file_digest(source, "sha256").hexdigest() != digest:
                 raise ValueError("input identity")
@@ -168,11 +175,12 @@ def pack(paths, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", choices=sorted(INPUTS), default="parakeet-v3")
     for name in ("original", "rowq8", "affine", "output"):
         parser.add_argument(name, type=Path)
     args = parser.parse_args()
     try:
-        pack((args.original, args.rowq8, args.affine), args.output)
+        pack(args.model, (args.original, args.rowq8, args.affine), args.output)
     except (OSError, ValueError, KeyError, struct.error):
         parser.exit(2, "W8 package generation failed\n")
 

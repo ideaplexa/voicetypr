@@ -1,3 +1,5 @@
+#[cfg(feature = "arm-bench")]
+use crate::RowQ8Model;
 use crate::{parakeet, text::Tokenizer, WordSpan, WorkerPoolInfo};
 use std::time::Instant;
 
@@ -139,6 +141,8 @@ pub struct Model {
     tokenizer: Tokenizer,
     #[cfg(feature = "arm-bench")]
     backend: Backend,
+    #[cfg(feature = "arm-bench")]
+    rowq8_model: Option<RowQ8Model>,
 }
 
 impl Model {
@@ -178,6 +182,8 @@ impl Model {
             tokenizer,
             #[cfg(feature = "arm-bench")]
             backend: Backend::Avx2,
+            #[cfg(feature = "arm-bench")]
+            rowq8_model: None,
         })
     }
 
@@ -211,7 +217,7 @@ impl Model {
             }
             _ => return Err(Error::Backend),
         };
-        let graph = parakeet::Model::load_rowq8(
+        let (graph, rowq8_model) = parakeet::Model::load_rowq8(
             bytes,
             options.max_samples as usize,
             options.max_workers,
@@ -224,7 +230,13 @@ impl Model {
             graph,
             tokenizer,
             backend,
+            rowq8_model: Some(rowq8_model),
         })
+    }
+
+    #[cfg(feature = "arm-bench")]
+    pub fn rowq8_model(&self) -> Option<RowQ8Model> {
+        self.rowq8_model
     }
 
     pub fn backend(&self) -> Backend {
