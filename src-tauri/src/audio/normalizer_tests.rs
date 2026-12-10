@@ -675,19 +675,20 @@ fn normaliser_same_audio_same_bytes() {
     let _ = fs::remove_file(&input);
     let _ = fs::remove_file(&other);
 
-    // The seed is the take's own first second: equal for the same samples and for
-    // any prefix that keeps that second, different for other audio or a shorter cut.
+    // The seed is the take's own first output second: equal for the same samples
+    // and for any cut that keeps that second, different for other audio or a
+    // shorter cut.
     use super::normalizer::dither_seed;
-    let take: Vec<f32> = (0..48_000 * 2 * 3)
+    let take: Vec<f32> = (0..16_000 * 3)
         .map(|i| ((i as f32 * 0.37).sin() * 0.2 * 32767.0).round() / 32767.0)
         .collect();
-    let seed = dither_seed(&take, 48_000, 2);
-    assert_eq!(seed, dither_seed(&take, 48_000, 2));
-    assert_eq!(seed, dither_seed(&take[..48_000 * 2 * 3 / 2], 48_000, 2));
-    assert_ne!(seed, dither_seed(&take[..48_000], 48_000, 2));
+    let seed = dither_seed(&take);
+    assert_eq!(seed, dither_seed(&take));
+    assert_eq!(seed, dither_seed(&take[..24_000]));
+    assert_ne!(seed, dither_seed(&take[..8_000]));
     let mut other_take = take.clone();
     other_take[1] += 1.0 / 32767.0;
-    assert_ne!(seed, dither_seed(&other_take, 48_000, 2));
+    assert_ne!(seed, dither_seed(&other_take));
 }
 
 #[test]
