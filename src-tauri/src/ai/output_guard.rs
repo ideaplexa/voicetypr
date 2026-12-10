@@ -1,6 +1,25 @@
 //! Content-only safety check. Reasons never contain input or provider output.
 use std::collections::BTreeSet;
 
+#[path = "clean_contract.rs"]
+mod clean_contract;
+
+pub(crate) fn check_clean_dictation(input: &str, output: &str) -> Result<(), OutputGuardReason> {
+    if input == output {
+        return Ok(());
+    }
+    if output.chars().count() > input.chars().count().saturating_mul(2).saturating_add(24) {
+        return Err(OutputGuardReason::Answered);
+    }
+    if clean_contract::preserves_words(input, output, language_of(input, &language_scores(input))) {
+        structure_changed(input, output, Author::BuiltIn).map_or(Ok(()), Err)
+    } else {
+        Err(check(input, output, Author::BuiltIn)
+            .err()
+            .unwrap_or(OutputGuardReason::ChangedContent))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum OutputGuardReason {
     #[error("meta_reply")]
