@@ -7,7 +7,7 @@ set -euo pipefail
 args=("$@")
 signing=0
 for a in "${args[@]}"; do
-  case "$a" in --sign | --sign=* | -[!-]*s*) signing=1 ;; esac
+  case "$a" in -s | --sign | --sign=* | -[!-]*s*) signing=1 ;; esac
 done
 if [ "$signing" = 1 ] && [[ "${args[${#args[@]}-1]}" == */Contents/MacOS/local-polish-sidecar ]]; then
   : "${LOCAL_POLISH_ENTITLEMENTS:?LOCAL_POLISH_ENTITLEMENTS must name the helper entitlements file}"
