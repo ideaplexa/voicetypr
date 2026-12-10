@@ -1063,6 +1063,81 @@ mod tests {
     }
 
     #[test]
+    fn blocked_convolutions_match_scalar_bits() {
+        let bits = |v: Vec<f32>| v.into_iter().map(f32::to_bits).collect::<Vec<_>>();
+        let strided = Conv2d {
+            kernel: [3, 3],
+            stride: [2, 2],
+            padding: [[1, 1], [1, 1]],
+        };
+        for channels in [64, 256, 1024] {
+            for time in [1, 2, 7] {
+                let shape = Shape2d {
+                    time,
+                    frequency: 5,
+                    channels: 1,
+                };
+                let input: Vec<_> = data(shape.elements().unwrap() + 7)[7..].to_vec();
+                let weights: Vec<_> = data(9 * channels).iter().map(|v| v * 0.37).collect();
+                let bias = data(channels + 3)[3..].to_vec();
+                for bias in [None, Some(bias.as_slice())] {
+                    assert_eq!(
+                        bits(conv2d(&input, shape, &weights, bias, channels, strided).unwrap()),
+                        bits(
+                            conv2d_scalar(&input, shape, &weights, bias, channels, strided)
+                                .unwrap()
+                        ),
+                        "conv channels {channels} time {time}"
+                    );
+                }
+                let shape = Shape2d {
+                    time,
+                    frequency: 5,
+                    channels,
+                };
+                let input: Vec<_> = data(shape.elements().unwrap() + 5)[5..]
+                    .iter()
+                    .map(|v| v * 1.7)
+                    .collect();
+                for bias in [None, Some(bias.as_slice())] {
+                    assert_eq!(
+                        bits(depthwise_conv2d(&input, shape, &weights, bias, strided).unwrap()),
+                        bits(
+                            depthwise_conv2d_scalar(&input, shape, &weights, bias, strided)
+                                .unwrap()
+                        ),
+                        "depthwise channels {channels} time {time}"
+                    );
+                }
+            }
+            let cfg = Conv1d {
+                kernel: 9,
+                stride: 1,
+                padding: [4, 4],
+            };
+            let input: Vec<_> = data(11 * channels + 2)[2..].to_vec();
+            assert_eq!(
+                bits(
+                    depthwise_conv1d(&input, 11, channels, &weights_1d(channels), None, cfg)
+                        .unwrap()
+                ),
+                bits(
+                    depthwise_conv1d_scalar(&input, 11, channels, &weights_1d(channels), None, cfg)
+                        .unwrap()
+                ),
+                "depthwise 1d channels {channels}"
+            );
+        }
+    }
+
+    fn weights_1d(channels: usize) -> Vec<f32> {
+        data(9 * channels + 1)[1..]
+            .iter()
+            .map(|v| v * 0.21)
+            .collect()
+    }
+
+    #[test]
     fn depthwise_1d_hand_fixture_and_odd_channels() {
         let cfg = Conv1d {
             kernel: 3,

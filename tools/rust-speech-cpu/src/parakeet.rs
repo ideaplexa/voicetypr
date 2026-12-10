@@ -338,6 +338,54 @@ impl Model {
         {
             return Err(Error::Shape);
         }
+        let fused = if self.in_layer_team() {
+            layer_team::frontend(features, frames, &self.frontend_weights()?)?
+        } else {
+            None
+        };
+        let (flattened, time) = match fused {
+            Some(fused) => fused,
+            None => self.stagewise_subsample(features, frames)?,
+        };
+        Ok(Encoded {
+            data: self.linear("encoder.pre_encode.out", &flattened, time, true)?,
+            frames: time,
+            valid_frames: valid.div_ceil(8),
+        })
+    }
+
+    fn frontend_weights(&self) -> Result<layer_team::Frontend<'_>, Error> {
+        Ok(layer_team::Frontend {
+            conv: self.conv_pair(0)?,
+            depthwise: [self.conv_pair(2)?, self.conv_pair(5)?],
+            pointwise: [self.pointwise_pair(3)?, self.pointwise_pair(6)?],
+        })
+    }
+
+    fn conv_pair(&self, index: usize) -> Result<(&[f32], &[f32]), Error> {
+        Ok((
+            self.f32(&format!("encoder.pre_encode.conv.{index}.weight"))?,
+            self.f32(&format!("encoder.pre_encode.conv.{index}.bias"))?,
+        ))
+    }
+
+    fn pointwise_pair(&self, index: usize) -> Result<(&matmul::F32Weights, &[f32]), Error> {
+        let name = format!("encoder.pre_encode.conv.{index}.weight");
+        let tensor = self.weights.tensor(&name).map_err(|_| Error::Weights)?;
+        let TensorData::F32(weights) = &tensor.data else {
+            return Err(Error::Weights);
+        };
+        Ok((
+            weights,
+            self.f32(&format!("encoder.pre_encode.conv.{index}.bias"))?,
+        ))
+    }
+
+    fn stagewise_subsample(
+        &self,
+        features: &[f32],
+        frames: usize,
+    ) -> Result<(Vec<f32>, usize), Error> {
         let mut x = features.to_vec();
         let mut shape = ops::Shape2d {
             time: frames,
@@ -405,11 +453,7 @@ impl Model {
                 }
             }
         }
-        Ok(Encoded {
-            data: self.linear("encoder.pre_encode.out", &flattened, shape.time, true)?,
-            frames: shape.time,
-            valid_frames: valid.div_ceil(8),
-        })
+        Ok((flattened, shape.time))
     }
 
     pub fn encode(
