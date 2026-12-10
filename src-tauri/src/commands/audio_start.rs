@@ -206,8 +206,16 @@ pub(super) fn construct(
             };
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             let (tap, factory) = {
+                // A Parakeet live preview holds the sidecar past the release,
+                // so a speculation could only ever find it busy.
+                let sidecar_held =
+                    parakeet_preview_sink_eligible(tap, engine, setup.preview.live, config);
                 let eager = (!setup.remote_online
-                    && matches!(config.current_engine.as_str(), "whisper" | "parakeet")
+                    && match config.current_engine.as_str() {
+                        "whisper" => true,
+                        "parakeet" => !sidecar_held,
+                        _ => false,
+                    }
                     && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE)
                     .then(|| {
                         crate::whisper::eager_final::sink_factory(

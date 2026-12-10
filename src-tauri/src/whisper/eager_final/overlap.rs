@@ -11,10 +11,11 @@ const RATE: usize = 16_000;
 pub(super) const MAX_SAMPLES: usize = 10 * 60 * RATE;
 /// Longest take a Parakeet speculation runs for. Nothing aborts a sidecar
 /// decode, so a discard waits for whatever is left of it. Uncapped, on 98 real
-/// takes (V3 and Ultra, M4 Pro, load 5–28, comparative), the full take's decode
-/// first started over 150 ms after a discard at 93 s (152 ms), and 20 of the 22
-/// takes of 112–189 s waited 180–583 ms. With this cap the worst take waited
-/// 160 ms (62 s) and the p95 of takes of 60 s and over was 108–118 ms.
+/// takes (V3 and Ultra, M4 Pro, load 9–28, comparative), 20 of the 22 takes of
+/// 112–189 s waited 180–583 ms for the full take's decode after a discard, while
+/// shorter takes stayed under 150 ms but for single load outliers (435 ms at
+/// 62 s). With this cap (load 5–6) the worst take waited 160 ms (62 s) and the
+/// p95 of takes of 60 s and over was 108–118 ms.
 pub(super) const SIDECAR_MAX_SAMPLES: usize = 90 * RATE;
 /// 20 ms level windows.
 const LEVEL_WINDOW: usize = 320;

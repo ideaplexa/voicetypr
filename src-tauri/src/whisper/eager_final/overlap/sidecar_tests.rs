@@ -284,6 +284,52 @@ fn overlap_sidecar_delivers_bytes_equal_to_the_plain_decode() {
     );
 }
 
+/// Waits until the speculation holds the engine for its decode; false when it
+/// returned first. Its result stays where the consume finds it.
+fn decoding(pending: &mut Pending) -> bool {
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(10) {
+        if ENGINE.dictation_pending() {
+            return true;
+        }
+        if let Some(Ok(result)) = pending.result.as_mut().map(|r| r.try_recv()) {
+            let (send, receive) = oneshot::channel();
+            let _ = send.send(result);
+            pending.result = Some(receive);
+            return false;
+        }
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    false
+}
+
+#[test]
+fn overlap_sidecar_sends_nothing_once_stopped() {
+    let _guard = lifecycle();
+    let dir = scratch();
+    let file = dir.path().join("recording_1.wav");
+    let stop = Arc::new(AtomicBool::new(false));
+    let sent = Arc::new(AtomicBool::new(false));
+    let (stopping, sending) = (stop.clone(), sent.clone());
+    let decode: SidecarDecode = Arc::new(move |_, proceed| {
+        stopping.store(true, Ordering::Release);
+        if !proceed() {
+            return Err(Reason::Busy);
+        }
+        sending.store(true, Ordering::Release);
+        Err(Reason::Native)
+    });
+    let result = speculate_sidecar(&decode, &[0; 1600], &file, 1600, move || {
+        stop.load(Ordering::Acquire)
+    });
+    assert_eq!(result.err(), Some(Reason::Cancelled));
+    assert!(
+        !sent.load(Ordering::Acquire),
+        "no transcribe after the stop"
+    );
+    assert!(!file.exists());
+}
+
 fn engine_starts(watching: Arc<AtomicBool>) -> std::thread::JoinHandle<usize> {
     std::thread::spawn(move || {
         let (mut starts, mut held) = (0, false);
@@ -323,6 +369,10 @@ fn overlap_sidecar_discards_without_aborting_and_never_outlives_the_real_final()
         );
         let (mut sink, mut pending) = take.start().unwrap();
         feed(&mut sink, &frames, release, &mut pending);
+        assert!(
+            decoding(&mut pending),
+            "the speculation reached the sidecar"
+        );
         let started = Instant::now();
         let result = rt.block_on(settle(
             &mut pending,
@@ -358,6 +408,10 @@ fn overlap_sidecar_discards_without_aborting_and_never_outlives_the_real_final()
         let take = sidecar_worker(generation, token.clone(), &raw, harness.decode("en"));
         let (mut sink, mut pending) = take.start().unwrap();
         feed(&mut sink, &frames, release, &mut pending);
+        assert!(
+            decoding(&mut pending),
+            "{case}: the speculation reached the sidecar"
+        );
         if case == "escape" {
             token.cancel();
         }
