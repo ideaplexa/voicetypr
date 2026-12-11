@@ -77,6 +77,26 @@ describe("SettingsContext update channel persistence", () => {
     await waitFor(() => expect(result.current.settings?.theme).toBe("system"));
   });
 
+  it("reads the hidden Nano Metal pilot flag and leaves it out of unrelated saves", async () => {
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "get_settings") return { ...initialSettings, labs_own_nano_metal: true };
+      if (command === "save_settings") return undefined;
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const { result } = renderHook(() => useSettings(), { wrapper: SettingsProvider });
+    await waitFor(() => expect(result.current.settings?.labs_own_nano_metal).toBe(true));
+
+    await act(async () => {
+      await result.current.updateSettings({ theme: "dark" });
+    });
+
+    expect(invoke).toHaveBeenCalledWith(
+      "save_settings",
+      expect.objectContaining({ changedKeys: ["theme"] }),
+    );
+    expect(result.current.settings?.labs_own_nano_metal).toBe(true);
+  });
+
   it("marks only a direct update-channel choice as explicit", async () => {
     render(
       <SettingsProvider>

@@ -98,7 +98,7 @@ mod tests {
         let admitted = slot.admit(Path::new("model"), &cancel).unwrap();
         let file = wav(4);
         let (output, _, ()) = slot
-            .transcribe_wav_described(admitted, file.path().into(), cancel, |_| ())
+            .transcribe_wav_described(admitted, file.path().into(), cancel, None, |_| ())
             .await
             .unwrap();
 

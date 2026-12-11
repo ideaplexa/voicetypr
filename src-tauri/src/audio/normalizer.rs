@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 use crate::audio::resampler::resample_to_16khz;
+use crate::utils::stop_stages::{self, Mark};
 use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 use std::fs;
 use std::io::Read;
@@ -96,42 +97,8 @@ pub fn normalize_to_whisper_wav_with_metrics(
     fs::create_dir_all(out_dir).map_err(|e| format!("Failed to create out_dir: {}", e))?;
 
     let resampled = read_pre_gain_pcm(input_wav)?;
-
-    // Peak-normalize to TARGET_PEAK with the historical 10x safety cap. Only unlock
-    // the larger quiet-speech cap when the clip is modulated like real speech
-    // (voiced energy AND genuine near-silent gaps); steady noise/tones stay at 10x.
-    let peak = resampled.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
-    let speech_like = has_speech_like_modulation(&resampled);
-    let input_duration_ms = duration_ms(resampled.len());
-    let gain = peak_normalization_gain(peak, speech_like);
-    let normalized: Vec<f32> = if (gain - 1.0).abs() > 1e-3 {
-        resampled
-            .iter()
-            .map(|&x| (x * gain).clamp(-1.0, 1.0))
-            .collect()
-    } else {
-        resampled
-    };
-
-    let trimmed = trim_trailing_silence_for_whisper(&normalized);
-    let output_duration_ms = duration_ms(trimmed.len());
-    let metrics = NormalizationMetrics {
-        pre_gain_peak: peak,
-        speech_like_modulation: speech_like,
-        applied_gain: gain,
-        input_duration_ms,
-        output_duration_ms,
-        trimmed_duration_ms: input_duration_ms.saturating_sub(output_duration_ms),
-    };
-
-    // Quantize to i16 with TPDF dither
-    let seed = dither_seed(trimmed);
-    let mut pcm_i16 = Vec::with_capacity(trimmed.len());
-    for (index, &x) in trimmed.iter().enumerate() {
-        let dither = tpdf_dither(seed, index as u64);
-        let y = (x * i16::MAX as f32 + dither).clamp(i16::MIN as f32, i16::MAX as f32);
-        pcm_i16.push(y as i16);
-    }
+    stop_stages::mark(Mark::NormalizeRead);
+    let (pcm_i16, metrics) = normalize_samples(resampled);
 
     // Write final WAV
     let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
@@ -157,6 +124,49 @@ pub fn normalize_to_whisper_wav_with_metrics(
         path: out_path,
         metrics,
     })
+}
+
+/// The engine input for 16 kHz mono pre-gain samples, in memory: speech-gated
+/// peak gain, trailing-silence trim and seeded TPDF dither to i16.
+pub(crate) fn normalize_samples(resampled: Vec<f32>) -> (Vec<i16>, NormalizationMetrics) {
+    // Peak-normalize to TARGET_PEAK with the historical 10x safety cap. Only unlock
+    // the larger quiet-speech cap when the clip is modulated like real speech
+    // (voiced energy AND genuine near-silent gaps); steady noise/tones stay at 10x.
+    let peak = resampled.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+    let speech_like = has_speech_like_modulation(&resampled);
+    let input_duration_ms = duration_ms(resampled.len());
+    let gain = peak_normalization_gain(peak, speech_like);
+    let normalized: Vec<f32> = if (gain - 1.0).abs() > 1e-3 {
+        resampled
+            .iter()
+            .map(|&x| (x * gain).clamp(-1.0, 1.0))
+            .collect()
+    } else {
+        resampled
+    };
+    stop_stages::mark(Mark::NormalizeGain);
+
+    let trimmed = trim_trailing_silence_for_whisper(&normalized);
+    stop_stages::mark(Mark::NormalizeTrim);
+    let output_duration_ms = duration_ms(trimmed.len());
+    let metrics = NormalizationMetrics {
+        pre_gain_peak: peak,
+        speech_like_modulation: speech_like,
+        applied_gain: gain,
+        input_duration_ms,
+        output_duration_ms,
+        trimmed_duration_ms: input_duration_ms.saturating_sub(output_duration_ms),
+    };
+
+    // Quantize to i16 with TPDF dither
+    let seed = dither_seed(trimmed);
+    let mut pcm_i16 = Vec::with_capacity(trimmed.len());
+    for (index, &x) in trimmed.iter().enumerate() {
+        let dither = tpdf_dither(seed, index as u64);
+        let y = (x * i16::MAX as f32 + dither).clamp(i16::MIN as f32, i16::MAX as f32);
+        pcm_i16.push(y as i16);
+    }
+    (pcm_i16, metrics)
 }
 
 pub(crate) fn read_pre_gain_pcm(input_wav: &Path) -> Result<Vec<f32>, String> {

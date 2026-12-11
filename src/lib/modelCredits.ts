@@ -52,6 +52,13 @@ export const MODEL_CREDITS: readonly ModelCredit[] = [
     sourceUrl: "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano",
   },
   {
+    models: "Training data for the Cohere Transcribe 2 Nano draft head",
+    maker: "LibriSpeech (CC BY 4.0), YODAS (CC BY 4.0) and LibriVox (public domain)",
+    licence: "CC BY 4.0",
+    licenceUrl: CC_BY_4,
+    sourceUrl: "https://www.openslr.org/12",
+  },
+  {
     models: "Whisper",
     maker: "OpenAI, in whisper.cpp's format",
     licence: "MIT",

@@ -4,7 +4,6 @@ use crate::audio::{
     stream_tap::{StreamTapSink, StreamTapSinkFactory},
     vad_shadow,
 };
-use crate::commands::audio::{compile_whisper_initial_prompt, RecordingConfig};
 use crate::recording::{queue::with_record, take};
 use crate::transcription::{
     engine_priority::{EngineUse, ENGINE},
@@ -19,22 +18,32 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
-        mpsc, Arc, Weak,
+        mpsc, Arc, OnceLock, Weak,
     },
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_store::StoreExt;
 use tokio::sync::{oneshot, Mutex as AsyncMutex, RwLock as AsyncRwLock};
 
 use super::{cache::TranscriberCache, manager::WhisperManager, transcriber::Transcriber};
 
 pub(super) mod native;
+mod overlap;
 #[cfg(test)]
 mod tests;
 
 pub(crate) const STORE_FLAG: &str = "eager_final";
+pub(crate) const OVERLAP_FLAG: &str = "overlap_final";
 const TURBO: &str = "large-v3-turbo";
+/// Overlap on Whisper stays off. whisper.cpp checks the abort callback on Metal
+/// only between its encoder and decoder graphs, so a discarded Turbo speculation
+/// kept the engine 450–540 ms after abort-to-release (bound: 150 ms), while an
+/// accepted take gains about 189 ms.
+const WHISPER_OVERLAP_SUPPORTED: bool = false;
+const PARAKEET: &str = "parakeet";
+/// The Parakeet models the overlap speculates for, on the Mac's sidecar.
+const PARAKEET_OVERLAP_MODELS: [&str; 2] = ["parakeet-tdt-0.6b-v3", "parakeet-ultra"];
 const EAGER_WAIT: Duration = Duration::from_secs(3);
 const TICK: Duration = Duration::from_millis(20);
 const FEED_SECONDS: usize = 30;
@@ -54,20 +63,86 @@ enum Reason {
     Native,
     Mismatch,
     NoEarly,
+    Stale,
+    TailSpeech,
+    TailUnknown,
+    Long,
+    Busy,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    Eager,
+    Overlap,
 }
 
 #[derive(PartialEq, Eq)]
 struct Key {
+    mode: Mode,
     model: PathBuf,
     speed: bool,
     language: &'static str,
     prompt: String,
+    sidecar: Option<SidecarKey>,
+}
+
+/// What a Parakeet speculation sent the sidecar besides the audio.
+#[derive(Clone, PartialEq, Eq)]
+struct SidecarKey {
+    model: String,
+    language: Option<String>,
+    vocabulary: String,
+}
+
+impl SidecarKey {
+    fn new<R: Runtime>(app: &AppHandle<R>, model: &str, language: Option<String>) -> Self {
+        let vocabulary = vocabulary(app, model, language.as_deref());
+        Self {
+            model: model.to_owned(),
+            language,
+            vocabulary: serde_json::to_string(&vocabulary).unwrap_or_default(),
+        }
+    }
+}
+
+fn vocabulary<R: Runtime>(
+    app: &AppHandle<R>,
+    model: &str,
+    language: Option<&str>,
+) -> Vec<crate::parakeet::messages::ParakeetVocabularyTerm> {
+    crate::writing::load_parakeet_vocabulary(app, model, language)
 }
 
 struct Output {
     pieces: Vec<native::Segment>,
     samples: usize,
     tail: Duration,
+    cut: Option<usize>,
+    sidecar: Option<overlap::Transcript>,
+}
+
+const STAGES: [&str; 7] = [
+    "decode", "wav_wait", "read", "hash", "gain", "turn", "repair",
+];
+const NOT_REACHED: u32 = u32::MAX;
+
+struct Stages([AtomicU32; STAGES.len()]);
+
+impl Default for Stages {
+    fn default() -> Self {
+        Self(std::array::from_fn(|_| AtomicU32::new(NOT_REACHED)))
+    }
+}
+
+impl Stages {
+    fn set(&self, stage: usize, took: Duration) {
+        let ms = u32::try_from(took.as_millis()).unwrap_or(NOT_REACHED - 1);
+        self.0[stage].store(ms, Ordering::Relaxed);
+    }
+
+    fn read(&self) -> [u32; STAGES.len()] {
+        self.0.each_ref().map(|stage| stage.load(Ordering::Relaxed))
+    }
 }
 
 struct Pending {
@@ -86,9 +161,13 @@ pub(crate) struct Take {
     pending: Option<Pending>,
     released: Option<Instant>,
     tail: Duration,
+    stages: [u32; STAGES.len()],
     windows: u32,
     reason: Reason,
     attempted: bool,
+    mode: Mode,
+    raw: PathBuf,
+    post_roll_speech: Option<bool>,
 }
 
 impl Default for Take {
@@ -98,9 +177,13 @@ impl Default for Take {
             pending: None,
             released: None,
             tail: Duration::ZERO,
+            stages: [NOT_REACHED; STAGES.len()],
             windows: 0,
             reason: Reason::NoModel,
             attempted: false,
+            mode: Mode::Eager,
+            raw: PathBuf::new(),
+            post_roll_speech: None,
         }
     }
 }
@@ -114,10 +197,29 @@ struct Signals {
     queued: AtomicUsize,
     admitted: AtomicU32,
     windows: AtomicU32,
+    rate: AtomicU32,
+    delivered: AtomicUsize,
+    release: OnceLock<usize>,
+    prefix: OnceLock<overlap::Prefix>,
+    stages: Stages,
 }
 
 fn eligible(flag: bool, model: &str) -> bool {
     flag && model == TURBO
+}
+
+fn mode(eager: bool, overlap: bool, engine: &str, model: &str) -> Option<Mode> {
+    let overlap = overlap
+        && match engine {
+            PARAKEET => PARAKEET_OVERLAP_MODELS.contains(&model),
+            "whisper" => WHISPER_OVERLAP_SUPPORTED,
+            _ => false,
+        };
+    if overlap {
+        Some(Mode::Overlap)
+    } else {
+        eligible(eager && engine != PARAKEET, model).then_some(Mode::Eager)
+    }
 }
 
 fn use_window_local(samples: usize) -> bool {
@@ -128,17 +230,27 @@ fn language(lang: Option<&str>) -> &'static str {
     super::languages::validate_language(lang.filter(|lang| *lang != "auto"))
 }
 
-pub(crate) fn sink_factory(
-    app: &AppHandle,
-    flag: bool,
-    config: &RecordingConfig,
+pub(crate) fn sink_factory<R: Runtime>(
+    app: &AppHandle<R>,
+    (eager, overlap): (bool, bool),
+    (engine, model): (&str, &str),
+    (speech_language, requested): (&str, &str),
     generation: u64,
     raw: &Path,
+    compile_prompt: impl FnOnce(Option<&str>) -> Option<String>,
 ) -> Option<StreamTapSinkFactory> {
-    if !eligible(flag, &config.current_model)
-        || !crate::recording::queue::desktop_dictation(generation)
+    let mode = mode(eager, overlap, engine, model)?;
+    let model_name = match mode {
+        Mode::Eager => TURBO.to_owned(),
+        Mode::Overlap => model.to_owned(),
+    };
+    if !crate::recording::queue::desktop_dictation(generation)
         || with_record(generation, |r| {
-            r.eager_final = Some(Take::default());
+            r.eager_final = Some(Take {
+                mode,
+                raw: raw.to_owned(),
+                ..Take::default()
+            });
         })
         .is_none()
     {
@@ -146,28 +258,72 @@ pub(crate) fn sink_factory(
     }
     let app = app.clone();
     let raw = raw.to_owned();
-    let spoken = Some(config.speech_language.trim()).filter(|s| !s.is_empty());
+    let spoken = Some(speech_language.trim()).filter(|s| !s.is_empty());
     let language = language(spoken);
-    let prompt = compile_whisper_initial_prompt(&app, spoken).unwrap_or_default();
+    let sidecar = (mode == Mode::Overlap && engine == PARAKEET).then(|| {
+        let spoken = (!speech_language.is_empty()).then(|| {
+            crate::commands::speech_language::resolve_for_source(
+                &app,
+                PARAKEET,
+                &model_name,
+                requested,
+            )
+            .used()
+            .unwrap_or(requested)
+            .to_owned()
+        });
+        SidecarKey::new(&app, &model_name, spoken)
+    });
+    let prompt = match sidecar {
+        Some(_) => String::new(),
+        None => compile_prompt(spoken).unwrap_or_default(),
+    };
     if prompt.contains('\0') {
         return None;
     }
     Some(Arc::new(move |rate, channels| {
-        attach(&app, generation, &raw, rate, channels, language, &prompt)
-            .map(|sink| Box::new(sink) as Box<dyn StreamTapSink>)
+        let route = (mode, model_name.as_str(), sidecar.as_ref());
+        attach(
+            &app, generation, &raw, rate, channels, route, language, &prompt,
+        )
+        .map(|sink| Box::new(sink) as Box<dyn StreamTapSink>)
     }))
+}
+
+/// One plain sidecar transcribe, sent only when the sidecar is idle and holds
+/// the model, so it never queues, spawns a child or loads a model.
+fn sidecar_decode<R: Runtime>(app: &AppHandle<R>, key: &SidecarKey) -> overlap::SidecarDecode {
+    let app = app.clone();
+    let key = key.clone();
+    let vocabulary = vocabulary(&app, &key.model, key.language.as_deref());
+    Arc::new(move |path, proceed| {
+        let manager = app.state::<crate::parakeet::manager::ParakeetManager>();
+        match tauri::async_runtime::block_on(manager.transcribe_if_idle(
+            &key.model,
+            path,
+            key.language.clone(),
+            vocabulary.clone(),
+            proceed,
+        )) {
+            Ok(Some(response)) => Ok(response),
+            Ok(None) => Err(Reason::Busy),
+            Err(_) => Err(Reason::Native),
+        }
+    })
 }
 
 fn supported_capture(rate: u32, channels: u16) -> bool {
     channels == 1 && matches!(rate, 16_000 | 44_100 | MAX_CAPTURE_RATE)
 }
 
-fn attach(
-    app: &AppHandle,
+#[allow(clippy::too_many_arguments)]
+fn attach<R: Runtime>(
+    app: &AppHandle<R>,
     generation: u64,
     raw: &Path,
     rate: u32,
     channels: u16,
+    (mode, model_name, sidecar): (Mode, &str, Option<&SidecarKey>),
     language: &'static str,
     prompt: &str,
 ) -> Option<Sink> {
@@ -179,34 +335,59 @@ fn attach(
         });
         return None;
     }
-    let path = app
-        .state::<AsyncRwLock<WhisperManager>>()
-        .try_read()
-        .ok()?
-        .get_model_path(TURBO)?;
-    let speed = crate::commands::settings::read_whisper_speed_mode(app);
-    let cache = app.state::<AsyncMutex<TranscriberCache>>();
-    let model = cache.try_lock().ok()?.get_loaded(&path, speed)?;
-    if model.backend() != "metal" {
-        return None;
-    }
-    let worker = Worker {
+    let key = |model, speed| Key {
+        mode,
+        model,
+        speed,
+        language,
+        prompt: prompt.to_owned(),
+        sidecar: sidecar.cloned(),
+    };
+    let worker = |model, decode| Worker {
+        mode,
         cancellation: app.state::<AppState>().cancellation_for(generation),
         generation,
         raw: raw.to_owned(),
         rate,
         language,
         prompt: prompt.to_owned(),
-        model: Arc::downgrade(&model),
+        model,
+        sidecar: decode,
+        gpu: true,
     };
-    drop(model);
+    if let Some(sidecar) = sidecar {
+        let decode = sidecar_decode(app, sidecar);
+        return start(
+            generation,
+            worker(Weak::new(), Some(decode)),
+            key(PathBuf::new(), false),
+        );
+    }
+    let path = app
+        .state::<AsyncRwLock<WhisperManager>>()
+        .try_read()
+        .ok()?
+        .get_model_path(model_name)?;
+    let speed = crate::commands::settings::read_whisper_speed_mode(app);
+    let cache = app.state::<AsyncMutex<TranscriberCache>>();
+    let model = cache.try_lock().ok()?.get_loaded(&path, speed)?;
+    start_on_metal(
+        generation,
+        worker(Arc::downgrade(&model), None),
+        &model,
+        key(path, speed),
+    )
+}
+
+fn start_on_metal(generation: u64, worker: Worker, model: &Transcriber, key: Key) -> Option<Sink> {
+    if model.backend() != "metal" {
+        return None;
+    }
+    start(generation, worker, key)
+}
+
+fn start(generation: u64, worker: Worker, key: Key) -> Option<Sink> {
     let (sink, pending) = worker.start()?;
-    let key = Key {
-        model: path,
-        speed,
-        language,
-        prompt: prompt.to_owned(),
-    };
     with_record(generation, |r| {
         let t = r.eager_final.as_mut()?;
         t.key = Some(key);
@@ -226,6 +407,9 @@ struct Sink {
 
 impl StreamTapSink for Sink {
     fn send_frame(&mut self, samples: &[i16]) {
+        self.signals
+            .delivered
+            .fetch_add(samples.len(), Ordering::Release);
         if self.signals.abort.load(Ordering::Acquire)
             || self.signals.dropped.load(Ordering::Acquire)
         {
@@ -266,6 +450,7 @@ impl Drop for Sink {
 }
 
 struct Worker {
+    mode: Mode,
     cancellation: CancellationToken,
     generation: u64,
     raw: PathBuf,
@@ -273,6 +458,8 @@ struct Worker {
     language: &'static str,
     prompt: String,
     model: Weak<Transcriber>,
+    sidecar: Option<overlap::SidecarDecode>,
+    gpu: bool,
 }
 
 impl Worker {
@@ -281,6 +468,7 @@ impl Worker {
         let budget = self.rate as usize * FEED_SECONDS;
         let (done, result) = oneshot::channel();
         let signals = Arc::new(Signals::default());
+        signals.rate.store(self.rate, Ordering::Release);
         let control = signals.clone();
         std::thread::Builder::new()
             .name("whisper-eager-final".into())
@@ -302,14 +490,23 @@ impl Worker {
         ))
     }
 
-    fn run(self, rx: mpsc::Receiver<Vec<i16>>, signals: &Signals) -> Result<Output, Reason> {
-        let stopped = || {
-            signals.abort.load(Ordering::Acquire)
-                || self.cancellation.is_cancelled()
-                || take::abandoned(self.generation)
-                || vad_shadow::native_stopping()
+    fn run(self, rx: mpsc::Receiver<Vec<i16>>, signals: &Arc<Signals>) -> Result<Output, Reason> {
+        let stopped = {
+            let signals = signals.clone();
+            let cancellation = self.cancellation.clone();
+            let generation = self.generation;
+            move || {
+                signals.abort.load(Ordering::Acquire)
+                    || cancellation.is_cancelled()
+                    || take::abandoned(generation)
+                    || vad_shadow::native_stopping()
+            }
         };
-        self.decode(&rx, signals, &stopped).map_err(|reason| {
+        let result = match self.mode {
+            Mode::Eager => self.decode(&rx, signals, &stopped),
+            Mode::Overlap => self.overlap(rx, signals, stopped.clone()),
+        };
+        result.map_err(|reason| {
             if signals.dropped.load(Ordering::Acquire) {
                 Reason::TapGap
             } else if reason == Reason::Native && stopped() {
@@ -393,7 +590,7 @@ impl Worker {
             &mut source,
             &cancelled,
             &prompt,
-            true,
+            self.gpu,
         );
         let mut pieces = native::segments(&state, false);
         if turn.is_none() {
@@ -408,22 +605,36 @@ impl Worker {
             return Err(Reason::Cancelled);
         }
         let tail = terminal.ok_or(Reason::Native)?;
+        signals.stages.set(0, tail.elapsed());
+        let mut mark = Instant::now();
+        let mut next = 1;
+        let mut lap = || {
+            signals
+                .stages
+                .set(next, std::mem::replace(&mut mark, Instant::now()).elapsed());
+            next += 1;
+        };
         while !signals.wav_ready.load(Ordering::Acquire) {
             if cancelled() {
                 return Err(Reason::Cancelled);
             }
             std::thread::sleep(TICK);
         }
+        lap();
         let mut wav = read_pre_gain_pcm(&self.raw).map_err(|_| Reason::Mismatch)?;
+        lap();
         if !pcm.matches(&wav) {
             return Err(Reason::Mismatch);
         }
+        lap();
         let gain = whisper_gain(&wav);
         for sample in &mut wav {
             *sample = (*sample * gain).clamp(-1.0, 1.0);
         }
+        lap();
         let _turn = engine_turn(&cancelled)?;
         let _model = model.eager_model.eager();
+        lap();
         native::repair(
             ctx,
             parameters,
@@ -431,9 +642,10 @@ impl Worker {
             &mut pieces,
             &cancelled,
             &prompt,
-            true,
+            self.gpu,
         )
         .map_err(|_| Reason::Native)?;
+        lap();
         if pieces.is_empty() || cancelled() {
             return Err(Reason::Native);
         }
@@ -441,6 +653,8 @@ impl Worker {
             pieces,
             samples: pcm.total,
             tail: tail.elapsed(),
+            cut: None,
+            sidecar: None,
         })
     }
 }
@@ -619,6 +833,25 @@ pub(crate) fn retains_capture(generation: u64) -> bool {
     .unwrap_or(false)
 }
 
+/// The release mark: the user let go and the stop is about to be called. Read-only
+/// on the recorder side; it records how many frames the tap had delivered.
+pub(crate) fn release_mark(generation: u64) {
+    with_record(generation, |r| {
+        if let Some(p) = r.eager_final.as_ref().and_then(|t| t.pending.as_ref()) {
+            let _ = p.stop.release.set(p.stop.delivered.load(Ordering::Acquire));
+        }
+    });
+}
+
+/// The recorder's own post-roll speech verdict, after its stop returned.
+pub(crate) fn post_roll(generation: u64, speech: Option<bool>) {
+    with_record(generation, |r| {
+        if let Some(t) = &mut r.eager_final {
+            t.post_roll_speech = speech;
+        }
+    });
+}
+
 pub(crate) fn released(generation: u64, requested: Instant) {
     with_record(generation, |r| {
         if let Some(t) = &mut r.eager_final {
@@ -651,10 +884,11 @@ async fn settle(
         return Err(Reason::Cancelled);
     }
     if pending.stop.admitted.load(Ordering::Relaxed) == 0 {
-        return match pending.result.as_mut().map(oneshot::Receiver::try_recv) {
-            Some(Ok(Err(reason))) => Err(reason),
-            _ => Err(Reason::NoEarly),
-        };
+        let reported = pending.result.as_mut().and_then(|r| r.try_recv().ok());
+        return Err(match reported {
+            Some(Err(reason)) => reason,
+            _ => Reason::Short,
+        });
     }
     let result = wait_with_budget(pending, budget).await;
     if cancelled() {
@@ -664,8 +898,8 @@ async fn settle(
     }
 }
 
-pub(crate) async fn finish(
-    app: &AppHandle,
+pub(crate) async fn finish<R: Runtime>(
+    app: &AppHandle<R>,
     request: &TranscriptionRequest,
     active: &ActiveEngineSelection,
     job: &TranscriptionJob,
@@ -682,41 +916,88 @@ pub(crate) async fn finish(
             return None;
         }
         t.attempted = true;
-        Some((t.key.take(), t.pending.take()))
+        Some((
+            t.key.take(),
+            t.pending.take(),
+            std::mem::take(&mut t.raw),
+            t.post_roll_speech,
+        ))
     })
     .flatten()?;
-    let (Some(key), Some(mut pending)) = pending else {
+    let (Some(key), Some(mut pending), raw, post_roll_speech) = pending else {
         return None;
     };
     let lang = language(request.spoken_language.as_deref());
+    let flag = match key.mode {
+        Mode::Eager => STORE_FLAG,
+        Mode::Overlap => OVERLAP_FLAG,
+    };
     let enabled = app
         .store("settings")
         .ok()
-        .and_then(|store| store.get(STORE_FLAG))
+        .and_then(|store| store.get(flag))
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let matching = enabled
-        && matches!(active, ActiveEngineSelection::Whisper { model_name, model_path } if model_name == TURBO && key.model == *model_path)
         && request.task == TranscriptionTask::Transcribe
-        && request.audio_ctx.is_none()
-        && key.speed
-            == request
-                .speed_mode_override
-                .unwrap_or_else(|| crate::commands::settings::read_whisper_speed_mode(app))
-        && key.language == lang
-        && key.prompt == request.initial_prompt.as_deref().unwrap_or_default();
-    let output = settle(
-        &mut pending,
-        matching,
-        || request.cancellation.is_cancelled() || take::abandoned(generation),
-        EAGER_WAIT,
-    )
-    .await;
+        && match (&key.sidecar, active) {
+            (Some(sidecar), ActiveEngineSelection::Parakeet { model_name }) => {
+                *sidecar == SidecarKey::new(app, model_name, request.spoken_language.clone())
+            }
+            (
+                None,
+                ActiveEngineSelection::Whisper {
+                    model_name,
+                    model_path,
+                },
+            ) => {
+                (key.mode == Mode::Overlap || model_name == TURBO)
+                    && key.model == *model_path
+                    && request.audio_ctx.is_none()
+                    && key.speed
+                        == request.speed_mode_override.unwrap_or_else(|| {
+                            crate::commands::settings::read_whisper_speed_mode(app)
+                        })
+                    && key.language == lang
+                    && key.prompt == request.initial_prompt.as_deref().unwrap_or_default()
+            }
+            _ => false,
+        };
+    let output = match key.mode {
+        Mode::Eager => {
+            settle(
+                &mut pending,
+                matching,
+                || request.cancellation.is_cancelled() || take::abandoned(generation),
+                EAGER_WAIT,
+            )
+            .await
+        }
+        Mode::Overlap => {
+            let stopped = || {
+                if request.cancellation.is_cancelled() {
+                    Some(Reason::Cancelled)
+                } else {
+                    take::abandoned(generation).then_some(Reason::Stale)
+                }
+            };
+            let budget =
+                crate::transcription::executor::watchdog_budget_for(&raw, &request.timeout);
+            let checks = overlap::Checks {
+                raw,
+                post_roll_speech,
+                silero: overlap::silero,
+            };
+            overlap::settle(&mut pending, matching, stopped, checks, budget).await
+        }
+    };
     let windows = pending.stop.windows.load(Ordering::Relaxed);
+    let stages = pending.stop.stages.read();
     drop(pending);
     with_record(generation, |r| {
         if let Some(t) = r.eager_final.as_mut() {
             t.windows = windows;
+            t.stages = stages;
             match &output {
                 Ok(o) => {
                     t.reason = Reason::None;
@@ -726,26 +1007,35 @@ pub(crate) async fn finish(
             }
         }
     });
-    let output = output.ok()?;
+    let mut output = output.ok()?;
+    if let Some(t) = output.sidecar.take() {
+        return Some(crate::transcription::executor::parakeet_transcription(
+            job, t.text, t.segments, t.language, t.audio_ms,
+        ));
+    }
     super::transcriber::record_attempt_backend("metal");
-    let mut result = TranscriptionResult::new(job, join(&output.pieces, lang))
+    let (text, segments) = delivered(&output, lang);
+    let mut result = TranscriptionResult::new(job, text)
         .with_transcript_language(Some(lang.into()))
-        .with_segments(
-            output
-                .pieces
-                .into_iter()
-                .map(|native::Segment(text, start, end)| TranscriptionSegment {
-                    text,
-                    start_ms: u64::try_from(start).ok().map(|x| x * 10),
-                    end_ms: u64::try_from(end).ok().map(|x| x * 10),
-                    speaker_id: None,
-                })
-                .collect(),
-        )
+        .with_segments(segments)
         .with_audio_duration_ms(Some(output.samples as u64 / 16))
         .with_processing_duration_ms(Some(output.tail.as_millis() as u64));
     result.whisper_style_hint_sent = key.prompt.starts_with(crate::writing::WHISPER_STYLE_HINT);
     Some(result)
+}
+
+fn delivered(output: &Output, lang: &str) -> (String, Vec<TranscriptionSegment>) {
+    let segments = output
+        .pieces
+        .iter()
+        .map(|native::Segment(text, start, end)| TranscriptionSegment {
+            text: text.clone(),
+            start_ms: u64::try_from(*start).ok().map(|x| x * 10),
+            end_ms: u64::try_from(*end).ok().map(|x| x * 10),
+            speaker_id: None,
+        })
+        .collect();
+    (join(&output.pieces, lang), segments)
 }
 
 fn join(pieces: &[native::Segment], language: &str) -> String {
@@ -762,10 +1052,10 @@ pub(crate) fn pasted(generation: u64) {
     let metrics = with_record(generation, |r| {
         let t = r.eager_final.as_ref()?;
         let released = t.released?;
-        let route = if t.reason == Reason::None {
-            "eager"
-        } else {
-            "stock"
+        let route = match (t.reason, t.mode) {
+            (Reason::None, Mode::Eager) => "eager",
+            (Reason::None, Mode::Overlap) => "overlap",
+            _ => "stock",
         };
         Some((
             route,
@@ -773,10 +1063,24 @@ pub(crate) fn pasted(generation: u64) {
             t.tail.as_millis(),
             released.elapsed().as_millis(),
             t.reason as u8,
+            t.stages,
         ))
     })
     .flatten();
-    if let Some((route, windows, tail, paste, reason)) = metrics {
-        log::info!("eager_final route={route} windows_committed={windows} tail_ms={tail} release_to_paste_ms={paste} fallback_reason={reason}");
+    if let Some((route, windows, tail, paste, reason, stages)) = metrics {
+        let stages = stage_fields(stages);
+        log::info!("eager_final route={route} windows_committed={windows} tail_ms={tail} release_to_paste_ms={paste} fallback_reason={reason} {stages}");
     }
+}
+
+fn stage_fields(stages: [u32; STAGES.len()]) -> String {
+    STAGES
+        .iter()
+        .zip(stages)
+        .map(|(name, ms)| match ms {
+            NOT_REACHED => format!("{name}_ms=na"),
+            ms => format!("{name}_ms={ms}"),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }

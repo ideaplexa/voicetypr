@@ -27,6 +27,8 @@ use super::sidecar::{
 };
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 use crate::utils::logger::log_performance;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+use crate::utils::stop_stages::{self, Mark};
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 mod windows;
@@ -59,8 +61,8 @@ pub struct ParakeetEouModelStatus {
 const EOU_MODEL_SIZE_BYTES: u64 = 250 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
-// The Windows ONNX backend reads only the cancel flag (no language hint,
-// translation or CTC vocabulary).
+// The Windows ONNX backend reads the cancel flag, the language and the
+// vocabulary (own runtime only), never `translate`.
 #[cfg_attr(all(target_os = "windows", target_arch = "x86_64"), allow(dead_code))]
 pub struct ParakeetTranscriptionOptions {
     pub language: Option<String>,
@@ -100,6 +102,8 @@ pub struct ParakeetManager {
     last_warmup_ms: AtomicU64,
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     real_transcription_active: AtomicBool,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    nano_metal: super::nano_metal::NanoMetal,
     #[allow(dead_code)]
     http: Client,
 }
@@ -179,6 +183,8 @@ impl ParakeetManager {
     }
 
     pub fn new(root_dir: PathBuf) -> Self {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let nano_metal = super::nano_metal::NanoMetal::new(&root_dir);
         Self {
             client: ParakeetClient::new("parakeet-sidecar"),
             #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -189,6 +195,8 @@ impl ParakeetManager {
             last_warmup_ms: AtomicU64::new(0),
             #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
             real_transcription_active: AtomicBool::new(false),
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            nano_metal,
             http: Client::new(),
         }
     }
@@ -233,7 +241,7 @@ impl ParakeetManager {
     /// The transcribe request names its model so the sidecar decodes with it
     /// even if another job loaded a different model, or the child was respawned.
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
-    fn transcribe_command(
+    pub(crate) fn transcribe_command(
         definition: &ParakeetModelDefinition,
         audio_path: &Path,
         language: Option<String>,
@@ -787,10 +795,12 @@ impl ParakeetManager {
             gpu.abort_active_process().await;
         }
         let start = Instant::now();
+        stop_stages::mark(Mark::ModelLoadStart);
         self.onnx
             .load(directory, cancel)
             .await
             .map_err(ParakeetError::Unavailable)?;
+        stop_stages::mark(Mark::ModelLoadEnd);
         self.last_model_load_ms
             .store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
         Ok(())
@@ -1103,7 +1113,7 @@ impl ParakeetManager {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         {
             return self
-                .transcribe_windows(app, model_name, audio_path, options.cancel_flag)
+                .transcribe_windows(app, model_name, audio_path, options)
                 .await;
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
@@ -1114,6 +1124,38 @@ impl ParakeetManager {
                 )));
             };
             let _active_guard = self.mark_real_transcription_active();
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            {
+                let serving = self.nano_metal_serves(app, model_name);
+                if serving {
+                    self.unload_coreml_if_idle().await;
+                }
+                let pilot_start = Instant::now();
+                let pilot = self
+                    .nano_metal
+                    .take_or_load(
+                        serving,
+                        model_name,
+                        &audio_path,
+                        options.language.as_deref(),
+                        options.cancel_flag.as_deref(),
+                        || {
+                            self.load_model_with_cancel(
+                                app,
+                                model_name,
+                                options.cancel_flag.clone(),
+                            )
+                        },
+                    )
+                    .await;
+                if let Some(result) = pilot {
+                    if matches!(result, Ok(ParakeetResponse::Transcription { .. })) {
+                        self.last_inference_ms
+                            .store(pilot_start.elapsed().as_millis() as u64, Ordering::Relaxed);
+                    }
+                    return result;
+                }
+            }
             let inference_start = Instant::now();
             let command = Self::transcribe_command(
                 definition,
@@ -1204,6 +1246,70 @@ impl ParakeetManager {
                 Err(e)
             }
         }
+    }
+
+    /// The Nano Metal pilot's worker serves this model under the current
+    /// settings: Core ML is not loaded for it ahead of time, only on the
+    /// pilot's first fallback. The language is the one a desktop take sends.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) fn nano_metal_serves<R: tauri::Runtime>(
+        &self,
+        app: &tauri::AppHandle<R>,
+        model_name: &str,
+    ) -> bool {
+        use tauri_plugin_store::StoreExt;
+        let Ok(store) = app.store("settings") else {
+            return false;
+        };
+        let stored = store
+            .get("speech_language")
+            .or_else(|| store.get("language"))
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "en".to_owned());
+        // An empty choice sends no language (Core ML detects it).
+        let language = (!stored.is_empty()).then(|| {
+            crate::commands::speech_language::language_for_source(
+                app, "parakeet", model_name, &stored,
+            )
+        });
+        self.nano_metal.serves(
+            crate::commands::settings::load_own_nano_metal(&store),
+            model_name,
+            language.as_deref(),
+        )
+    }
+
+    /// Stops the pilot's worker on the bounded exit path; a model or setting
+    /// change is not a fallback, so the worker starts again once it serves.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) async fn release_nano_metal(&self) {
+        self.nano_metal.release().await;
+    }
+
+    /// One model resident: a Core ML model the sidecar still holds (a download,
+    /// another model's preload) goes. Never spawns the sidecar or waits on it.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) async fn unload_coreml_if_idle(&self) {
+        let _ = self
+            .client
+            .send_if_idle(&ParakeetCommand::UnloadModel {})
+            .await;
+    }
+
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    pub(crate) fn nano_metal_serves<R: tauri::Runtime>(
+        &self,
+        _app: &tauri::AppHandle<R>,
+        _model_name: &str,
+    ) -> bool {
+        false
+    }
+
+    /// Exit teardown for the Nano Metal pilot's worker; runs beside the
+    /// in-process model cache clear, before analytics shut down.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub async fn shutdown_nano_metal(&self) {
+        self.nano_metal.shutdown().await;
     }
 
     #[allow(dead_code)]

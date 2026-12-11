@@ -494,7 +494,68 @@ impl Transcriber {
             .samples::<i16>()
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("Failed to read audio samples: {}", e))?;
+        self.transcribe_samples(
+            &samples_i16,
+            spec,
+            language,
+            translate,
+            initial_prompt,
+            audio_ctx,
+            should_cancel,
+            (transcription_start, audio_read_start),
+        )
+    }
 
+    /// The stock final's decode of normalised 16 kHz mono samples held in memory,
+    /// as if they had been written to and read back from the engine WAV.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) fn transcribe_canon<F>(
+        &self,
+        samples: &[i16],
+        language: Option<&str>,
+        initial_prompt: Option<&str>,
+        should_cancel: F,
+    ) -> Result<WhisperTranscriptionOutput, String>
+    where
+        F: Fn() -> bool + Clone + 'static,
+    {
+        let _model = self.eager_model.final_decode();
+        let started = Instant::now();
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        self.transcribe_samples(
+            samples,
+            spec,
+            language,
+            false,
+            initial_prompt,
+            None,
+            should_cancel,
+            (started, started),
+        )
+    }
+
+    /// Decodes i16 samples in `spec`'s layout exactly as a WAV file's samples
+    /// are decoded. The caller holds the final's model lease.
+    #[allow(clippy::too_many_arguments)]
+    fn transcribe_samples<F>(
+        &self,
+        samples_i16: &[i16],
+        spec: hound::WavSpec,
+        language: Option<&str>,
+        translate: bool,
+        initial_prompt: Option<&str>,
+        audio_ctx: Option<i32>,
+        should_cancel: F,
+        (transcription_start, audio_read_start): (Instant, Instant),
+    ) -> Result<WhisperTranscriptionOutput, String>
+    where
+        F: Fn() -> bool + Clone + 'static,
+    {
         // Check cancellation after reading samples
         if should_cancel() {
             log::info!("[TRANSCRIPTION_DEBUG] Transcription cancelled after reading samples");
@@ -505,7 +566,7 @@ impl Transcriber {
         2) i16 → f32  (range -1.0 … 1.0)
         ---------------------------------------------- */
         let mut audio: Vec<f32> = vec![0.0; samples_i16.len()];
-        convert_integer_to_float_audio(&samples_i16, &mut audio).map_err(|e| e.to_string())?;
+        convert_integer_to_float_audio(samples_i16, &mut audio).map_err(|e| e.to_string())?;
 
         // Check cancellation after conversion
         if should_cancel() {
@@ -1173,6 +1234,21 @@ fn convert_multichannel_to_mono(audio: &[f32], channels: usize) -> Result<Vec<f3
     );
 
     Ok(mono_audio)
+}
+
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+impl Transcriber {
+    pub(crate) fn cpu_for_test(model_path: &Path) -> Self {
+        let mut params = WhisperContextParameters::default();
+        params.use_gpu(false);
+        Self {
+            context: WhisperContext::new_with_params(model_path, params)
+                .expect("CPU Whisper model"),
+            cpu_profile: true,
+            backend: "cpu",
+            eager_model: eager_native::ModelLease::default(),
+        }
+    }
 }
 
 #[cfg(test)]

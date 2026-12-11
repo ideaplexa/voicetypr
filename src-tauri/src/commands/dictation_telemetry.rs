@@ -52,6 +52,11 @@ impl DictationCompletionGuard {
         use tauri_plugin_store::StoreExt;
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         crate::whisper::eager_final::released(generation, stop_requested);
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        crate::whisper::eager_final::post_roll(
+            generation,
+            metrics.map(|value| value.post_roll_speech_detected),
+        );
         let trace_lease = crate::observability::pin(generation);
         let app_state = app.state::<AppState>();
         let live_preview = app_state

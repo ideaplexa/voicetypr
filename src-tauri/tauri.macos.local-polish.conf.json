@@ -3,11 +3,13 @@
   "bundle": {
     "externalBin": [
       "../sidecar/parakeet-swift/dist/parakeet-sidecar",
-      "../sidecar/local-polish/dist/local-polish-sidecar"
+      "../sidecar/local-polish/dist/local-polish-sidecar",
+      "../tools/cohere-speech-runtime/dist/cohere-worker"
     ],
     "resources": [
       "models/silero/LICENSE",
-      "../sidecar/local-polish/NOTICE"
+      "../sidecar/local-polish/NOTICE",
+      "../tools/cohere-speech-runtime/NOTICE"
     ]
   }
 }

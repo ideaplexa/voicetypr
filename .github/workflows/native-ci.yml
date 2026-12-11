@@ -102,8 +102,58 @@ jobs:
       - name: Build and verify pinned Local Polish sidecar
         uses: ./.github/actions/local-polish
 
+      # Before any cargo run: build.rs then finds the sidecar unchanged, so later
+      # cargo steps do not rebuild voicetypr_lib (tauri-build watches its mtime).
+      - name: Build Parakeet sidecar
+        run: bash sidecar/parakeet-swift/build.sh release
+
       - name: Rust tests
-        run: cd src-tauri && cargo test --workspace
+        run: |
+          set -o pipefail
+          cd src-tauri && cargo test --workspace 2>&1 | tee "$RUNNER_TEMP/rust-tests.log"
+
+      # The fixture step runs this exact binary; a renamed lib or a missing run fails here.
+      - name: Record voicetypr_lib test binary
+        run: |
+          bins=$(perl -ne 's/\e\[[0-9;]*m//g; print "$1\n" if m{^\s*Running unittests src/lib\.rs \((\S*voicetypr_lib-[0-9a-f]{16})\)\s*$}' "$RUNNER_TEMP/rust-tests.log" | sort -u)
+          case "$bins" in /*) bin=$bins ;; *) bin=$PWD/src-tauri/$bins ;; esac
+          if [ -z "$bins" ] || [ "$(printf '%s\n' "$bins" | wc -l)" -ne 1 ] || [ ! -x "$bin" ]; then
+            echo "::error::Rust tests did not run exactly one voicetypr_lib unit-test binary (found: ${bins:-none})" >&2
+            exit 1
+          fi
+          echo "VOICETYPR_LIB_TEST_BIN=$bin" >> "$GITHUB_ENV"
+          echo "voicetypr_lib test binary: $(basename "$bin")"
+
+      # A build-script input written during a build reruns voicetypr's build script and
+      # relinks voicetypr_lib (about 20 min) in every later cargo run of that profile.
+      # Cargo logs stale units before it compiles; the run is stopped at that point.
+      # A first build's own OUT_DIR assets (tauri-codegen writes them inside
+      # generate_context!) leave only the lib stale once, so only the build script fails this.
+      - name: Check voicetypr's build script stays fresh after Rust tests
+        env:
+          CARGO_LOG: cargo::core::compiler::fingerprint=info
+        run: |
+          cd src-tauri
+          log="$RUNNER_TEMP/fresh.log"
+          perl -e 'setpgrp(0, 0); exec @ARGV' -- cargo test --workspace --lib --no-run --color never > "$log" 2>&1 &
+          pid=$!
+          for _ in $(seq 90); do
+            kill -0 "$pid" 2>/dev/null || break
+            grep -q 'Compiling voicetypr ' "$log" && break
+            sleep 1
+          done
+          kill -TERM -- "-$pid" 2>/dev/null || true
+          wait "$pid" || true
+          grep -E 'package_id=voicetypr .*(stale|dirty)' "$log" | head -n 20 || true
+          if grep -Eq 'fingerprint dirty for voicetypr .*RunCustomBuild' "$log"; then
+            echo "::error::voicetypr's build script would rerun after Rust tests: one of its inputs changed during the build" >&2
+            exit 1
+          fi
+          if ! grep -Eq 'Finished|Compiling voicetypr ' "$log"; then
+            tail -n 20 "$log" >&2
+            echo "::error::freshness check got no cargo result within 90 s" >&2
+            exit 1
+          fi
 
       - name: Whisper eager CPU fixture parity
         env:
@@ -120,9 +170,25 @@ jobs:
       - name: Build Tauri (release)
         run: cd src-tauri && cargo build --release
 
+      - name: Build and test the Nano Metal worker
+        run: |
+          start=$(date +%s)
+          bash tools/cohere-speech-runtime/build.sh
+          export VT_COHERE_UPSTREAM="$PWD/tools/cohere-speech-runtime/.upstream" MACOSX_DEPLOYMENT_TARGET=14.0
+          worker=(--locked --release --features metal --target aarch64-apple-darwin --manifest-path tools/cohere-speech-runtime/Cargo.toml)
+          cargo fmt --check --manifest-path tools/cohere-speech-runtime/Cargo.toml
+          cargo clippy "${worker[@]}" --all-targets -- -D warnings
+          cargo test "${worker[@]}"
+          echo "Nano Metal worker build and tests: $(( $(date +%s) - start ))s" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Bundle arm64 app and measure installer
         run: |
           pnpm tauri bundle --bundles app,dmg --ci --config src-tauri/tauri.macos.conf.json --config src-tauri/tauri.macos.local-polish.conf.json
+          worker=src-tauri/target/release/bundle/macos/Voicetypr.app/Contents/MacOS/cohere-worker
+          lipo -archs "$worker" | grep -qx arm64
+          ready=$("$worker" < /dev/null | head -1)
+          jq -e '.type == "ready" and .backend == "metal"' <<< "$ready"
+          cmp tools/cohere-speech-runtime/NOTICE src-tauri/target/release/bundle/macos/Voicetypr.app/Contents/Resources/_up_/tools/cohere-speech-runtime/NOTICE
           node sidecar/local-polish/verify.mjs src-tauri/target/release/bundle/macos/Voicetypr.app/Contents/MacOS/local-polish-sidecar
           cmp sidecar/local-polish/NOTICE src-tauri/target/release/bundle/macos/Voicetypr.app/Contents/Resources/_up_/sidecar/local-polish/NOTICE
           node sidecar/local-polish/installer-size.mjs src-tauri/target/release/bundle/dmg
@@ -247,6 +313,10 @@ jobs:
       - name: Check compact runtime fixture and worker lifecycle
         shell: pwsh
         run: cargo test --manifest-path tools/rust-speech-cpu/Cargo.toml --locked own_v3_
+
+      - name: Check vocabulary biasing (decoder, tokenizer, trie)
+        shell: pwsh
+        run: "cargo test --manifest-path tools/rust-speech-cpu/Cargo.toml --locked --features test-fixtures --lib --test bias_corpus -- biased:: bias:: bpe_ encode_takes_the_best_scoring_spelling"
 
       - name: Measure cold compact-model RSS when a verified CI-local pack is present
         if: ${{ github.event_name == 'pull_request' && github.head_ref == 'b9/own-parakeet-v3-pilot' }}
@@ -421,3 +491,85 @@ jobs:
       - name: Run rows P1 to P4
         shell: powershell
         run: ./scripts/return-probe-rows.ps1 -Exe "$env:RUNNER_TEMP\probe-bin\voicetypr.exe" -Out "$env:RUNNER_TEMP\return-probe"
+
+  # ===========================================
+  # Stop-to-paste stage timings on a Windows desktop session (MOI-1661)
+  # ===========================================
+  # Only on pull requests labelled stop-stage: the hidden stop-probe CLI of the
+  # build above, installed from its NSIS installer (Parakeet needs the bundled
+  # onnxruntime.dll beside the exe), driven by scripts/stop-stage-rows.ps1 into
+  # a throwaway field on this runner. Clips are FLEURS en_us test (CC-BY-4.0)
+  # at a pinned dataset revision; models are the app's own pinned downloads:
+  # Parakeet V3 ONNX (istupakov export, CC-BY-4.0, revision 8f23f0c) and Whisper
+  # Base English (whisper.cpp, MIT, revision 5359861). The stage table (numbers
+  # only) is in the step summary; no audio or text is uploaded.
+  stop-stage-rows:
+    needs: build-windows
+    if: ${{ contains(github.event.pull_request.labels.*.name, 'stop-stage') }}
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Download the build's installer
+        uses: actions/download-artifact@v4
+        with:
+          name: ci-windows-x64-nsis
+          path: ${{ runner.temp }}/stop-stage-installer
+
+      - name: Install it
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem "$env:RUNNER_TEMP\stop-stage-installer\*.exe" | Select-Object -First 1
+          if (-not $installer) { throw 'No installer in the artifact.' }
+          $dir = Join-Path $env:RUNNER_TEMP 'stop-stage-app'
+          $p = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$dir" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Installer exited $($p.ExitCode)" }
+          if (-not (Test-Path "$dir\voicetypr.exe") -or -not (Test-Path "$dir\onnxruntime.dll")) { throw 'Install is missing voicetypr.exe or onnxruntime.dll.' }
+
+      - name: Cache the pinned FLEURS clips
+        id: clips
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/stop-stage-clips
+          key: stop-stage-fleurs-70bb2e84-3f5da619-6dc676ea
+
+      - name: Fetch the pinned FLEURS clips
+        if: ${{ steps.clips.outputs.cache-hit != 'true' }}
+        shell: pwsh
+        run: |
+          # Relative paths: neither bsdtar nor GNU tar misreads them.
+          Set-Location $env:RUNNER_TEMP
+          New-Item -ItemType Directory -Force -Path stop-stage-clips | Out-Null
+          curl.exe -fL --retry 5 -o fleurs-en_us-test.tar.gz https://huggingface.co/datasets/google/fleurs/resolve/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data/en_us/audio/test.tar.gz
+          if ($LASTEXITCODE -ne 0) { throw 'FLEURS download failed.' }
+          tar -xzf fleurs-en_us-test.tar.gz -C stop-stage-clips --strip-components 1 test/13128254958003826368.wav test/2508559905589212221.wav
+          if ($LASTEXITCODE -ne 0) { throw 'FLEURS extraction failed.' }
+          Remove-Item fleurs-en_us-test.tar.gz
+
+      - name: Check the clips against their pinned hashes
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'stop-stage-clips'
+          $pinned = @{
+            '13128254958003826368.wav' = '3f5da619b6c23ce9c2759ef51efc362969d2c88831f04784ac175158fde153a9'
+            '2508559905589212221.wav' = '6dc676eae80109d088233f838226d4164f76befd8aafc772e1a6cb9eaa0d31df'
+          }
+          foreach ($name in $pinned.Keys) {
+            $hash = (Get-FileHash (Join-Path $dir $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($hash -ne $pinned[$name]) { throw "SHA-256 mismatch for $name" }
+          }
+
+      - name: Cache the pinned models
+        uses: actions/cache@v5
+        with:
+          path: ~/AppData/Roaming/com.ideaplexa.voicetypr/models
+          key: stop-stage-models-parakeet-v3-istupakov-8f23f0c-whisper-base.en-5359861
+
+      - name: Run the stop-stage rows
+        timeout-minutes: 75
+        shell: powershell
+        run: ./scripts/stop-stage-rows.ps1 -Exe "$env:RUNNER_TEMP\stop-stage-app\voicetypr.exe" -Clips "$env:RUNNER_TEMP\stop-stage-clips" -Out "$env:RUNNER_TEMP\stop-stage"
