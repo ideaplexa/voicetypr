@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use parakeet_rs::{ExecutionConfig, ExecutionProvider, ParakeetTDT, TimestampMode, Transcriber};
 
-use super::own_v3::{self, FallbackLatch, Outcome, OwnModel, Placement};
+use super::own_v3::{self, BiasList, BiasReport, FallbackLatch, Outcome, OwnModel, Placement};
 use super::resident;
 use super::slot::{Admitted, Model, Output, Slot, Word};
 
@@ -109,7 +109,7 @@ pub struct Admission(Admitted<BackendModel>);
 
 enum BackendModel {
     Ort(Box<TdtModel>),
-    Own(OwnModel),
+    Own(Box<OwnModel>),
 }
 
 impl Model for BackendModel {
@@ -125,6 +125,12 @@ impl Model for BackendModel {
         match self {
             Self::Ort(model) => model.transcribe_chunk_with_cancel(samples, cancelled),
             Self::Own(model) => model.transcribe_chunk_with_cancel(samples, cancelled),
+        }
+    }
+
+    fn use_vocabulary(&mut self, list: Option<&BiasList>) {
+        if let Self::Own(model) = self {
+            model.use_vocabulary(list);
         }
     }
 }
@@ -143,7 +149,9 @@ impl OnnxSession {
                     .file_name()
                     .is_some_and(|name| name == own_v3::MODEL)
                 {
-                    own_v3::build_model(directory, cancelled).map(BackendModel::Own)
+                    own_v3::build_model(directory, cancelled)
+                        .map(Box::new)
+                        .map(BackendModel::Own)
                 } else {
                     build_model(directory).map(Box::new).map(BackendModel::Ort)
                 }
@@ -186,14 +194,18 @@ impl OnnxSession {
         admission: Admission,
         path: PathBuf,
         cancel: Arc<AtomicBool>,
-    ) -> Result<(Output, f32, Placement), String> {
+        vocabulary: Option<Arc<BiasList>>,
+    ) -> Result<(Output, f32, (Placement, BiasReport)), String> {
         self.slot
-            .transcribe_wav_described(admission.0, path, cancel, |model| match model {
-                BackendModel::Ort(model) => Placement {
-                    workers: model.threads as u32,
-                    pinned: false,
-                },
-                BackendModel::Own(model) => model.placement(),
+            .transcribe_wav_described(admission.0, path, cancel, vocabulary, |model| match model {
+                BackendModel::Ort(model) => (
+                    Placement {
+                        workers: model.threads as u32,
+                        pinned: false,
+                    },
+                    BiasReport::default(),
+                ),
+                BackendModel::Own(model) => (model.placement(), model.bias_report()),
             })
             .await
     }
