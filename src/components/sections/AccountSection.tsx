@@ -48,7 +48,8 @@ export function AccountSection({ embedded = false }: { embedded?: boolean } = {}
     }
   };
 
-  const isUnlicensed = status ? status.status !== "licensed" : !isLoading;
+  // After a failed check, Buy now and the key field stay while a recheck runs.
+  const isUnlicensed = status ? status.status !== "licensed" : !isLoading || checkFailed;
 
   // Opening the page rechecks the licence once, so it shows what recording sees now.
   const recheckOnOpen = useRef(checkStatus);
