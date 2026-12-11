@@ -669,23 +669,43 @@ final class ActiveStreamSession {
     }
 
     private func dropPendingDecodeAheadRewarms() {
-        while decodeAheadRewarmsPending > 0 {
-            decodeAheadRewarmsPending -= 1
-            ParakeetSidecar.sendResponse(StreamWarmedResponse(ran: false, ms: 0), encoder: encoder)
+        answerPendingDecodeAheadRewarms(nil)
+    }
+
+    /// A request that arrived while a warm ran is served by that warm.
+    private func answerPendingDecodeAheadRewarms(_ ms: Int?) {
+        let asked = decodeAheadRewarmsPending
+        decodeAheadRewarmsPending = 0
+        answerDecodeAheadRewarms(asked, ms)
+    }
+
+    private func answerDecodeAheadRewarms(_ count: Int, _ ms: Int?) {
+        for _ in 0..<count {
+            ParakeetSidecar.sendResponse(StreamWarmedResponse(ran: ms != nil, ms: ms ?? 0), encoder: encoder)
         }
+    }
+
+    /// The stop arrived: no re-warm starts from here on, and queued ones are
+    /// answered now, before the final is decoded.
+    func stopDecodeAheadInput() {
+        decodeAheadNoMoreInput = true
+        dropPendingDecodeAheadRewarms()
     }
 
     private func ensureDecodeAheadDrain(decodeSession: DecodeAheadAsrSession) {
         guard !decodeAheadNoMoreInput, decodeAheadDrainTask == nil else { return }
         decodeAheadDrainTask = Task { @MainActor in
-            await decodeSession.warmIfRequested()
+            if let ms = await decodeSession.warmIfRequested(), !Task.isCancelled {
+                self.answerPendingDecodeAheadRewarms(ms)
+            }
             while !Task.isCancelled && !self.decodeAheadNoMoreInput {
                 if self.decodeAheadRewarmsPending > 0 {
-                    self.decodeAheadRewarmsPending -= 1
+                    let asked = self.decodeAheadRewarmsPending
+                    self.decodeAheadRewarmsPending = 0
                     let ms = await decodeSession.runWarm()
-                    ParakeetSidecar.sendResponse(
-                        StreamWarmedResponse(ran: ms != nil, ms: ms ?? 0), encoder: self.encoder
-                    )
+                    guard !Task.isCancelled else { break }
+                    self.answerDecodeAheadRewarms(asked, ms)
+                    self.answerPendingDecodeAheadRewarms(ms)
                     continue
                 }
                 guard await decodeSession.runLiveDecodeIfNeeded() else { break }
@@ -693,17 +713,16 @@ final class ActiveStreamSession {
             self.decodeAheadDrainTask = nil
             if self.decodeAheadNoMoreInput || Task.isCancelled {
                 self.dropPendingDecodeAheadRewarms()
-            } else if self.decodeAheadRewarmsPending > 0, !self.decodeAheadNoMoreInput {
+            } else if self.decodeAheadRewarmsPending > 0 {
                 self.ensureDecodeAheadDrain(decodeSession: decodeSession)
-            } else if !self.decodeAheadNoMoreInput, await decodeSession.needsLiveDecode() {
+            } else if await decodeSession.needsLiveDecode() {
                 self.ensureDecodeAheadDrain(decodeSession: decodeSession)
             }
         }
     }
 
     func finalizeDecodeAhead(_ decodeSession: DecodeAheadAsrSession) async -> String {
-        decodeAheadNoMoreInput = true
-        dropPendingDecodeAheadRewarms()
+        stopDecodeAheadInput()
         if let drain = decodeAheadDrainTask {
             await drain.value
         }
@@ -714,8 +733,7 @@ final class ActiveStreamSession {
 
     func cancelDecodeAheadImmediately(_ decodeSession: DecodeAheadAsrSession) async {
         decodeAheadDrainTask?.cancel()
-        decodeAheadNoMoreInput = true
-        dropPendingDecodeAheadRewarms()
+        stopDecodeAheadInput()
         decodeAheadDrainTask = nil
         await decodeSession.cancel()
     }
@@ -1222,10 +1240,11 @@ actor DecodeAheadAsrSession {
 
     /// One keep-warm pass before the first live decode after an idle gap, so a
     /// reloaded program recompiles while the user speaks, not after the stop.
-    func warmIfRequested() async {
-        guard warmFirst else { return }
+    /// The start warm's result, or nil when this stream was not asked for one.
+    func warmIfRequested() async -> Int?? {
+        guard warmFirst else { return nil }
         warmFirst = false
-        _ = await runWarm()
+        return .some(await runWarm())
     }
 
     /// One keep-warm on the shared manager; its ms, or nil when it failed.
@@ -1234,7 +1253,7 @@ actor DecodeAheadAsrSession {
         let start = Date()
         do {
             try await ParakeetSidecar.warmTdt(manager)
-            let ms = Int(Date().timeIntervalSince(start) * 1000)
+            let ms = max(0, Int(Date().timeIntervalSince(start) * 1000))
             log("✅ decode_ahead: warm in \(ms)ms")
             return ms
         } catch {
@@ -3349,6 +3368,7 @@ struct ParakeetSidecar {
                 sendError("stream_busy", message: "Stream finalization is already in progress", encoder: encoder)
                 return
             }
+            session.stopDecodeAheadInput()
             // Return to the stdin loop so cancel_stream can arrive during a
             // multi-pass final decode. The session remains active until this ends.
             session.finalizationTask = Task { @MainActor in

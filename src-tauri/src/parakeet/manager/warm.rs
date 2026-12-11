@@ -77,6 +77,11 @@ impl InTakeTarget for CommandInTake<'_> {
     fn open(&self) -> bool {
         recording(self.warm.app)
             && crate::commands::audio::current_recording_generation() == self.generation
+            && self
+                .warm
+                .app
+                .try_state::<crate::AppState>()
+                .is_some_and(|state| !state.is_cancellation_requested())
     }
 
     fn warm(&self) -> WarmFuture<'_> {

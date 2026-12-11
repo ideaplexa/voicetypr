@@ -145,13 +145,14 @@ impl ParakeetStreamHandle {
     }
 
     pub fn cancel(&self) {
+        self.stream_finalizing.store(true, Ordering::SeqCst);
         let _ = self.terminal_tx.try_send(StreamTerminalControl::Cancel);
     }
 }
 
 impl Drop for ParakeetStreamHandle {
     fn drop(&mut self) {
-        let _ = self.terminal_tx.try_send(StreamTerminalControl::Cancel);
+        self.cancel();
     }
 }
 
