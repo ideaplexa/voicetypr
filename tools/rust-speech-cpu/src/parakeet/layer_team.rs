@@ -15,6 +15,7 @@ mod balanced;
 use balanced::{for_each_share, merge, with_tile, Extrema, PerTile, Shared};
 
 const AFFINE_TILE: usize = matmul::affine::TILE_M;
+#[cfg(not(target_arch = "x86_64"))]
 const GEMM_TILE: usize = matmul::fast::TILE_M;
 const QUERY_TILE: usize = super::fast_attention::QUERY_TILE;
 const FRONTEND_TASKS_PER_THREAD: usize = 4;
@@ -175,6 +176,13 @@ pub(super) fn layer(
     Ok(team.norm("norm_out", x.as_slice())?.into_vec())
 }
 
+/// Output columns per task for f32 GEMMs that stream large weight panels: two
+/// 16-column-aligned blocks per worker, so each weight is read once per call.
+#[cfg(target_arch = "x86_64")]
+fn column_block(n: usize) -> usize {
+    (n / 16).div_ceil(2 * rayon::current_num_threads()).max(1) * 16
+}
+
 fn row_block(rows: usize, tile: usize) -> usize {
     rows.div_ceil(rayon::current_num_threads() * tile).max(1) * tile
 }
@@ -188,19 +196,51 @@ pub(super) fn input_projection(
     backend: matmul::Backend,
 ) -> Result<Vec<f32>, Error> {
     let rows = input.len() / k;
-    let block = row_block(rows, 2);
     let mut output = ops::zeros(rows.checked_mul(n).ok_or(Error::Limit)?)?;
-    trace::region(Site::InputProjection, || {
-        input
-            .par_chunks(block * k)
-            .zip_eq(output.par_chunks_mut(block * n))
-            .try_for_each(|(x, y)| {
-                trace::task(|| {
-                    matmul::linear_f32_weights(x, x.len() / k, weights, n, k, bias, y, backend)
+    #[cfg(target_arch = "x86_64")]
+    {
+        let out = Shared::new(&mut output, n)?;
+        let width = column_block(n);
+        trace::region(Site::InputProjection, || {
+            (0..n.div_ceil(width))
+                .into_par_iter()
+                .try_for_each(|block| {
+                    trace::task(|| {
+                        let cols = block * width..((block + 1) * width).min(n);
+                        with_tile(rows * cols.len(), |tile| {
+                            matmul::linear_f32_weights_outputs(
+                                input,
+                                rows,
+                                weights,
+                                cols.clone(),
+                                k,
+                                bias,
+                                tile,
+                                backend,
+                            )?;
+                            // SAFETY: every block writes only its own columns.
+                            unsafe { Sink::Store(out).write(0..rows, cols, tile) }
+                        })
+                    })
                 })
-            })
-    })?;
-    Ok(output)
+        })?;
+        Ok(output)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let block = row_block(rows, 2);
+        trace::region(Site::InputProjection, || {
+            input
+                .par_chunks(block * k)
+                .zip_eq(output.par_chunks_mut(block * n))
+                .try_for_each(|(x, y)| {
+                    trace::task(|| {
+                        matmul::linear_f32_weights(x, x.len() / k, weights, n, k, bias, y, backend)
+                    })
+                })
+        })?;
+        Ok(output)
+    }
 }
 
 impl Model {
@@ -509,6 +549,36 @@ impl Team<'_> {
             return Ok(output);
         }
         match &tensor.data {
+            #[cfg(target_arch = "x86_64")]
+            TensorData::F32(weights) => {
+                matmul::fast::prepare(weights, n, k)?;
+                let out = Shared::new(output.as_mut(), n)?;
+                let width = column_block(n);
+                trace::region(Site::ProjectF32, || {
+                    (0..n.div_ceil(width))
+                        .into_par_iter()
+                        .try_for_each(|block| {
+                            trace::task(|| {
+                                let cols = block * width..((block + 1) * width).min(n);
+                                with_tile(m * cols.len(), |tile| {
+                                    matmul::fast::linear_columns(
+                                        input,
+                                        m,
+                                        weights,
+                                        n,
+                                        k,
+                                        cols.clone(),
+                                        tile,
+                                        backend,
+                                    )?;
+                                    // SAFETY: every block writes only its own columns.
+                                    unsafe { Sink::Store(out).write(0..m, cols, tile) }
+                                })
+                            })
+                        })
+                })?;
+            }
+            #[cfg(not(target_arch = "x86_64"))]
             TensorData::F32(weights) => {
                 matmul::fast::prepare(weights, n, k)?;
                 let block = GEMM_TILE;

@@ -552,3 +552,37 @@ fn empty_dimensions_and_output_overflow() {
         assert_eq!(out, [0.0]);
     }
 }
+
+#[test]
+fn fast_column_ranges_match_full_linear_bits() {
+    if !fast::available(Backend::Avx2) {
+        return;
+    }
+    for (m, n, k) in [(1, 33, 300), (6, 48, 256), (13, 80, 600), (7, 1024, 4096)] {
+        let a = data(m * k, 3 + m as u32);
+        let w = F32Weights::new(data(n * k, 5 + n as u32)).unwrap();
+        let mut full = vec![0.0; m * n];
+        fast::linear(&a, m, &w, n, k, None, &mut full, Backend::Avx2).unwrap();
+        for width in [16, 32, 48] {
+            for start in (0..n).step_by(width) {
+                let cols = start..(start + width).min(n);
+                let mut tile = vec![f32::NAN; m * cols.len()];
+                fast::linear_columns(&a, m, &w, n, k, cols.clone(), &mut tile, Backend::Avx2)
+                    .unwrap();
+                for row in 0..m {
+                    let expected = &full[row * n + cols.start..row * n + cols.end];
+                    let actual = &tile[row * cols.len()..(row + 1) * cols.len()];
+                    assert!(
+                        expected
+                            .iter()
+                            .zip(actual)
+                            .all(|(x, y)| x.to_bits() == y.to_bits()),
+                        "m {m} n {n} k {k} cols {cols:?} row {row}"
+                    );
+                }
+            }
+        }
+        let mut tile = vec![0.0; m * 16];
+        assert!(fast::linear_columns(&a, m, &w, n, k, 8..24, &mut tile, Backend::Avx2).is_err());
+    }
+}
