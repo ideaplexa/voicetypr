@@ -7,9 +7,11 @@ use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
 use super::level_meter::AudioLevelMeter;
+use super::probe_input::ProbeInput;
 use super::silence_detector::{EndOfSpeech, SilenceDetector, SilenceDetectorEvent};
 use super::stream_tap::{self, StreamTapRt, StreamTapSinkFactory, StreamTapWorkerSummary};
 use super::worker::{spawn_worker, Worker};
+use crate::utils::stop_stages::{self, Mark};
 
 // Type-safe recording size limits
 pub struct RecordingSize;
@@ -519,6 +521,7 @@ pub struct AudioRecorder {
     silence_event_receiver: Arc<Mutex<Option<mpsc::Receiver<SilenceDetectorEvent>>>>,
     last_capture_metrics: Arc<Mutex<Option<CaptureAudioMetrics>>>,
     end_of_speech: Option<EndOfSpeech>,
+    probe_input: Option<ProbeInput>,
 }
 
 #[path = "recorder_control.rs"]
@@ -529,6 +532,25 @@ use control::{
     teardown_stream, wait_for_previous_capture, ReadinessReporter, RecorderCommand,
 };
 pub use control::{CaptureInterrupt, RecordingReadiness};
+
+/// Where a capture's audio comes from.
+enum Input {
+    Device(cpal::Device),
+    Probe(ProbeInput),
+}
+
+/// The F32 device callback's conversion, for the probe's feed thread.
+fn probe_callback(
+    process_audio: impl Fn(&[f32], &[i16]) + Send + 'static,
+    capacity: usize,
+) -> impl FnMut(&[f32]) + Send + 'static {
+    let mut i16_scratch: Vec<i16> = Vec::with_capacity(capacity);
+    move |data| {
+        i16_scratch.clear();
+        i16_scratch.extend(data.iter().map(|&sample| f32_to_i16(sample)));
+        process_audio(data, &i16_scratch);
+    }
+}
 
 impl Drop for AudioRecorder {
     fn drop(&mut self) {
@@ -576,6 +598,7 @@ impl AudioRecorder {
             silence_event_receiver: Arc::new(Mutex::new(None)),
             last_capture_metrics: Arc::new(Mutex::new(None)),
             end_of_speech: None,
+            probe_input: None,
         }
     }
 
@@ -583,6 +606,12 @@ impl AudioRecorder {
     /// stops talking. Read the events with take_silence_event_receiver.
     pub fn set_end_of_speech(&mut self, end_of_speech: Option<EndOfSpeech>) {
         self.end_of_speech = end_of_speech;
+    }
+
+    /// The hidden \`stop-probe\` CLI only: the next capture reads this clip
+    /// instead of a device, through the same processing closure.
+    pub(crate) fn set_probe_input(&mut self, input: ProbeInput) {
+        self.probe_input = Some(input);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -629,6 +658,7 @@ impl AudioRecorder {
         let stop_tx_clone = stop_tx.clone();
         let last_capture_metrics = self.last_capture_metrics.clone();
         let end_of_speech = self.end_of_speech;
+        let probe_input = self.probe_input.take();
 
         // Create audio level channel (f64 for EBU R128 loudness values)
         let (audio_level_tx, audio_level_rx) = mpsc::sync_channel::<f64>(8);
@@ -641,46 +671,56 @@ impl AudioRecorder {
             if capture_interrupt.is_interrupted() {
                 return Ok("Recording interrupted".to_string());
             }
-            let host = cpal::default_host();
-            let device = if let Some(device_name) = device_name {
-                // Try to find the specified device
-                find_input_device(&host, &device_name)
-                    .map_err(|e| format!("Failed to enumerate input devices: {}", e))?
-                    .ok_or_else(|| {
-                        log::warn!(
-                            "Specified device '{}' not found, falling back to default",
-                            device_name
-                        );
-                        format!("Device '{}' not found", device_name)
-                    })
-                    .or_else(|_| {
-                        // Fallback to default device if specified device not found
+            let (input, config, chunk_capacity) = match probe_input {
+                Some(probe) => {
+                    let config = probe.config();
+                    let chunk_capacity = chunk_capacity_for(probe.period_frames(), 1);
+                    (Input::Probe(probe), config, chunk_capacity)
+                }
+                None => {
+                    let host = cpal::default_host();
+                    let device = if let Some(device_name) = device_name {
+                        // Try to find the specified device
+                        find_input_device(&host, &device_name)
+                            .map_err(|e| format!("Failed to enumerate input devices: {}", e))?
+                            .ok_or_else(|| {
+                                log::warn!(
+                                    "Specified device '{}' not found, falling back to default",
+                                    device_name
+                                );
+                                format!("Device '{}' not found", device_name)
+                            })
+                            .or_else(|_| {
+                                // Fallback to default device if specified device not found
+                                host.default_input_device()
+                                    .ok_or("No input device available".to_string())
+                            })?
+                    } else {
+                        // Use default device
                         host.default_input_device()
-                            .ok_or("No input device available".to_string())
-                    })?
-            } else {
-                // Use default device
-                host.default_input_device()
-                    .ok_or("No input device available")?
+                            .ok_or("No input device available")?
+                    };
+
+                    let device_name = device.name().unwrap_or_else(|_| "Unknown".to_string());
+                    log::info!("======================================");
+                    log::info!("🎤 AUDIO DEVICE SELECTED: {}", device_name);
+                    log::info!("======================================");
+
+                    let config = device.default_input_config().map_err(|e| e.to_string())?;
+                    log::info!(
+                        "Audio config: sample_rate={} Hz, channels={}, format={:?}",
+                        config.sample_rate().0,
+                        config.channels(),
+                        config.sample_format()
+                    );
+
+                    // Derive the largest callback payload (in i16 samples) this stream can
+                    // ever deliver, so every preallocated chunk and scratch conversion
+                    // buffer is sized to hold it without growing on the real-time thread.
+                    let chunk_capacity = max_callback_samples(&device, &config);
+                    (Input::Device(device), config, chunk_capacity)
+                }
             };
-
-            let device_name = device.name().unwrap_or_else(|_| "Unknown".to_string());
-            log::info!("======================================");
-            log::info!("🎤 AUDIO DEVICE SELECTED: {}", device_name);
-            log::info!("======================================");
-
-            let config = device.default_input_config().map_err(|e| e.to_string())?;
-            log::info!(
-                "Audio config: sample_rate={} Hz, channels={}, format={:?}",
-                config.sample_rate().0,
-                config.channels(),
-                config.sample_format()
-            );
-
-            // Derive the largest callback payload (in i16 samples) this stream can
-            // ever deliver, so every preallocated chunk and scratch conversion
-            // buffer is sized to hold it without growing on the real-time thread.
-            let chunk_capacity = max_callback_samples(&device, &config);
 
             // Initialize silence detector and level meter
             let silence_detector = Arc::new(Mutex::new(
@@ -954,7 +994,16 @@ impl AudioRecorder {
             };
 
             let build_start = Instant::now();
+            let mut probe_feed = None;
             let stream = capture_interrupt.run_if_active(|| {
+                let device = match input {
+                    Input::Device(device) => device,
+                    Input::Probe(probe) => {
+                        probe_feed =
+                            Some(probe.play(probe_callback(process_audio, chunk_capacity)));
+                        return Ok(None);
+                    }
+                };
                 let stream = match config.sample_format() {
                     cpal::SampleFormat::F32 => {
                         let process_audio = process_audio;
@@ -1029,8 +1078,12 @@ impl AudioRecorder {
                         ))
                     }
                 };
-                Ok(stream)
+                Ok(Some(stream))
             })?;
+            let stream = stream.flatten();
+            if probe_feed.is_some() {
+                let _ = play_tx.send(());
+            }
             log::debug!(
                 "⏱️ [REC TIMING] build_input_stream={}ms (+{}ms)",
                 build_start.elapsed().as_millis(),
@@ -1084,12 +1137,14 @@ impl AudioRecorder {
             };
 
             // Drain barrier: signal callback to drain and wait for acknowledgment
+            stop_stages::mark(Mark::StopReceived);
             stop_after_post_roll(
                 stop_reason.as_ref(),
                 &stop_rx,
                 &capture_metrics,
                 &stop_requested,
             );
+            stop_stages::mark(Mark::PostRollDone);
             let drain_start = Instant::now();
             let mut drain_timed_out = false;
             while !callback_drained.load(Ordering::SeqCst) && !capture_interrupt.is_interrupted() {
@@ -1105,6 +1160,7 @@ impl AudioRecorder {
                 std::thread::sleep(Duration::from_millis(5));
             }
             let drain_acknowledged = callback_drained.load(Ordering::SeqCst) && !drain_timed_out;
+            stop_stages::mark(Mark::DrainDone);
             if drain_acknowledged {
                 log::info!("Drain complete: callback acknowledged stop");
             }
@@ -1116,6 +1172,12 @@ impl AudioRecorder {
                 stream
             } else {
                 teardown_stream(stream);
+                None
+            };
+            let probe_feed = if drain_acknowledged {
+                probe_feed
+            } else {
+                drop(probe_feed);
                 None
             };
 
@@ -1145,6 +1207,7 @@ impl AudioRecorder {
             if let Some(worker) = stream_tap_worker {
                 let _ = join_stream_tap_bounded(worker, STREAM_TAP_JOIN_TIMEOUT);
             }
+            stop_stages::mark(Mark::WriterTapJoined);
             let speech_detected = silence_detector
                 .lock()
                 .map(|detector| detector.speech_detected())
@@ -1164,6 +1227,7 @@ impl AudioRecorder {
                     .map(|()| message.to_string());
             let _ = early_result.send(result.clone());
             teardown_stream(stream);
+            drop(probe_feed);
             result
         });
 

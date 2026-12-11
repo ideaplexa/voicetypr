@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 use crate::audio::resampler::resample_to_16khz;
+use crate::utils::stop_stages::{self, Mark};
 use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 use std::fs;
 use std::io::Read;
@@ -96,6 +97,7 @@ pub fn normalize_to_whisper_wav_with_metrics(
     fs::create_dir_all(out_dir).map_err(|e| format!("Failed to create out_dir: {}", e))?;
 
     let resampled = read_pre_gain_pcm(input_wav)?;
+    stop_stages::mark(Mark::NormalizeRead);
 
     // Peak-normalize to TARGET_PEAK with the historical 10x safety cap. Only unlock
     // the larger quiet-speech cap when the clip is modulated like real speech
@@ -112,8 +114,10 @@ pub fn normalize_to_whisper_wav_with_metrics(
     } else {
         resampled
     };
+    stop_stages::mark(Mark::NormalizeGain);
 
     let trimmed = trim_trailing_silence_for_whisper(&normalized);
+    stop_stages::mark(Mark::NormalizeTrim);
     let output_duration_ms = duration_ms(trimmed.len());
     let metrics = NormalizationMetrics {
         pre_gain_peak: peak,

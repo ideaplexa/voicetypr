@@ -1,5 +1,6 @@
 mod return_probe;
 mod stop_bench;
+mod stop_probe;
 
 use std::env;
 use std::error::Error;
@@ -86,6 +87,10 @@ enum CliCommand {
     /// marker through the older-take return and append one JSON line to --out.
     #[command(hide = true, name = "return-probe")]
     ReturnProbe(return_probe::ReturnProbeArgs),
+    /// Time pinned public clips' takes stage by stage, from a hold key's
+    /// release to the paste, and append one JSON line per take to --out.
+    #[command(hide = true, name = "stop-probe")]
+    StopProbe(stop_probe::StopProbeArgs),
     /// Remove this installation's folder from the user PATH (run by the Windows
     /// uninstaller). Exits 0 when an entry was removed and 3 when there was none.
     #[command(hide = true, name = "remove-cli-path")]
@@ -112,9 +117,10 @@ impl CliCommand {
             CliCommand::Models(a) => a.json,
             CliCommand::Transcribe(a) => a.json,
             CliCommand::Record(a) => a.json,
-            CliCommand::StreamBench(_) | CliCommand::StopBench(_) | CliCommand::ReturnProbe(_) => {
-                true
-            }
+            CliCommand::StreamBench(_)
+            | CliCommand::StopBench(_)
+            | CliCommand::ReturnProbe(_)
+            | CliCommand::StopProbe(_) => true,
             CliCommand::RemoveCliPath | CliCommand::RestoreCliPath => false,
         }
     }
@@ -250,6 +256,7 @@ pub fn maybe_run_from_env_with_context(
                 | "stream-bench"
                 | "stop-bench"
                 | "return-probe"
+                | "stop-probe"
                 | "remove-cli-path"
                 | "restore-cli-path"
                 | "polish"
@@ -378,7 +385,11 @@ pub fn maybe_run_from_env_with_context(
             return Ok(true);
         }
     }
-    let measurement = matches!(command, CliCommand::Polish(_) | CliCommand::PolishEval(_));
+    // The stop probe transcribes only its pinned public clips (see stop_probe).
+    let measurement = matches!(
+        command,
+        CliCommand::Polish(_) | CliCommand::PolishEval(_) | CliCommand::StopProbe(_)
+    );
     let wants_json = command.wants_json();
     if let CliCommand::Transcribe(args) = &command {
         // Before app setup, license checks and our own startup expiry sweep.
@@ -425,6 +436,7 @@ pub fn maybe_run_from_env_with_context(
                 CliCommand::Record(args) => run_record(&app_handle, args).await?,
                 CliCommand::StreamBench(args) => run_stream_bench(&app_handle, args).await?,
                 CliCommand::StopBench(args) => stop_bench::run(&app_handle, args).await?,
+                CliCommand::StopProbe(args) => stop_probe::run(&app_handle, args).await?,
                 CliCommand::RemoveCliPath | CliCommand::RestoreCliPath => {
                     unreachable!("PATH maintenance runs before desktop initialization")
                 }
