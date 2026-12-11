@@ -2,7 +2,7 @@ name: ARM64 runtime benchmarks
 
 on:
   push:
-    branches: [b9/own-runtime-arm64]
+    branches: [b9/own-runtime-arm64, b9/own-runtime-arm64-next]
 
 permissions:
   contents: read
@@ -120,5 +120,19 @@ jobs:
         with:
           name: arm64-pair-binary-macos
           path: tools/speech-bench/target/release/speech-bench
+          if-no-files-found: error
+          retention-days: 7
+      - name: Build the handoff-trace runner
+        if: runner.os == 'macOS'
+        env:
+          SPEECH_BENCH_SOURCE_COMMIT: ${{ github.sha }}
+        run: |
+          cargo build --locked --release --features trace --target-dir target/trace
+          shasum -a 256 target/trace/release/speech-bench
+      - if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm64-pair-binary-macos-trace
+          path: tools/speech-bench/target/trace/release/speech-bench
           if-no-files-found: error
           retention-days: 7

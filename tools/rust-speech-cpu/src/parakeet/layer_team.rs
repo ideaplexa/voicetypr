@@ -563,7 +563,9 @@ impl Team<'_> {
             };
             #[cfg(kleidiai_sme)]
             if weight.uses_sme() {
-                matmul::affine::linear_affine_sme_chunks(input, weight, None, output.as_mut())?;
+                trace::region(Site::ProjectAffine, || {
+                    matmul::affine::linear_affine_sme_chunks(input, weight, None, output.as_mut())
+                })?;
                 return Ok(output);
             }
             trace::region(Site::ProjectAffine, || {
@@ -808,46 +810,71 @@ impl Team<'_> {
         }
         let mut normalized = Aligned::overwritten(x.len());
         let width_stride = AFFINE_TILE * WIDTH;
-        let input_range = normalized
-            .as_mut()
-            .par_chunks_mut(width_stride)
-            .zip(x.par_chunks(width_stride))
-            .map(|(out, x)| {
-                fast.layer_norm_into(x, WIDTH, gamma, beta, 1e-5, out)?;
-                Ok::<_, Error>(shared_extrema(out)?)
-            })
-            .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))?;
+        let input_range = trace::region(Site::FfnNorm, || {
+            normalized
+                .as_mut()
+                .par_chunks_mut(width_stride)
+                .zip(x.par_chunks(width_stride))
+                .map(|(out, x)| {
+                    trace::task(|| {
+                        fast.layer_norm_into(x, WIDTH, gamma, beta, 1e-5, out)?;
+                        Ok::<_, Error>(shared_extrema(out)?)
+                    })
+                })
+                .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))
+        })?;
         let input_params = params_from_extrema(input_range.0, input_range.1, max_code)?;
         let mut intermediate = Aligned::overwritten(x.len() / WIDTH * hidden);
         #[cfg(kleidiai_sme)]
         if up.uses_sme() && down.uses_sme() {
             use matmul::affine::{linear_affine_sme_chunks, quantize_fixed_chunk_rows};
-            let q = normalized
-                .as_slice()
-                .par_chunks(width_stride)
-                .map(|input| quantize_fixed_chunk_rows(input, WIDTH, input_params, max_code))
-                .collect::<Result<Vec<_>, _>>()?;
-            linear_affine_sme_chunks(&q, up, None, intermediate.as_mut())?;
-            let hidden_range = intermediate
-                .as_mut()
-                .par_chunks_mut(AFFINE_TILE * hidden)
-                .map(|out| {
-                    fast.silu_in_place(out);
-                    Ok::<_, Error>(shared_extrema(out)?)
-                })
-                .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))?;
+            let q = trace::region(Site::QuantizePack, || {
+                normalized
+                    .as_slice()
+                    .par_chunks(width_stride)
+                    .map(|input| {
+                        trace::task(|| {
+                            quantize_fixed_chunk_rows(input, WIDTH, input_params, max_code)
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })?;
+            trace::region(Site::FfnUp, || {
+                linear_affine_sme_chunks(&q, up, None, intermediate.as_mut())
+            })?;
+            let hidden_range = trace::region(Site::Silu, || {
+                intermediate
+                    .as_mut()
+                    .par_chunks_mut(AFFINE_TILE * hidden)
+                    .map(|out| {
+                        trace::task(|| {
+                            fast.silu_in_place(out);
+                            Ok::<_, Error>(shared_extrema(out)?)
+                        })
+                    })
+                    .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))
+            })?;
             let hidden_params = params_from_extrema(hidden_range.0, hidden_range.1, max_code)?;
-            let q = intermediate
-                .as_slice()
-                .par_chunks(AFFINE_TILE * hidden)
-                .map(|input| quantize_fixed_chunk_rows(input, hidden, hidden_params, max_code))
-                .collect::<Result<Vec<_>, _>>()?;
+            let q = trace::region(Site::QuantizePack, || {
+                intermediate
+                    .as_slice()
+                    .par_chunks(AFFINE_TILE * hidden)
+                    .map(|input| {
+                        trace::task(|| {
+                            quantize_fixed_chunk_rows(input, hidden, hidden_params, max_code)
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })?;
             let mut projected = Aligned::overwritten(x.len());
-            linear_affine_sme_chunks(&q, down, None, projected.as_mut())?;
-            return x
-                .par_chunks_mut(width_stride)
-                .zip(projected.as_slice().par_chunks(width_stride))
-                .try_for_each(|(dst, src)| add_scaled(dst, src, 0.5));
+            trace::region(Site::FfnDown, || {
+                linear_affine_sme_chunks(&q, down, None, projected.as_mut())
+            })?;
+            return trace::region(Site::Residual, || {
+                x.par_chunks_mut(width_stride)
+                    .zip(projected.as_slice().par_chunks(width_stride))
+                    .try_for_each(|(dst, src)| trace::task(|| add_scaled(dst, src, 0.5)))
+            });
         }
         let hidden_range = intermediate
             .as_mut()
@@ -922,18 +949,24 @@ impl Team<'_> {
         #[cfg(kleidiai_sme)]
         if self.model.f32_tier() == matmul::F32Tier::Sme2 {
             use super::sme_attention::{Scratch, SmeAttention, HEADS, HEAD_DIM};
-            let pack = SmeAttention::new(k, p, v, frames, valid)?;
-            let heads = (0..HEADS)
-                .into_par_iter()
-                .map_init(Scratch::default, |scratch, head| {
-                    if cancelled() {
-                        return Err(Error::Cancelled);
-                    }
-                    let mut out = vec![0.0; valid * HEAD_DIM];
-                    pack.head(q, u, b, head, &self.fast, scratch, &mut out)?;
-                    Ok(out)
-                })
-                .collect::<Result<Vec<_>, Error>>()?;
+            let pack = trace::region(Site::AttentionPackV, || {
+                SmeAttention::new(k, p, v, frames, valid)
+            })?;
+            let heads = trace::region(Site::Attention, || {
+                (0..HEADS)
+                    .into_par_iter()
+                    .map_init(Scratch::default, |scratch, head| {
+                        trace::task(|| {
+                            if cancelled() {
+                                return Err(Error::Cancelled);
+                            }
+                            let mut out = vec![0.0; valid * HEAD_DIM];
+                            pack.head(q, u, b, head, &self.fast, scratch, &mut out)?;
+                            Ok(out)
+                        })
+                    })
+                    .collect::<Result<Vec<_>, Error>>()
+            })?;
             let mut context = Aligned::new(frames * WIDTH);
             for (head, source) in heads.iter().enumerate() {
                 for (row, source) in context

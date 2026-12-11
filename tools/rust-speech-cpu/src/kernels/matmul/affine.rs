@@ -634,42 +634,51 @@ fn quantize_shared_arm(
     if k4 && !neon {
         return Err(Error::UnsupportedBackend);
     }
+    use crate::handoff_trace::{region, task, Site};
     let chunk = area(chunk_rows, k)?;
-    let (lo, hi) = input
-        .par_chunks(chunk)
-        .map(|part| {
-            finite(part)?;
-            Ok(extrema(part))
-        })
-        .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))?;
+    let (lo, hi) = region(Site::QuantizeExtrema, || {
+        input
+            .par_chunks(chunk)
+            .map(|part| {
+                task(|| {
+                    finite(part)?;
+                    Ok(extrema(part))
+                })
+            })
+            .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))
+    })?;
     let params = params_from_extrema(lo, hi, max_code)?;
-    input
-        .par_chunks(chunk)
-        .map(|part| {
-            let rows = part.len() / k;
-            if neon {
-                AffineActivations::pack_generic::<true>(
-                    part,
-                    rows,
-                    k,
-                    Some(params),
-                    max_code,
-                    k4,
-                    row_major,
-                )
-            } else {
-                AffineActivations::pack_generic::<false>(
-                    part,
-                    rows,
-                    k,
-                    Some(params),
-                    max_code,
-                    k4,
-                    row_major,
-                )
-            }
-        })
-        .collect()
+    region(Site::QuantizePack, || {
+        input
+            .par_chunks(chunk)
+            .map(|part| {
+                task(|| {
+                    let rows = part.len() / k;
+                    if neon {
+                        AffineActivations::pack_generic::<true>(
+                            part,
+                            rows,
+                            k,
+                            Some(params),
+                            max_code,
+                            k4,
+                            row_major,
+                        )
+                    } else {
+                        AffineActivations::pack_generic::<false>(
+                            part,
+                            rows,
+                            k,
+                            Some(params),
+                            max_code,
+                            k4,
+                            row_major,
+                        )
+                    }
+                })
+            })
+            .collect()
+    })
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -1230,34 +1239,36 @@ pub(crate) fn linear_affine_sme_chunks(
         .collect::<Vec<_>>()
         .into_par_iter()
         .try_for_each(|start| {
-            use std::cell::RefCell;
-            thread_local! {
-                static DOTS: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
-            }
-            let cols = start..(start + width).min(n);
-            let len = cols.len();
-            DOTS.with(|dots| {
-                let dots = &mut *dots.borrow_mut();
-                if dots.len() < area(m, len)? {
-                    dots.try_reserve_exact(area(m, len)? - dots.len())
-                        .map_err(|_| Error::Allocation)?;
-                    dots.resize(area(m, len)?, 0);
+            crate::handoff_trace::task(|| {
+                use std::cell::RefCell;
+                thread_local! {
+                    static DOTS: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
                 }
-                let dots = &mut dots[..m * len];
-                super::sme::gemm_u8_rows(&codes, panel, cols.clone(), &row_bias, dots, len)?;
-                for (i, &(index, row)) in rows.iter().enumerate() {
-                    let dst = unsafe { target.columns(i * n + cols.start, len) };
-                    sme_epilogue_row(
-                        &chunks[index],
-                        row,
-                        w,
-                        cols.clone(),
-                        &dots[i * len..(i + 1) * len],
-                        bias,
-                        dst,
-                    )?;
-                }
-                Ok(())
+                let cols = start..(start + width).min(n);
+                let len = cols.len();
+                DOTS.with(|dots| {
+                    let dots = &mut *dots.borrow_mut();
+                    if dots.len() < area(m, len)? {
+                        dots.try_reserve_exact(area(m, len)? - dots.len())
+                            .map_err(|_| Error::Allocation)?;
+                        dots.resize(area(m, len)?, 0);
+                    }
+                    let dots = &mut dots[..m * len];
+                    super::sme::gemm_u8_rows(&codes, panel, cols.clone(), &row_bias, dots, len)?;
+                    for (i, &(index, row)) in rows.iter().enumerate() {
+                        let dst = unsafe { target.columns(i * n + cols.start, len) };
+                        sme_epilogue_row(
+                            &chunks[index],
+                            row,
+                            w,
+                            cols.clone(),
+                            &dots[i * len..(i + 1) * len],
+                            bias,
+                            dst,
+                        )?;
+                    }
+                    Ok(())
+                })
             })
         })
 }

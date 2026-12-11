@@ -22,6 +22,7 @@ ort = ["dep:ort", "dep:parakeet-rs"]
 product = ["dep:rust-speech-cpu"]
 product-w7 = ["product"]
 product-w8 = ["product", "rust-speech-cpu/arm-bench"]
+trace = ["product-w8", "rust-speech-cpu/handoff-trace"]
 
 [dependencies]
 hound = "=3.5.1"

@@ -3,5 +3,8 @@
 mod product;
 
 fn main() -> std::process::ExitCode {
-    speech_bench::cli::main(product::own)
+    let code = speech_bench::cli::main(product::own);
+    #[cfg(feature = "trace")]
+    product::print_trace();
+    code
 }

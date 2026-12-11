@@ -187,3 +187,28 @@ fn rowq8(args: &mut Args, threads: u32) -> Result<Own> {
         workers: pool.workers,
     })
 }
+
+/// One JSON line on stdout with the own runtime's parallel-region totals for this process:
+/// per site, regions, tasks and nanoseconds of wall, handoff gap, imbalance and busy time.
+/// Aggregates only, never clip data.
+#[cfg(feature = "trace")]
+pub fn print_trace() {
+    let sites: Vec<_> = rust_speech_cpu::take_handoff_trace()
+        .into_iter()
+        .map(|s| {
+            serde_json::json!({
+                "site": s.site,
+                "regions": s.regions,
+                "tasks": s.tasks,
+                "wall_ns": s.wall_ns,
+                "gap_ns": s.gap_ns,
+                "imbalance_ns": s.imbalance_ns,
+                "busy_ns": s.busy_ns,
+            })
+        })
+        .collect();
+    println!(
+        "{}",
+        serde_json::json!({ "schema": "speech-bench/handoff-trace/v1", "sites": sites })
+    );
+}

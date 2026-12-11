@@ -314,15 +314,17 @@ impl Model {
         {
             if let TensorData::F32(weights) = &tensor.data {
                 let mut output = vec![0.0; output_len];
-                matmul::exact_sme::linear(
-                    input,
-                    rows,
-                    weights,
-                    output_width,
-                    input_width,
-                    bias,
-                    &mut output,
-                )?;
+                crate::handoff_trace::region(crate::handoff_trace::Site::InputProjection, || {
+                    matmul::exact_sme::linear(
+                        input,
+                        rows,
+                        weights,
+                        output_width,
+                        input_width,
+                        bias,
+                        &mut output,
+                    )
+                })?;
                 return Ok(output);
             }
         }
@@ -393,11 +395,16 @@ impl Model {
                             backend,
                             255,
                         )?;
-                        matmul::affine::linear_affine_sme_chunks(
-                            &chunks,
-                            weight,
-                            bias,
-                            &mut output,
+                        crate::handoff_trace::region(
+                            crate::handoff_trace::Site::ProjectAffine,
+                            || {
+                                matmul::affine::linear_affine_sme_chunks(
+                                    &chunks,
+                                    weight,
+                                    bias,
+                                    &mut output,
+                                )
+                            },
                         )?;
                         return Ok(output);
                     }
