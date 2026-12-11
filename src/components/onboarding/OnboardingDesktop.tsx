@@ -274,6 +274,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
                   if (await flow.saveShortcut()) setEditingShortcut(false);
                 })}
                 nextDisabled={flow.isEditingHotkey || busy}
+                saving={busy}
               />
             ) : null}
             notice={currentStep === "shortcut" ? stepNotice(

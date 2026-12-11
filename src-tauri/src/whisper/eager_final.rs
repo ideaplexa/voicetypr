@@ -111,7 +111,7 @@ fn vocabulary(
     model: &str,
     language: Option<&str>,
 ) -> Vec<crate::parakeet::messages::ParakeetVocabularyTerm> {
-    crate::transcription::executor::parakeet_custom_vocabulary(app, model, language)
+    crate::writing::load_parakeet_vocabulary(app, model, language)
 }
 
 struct Output {

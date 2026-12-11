@@ -280,8 +280,11 @@ async fn route_once(
                 return Err(cancelled(source));
             }
 
-            let custom_vocabulary =
-                parakeet_custom_vocabulary(app, model_name, request.spoken_language.as_deref());
+            let custom_vocabulary = crate::writing::load_parakeet_vocabulary(
+                app,
+                model_name,
+                request.spoken_language.as_deref(),
+            );
 
             match manager
                 .transcribe_with_custom_vocabulary(
@@ -582,23 +585,6 @@ fn wav_duration_ms(path: &Path) -> Option<u64> {
             .saturating_add(spec.sample_rate as u64 - 1)
             / spec.sample_rate as u64,
     )
-}
-
-/// The custom vocabulary a Parakeet transcribe of this model and language sends.
-pub(crate) fn parakeet_custom_vocabulary(
-    app: &AppHandle,
-    model_name: &str,
-    spoken_language: Option<&str>,
-) -> Vec<crate::parakeet::messages::ParakeetVocabularyTerm> {
-    if cfg!(target_os = "macos") && model_name.starts_with("parakeet-tdt-") {
-        crate::writing::load_writing_settings(app)
-            .map(|settings| {
-                crate::writing::compile_parakeet_custom_vocabulary(&settings, spoken_language)
-            })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    }
 }
 
 /// The result a Parakeet transcription response becomes.

@@ -12,7 +12,7 @@ use std::{cell::RefCell, mem::size_of};
 #[path = "layer_team/balanced.rs"]
 mod balanced;
 #[cfg(target_arch = "x86_64")]
-use balanced::{for_each_share, merge, with_tile, Extrema, Shared};
+use balanced::{for_each_share, merge, with_tile, Extrema, PerTile, Shared};
 
 const AFFINE_TILE: usize = matmul::affine::TILE_M;
 const GEMM_TILE: usize = matmul::fast::TILE_M;
@@ -254,10 +254,7 @@ pub(super) fn strided_conv2d(
     if x.len() != shape.elements()? {
         return Err(Error::Shape);
     }
-    let rows = output
-        .time
-        .div_ceil(FRONTEND_TASKS_PER_THREAD * rayon::current_num_threads())
-        .max(1);
+    let rows = output.time.div_ceil(rayon::current_num_threads()).max(1);
     let mut result = ops::zeros(output.elements()?)?;
     trace::region(Site::StridedConv, || {
         result
@@ -629,12 +626,21 @@ impl Team<'_> {
         let rows = x.len() / WIDTH;
         let mut intermediate = Aligned::overwritten(rows * hidden);
         let up_out = Shared::new(intermediate.as_mut(), hidden)?;
+        let packed = PerTile::new(rows);
         let hidden_range = trace::region(Site::FfnUp, || {
             for_each_share(rows, hidden, |r, c| {
-                let input = &normalized.as_slice()[r.start * WIDTH..r.end * WIDTH];
-                let q = quantize_fixed_chunk(input, WIDTH, input_params, max_code, k4)?;
+                let q = packed.get(&r, || {
+                    let input = &normalized.as_slice()[r.start * WIDTH..r.end * WIDTH];
+                    Ok(quantize_fixed_chunk(
+                        input,
+                        WIDTH,
+                        input_params,
+                        max_code,
+                        k4,
+                    )?)
+                })?;
                 with_tile(r.len() * c.len(), |tile| {
-                    linear_affine_columns(&q, up, 0..r.len(), c.clone(), None, tile, backend)?;
+                    linear_affine_columns(q, up, 0..r.len(), c.clone(), None, tile, backend)?;
                     fast.silu_in_place(tile);
                     let range = shared_extrema(tile)?;
                     // SAFETY: `for_each_share` hands this call a disjoint rectangle.
@@ -645,12 +651,21 @@ impl Team<'_> {
         })?;
         let hidden_params = params_from_extrema(hidden_range.0, hidden_range.1, max_code)?;
         let down_out = Shared::new(x, WIDTH)?;
+        let packed = PerTile::new(rows);
         trace::region(Site::FfnDown, || {
             for_each_share(rows, WIDTH, |r, c| {
-                let input = &intermediate.as_slice()[r.start * hidden..r.end * hidden];
-                let q = quantize_fixed_chunk(input, hidden, hidden_params, max_code, k4)?;
+                let q = packed.get(&r, || {
+                    let input = &intermediate.as_slice()[r.start * hidden..r.end * hidden];
+                    Ok(quantize_fixed_chunk(
+                        input,
+                        hidden,
+                        hidden_params,
+                        max_code,
+                        k4,
+                    )?)
+                })?;
                 with_tile(r.len() * c.len(), |tile| {
-                    linear_affine_columns(&q, down, 0..r.len(), c.clone(), None, tile, backend)?;
+                    linear_affine_columns(q, down, 0..r.len(), c.clone(), None, tile, backend)?;
                     // SAFETY: `for_each_share` hands this call a disjoint rectangle.
                     unsafe { Sink::Add(down_out, 0.5).write(r, c, tile) }?;
                     Ok((0.0, 0.0))
@@ -901,19 +916,22 @@ impl Team<'_> {
             return Err(Error::Shape);
         }
         let params = params_from_extrema(range.0, range.1, 255)?;
+        let packed = PerTile::new(input.len() / k);
         trace::region(Site::ProjectAffine, || {
             for_each_share(input.len() / k, n, |rows, cols| {
-                let q = quantize_fixed_chunk(
-                    &input[rows.start * k..rows.end * k],
-                    k,
-                    params,
-                    255,
-                    true,
-                )?;
+                let q = packed.get(&rows, || {
+                    Ok(quantize_fixed_chunk(
+                        &input[rows.start * k..rows.end * k],
+                        k,
+                        params,
+                        255,
+                        true,
+                    )?)
+                })?;
                 with_tile(rows.len() * cols.len(), |tile| {
                     for (weight, sink) in outputs {
                         linear_affine_columns(
-                            &q,
+                            q,
                             weight,
                             0..rows.len(),
                             cols.clone(),
