@@ -116,30 +116,36 @@ pub(crate) fn linear(
 }
 
 /// `linear` without bias, restricted to the output columns `cols` and writing
-/// an `m` x `cols.len()` row-major tile. Each value is computed exactly as
-/// `linear` computes it.
+/// them in place in the row-major `m` x `n` output at `c`. Each value is
+/// computed exactly as `linear` computes it. The caller checks the input and
+/// the output for non-finite values.
+///
+/// # Safety
+/// `c` must be valid for `len` values (any `len` other than `m * n` is
+/// refused), must not overlap `a` or the weights, and no other thread may
+/// access the columns `cols` of the output during the call.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn linear_columns(
+pub(crate) unsafe fn linear_columns_in_place(
     a: &[f32],
     m: usize,
     w: &F32Weights,
     n: usize,
     k: usize,
     cols: std::ops::Range<usize>,
-    c: &mut [f32],
+    c: *mut f32,
+    len: usize,
     backend: Backend,
 ) -> Result<(), Error> {
     if a.len() != area(m, k)?
+        || len != area(m, n)?
         || w.elements() != area(n, k)?
         || cols.start > cols.end
         || cols.end > n
         || !cols.start.is_multiple_of(TILE_N)
         || (cols.end != n && !cols.end.is_multiple_of(TILE_N))
-        || c.len() != area(m, cols.len())?
     {
         return Err(Error::Shape);
     }
-    finite(a)?;
     if m == 0 || cols.is_empty() {
         return Ok(());
     }
@@ -147,52 +153,56 @@ pub(crate) fn linear_columns(
         return Err(Error::UnsupportedBackend);
     }
     if k == 0 {
-        c.fill(0.0);
+        for row in 0..m {
+            // SAFETY: the caller hands this call columns `cols` of every row.
+            unsafe { std::ptr::write_bytes(c.add(row * n + cols.start), 0, cols.len()) };
+        }
         return Ok(());
     }
     prepare(w, n, k)?;
     let panel = w.fast.get().ok_or(Error::Allocation)?;
     #[cfg(target_arch = "x86_64")]
+    // SAFETY: as above; `gemm_columns` writes only columns `cols` of rows `0..m`.
     unsafe {
         gemm_columns(a, m, panel, cols, c);
     }
-    finite(c)
+    Ok(())
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
+/// Writes columns `cols` of rows `0..m` of the row-major `m` x `n` output `c`.
 unsafe fn gemm_columns(
     a: &[f32],
     m: usize,
     w: &PackedWeights,
     cols: std::ops::Range<usize>,
-    c: &mut [f32],
+    c: *mut f32,
 ) {
     let PackedWeights { panel, n, k } = w;
     let (n, k) = (*n, *k);
     let tiles = n.div_ceil(TILE_N);
-    let ldc = cols.len();
     for kk in (0..k).step_by(BLOCK_K) {
         let count = BLOCK_K.min(k - kk);
         let base = kk * tiles * TILE_N;
         for nn in cols.clone().step_by(TILE_N) {
             let width = TILE_N.min(n - nn);
             let b = panel.as_ptr().add(base + nn / TILE_N * count * TILE_N);
-            let local = nn - cols.start;
             for mm in (0..m).step_by(TILE_M) {
                 let rows = TILE_M.min(m - mm);
                 let lhs = std::array::from_fn(|r| a.as_ptr().add((mm + r.min(rows - 1)) * k + kk));
                 let mut tail = [0.0; TILE_M * TILE_N];
                 let dst = if width == TILE_N {
-                    std::array::from_fn(|r| {
-                        c.as_mut_ptr().add((mm + r.min(rows - 1)) * ldc + local)
-                    })
+                    std::array::from_fn(|r| c.add((mm + r.min(rows - 1)) * n + nn))
                 } else {
                     if kk != 0 {
                         for r in 0..rows {
-                            let start = (mm + r) * ldc + local;
-                            tail[r * TILE_N..r * TILE_N + width]
-                                .copy_from_slice(&c[start..start + width]);
+                            let start = (mm + r) * n + nn;
+                            std::ptr::copy_nonoverlapping(
+                                c.add(start),
+                                tail.as_mut_ptr().add(r * TILE_N),
+                                width,
+                            );
                         }
                     }
                     std::array::from_fn(|r| tail.as_mut_ptr().add(r.min(rows - 1) * TILE_N))
@@ -200,9 +210,12 @@ unsafe fn gemm_columns(
                 tile(lhs, b, count, dst, kk == 0);
                 if width != TILE_N {
                     for r in 0..rows {
-                        let start = (mm + r) * ldc + local;
-                        c[start..start + width]
-                            .copy_from_slice(&tail[r * TILE_N..r * TILE_N + width]);
+                        let start = (mm + r) * n + nn;
+                        std::ptr::copy_nonoverlapping(
+                            tail.as_ptr().add(r * TILE_N),
+                            c.add(start),
+                            width,
+                        );
                     }
                 }
             }

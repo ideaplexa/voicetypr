@@ -136,8 +136,12 @@ fn area(rows: usize, cols: usize) -> Result<usize, Error> {
     rows.checked_mul(cols).ok_or(Error::Shape)
 }
 
-fn finite(xs: &[f32]) -> Result<(), Error> {
-    if xs.iter().all(|x| x.is_finite()) {
+/// Branch-free within each chunk so the scan vectorizes.
+pub(crate) fn finite(xs: &[f32]) -> Result<(), Error> {
+    if xs
+        .chunks(256)
+        .all(|chunk| chunk.iter().fold(true, |ok, x| ok & x.is_finite()))
+    {
         Ok(())
     } else {
         Err(Error::NonFinite)
