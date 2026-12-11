@@ -217,7 +217,7 @@ fn told_why(outcome: &Outcome) -> Option<Reply> {
             Refusal::CloudKeyRejected => Reply::CloudKeyRejected,
             Refusal::AccessibilityOff => Reply::AccessibilityOff,
             Refusal::StillFinishing => Reply::StillFinishing,
-            Refusal::SonioxStorageFull => Reply::Failed,
+            Refusal::SonioxStorageFull | Refusal::DiskFull => Reply::Failed,
         },
         Outcome::StartFailed(StartFailure::Microphone(mic)) => match mic {
             MicFailure::PermissionDenied => Reply::MicrophoneDenied,

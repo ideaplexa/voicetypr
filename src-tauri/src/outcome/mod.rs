@@ -83,6 +83,9 @@ pub enum Refusal {
     },
     CloudKeyRejected,
     SonioxStorageFull,
+    /// Too little free space to keep a take; see
+    /// [`crate::recording::storage::start_refusal`].
+    DiskFull,
     AccessibilityOff,
     /// The last take is still transcribing and the pill is off, so nothing on
     /// screen says so. Presented from [`Ignored::StillFinishing`] in that mode.

@@ -8,7 +8,7 @@ const platform=vi.hoisted(()=>({mac:true}));
 vi.mock('@/lib/platform',()=>({get isMacOS(){return platform.mac;}}));
 const blocked: Record<BlockedKind,[IslandAction,string,string]> = {
   trial_ended:['open_license','Trial ended','Activate'],trial_not_started:['open_license','Start your free trial','Open'],license_check_failed:['recheck_license',"Couldn't verify your license",'Recheck'],license_verify_required:['recheck_license',"Couldn't verify your license",'Recheck'],
-  no_engine:['open_models','No voice engine set up','Set up'],cloud_key_missing:['open_cloud_keys','Cloud key missing','Fix key'],cloud_key_rejected:['open_cloud_keys','Cloud key rejected','Fix key'],soniox_storage_full:['open_storage','Soniox storage is full','Clean up'],
+  no_engine:['open_models','No voice engine set up','Set up'],cloud_key_missing:['open_cloud_keys','Cloud key missing','Fix key'],cloud_key_rejected:['open_cloud_keys','Cloud key rejected','Fix key'],soniox_storage_full:['open_storage','Soniox storage is full','Clean up'],disk_full:['open_settings','Disk is full',''],
   mic_permission_denied:['open_mic_settings','Microphone access is off','Open System Settings'],mic_missing:['choose_mic','No microphone','Choose mic'],mic_busy:['choose_mic','Mic in use by another app','Choose mic'],accessibility_off:['open_accessibility','Allow Accessibility to paste automatically','Open System Settings'],starting_up:['open_models','Getting ready…',''],
 };
 const recoveries: RecoveryKind[]=['cloud_failed','network_offline','model_missing','remote_offline','integrity','no_speech','mic_dropped_empty'];
@@ -52,6 +52,18 @@ describe('complete event copy mapping',()=>{
     expect(c.actions).toEqual([]);expect(c.sub).toBe('Audio is still finishing…');expect(c.closeLabel).toBe('Close, recording kept');
   });
   it.each(notes)('maps note $0.kind',(note,copy)=>{expect(noteCard(note).title).toBe(copy);expect(noteCard(note).duration).not.toBeNull();});
+  it('keeps a full disk that lost or kept the take on screen until it is seen',()=>{
+    const lost=noteCard({generation:1,kind:'disk_full',captured_ms:0});expect(lost.title).toBe('Disk full · nothing was recorded');expect(lost.duration).toBeNull();
+    const kept=noteCard({generation:1,kind:'disk_full',captured_ms:null});expect(kept.title).toBe('Disk full · recording kept');expect(kept.duration).toBeNull();
+    const cut=noteCard({generation:1,kind:'disk_full',captured_ms:14_700});expect(cut.title).toBe('Disk full · cut short at 0:14');expect(cut.duration).toBeNull();
+    const written=noteCard({generation:1,kind:'write_failed',captured_ms:14_700});expect(written.title).toBe("Couldn't save all the audio · cut short at 0:14");expect(written.duration).toBeNull();
+    const none=noteCard({generation:1,kind:'write_failed',captured_ms:0});expect(none.title).toBe("Couldn't save the audio · nothing was recorded");expect(none.duration).toBeNull();
+  });
+  it('offers Retry on a cut-short take, never a paste',()=>{
+    const c=recoveryCard({generation:1,id:'clip',kind:'incomplete',engine_short:'Parakeet',alt_engine_short:null,alt_engine_id:null,expires_in_ms:7*24*3_600_000},0);
+    expect(c.title).toBe('Recording cut short · Recording kept');
+    expect(c.actions.map(a=>a.call)).toEqual([{command:'retry_kept_dictation',id:'clip',engine:null}]);
+  });
   it('keeps Preparing Parakeet up while its take waits, then drops it with the take',()=>{
     const c=noteCard({generation:7,kind:'parakeet_preparing'});
     expect([c.title,c.sub]).toEqual(['Loading the speech model','Up to half a minute. Your recording is safe.']);
@@ -76,7 +88,7 @@ describe('feedback transport and actions',()=>{
     expect(h.invoke.mock.calls.filter(([cmd])=>cmd==='pill_feedback_visible').slice(-1)[0]).toEqual(['pill_feedback_visible',{visible:false,epoch:0}]);
   });
 
-  it.each(Object.entries(blocked).filter(([kind])=>kind!=='starting_up'))('calls the blocked %s action',async(kind,[action])=>{const h=await mount();h.emit('dictation-blocked',{generation:1,kind,action});await h.settle(1500);fireEvent.click(h.get('.card-actions .act'));await h.settle(0);expect(h.invoke).toHaveBeenCalledWith('island_action',{action});});
+  it.each(Object.entries(blocked).filter(([,[,,label]])=>label!==''))('calls the blocked %s action',async(kind,[action])=>{const h=await mount();h.emit('dictation-blocked',{generation:1,kind,action});await h.settle(1500);fireEvent.click(h.get('.card-actions .act'));await h.settle(0);expect(h.invoke).toHaveBeenCalledWith('island_action',{action});});
   it.each([true,false])('calls retained retry/transcribe on platform mac=%s',async mac=>{const h=await mount(mac);const recovery={generation:1,id:'clip',kind:'cloud_failed',engine_short:'Soniox',alt_engine_short:'Parakeet',alt_engine_id:'parakeet-tdt-0.6b-v3',expires_in_ms:600000};h.emit('dictation-recovery',recovery);await h.settle(1500);fireEvent.click(h.get('.card-actions .act'));await h.settle(0);expect(h.invoke).toHaveBeenCalledWith('retry_kept_dictation',{id:'clip',engine:'parakeet-tdt-0.6b-v3'});h.emit('dictation-recovery',{...recovery,kind:'no_speech'});await h.settle(1000);fireEvent.click(h.get('.card-actions .act'));await h.settle(0);expect(h.invoke).toHaveBeenCalledWith('transcribe_anyway',{id:'clip'});});
   it('dismisses a no-speech card without deleting audio',async()=>{const h=await mount();h.emit('dictation-recovery',{generation:1,id:'clip',kind:'no_speech',engine_short:'Soniox',alt_engine_short:null,alt_engine_id:null,expires_in_ms:10000});await h.settle(1500);fireEvent.click(h.get('.card-dismiss'));await h.settle(500);expect(h.root.querySelector('.feedback-card')).toBeNull();expect(h.invoke.mock.calls.some(([cmd])=>cmd==='discard_kept_dictation')).toBe(false);});
   it.each([true,false])('offers one removal control on retained failures, retry available=%s',async retry=>{

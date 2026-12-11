@@ -25,6 +25,7 @@ export function blockedCard(e: DictationBlocked, mac: boolean): FeedbackCard {
     cloud_key_missing: ['Cloud key missing','Add a key to keep dictating','Fix key'],
     cloud_key_rejected: ['Cloud key rejected','Update the key in Settings','Fix key'],
     soniox_storage_full: ['Soniox storage is full','Delete old recordings to keep dictating','Clean up'],
+    disk_full: ['Disk is full',mac ? 'Free up space on this Mac to dictate' : 'Free up space on this PC to dictate',''],
     mic_permission_denied: ['Microphone access is off',mac ? 'Allow Voicetypr in Privacy & Security' : 'Allow Voicetypr in Privacy settings',settings],
     mic_missing: ['No microphone','Plug one in, or choose another','Choose mic'],
     mic_busy: ['Mic in use by another app','Close the call, or choose another mic','Choose mic'],
@@ -50,13 +51,13 @@ export function recoveryCard(e: DictationRecovery, now: number): FeedbackCard {
     cloud_failed: `${e.engine_short} unreachable`, network_offline: 'Network offline',
     model_missing: `${e.engine_short} isn't downloaded`, remote_offline: `${e.engine_short} is offline`,
     unknown: 'Recording recovered', integrity: 'Recording interrupted', no_speech: 'No speech heard',
-    engine_timed_out: 'Transcription timed out', engine_failed: 'Transcription failed', key_rejected: `${e.engine_short} rejected the key`,
+    engine_timed_out: 'Transcription timed out', engine_failed: 'Transcription failed', key_rejected: `${e.engine_short} rejected the key`, incomplete: 'Recording cut short',
   };
   // A null engine retries with the model that failed.
   const retry: CardAction = {label:'Retry',call:{command:'retry_kept_dictation',id:e.id,engine:null}};
   const alternative: CardAction[] = e.alt_engine_short && e.alt_engine_id ? [{label:`Retry with ${e.alt_engine_short}`,call:{command:'retry_kept_dictation',id:e.id,engine:e.alt_engine_id}}] : [];
   // A failed take's card is its only failure message, so with no other model ready it offers Retry on the source that failed.
-  const actions: CardAction[] = e.retry_ready === false ? [] : e.kind === 'unknown' ? [retry] : e.kind === 'no_speech' ? [{label:'Transcribe anyway',call:{command:'transcribe_anyway',id:e.id}}] : e.kind === 'key_rejected' ? [action('Fix key','open_cloud_keys'), retry] : e.kind === 'engine_timed_out' || e.kind === 'engine_failed' || !alternative.length ? [retry, ...alternative] : alternative;
+  const actions: CardAction[] = e.retry_ready === false ? [] : e.kind === 'unknown' ? [retry] : e.kind === 'no_speech' ? [{label:'Transcribe anyway',call:{command:'transcribe_anyway',id:e.id}}] : e.kind === 'key_rejected' ? [action('Fix key','open_cloud_keys'), retry] : e.kind === 'engine_timed_out' || e.kind === 'engine_failed' || e.kind === 'incomplete' || !alternative.length ? [retry, ...alternative] : alternative;
   const sub = e.retry_ready === false ? 'Audio is still finishing…' : e.expires_in_ms > 600_000 ? 'Audio kept up to 7 days · Manage in Home' : e.kind === 'no_speech' && e.expires_in_ms <= 30_000 ? 'Audio kept for 30 s' : 'Temporary audio · Manage in Home';
   return {...card(`recovery:${e.id}`,e.kind==='no_speech' ? titles[e.kind] : `${titles[e.kind]} · Recording kept`,sub,null,e.kind === 'no_speech' ? 'neutral' : 'amber',actions),recoveryGeneration:e.generation,retryFailed:false,closeLabel:'Close, recording kept',glyph:e.kind==='no_speech' ? 'quiet' : 'bang',expiresAt:now+e.expires_in_ms,...(e.kind==='no_speech' ? {micStatus:{generation:e.generation,resolves:'new_take' as const}} : {})};
 }
@@ -99,6 +100,14 @@ export function noteCard(e: DictationNote): FeedbackCard {
   switch(e.kind) {
     case 'mic_dropped': return {...card(e.kind,`Mic disconnected · using the ${elapsed(Math.floor(e.captured_ms/1000))} we got`),micStatus:{generation:e.generation,resolves:'new_take'}};
     case 'storage_failed': return card(e.kind,"Couldn't keep the recording",'',5000,'amber');
+    case 'disk_full': return e.captured_ms === null
+      ? card(e.kind,'Disk full · recording kept','Free up space, then retry it from Home',null,'amber')
+      : e.captured_ms > 0
+      ? card(e.kind,`Disk full · cut short at ${elapsed(Math.floor(e.captured_ms/1000))}`,'The audio before that is kept. Free up space, then retry it.',null,'amber')
+      : card(e.kind,'Disk full · nothing was recorded','Free up space to keep dictating',null,'amber');
+    case 'write_failed': return e.captured_ms === 0
+      ? card(e.kind,"Couldn't save the audio · nothing was recorded",'Try dictating again',null,'amber')
+      : card(e.kind,e.captured_ms === null ? "Couldn't save all the audio · recording kept" : `Couldn't save all the audio · cut short at ${elapsed(Math.floor(e.captured_ms/1000))}`,'The audio before that is kept. Retry it from Home.',null,'amber');
     case 'mic_silent_live': return {...card(`mic_silent_live:${e.generation}`,'Your mic sent silence — is it muted?','',null,'amber',[action('Choose mic','choose_mic')]),liveGeneration:e.generation};
     case 'mic_silent': return {...card(e.kind,'Your mic sent silence — is it muted?','',5000,'amber',[action('Choose mic','choose_mic')]),micStatus:{generation:e.generation,resolves:'new_take'}};
     case 'translate_failed': return card(e.kind,'Pasted untranslated · translation failed');

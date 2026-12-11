@@ -32,6 +32,23 @@ pub(super) fn show<R: tauri::Runtime>(app: &AppHandle<R>, scope: Scope, outcome:
                 ..Default::default()
             },
         ),
+        // Sent from memory: a full disk may have stopped the log writer too.
+        Outcome::Note(Note::DiskFull { .. }) | Outcome::Refused(Refusal::DiskFull) => {
+            crate::telemetry::capture_error(
+                "recording_disk_full",
+                crate::telemetry::ErrorContext {
+                    generation: Some(generation),
+                    ..Default::default()
+                },
+            )
+        }
+        Outcome::Note(Note::WriteFailed { .. }) => crate::telemetry::capture_error(
+            "recording_write_failed",
+            crate::telemetry::ErrorContext {
+                generation: Some(generation),
+                ..Default::default()
+            },
+        ),
         _ => {}
     }
     // A stale take loses its pill and tray feedback, never its dashboard message.
@@ -122,11 +139,15 @@ fn notify_when_pill_is_off<R: tauri::Runtime>(
     outcome: &Outcome,
 ) {
     let (title, body, recovery) = match outcome {
+        // A cut-short take was already announced by its disk-full or
+        // write-failed note, which says how much survived.
         Outcome::Kept(recovery)
             if recovery.retry_failed()
                 || !matches!(
                     recovery.kind(),
-                    RecoveryKind::NoSpeech | RecoveryKind::MicDroppedEmpty
+                    RecoveryKind::NoSpeech
+                        | RecoveryKind::MicDroppedEmpty
+                        | RecoveryKind::Incomplete
                 ) =>
         {
             (
@@ -164,6 +185,31 @@ fn notify_when_pill_is_off<R: tauri::Runtime>(
         ) => (
             "Your words were not saved",
             "Voicetypr could not paste, copy or save them. Please dictate again.",
+            None,
+        ),
+        Outcome::Note(Note::DiskFull { captured_ms }) => (
+            "Disk full",
+            match captured_ms {
+                Some(0) => "Nothing was recorded. Free up space to keep dictating.",
+                _ => "Recording cut short. The audio before that is kept: free up space, then retry it in Voicetypr.",
+            },
+            None,
+        ),
+        Outcome::Note(Note::WriteFailed { captured_ms }) => match captured_ms {
+            Some(0) => (
+                "Recording failed",
+                "Voicetypr couldn't save the audio. Nothing was recorded.",
+                None,
+            ),
+            _ => (
+                "Recording cut short",
+                "Voicetypr couldn't save all of the audio. The audio before that is kept: retry it in Voicetypr.",
+                None,
+            ),
+        },
+        Outcome::Refused(Refusal::DiskFull) => (
+            "Disk is full",
+            "Free up space to dictate.",
             None,
         ),
         Outcome::Refused(Refusal::CloudKeyRejected) => (
@@ -368,6 +414,9 @@ fn blocked_kind(outcome: &Outcome) -> Option<(BlockedKind, IslandAction)> {
             Refusal::SonioxStorageFull => {
                 (BlockedKind::SonioxStorageFull, IslandAction::OpenStorage)
             }
+            // Space is freed outside Voicetypr: the pill notice has no button;
+            // the tray's item opens Settings.
+            Refusal::DiskFull => (BlockedKind::DiskFull, IslandAction::OpenSettings),
             Refusal::AccessibilityOff => (
                 BlockedKind::AccessibilityOff,
                 IslandAction::OpenAccessibility,
@@ -535,6 +584,7 @@ fn dashboard_event(outcome: &Outcome) -> Option<(&'static str, Value)> {
         Refusal::LicenseLoading
         | Refusal::CloudKeyRejected
         | Refusal::SonioxStorageFull
+        | Refusal::DiskFull
         | Refusal::AccessibilityOff
         | Refusal::StillFinishing => return None,
     })

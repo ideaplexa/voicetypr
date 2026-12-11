@@ -55,18 +55,26 @@ pub(super) fn replace_index(file: tempfile::NamedTempFile, target: &Path) -> io:
     sync_parent(target)
 }
 
-/// Startup only, after the old process/writer is gone. Repair a separate copy
-/// of our recorder's PCM16 WAV, preserving the original on every failure.
-pub(super) fn recover_interrupted_capture(source: &Path, target: &Path) -> io::Result<()> {
-    use io::{Read, Seek, SeekFrom, Write};
-    if source == target {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    let reader = hound::WavReader::new(std::fs::File::open(source)?).map_err(io::Error::other)?;
+/// The canonical PCM header hound writes for a 16-bit capture.
+pub(super) const WAV_HEADER_BYTES: u64 = 44;
+
+/// Where our recorder's PCM16 audio starts in `input`, and how many bytes of
+/// whole frames follow it, whatever the header claims.
+struct Layout {
+    data_start: u64,
+    data_len: u64,
+    frame_bytes: u64,
+    sample_rate: u32,
+}
+
+fn layout(path: &Path) -> io::Result<(std::fs::File, Layout)> {
+    use io::Seek;
+    let reader = hound::WavReader::new(std::fs::File::open(path)?).map_err(io::Error::other)?;
     let spec = reader.spec();
     if spec.bits_per_sample != 16
         || spec.sample_format != hound::SampleFormat::Int
         || spec.channels == 0
+        || spec.sample_rate == 0
     {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -79,10 +87,57 @@ pub(super) fn recover_interrupted_capture(source: &Path, target: &Path) -> io::R
         .checked_sub(data_start)
         .ok_or(io::ErrorKind::InvalidData)?;
     let data_len = available / frame_bytes * frame_bytes;
-    let end = data_start + data_len;
-    if data_start < 8 || data_len == 0 || end - 8 > u64::from(u32::MAX) {
+    if data_start < 8 || data_start + data_len - 8 > u64::from(u32::MAX) {
         return Err(io::ErrorKind::InvalidData.into());
     }
+    let layout = Layout {
+        data_start,
+        data_len,
+        frame_bytes,
+        sample_rate: spec.sample_rate,
+    };
+    Ok((input, layout))
+}
+
+/// Cut `file` to whole frames and write the RIFF and data sizes for them.
+fn write_sizes(file: &mut std::fs::File, layout: &Layout) -> io::Result<()> {
+    use io::{Seek, SeekFrom, Write};
+    let end = layout.data_start + layout.data_len;
+    file.set_len(end)?;
+    file.seek(SeekFrom::Start(layout.data_start - 4))?;
+    file.write_all(&(layout.data_len as u32).to_le_bytes())?;
+    file.seek(SeekFrom::Start(4))?;
+    file.write_all(&((end - 8) as u32).to_le_bytes())
+}
+
+/// A stopped writer's capture whose header never got its sizes (the disk
+/// filled, or finalize failed): write the sizes of the whole frames on disk
+/// into the file itself. A full disk has no room for a copy, and shrinking or
+/// overwriting eight bytes needs none. Returns the audio's length in ms.
+pub(super) fn repair_in_place(path: &Path) -> io::Result<u64> {
+    let (input, layout) = layout(path)?;
+    drop(input);
+    if layout.data_len == 0 {
+        return Ok(0);
+    }
+    let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
+    write_sizes(&mut file, &layout)?;
+    file.sync_all()?;
+    Ok(layout.data_len / layout.frame_bytes * 1000 / u64::from(layout.sample_rate))
+}
+
+/// Startup only, after the old process/writer is gone. Repair a separate copy
+/// of our recorder's PCM16 WAV, preserving the original on every failure.
+pub(super) fn recover_interrupted_capture(source: &Path, target: &Path) -> io::Result<()> {
+    use io::{Read, Seek, SeekFrom, Write};
+    if source == target {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let (mut input, layout) = layout(source)?;
+    if layout.data_len == 0 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let end = layout.data_start + layout.data_len;
     let mut file = tempfile::Builder::new()
         .prefix(".index-")
         .tempfile_in(target.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
@@ -90,11 +145,7 @@ pub(super) fn recover_interrupted_capture(source: &Path, target: &Path) -> io::R
     if io::copy(&mut input.take(end), &mut file)? != end {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
-    file.as_file_mut().set_len(end)?;
-    file.seek(SeekFrom::Start(data_start - 4))?;
-    file.write_all(&(data_len as u32).to_le_bytes())?;
-    file.seek(SeekFrom::Start(4))?;
-    file.write_all(&((end - 8) as u32).to_le_bytes())?;
+    write_sizes(file.as_file_mut(), &layout)?;
     file.flush()?;
     replace_index(file, target)?;
     let _ = unlink_committed(source);

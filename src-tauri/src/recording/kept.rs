@@ -232,7 +232,7 @@ fn probe_availability(mut paths: Vec<Availability>) -> Vec<Availability> {
             Ok(metadata) => !metadata.is_file(),
             Err(error) => error.kind() == std::io::ErrorKind::NotFound,
         };
-        probe.ready = !probe.missing && finalized_wav(&probe.path);
+        probe.ready = !probe.missing && readable_audio(&probe.path);
     }
     paths
 }
@@ -314,7 +314,7 @@ impl Store {
         let capture_files = super::storage::CaptureFiles::for_path(path);
         // Finalized clips move to opaque names; pending writers retain their source
         // until the header is finalized, then the expiry task promotes them.
-        let finalized = finalized_wav(path);
+        let finalized = readable_audio(path);
         let recovery = Recovery {
             generation,
             id: id.clone(),
@@ -687,10 +687,13 @@ pub fn alternative_id(id: &str) -> Option<String> {
 }
 /// A fallback owner is installed before any fallible storage operation or await.
 /// Failed handoffs expire with the same bounded lifetime as ordinary recovery.
-/// A failed take goes to disk only when failed-only saving is on and its kind
-/// counts as a failure; everything else stays a temporary clip.
+/// A failed take with usable audio is kept on disk until the user retries or
+/// deletes it (at most [`persistent::TTL_MS`]) whenever any audio saving is
+/// on. Saving all recordings is no reason to keep it for less: a take that
+/// failed before transcription never reached History. Only with audio saving
+/// off, or a take that heard nothing, is it a temporary clip.
 fn saved_on_disk(save_recordings: bool, save_failed_recordings: bool, kind: RecoveryKind) -> bool {
-    !save_recordings && save_failed_recordings && kind.saved_with_failed_recordings()
+    (save_recordings || save_failed_recordings) && kind.saved_with_failed_recordings()
 }
 
 pub async fn handoff(app: &AppHandle, generation: u64, path: &Path, kind: RecoveryKind) {
@@ -973,6 +976,118 @@ fn move_finalized(source: &Path, target: &Path, persistent: bool) -> bool {
     let _ = std::fs::remove_file(target);
     false
 }
+/// `path` is a capture whose writer has stopped, so nothing can still be
+/// adding to it. Any other file may have a writer we do not own.
+fn writer_gone(path: &Path) -> bool {
+    super::storage::CaptureFiles::for_path(path).is_some_and(|files| !files.writer_pending())
+}
+
+/// Whether `path` holds audio a retry or transcription can read. A capture
+/// whose stopped writer never finalized its header (a full disk, a failed
+/// finalize) is repaired in place first, so its audio is never stranded as
+/// "still finishing".
+pub(super) fn readable_audio(path: &Path) -> bool {
+    finalized_wav(path)
+        || (writer_gone(path) && durable::repair_in_place(path).is_ok_and(|ms| ms > 0))
+}
+
+/// What a stopped capture left on disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Salvage {
+    /// Readable audio of this many ms.
+    Audio(u64),
+    /// No samples reached the disk.
+    Nothing,
+    /// Samples are on disk but could not be made readable yet; the kept path
+    /// retries the repair.
+    Unrepaired,
+}
+
+/// How a take whose recorder stopped with an error ends.
+pub(crate) struct StoppedCapture {
+    /// Nothing readable reached the disk: the loss is stated, nothing is kept.
+    pub(crate) lost: bool,
+    /// Kept as this kind for an explicit retry, never transcribed and
+    /// delivered now; `None` with `lost` false means it goes on as whole.
+    pub(crate) keep: Option<RecoveryKind>,
+    /// What the pill says about it.
+    pub(crate) note: Option<crate::outcome::Note>,
+}
+
+/// Judge a take whose recorder stopped with an error.
+///
+/// An incomplete capture (audio stopped reaching the disk partway: a failed
+/// write, or a finalize that may have lost buffered samples) is never
+/// delivered as if it were the take. Its surviving whole frames are repaired
+/// and kept for Retry, with how much survived; nothing on disk is a stated
+/// loss. A capture whose only fault is an unfinished header goes on as whole
+/// once repaired. A cancelled take says nothing.
+pub(crate) fn judge_stopped_capture(
+    path: Option<&Path>,
+    incomplete: bool,
+    disk_full: bool,
+    unfinalized: bool,
+    writer_pending: bool,
+    cancelled: bool,
+) -> StoppedCapture {
+    use crate::outcome::Note;
+    let salvage = (!writer_pending && (incomplete || unfinalized))
+        .then_some(path)
+        .flatten()
+        .map(salvage_stopped_capture);
+    let lost = salvage == Some(Salvage::Nothing);
+    let keep = if lost {
+        None
+    } else if incomplete {
+        Some(RecoveryKind::Incomplete)
+    } else if unfinalized && !matches!(salvage, Some(Salvage::Audio(_))) {
+        Some(RecoveryKind::Integrity)
+    } else {
+        None
+    };
+    let captured_ms = match salvage {
+        Some(Salvage::Audio(ms)) => Some(ms),
+        Some(Salvage::Nothing) => Some(0),
+        Some(Salvage::Unrepaired) | None => None,
+    };
+    let note = if cancelled {
+        None
+    } else if incomplete && disk_full {
+        Some(Note::DiskFull { captured_ms })
+    } else if incomplete {
+        Some(Note::WriteFailed { captured_ms })
+    } else if lost {
+        Some(Note::StorageFailed)
+    } else {
+        None
+    };
+    StoppedCapture { lost, keep, note }
+}
+
+/// [`readable_audio`] for the stop path, with the audio's length.
+pub(crate) fn salvage_stopped_capture(path: &Path) -> Salvage {
+    if finalized_wav(path) {
+        return match hound::WavReader::open(path) {
+            Ok(reader) if reader.duration() > 0 && reader.spec().sample_rate > 0 => Salvage::Audio(
+                u64::from(reader.duration()) * 1000 / u64::from(reader.spec().sample_rate),
+            ),
+            Ok(_) => Salvage::Nothing,
+            Err(_) => Salvage::Unrepaired,
+        };
+    }
+    if !writer_gone(path) {
+        return Salvage::Unrepaired;
+    }
+    if !std::fs::metadata(path).is_ok_and(|m| m.len() > durable::WAV_HEADER_BYTES) {
+        return Salvage::Nothing;
+    }
+    match durable::repair_in_place(path) {
+        Ok(0) => Salvage::Nothing,
+        Ok(ms) => Salvage::Audio(ms),
+        Err(_) => Salvage::Unrepaired,
+    }
+}
+
 pub(super) fn finalized_wav(path: &Path) -> bool {
     // hound writes the RIFF length at finalize, after samples. A live writer's
     // placeholder header must never be treated as a completed recording.
@@ -1490,6 +1605,217 @@ mod timeout_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stopped capture shaped like a full disk leaves it: `seconds` of
+    /// 48 kHz stereo audio, a header whose sizes were never written, and a
+    /// partial frame at the end.
+    fn disk_full_capture(
+        data: &Path,
+        seconds: u32,
+    ) -> (super::super::storage::CaptureFiles, PathBuf) {
+        use std::io::{Seek, SeekFrom, Write};
+        let files = super::super::storage::CaptureFiles::create(data).unwrap();
+        let source = files.audio_path();
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(&source, spec).unwrap();
+        for _ in 0..48_000 * 2 * seconds {
+            writer.write_sample(3_i16).unwrap();
+        }
+        writer.finalize().unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&source)
+            .unwrap();
+        file.seek(SeekFrom::Start(4)).unwrap();
+        file.write_all(&[0; 4]).unwrap();
+        file.seek(SeekFrom::Start(40)).unwrap();
+        file.write_all(&[0; 4]).unwrap();
+        file.seek(SeekFrom::End(0)).unwrap();
+        file.write_all(&[1, 2, 3]).unwrap();
+        files.writer_stopped(false);
+        (files, source)
+    }
+
+    #[test]
+    fn writer_enospc_keeps_partial_take_visible() {
+        let data = tempfile::tempdir().unwrap();
+        let (files, source) = disk_full_capture(data.path(), 2);
+        assert!(!finalized_wav(&source));
+        assert_eq!(salvage_stopped_capture(&source), Salvage::Audio(2_000));
+        let reader = hound::WavReader::open(&source).unwrap();
+        assert_eq!(reader.duration(), 96_000, "every whole frame is kept");
+        drop(reader);
+        // A writer that may still be running is never repaired under it.
+        let (pending, live) = disk_full_capture(data.path(), 1);
+        pending.writer_stopped(true);
+        assert_eq!(salvage_stopped_capture(&live), Salvage::Unrepaired);
+        assert!(!finalized_wav(&live));
+        // A take that never got a sample past the header states its loss.
+        let empty = super::super::storage::CaptureFiles::create(data.path()).unwrap();
+        let header_only = empty.audio_path();
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        hound::WavWriter::create(&header_only, spec)
+            .unwrap()
+            .finalize()
+            .unwrap();
+        empty.writer_stopped(false);
+        assert_eq!(salvage_stopped_capture(&header_only), Salvage::Nothing);
+        drop((files, pending, empty));
+    }
+
+    #[test]
+    fn an_incomplete_take_is_kept_with_what_survived_never_delivered() {
+        let data = tempfile::tempdir().unwrap();
+        let note = |stopped: &StoppedCapture| serde_json::to_value(&stopped.note).unwrap();
+        let judge = |path: &Path, disk_full: bool, pending: bool, cancelled: bool| {
+            judge_stopped_capture(Some(path), true, disk_full, false, pending, cancelled)
+        };
+        // A repairable fragment after a full disk or another write error:
+        // kept for Retry with how much survived, not transcribed now.
+        for (disk_full, kind) in [(true, "disk_full"), (false, "write_failed")] {
+            let (files, source) = disk_full_capture(data.path(), 1);
+            let stopped = judge(&source, disk_full, false, false);
+            assert!(!stopped.lost);
+            assert_eq!(stopped.keep, Some(RecoveryKind::Incomplete));
+            assert_eq!(
+                note(&stopped),
+                serde_json::json!({"kind": kind, "captured_ms": 1000})
+            );
+            assert!(finalized_wav(&source), "the surviving audio is repaired");
+            drop(files);
+        }
+        // A finalized header does not make an incomplete take whole.
+        let (files, whole_header) = disk_full_capture(data.path(), 1);
+        assert_eq!(salvage_stopped_capture(&whole_header), Salvage::Audio(1000));
+        let stopped = judge(&whole_header, false, false, false);
+        assert_eq!(stopped.keep, Some(RecoveryKind::Incomplete));
+        // Cancelled: nothing is said; the stop path discards the audio.
+        let stopped = judge(&whole_header, false, false, true);
+        assert!(stopped.note.is_none());
+        drop(files);
+        // A writer that may still run: kept, never repaired under it.
+        let (pending, live) = disk_full_capture(data.path(), 1);
+        pending.writer_stopped(true);
+        let stopped = judge(&live, true, true, false);
+        assert!(!stopped.lost);
+        assert_eq!(stopped.keep, Some(RecoveryKind::Incomplete));
+        assert_eq!(
+            note(&stopped),
+            serde_json::json!({"kind": "disk_full", "captured_ms": null})
+        );
+        assert!(!finalized_wav(&live));
+        // No bytes after the header: a stated loss, nothing kept.
+        let empty = super::super::storage::CaptureFiles::create(data.path()).unwrap();
+        let header_only = empty.audio_path();
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        hound::WavWriter::create(&header_only, spec)
+            .unwrap()
+            .finalize()
+            .unwrap();
+        empty.writer_stopped(false);
+        for (disk_full, kind) in [(true, "disk_full"), (false, "write_failed")] {
+            let stopped = judge(&header_only, disk_full, false, false);
+            assert!(stopped.lost);
+            assert_eq!(stopped.keep, None);
+            assert_eq!(
+                note(&stopped),
+                serde_json::json!({"kind": kind, "captured_ms": 0})
+            );
+        }
+        drop((pending, empty));
+    }
+
+    #[test]
+    fn a_stop_that_only_lost_its_header_sizes_goes_on_whole() {
+        let data = tempfile::tempdir().unwrap();
+        // Not incomplete: every sample was written; only the sizes are missing.
+        let (files, source) = disk_full_capture(data.path(), 1);
+        let stopped =
+            judge_stopped_capture(Some(source.as_path()), false, false, true, false, false);
+        assert!(!stopped.lost && stopped.keep.is_none() && stopped.note.is_none());
+        assert!(finalized_wav(&source));
+        // Unfinalized behind a writer that may still run: kept, as before.
+        let (pending, live) = disk_full_capture(data.path(), 1);
+        pending.writer_stopped(true);
+        let stopped = judge_stopped_capture(Some(live.as_path()), false, false, true, true, false);
+        assert_eq!(stopped.keep, Some(RecoveryKind::Integrity));
+        assert!(stopped.note.is_none());
+        // Nothing written and not incomplete: the generic stated loss.
+        let empty = super::super::storage::CaptureFiles::create(data.path()).unwrap();
+        let header_only = empty.audio_path();
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        hound::WavWriter::create(&header_only, spec)
+            .unwrap()
+            .finalize()
+            .unwrap();
+        empty.writer_stopped(false);
+        let stopped = judge_stopped_capture(
+            Some(header_only.as_path()),
+            false,
+            false,
+            true,
+            false,
+            false,
+        );
+        assert!(stopped.lost);
+        assert_eq!(
+            serde_json::to_value(&stopped.note).unwrap(),
+            serde_json::json!({"kind": "storage_failed"})
+        );
+        // A clean stop is not judged.
+        let stopped =
+            judge_stopped_capture(Some(source.as_path()), false, false, false, false, false);
+        assert!(!stopped.lost && stopped.keep.is_none() && stopped.note.is_none());
+        drop((files, pending, empty));
+    }
+
+    #[test]
+    fn kept_take_is_always_in_history() {
+        // The kept list (Home and the pill) offers Retry for a stopped take
+        // whose header never finalized, instead of "Audio is still finishing"
+        // until it expires.
+        let data = tempfile::tempdir().unwrap();
+        let (files, source) = disk_full_capture(data.path(), 1);
+        let mut store = Store::default();
+        let recovery = store
+            .retain(
+                &data.path().join("recovery"),
+                &source,
+                7,
+                RecoveryKind::Incomplete,
+            )
+            .unwrap();
+        assert!(recovery.retry_ready);
+        let live = store.live_recoveries(Instant::now());
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0]["id"], recovery.id);
+        assert_eq!(live[0]["retry_ready"], true);
+        assert!(live[0]["expires_in_ms"].as_u64().unwrap() > 0);
+        let kept = store.clips[0].path.clone();
+        assert!(finalized_wav(&kept));
+        drop(files);
+        store.clear();
+    }
     #[test]
     fn replay_snapshot_checks_expiry_busy_retry_deletion_and_shutdown() {
         let dir = tempfile::tempdir().unwrap();
@@ -1877,7 +2203,9 @@ mod tests {
         assert!(!saved_on_disk(false, true, RecoveryKind::NoSpeech));
         assert!(!saved_on_disk(false, true, RecoveryKind::MicDroppedEmpty));
         assert!(saved_on_disk(false, true, RecoveryKind::CloudFailed));
-        assert!(!saved_on_disk(true, true, RecoveryKind::CloudFailed));
+        assert!(saved_on_disk(true, true, RecoveryKind::Integrity));
+        assert!(saved_on_disk(true, false, RecoveryKind::CloudFailed));
+        assert!(!saved_on_disk(true, true, RecoveryKind::NoSpeech));
         assert!(!saved_on_disk(false, false, RecoveryKind::CloudFailed));
         let first = clip(dir.path(), RecoveryKind::CloudFailed);
         let path = first.path.clone();

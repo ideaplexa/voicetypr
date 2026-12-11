@@ -22,6 +22,9 @@ pub enum RecoveryKind {
     EngineFailed,
     /// The cloud provider rejected the API key; fixing the key lets it retry.
     KeyRejected,
+    /// Audio stopped reaching the disk partway through the take: only what
+    /// was written before is kept, and only an explicit retry transcribes it.
+    Incomplete,
 }
 impl RecoveryKind {
     pub fn ttl_ms(self) -> u64 {
@@ -48,6 +51,7 @@ pub enum BlockedKind {
     CloudKeyMissing,
     CloudKeyRejected,
     SonioxStorageFull,
+    DiskFull,
     MicPermissionDenied,
     MicMissing,
     MicBusy,
@@ -95,6 +99,17 @@ pub enum Note {
     MicSilent,
     MicSilentLive,
     StorageFailed,
+    /// The disk filled mid-take and the take stopped there. `captured_ms` is
+    /// how much of it is readable (0: nothing reached the disk); `None` when
+    /// its audio is kept for a retry but could not be read yet.
+    DiskFull {
+        captured_ms: Option<u64>,
+    },
+    /// Writing the audio failed for another reason mid-take; the same
+    /// `captured_ms` as [`Note::DiskFull`].
+    WriteFailed {
+        captured_ms: Option<u64>,
+    },
     TranslateFailed,
     ModelFallback {
         engine_short: String,
@@ -381,13 +396,14 @@ mod tests {
             EngineTimedOut,
             EngineFailed,
             KeyRejected,
+            Incomplete,
         ];
         for kind in all {
             // A new kind fails to compile here until it is listed above.
             match kind {
                 Unknown | CloudFailed | NetworkOffline | ModelMissing | RemoteOffline
                 | NoSpeech | Integrity | MicDroppedEmpty | EngineTimedOut | EngineFailed
-                | KeyRejected => {}
+                | KeyRejected | Incomplete => {}
             }
             let value = serde_json::to_value(kind).unwrap();
             assert!(

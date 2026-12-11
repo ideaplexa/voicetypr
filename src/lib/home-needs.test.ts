@@ -60,6 +60,11 @@ describe("homeNeeds", () => {
     expect(row.description).toBe("Soniox rejected the key. Update it in Settings, then retry. Audio kept for 10 more minutes.");
     expect(row.button).toBe("Retry");
   });
+  it("says a cut-short recording kept only its start, and retries it on the current model", () => {
+    const [row] = homeNeeds({ ...none, kept: [{ id: "a", engine_short: "Parakeet", alt_engine_short: "Whisper", alt_engine_id: "base", remaining_ms: 7 * 24 * 3_600_000, busy: false, kind: "incomplete" }] });
+    expect(row.description).toBe("Recording cut short. Only the audio before that was kept. Audio kept for 7 more days.");
+    expect(row).toMatchObject({ button: "Retry", action: { kind: "retry", id: "a", engine: null } });
+  });
   it("disables Retry while a retry is running", () => {
     const [row] = homeNeeds({ ...none, kept: [{ id: "a", engine_short: "X", alt_engine_short: null, alt_engine_id: null, remaining_ms: 1000, busy: true }] });
     expect(row.disabled).toBe(true);

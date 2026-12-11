@@ -52,6 +52,11 @@ struct Entry {
     /// this field, so a downgrade keeps the clip, its selection and expiry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     newer_kind: Option<RecoveryKind>,
+    /// A cut-short take (`RecoveryKind::Incomplete`), which builds that read
+    /// `newer_kind` cannot parse either. `recovery.kind` then holds
+    /// Integrity, and a flag every build can read or ignore marks it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    incomplete: bool,
 }
 
 impl Entry {
@@ -69,6 +74,10 @@ impl Entry {
         .then(|| std::mem::replace(&mut recovery.kind, RecoveryKind::Integrity));
         let newer_kind = (recovery.kind == RecoveryKind::KeyRejected)
             .then(|| std::mem::replace(&mut recovery.kind, RecoveryKind::CloudFailed));
+        let incomplete = recovery.kind == RecoveryKind::Incomplete;
+        if incomplete {
+            recovery.kind = RecoveryKind::Integrity;
+        }
         Self {
             version: 1,
             expires_at_ms,
@@ -77,6 +86,7 @@ impl Entry {
             capture_id,
             engine_failure,
             newer_kind,
+            incomplete,
         }
     }
 
@@ -84,6 +94,9 @@ impl Entry {
         let mut entry = serde_json::from_slice::<Self>(bytes).ok()?;
         if let Some(kind) = entry.engine_failure.take().or(entry.newer_kind.take()) {
             entry.recovery.kind = kind;
+        }
+        if std::mem::take(&mut entry.incomplete) {
+            entry.recovery.kind = RecoveryKind::Incomplete;
         }
         Some(entry)
     }
@@ -338,6 +351,10 @@ impl Store {
                         let target = path.with_extension("wav");
                         if durable::recover_interrupted_capture(&wav, &target).is_ok() {
                             wav = target;
+                        } else {
+                            // A full disk has no room for the copy: the old
+                            // process's writer is gone, so repair it in place.
+                            let _ = durable::repair_in_place(&wav);
                         }
                     }
                     // A transient open/read failure is not corrupt metadata.
@@ -450,6 +467,7 @@ fn recover_orphan(path: &Path, id: &str, now: u64) -> Option<Entry> {
         capture_id: None,
         engine_failure: None,
         newer_kind: None,
+        incomplete: false,
         recovery: Recovery {
             generation: u64::MAX,
             id: id.into(),
