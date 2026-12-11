@@ -2,6 +2,8 @@ use crate::frontend::{Config as FrontendConfig, Frontend, ReferenceMode};
 use crate::kernels::{matmul, ops};
 use crate::weights::{TensorData, Weights};
 
+#[path = "parakeet/biased.rs"]
+mod biased;
 #[path = "parakeet/fast_attention.rs"]
 mod fast_attention;
 #[path = "parakeet/gate_memo.rs"]
@@ -514,6 +516,56 @@ impl Model {
         {
             return Err(Error::Shape);
         }
+        let fused = if self.in_layer_team() {
+            layer_team::frontend(features, frames, &self.frontend_weights()?)?
+        } else {
+            None
+        };
+        let (flattened, time) = match fused {
+            Some(fused) => fused,
+            None => self.stagewise_subsample(features, frames)?,
+        };
+        Ok(Encoded {
+            data: self.linear("encoder.pre_encode.out", &flattened, time, true)?,
+            frames: time,
+            valid_frames: valid.div_ceil(8),
+        })
+    }
+
+    fn frontend_weights(&self) -> Result<layer_team::Frontend<'_>, Error> {
+        Ok(layer_team::Frontend {
+            conv: self.conv_pair(0)?,
+            depthwise: [self.conv_pair(2)?, self.conv_pair(5)?],
+            pointwise: [self.pointwise_pair(3)?, self.pointwise_pair(6)?],
+            backend: self.backend(),
+            tier: self.f32_tier(),
+        })
+    }
+
+    fn conv_pair(&self, index: usize) -> Result<(&[f32], &[f32]), Error> {
+        Ok((
+            self.f32(&format!("encoder.pre_encode.conv.{index}.weight"))?,
+            self.f32(&format!("encoder.pre_encode.conv.{index}.bias"))?,
+        ))
+    }
+
+    fn pointwise_pair(&self, index: usize) -> Result<(&matmul::F32Weights, &[f32]), Error> {
+        let name = format!("encoder.pre_encode.conv.{index}.weight");
+        let tensor = self.weights.tensor(&name).map_err(|_| Error::Weights)?;
+        let TensorData::F32(weights) = &tensor.data else {
+            return Err(Error::Weights);
+        };
+        Ok((
+            weights,
+            self.f32(&format!("encoder.pre_encode.conv.{index}.bias"))?,
+        ))
+    }
+
+    fn stagewise_subsample(
+        &self,
+        features: &[f32],
+        frames: usize,
+    ) -> Result<(Vec<f32>, usize), Error> {
         let mut x = features.to_vec();
         let mut shape = ops::Shape2d {
             time: frames,
@@ -591,11 +643,7 @@ impl Model {
                 }
             }
         }
-        Ok(Encoded {
-            data: self.linear("encoder.pre_encode.out", &flattened, shape.time, true)?,
-            frames: shape.time,
-            valid_frames: valid.div_ceil(8),
-        })
+        Ok((flattened, shape.time))
     }
 
     pub fn encode(
@@ -615,6 +663,11 @@ impl Model {
         } else {
             position_encoding(encoded.frames)?
         };
+        if self.in_layer_team() {
+            check_layer_input(&encoded, &positions)?;
+            encoded.data = layer_team::layers(self, &encoded, &positions, cancelled)?;
+            return Ok(encoded);
+        }
         for layer in 0..24 {
             if cancelled() {
                 return Err(Error::Cancelled);
@@ -631,15 +684,10 @@ impl Model {
         positions: &[f32],
         cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<Vec<f32>, Error> {
-        if layer >= 24
-            || input.frames == 0
-            || input.valid_frames == 0
-            || input.valid_frames > input.frames
-            || input.data.len() != input.frames.checked_mul(WIDTH).ok_or(Error::Shape)?
-            || positions.len() != (2 * input.frames - 1) * WIDTH
-        {
+        if layer >= 24 {
             return Err(Error::Shape);
         }
+        check_layer_input(input, positions)?;
         if self.in_layer_team() {
             return layer_team::layer(self, layer, input, positions, cancelled);
         }
@@ -1095,6 +1143,18 @@ fn lstm_cell(
     }
 }
 
+fn check_layer_input(input: &Encoded, positions: &[f32]) -> Result<(), Error> {
+    if input.frames == 0
+        || input.valid_frames == 0
+        || input.valid_frames > input.frames
+        || input.data.len() != input.frames.checked_mul(WIDTH).ok_or(Error::Shape)?
+        || positions.len() != (2 * input.frames - 1) * WIDTH
+    {
+        return Err(Error::Shape);
+    }
+    Ok(())
+}
+
 pub fn position_encoding(frames: usize) -> Result<Vec<f32>, Error> {
     if frames == 0 {
         return Err(Error::Shape);
@@ -1120,7 +1180,7 @@ fn position_row(frames: usize, p: usize, row: &mut [f32]) {
     }
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 pub struct GreedyWalk {
     pub frame: usize,
     last_label_frame: Option<usize>,

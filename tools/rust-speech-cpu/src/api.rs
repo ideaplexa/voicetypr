@@ -1,6 +1,9 @@
 #[cfg(feature = "arm-bench")]
 use crate::RowQ8Model;
-use crate::{kernels::matmul::affine::K4Dot, parakeet, text::Tokenizer, WordSpan, WorkerPoolInfo};
+use crate::{
+    kernels::matmul::affine::K4Dot, parakeet, text::Tokenizer, BiasOptions, BiasStats, Vocabulary,
+    WordSpan, WorkerPoolInfo,
+};
 use std::time::Instant;
 
 const MAX_SAMPLES: u32 = 16_000 * 60;
@@ -310,42 +313,176 @@ impl Model {
         self.graph.worker_qos_applied()
     }
 
+    /// Compiles a word list into this model's token trie. Words that cannot be
+    /// spelled with the model's pieces are counted in `Vocabulary::skipped`.
+    pub fn vocabulary<S: AsRef<str>>(&self, words: &[S]) -> Vocabulary {
+        Vocabulary::compile(&self.tokenizer, words)
+    }
+
     pub fn transcribe_compact(
         &self,
         samples: &[f32],
         cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<CompactOutput, Error> {
+        self.transcribe(samples, None, cancelled)
+            .map(|(output, _)| output)
+    }
+
+    /// Like [`Self::transcribe_compact`], with shallow-fusion biasing toward
+    /// `vocabulary`. With an empty vocabulary the result equals the plain one.
+    pub fn transcribe_compact_biased(
+        &self,
+        samples: &[f32],
+        vocabulary: &Vocabulary,
+        options: BiasOptions,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<(CompactOutput, BiasStats), Error> {
+        if !options.valid() {
+            return Err(Error::Argument);
+        }
+        self.transcribe(samples, Some((vocabulary, options)), cancelled)
+    }
+
+    /// Biased decode of an encoder output produced elsewhere (a Core ML
+    /// encoder): `data` is `frames` x 1024, row-major, after subsampling, with
+    /// `valid_frames` in `1..=frames`. With an empty vocabulary the output is
+    /// the plain greedy decode's.
+    pub fn decode_encoder_output_biased(
+        &self,
+        data: Vec<f32>,
+        frames: usize,
+        valid_frames: usize,
+        vocabulary: &Vocabulary,
+        options: BiasOptions,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<(CompactOutput, BiasStats), Error> {
+        if !options.valid()
+            || !(1..=frames).contains(&valid_frames)
+            || frames.checked_mul(parakeet::WIDTH) != Some(data.len())
+        {
+            return Err(Error::Argument);
+        }
+        check_cancelled(cancelled)?;
+        let encoded = parakeet::Encoded {
+            data,
+            frames,
+            valid_frames,
+        };
+        self.graph
+            .run(|| self.decode_stage(&encoded, [0, 0], Some((vocabulary, options)), cancelled))
+    }
+
+    fn transcribe(
+        &self,
+        samples: &[f32],
+        bias: Option<(&Vocabulary, BiasOptions)>,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<(CompactOutput, BiasStats), Error> {
         check_cancelled(cancelled)?;
         self.graph.run(|| {
-            check_cancelled(cancelled)?;
-            let (mel, frontend_ns) = timed(|| self.graph.frontend(samples))?;
-            let (encoded, encoder_ns) = timed(|| {
-                self.graph
-                    .encode(&mel.data, mel.padded_frames, mel.valid_frames, cancelled)
-            })?;
-            drop(mel);
-            let (decoded, decoder_ns) = timed(|| self.graph.decode(&encoded, cancelled))?;
-            check_cancelled(cancelled)?;
-            let token_spans: Vec<_> = decoded
-                .steps
-                .iter()
-                .filter(|s| s.token != parakeet::BLANK)
-                .map(|s| (s.frame as i64, (s.frame + s.advanced_frames) as i64))
-                .collect();
-            let (text, words) = self
-                .tokenizer
-                .decode(&decoded.tokens, &token_spans)
-                .map_err(|_| Error::Tokenizer)?;
-            check_cancelled(cancelled)?;
-            Ok(CompactOutput {
+            let (encoded, ns) = self.encode_stage(samples, cancelled)?;
+            self.decode_stage(&encoded, ns, bias, cancelled)
+        })
+    }
+
+    fn encode_stage(
+        &self,
+        samples: &[f32],
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<(parakeet::Encoded, [u64; 2]), Error> {
+        check_cancelled(cancelled)?;
+        let (mel, frontend_ns) = timed(|| self.graph.frontend(samples))?;
+        let (encoded, encoder_ns) = timed(|| {
+            self.graph
+                .encode(&mel.data, mel.padded_frames, mel.valid_frames, cancelled)
+        })?;
+        Ok((encoded, [frontend_ns, encoder_ns]))
+    }
+
+    fn decode_stage(
+        &self,
+        encoded: &parakeet::Encoded,
+        [frontend_ns, encoder_ns]: [u64; 2],
+        bias: Option<(&Vocabulary, BiasOptions)>,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<(CompactOutput, BiasStats), Error> {
+        let ((decoded, stats), decoder_ns) = timed(|| match bias {
+            None => self
+                .graph
+                .decode(encoded, cancelled)
+                .map(|decoded| (decoded, BiasStats::default())),
+            Some((vocabulary, options)) => self
+                .graph
+                .decode_biased(encoded, vocabulary, options, cancelled),
+        })?;
+        check_cancelled(cancelled)?;
+        let token_spans: Vec<_> = decoded
+            .steps
+            .iter()
+            .filter(|s| s.token != parakeet::BLANK)
+            .map(|s| (s.frame as i64, (s.frame + s.advanced_frames) as i64))
+            .collect();
+        let (text, words) = self
+            .tokenizer
+            .decode(&decoded.tokens, &token_spans)
+            .map_err(|_| Error::Tokenizer)?;
+        check_cancelled(cancelled)?;
+        Ok((
+            CompactOutput {
                 text,
                 tokens: decoded.tokens,
                 timestamps: token_spans.into_iter().map(|(start, _)| start).collect(),
                 words,
                 steps: decoded.steps.into_iter().map(Step::from).collect(),
                 stage_ns: [frontend_ns, encoder_ns, decoder_ns],
-            })
-        })
+            },
+            stats,
+        ))
+    }
+}
+
+/// Encoder output kept for repeated decodes in benchmarks and corpus tests.
+#[cfg(feature = "test-fixtures")]
+pub struct EncodedFixture {
+    encoded: parakeet::Encoded,
+    stage_ns: [u64; 2],
+}
+
+#[cfg(feature = "test-fixtures")]
+impl Model {
+    pub fn encode_fixture(&self, samples: &[f32]) -> Result<EncodedFixture, Error> {
+        let (encoded, stage_ns) = self.graph.run(|| self.encode_stage(samples, &|| false))?;
+        Ok(EncodedFixture { encoded, stage_ns })
+    }
+
+    /// The encoder output as `decode_encoder_output_biased` takes it.
+    pub fn encoder_output_fixture(fixture: &EncodedFixture) -> (Vec<f32>, usize, usize) {
+        let e = &fixture.encoded;
+        (e.data.clone(), e.frames, e.valid_frames)
+    }
+
+    /// The SentencePiece model inside the pack, for tokenizer checks.
+    pub fn tokenizer_model_fixture(&self) -> &[u8] {
+        self.graph.metadata("tokenizer.model").unwrap_or_default()
+    }
+
+    /// Token ids the bias trie would use for one phrase.
+    pub fn encode_fixture_phrase(&self, phrase: &str) -> Option<Vec<u32>> {
+        self.tokenizer.encode(phrase)
+    }
+
+    /// Decodes exactly as \`transcribe_compact\` (bias \`None\`) or
+    /// \`transcribe_compact_biased\` would after the same encoder pass.
+    pub fn decode_fixture(
+        &self,
+        fixture: &EncodedFixture,
+        bias: Option<(&Vocabulary, BiasOptions)>,
+    ) -> Result<(CompactOutput, BiasStats), Error> {
+        if bias.is_some_and(|(_, options)| !options.valid()) {
+            return Err(Error::Argument);
+        }
+        self.graph
+            .run(|| self.decode_stage(&fixture.encoded, fixture.stage_ns, bias, &|| false))
     }
 }
 
