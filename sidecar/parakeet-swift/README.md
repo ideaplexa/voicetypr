@@ -63,7 +63,10 @@ The sidecar communicates via JSON messages on stdin/stdout:
 {"type": "shutdown"}
 
 // Local Light: per-token tagger probabilities from a compiled Core ML model,
-// loaded on first use and dropped after idle_seconds
+// loaded on first use and dropped after idle_seconds. model_path must name a
+// tagger.mlmodelc. Core ML's compiled copy of it (~536 MB under
+// ~/Library/Caches/<process>/com.apple.e5rt.e5bundlecache) is deleted when each
+// load ends and swept at launch; see docs/reports/2026-12-11-local-light-leftovers
 {"type": "light_tag", "model_path": "/path/to/tagger.mlmodelc", "input_ids": [2, 1000, 1], "idle_seconds": 120}
 ```
 

@@ -9,6 +9,7 @@ import Foundation
 /// the idle period the host names. Never logs ids or output.
 @MainActor
 enum LightTagger {
+    nonisolated static let modelName = "tagger.mlmodelc"
     static let vocabulary = 256_000
     static let maxTokens = 256
     static let punctClasses = 7
@@ -55,9 +56,10 @@ enum LightTagger {
 
     static func handle(_ command: [String: Any], encoder: JSONEncoder) async {
         guard let path = command["model_path"] as? String,
+              loadsOnly(path),
               let raw = command["input_ids"] as? [NSNumber],
               (2...maxTokens).contains(raw.count) else {
-            ParakeetSidecar.sendError("light_invalid", message: "model_path and 2 to 256 input_ids are required", encoder: encoder)
+            ParakeetSidecar.sendError("light_invalid", message: "a \(modelName) model_path and 2 to 256 input_ids are required", encoder: encoder)
             return
         }
         let ids = raw.map(\.intValue)
@@ -106,6 +108,7 @@ enum LightTagger {
             } catch {
                 loaded = nil
             }
+            purgeCompiledCopies(in: compiledCacheRoots(), removeEmptyFolders: false)
             await finishLoad(path, loaded, started: started)
         }
     }
@@ -160,6 +163,112 @@ enum LightTagger {
             withUnsafeBytes(of: value.bitPattern.littleEndian) { data.append(contentsOf: $0) }
         }
         return data.base64EncodedString()
+    }
+
+    /// Every load makes Core ML compile the tagger's CPU program, about the
+    /// size of its weights, into this process's e5rt bundle cache under
+    /// ~/Library/Caches, and Core ML keeps it there. A loaded model keeps its
+    /// own mapping, so the copy is deleted as soon as a load ends, and at
+    /// launch in case a load was cut short. Only entries whose build record
+    /// names a tagger.mlmodelc are touched; other models' entries stay. Empty
+    /// folders are removed only at launch, when no load can be writing.
+    @discardableResult
+    nonisolated static func purgeCompiledCopies(in roots: [URL], removeEmptyFolders: Bool) -> Int {
+        let files = FileManager.default
+        let marker = Data("/\(modelName)/model.mil".utf8)
+        var removed = 0
+        for root in roots {
+            for build in (try? files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
+                for entry in (try? files.contentsOfDirectory(at: build, includingPropertiesForKeys: nil)) ?? []
+                where builtFromTagger(entry, marker: marker) {
+                    if (try? files.removeItem(at: entry)) != nil {
+                        removed += 1
+                    }
+                }
+                if removeEmptyFolders {
+                    rmdir(build.path)
+                }
+            }
+            if removeEmptyFolders {
+                rmdir(root.path)
+                rmdir(root.deletingLastPathComponent().path)
+            }
+        }
+        return removed
+    }
+
+    /// Only the precompiled tagger loads; a source model (.mlpackage) would
+    /// make Core ML compile a copy into the temp folder.
+    nonisolated static func loadsOnly(_ path: String) -> Bool {
+        URL(fileURLWithPath: path).lastPathComponent == modelName
+    }
+
+    /// Where Core ML keeps this process's compiled bundles: a folder named
+    /// after the process (or its bundle) under the user's Caches.
+    nonisolated static func compiledCacheRoots() -> [URL] {
+        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+            return []
+        }
+        let owners = Set([ProcessInfo.processInfo.processName, Bundle.main.bundleIdentifier].compactMap { $0 })
+        return owners.sorted().map {
+            caches.appendingPathComponent($0, isDirectory: true)
+                .appendingPathComponent("com.apple.e5rt.e5bundlecache", isDirectory: true)
+        }
+    }
+
+    private nonisolated static func builtFromTagger(_ entry: URL, marker: Data) -> Bool {
+        guard let walk = FileManager.default.enumerator(at: entry, includingPropertiesForKeys: nil) else {
+            return false
+        }
+        for case let file as URL in walk where file.pathExtension == "e5" {
+            if let record = try? Data(contentsOf: file, options: .mappedIfSafe), record.range(of: marker) != nil {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// `--light-cache-harness <weights>`: purges a fake cache holding one
+    /// entry built from <weights> and one built from another model, with no
+    /// real model. Run by the app's tests with the name the app installs.
+    nonisolated static func runCacheHarness(weights: String) -> Never {
+        let files = FileManager.default
+        let caches = files.temporaryDirectory.appendingPathComponent("light-cache-harness-\(getpid())", isDirectory: true)
+        let root = caches.appendingPathComponent("com.apple.e5rt.e5bundlecache", isDirectory: true)
+        func entry(_ name: String, builtFrom model: String) -> URL {
+            let entry = root.appendingPathComponent("26B131/\(name)", isDirectory: true)
+            let chip = entry.appendingPathComponent("\(name).bundle/H16S.bundle", isDirectory: true)
+            try? files.createDirectory(at: chip.appendingPathComponent("main/main_bnns"), withIntermediateDirectories: true)
+            files.createFile(
+                atPath: chip.appendingPathComponent("H16S.e5").path,
+                contents: Data("input-file-path\0/Users/u/Library/Application Support/x/\(model)/model.mil\0".utf8)
+            )
+            files.createFile(atPath: chip.appendingPathComponent("main/main_bnns/bnns_program.bnnsir").path, contents: Data(count: 4096))
+            return entry
+        }
+        var failures = 0
+        func check(_ name: String, _ passed: Bool) {
+            if !passed {
+                failures += 1
+                log("light_cache_harness: \(name) failed")
+            }
+        }
+        let tagger = entry("A", builtFrom: weights)
+        let other = entry("B", builtFrom: "Encoder.mlmodelc")
+        check("loads_only_the_precompiled_tagger",
+            loadsOnly("/models/local-light/x/\(weights)") && !loadsOnly("/models/local-light/x/tagger.mlpackage"))
+        check("after_load_removes_only_the_tagger_copy",
+            purgeCompiledCopies(in: [root], removeEmptyFolders: false) == 1
+                && !files.fileExists(atPath: tagger.path) && files.fileExists(atPath: other.path))
+        try? files.removeItem(at: other)
+        _ = entry("C", builtFrom: weights)
+        check("launch_sweep_leaves_no_folder",
+            purgeCompiledCopies(in: [root], removeEmptyFolders: true) == 1 && !files.fileExists(atPath: caches.path))
+        check("cache_root_is_named_after_the_process",
+            compiledCacheRoots().contains { $0.deletingLastPathComponent().lastPathComponent == ProcessInfo.processInfo.processName })
+        try? files.removeItem(at: caches)
+        log("light_cache_harness: \(failures == 0 ? "ok" : "\(failures) failure(s)")")
+        exit(failures == 0 ? 0 : 1)
     }
 
     /// Drops a loaded model after the idle period; never touches a load in

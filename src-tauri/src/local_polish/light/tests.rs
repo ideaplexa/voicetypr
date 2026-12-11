@@ -196,3 +196,29 @@ fn local_light_keeps_the_case_of_chosen_and_code_like_words() {
         "Das iphone Von McDonald Und v2 Ist Neu"
     );
 }
+
+#[test]
+fn local_light_sidecar_never_compiles_a_model_on_the_users_mac() {
+    let tagger = include_str!("../../../../sidecar/parakeet-swift/Sources/LightTagger.swift");
+    assert!(
+        !tagger.contains("compileModel"),
+        "compiling a model writes a temp copy of it; ship the compiled .mlmodelc"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn local_light_leaves_no_compiled_copy_in_the_users_cache() {
+    let sidecar = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../sidecar/parakeet-swift/dist/parakeet-sidecar-{}-apple-darwin",
+        std::env::consts::ARCH
+    ));
+    let status = std::process::Command::new(&sidecar)
+        .args(["--light-cache-harness", artifact::WEIGHTS])
+        .status()
+        .expect("build.rs builds the Parakeet sidecar on macOS");
+    assert!(
+        status.success(),
+        "the sidecar must delete Core ML's compiled copy of the tagger"
+    );
+}

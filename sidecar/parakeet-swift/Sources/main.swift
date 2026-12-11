@@ -1821,6 +1821,12 @@ struct ParakeetSidecar {
             log(mismatch.map { "pinned files: mismatch at \($0)" } ?? "pinned files: match")
             exit(mismatch == nil ? 0 : 1)
         }
+        if let index = CommandLine.arguments.firstIndex(of: "--light-cache-harness"),
+            CommandLine.arguments.count > index + 1
+        {
+            LightTagger.runCacheHarness(weights: CommandLine.arguments[index + 1])
+        }
+        LightTagger.purgeCompiledCopies(in: LightTagger.compiledCacheRoots(), removeEmptyFolders: true)
         if CommandLine.arguments.contains("--decode-ahead-token-harness") {
             DecodeAheadTokenNormalizationHarness.run()
             return
