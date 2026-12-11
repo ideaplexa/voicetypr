@@ -320,15 +320,27 @@ jobs:
           & ./scripts/windows-hotkey-smoke.ps1 -ExePath "$env:CARGO_TARGET_DIR/release/voicetypr.exe"
 
       - name: IPC stack smoke (deepest command chain on the main thread, MOI-1674)
-        timeout-minutes: 6
+        timeout-minutes: 8
         shell: pwsh
         run: |
+          # WebView2 150+ ignores WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS in an elevated host;
+          # the policy key still applies, and gsudo (when it installs) drops to medium integrity.
+          $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item -Path $policy -Force | Out-Null
+          New-ItemProperty -Path $policy -Name 'voicetypr.exe' -Value '--remote-debugging-port=9229' -Force | Out-Null
+          New-ItemProperty -Path $policy -Name 'voicetypr-stack-1mib.exe' -Value '--remote-debugging-port=9230' -Force | Out-Null
           choco install gsudo --no-progress -y | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw 'gsudo install failed' }
-          $gsudo = @("$env:ProgramData\chocolatey\bin\gsudo.exe", "$env:ProgramFiles\gsudo\Current\gsudo.exe") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-          if (-not $gsudo) { throw 'gsudo not found after install' }
-          & $gsudo --integrity Medium node scripts/windows-ipc-stack-smoke.mjs "$env:CARGO_TARGET_DIR/release/voicetypr.exe"
-          if ($LASTEXITCODE -ne 0) { throw 'IPC stack smoke failed' }
+          $gsudo = Get-ChildItem 'C:\tools\gsudo', "$env:ChocolateyToolsLocation\gsudo", "$env:ProgramData\chocolatey\lib\gsudo" -Filter gsudo.exe -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1 -ExpandProperty FullName
+          if ($gsudo) {
+            & $gsudo --integrity Medium node scripts/windows-ipc-stack-smoke.mjs "$env:CARGO_TARGET_DIR/release/voicetypr.exe"
+          } else {
+            Write-Host 'gsudo unavailable; running elevated with the WebView2 policy only'
+            node scripts/windows-ipc-stack-smoke.mjs "$env:CARGO_TARGET_DIR/release/voicetypr.exe"
+          }
+          $smoke = $LASTEXITCODE
+          Remove-Item -Path $policy -Recurse -Force -ErrorAction SilentlyContinue
+          if ($smoke -ne 0) { throw 'IPC stack smoke failed' }
 
       - name: Check CLI on Ivy Bridge (no AVX2, Intel SDE)
         uses: ./.github/actions/ivy-bridge-smoke

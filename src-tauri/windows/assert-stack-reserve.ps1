@@ -8,7 +8,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-if (-not (Test-Path -LiteralPath $ExePath)) {
+if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf)) {
     throw 'Executable not found'
 }
 
