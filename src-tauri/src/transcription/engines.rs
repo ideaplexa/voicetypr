@@ -203,7 +203,7 @@ where
                 {
                     // User cancel / watchdog abort: not a GPU fault. Surface the
                     // canonical cancellation — no CPU re-run, no GPU-status change.
-                    gpu_client.abort_active_process().await;
+                    // The client already stopped or discarded its process.
                     return Err("Transcription cancelled".to_string());
                 }
                 Err(error) => {

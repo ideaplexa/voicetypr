@@ -168,6 +168,8 @@ tauri-plugin-single-instance = "2"
 [patch.crates-io]
 # Atomic store saves; see vendor/tauri-plugin-store/README.vendored.md.
 tauri-plugin-store = { path = "vendor/tauri-plugin-store" }
+# ORT RunOptions terminate for discarded runs; see vendor/parakeet-rs/README.vendored.md.
+parakeet-rs = { path = "vendor/parakeet-rs" }
 
 [profile.dev]
 # Keep development transcriptions responsive without paying full release-build
