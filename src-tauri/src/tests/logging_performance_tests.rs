@@ -103,6 +103,7 @@ mod performance_tests {
     use super::*;
 
     #[test]
+    #[ignore = "wall-clock benchmark; run explicitly on a quiet machine"]
     fn test_basic_logging_performance() {
         log::info!("Testing basic logging operation performance");
 
@@ -120,6 +121,7 @@ mod performance_tests {
     }
 
     #[test]
+    #[ignore = "wall-clock benchmark; run explicitly on a quiet machine"]
     fn test_context_creation_performance() {
         log::info!("Testing log context creation performance");
 
@@ -138,6 +140,7 @@ mod performance_tests {
     }
 
     #[test]
+    #[ignore = "wall-clock benchmark; run explicitly on a quiet machine"]
     fn test_error_logging_performance() {
         log::info!("Testing error logging performance");
 
@@ -156,6 +159,7 @@ mod performance_tests {
     }
 
     #[test]
+    #[ignore = "wall-clock benchmark; run explicitly on a quiet machine"]
     fn test_structured_logging_performance() {
         log::info!("Testing structured logging with multiple fields");
 
@@ -191,6 +195,7 @@ mod performance_tests {
     }
 
     #[test]
+    #[ignore = "wall-clock benchmark; run explicitly on a quiet machine"]
     fn test_function_timing_performance() {
         log::info!("Testing function timing logging performance");
 
@@ -251,6 +256,7 @@ mod performance_tests {
     }
 
     #[test]
+    #[ignore = "wall-clock benchmark; run explicitly on a quiet machine"]
     fn test_large_context_data_performance() {
         log::info!("Testing logging with large context data");
 

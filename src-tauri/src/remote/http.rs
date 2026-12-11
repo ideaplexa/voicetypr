@@ -933,9 +933,10 @@ mod tests {
         Arc::new(Mutex::new(std::collections::HashMap::new()))
     }
 
-    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Mutex;
     use std::time::Duration;
+    use tokio::sync::Notify;
     use tokio::time::sleep;
 
     struct MockContext;
@@ -1083,17 +1084,9 @@ mod tests {
         }
     }
 
-    /// Mock context that PARKS `transcribe` on a blocking gate until the test
-    /// releases it, and signals entry via `started`. Used to prove
-    /// DETERMINISTICALLY (no wall-clock threshold) that GET /status is not
-    /// serialized behind an in-flight transcription: the transcribe task blocks
-    /// while the route holds only a shared READ guard on the context, and the
-    /// test asserts /status still succeeds with the gate still closed. A
-    /// serialized /status would instead hang and hit the watchdog.
+    /// Signals entry to `transcribe` and parks with the engine and permit in flight.
     struct GatedMockContext {
-        /// Set true as soon as `transcribe` is entered, before it parks. Held
-        /// as `Arc` so the test can poll it without locking the context.
-        started: Arc<AtomicBool>,
+        started: Arc<Notify>,
         /// Blocking release gate: `transcribe` parks on `recv()`. The test
         /// holds the matching `Sender` and drops it to open the gate. Wrapped
         /// in a `Mutex` because `mpsc::Receiver` is `Send` but not `Sync`;
@@ -1102,10 +1095,10 @@ mod tests {
     }
 
     impl GatedMockContext {
-        /// Returns the context plus the `started` flag (to await entry) and the
+        /// Returns the context plus the entry notification and the
         /// release `Sender` (drop to unblock transcription).
-        fn new() -> (Self, Arc<AtomicBool>, std::sync::mpsc::Sender<()>) {
-            let started = Arc::new(AtomicBool::new(false));
+        fn new() -> (Self, Arc<Notify>, std::sync::mpsc::Sender<()>) {
+            let started = Arc::new(Notify::new());
             let (release_tx, release_rx) = std::sync::mpsc::channel();
             let ctx = Self {
                 started: started.clone(),
@@ -1135,19 +1128,18 @@ mod tests {
             _spoken_language: Option<&str>,
             _transcription_task: Option<&str>,
         ) -> Result<TranscriptionResult, String> {
-            // Signal entry, then park on the release gate. This runs inside the
-            // blocking transcription task WHILE the route holds a shared READ
-            // guard on the context RwLock. /status also takes only a READ guard
-            // and tokio's RwLock admits concurrent readers, so this parked
-            // transcribe never blocks /status — exactly the property under
-            // test. Holding the read guard here is also what keeps the test
-            // meaningful: a write-lock regression would make /status hang.
-            self.started.store(true, Ordering::SeqCst);
-            let _ = self
+            self.started.notify_one();
+            match self
                 .release
                 .lock()
                 .expect("release gate mutex poisoned")
-                .recv();
+                .recv_timeout(Duration::from_secs(10))
+            {
+                Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    panic!("the test did not release its transcription gate");
+                }
+            }
             let job = crate::transcription::TranscriptionJob::from_legacy_settings(
                 crate::transcription::TranscriptionSource::RemoteServer,
                 "remote",
@@ -1366,69 +1358,12 @@ mod tests {
         );
     }
 
-    struct SlowTranscribeMock {
-        started: Arc<AtomicBool>,
-        finished: Arc<AtomicBool>,
-    }
-
-    impl ServerContext for SlowTranscribeMock {
-        fn license_cache(&self) -> Arc<RwLock<RuntimeLicenseCache>> {
-            licensed_host_cache()
-        }
-
-        fn get_model_name(&self) -> String {
-            "slow-model".to_string()
-        }
-
-        fn get_server_name(&self) -> String {
-            "slow-server".to_string()
-        }
-
-        fn get_password(&self) -> Option<String> {
-            None
-        }
-
-        fn transcribe(
-            &self,
-            _audio_data: &[u8],
-            _spoken_language: Option<&str>,
-            _transcription_task: Option<&str>,
-        ) -> Result<TranscriptionResult, String> {
-            Err("use transcribe_with_context".to_string())
-        }
-
-        fn transcribe_with_context(
-            &self,
-            _audio_data: &[u8],
-            _spoken_language: Option<&str>,
-            _transcription_task: Option<&str>,
-            _context: Option<&str>,
-        ) -> Result<TranscriptionResult, String> {
-            self.started.store(true, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(800));
-            self.finished.store(true, Ordering::SeqCst);
-            let job = crate::transcription::TranscriptionJob::from_legacy_settings(
-                crate::transcription::TranscriptionSource::RemoteServer,
-                "remote",
-                "slow-model",
-                None,
-                false,
-            );
-            Ok(crate::transcription::TranscriptionResult::new(&job, "done"))
-        }
-    }
-
     #[tokio::test(flavor = "multi_thread")]
     async fn transcribe_owned_permit_held_when_handler_future_dropped() {
-        let started = Arc::new(AtomicBool::new(false));
-        let finished = Arc::new(AtomicBool::new(false));
+        let (context, started, release_tx) = GatedMockContext::new();
         let guard = test_transcription_guard();
-        let ctx = Arc::new(RwLock::new(SlowTranscribeMock {
-            started: started.clone(),
-            finished: finished.clone(),
-        }));
+        let ctx = Arc::new(RwLock::new(context));
 
-        let ctx_for_handler = ctx.clone();
         // Acquire the permit explicitly so the test can hand it to the handler
         // (mirroring what the filter chain does before the body is read).
         let permit = guard
@@ -1448,38 +1383,31 @@ mod tests {
                     permit,
                 },
                 None, // client_addr — not relevant to this permit-hold test
-                ctx_for_handler,
+                ctx,
                 test_client_activity(),
             )
             .await
         });
 
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while !started.load(Ordering::SeqCst) {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("transcription should start");
+        tokio::time::timeout(Duration::from_secs(5), started.notified())
+            .await
+            .expect("transcription should start");
 
         handler_task.abort();
-        let _ = handler_task.await;
+        assert!(handler_task.await.is_err_and(|err| err.is_cancelled()));
 
-        let acquire_started = std::time::Instant::now();
-        let permit = guard
-            .acquire_owned()
+        assert!(
+            matches!(
+                guard.try_acquire(),
+                Err(tokio::sync::TryAcquireError::NoPermits)
+            ),
+            "dropping the handler must not release the in-flight transcription permit"
+        );
+        drop(release_tx);
+        let _permit = tokio::time::timeout(Duration::from_secs(5), guard.acquire_owned())
             .await
-            .expect("semaphore should remain held until blocking work completes");
-        drop(permit);
-
-        assert!(
-            acquire_started.elapsed() >= Duration::from_millis(300),
-            "dropping the handler future must not release the transcription permit early"
-        );
-        assert!(
-            finished.load(Ordering::SeqCst),
-            "blocking transcription should run to completion"
-        );
+            .expect("the permit should be released after blocking transcription completes")
+            .expect("semaphore should stay open");
     }
 
     #[tokio::test]
@@ -1644,21 +1572,19 @@ mod tests {
         assert_eq!(body.text, "mock transcription");
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(start_paused = true)]
     async fn transcribe_timeout_returns_408_then_serializes_next() {
-        // The slow context sleeps 500 ms inside transcription; the fast context
-        // returns instantly. Both share the same single-permit guard. The 100 ms
-        // timeout makes the first request return 408 while its DETACHED engine
-        // task keeps running and KEEPS THE PERMIT until it drains (~400 ms more).
-        let slow_ctx = Arc::new(RwLock::new(DelayedMockContext::new(500)));
+        let (slow_context, started, release_tx) = GatedMockContext::new();
+        let slow_ctx = Arc::new(RwLock::new(slow_context));
         let fast_ctx = Arc::new(RwLock::new(MockContext));
-        let guard = Arc::new(Semaphore::new(1));
+        let guard = test_transcription_guard();
+        let transcribe_timeout = Duration::from_millis(100);
 
         let slow_routes = create_routes_with_limits(
             slow_ctx,
             guard.clone(),
             test_client_activity(),
-            Duration::from_millis(100), // 100 ms timeout
+            transcribe_timeout,
             MAX_AUDIO_BODY_BYTES,
         );
         let fast_routes = create_routes_with_limits(
@@ -1669,48 +1595,43 @@ mod tests {
             MAX_AUDIO_BODY_BYTES,
         );
 
-        // First request: transcription sleeps 500 ms, timeout fires at 100 ms → 408.
-        let slow_routes_clone = slow_routes.clone();
-        let response = tokio::time::timeout(
-            Duration::from_secs(5),
-            warp::test::request()
-                .method("POST")
-                .path("/api/v1/transcribe")
-                .header("Content-Type", "audio/wav")
-                .body(vec![0u8; 100])
-                .reply(&slow_routes_clone),
-        )
-        .await
-        .expect("slow request should resolve (with timeout) within 5 s");
+        let first = warp::test::request()
+            .method("POST")
+            .path("/api/v1/transcribe")
+            .header("Content-Type", "audio/wav")
+            .body(vec![0u8; 100])
+            .reply(&slow_routes);
+        tokio::pin!(first);
+        assert!(futures_util::poll!(&mut first).is_pending());
+        tokio::time::timeout(Duration::from_secs(5), started.notified())
+            .await
+            .expect("the first transcription should reach its engine");
+        tokio::time::advance(transcribe_timeout + Duration::from_millis(1)).await;
+        let response = tokio::time::timeout(Duration::from_secs(5), first)
+            .await
+            .expect("the request should respond when its deadline expires");
 
         assert_eq!(response.status(), 408);
         let body: ErrorResponse = serde_json::from_slice(response.body()).unwrap();
         assert_eq!(body.error, "transcription_timeout");
 
-        // Second request on the fast context with the SAME guard: it must
-        // SERIALIZE behind the first request's still-draining engine task and
-        // cannot complete until that task releases the permit. We TIME it to
-        // PROVE the permit is not released the instant the 408 is returned: the
-        // slow engine task still has ~400 ms to run, so B must wait that long.
-        // If the timeout released the permit early, B (instant context) would
-        // finish in well under 100 ms and this lower bound would catch it.
-        let b_start = std::time::Instant::now();
-        let response2 = warp::test::request()
+        assert!(
+            matches!(
+                guard.try_acquire(),
+                Err(tokio::sync::TryAcquireError::NoPermits)
+            ),
+            "returning 408 must not release the in-flight transcription permit"
+        );
+        let second = warp::test::request()
             .method("POST")
             .path("/api/v1/transcribe")
             .header("Content-Type", "audio/wav")
             .body(vec![0u8; 100])
-            .reply(&fast_routes)
-            .await;
-        let b_elapsed = b_start.elapsed();
-
-        assert_eq!(response2.status(), 200);
-        assert!(
-            b_elapsed >= Duration::from_millis(250),
-            "second request completed in {b_elapsed:?}; the 408 released the \
-             transcription permit early — it must wait ~400 ms for the first \
-             request's detached engine task to finish and free the permit"
-        );
+            .reply(&fast_routes);
+        tokio::pin!(second);
+        assert!(futures_util::poll!(&mut second).is_pending());
+        drop(release_tx);
+        assert_eq!(second.await.status(), 200);
     }
 
     struct Utf8PreviewContext;
@@ -1818,8 +1739,6 @@ mod tests {
         });
 
         let addr = addr_rx.await.expect("Server failed to start");
-        sleep(Duration::from_millis(50)).await;
-
         let client = reqwest::Client::new();
         let transcribe_url = format!("http://{}/api/v1/transcribe", addr);
         let status_url = format!("http://{}/api/v1/status", addr);
@@ -1842,13 +1761,9 @@ mod tests {
 
         // Deterministic latch: wait until transcription has provably entered its
         // blocking path and parked on the gate — no fixed sleep.
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !started.load(Ordering::SeqCst) {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("transcription never entered its blocking path within 5s");
+        tokio::time::timeout(Duration::from_secs(5), started.notified())
+            .await
+            .expect("transcription never entered its blocking path within 5s");
 
         // THE PROOF: with the gate still closed (transcription provably parked),
         // /status MUST succeed. A serialized /status would block here and trip
@@ -1885,15 +1800,14 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn transcribe_runs_off_runtime_worker() {
-        let context = Arc::new(RwLock::new(DelayedMockContext::new(300)));
+        let (context, started, release_tx) = GatedMockContext::new();
         let routes = create_routes(
-            context.clone(),
+            Arc::new(RwLock::new(context)),
             test_transcription_guard(),
             test_client_activity(),
         );
 
         let transcribe_routes = routes.clone();
-        let started_at = std::time::Instant::now();
         let transcribe_handle = tokio::spawn(async move {
             warp::test::request()
                 .method("POST")
@@ -1904,33 +1818,23 @@ mod tests {
                 .await
         });
 
-        tokio::time::timeout(Duration::from_millis(150), async {
-            loop {
-                if context.read().await.request_counter.load(Ordering::SeqCst) > 0 {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("transcription should start without pinning the runtime worker");
-
-        let status_response = tokio::time::timeout(
-            Duration::from_millis(150),
+        tokio::time::timeout(Duration::from_secs(5), started.notified())
+            .await
+            .expect("transcription should reach the engine");
+        let status = tokio::spawn(async move {
             warp::test::request()
                 .method("GET")
                 .path("/api/v1/status")
-                .reply(&routes),
-        )
-        .await
-        .expect("status route should respond while transcription is in flight");
-
+                .reply(&routes)
+                .await
+        });
+        let status_response = tokio::time::timeout(Duration::from_secs(5), status)
+            .await
+            .expect("the only runtime worker must still be free to serve status")
+            .expect("status task panicked");
         assert_eq!(status_response.status(), 200);
-        assert!(
-            started_at.elapsed() < Duration::from_millis(150),
-            "status route waited for blocking transcription to finish"
-        );
 
+        drop(release_tx);
         let transcribe_response = transcribe_handle.await.expect("transcribe task panicked");
         assert_eq!(transcribe_response.status(), 200);
     }
@@ -1995,9 +1899,7 @@ mod tests {
             })
         };
 
-        let start = std::time::Instant::now();
         let (result1, result2) = tokio::join!(req1, req2);
-        let elapsed = start.elapsed();
 
         assert!(result1
             .expect("task 1 panicked")
@@ -2009,12 +1911,6 @@ mod tests {
             .expect("request 2 failed")
             .status()
             .is_success());
-        assert!(
-            elapsed >= Duration::from_millis(180),
-            "Concurrent transcribe requests should serialize; elapsed {:?}",
-            elapsed
-        );
-
         let ctx = context.read().await;
         assert_eq!(
             ctx.max_concurrent_transcriptions(),
@@ -2061,27 +1957,19 @@ mod tests {
 
     #[tokio::test]
     async fn test_graceful_shutdown_drains_in_flight_transcription() {
-        let context = Arc::new(RwLock::new(DelayedMockContext::new(250)));
+        let (context, started, release_tx) = GatedMockContext::new();
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-        let (addr_tx, addr_rx) = tokio::sync::oneshot::channel();
-
-        let server_context = context.clone();
-        let mut server_handle = tokio::spawn(async move {
-            let addr = ([127, 0, 0, 1], 0u16);
-            let routes = create_routes(
-                server_context,
-                test_transcription_guard(),
-                test_client_activity(),
-            );
-            let (addr, server) = warp::serve(routes).bind_with_graceful_shutdown(addr, async {
-                shutdown_rx.await.ok();
+        let routes = create_routes(
+            Arc::new(RwLock::new(context)),
+            test_transcription_guard(),
+            test_client_activity(),
+        );
+        let (addr, server) =
+            warp::serve(routes).bind_with_graceful_shutdown(([127, 0, 0, 1], 0), async {
+                let _ = shutdown_rx.await;
             });
+        tokio::pin!(server);
 
-            let _ = addr_tx.send(addr);
-            server.await;
-        });
-
-        let addr = addr_rx.await.expect("server failed to start");
         let client = reqwest::Client::new();
         let transcribe_url = format!("http://{}/api/v1/transcribe", addr);
         let request = tokio::spawn(async move {
@@ -2094,35 +1982,31 @@ mod tests {
                 .await
         });
 
-        tokio::time::timeout(Duration::from_millis(150), async {
-            loop {
-                if context.read().await.request_counter.load(Ordering::SeqCst) > 0 {
-                    break;
-                }
-                tokio::task::yield_now().await;
+        tokio::select! {
+            started = tokio::time::timeout(Duration::from_secs(5), started.notified()) => {
+                started.expect("transcription should start before shutdown");
             }
-        })
-        .await
-        .expect("transcription should start before shutdown");
+            () = &mut server => panic!("server stopped before shutdown"),
+        }
 
-        let _ = shutdown_tx.send(());
+        shutdown_tx
+            .send(())
+            .expect("server should still be running");
         assert!(
-            tokio::time::timeout(Duration::from_millis(50), &mut server_handle)
-                .await
-                .is_err(),
+            futures_util::poll!(&mut server).is_pending(),
             "server future resolved before in-flight transcription drained"
         );
 
-        let response = request
-            .await
+        drop(release_tx);
+        let (response, shutdown) = tokio::join!(
+            request,
+            tokio::time::timeout(Duration::from_secs(5), server),
+        );
+        let response = response
             .expect("request task panicked")
             .expect("request failed");
         assert_eq!(response.status(), 200);
-        drop(response);
-        tokio::time::timeout(Duration::from_secs(5), server_handle)
-            .await
-            .expect("server should finish after in-flight request drains")
-            .expect("server task panicked");
+        shutdown.expect("server should finish after in-flight request drains");
     }
 
     // ============================================================================
@@ -2511,7 +2395,6 @@ mod tests {
         let num_requests = 3;
 
         // Send all requests nearly simultaneously
-        let start_time = std::time::Instant::now();
         let mut handles = Vec::new();
         for i in 0..num_requests {
             let client = client.clone();
@@ -2519,25 +2402,20 @@ mod tests {
             let audio_data = format!("audio-{}", i).into_bytes();
 
             handles.push(tokio::spawn(async move {
-                let req_start = std::time::Instant::now();
-                let result = client
+                client
                     .post(&url)
                     .header("Content-Type", "audio/wav")
                     .body(audio_data)
                     .timeout(Duration::from_secs(30))
                     .send()
-                    .await;
-                let req_duration = req_start.elapsed();
-                (result, req_duration)
+                    .await
             }));
         }
 
         // Collect results
-        let mut durations = Vec::new();
         let mut all_success = true;
         for handle in handles {
-            let (result, duration) = handle.await.expect("Task panicked");
-            durations.push(duration);
+            let result = handle.await.expect("Task panicked");
             match result {
                 Ok(response) if response.status().is_success() => {}
                 Ok(response) => {
@@ -2551,17 +2429,7 @@ mod tests {
             }
         }
 
-        let total_time = start_time.elapsed();
-
         assert!(all_success, "All requests should succeed (none rejected)");
-
-        // With 50ms delay per request and 3 concurrent requests,
-        // total time should be >= 150ms if properly queued
-        assert!(
-            total_time >= Duration::from_millis(100),
-            "Requests should be queued (total time: {:?})",
-            total_time
-        );
 
         // Verify all requests were processed
         let ctx = context.read().await;
@@ -2570,6 +2438,7 @@ mod tests {
             num_requests as u32,
             "All requests should be processed (none dropped)"
         );
+        assert_eq!(ctx.max_concurrent_transcriptions(), 1);
 
         let _ = shutdown_tx.send(());
         let _ = tokio::time::timeout(Duration::from_secs(5), server_handle).await;
@@ -2902,9 +2771,9 @@ mod tests {
     async fn non_audio_request_rejected_before_permit() {
         // While request A (audio) holds the single transcription permit during a slow
         // transcription, a non-audio request must return 415 immediately from the
-        // content-type preflight — without waiting for the permit or buffering its
-        // body. Before the fix this hung on the permit behind A's ~400ms run.
-        let ctx = Arc::new(RwLock::new(DelayedMockContext::new(400)));
+        // content-type preflight — without waiting for the permit or buffering its body.
+        let (context, started, release_tx) = GatedMockContext::new();
+        let ctx = Arc::new(RwLock::new(context));
         let guard = Arc::new(Semaphore::new(1));
         let routes = create_routes(ctx, guard, test_client_activity());
 
@@ -2920,12 +2789,13 @@ mod tests {
                 .await
         });
 
-        // Give A time to acquire the permit and enter its blocking transcription.
-        sleep(Duration::from_millis(80)).await;
+        tokio::time::timeout(Duration::from_secs(5), started.notified())
+            .await
+            .expect("audio request should reach transcription");
 
         // Request B is non-audio: it must NOT wait for A's permit.
         let result = tokio::time::timeout(
-            Duration::from_millis(150),
+            Duration::from_secs(5),
             warp::test::request()
                 .method("POST")
                 .path("/api/v1/transcribe")
@@ -2941,8 +2811,12 @@ mod tests {
         let body: ErrorResponse = serde_json::from_slice(response.body()).unwrap();
         assert_eq!(body.error, "unsupported_media_type");
 
-        // Let A finish so the runtime isn't left with a blocked task.
-        let _ = tokio::time::timeout(Duration::from_secs(5), req_a).await;
+        drop(release_tx);
+        let response_a = tokio::time::timeout(Duration::from_secs(5), req_a)
+            .await
+            .expect("audio request should finish after gate release")
+            .expect("audio request task panicked");
+        assert_eq!(response_a.status(), 200);
     }
     // ------------------------------------------------------------------------
     // Permit ordering: a slow upload must NOT hold the transcription permit (#1)
@@ -2955,14 +2829,9 @@ mod tests {
     /// — the 1h timeout only starts inside the handler, AFTER the body is
     /// buffered — queuing every other remote transcription behind it with no 408.
     ///
-    /// Reproduction over a real server: request A opens a raw TCP socket, sends
-    /// the headers + an explicit `Content-Length` + only PART of the body, then
-    /// stalls. Request B (a complete body sent ~150 ms later) must succeed
-    /// promptly because A holds NO permit while it is stuck in `bytes()`. With
-    /// the OLD ordering A grabs the permit before reading its body, so B blocks
-    /// on the permit until A's upload finishes (~1.5 s) and cannot complete
-    /// within the 700 ms window; with the fixed ordering A is stuck in `bytes()`
-    /// without the permit, B takes the free permit and succeeds right away.
+    /// Once the real server asks request A to send its body, hold part of that
+    /// body back until request B has finished. With the old permit ordering,
+    /// B cannot finish while A's upload is incomplete.
     #[tokio::test(flavor = "multi_thread")]
     async fn slow_upload_does_not_block_second_transcription() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -2988,40 +2857,33 @@ mod tests {
         });
 
         let addr = addr_rx.await.expect("Server failed to start");
-        sleep(Duration::from_millis(50)).await;
-
         let total_bytes: usize = 100;
-        // Request A: send headers + a quarter of the body, then stall. The
-        // explicit Content-Length lets warp's content_length_limit pass and makes
-        // `bytes()` block reading until all `total_bytes` arrive.
         let mut stream_a = TcpStream::connect(addr).await.expect("connect A");
         let head = format!(
             "POST /api/v1/transcribe HTTP/1.1\r\nHost: localhost\r\n\
              Content-Type: audio/wav\r\nContent-Length: {total_bytes}\r\n\
-             Connection: close\r\n\r\n"
+             Expect: 100-continue\r\nConnection: close\r\n\r\n"
         );
         stream_a.write_all(head.as_bytes()).await.unwrap();
         stream_a.flush().await.unwrap();
+        const CONTINUE_RESPONSE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
+        let mut interim = [0; CONTINUE_RESPONSE.len()];
+        tokio::time::timeout(Duration::from_secs(5), stream_a.read_exact(&mut interim))
+            .await
+            .expect("server should start reading A's body")
+            .expect("could not read A's interim response");
+        assert_eq!(&interim, CONTINUE_RESPONSE);
+
         stream_a
             .write_all(&vec![0u8; total_bytes / 4])
             .await
             .unwrap();
         stream_a.flush().await.unwrap();
 
-        // Let A's headers be parsed so its filter chain is running (and, under
-        // the old ordering, has already acquired the permit).
-        sleep(Duration::from_millis(150)).await;
-
-        // Request B: a complete, instantly-sent body on a fresh connection.
-        // Under the fixed ordering A holds NO permit while stalled in `bytes()`,
-        // so B takes the free permit and succeeds promptly. Under the old
-        // ordering A already holds the permit, so B blocks on it for the rest of
-        // A's ~1.5 s upload and cannot finish within the 700 ms window.
         let client = reqwest::Client::new();
         let transcribe_url = format!("http://{}/api/v1/transcribe", addr);
-        let b_start = std::time::Instant::now();
         let response_b = tokio::time::timeout(
-            Duration::from_millis(700),
+            Duration::from_secs(5),
             client
                 .post(&transcribe_url)
                 .header("Content-Type", "audio/wav")
@@ -3035,18 +2897,11 @@ mod tests {
              was acquired before the body was buffered",
         )
         .expect("request B send failed");
-        let b_elapsed = b_start.elapsed();
         assert!(
             response_b.status().is_success(),
             "second transcription failed: {}",
             response_b.status()
         );
-        assert!(
-            b_elapsed < Duration::from_millis(700),
-            "second transcription took {b_elapsed:?}; it waited behind the \
-             slow upload's permit"
-        );
-
         // Finish A's upload so the server can transcribe and respond.
         stream_a
             .write_all(&vec![0u8; total_bytes - total_bytes / 4])

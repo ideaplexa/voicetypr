@@ -636,3 +636,131 @@ fn normalization_metrics_account_for_trimmed_tail() {
     let _ = fs::remove_file(&normalized.path);
     let _ = fs::remove_dir_all(&out_dir);
 }
+
+fn wav_data(path: &Path) -> Vec<i16> {
+    hound::WavReader::open(path)
+        .expect("open normalized wav")
+        .samples::<i16>()
+        .collect::<Result<_, _>>()
+        .expect("read normalized wav")
+}
+
+fn normalize_into_own_dir(input: &Path, name: &str) -> Vec<i16> {
+    let out_dir = temp_file(name);
+    let _ = fs::remove_dir_all(&out_dir);
+    let normalized = normalize_to_whisper_wav(input, &out_dir).expect("normalize");
+    let samples = wav_data(&normalized);
+    let _ = fs::remove_dir_all(&out_dir);
+    samples
+}
+
+#[test]
+fn normaliser_same_audio_same_bytes() {
+    let input = temp_file("dither_same_audio.wav");
+    write_noise_wav(&input, 48_000, 2.0, 0.02);
+
+    let first = normalize_into_own_dir(&input, "dither_same_audio_a");
+    let second = normalize_into_own_dir(&input, "dither_same_audio_b");
+    assert!(!first.is_empty());
+    assert_eq!(
+        first, second,
+        "the same audio must normalize to the same samples"
+    );
+
+    let other = temp_file("dither_other_audio.wav");
+    write_noise_wav(&other, 48_000, 2.0, 0.021);
+    let different = normalize_into_own_dir(&other, "dither_other_audio");
+    assert_ne!(first, different, "other audio seeds another dither");
+
+    let _ = fs::remove_file(&input);
+    let _ = fs::remove_file(&other);
+
+    // The seed is the take's own first output second: equal for the same samples
+    // and for any cut that keeps that second, different for other audio or a
+    // shorter cut.
+    use super::normalizer::dither_seed;
+    let take: Vec<f32> = (0..16_000 * 3)
+        .map(|i| ((i as f32 * 0.37).sin() * 0.2 * 32767.0).round() / 32767.0)
+        .collect();
+    let seed = dither_seed(&take);
+    assert_eq!(seed, dither_seed(&take));
+    assert_eq!(seed, dither_seed(&take[..24_000]));
+    assert_ne!(seed, dither_seed(&take[..8_000]));
+    let mut other_take = take.clone();
+    other_take[1] += 1.0 / 32767.0;
+    assert_ne!(seed, dither_seed(&other_take));
+}
+
+#[test]
+fn normaliser_dither_statistics_unchanged() {
+    use rand::{Rng, SeedableRng};
+    const N: usize = 1 << 20;
+    let seeded: Vec<f64> = (0..N as u64)
+        .map(|index| f64::from(super::normalizer::tpdf_dither(0x5eed_0fa7_a4e1, index)))
+        .collect();
+    // The old draw, from a fixed-seed generator so the test is deterministic.
+    let mut rng = rand::rngs::StdRng::seed_from_u64(0x01dd_d17e);
+    let previous: Vec<f64> = (0..N)
+        .map(|_| f64::from((rng.gen::<f32>() - 0.5) + (rng.gen::<f32>() - 0.5)))
+        .collect();
+
+    let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+    let variance = |v: &[f64]| {
+        let m = mean(v);
+        v.iter().map(|x| (x - m) * (x - m)).sum::<f64>() / v.len() as f64
+    };
+    // TPDF of two uniform LSBs: mean 0, variance 1/6 LSB^2, support [-1, 1).
+    assert!(mean(&seeded).abs() < 0.005, "mean {}", mean(&seeded));
+    let var = variance(&seeded);
+    assert!((var - 1.0 / 6.0).abs() < 0.01 / 6.0, "variance {var}");
+    assert!(seeded.iter().all(|x| (-1.0..1.0).contains(x)));
+    assert!((var / variance(&previous) - 1.0).abs() < 0.02);
+
+    // White: no correlation at short lags, nor at power-of-two periods a counter
+    // generator could leak (a flat spectrum has none at any lag).
+    for lag in (1..=64).chain([128, 256, 512, 1024, 2048, 4096]) {
+        let r = seeded
+            .iter()
+            .zip(&seeded[lag..])
+            .map(|(a, b)| a * b)
+            .sum::<f64>()
+            / ((N - lag) as f64 * var);
+        assert!(r.abs() < 0.005, "lag {lag} autocorrelation {r}");
+    }
+
+    // Triangular shape: Kolmogorov-Smirnov distance to the TPDF CDF.
+    let mut sorted = seeded.clone();
+    sorted.sort_by(f64::total_cmp);
+    let cdf = |x: f64| {
+        if x < 0.0 {
+            (x + 1.0) * (x + 1.0) / 2.0
+        } else {
+            1.0 - (1.0 - x) * (1.0 - x) / 2.0
+        }
+    };
+    let ks = sorted
+        .iter()
+        .enumerate()
+        .map(|(i, x)| (cdf(*x) - (i as f64 + 0.5) / N as f64).abs())
+        .fold(0.0, f64::max);
+    assert!(ks < 0.005, "KS distance {ks}");
+
+    // Level: the quantization error of a -40 dBFS tone keeps its power.
+    let error_power = |dither: &dyn Fn(usize) -> f64| {
+        (0..N)
+            .map(|n| {
+                let x = 0.01 * (2.0 * std::f64::consts::PI * 440.0 * n as f64 / 16_000.0).sin();
+                let exact = x * f64::from(i16::MAX);
+                let y = (exact + dither(n)).clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16;
+                (f64::from(y) - exact).powi(2)
+            })
+            .sum::<f64>()
+            / N as f64
+    };
+    let new_power = error_power(&|n| seeded[n]);
+    let old_power = error_power(&|n| previous[n]);
+    assert!(
+        (new_power / old_power - 1.0).abs() < 0.02,
+        "error power {new_power} against {old_power}"
+    );
+}

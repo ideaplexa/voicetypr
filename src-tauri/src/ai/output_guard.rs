@@ -3,6 +3,32 @@ use std::collections::BTreeSet;
 
 #[path = "clean_contract.rs"]
 mod clean_contract;
+pub(crate) use clean_contract::Projection as CleanProjection;
+
+pub(crate) fn project_clean_dictation(
+    input: &str,
+    reply: &str,
+) -> Result<CleanProjection, OutputGuardReason> {
+    if input == reply {
+        return Ok(CleanProjection {
+            text: input.to_owned(),
+            kept: 0,
+            reverted: 0,
+        });
+    }
+    if reply.chars().count() > input.chars().count().saturating_mul(2).saturating_add(24) {
+        return Err(OutputGuardReason::Answered);
+    }
+    let scores = language_scores(input);
+    let language = language_of(input, &scores);
+    let projection = clean_contract::project(input, reply, language).ok_or_else(|| {
+        check_clean_dictation(input, reply)
+            .err()
+            .unwrap_or(OutputGuardReason::ChangedContent)
+    })?;
+    check_clean_dictation(input, &projection.text)?;
+    Ok(projection)
+}
 
 pub(crate) fn check_clean_dictation(input: &str, output: &str) -> Result<(), OutputGuardReason> {
     if input == output {
@@ -196,12 +222,13 @@ pub(crate) fn starts_with_refusal_or_commentary(output: &str, input: &str) -> bo
         .any(|phrase| output.starts_with(phrase) && !input.starts_with(phrase))
 }
 
-/// Who wrote the output the guard judges. Only the built-in small model is
-/// held to "no sentence end the speaker did not make": every boundary error in
+/// Who wrote the output the guard judges. The built-in small model is held to
+/// "no sentence end the speaker did not make": every boundary error in
 /// VOIC-34's fixture (rounds 2 and 3, and 88 real long takes) is its output.
-/// A hosted model may add sentence ends to text that had none; how well it
-/// does that on long unpunctuated takes is unmeasured (MOI-930). Every other
-/// check applies to both.
+/// A hosted model may add sentence ends where the speaker left no mark; how
+/// well it does that on long unpunctuated takes is unmeasured (MOI-930). It
+/// may not turn the speaker's comma, colon, semicolon or list break into a
+/// sentence end (VOIC-34 Part R). Every other check applies to both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Author {
     BuiltIn,
@@ -1379,7 +1406,9 @@ const LIST_JOINS: &str = "and or und oder et ou y o e ed i oraz lub albo";
 ///   56 and 57 words, so no length is safe, and one turned "suwerenne,
 ///   stabilne państwo" into two sentences, so a comma is no proof either).
 ///   It is fine where the speaker corrected themselves or said the end
-///   ("period", "Punkt"), and at the very end of the text.
+///   ("period", "Punkt"), and at the very end of the text. A hosted model
+///   (`Author::Hosted`) is held to this only where the speaker had a pause
+///   mark (comma, colon, semicolon or list break).
 /// - A list whose new commas or colons cut a word from the noun phrase after
 ///   it regroups the items ("fix: the header", "review, the draft test, the
 ///   export"): a list (its last item, after the last new pause, is joined by
@@ -1410,6 +1439,7 @@ fn structure_changed(input: &str, output: &str, author: Author) -> Option<Output
         std::sync::LazyLock::new(|| word_set(LIST_JOINS));
     let said = marked_words(input);
     let written = marked_words(output);
+    let unbroken = marked_words(&output.replace('\n', " "));
     let (before, after) = (&said.words, &written.words);
     let Some(pairs) = align(before, after) else {
         return Some(OutputGuardReason::ChangedSentences);
@@ -1468,15 +1498,16 @@ fn structure_changed(input: &str, output: &str, author: Author) -> Option<Output
             return Some(OutputGuardReason::ChangedSentences);
         }
     }
-    let new_ends = if author == Author::BuiltIn {
-        0..after.len().saturating_sub(1)
-    } else {
-        0..0
-    };
-    for j in new_ends.filter(|&j| written.marks[j] == Mark::End) {
+    for j in (0..after.len().saturating_sub(1)).filter(|&j| written.marks[j] == Mark::End) {
         let (Some(left), Some(right)) = written_at.around(j) else {
             continue;
         };
+        if author == Author::Hosted
+            && (!said.marks[left..right].contains(&Mark::Pause)
+                || unbroken.marks.get(j) != Some(&Mark::End))
+        {
+            continue;
+        }
         let corrected = (left..=right).any(|x| TAKES_BACK.contains(&before[x]));
         let dictated = (left + 1..right).any(|x| DICTATED_ENDS.contains(&before[x].as_str()));
         if !said.marks[left..right].contains(&Mark::End) && !corrected && !dictated {
@@ -1925,6 +1956,57 @@ mod tests {
                 "My tasks are review, the draft test, the export and update the notes.",
             ),
             Err(OutputGuardReason::ChangedSentences)
+        );
+    }
+
+    #[test]
+    fn hosted_new_sentence_end_is_checked() {
+        let hosted = |input: &str, output: &str| super::check(input, output, Author::Hosted);
+        assert_eq!(
+            hosted(
+                "If the build fails, we roll back tonight and tell the team.",
+                "If the build fails. We roll back tonight and tell the team.",
+            ),
+            Err(OutputGuardReason::ChangedSentences)
+        );
+        assert_eq!(
+            hosted(
+                "the build failed we roll back tonight",
+                "The build failed. We roll back tonight.",
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn hosted_restored_short_word_is_still_accepted() {
+        // Deliberately allowed: rejecting added one- and two-letter words cost
+        // 8 useful outputs on each of two real-speech banks (DEV 450 and the
+        // 419 fresh sentence-start takes) and caught no critical edit that the
+        // comma rule above does not already catch (VOIC-34 Part R).
+        assert_eq!(
+            super::check(
+                "Please send it them before the meeting.",
+                "Please send it to them before the meeting.",
+                Author::Hosted,
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn hosted_period_weakened_to_comma_is_still_accepted() {
+        // Deliberately allowed: rejecting a speaker's period turned into a comma
+        // cost 4 useful outputs on DEV 450 (fragments merged back into their
+        // sentence) and caught no critical edit that the comma rule above does
+        // not already catch (VOIC-34 Part R).
+        assert_eq!(
+            super::check(
+                "We agreed on the plan. Because the budget is fixed.",
+                "We agreed on the plan, because the budget is fixed.",
+                Author::Hosted,
+            ),
+            Ok(())
         );
     }
 

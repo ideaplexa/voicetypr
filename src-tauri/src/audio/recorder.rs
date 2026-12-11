@@ -283,6 +283,9 @@ pub struct CaptureAudioMetrics {
     pub post_roll_interrupted: bool,
     /// A callback exceeded the silence detector's voice level during post-roll.
     pub post_roll_speech_detected: bool,
+    /// Interleaved samples captured when the stop arrived and post-roll began,
+    /// read on the recorder thread, never in the callback. `None` before a stop.
+    pub samples_at_post_roll_start: Option<u64>,
 }
 
 const SPEECH_EVIDENCE_WINDOW_MS: u64 = 5;
@@ -303,6 +306,7 @@ struct CaptureMetricsAccumulator {
     post_roll_speech_detected: AtomicBool,
     post_roll_ms: AtomicU64,
     post_roll_interrupted: AtomicBool,
+    samples_at_post_roll_start: AtomicU64,
 }
 
 impl CaptureMetricsAccumulator {
@@ -327,6 +331,7 @@ impl CaptureMetricsAccumulator {
             post_roll_speech_detected: AtomicBool::new(false),
             post_roll_ms: AtomicU64::new(0),
             post_roll_interrupted: AtomicBool::new(false),
+            samples_at_post_roll_start: AtomicU64::new(u64::MAX),
         }
     }
 
@@ -450,6 +455,11 @@ impl CaptureMetricsAccumulator {
             post_roll_ms: self.post_roll_ms.load(Ordering::SeqCst),
             post_roll_interrupted: self.post_roll_interrupted.load(Ordering::SeqCst),
             post_roll_speech_detected: self.post_roll_speech_detected.load(Ordering::SeqCst),
+            samples_at_post_roll_start: match self.samples_at_post_roll_start.load(Ordering::SeqCst)
+            {
+                u64::MAX => None,
+                samples => Some(samples),
+            },
         }
     }
 }
@@ -1770,15 +1780,20 @@ mod tests {
     #[test]
     fn post_roll_delays_drain_barrier() {
         let post_roll = Duration::from_millis(60);
-        let (_stop_tx, stop_rx) = mpsc::channel();
         let command = RecorderCommand::Stop { post_roll };
         let metrics = CaptureMetricsAccumulator::default();
         let stop_requested = AtomicBool::new(false);
 
         assert!(!stop_requested.load(Ordering::SeqCst));
-        let start = Instant::now();
-        stop_after_post_roll(Some(&command), &stop_rx, &metrics, &stop_requested);
-        assert!(start.elapsed() >= post_roll);
+        let mut waited = false;
+        control::stop_with_post_roll_wait(Some(&command), &metrics, &stop_requested, |duration| {
+            assert_eq!(duration, post_roll);
+            assert!(!stop_requested.load(Ordering::SeqCst));
+            assert!(metrics.post_roll_active.load(Ordering::SeqCst));
+            waited = true;
+            Err(mpsc::RecvTimeoutError::Timeout)
+        });
+        assert!(waited);
         assert!(stop_requested.load(Ordering::SeqCst));
         let snapshot = metrics.snapshot(100, 1, false);
         assert!(!snapshot.post_roll_interrupted);
@@ -1799,9 +1814,7 @@ mod tests {
         let metrics = CaptureMetricsAccumulator::default();
         let stop_requested = AtomicBool::new(false);
 
-        let start = Instant::now();
         stop_after_post_roll(Some(&command), &stop_rx, &metrics, &stop_requested);
-        assert!(start.elapsed() < Duration::from_secs(1));
         assert!(stop_requested.load(Ordering::SeqCst));
         assert!(metrics.snapshot(100, 1, false).post_roll_interrupted);
     }
@@ -1816,11 +1829,31 @@ mod tests {
         let metrics = CaptureMetricsAccumulator::default();
         let stop_requested = AtomicBool::new(false);
 
-        let start = Instant::now();
         stop_after_post_roll(Some(&command), &stop_rx, &metrics, &stop_requested);
-        assert!(start.elapsed() < Duration::from_secs(1));
         assert!(stop_requested.load(Ordering::SeqCst));
         assert!(metrics.snapshot(100, 1, false).post_roll_interrupted);
+    }
+
+    #[test]
+    fn post_roll_start_snapshot_is_the_sample_count_at_stop() {
+        let metrics = CaptureMetricsAccumulator::default();
+        assert_eq!(
+            metrics.snapshot(100, 1, false).samples_at_post_roll_start,
+            None
+        );
+        metrics.observe(&[0.0; 6]);
+        let command = RecorderCommand::Stop {
+            post_roll: Duration::from_millis(60),
+        };
+        let stop_requested = AtomicBool::new(false);
+        control::stop_with_post_roll_wait(Some(&command), &metrics, &stop_requested, |_| {
+            metrics.observe(&[0.0; 4]);
+            Err(mpsc::RecvTimeoutError::Timeout)
+        });
+        let snapshot = metrics.snapshot(100, 1, false);
+        assert_eq!(snapshot.samples_at_post_roll_start, Some(6));
+        assert_eq!(snapshot.sample_count, 10);
+        assert!(stop_requested.load(Ordering::SeqCst));
     }
 
     #[test]
@@ -2022,6 +2055,7 @@ mod tests {
             post_roll_ms: 0,
             post_roll_interrupted: false,
             post_roll_speech_detected: false,
+            samples_at_post_roll_start: None,
         };
 
         for (writer_result, device_error, expected_error) in [
@@ -2053,6 +2087,7 @@ mod tests {
             post_roll_ms: 0,
             post_roll_interrupted: false,
             post_roll_speech_detected: false,
+            samples_at_post_roll_start: None,
         };
         if let Ok(mut guard) = recorder.last_capture_metrics.lock() {
             *guard = Some(expected);

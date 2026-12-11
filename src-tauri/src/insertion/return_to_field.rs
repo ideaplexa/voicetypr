@@ -287,9 +287,23 @@ pub(crate) fn after_returns<T>(read: impl FnOnce() -> T) -> Option<T> {
 }
 
 fn after_returns_within<T>(at_most: Duration, read: impl FnOnce() -> T) -> Option<T> {
+    read_after_return_wait(at_most, read, || {})
+}
+
+fn read_after_return_wait<T>(
+    at_most: Duration,
+    read: impl FnOnce() -> T,
+    mut waiting: impl FnMut(),
+) -> Option<T> {
     let returns = RETURNS.lock().unwrap_or_else(|e| e.into_inner());
     let (returns, _) = OPENED
-        .wait_timeout_while(returns, at_most, |returns| *returns > 0)
+        .wait_timeout_while(returns, at_most, |returns| {
+            if *returns == 0 {
+                return false;
+            }
+            waiting();
+            true
+        })
         .unwrap_or_else(|e| e.into_inner());
     (*returns == 0).then(read)
 }
@@ -526,15 +540,15 @@ impl GiveBack {
     /// After the paste; `posted`: its keys were sent and may still be queued.
     pub(crate) async fn finish(mut self, posted: bool) {
         if let Some(back) = self.0.take() {
-            blocking(move || after_paste(posted, || back.run(true))).await;
+            blocking(move || after_paste(posted, std::thread::sleep, || back.run(true))).await;
         }
     }
 }
 
 /// Focus goes back at once unless a posted paste may still be queued.
-fn after_paste(posted: bool, give_back: impl FnOnce()) {
+fn after_paste(posted: bool, wait: impl FnOnce(Duration), give_back: impl FnOnce()) {
     if posted {
-        std::thread::sleep(PASTE_LANDS);
+        wait(PASTE_LANDS);
     }
     give_back();
 }

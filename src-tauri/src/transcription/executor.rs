@@ -412,6 +412,11 @@ async fn run_with_policy(
 ) -> Result<TranscriptionResult, TranscriptionError> {
     let source = request.source;
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if let Some(result) = crate::whisper::eager_final::finish(app, request, active, job).await {
+        return Ok(result);
+    }
+
     // Prepare the per-engine attempt input ONCE, before any retry: local engines
     // need a 16 kHz mono WAV; cloud/remote take the input path as-is.
     let prepared = match active {

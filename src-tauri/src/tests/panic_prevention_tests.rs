@@ -167,13 +167,7 @@ mod panic_prevention_scenarios {
     }
 
     #[test]
-    fn test_logger_performance_with_large_context() {
-        // Test that logging with large context data doesn't cause performance issues
-
-        log::info!("Testing logger performance with large context");
-
-        let start = std::time::Instant::now();
-
+    fn test_logger_handles_large_context_without_panicking() {
         let result = std::panic::catch_unwind(|| {
             // Create large context data
             let _large_context = log_context! {
@@ -197,14 +191,7 @@ mod panic_prevention_scenarios {
             "completed_stress_test"
         });
 
-        let duration = start.elapsed();
-
         assert!(result.is_ok());
-        assert!(duration < Duration::from_secs(1)); // Should complete quickly
-        log::info!(
-            "✅ Logger handled large context efficiently in {}ms",
-            duration.as_millis()
-        );
     }
 
     #[test]

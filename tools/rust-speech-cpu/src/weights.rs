@@ -110,6 +110,13 @@ fn f32_values(bytes: &[u8]) -> Result<Vec<f32>, Error> {
 }
 
 impl Weights {
+    #[cfg(test)]
+    pub(crate) fn from_tensors(tensors: BTreeMap<String, Tensor>) -> Self {
+        Self {
+            metadata: BTreeMap::new(),
+            tensors,
+        }
+    }
     pub(crate) fn tensor(&self, name: &str) -> Result<&Tensor, Error> {
         self.tensors.get(name).ok_or(Error::Tensor)
     }

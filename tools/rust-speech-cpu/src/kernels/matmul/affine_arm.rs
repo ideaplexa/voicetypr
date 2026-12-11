@@ -512,7 +512,7 @@ mod tests {
         }
     }
 
-    #[cfg(kleidiai_sme)]
+    #[cfg(all(kleidiai_sme, feature = "arm-bench"))]
     #[test]
     fn sme_u8_column_slices_match_per_tile_bits() {
         use crate::kernels::matmul::affine::{linear_affine_sme_chunks, quantize_shared_chunks};

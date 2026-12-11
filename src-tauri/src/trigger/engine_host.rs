@@ -93,8 +93,10 @@ pub fn apply_engine_bindings<R: RecordingRuntime>(
     // A hold whose binding changes mid-take ends without its key-up: that
     // take stops with no post-roll. Other bindings, and a hold the onboarding
     // try owns, release as before.
-    let onboarding_try =
-        R::native(app).is_some_and(crate::recording::onboarding_try::step_in_front);
+    let onboarding_try = crate::recording::hotkeys::first_try_owns_hold(
+        app_state.inner(),
+        R::native(app).is_some_and(crate::recording::onboarding_try::step_in_front),
+    );
     let mut stop = None;
     for binding in &needs_release {
         if binding.action == ShortcutAction::HoldToRecord

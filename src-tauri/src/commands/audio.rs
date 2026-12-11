@@ -5705,7 +5705,6 @@ pub(crate) async fn stop_take(
     task_generation: u64,
     send: bool,
 ) -> Result<String, String> {
-    #[cfg(debug_assertions)]
     let stop_start = Instant::now();
     let app_state = app.state::<AppState>();
     if crate::recording::secure_input::system_stop_must_yield(
@@ -5819,6 +5818,7 @@ pub(crate) async fn stop_take(
             }
         };
         capture_metrics = recorder.take_last_capture_metrics();
+        crate::audio::tail_shadow::released(task_generation, stop_start);
         log::info!("{}", stop_message);
         if let Some(metrics) = capture_metrics {
             if let Some(first_audio_ms) = metrics.start_to_first_audio_ms {
@@ -6438,11 +6438,9 @@ pub(crate) async fn stop_take(
                 normalization_started.elapsed().as_millis()
             );
             speech_evidence_attempt.set_prepared(prepared_metrics);
+            crate::audio::tail_shadow::prepared(task_generation, normalization_started.elapsed());
 
-            // Remove raw capture after successful normalization
-            if let Err(e) = std::fs::remove_file(&audio_path) {
-                log::debug!("Failed to remove raw audio: {}", e);
-            }
+            crate::recording::storage::remove_after_preparing(task_generation, &audio_path);
 
             // Determine min duration based on recording mode (PTT vs Toggle) once
             let (min_duration_s_f32, min_duration_label) = {
@@ -6842,6 +6840,7 @@ pub(crate) async fn stop_take(
             }
         }
         drop(decode_journey);
+        crate::audio::tail_shadow::decoded(task_generation, decode_started);
 
         speech_evidence_attempt.set_outcome(if transcription_result.is_ok() {
             SpeechEvidenceOutcome::EngineSuccess

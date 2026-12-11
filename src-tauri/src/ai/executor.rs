@@ -6,7 +6,8 @@ use super::genai_runtime::{AiKeyResolver, GenaiRuntime};
 use super::openai_compatible::OpenAiCompatibleRuntime;
 use super::providers::PROVIDER_CUSTOM;
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant as WallInstant};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
@@ -96,9 +97,9 @@ impl AiExecutor {
         let mut request = request;
         request.model_id = catalog::resolve_model(&request.provider_id, &request.model_id)
             .ok_or(AiPolishError::new(AiProviderError::UnsupportedProvider))?;
-        let start = Instant::now();
+        let start = WallInstant::now();
         let budget = Duration::from_millis(request.timeout_ms);
-        let deadline = start + budget;
+        let deadline = Instant::now() + budget;
         let mut attempt = 0_u8;
         let mut fast_mode_fallback = false;
 
@@ -110,7 +111,7 @@ impl AiExecutor {
                         error: AiProviderError::Timeout,
                         fast_mode_fallback,
                     })?;
-            let request_start = Instant::now();
+            let request_start = WallInstant::now();
             let result = self
                 .run_with_budget(
                     &request,
@@ -123,7 +124,7 @@ impl AiExecutor {
 
             match result {
                 Ok(output_text) => {
-                    let validate_start = Instant::now();
+                    let validate_start = WallInstant::now();
                     let (cleaned, truncated) =
                         sanitize_ai_output(&output_text, request.input_text.len());
                     let validation = if truncated {
@@ -202,10 +203,12 @@ impl AiExecutor {
                                 fast_mode_fallback,
                             });
                         }
-                        tokio::select! {
-                            _ = cancellation_token.cancelled() => return Err(AiPolishError { error: AiProviderError::Canceled, fast_mode_fallback }),
-                            _ = tokio::time::sleep(retry_after) => {}
-                        }
+                        wait_for_retry(retry_after, &cancellation_token)
+                            .await
+                            .map_err(|error| AiPolishError {
+                                error,
+                                fast_mode_fallback,
+                            })?;
                     }
                 }
                 Err(mapped) => {
@@ -255,6 +258,40 @@ impl AiExecutor {
             ))
         }
     }
+}
+
+async fn wait_for_retry(
+    retry_after: Duration,
+    cancellation_token: &CancellationToken,
+) -> Result<(), AiProviderError> {
+    tokio::select! {
+        _ = cancellation_token.cancelled() => Err(AiProviderError::Canceled),
+        _ = tokio::time::sleep(retry_after) => Ok(()),
+    }
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn retry_backoff_waits_and_can_be_canceled() {
+    let delay = Duration::from_secs(2);
+    let token = CancellationToken::new();
+    let backoff = wait_for_retry(delay, &token);
+    tokio::pin!(backoff);
+    assert!(futures_util::poll!(&mut backoff).is_pending());
+    tokio::time::advance(delay - Duration::from_millis(1)).await;
+    assert!(futures_util::poll!(&mut backoff).is_pending());
+    token.cancel();
+    assert_eq!(
+        futures_util::poll!(backoff),
+        std::task::Poll::Ready(Err(AiProviderError::Canceled))
+    );
+
+    let start = Instant::now();
+    assert_eq!(
+        wait_for_retry(delay, &CancellationToken::new()).await,
+        Ok(())
+    );
+    assert!((delay..=delay + Duration::from_millis(1)).contains(&start.elapsed()));
 }
 
 fn should_retry(error: &AiProviderError) -> bool {

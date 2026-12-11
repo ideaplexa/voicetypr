@@ -198,6 +198,10 @@ fn retry_after_from_headers(headers: &HeaderMap) -> Option<Duration> {
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok())?;
 
+    parse_retry_after(value, chrono::Utc::now())
+}
+
+fn parse_retry_after(value: &str, now: chrono::DateTime<chrono::Utc>) -> Option<Duration> {
     if let Ok(seconds) = value.parse::<u64>() {
         return Some(Duration::from_secs(seconds));
     }
@@ -207,7 +211,7 @@ fn retry_after_from_headers(headers: &HeaderMap) -> Option<Duration> {
         .map(|retry_at| {
             retry_at
                 .with_timezone(&chrono::Utc)
-                .signed_duration_since(chrono::Utc::now())
+                .signed_duration_since(now)
                 .to_std()
                 .unwrap_or(Duration::ZERO)
         })
@@ -217,6 +221,22 @@ fn retry_after_from_headers(headers: &HeaderMap) -> Option<Duration> {
 mod tests {
     use super::{map_http_status, persisted_message, user_facing_message, AiProviderError};
     use reqwest::StatusCode;
+
+    #[test]
+    fn http_date_retry_after_is_relative_to_now() {
+        use chrono::{TimeZone, Utc};
+        use std::time::Duration;
+
+        let now = Utc.with_ymd_and_hms(2026, 12, 10, 9, 0, 0).unwrap();
+        assert_eq!(
+            super::parse_retry_after("Thu, 10 Dec 2026 09:00:02 GMT", now),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(
+            super::parse_retry_after("Thu, 10 Dec 2026 08:59:59 GMT", now),
+            Some(Duration::ZERO)
+        );
+    }
 
     #[test]
     fn fast_permission_refusal_is_distinct_from_auth_failure() {

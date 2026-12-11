@@ -237,14 +237,20 @@ impl Workers {
         state.active != 0
     }
     fn shutdown(&self, budget: Duration) -> bool {
-        let deadline = Instant::now() + budget;
+        self.shutdown_with_clock(budget, Instant::now)
+    }
+    fn shutdown_with_clock(&self, budget: Duration, mut now: impl FnMut() -> Instant) -> bool {
+        let deadline = now() + budget;
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.stopping = true;
         self.changed.notify_all();
         while state.active != 0 {
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            let Some(remaining) = deadline.checked_duration_since(now()) else {
                 return false;
             };
+            if remaining.is_zero() {
+                return false;
+            }
             let (next, _) = self
                 .changed
                 .wait_timeout(state, remaining)
@@ -273,6 +279,14 @@ pub(crate) fn admit_native() -> Option<NativeLease> {
         return None; // No native work without a ready exit watchdog.
     }
     WORKERS.enter().map(NativeLease)
+}
+
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+pub(crate) fn for_native_drain_test(test: impl FnOnce(NativeLease, &dyn Fn() -> bool)) {
+    let workers = Box::leak(Box::new(Workers::new()));
+    let lease = NativeLease(workers.enter().unwrap());
+    let drain = || workers.shutdown(Duration::ZERO);
+    test(lease, &drain);
 }
 
 pub(crate) fn native_stopping() -> bool {
@@ -478,7 +492,8 @@ impl Observation {
 
     /// Called by the attempt finalizer, after outcome/delivery, never by CPAL.
     /// Return type is deliberately unit: the summary cannot influence dictation.
-    pub fn finish(self, class: SpeechEvidenceClass) {
+    pub fn finish(self, class: SpeechEvidenceClass, tail: super::tail_shadow::Context) {
+        let tail = super::tail_shadow::inputs(self.generation, tail);
         if !prepare_watchdog() {
             return; // No native work without a ready exit watchdog.
         }
@@ -538,6 +553,9 @@ impl Observation {
         });
         let Some(file) = self.file else {
             report(Summary::skipped(self.status));
+            if let Some(tail) = tail {
+                super::tail_shadow::skip(tail, self.status);
+            }
             return;
         };
         let slot = self.slot;
@@ -552,11 +570,20 @@ impl Observation {
                 if WORKERS.stopping() {
                     return;
                 }
-                let summary = std::panic::catch_unwind(|| {
-                    silero_vad::analyze(BufReader::new(file), silero_vad::BUDGET)
-                })
+                let mut reader = BufReader::new(file);
+                let summary = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    silero_vad::analyze(&mut reader, silero_vad::BUDGET)
+                }))
                 .unwrap_or_else(|_| Summary::skipped("unavailable"));
                 report(summary);
+                // Measured after the VAD summary, so its input and runtime are unchanged.
+                if let Some(tail) = tail {
+                    if !WORKERS.stopping() {
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            super::tail_shadow::observe(tail, &mut reader, || WORKERS.stopping())
+                        }));
+                    }
+                }
             })
             .is_err()
         {
@@ -623,8 +650,10 @@ mod tests {
         // The lease is never released here, so returning at all proves the
         // budget, not the lease, ended the wait; it must not end before it.
         let start = Instant::now();
-        assert!(!workers.shutdown(Duration::from_millis(20)));
-        assert!(start.elapsed() >= Duration::from_millis(20));
+        let budget = Duration::from_millis(20);
+        let mut ticks = [start, start + budget].into_iter();
+        assert!(!workers.shutdown_with_clock(budget, || ticks.next().unwrap()));
+        assert!(ticks.next().is_none());
         assert!(workers.stopping());
         assert!(workers.enter().is_none());
         assert_eq!(workers.state.lock().unwrap().active, 1);

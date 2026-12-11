@@ -150,10 +150,25 @@ pub(super) fn stop_after_post_roll(
     capture_metrics: &CaptureMetricsAccumulator,
     stop_requested: &AtomicBool,
 ) {
+    stop_with_post_roll_wait(command, capture_metrics, stop_requested, |post_roll| {
+        stop_rx.recv_timeout(post_roll)
+    });
+}
+
+pub(super) fn stop_with_post_roll_wait(
+    command: Option<&RecorderCommand>,
+    capture_metrics: &CaptureMetricsAccumulator,
+    stop_requested: &AtomicBool,
+    wait: impl FnOnce(Duration) -> Result<RecorderCommand, mpsc::RecvTimeoutError>,
+) {
     let post_roll = match command {
         Some(RecorderCommand::Stop { post_roll }) => *post_roll,
         None => Duration::ZERO,
     };
+    capture_metrics.samples_at_post_roll_start.store(
+        capture_metrics.sample_count.load(Ordering::SeqCst),
+        Ordering::SeqCst,
+    );
     capture_metrics
         .post_roll_ms
         .store(post_roll.as_millis() as u64, Ordering::SeqCst);
@@ -161,7 +176,7 @@ pub(super) fn stop_after_post_roll(
         capture_metrics
             .post_roll_active
             .store(true, Ordering::SeqCst);
-        match stop_rx.recv_timeout(post_roll) {
+        match wait(post_roll) {
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Ok(RecorderCommand::Stop { .. }) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                 capture_metrics
@@ -242,6 +257,24 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "real receiver deadline check; use the injected wait test in CI"]
+    fn production_post_roll_waits_for_the_receiver_deadline() {
+        let post_roll = Duration::from_millis(60);
+        let (_send, receive) = mpsc::channel();
+        let metrics = CaptureMetricsAccumulator::default();
+        let stop_requested = AtomicBool::new(false);
+        let started = Instant::now();
+        stop_after_post_roll(
+            Some(&RecorderCommand::Stop { post_roll }),
+            &receive,
+            &metrics,
+            &stop_requested,
+        );
+        assert!(started.elapsed() >= post_roll);
+        assert!(stop_requested.load(Ordering::SeqCst));
+    }
+
+    #[test]
     fn interruption_before_worker_registration_is_latched_without_constructing_capture() {
         let interrupt = CaptureInterrupt::default();
         interrupt.interrupt();
@@ -277,18 +310,15 @@ mod tests {
         worker.join().unwrap();
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn interruption_wakes_readiness_instead_of_waiting_for_its_two_second_timeout() {
         let interrupt = CaptureInterrupt::default();
         let (ready_tx, ready_rx) = oneshot::channel();
-        let waiting_interrupt = interrupt.clone();
-        let waiter =
-            tokio::spawn(async move { wait_for_readiness(ready_rx, &waiting_interrupt).await });
-        tokio::task::yield_now().await;
+        let mut waiter = std::pin::pin!(wait_for_readiness(ready_rx, &interrupt));
+        assert!(futures_util::poll!(&mut waiter).is_pending());
         interrupt.interrupt();
         let readiness = tokio::time::timeout(Duration::from_secs(1), waiter)
             .await
-            .unwrap()
             .unwrap();
         assert!(matches!(readiness, Some(RecordingReadiness::Failed(_))));
         drop(ready_tx);
@@ -313,34 +343,24 @@ mod tests {
         let worker_metrics = metrics.clone();
         let stop_requested = Arc::new(AtomicBool::new(false));
         let worker_stop = stop_requested.clone();
-        let (done_tx, done_rx) = mpsc::channel();
+        let (waiting_tx, waiting_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
         let worker = std::thread::spawn(move || {
             let user_stop = RecorderCommand::Stop {
                 post_roll: Duration::from_secs(5),
             };
-            stop_after_post_roll(Some(&user_stop), &rx, &worker_metrics, &worker_stop);
-            done_tx.send(()).unwrap();
+            stop_with_post_roll_wait(Some(&user_stop), &worker_metrics, &worker_stop, |_| {
+                waiting_tx.send(()).unwrap();
+                resume_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+                rx.recv_timeout(Duration::ZERO)
+            });
         });
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !metrics.post_roll_active.load(Ordering::SeqCst) {
-            assert!(
-                Instant::now() < deadline,
-                "post-roll worker did not enter its wait"
-            );
-            std::thread::yield_now();
-        }
+        waiting_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(metrics.post_roll_active.load(Ordering::SeqCst));
         let signalled = interrupt_capture(&state, generation, true, false);
-        let cut_promptly = done_rx.recv_timeout(Duration::from_secs(1)).is_ok();
-        // Always release our test worker, including on a regressed state filter.
-        if !cut_promptly {
-            interrupt.interrupt();
-        }
+        resume_tx.send(()).unwrap();
         worker.join().unwrap();
         assert!(signalled);
-        assert!(
-            cut_promptly,
-            "Secure Input must cut the active post-roll wait"
-        );
         assert!(stop_requested.load(Ordering::SeqCst));
         assert!(metrics.post_roll_interrupted.load(Ordering::SeqCst));
         assert_eq!(state.get_current_state(), crate::RecordingState::Stopping);

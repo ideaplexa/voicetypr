@@ -1,6 +1,6 @@
 #[cfg(feature = "arm-bench")]
 use crate::RowQ8Model;
-use crate::{parakeet, text::Tokenizer, WordSpan, WorkerPoolInfo};
+use crate::{kernels::matmul::affine::K4Dot, parakeet, text::Tokenizer, WordSpan, WorkerPoolInfo};
 use std::time::Instant;
 
 const MAX_SAMPLES: u32 = 16_000 * 60;
@@ -9,6 +9,8 @@ pub const ENCODER_FRAME_SECONDS: f32 = 0.08;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
     Avx2,
+    AvxVnni,
+    Avx512VnniVl,
     #[cfg(feature = "arm-bench")]
     Auto,
     #[cfg(feature = "arm-bench")]
@@ -19,6 +21,16 @@ pub enum Backend {
     NeonDotprod,
     #[cfg(feature = "arm-bench")]
     NeonI8mm,
+}
+
+impl From<K4Dot> for Backend {
+    fn from(tier: K4Dot) -> Self {
+        match tier {
+            K4Dot::Avx2 => Self::Avx2,
+            K4Dot::AvxVnni => Self::AvxVnni,
+            K4Dot::Avx512VnniVl => Self::Avx512VnniVl,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -283,9 +295,10 @@ impl Model {
 
     pub fn backend(&self) -> Backend {
         #[cfg(feature = "arm-bench")]
-        return self.backend;
-        #[cfg(not(feature = "arm-bench"))]
-        Backend::Avx2
+        if self.rowq8_model.is_some() {
+            return self.backend;
+        }
+        K4Dot::active().into()
     }
 
     pub fn worker_pool_info(&self) -> WorkerPoolInfo {
@@ -461,5 +474,45 @@ mod f32_tier_tests {
             resolve_f32_tier(Math::Reference, F32Tier::Sme2),
             Err(Error::Backend)
         );
+    }
+}
+
+#[cfg(feature = "test-fixtures")]
+pub fn force_backend(backend: Backend) -> Result<(), Error> {
+    match backend {
+        Backend::Avx2 => K4Dot::Avx2,
+        Backend::AvxVnni => K4Dot::AvxVnni,
+        Backend::Avx512VnniVl => K4Dot::Avx512VnniVl,
+        #[cfg(feature = "arm-bench")]
+        _ => return Err(Error::Backend),
+    }
+    .force()
+    .map_err(|_| Error::Backend)
+}
+
+#[cfg(all(test, feature = "test-fixtures", target_arch = "x86_64"))]
+mod backend_fixture_tests {
+    use super::*;
+
+    #[test]
+    fn force_backend_maps_unsupported_tiers_to_backend_error() {
+        let avx2 = std::is_x86_feature_detected!("avx2");
+        let vnni = avx2 && std::is_x86_feature_detected!("avxvnni");
+        let evex = avx2
+            && std::is_x86_feature_detected!("avx512f")
+            && std::is_x86_feature_detected!("avx512vl")
+            && std::is_x86_feature_detected!("avx512vnni");
+        for (tier, supported) in [(Backend::AvxVnni, vnni), (Backend::Avx512VnniVl, evex)] {
+            if !supported {
+                assert_eq!(force_backend(tier), Err(Error::Backend));
+            }
+        }
+        if !avx2 {
+            assert_eq!(force_backend(Backend::Avx2), Err(Error::Backend));
+            return;
+        }
+        let best = K4Dot::active();
+        assert_eq!(force_backend(best.into()), Ok(()));
+        assert_eq!(K4Dot::active(), best);
     }
 }
