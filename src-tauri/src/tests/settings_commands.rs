@@ -148,6 +148,7 @@ mod tests {
             builtin_polish_enabled: None,
             labs_local_polish_enabled: None,
             labs_own_parakeet_v3: false,
+            labs_own_nano_metal: false,
             labs_parakeet_vocabulary_bias: false,
             telemetry_enabled: true,
             hotkey: "CommandOrControl+A".to_string(),
@@ -254,6 +255,7 @@ mod tests {
             builtin_polish_enabled: Some(false),
             labs_local_polish_enabled: None,
             labs_own_parakeet_v3: false,
+            labs_own_nano_metal: false,
             labs_parakeet_vocabulary_bias: false,
             telemetry_enabled: true,
             hotkey: "CommandOrControl+B".to_string(),
@@ -1118,6 +1120,7 @@ mod tests {
             builtin_polish_enabled: Some(true),
             labs_local_polish_enabled: Some(true),
             labs_own_parakeet_v3: true,
+            labs_own_nano_metal: true,
             labs_parakeet_vocabulary_bias: true,
             telemetry_enabled: true,
             hotkey: "CommandOrControl+Alt+V".to_string(),
@@ -1178,6 +1181,7 @@ mod tests {
         assert_eq!(restored.builtin_polish_enabled, Some(true));
         assert_eq!(restored.labs_local_polish_enabled, Some(true));
         assert!(restored.labs_own_parakeet_v3);
+        assert!(restored.labs_own_nano_metal);
         assert!(restored.labs_parakeet_vocabulary_bias);
         assert_eq!(restored.current_model_engine, original.current_model_engine);
         assert_eq!(restored.speech_language, original.speech_language);

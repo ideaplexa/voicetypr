@@ -10,6 +10,13 @@ pub(crate) fn load_own_parakeet_v3<R: tauri::Runtime>(
         .unwrap_or(false)
 }
 
+pub(crate) fn load_own_nano_metal<R: tauri::Runtime>(store: &tauri_plugin_store::Store<R>) -> bool {
+    store
+        .get(crate::parakeet::nano_metal::FLAG)
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+}
+
 pub(crate) fn load_parakeet_vocabulary_bias<R: tauri::Runtime>(
     store: &tauri_plugin_store::Store<R>,
 ) -> bool {
@@ -67,6 +74,37 @@ mod tests {
         persist_generic_settings(&store).await.unwrap();
         store.reload_ignore_defaults().unwrap();
         assert!(load_own_parakeet_v3(&store));
+    }
+
+    #[tokio::test]
+    async fn own_nano_metal_defaults_off_and_generic_persistence_keeps_manual_opt_in() {
+        let defaults = Settings::default();
+        assert!(!defaults.labs_own_nano_metal);
+        let mut old_payload = serde_json::to_value(defaults).unwrap();
+        old_payload
+            .as_object_mut()
+            .unwrap()
+            .remove("labs_own_nano_metal");
+        let old_settings: Settings = serde_json::from_value(old_payload).unwrap();
+        assert!(!old_settings.labs_own_nano_metal);
+
+        let dir = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::default().build())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let store =
+            tauri_plugin_store::StoreBuilder::new(app.handle(), dir.path().join("settings"))
+                .disable_auto_save()
+                .build()
+                .unwrap();
+        assert!(!load_own_nano_metal(&store));
+        store.set("labs_own_nano_metal", json!("true"));
+        assert!(!load_own_nano_metal(&store));
+        store.set("labs_own_nano_metal", json!(true));
+        persist_generic_settings(&store).await.unwrap();
+        store.reload_ignore_defaults().unwrap();
+        assert!(load_own_nano_metal(&store));
     }
 
     #[tokio::test]
