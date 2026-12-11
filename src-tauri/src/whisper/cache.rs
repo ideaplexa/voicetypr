@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::transcriber::Transcriber;
 use crate::utils::logger::*;
+use crate::utils::stop_stages::{self, Mark};
 
 /// Maximum number of models to keep in cache
 /// Only cache the current model to minimize RAM usage (1-3GB per model)
@@ -100,9 +101,11 @@ impl TranscriberCache {
         // Load the model
         log::info!("[TRANSCRIPTION_DEBUG] Loading new model into cache");
         let start = std::time::Instant::now();
+        stop_stages::mark(Mark::ModelLoadStart);
 
         let transcriber = match Transcriber::new(model_path, speed_mode) {
             Ok(t) => {
+                stop_stages::mark(Mark::ModelLoadEnd);
                 let elapsed = start.elapsed();
                 log::info!(
                     "[TRANSCRIPTION_DEBUG] Model loaded successfully in {:?}",

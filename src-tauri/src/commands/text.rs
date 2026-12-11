@@ -25,6 +25,7 @@ use enigo::{
 
 use crate::insertion::send::{self, SendRequest};
 use crate::recording::queue::{Commit, HeldReason};
+use crate::utils::stop_stages::{self, Mark};
 
 // Global flag to prevent concurrent text insertions
 static IS_INSERTING: AtomicBool = AtomicBool::new(false);
@@ -539,11 +540,13 @@ fn run_committed_insertion(
     commit: &dyn Fn() -> Commit,
     original: Option<&str>,
 ) -> Result<Result<PasteOutcome, HeldReason>, String> {
+    stop_stages::mark(Mark::ClipboardSettleStart);
     write_clipboard_if_current(clipboard, text, current)?;
 
     log::info!("Set clipboard content ({} chars)", text.chars().count());
 
     sleep(CLIPBOARD_SETTLE_DELAY);
+    stop_stages::mark(Mark::ClipboardSettleDone);
 
     if let Ok(clipboard_check) = clipboard.get_text() {
         log::info!(
@@ -612,7 +615,10 @@ fn insert_via_clipboard(
     // All cursor delivery (native paste and keyboard fallback) shares this
     // boundary, already on spawn_blocking. Clipboard-only commands bypass it.
     let text = if has_accessibility_permission && !keytrigger::backend::secure_input_enabled() {
-        crate::insertion::leading_space::prepare(text)
+        stop_stages::mark(Mark::LeadingSpaceStart);
+        let text = crate::insertion::leading_space::prepare(text);
+        stop_stages::mark(Mark::LeadingSpaceDone);
+        text
     } else {
         text
     };
@@ -1094,10 +1100,12 @@ fn paste_windows(current: &dyn Fn() -> Result<(), String>) -> Result<(), String>
     let cb = std::mem::size_of::<INPUT>() as i32;
 
     // Settle before injecting (matches prior Windows timing).
+    stop_stages::mark(Mark::SendInputSettleStart);
     thread::sleep(Duration::from_millis(50));
 
     // SAFETY: `inputs` is a valid, correctly-sized slice of INPUT for the call.
     current()?;
+    stop_stages::mark(Mark::SendInput);
     let sent = unsafe { SendInput(&inputs, cb) } as usize;
     if sent == inputs.len() {
         log::debug!("Windows paste injected {} events", sent);

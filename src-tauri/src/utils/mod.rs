@@ -6,5 +6,6 @@ pub mod monitor;
 pub mod onboarding_logger;
 pub(crate) mod reset_directory;
 pub mod ring_log;
+pub(crate) mod stop_stages;
 pub mod system_monitor;
 pub mod window_fit;

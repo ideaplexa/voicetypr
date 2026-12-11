@@ -906,6 +906,7 @@ async fn local_turn(
     let Some(turn) = turn else {
         return Err(cancelled(request.source));
     };
+    crate::utils::stop_stages::mark(crate::utils::stop_stages::Mark::EngineAdmitted);
     let started = Instant::now();
     let run = async {
         if matches!(active, ActiveEngineSelection::Whisper { .. }) {
