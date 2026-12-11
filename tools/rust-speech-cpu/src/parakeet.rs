@@ -530,6 +530,8 @@ impl Model {
             conv: self.conv_pair(0)?,
             depthwise: [self.conv_pair(2)?, self.conv_pair(5)?],
             pointwise: [self.pointwise_pair(3)?, self.pointwise_pair(6)?],
+            backend: self.backend(),
+            tier: self.f32_tier(),
         })
     }
 

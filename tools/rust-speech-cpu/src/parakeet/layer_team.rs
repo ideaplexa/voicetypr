@@ -404,6 +404,8 @@ pub(super) struct Frontend<'a> {
     pub(super) conv: (&'a [f32], &'a [f32]),
     pub(super) depthwise: [(&'a [f32], &'a [f32]); 2],
     pub(super) pointwise: [(&'a matmul::F32Weights, &'a [f32]); 2],
+    pub(super) backend: matmul::Backend,
+    pub(super) tier: matmul::F32Tier,
 }
 
 const FRONTEND_TILE: usize = 4;
@@ -456,7 +458,7 @@ pub(super) fn frontend(
         return Err(Error::Shape);
     }
     for (weight, _) in weights.pointwise {
-        matmul::fast::prepare(weight, 256, 256)?;
+        matmul::fast::prepare(weight, 256, 256, weights.tier)?;
     }
     let mut flattened = ops::zeros(s3.elements()?)?;
     let tile = s3
@@ -519,7 +521,17 @@ fn frontend_tile(
     let mut y3 = ops::zeros(y2.len())?;
     let (w, b) = weights.pointwise[0];
     let m = y2.len() / 256;
-    matmul::fast::linear(&y2, m, w, 256, 256, Some(b), &mut y3, BACKEND)?;
+    matmul::fast::linear(
+        &y2,
+        m,
+        w,
+        256,
+        256,
+        Some(b),
+        &mut y3,
+        weights.backend,
+        weights.tier,
+    )?;
     relu(&mut y3);
 
     let frames = rows.end - rows.start;
@@ -542,7 +554,8 @@ fn frontend_tile(
         256,
         Some(b),
         &mut y3[..y4.len()],
-        BACKEND,
+        weights.backend,
+        weights.tier,
     )?;
     let y5 = &mut y3[..y4.len()];
     relu(y5);
@@ -1804,7 +1817,7 @@ mod exact_team_tests {
 
     #[test]
     fn fused_frontend_matches_stagewise_bits() {
-        if !matmul::fast::available(matmul::Backend::Avx2) {
+        if !matmul::fast::available(FAST) {
             return;
         }
         let conv = (data(9 * 256, 21), data(256, 22));
@@ -1822,7 +1835,11 @@ mod exact_team_tests {
                 data(256, 30),
             ),
         ];
-        let weights = Frontend {
+        let mut tiers = vec![matmul::F32Tier::Neon];
+        if matmul::F32Tier::sme2_supported() {
+            tiers.push(matmul::F32Tier::Sme2);
+        }
+        let mut weights = Frontend {
             conv: (&conv.0, &conv.1),
             depthwise: [
                 (&depthwise[0].0, &depthwise[0].1),
@@ -1832,6 +1849,8 @@ mod exact_team_tests {
                 (&pointwise[0].0, &pointwise[0].1),
                 (&pointwise[1].0, &pointwise[1].1),
             ],
+            backend: FAST,
+            tier: matmul::F32Tier::Neon,
         };
         let config = STRIDED;
         for frames in [
@@ -1851,7 +1870,18 @@ mod exact_team_tests {
                 shape = config.output_shape(shape, 256).unwrap();
                 let rows = x.len() / 256;
                 let mut y = vec![0.0; x.len()];
-                matmul::fast::linear(&x, rows, p, 256, 256, Some(pb), &mut y, BACKEND).unwrap();
+                matmul::fast::linear(
+                    &x,
+                    rows,
+                    p,
+                    256,
+                    256,
+                    Some(pb),
+                    &mut y,
+                    FAST,
+                    matmul::F32Tier::Neon,
+                )
+                .unwrap();
                 relu(&mut y);
                 x = y;
             }
@@ -1863,18 +1893,21 @@ mod exact_team_tests {
                     }
                 }
             }
-            for threads in [2, 3, 8] {
-                let pool = Pool::new(threads).unwrap();
-                let (fused, time) = pool
-                    .install(|| frontend(&features, frames, &weights))
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(time, shape.time, "frames {frames}");
-                assert_eq!(
-                    bits(&fused),
-                    bits(&expected),
-                    "frames {frames} threads {threads}"
-                );
+            for &tier in &tiers {
+                weights.tier = tier;
+                for threads in [2, 3, 8] {
+                    let pool = Pool::new(threads).unwrap();
+                    let (fused, time) = pool
+                        .install(|| frontend(&features, frames, &weights))
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(time, shape.time, "frames {frames}");
+                    assert_eq!(
+                        bits(&fused),
+                        bits(&expected),
+                        "frames {frames} threads {threads} tier {tier:?}"
+                    );
+                }
             }
         }
         let mut features = data(40 * 128, 5);
