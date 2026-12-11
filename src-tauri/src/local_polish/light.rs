@@ -27,12 +27,12 @@ mod artifact {
     pub(super) const DIRECTORY: &str = "local-light";
     pub(super) const WEIGHTS: &str = "tagger.onnx";
     pub(super) const TOKENIZER: &str = "tokenizer.json";
-    pub(super) const REVISION: &str = "7071d117ed977943dedd07aa26a9433949f2a17d";
-    pub(super) const FILES: [ModelFile; 4] = [
+    pub(super) const REVISION: &str = "206432a29f8d5d806e3bf8d59a9249632adb3ef4";
+    pub(super) const FILES: [ModelFile; 6] = [
         ModelFile {
             name: WEIGHTS,
-            size: 562_518_886,
-            sha256: "7071d117ed977943dedd07aa26a9433949f2a17d744678af20475b5a292afa76",
+            size: 184_283_780,
+            sha256: "206432a29f8d5d806e3bf8d59a9249632adb3ef4f90e0df7ad1ce142c5d8e17e",
         },
         ModelFile {
             name: TOKENIZER,
@@ -46,8 +46,18 @@ mod artifact {
         },
         ModelFile {
             name: "MODIFIED-WEIGHTS.txt",
-            size: 1_089,
-            sha256: "08095d6f1bd9773fc6db310fd9b67d6ddc6fad6a7507887b876ca0a75a1abf3a",
+            size: 1_223,
+            sha256: "5caad07184b3859bc0333cc7ba3b4dbc45d4d2532c89a3e1eb62690197879687",
+        },
+        ModelFile {
+            name: "NOTICE",
+            size: 96,
+            sha256: "32ac2e21bc397cf44a98d569dde8229f436f6789ffe91135c0fb8ff664eb0534",
+        },
+        ModelFile {
+            name: "GEMMA-TERMS-OF-USE.txt",
+            size: 10_461,
+            sha256: "6107e406c32fc6d16c15ec8c443d26b11e7b24b0c4c217be2463ef5b5f10d140",
         },
     ];
     pub(super) const THRESHOLDS: &str = include_str!("../../models/local-light/thresholds.json");

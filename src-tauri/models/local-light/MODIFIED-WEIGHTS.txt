@@ -2,7 +2,9 @@ MODIFIED WEIGHTS - IDEAPLEXA LOCAL LIGHT TAGGER
 
 tagger.onnx is a modified derivative: the mmBERT-small encoder fine-tuned by
 IdeaPlexa with two token-classification heads (punctuation, letter case),
-exported to ONNX (fp32) with the calibrated softmax of both heads in the graph.
+exported to ONNX with the calibrated softmax of both heads in the graph, and
+stored with an int8 per-row token embedding and fp16 other weights (computed in
+fp32).
 It is NOT the original, unmodified model. No upstream endorsement is implied.
 
 UPSTREAM AND LICENSE
@@ -12,7 +14,8 @@ Upstream snapshot: abc32620dd4f6ab06f5fbe905dc25f310618e09f
 Licensor: JHU-CLSP
 License: MIT, included unchanged as LICENSE (JHU-CLSP/mmBERT LICENSE).
 tokenizer.json is the upstream snapshot's tokenizer, unchanged. The upstream
-model card states that mmBERT uses the Gemma 2 tokenizer.
+model card states that mmBERT uses the Gemma 2 tokenizer; NOTICE and
+GEMMA-TERMS-OF-USE.txt travel with it.
 
 DERIVATIVE
 Fine-tuned checkpoint SHA-256 (model.safetensors):
