@@ -13,7 +13,7 @@ fn lifecycle() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|e| e.into_inner())
 }
 
-fn mock_app() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
+pub(super) fn mock_app() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
     let root = tempfile::tempdir().unwrap();
     let mut context = tauri::test::mock_context(tauri::test::noop_assets());
     context.config_mut().identifier = root.path().to_str().unwrap().into();
@@ -24,7 +24,7 @@ fn mock_app() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
     (app, root)
 }
 
-fn dictation_take() -> u64 {
+pub(super) fn dictation_take() -> u64 {
     let generation = crate::commands::audio::begin_recording_generation();
     crate::recording::queue::claim(
         &AppState::new(),
@@ -36,7 +36,7 @@ fn dictation_take() -> u64 {
     generation
 }
 
-fn take_request(generation: u64) -> TranscriptionRequest {
+pub(super) fn take_request(generation: u64) -> TranscriptionRequest {
     TranscriptionRequest {
         source: TranscriptionSource::DesktopRecording,
         audio: TranscriptionAudio::Bytes {
@@ -873,4 +873,97 @@ fn eager_tap_feed_never_allocates_or_blocks_in_callback() {
     );
     sink.send_frame(&[1; 512]);
     assert!(sink.signals.dropped.load(Ordering::Acquire));
+}
+
+/// A dictionary of `(phrase, spoken form, language)` entries, all enabled.
+pub(super) fn dictionary(words: &[(&str, Option<&str>, &str)]) -> crate::writing::WritingSettings {
+    crate::writing::WritingSettings {
+        custom_words: words
+            .iter()
+            .map(|&(phrase, spoken, language)| crate::writing::CustomWord {
+                phrase: phrase.into(),
+                spoken_form: spoken.map(Into::into),
+                language: Some(language.into()),
+                enabled: true,
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn overlap_and_final_send_the_same_vocabulary() {
+    use crate::parakeet::manager::ParakeetManager;
+    let _guard = lifecycle();
+    let (app, root) = mock_app();
+    let app = app.handle();
+    app.manage(AppState::new());
+    app.manage(ParakeetManager::new(root.path().join("parakeet")));
+    crate::writing::save_writing_settings(
+        app,
+        &dictionary(&[
+            ("Voicetypr", Some("voice typer"), "en"),
+            ("Moinul", None, "en"),
+            ("Grüße", None, "de"),
+        ]),
+    )
+    .unwrap();
+    let model = "parakeet-tdt-0.6b-v3";
+    let generation = dictation_take();
+    let raw = root.path().join("raw.wav");
+    let factory = sink_factory(
+        app,
+        (false, true),
+        (PARAKEET, model),
+        ("en", "en"),
+        generation,
+        &raw,
+        |_| None,
+    )
+    .expect("an overlap take");
+    drop(factory(16_000, 1).expect("the speculation starts"));
+    let key = with_record(generation, |r| {
+        r.eager_final.as_ref()?.key.as_ref()?.sidecar.clone()
+    })
+    .flatten()
+    .expect("the speculation's sidecar key");
+
+    let request = take_request(generation);
+    assert!(
+        key == SidecarKey::new(app, model, request.spoken_language.clone()),
+        "finish matches the take's own key"
+    );
+    let definition = ParakeetManager::new(PathBuf::new())
+        .get_model_definition(model)
+        .unwrap();
+    let audio = root.path().join("recording.wav");
+    let speculative = ParakeetManager::transcribe_command(
+        definition,
+        &audio,
+        key.language.clone(),
+        false,
+        vocabulary(app, &key.model, key.language.as_deref()),
+    );
+    let options =
+        crate::transcription::executor::parakeet_options(app, model, &request, false, None);
+    assert_eq!(
+        serde_json::to_value(&options.custom_vocabulary).unwrap(),
+        serde_json::json!([
+            { "text": "Voicetypr", "aliases": ["voice typer"] },
+            { "text": "Moinul" },
+        ]),
+        "both enabled English terms, the spoken form as an alias, the German term left out"
+    );
+    let stock = ParakeetManager::transcribe_command(
+        definition,
+        &audio,
+        options.language,
+        options.translate,
+        options.custom_vocabulary,
+    );
+    assert_eq!(
+        serde_json::to_value(&speculative).unwrap(),
+        serde_json::to_value(&stock).unwrap()
+    );
 }

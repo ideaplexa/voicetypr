@@ -4,7 +4,7 @@ use super::tests::*;
 use super::*;
 use crate::commands::audio::begin_recording_generation;
 use crate::parakeet::manager::ParakeetManager;
-use crate::parakeet::messages::ParakeetCommand;
+use crate::parakeet::messages::{ParakeetCommand, ParakeetVocabularyTerm};
 use crate::parakeet::models::ParakeetModelDefinition;
 use crate::transcription::engine_priority::ENGINE;
 use crate::transcription::executor::effective_parakeet_audio_duration_ms;
@@ -96,20 +96,43 @@ impl Harness {
 
     /// The command the manager sends for a dictation of this language.
     fn transcribe(&self, path: &Path, language: Option<&str>) -> ParakeetResponse {
+        self.transcribe_with(path, language, Vec::new())
+    }
+
+    fn transcribe_with(
+        &self,
+        path: &Path,
+        language: Option<&str>,
+        vocabulary: Vec<ParakeetVocabularyTerm>,
+    ) -> ParakeetResponse {
         let command = ParakeetManager::transcribe_command(
             self.definition,
             path,
             language.map(str::to_owned),
             false,
-            Vec::new(),
+            vocabulary,
         );
-        self.sidecar.lock().unwrap().request(&command)
+        self.send(&command)
+    }
+
+    fn send(&self, command: &ParakeetCommand) -> ParakeetResponse {
+        self.sidecar.lock().unwrap().request(command)
     }
 
     fn decode(self: &Arc<Self>, language: &str) -> SidecarDecode {
+        self.decode_with(language, Vec::new())
+    }
+
+    fn decode_with(
+        self: &Arc<Self>,
+        language: &str,
+        vocabulary: Vec<ParakeetVocabularyTerm>,
+    ) -> SidecarDecode {
         let harness = self.clone();
         let language = language.to_owned();
-        Arc::new(move |path, _| Ok(harness.transcribe(path, Some(&language))))
+        Arc::new(move |path, _| {
+            Ok(harness.transcribe_with(path, Some(&language), vocabulary.clone()))
+        })
     }
 }
 
@@ -665,5 +688,155 @@ fn overlap_sidecar_release_to_text_timing() {
             bucket.accepted,
             bucket.reasons
         );
+    }
+}
+
+#[test]
+#[ignore = "Mac sidecar: VOICETYPR_PARAKEET_SIDECAR, VOICETYPR_PARAKEET_MODEL (a TDT model) and VOICETYPR_TEST_SPEECH_WAV, under the crew GPU lock"]
+fn dictionary_edit_mid_take_discards_the_speculation() {
+    use crate::provider_capabilities::ProviderEngine;
+    use crate::transcription::request::EngineSelection;
+    use crate::whisper::eager_final::tests::{dictation_take, dictionary, mock_app, take_request};
+    let harness = Harness::start();
+    let model = harness.definition.id;
+    let _guard = lifecycle();
+    let (app, _root) = mock_app();
+    let app = app.handle();
+    app.store("settings").unwrap().set(OVERLAP_FLAG, true);
+    let a = dictionary(&[
+        ("Voicetypr", Some("voice typer"), "en"),
+        ("Moinul", None, "en"),
+        ("Grüße", None, "de"),
+    ]);
+    let b = dictionary(&[
+        ("Kubernetes", Some("cube nettys"), "en"),
+        ("Tauri", None, "en"),
+        ("Straße", None, "de"),
+    ]);
+    crate::writing::save_writing_settings(app, &a).unwrap();
+    let dir = scratch();
+    let raw = dir.path().join("recording.wav");
+    let frames = take_of(20);
+    let release = frames.len() - RATE * POST_ROLL_MS / 1000;
+    write_wav(&raw, &frames);
+
+    let generation = dictation_take();
+    assert!(sink_factory(
+        app,
+        (false, true),
+        (PARAKEET, model),
+        ("en", "en"),
+        generation,
+        &raw,
+        |_| None,
+    )
+    .is_some());
+    let key = SidecarKey::new(app, model, Some("en".into()));
+    let with_a = vocabulary(app, &key.model, key.language.as_deref());
+    assert!(!with_a.is_empty(), "dictionary A reaches the speculation");
+    let take = sidecar_worker(
+        generation,
+        CancellationToken::new(),
+        &raw,
+        harness.decode_with("en", with_a),
+    );
+    let speculation = Key {
+        mode: Mode::Overlap,
+        model: PathBuf::new(),
+        speed: false,
+        language: "en",
+        prompt: String::new(),
+        sidecar: Some(key),
+    };
+    let mut sink = start(generation, take, speculation).unwrap();
+    let mut pending = with_record(generation, |r| r.eager_final.as_mut()?.pending.take())
+        .flatten()
+        .unwrap();
+
+    crate::writing::save_writing_settings(app, &b).unwrap();
+    feed(&mut sink, &frames, release, &mut pending);
+    let started = Instant::now();
+    let speculative = loop {
+        match pending.result.as_mut().unwrap().try_recv() {
+            Ok(result) => break result,
+            Err(oneshot::error::TryRecvError::Empty)
+                if started.elapsed() < Duration::from_secs(30) =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => panic!("the speculation ended without a result"),
+        }
+    };
+    assert!(
+        matches!(
+            &speculative,
+            Ok(Output {
+                sidecar: Some(_),
+                ..
+            })
+        ),
+        "the speculation decoded with dictionary A"
+    );
+    let (send, receive) = oneshot::channel();
+    let _ = send.send(speculative);
+    pending.result = Some(receive);
+    with_record(generation, |r| {
+        r.eager_final.as_mut().unwrap().pending = Some(pending);
+    });
+
+    let mut request = take_request(generation);
+    request.engine = EngineSelection::Explicit {
+        engine: ProviderEngine::Parakeet,
+        model: model.into(),
+    };
+    let job = TranscriptionJob {
+        source: TranscriptionSource::DesktopRecording,
+        engine: PARAKEET.into(),
+        model: model.into(),
+        spoken_language: Some("en".into()),
+        task: TranscriptionTask::Transcribe,
+    };
+    let active = ActiveEngineSelection::Parakeet {
+        model_name: model.into(),
+    };
+    let delivered = tauri::async_runtime::block_on(finish(app, &request, &active, &job));
+    assert!(delivered.is_none(), "the stock route runs");
+    let reason = with_record(generation, |r| r.eager_final.as_ref().map(|t| t.reason)).flatten();
+    assert_eq!(reason, Some(Reason::Mismatch));
+    assert_eq!(
+        Reason::Mismatch as u8,
+        8,
+        "the counter line's fallback_reason"
+    );
+
+    let normalized = crate::audio::normalizer::normalize_to_whisper_wav(&raw, dir.path()).unwrap();
+    let options =
+        crate::transcription::executor::parakeet_options(app, model, &request, false, None);
+    let stock = harness.send(&ParakeetManager::transcribe_command(
+        harness.definition,
+        &normalized,
+        options.language,
+        options.translate,
+        options.custom_vocabulary,
+    ));
+    let with_b = crate::writing::parakeet_vocabulary_for_model(&b, model, Some("en"));
+    assert!(!with_b.is_empty());
+    let plain = harness.transcribe_with(&normalized, Some("en"), with_b);
+    match (stock, plain) {
+        (
+            ParakeetResponse::Transcription { text, segments, .. },
+            ParakeetResponse::Transcription {
+                text: plain_text,
+                segments: plain_segments,
+                ..
+            },
+        ) => {
+            assert!(!text.is_empty());
+            assert!(
+                text == plain_text && format!("{segments:?}") == format!("{plain_segments:?}"),
+                "the stock final differs from the plain decode with dictionary B"
+            );
+        }
+        _ => panic!("a decode failed"),
     }
 }
