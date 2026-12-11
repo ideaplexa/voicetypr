@@ -900,6 +900,7 @@ pub(crate) async fn refuse_unavailable_destination(
     generation: u64,
     ticket: Option<super::queue::Ticket>,
     same_peer_failure: bool,
+    completion: crate::commands::dictation_telemetry::DictationCompletionGuard,
 ) -> Result<String, String> {
     let origin = super::origin::Origin::for_take(generation);
     let Some(recovery) = changed_destination(&origin, same_peer_failure) else {
@@ -910,13 +911,16 @@ pub(crate) async fn refuse_unavailable_destination(
             "Selected remote unavailable",
             "Selected remote unavailable. Reconnect or choose another source.",
             ticket,
+            completion,
         )
         .await;
     };
     if super::take::abandoned(generation) {
         return Err("Dictation discarded".into());
     }
+    let completion = completion.awaiting_recovery();
     super::queue::settle_in_order(app, generation, ticket, path, move |app, path| async move {
+        let _completion = completion;
         handoff(&app, generation, &path, recovery).await;
     })
     .await;
@@ -976,7 +980,6 @@ async fn handoff_with(
             return;
         }
     }
-    crate::commands::dictation_telemetry::kept(generation, capture.kind);
     STORE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -986,11 +989,14 @@ async fn handoff_with(
             super::storage::CaptureFiles::for_path(path),
         ));
     match keep(app, generation, path, capture, attempted).await {
-        Ok(()) => STORE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .fallback
-            .retain(|(p, _)| p != path),
+        Ok(()) => {
+            crate::commands::dictation_telemetry::kept(generation, capture.kind);
+            STORE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .fallback
+                .retain(|(p, _)| p != path);
+        }
         Err(_) => {
             // Normal finalization must not delete the fallback owner's file.
             audio::clear_in_flight_transcription_audio_for_generation(generation);

@@ -18,6 +18,9 @@ pub(crate) enum Delivery {
     Discarded,
     /// The text waits in memory for an explicit action.
     Held,
+    Written {
+        ms: u64,
+    },
     /// Auto-paste ran: `posted` is false when the text was left on the clipboard.
     Pasted {
         posted: bool,
@@ -55,7 +58,7 @@ impl Delivery {
     pub(crate) fn analytics_outcome(self) -> crate::product_analytics::DeliveryOutcome {
         use crate::product_analytics::DeliveryOutcome;
         match self {
-            Self::Pasted { posted: true, .. } => DeliveryOutcome::Pasted,
+            Self::Pasted { posted: true, .. } | Self::Written { .. } => DeliveryOutcome::Pasted,
             Self::Pasted { posted: false, .. }
             | Self::NoPermission { .. }
             | Self::Copied { .. } => DeliveryOutcome::Copied,
@@ -94,61 +97,92 @@ pub(crate) async fn deliver_dictation(
     held: Option<HeldReason>,
     auto_paste: bool,
     history: Option<HistoryLease>,
-    telemetry: Option<&mut DictationCompletionGuard>,
+    completion: &mut DictationCompletionGuard,
 ) -> Delivery {
     use crate::insertion::return_to_field::{self, Landing};
     let state = app.state::<AppState>();
-    if crate::recording::headless::is(generation) {
+    let mut give_back = None;
+    let delivery = if crate::recording::headless::is(generation) {
         let returned = persist_if_current(&state, generation, || {
             crate::recording::headless::deliver(generation, text)
         });
-        return if returned.is_some() {
+        if returned.is_some() {
             Delivery::Returned
         } else {
             Delivery::Discarded
+        }
+    } else {
+        let held = held.or_else(|| crate::recording::queue::held_reason(generation, auto_paste));
+        // An older take whose field lost focus is written or returned to first.
+        let landing = if auto_paste {
+            return_to_field::land(app, generation, held, text).await
+        } else {
+            Landing::AsBefore(held)
         };
-    }
-    let held = held.or_else(|| crate::recording::queue::held_reason(generation, auto_paste));
-    // An older take whose field lost focus is written or returned to first.
-    let landing = if auto_paste {
-        return_to_field::land(app, generation, held, text).await
-    } else {
-        Landing::AsBefore(held)
-    };
-    let held = match landing {
-        Landing::AsBefore(None) if auto_paste => {
-            if let Some(_cursor) = return_to_field::cursor_for_paste(true).await {
-                return paste(app, &state, generation, text, polished, history, telemetry).await;
+        match landing {
+            Landing::AsBefore(None) if auto_paste => {
+                if return_to_field::cursor_for_paste(true).await.is_some() {
+                    paste(
+                        app,
+                        &state,
+                        generation,
+                        text,
+                        polished,
+                        history,
+                        &mut *completion,
+                    )
+                    .await
+                } else {
+                    hold_delivery(app, &state, generation, text, HeldReason::NotInFront)
+                }
             }
-            Some(HeldReason::NotInFront)
-        }
-        Landing::AsBefore(held) => held,
-        Landing::Discarded => return Delivery::Discarded,
-        Landing::Written { ms } => {
-            return written(app, generation, text, polished, ms, telemetry);
-        }
-        Landing::Returned(give_back) => {
-            let delivery = paste(app, &state, generation, text, polished, history, telemetry).await;
-            give_back.finish(delivery.may_have_posted()).await;
-            return delivery;
+            Landing::AsBefore(Some(reason)) => hold_delivery(app, &state, generation, text, reason),
+            Landing::AsBefore(None) => copy(app, &state, generation, text, polished).await,
+            Landing::Written { ms } => {
+                written(app, generation, text, polished, ms, &mut *completion)
+            }
+            Landing::Returned(back) => {
+                give_back = Some(back);
+                paste(
+                    app,
+                    &state,
+                    generation,
+                    text,
+                    polished,
+                    history,
+                    &mut *completion,
+                )
+                .await
+            }
+            Landing::Discarded => Delivery::Discarded,
         }
     };
-    if let Some(reason) = held {
-        let held_now = persist_if_current(&state, generation, || {
-            crate::recording::queue::hold(app, generation, text.to_owned());
-        });
-        if held_now.is_none() {
-            return Delivery::Discarded;
-        }
-        crate::outcome::present(
-            app,
-            crate::outcome::Scope::take(generation),
-            crate::outcome::Outcome::Held(crate::outcome::Held { reason }),
-        );
-        Delivery::Held
-    } else {
-        copy(app, &state, generation, text, polished).await
+    completion.delivery(&delivery);
+    if let Some(give_back) = give_back {
+        give_back.finish(delivery.may_have_posted()).await;
     }
+    delivery
+}
+
+fn hold_delivery(
+    app: &AppHandle,
+    state: &AppState,
+    generation: u64,
+    text: &str,
+    reason: HeldReason,
+) -> Delivery {
+    let held_now = persist_if_current(state, generation, || {
+        crate::recording::queue::hold(app, generation, text.to_owned());
+    });
+    if held_now.is_none() {
+        return Delivery::Discarded;
+    }
+    crate::outcome::present(
+        app,
+        crate::outcome::Scope::take(generation),
+        crate::outcome::Outcome::Held(crate::outcome::Held { reason }),
+    );
+    Delivery::Held
 }
 
 async fn paste(
@@ -158,7 +192,7 @@ async fn paste(
     text: &str,
     polished: bool,
     history: Option<HistoryLease>,
-    telemetry: Option<&mut DictationCompletionGuard>,
+    telemetry: &mut DictationCompletionGuard,
 ) -> Delivery {
     let agent_note = crate::insertion::agent_note::for_take(generation);
     let in_note_app = crate::insertion::agent_note::in_app(&agent_note);
@@ -186,9 +220,7 @@ async fn paste(
             Delivery::Held
         }
         Ok(Inserted::Posted) => {
-            if let Some(telemetry) = telemetry {
-                telemetry.native_posted();
-            }
+            telemetry.native_posted();
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             crate::whisper::eager_final::pasted(generation);
             log::debug!("Paste posted at cursor");
@@ -239,11 +271,9 @@ fn written(
     text: &str,
     polished: bool,
     ms: u64,
-    telemetry: Option<&mut DictationCompletionGuard>,
+    telemetry: &mut DictationCompletionGuard,
 ) -> Delivery {
-    if let Some(telemetry) = telemetry {
-        telemetry.native_posted();
-    }
+    telemetry.native_posted();
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     crate::whisper::eager_final::pasted(generation);
     log::debug!("Take {generation} written into its field");
@@ -257,7 +287,7 @@ fn written(
             polished,
         }),
     );
-    Delivery::Pasted { posted: true, ms }
+    Delivery::Written { ms }
 }
 
 async fn copy(
@@ -359,6 +389,7 @@ mod tests {
                 },
                 DeliveryOutcome::Pasted,
             ),
+            (Delivery::Written { ms: 0 }, DeliveryOutcome::Pasted),
             (Delivery::Copied { ms: 0 }, DeliveryOutcome::Copied),
             (Delivery::Held, DeliveryOutcome::Held),
             (Delivery::Discarded, DeliveryOutcome::Discarded),

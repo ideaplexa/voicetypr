@@ -452,7 +452,14 @@ pub(super) async fn recognize(
             ..
         } if job.task == crate::transcription::TranscriptionTask::Transcribe => {
             let ws_final = take_cloud_ws_final(generation, *provider).await;
-            telemetry.facts.transport = dictation_transport(engine, Some(ws_final.is_some()));
+            telemetry.facts.transport = dictation_transport(
+                engine,
+                crate::commands::dictation_telemetry::ws_attempt(
+                    generation,
+                    *provider,
+                    ws_final.is_some(),
+                ),
+            );
             if let Some(text) = ws_final {
                 log::info!(
                     "Cloud WS-final authoritative ({} chars); REST skipped",

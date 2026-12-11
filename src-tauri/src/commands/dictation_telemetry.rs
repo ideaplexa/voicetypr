@@ -43,6 +43,7 @@ pub(crate) struct DictationCompletionGuard {
     native_posted_at: Option<Instant>,
     generation: u64,
     delivered: Option<TakeResult>,
+    awaiting_recovery: bool,
     _trace_lease: Option<crate::observability::TraceLease>,
 }
 
@@ -140,6 +141,7 @@ impl DictationCompletionGuard {
             native_posted_at: None,
             generation: 0,
             delivered: None,
+            awaiting_recovery: false,
             _trace_lease: None,
         }
     }
@@ -210,6 +212,13 @@ impl DictationCompletionGuard {
         } else {
             FailureReason::RecorderUnfinalized
         });
+        self.stop_os_error(error);
+    }
+
+    /// An OS error the recorder reported on a stop that still finalized. The
+    /// class is recorded on its own, so a full disk during a sample write is
+    /// not lost just because the WAV happened to close.
+    pub(crate) fn stop_os_error(&self, error: Option<OsError>) {
         if let Some(error) = error {
             os_error(self.generation, error);
         }
@@ -237,6 +246,30 @@ impl DictationCompletionGuard {
         }
     }
 
+    pub(crate) fn history_saved(&mut self, saved: bool) {
+        if self.delivered == Some(TakeResult::Incomplete) {
+            self.delivered = Some(if saved {
+                TakeResult::HistoryOnly
+            } else {
+                TakeResult::Lost
+            });
+        }
+    }
+
+    pub(crate) fn delivery_started(&mut self) {
+        self.delivered = Some(TakeResult::Unknown);
+    }
+
+    pub(crate) fn awaiting_recovery(mut self) -> Self {
+        self.awaiting_recovery = true;
+        self
+    }
+
+    #[cfg(test)]
+    fn confirm_delivered_for_harness(&mut self) {
+        self.delivered = Some(TakeResult::DeliveredConfirmed);
+    }
+
     pub(crate) fn command(&mut self, ok: bool) {
         self.delivered = ok.then_some(TakeResult::Command);
         self.facts.outcome = if ok {
@@ -255,6 +288,7 @@ impl DictationCompletionGuard {
         let (result, ms) = match *delivery {
             Delivery::Discarded => (TakeResult::Cancelled, None),
             Delivery::Held => (TakeResult::Held, None),
+            Delivery::Written { ms } => (TakeResult::DirectWrite, Some(ms)),
             Delivery::Pasted { posted: true, ms } => (TakeResult::PastePosted, Some(ms)),
             Delivery::Pasted { posted: false, ms } => (TakeResult::DeferredToClipboard, Some(ms)),
             Delivery::NoPermission { ms } => {
@@ -266,23 +300,38 @@ impl DictationCompletionGuard {
                 );
                 (TakeResult::DeferredToClipboard, Some(ms))
             }
-            Delivery::PasteFailed { ms } | Delivery::PasteUncertain { ms } => {
+            Delivery::PasteFailed { ms } => {
                 failure(self.generation, FailureReason::PasteFailed);
-                (TakeResult::HistoryOnly, Some(ms))
+                (TakeResult::Incomplete, Some(ms))
+            }
+            Delivery::PasteUncertain { ms } => {
+                failure(self.generation, FailureReason::PasteFailed);
+                (TakeResult::Unknown, Some(ms))
             }
             Delivery::Copied { ms } => (TakeResult::Copied, Some(ms)),
             Delivery::CopyFailed { ms } => {
                 failure(self.generation, FailureReason::CopyFailed);
-                (TakeResult::HistoryOnly, Some(ms))
+                (TakeResult::Incomplete, Some(ms))
             }
             Delivery::Returned => (TakeResult::Incomplete, None),
         };
         self.delivered = Some(result);
-        stage_since(
-            self.generation,
-            Stage::ReleaseToDelivery,
-            self.stop_requested,
+        // Stop-to-delivery measures text out of the app. A take held on a card,
+        // discarded, or whose copy failed never put text anywhere.
+        let text_left_the_app = matches!(
+            *delivery,
+            Delivery::Pasted { .. }
+                | Delivery::NoPermission { .. }
+                | Delivery::Written { .. }
+                | Delivery::Copied { .. }
         );
+        if text_left_the_app {
+            stage_since(
+                self.generation,
+                Stage::ReleaseToDelivery,
+                self.stop_requested,
+            );
+        }
         if let Some(ms) = ms {
             stage(self.generation, Stage::Insertion, ms);
         }
@@ -298,12 +347,20 @@ impl DictationCompletionGuard {
         let kept = saved.iter().any(|(k, value)| {
             *k == "recovery_kind" && value.as_str().is_some_and(|kind| kind != "none")
         });
-        let result = TakeResult::resolve(
-            self.facts.outcome,
-            self.delivered,
-            kept,
-            flag("kept_storage_failed"),
-        );
+        let result = if self.delivered.is_none() && flag("_cancel_requested") {
+            TakeResult::Cancelled
+        } else if self.awaiting_recovery && !kept && !flag("kept_storage_failed") {
+            TakeResult::Unknown
+        } else if self.delivered.is_none() && self.facts.words > 0 {
+            TakeResult::Incomplete
+        } else {
+            TakeResult::resolve(
+                self.facts.outcome,
+                self.delivered,
+                kept,
+                flag("kept_storage_failed"),
+            )
+        };
         crate::observability::update(self.generation, "take_result", result.as_str().into());
         let fallback_recorded = saved.iter().any(|(k, _)| *k == "engine_fallback");
         if !fallback_recorded
@@ -322,6 +379,9 @@ fn millis_between(start: Instant, end: Instant) -> u64 {
 
 impl Drop for DictationCompletionGuard {
     fn drop(&mut self) {
+        if !crate::observability::claim_completion(self.generation) {
+            return;
+        }
         if self.text_ready_at.is_none() {
             self.facts.stop_to_text_ms = self
                 .stop_requested
@@ -331,9 +391,16 @@ impl Drop for DictationCompletionGuard {
         }
         self.settle_delivery_outcome();
         self.settle_trace();
-        crate::product_analytics::capture_at(
+        // The take belongs to the consent epoch it started under: a take that
+        // began with sharing off is never sent, and one whose epoch was revoked
+        // mid-take is dropped rather than accepted under the new epoch.
+        let Some(epoch) = crate::observability::take_epoch(self.generation) else {
+            return;
+        };
+        crate::product_analytics::capture_at_epoch(
             crate::product_analytics::build_dictation_completed(self.facts.clone()),
             self.generation,
+            Some(epoch),
         );
     }
 }
@@ -367,6 +434,21 @@ pub(crate) fn dictation_transport(
     }
 }
 
+pub(crate) fn stream_opened(generation: u64, provider: crate::cloud_stt::CloudProvider) {
+    crate::observability::update(generation, "_ws_provider", provider.id().into());
+}
+
+pub(crate) fn ws_attempt(
+    generation: u64,
+    provider: crate::cloud_stt::CloudProvider,
+    supplied_text: bool,
+) -> Option<bool> {
+    let opened = crate::observability::properties(generation)
+        .iter()
+        .any(|(key, value)| *key == "_ws_provider" && value == provider.id());
+    (supplied_text || opened).then_some(supplied_text)
+}
+
 /// One stage of a take, reported as bounded wall-clock milliseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stage {
@@ -375,6 +457,7 @@ pub(crate) enum Stage {
     /// Normalising the capture for a local engine.
     Prepare,
     /// Waiting for a keep-warm that held the engine.
+    #[cfg(any(test, not(all(target_os = "windows", target_arch = "x86_64"))))]
     EngineWait,
     /// Engine/model load, or time in the engine call outside inference.
     EngineLoad,
@@ -395,6 +478,7 @@ impl Stage {
         match self {
             Self::CaptureStop => "capture_stop_ms",
             Self::Prepare => "prepare_ms",
+            #[cfg(any(test, not(all(target_os = "windows", target_arch = "x86_64"))))]
             Self::EngineWait => "engine_wait_ms",
             Self::EngineLoad => "engine_load_ms",
             Self::Inference => "inference_ms",
@@ -514,12 +598,7 @@ impl FailureReason {
 
 /// The first reason recorded for a take is its root cause; later ones are consequences.
 pub(crate) fn failure(generation: u64, reason: FailureReason) {
-    let recorded = crate::observability::properties(generation)
-        .iter()
-        .any(|(key, value)| *key == "failure_reason" && value.as_str() != Some("none"));
-    if !recorded {
-        crate::observability::update(generation, "failure_reason", reason.as_str().into());
-    }
+    crate::observability::update(generation, "failure_reason", reason.as_str().into());
 }
 
 /// OS error class of an I/O failure; never the error text.
@@ -596,35 +675,9 @@ pub(crate) fn paste_blocked(generation: u64, block: crate::insertion::menu_track
     crate::observability::update(generation, "paste_block", block.as_str().into());
 }
 
-/// The one way `delivered_confirmed` is produced: a controlled harness that
-/// opened a document, dictated into it and read the text back. It exists so the
-/// vocabulary has a producer; no shipped path calls it.
-#[cfg(test)]
-pub(crate) fn confirm_delivered_for_harness(generation: u64) {
-    crate::observability::update(
-        generation,
-        "take_result",
-        TakeResult::DeliveredConfirmed.as_str().into(),
-    );
-}
-
+#[cfg(any(test, not(all(target_os = "windows", target_arch = "x86_64"))))]
 pub(crate) fn engine_reload(generation: u64, reload: crate::parakeet::keep_warm::TakeReload) {
     crate::observability::update(generation, "engine_reload", reload.as_str().into());
-}
-
-/// The engine step split into what a take waited for, what it loaded and what it
-/// ran. Reported only for a desktop take; absent stages stay absent.
-pub(crate) fn engine_stages(
-    generation: u64,
-    wait_ms: u64,
-    load_ms: Option<u64>,
-    inference_ms: u64,
-) {
-    stage(generation, Stage::EngineWait, wait_ms);
-    if let Some(load_ms) = load_ms {
-        stage(generation, Stage::EngineLoad, load_ms);
-    }
-    stage(generation, Stage::Inference, inference_ms);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -647,6 +700,9 @@ pub(crate) fn engine_fallback(generation: u64, fallback: EngineFallback) {
 /// Free space on the capture volume and memory headroom, sampled off the start
 /// path as closed buckets. A take that ends first reports `unknown`.
 pub(crate) fn sample_take_resources(generation: u64, capture_dir: Option<std::path::PathBuf>) {
+    if crate::observability::take_epoch(generation).is_none() {
+        return;
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let free = capture_dir
             .and_then(|dir| crate::parakeet::download::available_space(&dir, "capture").ok());
@@ -695,11 +751,13 @@ pub(crate) enum TakeResult {
     /// The paste shortcut was posted at the cursor. Whether the text became
     /// visible is not observable from the app; only a controlled harness proves it.
     PastePosted,
+    DirectWrite,
+    Unknown,
     /// Visible text at the intended cursor was confirmed by a controlled
     /// harness (a document this repo opens and reads back). Never set in
     /// production: the app cannot observe another app's text, so nothing here
     /// constructs it outside `confirm_delivered_for_harness`.
-    #[allow(dead_code)]
+    #[cfg(test)]
     DeliveredConfirmed,
     /// Text existed but the take ended before it left the app (an aborted
     /// task): neither delivered nor provably lost.
@@ -719,6 +777,9 @@ impl TakeResult {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::PastePosted => "paste_posted",
+            Self::DirectWrite => "direct_write",
+            Self::Unknown => "unknown",
+            #[cfg(test)]
             Self::DeliveredConfirmed => "delivered_confirmed",
             Self::Incomplete => "incomplete",
             Self::Copied => "copied",
@@ -752,18 +813,17 @@ impl TakeResult {
         kept_storage_failed: bool,
     ) -> Self {
         use crate::product_analytics::DictationOutcome;
+        if let Some(result) = delivered {
+            return result;
+        }
         match outcome {
             DictationOutcome::Cancelled => Self::Cancelled,
-            DictationOutcome::NoSpeech | DictationOutcome::Empty => Self::NoSpeech,
-            // Text was ready but no delivery step was recorded for the take.
-            DictationOutcome::Delivered => delivered.unwrap_or(Self::Incomplete),
-            DictationOutcome::Failed => match delivered {
-                Some(result @ (Self::DeferredToClipboard | Self::HistoryOnly | Self::Lost)) => {
-                    result
-                }
-                _ if kept && !kept_storage_failed => Self::KeptForRetry,
-                _ => Self::Lost,
-            },
+            DictationOutcome::NoSpeech => Self::NoSpeech,
+            DictationOutcome::Delivered => Self::Incomplete,
+            DictationOutcome::Empty | DictationOutcome::Failed if kept && !kept_storage_failed => {
+                Self::KeptForRetry
+            }
+            DictationOutcome::Empty | DictationOutcome::Failed => Self::Lost,
         }
     }
 }
@@ -784,6 +844,7 @@ mod failure_telemetry_tests {
         );
         guard.generation = generation;
         crate::observability::begin(generation);
+        guard._trace_lease = crate::observability::pin(generation);
         guard
     }
 
@@ -805,7 +866,7 @@ mod failure_telemetry_tests {
         assert_eq!(fast.as_str(), "none");
 
         let generation = 4101;
-        let _ = new_guard(generation);
+        let _guard = new_guard(generation);
         engine_reload(generation, slow);
         assert_eq!(
             trace_value(generation, "engine_reload")
@@ -814,7 +875,9 @@ mod failure_telemetry_tests {
             Some("paid_by_take")
         );
 
-        engine_stages(generation, 0, Some(17), 15_457);
+        stage(generation, Stage::EngineWait, 0);
+        stage(generation, Stage::EngineLoad, 17);
+        stage(generation, Stage::Inference, 15_457);
         assert_eq!(
             trace_value(generation, "inference_ms").and_then(|v| v.as_u64()),
             Some(15_457)
@@ -829,8 +892,12 @@ mod failure_telemetry_tests {
     /// apart from a general failure: reason plus the OS error class.
     #[test]
     fn a_full_disk_stop_error_names_no_space_and_the_recorded_reason() {
-        let error = "WAV finalize failed: No space left on device (os error 28)";
-        let class = OsError::in_message(error);
+        // The classifier reads the number with this platform's own table, so the
+        // fixture must use this platform's disk-full code: ENOSPC is 28 on Unix
+        // and ERROR_DISK_FULL is 112 on Windows, where 28 means out-of-paper.
+        let code = if cfg!(windows) { 112 } else { 28 };
+        let error = format!("WAV finalize failed: disk full (os error {code})");
+        let class = OsError::in_message(&error);
         assert_eq!(class.map(OsError::as_str), Some("no_space"));
         assert_eq!(
             OsError::in_message("Recorder error: failed to stop within timeout"),
@@ -914,8 +981,10 @@ mod failure_telemetry_tests {
     #[test]
     fn the_harness_is_the_only_producer_of_a_confirmed_delivery() {
         let generation = 4551;
-        let _guard = new_guard(generation);
-        confirm_delivered_for_harness(generation);
+        let mut guard = new_guard(generation);
+        let _lease = crate::observability::pin(generation);
+        guard.confirm_delivered_for_harness();
+        drop(guard);
         assert_eq!(
             trace_value(generation, "take_result").and_then(|v| v.as_str().map(str::to_string)),
             Some("delivered_confirmed".to_string())
@@ -959,17 +1028,127 @@ mod failure_telemetry_tests {
         assert_eq!(results.len(), 1);
         // The delivery step is what the user saw; a later failure does not relabel it.
         assert_eq!(results[0].1.as_str(), Some("deferred_to_clipboard"));
+        drop(guard);
+        assert!(!crate::observability::claim_completion(generation));
     }
 
-    /// Every ending is one explicit value; nothing is inferred and nothing is
-    /// left as `unknown` once the take is over.
+    #[test]
+    fn queued_recovery_reports_only_after_the_actual_handoff() {
+        for (generation, success, expected) in [
+            (4751, Some(true), "kept_for_retry"),
+            (4752, Some(false), "lost"),
+            (4753, None, "unknown"),
+        ] {
+            let mut guard = new_guard(generation).awaiting_recovery();
+            let _lease = crate::observability::pin(generation);
+            guard.fail(FailureReason::EngineNotReady);
+            assert_eq!(trace_value(generation, "take_result"), None);
+            match success {
+                Some(true) => kept(
+                    generation,
+                    crate::recording::island::RecoveryKind::ModelMissing,
+                ),
+                Some(false) => kept_storage_failed(generation),
+                None => {}
+            }
+            drop(guard);
+            assert_eq!(
+                trace_value(generation, "take_result"),
+                Some(expected.into())
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_trace_values_fail_closed_before_the_sdk() {
+        let _guard = new_guard(4754);
+        crate::observability::update(4754, "os_error", "raw error".into());
+        assert!(crate::observability::completion_properties(4754).is_none());
+        crate::observability::update(4754, "os_error", "none".into());
+        crate::observability::update(4754, "inference_ms", 600_001.into());
+        assert!(crate::observability::completion_properties(4754).is_none());
+        stage(4754, Stage::Inference, 600_001);
+        let properties = crate::observability::completion_properties(4754).unwrap();
+        assert!(properties.contains(&("inference_ms", 600_000.into())));
+        assert!(properties.iter().all(|(key, _)| !key.starts_with('_')));
+    }
+
+    #[test]
+    fn a_different_or_unopened_stream_is_not_a_fallback() {
+        use crate::cloud_stt::CloudProvider::{Deepgram, Soniox};
+        let _guard = new_guard(4761);
+        assert_eq!(ws_attempt(4761, Soniox, false), None);
+        stream_opened(4761, Soniox);
+        assert_eq!(ws_attempt(4761, Deepgram, false), None);
+        assert_eq!(ws_attempt(4761, Soniox, false), Some(false));
+        assert_eq!(ws_attempt(4761, Soniox, true), Some(true));
+    }
+
+    #[test]
+    fn cancellation_before_dispatch_or_handoff_is_explicit() {
+        for generation in [4762, 4763] {
+            let mut guard = new_guard(generation);
+            if generation == 4762 {
+                guard.text_ready("test");
+            } else {
+                guard = guard.awaiting_recovery();
+            }
+            crate::recording::queue::abort_task(generation);
+            guard.settle_trace();
+            assert_eq!(
+                trace_value(generation, "take_result"),
+                Some("cancelled".into())
+            );
+        }
+    }
+
+    #[test]
+    fn interrupted_dispatch_is_unknown_and_a_direct_write_is_not_a_shortcut() {
+        let mut guard = new_guard(4725);
+        guard.text_ready("test");
+        guard.delivery_started();
+        guard.settle_trace();
+        assert_eq!(trace_value(4725, "take_result"), Some("unknown".into()));
+        let mut direct = new_guard(4726);
+        direct.delivery(&Delivery::Written { ms: 12 });
+        direct.settle_trace();
+        assert_eq!(
+            trace_value(4726, "take_result"),
+            Some("direct_write".into())
+        );
+        assert!(trace_value(4726, "release_to_delivery_ms").is_some());
+    }
+
+    #[test]
+    fn history_only_requires_a_completed_save() {
+        let mut guard = new_guard(4727);
+        guard.delivery(&Delivery::CopyFailed { ms: 1 });
+        guard.settle_trace();
+        assert_eq!(trace_value(4727, "take_result"), Some("incomplete".into()));
+        guard.history_saved(true);
+        guard.settle_trace();
+        assert_eq!(
+            trace_value(4727, "take_result"),
+            Some("history_only".into())
+        );
+    }
+
     #[test]
     fn every_ending_has_one_explicit_result() {
         use crate::product_analytics::DictationOutcome as Outcome;
         let cases = [
             (Outcome::Cancelled, None, false, TakeResult::Cancelled),
+            (
+                Outcome::Cancelled,
+                Some(TakeResult::Unknown),
+                false,
+                TakeResult::Unknown,
+            ),
             (Outcome::NoSpeech, None, false, TakeResult::NoSpeech),
-            (Outcome::Empty, None, false, TakeResult::NoSpeech),
+            // An empty capture is not evidence of silence: it is a take with
+            // no text, so it is kept or lost like any other.
+            (Outcome::Empty, None, false, TakeResult::Lost),
+            (Outcome::Empty, None, true, TakeResult::KeptForRetry),
             // Text was ready but the take ended before delivery.
             (Outcome::Delivered, None, false, TakeResult::Incomplete),
             (
@@ -1003,6 +1182,102 @@ mod failure_telemetry_tests {
         assert_ne!(
             TakeResult::resolve(Outcome::Failed, Some(TakeResult::PastePosted), true, false),
             TakeResult::DeliveredConfirmed
+        );
+    }
+
+    /// An empty capture is not proof of silence, and a take that ended with
+    /// text ready but no delivery says `incomplete`, never `cancelled`.
+    #[test]
+    fn a_take_with_no_text_never_claims_silence_and_one_with_text_is_incomplete() {
+        let empty = 4701;
+        let mut guard = new_guard(empty);
+        guard.no_text(DictationOutcome::Empty, FailureReason::TooShort);
+        guard.settle_trace();
+        assert_eq!(
+            trace_value(empty, "take_result").and_then(|v| v.as_str().map(str::to_string)),
+            Some("lost".to_string())
+        );
+
+        let ready = 4702;
+        let mut guard = new_guard(ready);
+        guard.text_ready("two words");
+        // The task ends without ever reaching a delivery step.
+        guard.facts.outcome = DictationOutcome::Cancelled;
+        guard.settle_trace();
+        assert_eq!(
+            trace_value(ready, "take_result").and_then(|v| v.as_str().map(str::to_string)),
+            Some("incomplete".to_string())
+        );
+    }
+
+    /// A paste whose result the OS would not confirm is unknown even when
+    /// History has a copy: it may already have reached the cursor.
+    #[test]
+    fn an_uncertain_paste_is_unknown_and_history_does_not_relabel_it() {
+        let generation = 4729;
+        let mut guard = new_guard(generation);
+        guard.delivery(&Delivery::PasteUncertain { ms: 40 });
+        guard.history_saved(true);
+        guard.settle_trace();
+        assert_eq!(
+            trace_value(generation, "take_result").and_then(|v| v.as_str().map(str::to_string)),
+            Some("unknown".to_string())
+        );
+        assert_eq!(
+            trace_value(generation, "failure_reason").and_then(|v| v.as_str().map(str::to_string)),
+            Some("paste_failed".to_string())
+        );
+        assert_eq!(trace_value(generation, "release_to_delivery_ms"), None);
+        assert!(trace_value(generation, "insertion_ms").is_some());
+    }
+
+    /// History refused the text, so `history_only` would be a lie.
+    #[test]
+    fn a_history_save_that_failed_is_not_history_only() {
+        let generation = 4711;
+        let mut guard = new_guard(generation);
+        guard.delivery(&Delivery::PasteFailed { ms: 40 });
+        guard.facts.outcome = DictationOutcome::Failed;
+        guard.history_saved(false);
+        guard.settle_trace();
+        assert_eq!(
+            trace_value(generation, "take_result").and_then(|v| v.as_str().map(str::to_string)),
+            Some("lost".to_string())
+        );
+    }
+
+    /// Stop-to-delivery is measured only when text actually left the app.
+    #[test]
+    fn a_held_take_records_no_release_to_delivery() {
+        for (generation, delivery) in [
+            (4721u64, Delivery::Held),
+            (4722, Delivery::Discarded),
+            (4723, Delivery::PasteFailed { ms: 1 }),
+            (4724, Delivery::CopyFailed { ms: 2 }),
+        ] {
+            let mut guard = new_guard(generation);
+            guard.delivery(&delivery);
+            guard.settle_trace();
+            assert_eq!(
+                trace_value(generation, "release_to_delivery_ms"),
+                None,
+                "{delivery:?} recorded a delivery that never happened"
+            );
+        }
+    }
+
+    /// A recorder stop error keeps its OS class even when the WAV finalized.
+    #[test]
+    fn a_stop_error_that_still_finalized_keeps_its_os_class() {
+        let generation = 4731;
+        let guard = new_guard(generation);
+        let code = if cfg!(windows) { 112 } else { 28 };
+        guard.stop_os_error(OsError::in_message(&format!(
+            "write failed (os error {code})"
+        )));
+        assert_eq!(
+            trace_value(generation, "os_error").and_then(|v| v.as_str().map(str::to_string)),
+            Some("no_space".to_string())
         );
     }
 
@@ -1169,7 +1444,10 @@ mod dictation_transport_tests {
             let sink = mock_sink::Sink::start();
             sink.opt_in();
             {
-                let mut guard = guard_for_test(920_000 + index as u64);
+                let generation = 920_000 + index as u64;
+                crate::observability::begin(generation);
+                let mut guard = guard_for_test(generation);
+                guard._trace_lease = crate::observability::pin(generation);
                 match path {
                     TerminalPath::Delivery(delivery) => {
                         guard.text_ready("private transcript text that must never be uploaded");
@@ -1193,6 +1471,7 @@ mod dictation_transport_tests {
                             | Delivery::PasteUncertain { .. } => DictationPaste::Failed,
                             _ => DictationPaste::Skipped,
                         };
+                        guard.delivery(&delivery);
                     }
                     TerminalPath::Cancelled => {
                         guard.facts.outcome = DictationOutcome::Cancelled;

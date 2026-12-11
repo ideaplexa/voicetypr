@@ -149,6 +149,9 @@ impl StreamOutcome {
             }
             Err(error) => {
                 // WS failed: emit Error; the transcription task falls back to REST-on-WAV.
+                if self.show_preview {
+                    crate::commands::dictation_telemetry::preview_stream_failed(self.session_id);
+                }
                 self.emit(
                     TranscriptionStreamEvent::Error {
                         session_id: self.session_id,
@@ -183,6 +186,11 @@ impl StreamOutcome {
 impl StreamTapSink for CloudStreamSink {
     fn send_frame(&mut self, samples: &[i16]) {
         if let Err(error) = self.handle.send_chunk(samples) {
+            if self.outcome.show_preview {
+                crate::commands::dictation_telemetry::preview_stream_failed(
+                    self.outcome.session_id,
+                );
+            }
             log::warn!("Failed to enqueue cloud stream audio chunk: {error:?}");
         }
     }
@@ -315,6 +323,7 @@ pub(super) fn factory(
             }
             _ => return None,
         };
+        crate::commands::dictation_telemetry::stream_opened(generation, provider);
         if preview {
             emit_stream_event(
                 &app,

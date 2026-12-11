@@ -176,6 +176,7 @@ async fn route_once(
     input: &PreparedInput<'_>,
     request: &TranscriptionRequest,
 ) -> Result<TranscriptionResult, TranscriptionError> {
+    use crate::commands::dictation_telemetry::{self as telemetry, FailureReason, Stage};
     let source = request.source;
     let language = request.spoken_language.as_deref();
     let translate = matches!(request.task, TranscriptionTask::TranslateToEnglish);
@@ -193,17 +194,13 @@ async fn route_once(
                 request.audio_ctx,
                 request.speed_mode_override,
                 request.cancellation.as_arc(),
+                take_generation(request),
                 move || token.is_cancelled(),
             )
             .await
             .map_err(|e| from_local_engine_string(&e, source))?;
             if let Some(generation) = take_generation(request) {
-                crate::commands::dictation_telemetry::engine_stages(
-                    generation,
-                    0,
-                    None,
-                    output.timings.inference_ms,
-                );
+                telemetry::stage(generation, Stage::Inference, output.timings.inference_ms);
             }
 
             let mut result = TranscriptionResult::new(job, output.raw_text)
@@ -237,6 +234,11 @@ async fn route_once(
             // A keep-warm in flight holds the sidecar; wait it out before the load
             // so the take's log separates that reload from load and inference.
             let warm_wait_ms = manager.wait_for_warm_ms(Some(&*cancel)).await;
+            let generation = take_generation(request);
+            #[cfg(target_os = "macos")]
+            if let Some(generation) = generation {
+                telemetry::stage(generation, Stage::EngineWait, warm_wait_ms);
+            }
             let load = async {
                 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
                 if ParakeetManager::uses_pilot_admission(app, model_name) {
@@ -245,7 +247,14 @@ async fn route_once(
                 if pilot {
                     return Ok(());
                 }
-                manager.load_model_with_cancel(app, model_name, Some(cancel.clone())).await
+                let started = Instant::now();
+                let result = manager
+                    .load_model_with_cancel(app, model_name, Some(cancel.clone()))
+                    .await;
+                if let Some(generation) = generation {
+                    telemetry::stage_since(generation, Stage::EngineLoad, started);
+                }
+                result
             };
             // The take this request belongs to, not whichever take is newest.
             let note_generation = (cfg!(target_os = "macos")
@@ -273,11 +282,14 @@ async fn route_once(
                 if request.cancellation.is_cancelled() {
                     return Err(cancelled(source));
                 }
-                if let Some(generation) = take_generation(request) {
-                    crate::commands::dictation_telemetry::failure(
-                        generation,
-                        crate::commands::dictation_telemetry::FailureReason::EngineLoadFailed,
-                    );
+                if let Some(generation) = generation {
+                    use crate::parakeet::error::ParakeetError;
+                    let reason = match &e {
+                        ParakeetError::Terminated => FailureReason::SidecarDied,
+                        ParakeetError::Timeout { .. } => FailureReason::EngineTimeout,
+                        _ => FailureReason::EngineLoadFailed,
+                    };
+                    telemetry::failure(generation, reason);
                 }
                 return Err(from_local_engine_string(
                     &format!("Parakeet model load failed: {e}"),
@@ -306,6 +318,7 @@ async fn route_once(
                     cancel_flag: Some(cancel),
                     warm_wait_ms,
                     coreml_preloaded: !pilot,
+                    take_generation: generation,
                 },
             );
             // A pilot fallback loads Core ML inside the take: the same note.
@@ -329,22 +342,6 @@ async fn route_once(
                     duration,
                 }) => {
                     let timings = manager.latest_timing_snapshot();
-                    if let Some(generation) = take_generation(request) {
-                        crate::commands::dictation_telemetry::engine_stages(
-                            generation,
-                            warm_wait_ms,
-                            Some(timings.model_load_ms),
-                            timings.inference_ms,
-                        );
-                        crate::commands::dictation_telemetry::engine_reload(
-                            generation,
-                            crate::parakeet::keep_warm::TakeReload::classify(
-                                warm_wait_ms,
-                                timings.inference_ms,
-                                duration.unwrap_or(0.0),
-                            ),
-                        );
-                    }
                     let result = TranscriptionResult::new(job, text)
                         .with_transcript_language(language)
                         .with_segments(parakeet_segments_to_transcription_segments(segments))
@@ -397,13 +394,19 @@ async fn route_once(
             if let QueueWait::Take(generation) = request.queue_wait {
                 let origin = crate::recording::origin::Origin::for_take(generation);
                 if !origin.allows_retry(Some(provider.id()), false) {
-                    return Err(TranscriptionError::new(TranscriptionErrorCode::EngineUnavailable, source, crate::recording::origin::REFUSED));
+                    return Err(TranscriptionError::new(
+                        TranscriptionErrorCode::EngineUnavailable,
+                        source,
+                        crate::recording::origin::REFUSED,
+                    ));
                 }
             }
             if matches!(request.queue_wait, QueueWait::Take(_) | QueueWait::FileDialog) {
                 crate::commands::audio::route::check_file_cloud(app, Some(provider.id()), *provider)
                     .await
-                    .map_err(|reason| TranscriptionError::new(TranscriptionErrorCode::EngineUnavailable, source, reason))?;
+                    .map_err(|reason| {
+                        TranscriptionError::new(TranscriptionErrorCode::EngineUnavailable, source, reason)
+                    })?;
                 if request.cancellation.is_cancelled() {
                     return Err(cancelled(source));
                 }
@@ -412,11 +415,21 @@ async fn route_once(
                 || provider.selected_model(app).id,
                 |model| provider.transcribe_typed(app, &key, model, input_path, language),
             );
+            let sent = Instant::now();
             let outcome = if matches!(request.queue_wait, QueueWait::Take(_) | QueueWait::FileDialog) {
-                crate::commands::audio::route::guard_submissions(app, *provider, &request.cancellation, attempt).await
+                crate::commands::audio::route::guard_submissions(
+                    app,
+                    *provider,
+                    &request.cancellation,
+                    attempt,
+                )
+                .await
             } else {
                 attempt.await
             };
+            if let Some(generation) = take_generation(request) {
+                telemetry::stage_since(generation, Stage::Inference, sent);
+            }
             if request.cancellation.is_cancelled() {
                 return Err(cancelled(source));
             }

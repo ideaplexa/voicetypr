@@ -96,7 +96,14 @@ pub(super) async fn transcribe_live(
     if app.state::<AppState>().is_take_cancelled(task_generation) {
         return Err(TranscriptionFailure::local("Dictation cancelled".into()));
     }
-    match client::transcribe_audio(&server_conn, request, timeout_ms).await {
+    let sent = std::time::Instant::now();
+    let response = client::transcribe_audio(&server_conn, request, timeout_ms).await;
+    crate::commands::dictation_telemetry::stage_since(
+        task_generation,
+        crate::commands::dictation_telemetry::Stage::Inference,
+        sent,
+    );
+    match response {
         Ok(response) => {
             log::info!(
                 "🌐 [Remote] Transcription COMPLETED: {} chars received",
