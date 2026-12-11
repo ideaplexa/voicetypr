@@ -124,25 +124,36 @@ jobs:
           echo "VOICETYPR_LIB_TEST_BIN=$bin" >> "$GITHUB_ENV"
           echo "voicetypr_lib test binary: $(basename "$bin")"
 
-      # A build-script input written during "Rust tests" would relink voicetypr_lib
-      # (about 20 min) in the next cargo run. Cargo logs the stale input before it
-      # compiles, so a rebuild is stopped after 90 s and reported.
-      - name: Check voicetypr stays fresh after Rust tests
+      # A build-script input written during a build reruns voicetypr's build script and
+      # relinks voicetypr_lib (about 20 min) in every later cargo run of that profile.
+      # Cargo logs stale units before it compiles; the run is stopped at that point.
+      # A first build's own OUT_DIR assets (tauri-codegen writes them inside
+      # generate_context!) leave only the lib stale once, so only the build script fails this.
+      - name: Check voicetypr's build script stays fresh after Rust tests
         env:
           CARGO_LOG: cargo::core::compiler::fingerprint=info
         run: |
           cd src-tauri
-          perl -e 'setpgrp(0, 0); exec @ARGV' -- cargo test --workspace --lib --no-run --color never > "$RUNNER_TEMP/fresh.log" 2>&1 &
+          log="$RUNNER_TEMP/fresh.log"
+          perl -e 'setpgrp(0, 0); exec @ARGV' -- cargo test --workspace --lib --no-run --color never > "$log" 2>&1 &
           pid=$!
-          for _ in $(seq 90); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+          for _ in $(seq 90); do
+            kill -0 "$pid" 2>/dev/null || break
+            grep -q 'Compiling voicetypr ' "$log" && break
+            sleep 1
+          done
           kill -TERM -- "-$pid" 2>/dev/null || true
           wait "$pid" || true
-          if grep -q 'Compiling voicetypr ' "$RUNNER_TEMP/fresh.log"; then
-            grep -E 'stale|dirty' "$RUNNER_TEMP/fresh.log" | grep voicetypr | head -n 20
-            echo "::error::voicetypr rebuilt after Rust tests: an input of its build script changed during the build" >&2
+          grep -E 'package_id=voicetypr .*(stale|dirty)' "$log" | head -n 20 || true
+          if grep -Eq 'fingerprint dirty for voicetypr .*RunCustomBuild' "$log"; then
+            echo "::error::voicetypr's build script would rerun after Rust tests: one of its inputs changed during the build" >&2
             exit 1
           fi
-          grep -E 'Finished' "$RUNNER_TEMP/fresh.log" || { echo "::error::freshness check did not finish within 90 s" >&2; exit 1; }
+          if ! grep -Eq 'Finished|Compiling voicetypr ' "$log"; then
+            tail -n 20 "$log" >&2
+            echo "::error::freshness check got no cargo result within 90 s" >&2
+            exit 1
+          fi
 
       - name: Whisper eager CPU fixture parity
         env:
