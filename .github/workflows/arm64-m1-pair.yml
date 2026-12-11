@@ -1,15 +1,20 @@
 name: ARM64 Apple M1 dev pair
 
 # One same-run development pair on GitHub's Apple M1 runner: own runtime
-# (rowq8 W8, FAST, NEON dotprod, neutral placement) against stock ONNX Runtime
-# 1.28.0 on the 25 public dev clips, at 1 thread and at hw.ncpu threads.
-# The repository is public: only the aggregate score JSON and the host CPU/OS
-# identity leave the runner. Clip ids, audio, references, transcripts, rows,
-# the asset URL and the token never reach the log or an artifact.
+# (rowq8 W8, FAST, NEON dotprod, neutral placement, SME2 tiers on auto) against
+# stock ONNX Runtime 1.28.0 on the 25 public dev clips, at 1 thread and at
+# hw.ncpu threads, then a forced-SME2 load that must fail closed on this
+# SME2-less host. The repository is public: only the aggregate score JSON, the
+# own arm's resolved identity and the host CPU/OS identity leave the runner.
+# Clip ids, audio, references, transcripts and rows never reach the log or an
+# artifact.
 #
-# Needs repository secrets VT_BENCH_ASSET_URL (https base URL of
-# tools/speech-bench/ci/serve_assets.py, no trailing slash needed) and
-# VT_BENCH_ASSET_TOKEN. Without both, the run skips with a notice.
+# Inputs (public NVIDIA Parakeet V3 CC BY 4.0 derived packs and public dev
+# clips, never founder audio) are assets of the unpublished draft release
+# ASSET_RELEASE_ID on this repository. Draft assets are readable only with push
+# access, so the pair job's GITHUB_TOKEN gets contents: write and is handed to
+# the download step alone. Each file is checked against its length and SHA-256
+# pin before use. Never publish that draft: it would tag it and expose the clips.
 # The push trigger only registers this workflow so it can be dispatched from
 # this branch; the benchmark itself runs on workflow_dispatch alone.
 
@@ -34,17 +39,9 @@ jobs:
       ready: ${{ steps.check.outputs.ready }}
     steps:
       - id: check
-        env:
-          ASSET_URL: ${{ secrets.VT_BENCH_ASSET_URL }}
-          ASSET_TOKEN: ${{ secrets.VT_BENCH_ASSET_TOKEN }}
         run: |
           ready=false
-          if [ -z "$ASSET_URL" ] || [ -z "$ASSET_TOKEN" ]; then
-            echo "::notice title=M1 pair skipped::Repository secrets VT_BENCH_ASSET_URL and VT_BENCH_ASSET_TOKEN are not both set, so no benchmark ran."
-          elif [ "${ASSET_URL#https://}" = "$ASSET_URL" ]; then
-            echo "::error title=M1 pair skipped::VT_BENCH_ASSET_URL must start with https://."
-            exit 1
-          elif [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
             echo "::notice title=M1 pair registered::Push only registers this workflow; dispatch it to run the pair."
           else
             ready=true
@@ -56,11 +53,14 @@ jobs:
     if: needs.gate.outputs.ready == 'true'
     runs-on: macos-26
     timeout-minutes: 120
+    permissions:
+      contents: write
     defaults:
       run:
         shell: bash
         working-directory: tools/speech-bench
     env:
+      ASSET_RELEASE_ID: '477591016'
       W8_PACK_BYTES: '972559283'
       W8_PACK_SHA256: b4ff6b2fc07508f34887add42896d09fca1d4c0549db05f30176ac46062183b0
       ENCODER_BYTES: '894357607'
@@ -127,18 +127,19 @@ jobs:
           cat "$OUT/host.json"
       - name: Download and verify pinned assets
         env:
-          VT_BENCH_ASSET_URL: ${{ secrets.VT_BENCH_ASSET_URL }}
-          VT_BENCH_ASSET_TOKEN: ${{ secrets.VT_BENCH_ASSET_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           umask 077
-          base="${VT_BENCH_ASSET_URL%/}"
-          host="${base#https://}"
-          host="${host%%/*}"
-          echo "::add-mask::$VT_BENCH_ASSET_TOKEN"
-          echo "::add-mask::$base"
-          echo "::add-mask::$host"
-          printf 'Authorization: Bearer %s\n' "$VT_BENCH_ASSET_TOKEN" > "$PRIV/auth"
-          unset VT_BENCH_ASSET_TOKEN VT_BENCH_ASSET_URL
+          printf 'Authorization: Bearer %s\n' "$GH_TOKEN" > "$PRIV/auth"
+          gh api "repos/$GITHUB_REPOSITORY/releases/$ASSET_RELEASE_ID" > "$PRIV/release.json"
+          unset GH_TOKEN
+          python3 -I -c '
+          import json, sys
+          release = json.load(open(sys.argv[1]))
+          assert release["draft"] is True, "asset release must stay an unpublished draft"
+          for asset in release["assets"]:
+              print(asset["name"], asset["id"], asset["size"])' "$PRIV/release.json" > "$PRIV/assets.txt"
+          rm -f "$PRIV/release.json"
 
           verify() {
             local got_bytes got_sha
@@ -151,10 +152,16 @@ jobs:
             echo "$4 verified ($2 bytes)"
           }
           fetch() {
-            local name=$1 dest=$2 bytes=$3 sha=$4 attempt
+            local name=$1 dest=$2 bytes=$3 sha=$4 id size attempt
+            read -r id size < <(awk -v n="$name" '$1 == n { print $2, $3 }' "$PRIV/assets.txt")
+            if [ -z "${id:-}" ] || [ "$size" != "$bytes" ]; then
+              echo "::error::$name is missing from the asset release or has the wrong length"
+              exit 1
+            fi
             for attempt in 1 2 3 4 5; do
-              if curl --proto '=https' --tlsv1.2 -fsS --connect-timeout 30 -C - \
-                  -H @"$PRIV/auth" -o "$dest" "$base/$name"; then
+              if curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --connect-timeout 30 -C - \
+                  -H @"$PRIV/auth" -H 'Accept: application/octet-stream' \
+                  -o "$dest" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/assets/$id"; then
                 break
               fi
               if [ -f "$dest" ] && [ "$(stat -f %z "$dest")" = "$bytes" ]; then
@@ -172,7 +179,7 @@ jobs:
           fetch decoder_joint-model.int8.onnx "$PRIV/ort-models/decoder_joint-model.int8.onnx" "$DECODER_BYTES" "$DECODER_SHA256"
           fetch vocab.txt "$PRIV/ort-models/vocab.txt" "$VOCAB_BYTES" "$VOCAB_SHA256"
           fetch m4-dev25.tar "$PRIV/m4-dev25.tar" "$CORPUS_BYTES" "$CORPUS_SHA256"
-          rm -f "$PRIV/auth"
+          rm -f "$PRIV/auth" "$PRIV/assets.txt"
 
           [ "$(find "$PRIV/ort-models" -mindepth 1 | wc -l | tr -d ' ')" = 3 ] || { echo "::error::ORT model folder must hold exactly 3 files"; exit 1; }
           tar -xf "$PRIV/m4-dev25.tar" -C "$PRIV/corpus"
@@ -196,6 +203,33 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/tools/speech-bench/ci/m1-pair-sweep.sh" 1 1t
       - name: Pair at hw.ncpu threads
         run: bash "$GITHUB_WORKSPACE/tools/speech-bench/ci/m1-pair-sweep.sh" "$(sysctl -n hw.ncpu)" ncpu
+      - name: Forced SME2 must fail closed on this host
+        run: |
+          set -o pipefail
+          [ "$(sysctl -n hw.optional.arm.FEAT_SME2 2>/dev/null || echo 0)" != 1 ] || { echo "::notice::Host has FEAT_SME2; fail-closed check not applicable"; exit 0; }
+          baseline="$PRIV/baseline-1t.json"
+          baseline_sha=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["baseline_sha256"])' "$PRIV/calibrate-1t.json")
+          for flag in --own-f32 --own-i8; do
+            tier="$flag sme2"
+            set +e
+            code=$(target/release/speech-bench run --threads 1 \
+              --manifest "$PRIV/corpus/router.jsonl" --manifest-sha256 "$ROUTER_SHA256" \
+              --references "$PRIV/corpus/truth.jsonl" --references-sha256 "$TRUTH_SHA256" \
+              --ort-lib "$PRIV/ort/libonnxruntime.1.28.0.dylib" --ort-models "$PRIV/ort-models" \
+              --baseline "$baseline" --baseline-sha256 "$baseline_sha" \
+              --out "$PRIV/rows-forced.jsonl" \
+              --own-engine rowq8 --own-model "$PRIV/w8-pack.bin" --own-math fast \
+              --own-backend neon-dotprod --own-placement neutral "$flag" sme2 \
+              --warmup 1 --repeats 2 --tolerance 0.05 2>&1 >/dev/null | tail -n 1)
+            status=$?
+            set -e
+            rm -f "$PRIV/rows-forced.jsonl"
+            if [ "$status" = 0 ] || [ "$code" != 3013 ]; then
+              echo "::error::$tier did not fail closed (exit $status, failure ${code:-none}; expected 3013)"
+              exit 1
+            fi
+            echo "$tier refused with failure 3013 (OWN_UNSUPPORTED)"
+          done
       - name: Upload aggregate scores and host identity
         if: always()
         uses: actions/upload-artifact@v4
@@ -203,6 +237,7 @@ jobs:
           name: arm64-m1-pair-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/m1pair/out/score-*.json
+            ${{ runner.temp }}/m1pair/out/own-*.json
             ${{ runner.temp }}/m1pair/out/host.json
           if-no-files-found: warn
           retention-days: 30
