@@ -459,4 +459,413 @@ mod tests {
             }
         }
     }
+
+    #[cfg(kleidiai_sme)]
+    #[test]
+    fn sme_u8_affine_matches_scalar_bits() {
+        if !crate::kernels::matmul::sme::available() {
+            return;
+        }
+        for (rows, n, k) in [(1, 16, 4), (7, 37, 64), (40, 300, 1024), (13, 64, 4096)] {
+            let values: Vec<u8> = (0..n * k).map(|i| (i * 7919 % 251) as u8).collect();
+            let input: Vec<f32> = (0..rows * k)
+                .map(|i| ((i * 104_729 % 1_009) as f32 - 500.0) * 0.013)
+                .collect();
+            let zero_points: Vec<u8> = (0..n).map(|i| (i * 47) as u8).collect();
+            let scales: Vec<f32> = (0..n).map(|i| 0.017 + i as f32 * 0.0007).collect();
+            let bias: Vec<f32> = (0..n).map(|i| 0.084 - i as f32 * 0.007).collect();
+            for per_frame in [false, true] {
+                let run = |backend, sme: bool, range: std::ops::Range<usize>| {
+                    let k4 = backend != Backend::Scalar;
+                    let a = AffineActivations::quantize_range(
+                        &input, rows, k, per_frame, backend, 255, k4,
+                    )
+                    .unwrap();
+                    let w = if sme {
+                        AffineWeights::pack_sme_u8(&values, &scales, &zero_points, k, 128)
+                    } else {
+                        AffineWeights::pack_for_backend(
+                            &values,
+                            &scales,
+                            &zero_points,
+                            k,
+                            128,
+                            k4,
+                            backend,
+                        )
+                    }
+                    .unwrap();
+                    let mut out = vec![0.0; range.len() * n];
+                    linear_affine_widened(&a, &w, range, Some(&bias), &mut out, backend).unwrap();
+                    out.into_iter().map(f32::to_bits).collect::<Vec<_>>()
+                };
+                let exact = run(Backend::Scalar, false, 0..rows);
+                let range = if rows > 6 { 6..rows } else { 0..rows };
+                for backend in [Backend::Neon, Backend::NeonDotprod, Backend::NeonI8mm]
+                    .into_iter()
+                    .filter(|backend| backend.is_supported())
+                {
+                    assert_eq!(run(backend, true, 0..rows), exact, "{rows}x{n}x{k}");
+                    assert_eq!(run(backend, true, range.clone()), exact[range.start * n..]);
+                }
+            }
+        }
+    }
+
+    #[cfg(kleidiai_sme)]
+    #[test]
+    fn sme_u8_column_slices_match_per_tile_bits() {
+        use crate::kernels::matmul::affine::{linear_affine_sme_chunks, quantize_shared_chunks};
+        if !crate::kernels::matmul::sme::available() {
+            return;
+        }
+        for (rows, n, k, threads) in [(7, 37, 64, 3), (40, 300, 1024, 4), (13, 64, 256, 2)] {
+            let values: Vec<u8> = (0..n * k).map(|i| (i * 7919 % 251) as u8).collect();
+            let input: Vec<f32> = (0..rows * k)
+                .map(|i| ((i * 104_729 % 1_009) as f32 - 500.0) * 0.013)
+                .collect();
+            let zero_points: Vec<u8> = (0..n).map(|i| (i * 47) as u8).collect();
+            let scales: Vec<f32> = (0..n).map(|i| 0.017 + i as f32 * 0.0007).collect();
+            let bias: Vec<f32> = (0..n).map(|i| 0.084 - i as f32 * 0.007).collect();
+            let backend = Backend::NeonDotprod;
+            if !backend.is_supported() {
+                return;
+            }
+            let chunks =
+                quantize_shared_chunks(&input, rows, k, TILE_M, backend, 255, true).unwrap();
+            let neon = AffineWeights::pack_for_backend(
+                &values,
+                &scales,
+                &zero_points,
+                k,
+                128,
+                true,
+                backend,
+            )
+            .unwrap();
+            let mut expected = vec![0.0f32; rows * n];
+            for (a, out) in chunks.iter().zip(expected.chunks_mut(TILE_M * n)) {
+                linear_affine_widened(a, &neon, 0..out.len() / n, Some(&bias), out, backend)
+                    .unwrap();
+            }
+            let mut sme = AffineWeights::pack_for_backend(
+                &values,
+                &scales,
+                &zero_points,
+                k,
+                128,
+                true,
+                backend,
+            )
+            .unwrap();
+            sme.use_sme_u8(&values).unwrap();
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            let mut got = vec![0.0f32; rows * n];
+            pool.install(|| linear_affine_sme_chunks(&chunks, &sme, Some(&bias), &mut got))
+                .unwrap();
+            assert_eq!(
+                got.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                expected.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                "{rows}x{n}x{k} threads={threads}"
+            );
+        }
+    }
+
+    #[cfg(kleidiai_sme)]
+    #[test]
+    #[ignore = "native microbenchmark; QEMU timings are not evidence"]
+    fn arm_sme_microbench() {
+        use crate::kernels::matmul::sme;
+        use std::{
+            hint::black_box,
+            sync::Barrier,
+            time::{Duration, Instant},
+        };
+
+        if !sme::available() {
+            println!("arm_sme_micro sme2=false");
+            return;
+        }
+        let performance = {
+            #[cfg(target_vendor = "apple")]
+            {
+                let mut value: libc::c_int = 0;
+                let mut len = std::mem::size_of::<libc::c_int>();
+                let status = unsafe {
+                    libc::sysctlbyname(
+                        c"hw.perflevel0.physicalcpu".as_ptr(),
+                        (&mut value as *mut libc::c_int).cast(),
+                        &mut len,
+                        std::ptr::null_mut(),
+                        0,
+                    )
+                };
+                if status == 0 && value > 0 {
+                    value as usize
+                } else {
+                    1
+                }
+            }
+            #[cfg(not(target_vendor = "apple"))]
+            {
+                std::thread::available_parallelism().map_or(1, |n| n.get())
+            }
+        };
+        let prefer_performance = || {
+            #[cfg(target_vendor = "apple")]
+            unsafe {
+                libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INITIATED, 0);
+            }
+        };
+        prefer_performance();
+        println!(
+            "arm_sme_micro sme2=true svl_bytes={} f32_step={} u8_block={} performance_cores={performance}",
+            sme::step() * 2,
+            sme::step(),
+            sme::u8_block()
+        );
+        let median = |mut samples: Vec<f64>| {
+            samples.sort_by(f64::total_cmp);
+            (
+                samples[samples.len() / 2],
+                samples[0],
+                samples[samples.len() - 1],
+            )
+        };
+
+        macro_rules! switch_pairs {
+            ($start:literal, $stop:literal) => {
+                |pairs: u64| unsafe {
+                    std::arch::asm!(
+                        "2:",
+                        concat!(".inst ", $start),
+                        concat!(".inst ", $stop),
+                        "subs {n}, {n}, #1",
+                        "b.ne 2b",
+                        n = inout(reg) pairs => _,
+                        out("v0") _, out("v1") _, out("v2") _, out("v3") _,
+                        out("v4") _, out("v5") _, out("v6") _, out("v7") _,
+                        out("v8") _, out("v9") _, out("v10") _, out("v11") _,
+                        out("v12") _, out("v13") _, out("v14") _, out("v15") _,
+                        out("v16") _, out("v17") _, out("v18") _, out("v19") _,
+                        out("v20") _, out("v21") _, out("v22") _, out("v23") _,
+                        out("v24") _, out("v25") _, out("v26") _, out("v27") _,
+                        out("v28") _, out("v29") _, out("v30") _, out("v31") _,
+                        options(nostack, nomem),
+                    )
+                }
+            };
+        }
+        let switches: [(&str, &dyn Fn(u64)); 3] = [
+            ("smstart_smstop", &switch_pairs!("0xd503477f", "0xd503467f")),
+            (
+                "smstart_sm_smstop_sm",
+                &switch_pairs!("0xd503437f", "0xd503427f"),
+            ),
+            (
+                "smstart_za_smstop_za",
+                &switch_pairs!("0xd503457f", "0xd503447f"),
+            ),
+        ];
+        let pairs = 200_000;
+        for (name, run) in switches {
+            run(pairs);
+            let (mid, lo, hi) = median(
+                (0..7)
+                    .map(|_| {
+                        let start = Instant::now();
+                        run(pairs);
+                        start.elapsed().as_secs_f64() * 1e9 / pairs as f64
+                    })
+                    .collect(),
+            );
+            println!(
+                "arm_sme_micro switch={name} median_ns_per_pair={mid:.2} min={lo:.2} max={hi:.2}"
+            );
+        }
+
+        let codes = |len: usize, seed: u32| -> Vec<u8> {
+            let mut state = seed;
+            (0..len)
+                .map(|_| {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (state >> 24) as u8
+                })
+                .collect()
+        };
+        let floats = |len: usize, seed: u32| -> Vec<f32> {
+            codes(len, seed)
+                .into_iter()
+                .map(|c| c as f32 / 128.0 - 1.0)
+                .collect()
+        };
+        {
+            let a = codes(4, 3);
+            let panel = sme::pack_u8(&codes(4, 5), 1, 4).unwrap();
+            let fa = floats(1, 3);
+            let fpanel = sme::pack(&floats(1, 5), 1, 1).unwrap();
+            let (mut c, mut fc) = ([0i32; 1], [0f32; 1]);
+            let calls = 50_000;
+            let time_call = |f: &mut dyn FnMut()| {
+                f();
+                median(
+                    (0..7)
+                        .map(|_| {
+                            let start = Instant::now();
+                            for _ in 0..calls {
+                                f();
+                            }
+                            start.elapsed().as_secs_f64() * 1e9 / calls as f64
+                        })
+                        .collect(),
+                )
+            };
+            let (u8_ns, _, _) =
+                time_call(&mut || sme::gemm_u8(black_box(&a), 1, &panel, &[0], &mut c).unwrap());
+            let (f32_ns, _, _) =
+                time_call(&mut || sme::gemm(black_box(&fa), 1, &fpanel, &mut fc).unwrap());
+            println!("arm_sme_micro tiny_call u8_m1n1k4_ns={u8_ns:.1} f32_m1n1k1_ns={f32_ns:.1}");
+        }
+
+        let mut threads = vec![1, 2, performance, 2 * performance];
+        threads.sort_unstable();
+        threads.dedup();
+        let neon: Vec<(&str, Backend)> = [
+            ("neon_u8_dot", Backend::NeonDotprod),
+            ("neon_u8_i8mm", Backend::NeonI8mm),
+        ]
+        .into_iter()
+        .filter(|(_, b)| b.is_supported())
+        .collect();
+        let m = 136;
+        for (op, n, k) in [
+            ("attention_linear", 1024, 1024),
+            ("pointwise_conv1", 2048, 1024),
+            ("ffn_linear1", 4096, 1024),
+            ("ffn_linear2", 1024, 4096),
+        ] {
+            let a_u8 = codes(m * k, 7);
+            let w_u8 = codes(n * k, 11);
+            let a_f32 = floats(m * k, 13);
+            let w_f32 = floats(n * k, 17);
+            let groups = k / 4;
+            let neon_input: Vec<u32> = (0..groups * TILE_M)
+                .map(|i| (i as u32).wrapping_mul(3_199_315_211))
+                .collect();
+            let neon_weights: Vec<i8> = w_u8.iter().map(|&v| v as i8).collect();
+            let mut kernels: Vec<String> = vec!["sme_u8".into(), "sme_f32".into()];
+            kernels.extend(neon.iter().map(|(name, _)| name.to_string()));
+            for &t in &threads {
+                let block = sme::u8_block().max(sme::step()).max(TILE_N);
+                let slice = n.div_ceil(t).next_multiple_of(block).min(n);
+                let ranges: Vec<_> = (0..n)
+                    .step_by(slice)
+                    .map(|s| s..(s + slice).min(n))
+                    .collect();
+                let u8_panels: Vec<_> = ranges
+                    .iter()
+                    .map(|r| sme::pack_u8(&w_u8[r.start * k..r.end * k], r.len(), k).unwrap())
+                    .collect();
+                let f32_panels: Vec<_> = ranges
+                    .iter()
+                    .map(|r| sme::pack(&w_f32[r.start * k..r.end * k], r.len(), k).unwrap())
+                    .collect();
+                let bias = vec![0i32; m];
+                let run = |kernel: &str, rounds: usize| -> Duration {
+                    let start_line = Barrier::new(ranges.len() + 1);
+                    let finish_line = Barrier::new(ranges.len() + 1);
+                    std::thread::scope(|scope| {
+                        for (index, range) in ranges.iter().enumerate() {
+                            let (start_line, finish_line) = (&start_line, &finish_line);
+                            let (u8_panel, f32_panel) = (&u8_panels[index], &f32_panels[index]);
+                            let (a_u8, a_f32, bias) = (&a_u8, &a_f32, &bias);
+                            let (neon_input, neon_weights) = (&neon_input, &neon_weights);
+                            let backend = neon
+                                .iter()
+                                .find(|(name, _)| *name == kernel)
+                                .map(|(_, b)| *b);
+                            let range = range.clone();
+                            scope.spawn(move || {
+                                prefer_performance();
+                                let mut c_u8 = vec![0i32; m * range.len()];
+                                let mut c_f32 = vec![0f32; m * range.len()];
+                                start_line.wait();
+                                for _ in 0..rounds {
+                                    match (kernel, backend) {
+                                        ("sme_u8", _) => {
+                                            sme::gemm_u8(a_u8, m, u8_panel, bias, &mut c_u8)
+                                                .unwrap()
+                                        }
+                                        ("sme_f32", _) => {
+                                            sme::gemm(a_f32, m, f32_panel, &mut c_f32).unwrap()
+                                        }
+                                        (_, Some(backend)) => {
+                                            let panels =
+                                                &neon_weights[range.start * k..range.end * k];
+                                            for panel in panels.chunks_exact(k * TILE_N) {
+                                                for row in (0..m).step_by(TILE_M) {
+                                                    let rows = TILE_M.min(m - row);
+                                                    let tile = unsafe {
+                                                        if backend == Backend::NeonI8mm {
+                                                            i8mm(
+                                                                black_box(neon_input),
+                                                                black_box(panel),
+                                                                groups,
+                                                                rows,
+                                                            )
+                                                        } else {
+                                                            dot(
+                                                                black_box(neon_input),
+                                                                black_box(panel),
+                                                                groups,
+                                                                rows,
+                                                            )
+                                                        }
+                                                    };
+                                                    black_box(tile);
+                                                }
+                                            }
+                                        }
+                                        _ => unreachable!(),
+                                    }
+                                    black_box((&c_u8, &c_f32));
+                                }
+                                finish_line.wait();
+                            });
+                        }
+                        start_line.wait();
+                        let start = Instant::now();
+                        finish_line.wait();
+                        start.elapsed()
+                    })
+                };
+                let macs = (m * n * k) as f64;
+                let rounds: Vec<usize> = kernels
+                    .iter()
+                    .map(|kernel| {
+                        run(kernel, 1);
+                        let probe = run(kernel, 2).as_secs_f64() / 2.0;
+                        (0.08 / probe).clamp(1.0, 4096.0) as usize
+                    })
+                    .collect();
+                let mut observations = vec![vec![]; kernels.len()];
+                for i in 0..5 {
+                    for j in 0..kernels.len() {
+                        let kernel = (i + j) % kernels.len();
+                        let elapsed = run(&kernels[kernel], rounds[kernel]).as_secs_f64();
+                        observations[kernel].push(macs * rounds[kernel] as f64 / elapsed / 1e9);
+                    }
+                }
+                for (kernel, data) in kernels.iter().zip(observations) {
+                    let (mid, lo, hi) = median(data);
+                    println!(
+                        "arm_sme_micro kernel={kernel} op={op} m={m} n={n} k={k} threads={t} median_gmac_s={mid:.1} min={lo:.1} max={hi:.1}"
+                    );
+                }
+            }
+        }
+    }
 }

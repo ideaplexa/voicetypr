@@ -78,6 +78,25 @@ pub enum Math {
     Fast,
 }
 
+/// Where FAST dense f32 GEMMs run. `Auto` takes SME2 when the host reports it.
+#[cfg(feature = "arm-bench")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum F32Tier {
+    Auto,
+    Neon,
+    Sme2,
+}
+
+/// Where FAST int8 GEMMs run. Exact integer dot products, so every tier gives the same bits.
+/// `Auto` stays on NEON until SME2 int8 is measured ahead on hardware.
+#[cfg(feature = "arm-bench")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Int8Tier {
+    Auto,
+    Neon,
+    Sme2,
+}
+
 #[cfg(feature = "arm-bench")]
 #[derive(Clone, Copy, Debug)]
 pub struct RowQ8Options {
@@ -85,6 +104,8 @@ pub struct RowQ8Options {
     pub max_workers: u32,
     pub math: Math,
     pub backend: Backend,
+    pub f32_tier: F32Tier,
+    pub int8_tier: Int8Tier,
     pub neutral_placement: bool,
 }
 
@@ -217,11 +238,15 @@ impl Model {
             }
             _ => return Err(Error::Backend),
         };
+        let f32_tier = resolve_f32_tier(options.math, options.f32_tier)?;
+        let int8_sme = resolve_int8_sme(options.math, options.int8_tier)?;
         let (graph, rowq8_model) = parakeet::Model::load_rowq8(
             bytes,
             options.max_samples as usize,
             options.max_workers,
             kernel,
+            f32_tier,
+            int8_sme,
             options.neutral_placement,
         )?;
         let tokenizer = Tokenizer::load(graph.metadata("tokenizer.model").ok_or(Error::Model)?)
@@ -237,6 +262,23 @@ impl Model {
     #[cfg(feature = "arm-bench")]
     pub fn rowq8_model(&self) -> Option<RowQ8Model> {
         self.rowq8_model
+    }
+
+    #[cfg(feature = "arm-bench")]
+    pub fn int8_tier(&self) -> Int8Tier {
+        if self.graph.int8_sme() {
+            Int8Tier::Sme2
+        } else {
+            Int8Tier::Neon
+        }
+    }
+
+    #[cfg(feature = "arm-bench")]
+    pub fn f32_tier(&self) -> F32Tier {
+        match self.graph.f32_tier() {
+            crate::kernels::matmul::F32Tier::Neon => F32Tier::Neon,
+            crate::kernels::matmul::F32Tier::Sme2 => F32Tier::Sme2,
+        }
     }
 
     pub fn backend(&self) -> Backend {
@@ -326,4 +368,98 @@ pub fn decode_step_logits(
             Ok(walk.step(&tokens, &durations)?.into())
         })
         .collect()
+}
+
+#[cfg(feature = "arm-bench")]
+fn resolve_f32_tier(math: Math, tier: F32Tier) -> Result<crate::kernels::matmul::F32Tier, Error> {
+    use crate::kernels::matmul::F32Tier as Kernel;
+    let sme2 = Kernel::sme2_supported();
+    match (math, tier) {
+        (Math::Reference, F32Tier::Auto | F32Tier::Neon) => Ok(Kernel::Neon),
+        (Math::Fast, F32Tier::Neon) => Ok(Kernel::Neon),
+        (Math::Fast, F32Tier::Auto) => Ok(if sme2 { Kernel::Sme2 } else { Kernel::Neon }),
+        (Math::Fast, F32Tier::Sme2) if sme2 => Ok(Kernel::Sme2),
+        _ => Err(Error::Backend),
+    }
+}
+
+#[cfg(feature = "arm-bench")]
+fn resolve_int8_sme(math: Math, tier: Int8Tier) -> Result<bool, Error> {
+    let sme2 = crate::kernels::matmul::F32Tier::sme2_supported();
+    match (math, tier) {
+        (_, Int8Tier::Auto | Int8Tier::Neon) => Ok(false),
+        (Math::Fast, Int8Tier::Sme2) if sme2 => Ok(true),
+        _ => Err(Error::Backend),
+    }
+}
+
+#[cfg(all(test, feature = "arm-bench"))]
+mod f32_tier_tests {
+    use super::{resolve_f32_tier, resolve_int8_sme, Error, F32Tier, Int8Tier, Math};
+    use crate::kernels::matmul::F32Tier as Kernel;
+
+    #[test]
+    fn no_sme_host_resolves_without_sigill() {
+        if Kernel::sme2_supported() {
+            return;
+        }
+        assert_eq!(
+            resolve_f32_tier(Math::Fast, F32Tier::Auto),
+            Ok(Kernel::Neon)
+        );
+        assert_eq!(
+            resolve_f32_tier(Math::Fast, F32Tier::Neon),
+            Ok(Kernel::Neon)
+        );
+        assert_eq!(
+            resolve_f32_tier(Math::Fast, F32Tier::Sme2),
+            Err(Error::Backend)
+        );
+    }
+
+    #[test]
+    fn forced_f32_tiers_resolve_on_sme_hosts() {
+        if !Kernel::sme2_supported() {
+            return;
+        }
+        assert_eq!(
+            resolve_f32_tier(Math::Fast, F32Tier::Auto),
+            Ok(Kernel::Sme2)
+        );
+        assert_eq!(
+            resolve_f32_tier(Math::Fast, F32Tier::Sme2),
+            Ok(Kernel::Sme2)
+        );
+        assert_eq!(
+            resolve_f32_tier(Math::Fast, F32Tier::Neon),
+            Ok(Kernel::Neon)
+        );
+    }
+
+    #[test]
+    fn int8_tiers_take_sme2_only_when_forced_on_an_sme2_host() {
+        let sme2 = Kernel::sme2_supported();
+        assert_eq!(resolve_int8_sme(Math::Fast, Int8Tier::Auto), Ok(false));
+        assert_eq!(resolve_int8_sme(Math::Fast, Int8Tier::Neon), Ok(false));
+        assert_eq!(
+            resolve_int8_sme(Math::Fast, Int8Tier::Sme2),
+            if sme2 { Ok(true) } else { Err(Error::Backend) }
+        );
+        assert_eq!(
+            resolve_int8_sme(Math::Reference, Int8Tier::Sme2),
+            Err(Error::Backend)
+        );
+    }
+
+    #[test]
+    fn reference_math_never_takes_sme2() {
+        assert_eq!(
+            resolve_f32_tier(Math::Reference, F32Tier::Auto),
+            Ok(Kernel::Neon)
+        );
+        assert_eq!(
+            resolve_f32_tier(Math::Reference, F32Tier::Sme2),
+            Err(Error::Backend)
+        );
+    }
 }

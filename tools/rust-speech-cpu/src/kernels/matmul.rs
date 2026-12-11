@@ -3,10 +3,16 @@ pub mod affine;
 #[cfg(target_arch = "aarch64")]
 #[path = "matmul/arm.rs"]
 mod arm;
+#[cfg(kleidiai_sme)]
+#[path = "matmul/exact_sme.rs"]
+pub(crate) mod exact_sme;
 #[path = "matmul/fast.rs"]
 pub(crate) mod fast;
 #[path = "matmul/scalar.rs"]
 mod scalar;
+#[cfg(kleidiai_sme)]
+#[path = "matmul/sme.rs"]
+pub(crate) mod sme;
 #[cfg(target_arch = "x86_64")]
 #[path = "matmul/x86.rs"]
 mod x86;
@@ -43,6 +49,32 @@ pub struct Q8Rows {
 pub(crate) struct F32Weights {
     values: Vec<f32>,
     pub(crate) fast: std::sync::OnceLock<fast::PackedWeights>,
+    #[cfg(kleidiai_sme)]
+    pub(crate) sme: std::sync::OnceLock<sme::Panel>,
+    #[cfg(kleidiai_sme)]
+    pub(crate) exact: std::sync::OnceLock<exact_sme::ExactPanel>,
+}
+
+/// Where dense f32 GEMMs run on the FAST path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum F32Tier {
+    Neon,
+    #[cfg_attr(not(kleidiai_sme), allow(dead_code))]
+    Sme2,
+}
+
+impl F32Tier {
+    #[cfg_attr(not(feature = "arm-bench"), allow(dead_code))]
+    pub(crate) fn sme2_supported() -> bool {
+        #[cfg(kleidiai_sme)]
+        {
+            sme::available()
+        }
+        #[cfg(not(kleidiai_sme))]
+        {
+            false
+        }
+    }
 }
 
 impl F32Weights {
@@ -51,6 +83,10 @@ impl F32Weights {
         Ok(Self {
             values,
             fast: std::sync::OnceLock::new(),
+            #[cfg(kleidiai_sme)]
+            sme: std::sync::OnceLock::new(),
+            #[cfg(kleidiai_sme)]
+            exact: std::sync::OnceLock::new(),
         })
     }
 }

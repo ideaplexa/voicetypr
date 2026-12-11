@@ -14,7 +14,6 @@ use rayon::prelude::*;
 use std::{cell::RefCell, mem::size_of};
 
 const AFFINE_TILE: usize = matmul::affine::TILE_M;
-const GEMM_TILE: usize = matmul::fast::TILE_M;
 const QUERY_TILE: usize = super::fast_attention::QUERY_TILE;
 const LINE_FLOATS: usize = 16;
 const MAX_SCRATCH_BUFFERS: usize = 12;
@@ -204,13 +203,24 @@ impl Model {
             .ok_or(matmul::Error::Shape)?;
         let n = 256;
         let k = shape.channels;
-        matmul::fast::prepare(weight, n, k)?;
+        let tier = self.f32_tier();
+        matmul::fast::prepare(weight, n, k, tier)?;
         let mut output = Aligned::new(rows * n);
-        let block = row_block(rows, 6);
+        let block = row_block(rows, matmul::fast::rows_per_call(tier));
         x.par_chunks(block * k)
             .zip(output.as_mut().par_chunks_mut(block * n))
             .try_for_each(|(x, y)| {
-                matmul::fast::linear(x, x.len() / k, weight, n, k, Some(bias), y, self.backend())
+                matmul::fast::linear(
+                    x,
+                    x.len() / k,
+                    weight,
+                    n,
+                    k,
+                    Some(bias),
+                    y,
+                    self.backend(),
+                    tier,
+                )
             })?;
         Ok(output.into_vec())
     }
@@ -443,6 +453,11 @@ impl Team<'_> {
                     &owned
                 }
             };
+            #[cfg(kleidiai_sme)]
+            if weight.uses_sme() {
+                matmul::affine::linear_affine_sme_chunks(input, weight, None, output.as_mut())?;
+                return Ok(output);
+            }
             input
                 .par_iter()
                 .zip_eq(output.as_mut().par_chunks_mut(AFFINE_TILE * n))
@@ -460,13 +475,14 @@ impl Team<'_> {
         }
         match &tensor.data {
             TensorData::F32(weights) => {
-                matmul::fast::prepare(weights, n, k)?;
-                let block = GEMM_TILE;
+                let tier = self.model.f32_tier();
+                matmul::fast::prepare(weights, n, k, tier)?;
+                let block = matmul::fast::rows_per_call(tier);
                 input
                     .par_chunks(block * k)
                     .zip(output.as_mut().par_chunks_mut(block * n))
                     .try_for_each(|(x, y)| {
-                        matmul::fast::linear(x, x.len() / k, weights, n, k, None, y, backend)
+                        matmul::fast::linear(x, x.len() / k, weights, n, k, None, y, backend, tier)
                     })?;
             }
             TensorData::RowQ8(weights) => {
@@ -553,6 +569,36 @@ impl Team<'_> {
             .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))?;
         let input_params = params_from_extrema(input_range.0, input_range.1, max_code)?;
         let mut intermediate = Aligned::overwritten(x.len() / WIDTH * hidden);
+        #[cfg(kleidiai_sme)]
+        if up.uses_sme() && down.uses_sme() {
+            use matmul::affine::linear_affine_sme_chunks;
+            let q = normalized
+                .as_slice()
+                .par_chunks(width_stride)
+                .map(|input| quantize_fixed_chunk(input, WIDTH, input_params, max_code, k4))
+                .collect::<Result<Vec<_>, _>>()?;
+            linear_affine_sme_chunks(&q, up, None, intermediate.as_mut())?;
+            let hidden_range = intermediate
+                .as_mut()
+                .par_chunks_mut(AFFINE_TILE * hidden)
+                .map(|out| {
+                    fast.silu_in_place(out);
+                    Ok::<_, Error>(shared_extrema(out)?)
+                })
+                .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))?;
+            let hidden_params = params_from_extrema(hidden_range.0, hidden_range.1, max_code)?;
+            let q = intermediate
+                .as_slice()
+                .par_chunks(AFFINE_TILE * hidden)
+                .map(|input| quantize_fixed_chunk(input, hidden, hidden_params, max_code, k4))
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut projected = Aligned::overwritten(x.len());
+            linear_affine_sme_chunks(&q, down, None, projected.as_mut())?;
+            return x
+                .par_chunks_mut(width_stride)
+                .zip(projected.as_slice().par_chunks(width_stride))
+                .try_for_each(|(dst, src)| add_scaled(dst, src, 0.5));
+        }
         let hidden_range = intermediate
             .as_mut()
             .par_chunks_mut(AFFINE_TILE * hidden)
@@ -605,6 +651,33 @@ impl Team<'_> {
         let p = self.project("self_attn.linear_pos", positions, None)?;
         let u = self.get("self_attn", "pos_bias_u")?;
         let b = self.get("self_attn", "pos_bias_v")?;
+        #[cfg(kleidiai_sme)]
+        if self.model.f32_tier() == matmul::F32Tier::Sme2 {
+            use super::sme_attention::{Scratch, SmeAttention, HEADS, HEAD_DIM};
+            let pack = SmeAttention::new(&k, &p, &v, frames, valid)?;
+            let heads = (0..HEADS)
+                .into_par_iter()
+                .map_init(Scratch::default, |scratch, head| {
+                    if cancelled() {
+                        return Err(Error::Cancelled);
+                    }
+                    let mut out = vec![0.0; valid * HEAD_DIM];
+                    pack.head(&q, u, b, head, &self.fast, scratch, &mut out)?;
+                    Ok(out)
+                })
+                .collect::<Result<Vec<_>, Error>>()?;
+            let mut context = Aligned::new(input.len());
+            for (head, source) in heads.iter().enumerate() {
+                for (row, source) in context
+                    .as_mut()
+                    .chunks_exact_mut(WIDTH)
+                    .zip(source.chunks_exact(HEAD_DIM))
+                {
+                    row[head * HEAD_DIM..(head + 1) * HEAD_DIM].copy_from_slice(source);
+                }
+            }
+            return self.project("self_attn.linear_out", context.as_slice(), None);
+        }
         let pack = FastAttention::new_team(&k, &p, &v, frames, valid).ok_or(Error::Shape)?;
         let mut context = Aligned::new(input.len());
         context.as_mut()[..valid * WIDTH]

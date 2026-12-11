@@ -103,7 +103,7 @@ fn model_name(model: rust_speech_cpu::RowQ8Model) -> &'static str {
 
 #[cfg(feature = "product-w8")]
 fn rowq8(args: &mut Args, threads: u32) -> Result<Own> {
-    use rust_speech_cpu::{Backend, Error, Math, RowQ8Options, ROWQ8_PACKS};
+    use rust_speech_cpu::{Backend, Error, F32Tier, Int8Tier, Math, RowQ8Options, ROWQ8_PACKS};
     let math_label = args.text("own-math")?;
     let math = match math_label.as_str() {
         "reference" => Math::Reference,
@@ -122,6 +122,18 @@ fn rowq8(args: &mut Args, threads: u32) -> Result<Own> {
         "neon-i8mm" => Backend::NeonI8mm,
         _ => Backend::Auto,
     };
+    let f32_label = args.choice("own-f32", &["neon", "sme2", "auto"], "neon")?;
+    let f32_tier = match f32_label {
+        "sme2" => F32Tier::Sme2,
+        "auto" => F32Tier::Auto,
+        _ => F32Tier::Neon,
+    };
+    let int8_label = args.choice("own-i8", &["neon", "sme2", "auto"], "neon")?;
+    let int8_tier = match int8_label {
+        "sme2" => Int8Tier::Sme2,
+        "auto" => Int8Tier::Auto,
+        _ => Int8Tier::Neon,
+    };
     let placement = args.choice("own-placement", &["performance", "neutral"], "performance")?;
     let path = args.path("own-model")?;
     let pack = match file_sha256(&path) {
@@ -137,6 +149,8 @@ fn rowq8(args: &mut Args, threads: u32) -> Result<Own> {
         max_workers: threads,
         math,
         backend,
+        f32_tier,
+        int8_tier,
         neutral_placement: placement == "neutral",
     };
     let model = Model::load_rowq8(&bytes, options).map_err(|e| match e {
@@ -157,6 +171,10 @@ fn rowq8(args: &mut Args, threads: u32) -> Result<Own> {
         "math": math_label,
         "backend_requested": backend_label,
         "backend": format!("{:?}", model.backend()),
+        "f32_tier_requested": f32_label,
+        "f32_tier": format!("{:?}", model.f32_tier()),
+        "int8_tier_requested": int8_label,
+        "int8_tier": format!("{:?}", model.int8_tier()),
         "workers": pool.workers,
         "pinned": pool.pinned,
         "placement": placement,

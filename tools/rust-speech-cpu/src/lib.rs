@@ -13,7 +13,7 @@ pub use api::{
     Backend, CompactOutput, CompactW7Options, Error, Model, Step, ENCODER_FRAME_SECONDS,
 };
 #[cfg(feature = "arm-bench")]
-pub use api::{Math, RowQ8Options};
+pub use api::{F32Tier, Int8Tier, Math, RowQ8Options};
 pub use parakeet::WorkerPoolInfo;
 pub use text::WordSpan;
 #[cfg(feature = "arm-bench")]
