@@ -955,6 +955,7 @@ async fn process_transcription_with_options(
     let mut ai_polish_failed = false;
     let mut ai_polish_ms = None;
     let mut ai_execution = None;
+    let mut light_input = None;
     let mut final_text = if library_result.literal_locked {
         if needs_output_language_transform {
             record_output_language_transform_fallback(
@@ -967,8 +968,7 @@ async fn process_transcription_with_options(
         }
         library_result.text.clone()
     } else if should_run_ai {
-        let ai_polish_started = std::time::Instant::now();
-        let light_input = local_polish.then(|| {
+        light_input = local_polish.then(|| {
             run_format_stage(
                 &app,
                 &library_result.text,
@@ -978,6 +978,7 @@ async fn process_transcription_with_options(
                 &mut applied_operations,
             )
         });
+        let ai_polish_started = std::time::Instant::now();
         let polish_input = light_input.as_deref().unwrap_or(&library_result.text);
         let smart_formatting = run_smart_formatting(SmartFormattingRequest {
             generation,
@@ -1094,7 +1095,9 @@ async fn process_transcription_with_options(
     );
     final_text = guarded_text;
     applied_operations.extend(guard_operations);
-    let ai_applied = should_run_ai && !ai_polish_failed && final_text != library_result.text;
+    let ai_applied = should_run_ai
+        && !ai_polish_failed
+        && final_text != light_input.as_deref().unwrap_or(&library_result.text);
     let ai_outcome = classify_ai_formatting_outcome(
         ai_enabled,
         pipeline_config.preset,
