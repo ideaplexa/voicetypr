@@ -473,6 +473,11 @@ impl Model {
         } else {
             position_encoding(encoded.frames)?
         };
+        if self.in_layer_team() {
+            check_layer_input(&encoded, &positions)?;
+            encoded.data = layer_team::layers(self, &encoded, &positions, cancelled)?;
+            return Ok(encoded);
+        }
         for layer in 0..24 {
             if cancelled() {
                 return Err(Error::Cancelled);
@@ -489,15 +494,10 @@ impl Model {
         positions: &[f32],
         cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<Vec<f32>, Error> {
-        if layer >= 24
-            || input.frames == 0
-            || input.valid_frames == 0
-            || input.valid_frames > input.frames
-            || input.data.len() != input.frames.checked_mul(WIDTH).ok_or(Error::Shape)?
-            || positions.len() != (2 * input.frames - 1) * WIDTH
-        {
+        if layer >= 24 {
             return Err(Error::Shape);
         }
+        check_layer_input(input, positions)?;
         if self.in_layer_team() {
             return layer_team::layer(self, layer, input, positions, cancelled);
         }
@@ -912,6 +912,18 @@ fn lstm_cell(
         *cell = forget * previous[i] + input * candidate;
         *hidden = output * crate::math::tanhf(*cell);
     }
+}
+
+fn check_layer_input(input: &Encoded, positions: &[f32]) -> Result<(), Error> {
+    if input.frames == 0
+        || input.valid_frames == 0
+        || input.valid_frames > input.frames
+        || input.data.len() != input.frames.checked_mul(WIDTH).ok_or(Error::Shape)?
+        || positions.len() != (2 * input.frames - 1) * WIDTH
+    {
+        return Err(Error::Shape);
+    }
+    Ok(())
 }
 
 pub fn position_encoding(frames: usize) -> Result<Vec<f32>, Error> {
