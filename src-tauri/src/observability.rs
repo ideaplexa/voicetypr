@@ -132,6 +132,7 @@ pub const BLOCKED: &[&str] = &[
     "cloud_key_missing",
     "cloud_key_rejected",
     "soniox_storage_full",
+    "disk_full",
     "mic_permission_denied",
     "mic_missing",
     "mic_busy",
@@ -172,6 +173,7 @@ pub const RECOVERY: &[&str] = &[
     "none",
 ];
 pub const SOURCE: &[&str] = &["island", "tray", "app"];
+pub const FREE_DISK: &[&str] = &["under_16mb", "16_32mb", "32_67mb", "over_67mb", "unknown"];
 pub const ENGINE: &[&str] = &["whisper", "parakeet", "cloud", "remote", "none"];
 pub const SETTINGS: &[&str] = &[
     "polish",
@@ -199,6 +201,7 @@ pub fn schema(name: &str) -> Option<Schema> {
                 "mic_dropped",
                 "mic_silent",
                 "storage_failed",
+                "disk_full",
                 "translate_failed",
                 "model_fallback",
                 "gpu_fallback",
@@ -233,6 +236,7 @@ pub fn schema(name: &str) -> Option<Schema> {
             ],
         )],
         "dictation_blocked" => &[("kind", BLOCKED)],
+        "disk_full" => &[("stage", &["start", "mid_take"]), ("free_disk", FREE_DISK)],
         "island_action" => &[("action", ACTIONS), ("source", &["island", "tray"])],
         "recovery_resolved" => &[
             ("kind", RECOVERY),
@@ -516,6 +520,7 @@ mod tests {
             "app_updated",
             "island_state",
             "dictation_blocked",
+            "disk_full",
             "island_action",
             "recovery_resolved",
             "quick_setting_changed",

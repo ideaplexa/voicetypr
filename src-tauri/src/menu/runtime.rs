@@ -71,6 +71,7 @@ fn problem(kind: BlockedKind) -> &'static str {
         BlockedKind::CloudKeyMissing => "Cloud key missing",
         BlockedKind::CloudKeyRejected => "Cloud key rejected",
         BlockedKind::SonioxStorageFull => "Soniox storage full",
+        BlockedKind::DiskFull => "Disk full",
         BlockedKind::MicPermissionDenied => "Microphone permission needed",
         BlockedKind::MicMissing => "Microphone missing",
         BlockedKind::MicBusy => "Microphone busy",

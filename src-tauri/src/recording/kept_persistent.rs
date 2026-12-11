@@ -338,6 +338,10 @@ impl Store {
                         let target = path.with_extension("wav");
                         if durable::recover_interrupted_capture(&wav, &target).is_ok() {
                             wav = target;
+                        } else {
+                            // A full disk has no room for the copy: the old
+                            // process's writer is gone, so repair it in place.
+                            let _ = durable::repair_in_place(&wav);
                         }
                     }
                     // A transient open/read failure is not corrupt metadata.

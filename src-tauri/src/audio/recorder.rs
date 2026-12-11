@@ -801,17 +801,16 @@ impl AudioRecorder {
                     // `SampleWriter16::flush` panics only if fewer than
                     // `samples.len()` samples were written; we write exactly
                     // that many, so it cannot panic here.
-                    {
-                        let mut sample_writer = writer.get_i16_writer(samples.len() as u32);
-                        for &sample in &samples {
-                            sample_writer.write_sample(sample);
-                        }
-                        if let Err(e) = sample_writer.flush() {
-                            write_error = Some(format!("Failed to write audio samples: {}", e));
-                        }
+                    if let Err(error) = write_block(&mut writer, &samples) {
+                        write_error = Some(error);
                     }
 
+                    // Nothing more can be kept: end the take now, not when the
+                    // user stops talking into a file that no longer grows.
                     if write_error.is_some() {
+                        let _ = stop_tx_for_size.send(RecorderCommand::Stop {
+                            post_roll: Duration::ZERO,
+                        });
                         break;
                     }
 
@@ -827,9 +826,7 @@ impl AudioRecorder {
                     let _ = recycle_tx.send(samples);
                 }
 
-                writer
-                    .finalize()
-                    .map_err(|e| format!("WAV finalize failed: {e}"))?;
+                finish_writer(writer, write_error)?;
 
                 let dropped = writer_dropped.load(Ordering::SeqCst);
                 if dropped > 0 {
@@ -840,10 +837,6 @@ impl AudioRecorder {
                     return Err(format!(
                         "Recording integrity failure: dropped {dropped} audio chunks before WAV finalization"
                     ));
-                }
-
-                if let Some(error) = write_error {
-                    return Err(error);
                 }
 
                 Ok(())
@@ -1390,6 +1383,57 @@ fn join_stream_tap_bounded(
     }
 }
 
+/// The prefix of a stop error whose capture ran out of disk space.
+const DISK_FULL: &str = "Recording disk full: ";
+
+fn disk_full(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+    // ENOSPC and EDQUOT; Windows ERROR_HANDLE_DISK_FULL and ERROR_DISK_FULL.
+    matches!(error.kind(), StorageFull | QuotaExceeded)
+        || (cfg!(windows) && matches!(error.raw_os_error(), Some(39 | 112)))
+}
+
+/// One chunk through hound's block writer; see the writer worker.
+fn write_block<W: std::io::Write + std::io::Seek>(
+    writer: &mut hound::WavWriter<W>,
+    samples: &[i16],
+) -> Result<(), String> {
+    let mut sample_writer = writer.get_i16_writer(samples.len() as u32);
+    for &sample in samples {
+        sample_writer.write_sample(sample);
+    }
+    sample_writer.flush().map_err(|e| write_failure(&e))
+}
+
+/// Write the header's sizes. A failed write names the cause better than the
+/// finalize that follows it on the same full disk.
+fn finish_writer<W: std::io::Write + std::io::Seek>(
+    writer: hound::WavWriter<W>,
+    write_error: Option<String>,
+) -> Result<(), String> {
+    let finalized = writer.finalize();
+    if let Some(error) = write_error {
+        return Err(error);
+    }
+    finalized.map_err(|e| match &e {
+        hound::Error::IoError(io) if disk_full(io) => write_failure(&e),
+        _ => format!("WAV finalize failed: {e}"),
+    })
+}
+
+fn write_failure(error: &hound::Error) -> String {
+    match error {
+        hound::Error::IoError(io) if disk_full(io) => format!("{DISK_FULL}{error}"),
+        _ => format!("Failed to write audio samples: {error}"),
+    }
+}
+
+/// The capture stopped because the disk was full: the samples written before
+/// that are on disk, and the take ended there.
+pub(crate) fn stop_error_is_disk_full(error: &str) -> bool {
+    error.starts_with(DISK_FULL)
+}
+
 /// Classifies an error returned by [`AudioRecorder::stop_recording`]. Returns true when the
 /// recording worker did NOT finish, or the WAV writer could not finalize the file, so the
 /// capture must not be transcribed. A worker that finishes with an error (e.g. a CPAL device
@@ -1409,6 +1453,73 @@ pub(crate) fn stop_error_is_integrity_failure(error: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A disk that refuses every write once `full` is set.
+    struct Disk {
+        data: std::io::Cursor<Vec<u8>>,
+        full: std::rc::Rc<std::cell::Cell<bool>>,
+    }
+    impl std::io::Write for Disk {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.full.get() {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+            std::io::Write::write(&mut self.data, buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl std::io::Seek for Disk {
+        fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+            std::io::Seek::seek(&mut self.data, pos)
+        }
+    }
+    fn disk_writer() -> (hound::WavWriter<Disk>, std::rc::Rc<std::cell::Cell<bool>>) {
+        let full = std::rc::Rc::new(std::cell::Cell::new(false));
+        let disk = Disk {
+            data: std::io::Cursor::new(Vec::new()),
+            full: full.clone(),
+        };
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        (hound::WavWriter::new(disk, spec).unwrap(), full)
+    }
+
+    #[test]
+    fn a_full_disk_write_is_a_disk_full_stop_with_audio_on_disk() {
+        let full = std::io::Error::from_raw_os_error(if cfg!(windows) { 112 } else { 28 });
+        let error = write_failure(&hound::Error::IoError(full));
+        assert!(stop_error_is_disk_full(&error));
+        assert!(!stop_error_is_unfinalized(&error));
+        assert!(!stop_error_is_integrity_failure(&error));
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let other = write_failure(&hound::Error::IoError(denied));
+        assert!(other.starts_with("Failed to write audio samples:"));
+        assert!(!stop_error_is_disk_full(&other));
+
+        // The disk fills mid-take: the write fails with the disk-full reason,
+        // and that reason survives the finalize that fails after it.
+        let (mut writer, disk_full) = disk_writer();
+        let chunk = vec![7_i16; 960];
+        assert_eq!(write_block(&mut writer, &chunk), Ok(()));
+        disk_full.set(true);
+        let error = write_block(&mut writer, &chunk).unwrap_err();
+        assert!(stop_error_is_disk_full(&error));
+        assert_eq!(finish_writer(writer, Some(error.clone())), Err(error));
+
+        // A disk that fills between the last write and the header's sizes.
+        let (mut writer, disk_full) = disk_writer();
+        assert_eq!(write_block(&mut writer, &chunk), Ok(()));
+        disk_full.set(true);
+        let error = finish_writer(writer, None).unwrap_err();
+        assert!(stop_error_is_disk_full(&error), "{error}");
+        assert!(!stop_error_is_unfinalized(&error));
+    }
     use std::thread;
 
     #[test]

@@ -8,7 +8,7 @@ export type IslandAction =
   | "open_storage" | "open_mic_settings" | "choose_mic" | "open_accessibility" | "open_agent_note";
 export type BlockedKind =
   | "license_check_failed" | "license_verify_required" | "trial_ended" | "trial_not_started" | "no_engine"
-  | "cloud_key_missing" | "cloud_key_rejected" | "soniox_storage_full"
+  | "cloud_key_missing" | "cloud_key_rejected" | "soniox_storage_full" | "disk_full"
   | "mic_permission_denied" | "mic_missing" | "mic_busy" | "accessibility_off" | "starting_up";
 export interface DictationRecovery {
   generation: number;
@@ -30,6 +30,8 @@ export type CommandSkippedReason = "nothing_to_delete" | "typed_since" | "focus_
 export type SendSkippedReason = "typed_since" | "focus_changed" | "not_watching" | "key_failed" | "terminal" | "unknown_app";
 export type DictationNote = { generation: number; queued_take?: boolean } & (
   | { kind: "mic_dropped"; captured_ms: number }
+  /** captured_ms: null while the kept audio is not readable yet. */
+  | { kind: "disk_full"; captured_ms: number | null }
   | { kind: "mic_silent" | "mic_silent_live" | "translate_failed" | "storage_failed" | "parakeet_preparing" | "agent_note_offer" }
   | { kind: "model_fallback"; engine_short: string; alt_engine_short: string }
   | { kind: "gpu_fallback"; engine_short: string }

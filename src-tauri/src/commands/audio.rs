@@ -5791,6 +5791,7 @@ pub(crate) async fn stop_take(
 
     let capture_metrics;
     let mut mic_dropped = false;
+    let mut disk_full = false;
     let mut stop_unfinalized = false;
     let mut writer_pending = false;
     let mut stop_integrity_failure = false;
@@ -5845,6 +5846,7 @@ pub(crate) async fn stop_take(
             Err(e) => {
                 writer_pending = crate::recording::storage::writer_may_be_running(&e);
                 mic_dropped = e.starts_with("Audio device error:");
+                disk_full = crate::audio::recorder::stop_error_is_disk_full(&e);
                 log::error!("Recorder stop returned error");
                 if crate::audio::recorder::stop_error_is_integrity_failure(&e) {
                     stop_integrity_failure = true;
@@ -5890,6 +5892,44 @@ pub(crate) async fn stop_take(
 
     crate::trigger::engine_host::rebuild_engine_bindings_for_generation(&app, task_generation);
     if !stopped_take_is_current(&app_state, task_generation) {
+        finalizer.settled();
+        return Ok(String::new());
+    }
+
+    let stopped = crate::recording::kept::judge_stopped_capture(
+        capture_files
+            .as_ref()
+            .map(|files| files.audio_path())
+            .as_deref(),
+        disk_full,
+        stop_unfinalized,
+        writer_pending,
+    );
+    stop_unfinalized = stopped.unfinalized;
+    if disk_full {
+        let free = app
+            .path()
+            .app_data_dir()
+            .ok()
+            .and_then(|dir| crate::recording::storage::free_bytes(&dir));
+        crate::recording::storage::report_disk_full("mid_take", free, Some(task_generation));
+    }
+    if let Some(note) = stopped.note.filter(|_| {
+        !delivery_aborted(
+            app_state.is_take_cancelled(task_generation),
+            task_generation,
+        )
+    }) {
+        crate::outcome::present(
+            &app,
+            crate::outcome::Scope::take(task_generation),
+            crate::outcome::Outcome::Note(note),
+        );
+    }
+    if stopped.lost {
+        dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Failed;
+        let _ = app_state.current_recording_path.take(task_generation);
+        start_cleanup::update_state(&app, task_generation, RecordingState::Idle, None);
         finalizer.settled();
         return Ok(String::new());
     }
