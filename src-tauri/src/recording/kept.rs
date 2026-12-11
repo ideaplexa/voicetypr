@@ -687,10 +687,13 @@ pub fn alternative_id(id: &str) -> Option<String> {
 }
 /// A fallback owner is installed before any fallible storage operation or await.
 /// Failed handoffs expire with the same bounded lifetime as ordinary recovery.
-/// A failed take goes to disk only when failed-only saving is on and its kind
-/// counts as a failure; everything else stays a temporary clip.
+/// A failed take with usable audio is kept on disk until the user retries or
+/// deletes it (at most [`persistent::TTL_MS`]) whenever any audio saving is
+/// on. Saving all recordings is no reason to keep it for less: a take that
+/// failed before transcription never reached History. Only with audio saving
+/// off, or a take that heard nothing, is it a temporary clip.
 fn saved_on_disk(save_recordings: bool, save_failed_recordings: bool, kind: RecoveryKind) -> bool {
-    !save_recordings && save_failed_recordings && kind.saved_with_failed_recordings()
+    (save_recordings || save_failed_recordings) && kind.saved_with_failed_recordings()
 }
 
 pub async fn handoff(app: &AppHandle, generation: u64, path: &Path, kind: RecoveryKind) {
@@ -2123,7 +2126,9 @@ mod tests {
         assert!(!saved_on_disk(false, true, RecoveryKind::NoSpeech));
         assert!(!saved_on_disk(false, true, RecoveryKind::MicDroppedEmpty));
         assert!(saved_on_disk(false, true, RecoveryKind::CloudFailed));
-        assert!(!saved_on_disk(true, true, RecoveryKind::CloudFailed));
+        assert!(saved_on_disk(true, true, RecoveryKind::Integrity));
+        assert!(saved_on_disk(true, false, RecoveryKind::CloudFailed));
+        assert!(!saved_on_disk(true, true, RecoveryKind::NoSpeech));
         assert!(!saved_on_disk(false, false, RecoveryKind::CloudFailed));
         let first = clip(dir.path(), RecoveryKind::CloudFailed);
         let path = first.path.clone();

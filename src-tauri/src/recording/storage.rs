@@ -87,6 +87,34 @@ pub(crate) fn start_refusal(free_bytes: Option<u64>) -> Option<crate::outcome::R
         .then_some(crate::outcome::Refusal::DiskFull)
 }
 
+/// Free space as a closed telemetry bucket; never the number itself.
+pub(crate) fn free_disk_bucket(free_bytes: Option<u64>) -> &'static str {
+    match free_bytes {
+        None => "unknown",
+        Some(bytes) if bytes < 16_000_000 => "under_16mb",
+        Some(bytes) if bytes < 32_000_000 => "16_32mb",
+        Some(bytes) if bytes < START_FREE_BYTES => "32_67mb",
+        Some(_) => "over_67mb",
+    }
+}
+
+/// Count a full disk at `stage` ("start" or "mid_take") with the free space
+/// left. Sent from memory: the log writer may be failing on the same disk.
+pub(crate) fn report_disk_full(
+    stage: &'static str,
+    free_bytes: Option<u64>,
+    generation: Option<u64>,
+) {
+    crate::observability::emit(
+        "disk_full",
+        vec![
+            ("stage", stage.into()),
+            ("free_disk", free_disk_bucket(free_bytes).into()),
+        ],
+        generation,
+    );
+}
+
 /// Bytes the current user may still write on the volume holding `dir`.
 #[cfg(unix)]
 pub(crate) fn free_bytes(dir: &Path) -> Option<u64> {

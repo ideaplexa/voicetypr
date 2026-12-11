@@ -23,14 +23,15 @@ impl RecordingRuntime for tauri::Wry {
             .app_data_dir()
             .ok()
             .and_then(|dir| crate::recording::storage::free_bytes(&dir));
-        match crate::recording::storage::start_refusal(free) {
-            Some(refusal) => Err(crate::outcome::fail_now(
-                app,
-                crate::outcome::Outcome::Refused(refusal),
-                "Not enough disk space to record",
-            )),
-            None => Ok(()),
-        }
+        let Some(refusal) = crate::recording::storage::start_refusal(free) else {
+            return Ok(());
+        };
+        crate::recording::storage::report_disk_full("start", free, None);
+        Err(crate::outcome::fail_now(
+            app,
+            crate::outcome::Outcome::Refused(refusal),
+            "Not enough disk space to record",
+        ))
     }
 }
 

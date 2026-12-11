@@ -5868,6 +5868,14 @@ pub(crate) async fn stop_take(
         writer_pending,
     );
     stop_unfinalized = stopped.unfinalized;
+    if disk_full {
+        let free = app
+            .path()
+            .app_data_dir()
+            .ok()
+            .and_then(|dir| crate::recording::storage::free_bytes(&dir));
+        crate::recording::storage::report_disk_full("mid_take", free, Some(task_generation));
+    }
     if let Some(note) = stopped.note.filter(|_| {
         !delivery_aborted(
             app_state.is_take_cancelled(task_generation),

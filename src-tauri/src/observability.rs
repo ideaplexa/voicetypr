@@ -173,6 +173,7 @@ pub const RECOVERY: &[&str] = &[
     "none",
 ];
 pub const SOURCE: &[&str] = &["island", "tray", "app"];
+pub const FREE_DISK: &[&str] = &["under_16mb", "16_32mb", "32_67mb", "over_67mb", "unknown"];
 pub const ENGINE: &[&str] = &["whisper", "parakeet", "cloud", "remote", "none"];
 pub const SETTINGS: &[&str] = &[
     "polish",
@@ -235,6 +236,7 @@ pub fn schema(name: &str) -> Option<Schema> {
             ],
         )],
         "dictation_blocked" => &[("kind", BLOCKED)],
+        "disk_full" => &[("stage", &["start", "mid_take"]), ("free_disk", FREE_DISK)],
         "island_action" => &[("action", ACTIONS), ("source", &["island", "tray"])],
         "recovery_resolved" => &[
             ("kind", RECOVERY),
@@ -518,6 +520,7 @@ mod tests {
             "app_updated",
             "island_state",
             "dictation_blocked",
+            "disk_full",
             "island_action",
             "recovery_resolved",
             "quick_setting_changed",
