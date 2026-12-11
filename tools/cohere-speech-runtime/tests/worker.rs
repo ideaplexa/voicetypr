@@ -158,6 +158,17 @@ fn worker_exits_when_its_stdin_closes() {
     let mut w = Worker::start();
     drop(w.stdin.take());
     assert_eq!(w.wait_exit(Duration::from_secs(2)), Some(0));
+    // Stdin already at EOF: `ready` still goes out before the exit.
+    for _ in 0..20 {
+        let out = Command::new(env!("CARGO_BIN_EXE_cohere-worker"))
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        let ready: Value = serde_json::from_slice(&out.stdout).expect("one ready line");
+        assert_eq!(ready["type"], "ready");
+    }
 }
 
 #[test]

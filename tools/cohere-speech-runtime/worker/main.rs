@@ -120,7 +120,7 @@ fn engine(shared: Arc<Shared>, work: Receiver<Work>) {
         match job {
             Work::Load { id, model, head } => {
                 let start = Instant::now();
-                let loaded = std::panic::catch_unwind(|| {
+                let loaded = std::panic::catch_unwind(|| -> Result<Runtime, Failure> {
                     let mut runtime = Runtime::load(
                         &model,
                         head.as_ref().map(|(w, b)| (w.as_path(), b.as_path())),
@@ -128,7 +128,8 @@ fn engine(shared: Arc<Shared>, work: Receiver<Work>) {
                     runtime.warm()?;
                     Ok(runtime)
                 })
-                .unwrap_or(Err(Failure::LoadFailed));
+                // As in a take: after a panic the runtime's state is unknown.
+                .unwrap_or_else(|_| leave(EXIT_INTERNAL));
                 let value = match &loaded {
                     Ok(r) => json!({
                         "type": "loaded",

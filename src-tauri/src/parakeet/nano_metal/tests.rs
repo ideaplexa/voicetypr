@@ -514,7 +514,7 @@ async fn a_worker_that_stops_reading_is_killed_on_cancel_and_latched() {
     cancel.store(true, Ordering::SeqCst);
     let attempt = task.await.unwrap();
     assert!(
-        start.elapsed() < Duration::from_millis(400),
+        start.elapsed() < Duration::from_millis(800),
         "{:?}",
         start.elapsed()
     );

@@ -65,7 +65,7 @@ skips C++ static destructors so no Metal teardown races it.
 `model_not_loaded`, `busy`, `shutting_down`, `invalid_request`,
 `unsupported_language`, `invalid_audio`, `input_too_large` (frontend
 refusal), `decode_failed`, `decode_limit`. A cancelled take ends with
-`cancelled`, not an error. A panic inside the runtime exits the worker (70).
+`cancelled`, not an error. A panic inside the runtime, during a load or a take, exits the worker (70).
 
 ## Tests
 

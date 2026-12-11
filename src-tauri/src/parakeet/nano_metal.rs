@@ -2,8 +2,9 @@
 //! Metal runtime, run by the `cohere-worker` child, with the Core ML sidecar as
 //! the fallback. Store-owned `labs_own_nano_metal`, no UI. Any failure before
 //! the first token sends that same take to Core ML; a failure after it, or a
-//! cancel, ends the take with a typed error. Rejected files and failed loads
-//! are latched for the session. One numeric log line per pilot take.
+//! cancel, ends the take with a typed error. Rejected files, failed loads and
+//! lost or hung workers are latched for the session. One numeric log line per
+//! pilot take.
 #![cfg_attr(
     not(all(target_os = "macos", target_arch = "aarch64")),
     allow(dead_code)

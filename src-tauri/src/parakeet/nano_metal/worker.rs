@@ -19,6 +19,8 @@ pub(super) const TAKE_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) const CANCEL_ACK: Duration = Duration::from_millis(100);
 const CANCEL_DRAIN: Duration = Duration::from_millis(500);
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(500);
+/// A killed worker is waited for this long; past it the drop reaps it.
+const KILL_WAIT: Duration = Duration::from_secs(1);
 const CANCEL_POLL: Duration = Duration::from_millis(5);
 const MAX_LINE: usize = 1 << 20;
 
@@ -194,7 +196,7 @@ impl Worker {
         let lost = |first_token| Failure::Lost { first_token };
         let deadline = Instant::now() + TAKE_TIMEOUT;
         // A stop while the frame is still going in gives the worker
-        // `CANCEL_ACK` to take the rest before it is killed.
+        // `CANCEL_DRAIN` to take the rest before it is killed.
         let mut give_up = deadline;
         let sent = {
             let send = self.send(request, &frame, deadline);
@@ -203,7 +205,7 @@ impl Worker {
                 match tokio::time::timeout(CANCEL_POLL, &mut send).await {
                     Ok(sent) => break sent.ok(),
                     Err(_) if Instant::now() >= give_up => break None,
-                    Err(_) if stop() => give_up = give_up.min(Instant::now() + CANCEL_ACK),
+                    Err(_) if stop() => give_up = give_up.min(Instant::now() + CANCEL_DRAIN),
                     Err(_) => {}
                 }
             }
@@ -305,7 +307,7 @@ impl Worker {
 
     pub(super) async fn kill(&mut self) {
         let _ = self.child.start_kill();
-        let _ = self.child.wait().await;
+        let _ = timeout(KILL_WAIT, self.child.wait()).await;
     }
 
     /// Asks for `bye` and waits briefly for the exit; kills the child otherwise.
