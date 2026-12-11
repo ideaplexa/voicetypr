@@ -473,7 +473,7 @@ impl Model {
         if self.in_layer_team() {
             check_encoded(&encoded)?;
             let table;
-            let positions = match self.positions.positions(self, encoded.frames) {
+            let positions = match self.positions.positions(self, encoded.frames, cancelled) {
                 Some(projected) => projected,
                 None => {
                     table = layer_team::position_encoding(encoded.frames)?;

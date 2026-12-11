@@ -17,41 +17,66 @@ const MIN_FRAMES: usize = 8;
 pub(in crate::parakeet) struct PositionCache(OnceLock<Option<Vec<Aligned>>>);
 
 impl PositionCache {
+    /// The cached positions for a clip of `frames`, building the cache first if
+    /// needed. A cancelled build leaves the cache empty for the next clip.
     pub(in crate::parakeet) fn positions(
         &self,
         model: &Model,
         frames: usize,
+        cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Option<Positions<'_>> {
         if !(MIN_FRAMES..=CACHED_FRAMES).contains(&frames) {
             return None;
         }
-        let layers = self.0.get_or_init(|| build(model)).as_deref()?;
+        if self.0.get().is_none() {
+            let built = build(model, cancelled).ok()?;
+            let _ = self.0.set(built);
+        }
+        let layers = self.0.get()?.as_deref()?;
         Some(Positions::Projected(Projected { layers, frames }))
     }
 }
 
+struct Cancelled;
+
 #[cfg(target_arch = "x86_64")]
-fn build(model: &Model) -> Option<Vec<Aligned>> {
-    let table = super::position_encoding(CACHED_FRAMES).ok()?;
-    let range = crate::kernels::matmul::affine::shared_extrema(&table).ok()?;
-    if range != (-1.0, 1.0) {
-        return None;
-    }
-    (0..24)
-        .map(|layer| {
-            let projected = super::Team::new(model, layer)
-                .and_then(|team| team.project_positions(&table, range))
-                .ok()?;
-            let mut kept = Aligned::new(projected.len());
-            kept.as_mut().copy_from_slice(&projected);
-            Some(kept)
+fn build(
+    model: &Model,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Option<Vec<Aligned>>, Cancelled> {
+    let Some((table, range)) = super::position_encoding(CACHED_FRAMES)
+        .ok()
+        .and_then(|table| {
+            let range = crate::kernels::matmul::affine::shared_extrema(&table).ok()?;
+            Some((table, range))
         })
-        .collect()
+        .filter(|(_, range)| *range == (-1.0, 1.0))
+    else {
+        return Ok(None);
+    };
+    let mut layers = Vec::with_capacity(24);
+    for layer in 0..24 {
+        if cancelled() {
+            return Err(Cancelled);
+        }
+        let Ok(projected) =
+            super::Team::new(model, layer).and_then(|team| team.project_positions(&table, range))
+        else {
+            return Ok(None);
+        };
+        if projected.len() != table.len() {
+            return Ok(None);
+        }
+        let mut kept = Aligned::new(projected.len());
+        kept.as_mut().copy_from_slice(&projected);
+        layers.push(kept);
+    }
+    Ok(Some(layers))
 }
 
 #[cfg(not(target_arch = "x86_64"))]
-fn build(_: &Model) -> Option<Vec<Aligned>> {
-    None
+fn build(_: &Model, _: &(dyn Fn() -> bool + Sync)) -> Result<Option<Vec<Aligned>>, Cancelled> {
+    Ok(None)
 }
 
 /// The relative positions the encoder layers attend with.
@@ -125,18 +150,25 @@ mod tests {
         }
     }
 
+    fn f32_tensor(rows: usize) -> Tensor {
+        let values = data(rows * WIDTH, 7).iter().map(|v| v * 0.05).collect();
+        Tensor {
+            shape: vec![rows, WIDTH],
+            data: TensorData::F32(Arc::new(matmul::F32Weights::new(values).unwrap())),
+        }
+    }
+
     /// Every layer's `linear_pos`, with layer 17 in U8 or F32 as packs may hold it.
     fn model(workers: u32, layer17_f32: bool) -> Model {
+        model_with(workers, layer17_f32.then(|| f32_tensor(WIDTH)))
+    }
+
+    fn model_with(workers: u32, mut layer17: Option<Tensor>) -> Model {
         let tensors = (0..24)
             .map(|layer| {
-                let tensor = if layer == 17 && layer17_f32 {
-                    let values = data(WIDTH * WIDTH, 7).iter().map(|v| v * 0.05).collect();
-                    Tensor {
-                        shape: vec![WIDTH, WIDTH],
-                        data: TensorData::F32(Arc::new(matmul::F32Weights::new(values).unwrap())),
-                    }
-                } else {
-                    affine(layer)
+                let tensor = match (layer == 17).then(|| layer17.take()).flatten() {
+                    Some(tensor) => tensor,
+                    None => affine(layer),
                 };
                 (
                     format!("encoder.layers.{layer}.self_attn.linear_pos.weight"),
@@ -211,7 +243,7 @@ mod tests {
                         CACHED_FRAMES + 1,
                         403,
                     ] {
-                        let cached = model.positions.positions(&model, frames);
+                        let cached = model.positions.positions(&model, frames, &|| false);
                         assert_eq!(
                             cached.is_some(),
                             (MIN_FRAMES..=CACHED_FRAMES).contains(&frames),
@@ -236,5 +268,23 @@ mod tests {
                 });
             }
         }
+    }
+
+    #[test]
+    fn a_projection_of_another_width_leaves_every_clip_on_its_own_table() {
+        let model = model_with(4, Some(f32_tensor(WIDTH + 16)));
+        model.run(|| assert!(model.positions.positions(&model, 100, &|| false).is_none()));
+    }
+
+    #[test]
+    fn a_cancelled_build_caches_nothing_and_the_next_clip_builds() {
+        let model = model(4, false);
+        model.run(|| {
+            let calls = std::sync::atomic::AtomicUsize::new(0);
+            let late = || calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 5;
+            assert!(model.positions.positions(&model, 100, &late).is_none());
+            assert!(model.positions.0.get().is_none());
+            assert!(model.positions.positions(&model, 100, &|| false).is_some());
+        });
     }
 }
