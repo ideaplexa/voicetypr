@@ -69,6 +69,9 @@ The sidecar communicates via JSON messages on stdin/stdout:
 // next load (macOS may purge it); the sidecar keeps one such entry, for the
 // tagger in use, and sweeps the rest after each load and at launch. Light's
 // footprint on a Mac: ~553 MiB of model files (536 MiB tagger, 17 MiB tokenizer) plus that ~536 MiB entry.
+// A dev build running beside the installed app can share that cache folder (same
+// process name), so each sweeps the other's tagger entry and the next load
+// there recompiles; accepted while Light is a Labs flag.
 // See docs/reports/2026-12-11-local-light-leftovers.
 {"type": "light_tag", "model_path": "/path/to/tagger.mlmodelc", "input_ids": [2, 1000, 1], "idle_seconds": 120}
 ```
