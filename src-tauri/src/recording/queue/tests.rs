@@ -255,21 +255,24 @@ async fn every_way_a_take_ends_takes_it_out_of_the_queue() {
     assert!(!is_alive(kept));
     // Cancel: a row's × aborts the take's tracked task mid-wait.
     let (cancelled, ticket) = stopped_take(&app);
+    let (dropped, aborted) = tokio::sync::oneshot::channel::<()>();
     let task = tokio::spawn(async move {
         let _ticket = ticket;
+        let _dropped = dropped;
         std::future::pending::<()>().await;
     });
     track_task(cancelled, task).unwrap();
     assert!(cancel(app.handle(), cancelled));
     assert!(state.is_take_cancelled(cancelled));
-    let freed = settles_within(async {
-        while is_alive(cancelled) || has_unfinished(&state) {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await;
-    assert!(freed.is_some(), "a cancelled take frees its place");
+    assert!(
+        settles_within(aborted)
+            .await
+            .is_some_and(|sent| sent.is_err()),
+        "the × aborts the take's task"
+    );
+    assert!(!is_alive(cancelled));
     assert_eq!(admission(&state), Admission::Open);
+    assert!(!has_unfinished(&state));
 }
 
 #[tokio::test]
