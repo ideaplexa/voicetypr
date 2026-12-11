@@ -52,6 +52,7 @@ pub(super) fn spawn(
                 if !remote_active {
                     let manager = app.state::<crate::parakeet::ParakeetManager>();
                     manager.warm_for_recording(&app).await;
+                    manager.in_take_rewarm(&app, generation).await;
                 }
             });
         });

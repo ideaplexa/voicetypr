@@ -105,6 +105,8 @@ pub enum ParakeetCommand {
     },
     FinalizeStream {},
     CancelStream {},
+    /// Run one keep-warm between live decodes of the open stream (MOI-1686).
+    StreamWarm {},
     DeleteModel {
         #[serde(skip_serializing_if = "Option::is_none")]
         model_id: Option<String>,
@@ -138,6 +140,7 @@ impl ParakeetCommand {
             Self::AudioChunk { .. } => "audio_chunk",
             Self::FinalizeStream { .. } => "finalize_stream",
             Self::CancelStream { .. } => "cancel_stream",
+            Self::StreamWarm { .. } => "stream_warm",
             Self::DeleteModel { .. } => "delete_model",
             Self::Shutdown { .. } => "shutdown",
         }
@@ -163,6 +166,7 @@ impl ParakeetCommand {
             | Self::AudioChunk { .. }
             | Self::FinalizeStream { .. }
             | Self::CancelStream { .. }
+            | Self::StreamWarm { .. }
             | Self::DeleteModel { .. }
             | Self::UnloadModel { .. } => SHORT_REQUEST_TIMEOUT_SECS,
         }
@@ -331,6 +335,13 @@ pub enum ParakeetResponse {
     StreamFinal { text: String },
     #[serde(rename_all = "camelCase")]
     StreamCancelled {},
+    /// Reply to `stream_warm`: `ran` is false when the stream had stopped
+    /// taking input before the warm could start.
+    StreamWarmed {
+        ran: bool,
+        #[serde(default)]
+        ms: u64,
+    },
     #[serde(rename_all = "camelCase")]
     Diarization {
         #[serde(default)]

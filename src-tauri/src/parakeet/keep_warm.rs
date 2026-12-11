@@ -17,6 +17,10 @@ use tokio::time::Instant;
 
 /// Idle time after which the heartbeat runs one dummy inference.
 pub(crate) const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(180);
+/// A take still recording this long gets its first in-take re-warm …
+pub(crate) const IN_TAKE_FIRST: Duration = Duration::from_secs(10);
+/// … and another this long after each one ends, until the stop.
+pub(crate) const IN_TAKE_EVERY: Duration = Duration::from_secs(15);
 /// A recording starts a warm when the engine has been idle at least this long.
 pub(crate) const START_WARM_AFTER: Duration = Duration::from_secs(30);
 const CANCEL_POLL: Duration = Duration::from_millis(100);
@@ -36,12 +40,15 @@ pub(crate) enum WarmRun {
     Busy,
     /// No child, or the child holds no model.
     NoModel,
+    /// The take stopped before the warm could start; nothing ran.
+    Closed,
     Failed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WarmCause {
     RecordingStart,
+    InTake,
     Heartbeat,
 }
 
@@ -49,12 +56,21 @@ impl WarmCause {
     fn as_str(self) -> &'static str {
         match self {
             Self::RecordingStart => "recording_start",
+            Self::InTake => "in_take",
             Self::Heartbeat => "heartbeat",
         }
     }
 }
 
 pub(crate) type WarmFuture<'a> = Pin<Box<dyn Future<Output = WarmRun> + Send + 'a>>;
+
+/// The engine of one take while it records.
+pub(crate) trait InTakeTarget: Send + Sync {
+    /// Still recording: no stop requested, stream still taking audio.
+    fn open(&self) -> bool;
+    /// One dummy inference, serialised with the take's own engine work.
+    fn warm(&self) -> WarmFuture<'_>;
+}
 
 pub(crate) trait WarmTarget: Send + Sync {
     /// Dictation uses this engine; a model left loaded after a switch is not warmed.
@@ -137,8 +153,39 @@ impl KeepWarm {
     }
 
     pub(crate) async fn warm(&self, target: &dyn WarmTarget, cause: WarmCause) -> WarmRun {
+        self.warm_if(cause, &|| true, || target.warm()).await
+    }
+
+    /// Re-warms every `IN_TAKE_EVERY` once a take has recorded `IN_TAKE_FIRST`,
+    /// so a program dropped mid-take recompiles while the user still speaks.
+    /// Returns at the first tick after the stop; never starts a warm after it.
+    pub(crate) async fn in_take(&self, target: &dyn InTakeTarget) {
+        tokio::time::sleep(IN_TAKE_FIRST).await;
+        loop {
+            if self
+                .warm_if(WarmCause::InTake, &|| target.open(), || target.warm())
+                .await
+                == WarmRun::Closed
+            {
+                return;
+            }
+            tokio::time::sleep(IN_TAKE_EVERY).await;
+        }
+    }
+
+    /// `open` is asked under the state lock right before the warm is marked
+    /// running, so a stop observed first means no warm starts at all.
+    async fn warm_if<'a>(
+        &self,
+        cause: WarmCause,
+        open: &(dyn Fn() -> bool + Sync),
+        run: impl FnOnce() -> WarmFuture<'a> + Send,
+    ) -> WarmRun {
         {
             let mut state = self.lock();
+            if !open() {
+                return WarmRun::Closed;
+            }
             if !state.loaded {
                 return WarmRun::NoModel;
             }
@@ -148,13 +195,13 @@ impl KeepWarm {
             state.warming = true;
         }
         let guard = WarmingGuard(self);
-        let run = target.warm().await;
+        let run = run().await;
         {
             let mut state = self.lock();
             match run {
                 WarmRun::Warmed { .. } | WarmRun::Failed => state.last_use = Some(Instant::now()),
                 WarmRun::NoModel => state.loaded = false,
-                WarmRun::Busy => {}
+                WarmRun::Busy | WarmRun::Closed => {}
             }
         }
         drop(guard);

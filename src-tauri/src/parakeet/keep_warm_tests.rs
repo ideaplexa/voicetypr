@@ -265,6 +265,158 @@ async fn heartbeat_parks_after_a_switch_to_another_engine() {
     heartbeat.abort();
 }
 
+/// One take's engine while it records. Like the sidecar's decode-ahead drain,
+/// live decodes and warms share one serial queue.
+struct Take {
+    open: AtomicBool,
+    queue: tokio::sync::Mutex<()>,
+    spans: Mutex<Vec<(&'static str, Instant, Instant)>>,
+    start: Instant,
+}
+
+impl Take {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            open: AtomicBool::new(true),
+            queue: tokio::sync::Mutex::new(()),
+            spans: Mutex::new(Vec::new()),
+            start: Instant::now(),
+        })
+    }
+
+    async fn run(&self, kind: &'static str, cost: Duration) {
+        let _queue = self.queue.lock().await;
+        let start = Instant::now();
+        tokio::time::sleep(cost).await;
+        self.spans
+            .lock()
+            .unwrap()
+            .push((kind, start, Instant::now()));
+    }
+
+    fn warm_starts(&self) -> Vec<Duration> {
+        self.spans
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(kind, ..)| *kind == "warm")
+            .map(|(_, start, _)| *start - self.start)
+            .collect()
+    }
+}
+
+const WARM: Duration = Duration::from_millis(122);
+
+impl InTakeTarget for Take {
+    fn open(&self) -> bool {
+        self.open.load(Ordering::SeqCst)
+    }
+
+    fn warm(&self) -> WarmFuture<'_> {
+        Box::pin(async move {
+            self.run("warm", WARM).await;
+            WarmRun::Warmed { ms: ms(WARM) }
+        })
+    }
+}
+
+fn spawn_in_take(keep: &Arc<KeepWarm>, take: &Arc<Take>) -> tokio::task::JoinHandle<()> {
+    let (keep, take) = (keep.clone(), take.clone());
+    tokio::spawn(async move { keep.in_take(&*take).await })
+}
+
+#[tokio::test(start_paused = true)]
+async fn in_take_rewarm_runs_only_while_recording_and_past_threshold() {
+    let keep = Arc::new(KeepWarm::default());
+    keep.model_loaded();
+    let take = Take::new();
+    let rewarm = spawn_in_take(&keep, &take);
+
+    tokio::time::sleep(IN_TAKE_FIRST - Duration::from_millis(100)).await;
+    assert!(take.warm_starts().is_empty(), "warmed before the threshold");
+
+    tokio::time::sleep(IN_TAKE_EVERY * 2).await;
+    assert_eq!(
+        take.warm_starts(),
+        vec![IN_TAKE_FIRST, IN_TAKE_FIRST + WARM + IN_TAKE_EVERY]
+    );
+
+    take.open.store(false, Ordering::SeqCst);
+    tokio::time::sleep(IN_TAKE_EVERY).await;
+    assert!(rewarm.is_finished(), "kept running after the stop");
+    assert_eq!(take.warm_starts().len(), 2);
+
+    // A take shorter than the threshold never re-warms.
+    let short = Take::new();
+    let rewarm = spawn_in_take(&keep, &short);
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    short.open.store(false, Ordering::SeqCst);
+    rewarm.await.unwrap();
+    assert!(short.warm_starts().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_never_waits_for_an_unstarted_warm() {
+    let keep = Arc::new(KeepWarm::default());
+    keep.model_loaded();
+    let take = Take::new();
+    let rewarm = spawn_in_take(&keep, &take);
+
+    // Stop just before a re-warm is due: none starts, and the final does not wait.
+    tokio::time::sleep(IN_TAKE_FIRST - Duration::from_millis(1)).await;
+    take.open.store(false, Ordering::SeqCst);
+    assert_eq!(keep.wait_for_warm(None).await, Duration::ZERO);
+    rewarm.await.unwrap();
+    assert!(take.warm_starts().is_empty());
+
+    // Stop while one runs: the final waits for exactly its remainder and the
+    // take reports it apart from inference.
+    let take = Take::new();
+    let rewarm = spawn_in_take(&keep, &take);
+    tokio::time::sleep(IN_TAKE_FIRST + Duration::from_millis(22)).await;
+    take.open.store(false, Ordering::SeqCst);
+    assert_eq!(keep.wait_for_warm(None).await, Duration::from_millis(100));
+    rewarm.await.unwrap();
+    assert_eq!(take.warm_starts(), vec![IN_TAKE_FIRST]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn in_take_rewarm_is_serialised_with_preview_decodes() {
+    let keep = Arc::new(KeepWarm::default());
+    keep.model_loaded();
+    let take = Take::new();
+    let rewarm = spawn_in_take(&keep, &take);
+    // Live preview: a decode every 0.5 s on the same queue for 40 s.
+    let preview = {
+        let take = take.clone();
+        tokio::spawn(async move {
+            while take.open.load(Ordering::SeqCst) {
+                take.run("decode", Duration::from_millis(80)).await;
+                tokio::time::sleep(Duration::from_millis(420)).await;
+            }
+        })
+    };
+    tokio::time::sleep(Duration::from_secs(40)).await;
+    take.open.store(false, Ordering::SeqCst);
+    preview.await.unwrap();
+    rewarm.await.unwrap();
+
+    let mut spans = take.spans.lock().unwrap().clone();
+    spans.sort_by_key(|(_, start, _)| *start);
+    assert_eq!(spans.iter().filter(|(kind, ..)| *kind == "warm").count(), 2);
+    for pair in spans.windows(2) {
+        assert!(pair[0].2 <= pair[1].1, "{pair:?} overlap");
+    }
+    // Each warm holds back the next partial by at most its own length.
+    let decodes: Vec<_> = spans
+        .iter()
+        .filter(|(kind, ..)| *kind == "decode")
+        .collect();
+    for pair in decodes.windows(2) {
+        assert!(pair[1].1 - pair[0].1 <= Duration::from_millis(500) + WARM);
+    }
+}
+
 #[test]
 fn reload_is_logged_separately() {
     // The founder's 14:58 take: 18.36 s of audio, 15457 ms with no warm.

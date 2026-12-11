@@ -272,6 +272,12 @@ struct StreamCancelledResponse: Encodable {
     let type: String = "stream_cancelled"
 }
 
+struct StreamWarmedResponse: Encodable {
+    let type: String = "stream_warmed"
+    let ran: Bool
+    let ms: Int
+}
+
 struct EouModelStatusResponse: Encodable {
     let type: String = "eou_model_status"
     let chunkMs: Int
@@ -625,6 +631,8 @@ final class ActiveStreamSession {
     var latestPartial = ""
     var decodeAheadDrainTask: Task<Void, Never>?
     var decodeAheadNoMoreInput = false
+    /// In-take re-warms asked for and not yet started (MOI-1686).
+    var decodeAheadRewarmsPending = 0
     var finalizationTask: Task<Void, Never>?
     var finalizationCancelled = false
 
@@ -648,15 +656,46 @@ final class ActiveStreamSession {
         ensureDecodeAheadDrain(decodeSession: decodeSession)
     }
 
+    /// A re-warm runs in the drain between live decodes, never beside one, and
+    /// never once the stream stopped taking input. Every request gets exactly
+    /// one `stream_warmed` reply before the stream's final.
+    func requestDecodeAheadRewarm(_ decodeSession: DecodeAheadAsrSession) {
+        guard !decodeAheadNoMoreInput else {
+            ParakeetSidecar.sendResponse(StreamWarmedResponse(ran: false, ms: 0), encoder: encoder)
+            return
+        }
+        decodeAheadRewarmsPending += 1
+        ensureDecodeAheadDrain(decodeSession: decodeSession)
+    }
+
+    private func dropPendingDecodeAheadRewarms() {
+        while decodeAheadRewarmsPending > 0 {
+            decodeAheadRewarmsPending -= 1
+            ParakeetSidecar.sendResponse(StreamWarmedResponse(ran: false, ms: 0), encoder: encoder)
+        }
+    }
+
     private func ensureDecodeAheadDrain(decodeSession: DecodeAheadAsrSession) {
         guard !decodeAheadNoMoreInput, decodeAheadDrainTask == nil else { return }
         decodeAheadDrainTask = Task { @MainActor in
             await decodeSession.warmIfRequested()
             while !Task.isCancelled && !self.decodeAheadNoMoreInput {
+                if self.decodeAheadRewarmsPending > 0 {
+                    self.decodeAheadRewarmsPending -= 1
+                    let ms = await decodeSession.runWarm()
+                    ParakeetSidecar.sendResponse(
+                        StreamWarmedResponse(ran: ms != nil, ms: ms ?? 0), encoder: self.encoder
+                    )
+                    continue
+                }
                 guard await decodeSession.runLiveDecodeIfNeeded() else { break }
             }
             self.decodeAheadDrainTask = nil
-            if !self.decodeAheadNoMoreInput, await decodeSession.needsLiveDecode() {
+            if self.decodeAheadNoMoreInput || Task.isCancelled {
+                self.dropPendingDecodeAheadRewarms()
+            } else if self.decodeAheadRewarmsPending > 0, !self.decodeAheadNoMoreInput {
+                self.ensureDecodeAheadDrain(decodeSession: decodeSession)
+            } else if !self.decodeAheadNoMoreInput, await decodeSession.needsLiveDecode() {
                 self.ensureDecodeAheadDrain(decodeSession: decodeSession)
             }
         }
@@ -664,6 +703,7 @@ final class ActiveStreamSession {
 
     func finalizeDecodeAhead(_ decodeSession: DecodeAheadAsrSession) async -> String {
         decodeAheadNoMoreInput = true
+        dropPendingDecodeAheadRewarms()
         if let drain = decodeAheadDrainTask {
             await drain.value
         }
@@ -675,6 +715,7 @@ final class ActiveStreamSession {
     func cancelDecodeAheadImmediately(_ decodeSession: DecodeAheadAsrSession) async {
         decodeAheadDrainTask?.cancel()
         decodeAheadNoMoreInput = true
+        dropPendingDecodeAheadRewarms()
         decodeAheadDrainTask = nil
         await decodeSession.cancel()
     }
@@ -1182,14 +1223,23 @@ actor DecodeAheadAsrSession {
     /// One keep-warm pass before the first live decode after an idle gap, so a
     /// reloaded program recompiles while the user speaks, not after the stop.
     func warmIfRequested() async {
-        guard warmFirst, let manager else { return }
+        guard warmFirst else { return }
         warmFirst = false
+        _ = await runWarm()
+    }
+
+    /// One keep-warm on the shared manager; its ms, or nil when it failed.
+    func runWarm() async -> Int? {
+        guard let manager else { return nil }
         let start = Date()
         do {
             try await ParakeetSidecar.warmTdt(manager)
-            log("✅ decode_ahead: warm in \(Int(Date().timeIntervalSince(start) * 1000))ms")
+            let ms = Int(Date().timeIntervalSince(start) * 1000)
+            log("✅ decode_ahead: warm in \(ms)ms")
+            return ms
         } catch {
             log("⚠️ decode_ahead: warm failed: \((error as NSError).domain) code: \((error as NSError).code)")
+            return nil
         }
     }
 
@@ -1966,6 +2016,13 @@ struct ParakeetSidecar {
 
                 case "cancel_stream":
                     await cancelStream(encoder: encoder)
+
+                case "stream_warm":
+                    if let session = activeStreamSession, case .decodeAhead(let decodeSession) = session.engine {
+                        session.requestDecodeAheadRewarm(decodeSession)
+                    } else {
+                        sendResponse(StreamWarmedResponse(ran: false, ms: 0), encoder: encoder)
+                    }
 
                 case "status":
                     sendResponse(

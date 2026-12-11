@@ -403,7 +403,10 @@ impl ParakeetManager {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         let warm = false;
 
-        self.client
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+        let app_for_rewarm = app.clone();
+        let stream = self
+            .client
             .open_stream(
                 ParakeetStreamOpenRequest {
                     app,
@@ -420,7 +423,12 @@ impl ParakeetManager {
                 partial_callback,
             )
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+        if matches!(engine, ParakeetStreamEngine::DecodeAhead) {
+            self.spawn_stream_rewarm(&app_for_rewarm, stream.warmer());
+        }
+        Ok(stream)
     }
 
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
