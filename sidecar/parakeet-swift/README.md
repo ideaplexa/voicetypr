@@ -61,6 +61,19 @@ The sidecar communicates via JSON messages on stdin/stdout:
 
 // Shutdown sidecar
 {"type": "shutdown"}
+
+// Local Light: per-token tagger probabilities from a compiled Core ML model,
+// loaded on first use and dropped after idle_seconds. model_path must name a
+// tagger.mlmodelc. Core ML compiles it once into a ~536 MiB CPU program under
+// ~/Library/Caches/<process>/com.apple.e5rt.e5bundlecache and reuses it on the
+// next load (macOS may purge it); the sidecar keeps one such entry, for the
+// tagger in use, and sweeps the rest after each load and at launch. Light's
+// footprint on a Mac: ~553 MiB of model files (536 MiB tagger, 17 MiB tokenizer) plus that ~536 MiB entry.
+// A dev build running beside the installed app can share that cache folder (same
+// process name), so each sweeps the other's tagger entry and the next load
+// there recompiles; accepted while Light is a Labs flag.
+// See docs/reports/2026-12-11-local-light-leftovers.
+{"type": "light_tag", "model_path": "/path/to/tagger.mlmodelc", "input_ids": [2, 1000, 1], "idle_seconds": 120}
 ```
 
 #### Responses (Swift → Rust)
@@ -77,6 +90,14 @@ The sidecar communicates via JSON messages on stdin/stdout:
   "language": "en",
   "duration": 5.2
 }
+
+// Local Light response: row-major [tokens, 7] punctuation and [tokens, 4]
+// case probabilities, little-endian f32, base64
+{"type": "light_probs", "tokens": 3, "punct_b64": "...", "case_b64": "..."}
+
+// Local Light while the model loads in the background (it never blocks other
+// commands); the take keeps its text and a later request gets probabilities
+{"type": "light_warming"}
 
 // Error response
 {

@@ -247,7 +247,7 @@ describe("ModelsSection per-model options", () => {
   it("saves the paragraph and filler switches", async () => {
     renderSection();
     await userEvent.click(await screen.findByRole("switch", { name: "Remove filler words" }));
-    expect(mocks.updateSettings).toHaveBeenCalledWith({ transcript_remove_fillers: true });
+    expect(mocks.updateSettings).toHaveBeenCalledWith({ transcript_remove_fillers: false });
     await userEvent.click(screen.getByRole("switch", { name: "Paragraphs at long pauses" }));
     expect(mocks.updateSettings).toHaveBeenCalledWith({ transcript_paragraphs: false });
   });

@@ -58,7 +58,7 @@ fn verified_library(
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-pub(super) fn initialize() -> Result<(), &'static str> {
+pub(crate) fn initialize() -> Result<(), &'static str> {
     // Retain beta.8's conservative Parakeet CPU policy, independently of ggml VAD.
     crate::onnx_runtime::require_cpu()?;
     static INITIALIZED: std::sync::OnceLock<Result<(), &'static str>> = std::sync::OnceLock::new();

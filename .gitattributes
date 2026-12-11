@@ -3,4 +3,5 @@ src-tauri/models/onnxruntime/LICENSE -text -diff
 src-tauri/models/onnxruntime/ThirdPartyNotices.txt -text -diff
 # Preserve the manifest's exact Local Polish prompt, licence and notice bytes.
 src-tauri/models/local-polish/* -text -diff
+src-tauri/models/local-light/* -text -diff
 *.cmake text eol=lf
