@@ -105,6 +105,9 @@ export function record({ row, index, result, reference, expect, rules, platform,
   const fails = [];
   if (take.ended !== expect) fails.push({ rule: "ended", value: take.ended, expected: expect });
   if (expect === "cancelled" && text != null) fails.push({ rule: "cancelled-take-returned-text" });
+  if (requested && result.engine && (result.engine !== requested.engine || result.model !== requested.model)) {
+    fails.push({ rule: "engine", value: `${result.engine}:${result.model}`, expected: `${requested.engine}:${requested.model}` });
+  }
   if (expect === "text") fails.push(...evaluate(take, rules, platform));
   return { ...take, ok: fails.length === 0, fails };
 }

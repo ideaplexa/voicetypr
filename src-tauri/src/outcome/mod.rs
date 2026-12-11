@@ -263,12 +263,18 @@ pub(crate) fn show_queue<R: tauri::Runtime>(
 }
 
 /// Present an outcome for the take the app is on now.
+/// While a headless take is current, an outcome from anything but its own start
+/// (the user's hotkey refused, say) is the app's, and the user sees it.
 pub fn present_now<R: tauri::Runtime>(app: &AppHandle<R>, outcome: Outcome) {
-    present(
-        app,
-        Scope::Take(crate::commands::audio::current_take()),
-        outcome,
-    );
+    let take = crate::commands::audio::current_take();
+    let scope = if !crate::recording::headless::starting()
+        && crate::recording::headless::is(take.generation())
+    {
+        Scope::Session
+    } else {
+        Scope::Take(take)
+    };
+    present(app, scope, outcome);
 }
 
 /// A failure the user has already been shown. Only [`fail`] makes one, so a

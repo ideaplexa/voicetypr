@@ -1320,6 +1320,9 @@ pub(crate) fn older_unfinished(state: &AppState) -> bool {
 /// A take may hide the pill only when it is the newest take and no other take
 /// is still finishing: an older take never hides the pill a newer take shows.
 pub(crate) fn owns_pill(generation: u64) -> bool {
+    if crate::recording::headless::is(generation) {
+        return false;
+    }
     let queue = queue();
     newest(generation)
         && !queue
@@ -1336,7 +1339,8 @@ pub(crate) fn publish<R: RecordingRuntime>(app: &AppHandle<R>) {
     // Snapshot and send under one lock, so an older snapshot never lands last.
     static PUBLISH: Mutex<()> = Mutex::new(());
     let _order = PUBLISH.lock().unwrap_or_else(|e| e.into_inner());
-    let rows = queue().rows(state.take_owner);
+    let mut rows = queue().rows(state.take_owner);
+    rows.retain(|row| !crate::recording::headless::is(row.generation));
     crate::outcome::show_queue(app, &rows);
 }
 

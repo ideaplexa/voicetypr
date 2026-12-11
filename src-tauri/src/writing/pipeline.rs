@@ -257,6 +257,10 @@ pub(crate) fn take_app(
     take: TakeId,
     in_front: impl FnOnce() -> Option<ContextHint>,
 ) -> Option<ContextHint> {
+    // A headless take (`dictate take`) is for no app and never reads the front one.
+    if crate::recording::headless::is(take.generation()) {
+        return None;
+    }
     crate::recording::queue::hint(take.generation())
         .or_else(|| crate::insertion::return_to_field::unless_returning(in_front).flatten())
 }

@@ -115,6 +115,12 @@ pub(crate) fn run_take(
         body.extend_from_slice(&sample.to_le_bytes());
     }
     let audio = std::time::Duration::from_millis(samples.len() as u64 * 1000 / rate);
+    let max_ms = super::take::MAX_TAKE.as_millis() as u64;
+    if args.tail_ms > max_ms || args.cancel_after_ms.is_some_and(|ms| ms > max_ms) {
+        return fail(format!(
+            "--tail-ms and --cancel-after-ms are at most {max_ms}."
+        ));
+    }
     let timeout = REPLY_TIMEOUT
         + audio
         + std::time::Duration::from_millis(args.tail_ms)
@@ -123,8 +129,12 @@ pub(crate) fn run_take(
     let outcome = take_request(&body, timeout, forward);
     match outcome {
         TakeOutcome::Result(result) => {
-            let ok = result["ended"] == "text"
-                || (args.cancel_after_ms.is_some() && result["ended"] == "cancelled");
+            let expected = if args.cancel_after_ms.is_some() {
+                "cancelled"
+            } else {
+                "text"
+            };
+            let ok = result["ended"] == expected;
             if args.json {
                 println!("{result}");
             } else if let Some(text) = result["text"].as_str() {
@@ -187,6 +197,13 @@ pub(crate) fn take_request(
     ) else {
         return TakeOutcome::Reply(Reply::NoAnswer);
     };
+    // The app refuses before it reads any samples, or asks for them.
+    let Some(go) = lines.next(deadline) else {
+        return TakeOutcome::Reply(Reply::NoAnswer);
+    };
+    if go != super::take::send_line(&token) {
+        return TakeOutcome::Reply(parse_reply_line(&go, &token).unwrap_or(Reply::NoAnswer));
+    }
     if lines
         .stream
         .write_all(body)

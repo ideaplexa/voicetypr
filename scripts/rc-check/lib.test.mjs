@@ -84,3 +84,9 @@ test("a cold first take skips the latency bounds but not the transcript check", 
   assert.deepEqual(wrong.fails.map((f) => f.rule), ["wer"]);
   assert.equal(record({ row: "single", index: 1, result: loading, reference, expect: "text", rules, platform: "darwin-arm64" }).ok, false);
 });
+
+test("a take that ran on another engine than requested fails", () => {
+  const line = record({ row: "single", index: 0, result: result({ engine: "soniox", model: "stt-rt" }), reference, expect: "text", rules, platform: "darwin-arm64", requested: { engine: "parakeet", model: "parakeet-tdt-0.6b-v2" } });
+  assert.deepEqual(line.fails.map((f) => f.rule), ["engine"]);
+  assert.equal(record({ row: "single", index: 0, result: result(), reference, expect: "text", rules, platform: "darwin-arm64", requested: { engine: "parakeet", model: "parakeet-tdt-0.6b-v2" } }).ok, true);
+});

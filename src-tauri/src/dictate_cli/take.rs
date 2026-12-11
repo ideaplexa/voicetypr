@@ -10,9 +10,10 @@ use crate::commands::audio::RecorderState;
 use crate::recording::{headless, start_source::StartSource};
 use crate::{AppState, RecordingState};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 
 /// The longest take the app accepts.
@@ -23,6 +24,10 @@ const RECEIVE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_HEADER_BYTES: u64 = 4096;
 const POLL: Duration = Duration::from_millis(10);
 pub(crate) const TAKE: &str = "take";
+/// The app's go-ahead for the samples; anything else on that line is a refusal.
+pub(crate) const SEND: &str = "send";
+/// One take is received or run at a time.
+static BUSY: AtomicBool = AtomicBool::new(false);
 
 /// The line the command line sends after the app accepted, then
 /// `samples` little-endian f32 mono samples at [`FEED_RATE`].
@@ -38,7 +43,12 @@ pub(crate) struct TakeRequest {
 
 impl TakeRequest {
     fn admissible(&self) -> bool {
-        self.samples > 0 && self.samples <= MAX_TAKE.as_secs() * u64::from(FEED_RATE)
+        let max_ms = MAX_TAKE.as_millis() as u64;
+        self.samples > 0
+            && self.samples <= MAX_TAKE.as_secs() * u64::from(FEED_RATE)
+            && self.tail_ms <= max_ms
+            && self.cancel_after_ms.is_none_or(|ms| ms <= max_ms)
+            && self.stall_ms.is_none_or(|ms| ms <= max_ms)
     }
 }
 
@@ -60,8 +70,36 @@ pub(crate) fn take_line(token: &str, result: &serde_json::Value) -> String {
     format!("{token} {TAKE} {result}\n")
 }
 
-/// Serve one take on the connection the command line is waiting on.
+pub(crate) fn send_line(token: &str) -> String {
+    format!("{token} {SEND}\n")
+}
+
+struct Busy;
+
+impl Busy {
+    fn claim() -> Option<Self> {
+        (!BUSY.swap(true, Ordering::AcqRel)).then_some(Self)
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        BUSY.store(false, Ordering::Release);
+    }
+}
+
+/// Serve one take on the connection the command line is waiting on. A refusal
+/// is answered before the samples are asked for.
 pub(super) async fn serve(app: &AppHandle, stream: &mut TcpStream, token: &str) -> String {
+    let Some(_busy) = Busy::claim() else {
+        return reply_line(token, Reply::StillFinishing);
+    };
+    if let Err(reply) = admit(app) {
+        return reply_line(token, reply);
+    }
+    if stream.write_all(send_line(token).as_bytes()).await.is_err() {
+        return reply_line(token, Reply::Failed);
+    }
     let (request, samples) = match receive(stream).await {
         Some(received) => received,
         None => return reply_line(token, Reply::Failed),
@@ -70,6 +108,24 @@ pub(super) async fn serve(app: &AppHandle, stream: &mut TcpStream, token: &str) 
         Ok(result) => take_line(token, &result),
         Err(reply) => reply_line(token, reply),
     }
+}
+
+/// The app is idle with nothing still finishing.
+fn admit(app: &AppHandle) -> Result<(), Reply> {
+    let state = app.state::<AppState>();
+    match state.get_current_state() {
+        RecordingState::Idle | RecordingState::Error => {}
+        RecordingState::Starting | RecordingState::Recording => {
+            return Err(Reply::AlreadyRecording)
+        }
+        RecordingState::Stopping | RecordingState::Transcribing => {
+            return Err(Reply::StillFinishing)
+        }
+    }
+    if crate::recording::queue::unfinished_takes(&state) > 0 {
+        return Err(Reply::StillFinishing);
+    }
+    Ok(())
 }
 
 async fn receive(stream: &mut TcpStream) -> Option<(TakeRequest, Vec<f32>)> {
@@ -90,6 +146,7 @@ async fn receive(stream: &mut TcpStream) -> Option<(TakeRequest, Vec<f32>)> {
         let samples = bytes
             .chunks_exact(4)
             .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .map(|sample| if sample.is_finite() { sample } else { 0.0 })
             .collect();
         Some((request, samples))
     };
@@ -105,20 +162,9 @@ async fn run(
     samples: Vec<f32>,
 ) -> Result<serde_json::Value, Reply> {
     let state = app.state::<AppState>();
-    match state.get_current_state() {
-        RecordingState::Idle | RecordingState::Error => {}
-        RecordingState::Starting | RecordingState::Recording => {
-            return Err(Reply::AlreadyRecording)
-        }
-        RecordingState::Stopping | RecordingState::Transcribing => {
-            return Err(Reply::StillFinishing)
-        }
-    }
-    if crate::recording::queue::unfinished_takes(&state) > 0 {
-        return Err(Reply::StillFinishing);
-    }
+    admit(app)?;
     let feed = FileFeed::new(samples);
-    let Some(mut settled) = headless::arm(headless::Spec {
+    let Some(mut armed) = headless::arm(headless::Spec {
         feed: feed.clone(),
         engine: request.engine.clone(),
         model: request.model.clone(),
@@ -134,38 +180,46 @@ async fn run(
             Some(StartSource::FileTake),
         )))
         .await;
-    let generation = crate::commands::audio::current_recording_generation();
-    if !matches!(started, Ok(true)) || !headless::is(generation) {
-        headless::disarm();
-        if headless::is(generation) {
-            // Published, then the start gave up: let the take settle as it does.
-            wait_settled(
-                app,
-                generation,
-                &mut settled,
-                Instant::now() + SETTLE_TIMEOUT,
-            )
-            .await;
-            let report = headless::finish(generation).unwrap_or_default();
-            log::info!("dictate CLI: take {generation} did not start");
-            return Ok(result(Ended::NoText, generation, report, wall));
-        }
+    headless::disarm();
+    let Some(generation) = armed.generation() else {
         let performed = started
             .map(|started| super::app::start_performed(started, state.get_current_state()))
             .map_err(|_| super::app::Failed::Start);
         return Err(super::app::reply_for(performed, &shown));
+    };
+    if !matches!(started, Ok(true)) {
+        // Published, then the start gave up: let the take settle as it does.
+        wait_settled(
+            app,
+            generation,
+            &mut armed.settled,
+            Instant::now() + SETTLE_TIMEOUT,
+        )
+        .await;
+        let report = headless::release(generation)
+            .map(|(report, _)| report)
+            .unwrap_or_default();
+        log::info!("dictate CLI: take {generation} did not start");
+        return Ok(result(Ended::NoText, generation, report, wall));
     }
-    headless::stage(generation, "start_ms", wall.elapsed().as_millis() as u64);
+    let recording_started = Instant::now();
+    headless::stage(
+        generation,
+        "start_ms",
+        recording_started.duration_since(wall).as_millis() as u64,
+    );
 
     let cancel_at = request
         .cancel_after_ms
-        .map(|ms| wall + Duration::from_millis(ms));
+        .map(|ms| recording_started + Duration::from_millis(ms));
     let tail = Duration::from_millis(request.tail_ms);
+    let current = || {
+        state.get_current_state() == RecordingState::Recording
+            && !crate::commands::audio::recording_generation_is_stale(generation)
+    };
     let mut played_at = None;
     let cancelled = loop {
-        if state.get_current_state() != RecordingState::Recording
-            || crate::commands::audio::recording_generation_is_stale(generation)
-        {
+        if !current() {
             // Stopped elsewhere: a shortcut, Escape, or the long-silence stop.
             break false;
         }
@@ -182,8 +236,8 @@ async fn run(
     };
     let stop_requested = Instant::now();
     if cancelled {
-        let _ = crate::commands::audio::cancel_recording(app.clone()).await;
-    } else if state.get_current_state() == RecordingState::Recording {
+        cancel_if_current(app, generation).await;
+    } else if current() {
         let _ = crate::commands::audio::stop_recording_with_mode(
             app.clone(),
             app.state::<RecorderState>(),
@@ -195,28 +249,24 @@ async fn run(
     let in_time = wait_settled(
         app,
         generation,
-        &mut settled,
+        &mut armed.settled,
         stop_requested + SETTLE_TIMEOUT,
     )
     .await;
     if !in_time {
-        let _ = crate::commands::audio::cancel_recording(app.clone()).await;
-    }
-    let settled_now = in_time
-        || wait_settled(
+        cancel_if_current(app, generation).await;
+        wait_settled(
             app,
             generation,
-            &mut settled,
+            &mut armed.settled,
             Instant::now() + Duration::from_secs(10),
         )
         .await;
-    // A take that has not settled stays headless, so it can never paste or save.
-    let report = if settled_now {
-        headless::finish(generation)
-    } else {
-        headless::orphan(generation)
     }
-    .unwrap_or_default();
+    // A take that has not settled stays headless, so it can never paste or save.
+    let report = headless::release(generation)
+        .map(|(report, _)| report)
+        .unwrap_or_default();
     let ended = match (in_time, cancelled, report.text.is_some()) {
         (false, _, _) => Ended::TimedOut,
         (true, _, true) => Ended::Text,
@@ -225,6 +275,15 @@ async fn run(
     };
     log::info!("dictate CLI: take {generation} ended {ended:?}");
     Ok(result(ended, generation, report, wall))
+}
+
+/// Cancel only while `generation` is still the take in progress, so a newer
+/// take (the user's own) is never cancelled for it.
+async fn cancel_if_current(app: &AppHandle, generation: u64) {
+    if crate::commands::audio::recording_generation_is_stale(generation) {
+        return;
+    }
+    let _ = crate::commands::audio::cancel_recording(app.clone()).await;
 }
 
 /// The take left the queue, or never entered it and the app is idle again.
@@ -245,8 +304,10 @@ async fn wait_settled(
             .lock()
             .map(|recorder| recorder.is_recording())
             .unwrap_or(true);
-        if state.get_current_state() == RecordingState::Idle
-            && !recording
+        if matches!(
+            state.get_current_state(),
+            RecordingState::Idle | RecordingState::Error
+        ) && !recording
             && !crate::recording::queue::is_alive(generation)
             && !crate::recording::queue::waits_for_older(generation)
             && crate::recording::queue::unfinished_takes(&state) == 0

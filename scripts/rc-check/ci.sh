@@ -15,7 +15,7 @@ MODEL_URL=https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e7
 MODEL_SHA256=a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002
 mkdir -p "$WORK"
 
-sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
+sha256() { node -e 'process.stdout.write(require("crypto").createHash("sha256").update(require("fs").readFileSync(process.argv[1])).digest("hex"))' "$1"; }
 
 echo "::group::Build the debug app as $ID"
 (cd "$ROOT/src-tauri" && TAURI_CONFIG="{\"identifier\":\"$ID\",\"plugins\":{\"updater\":{\"endpoints\":[\"https://127.0.0.1:9/never.json\"]}}}" cargo build --bin voicetypr)
@@ -30,11 +30,18 @@ fi
 node "$ROOT/scripts/rc-check/fetch-clips.mjs" --out "$WORK/clips"
 node "$ROOT/scripts/rc-check/seed-profile.mjs" --identifier "$ID" --engine whisper --model base.en --whisper-model "$MODEL"
 
-PY=$(command -v python3 || command -v python)
+case "$EXE" in
+  *.exe) PY=$(command -v python || command -v python3) ;;
+  *) PY=$(command -v python3 || command -v python) ;;
+esac
 "$PY" -I "$ROOT/scripts/real-speech/trial_stub.py" --port 4025 &
 STUB=$!
 trap 'kill $STUB 2>/dev/null || true' EXIT
 export VOICETYPR_API_URL=http://127.0.0.1:4025/api/v1
+for _ in $(seq 1 50); do
+  curl -fs -X POST "$VOICETYPR_API_URL/trial/status" >/dev/null && break
+  sleep 0.2
+done
 
 clipboard_get() {
   case "$EXE" in

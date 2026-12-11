@@ -6,8 +6,8 @@
 //! voice-command keys, paste and clipboard, History, saved and kept
 //! recordings, and analytics. Its text and stage timings come back to the
 //! command line instead. Only take ids, stage names and numbers are logged.
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -42,6 +42,7 @@ pub(crate) struct Report {
 
 struct Take {
     spec: Spec,
+    bound: Arc<AtomicU64>,
     feed_taken: bool,
     /// Its command gave up waiting; it is dropped once it settles.
     orphaned: bool,
@@ -57,6 +58,25 @@ static PENDING: Mutex<Option<Take>> = Mutex::new(None);
 static TAKES: Mutex<BTreeMap<u64, Take>> = Mutex::new(BTreeMap::new());
 /// Bound takes, so every check costs one atomic load while none runs.
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+/// Finished takes, so work that outlives a take (a late analytics guard, a
+/// cleanup) still treats it as headless. Generations only grow.
+static FINISHED: Mutex<VecDeque<u64>> = Mutex::new(VecDeque::new());
+const FINISHED_KEPT: usize = 256;
+/// No take was ever bound, so every check is one atomic load.
+static EVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// An armed take: its generation once a start binds it, and whether it settled.
+pub(crate) struct Armed {
+    pub settled: watch::Receiver<bool>,
+    bound: Arc<AtomicU64>,
+}
+
+impl Armed {
+    /// The generation the take was published as; None before (or without) a bind.
+    pub(crate) fn generation(&self) -> Option<u64> {
+        Some(self.bound.load(Ordering::Acquire)).filter(|g| *g != 0)
+    }
+}
 
 fn takes() -> std::sync::MutexGuard<'static, BTreeMap<u64, Take>> {
     TAKES.lock().unwrap_or_else(|e| e.into_inner())
@@ -73,20 +93,25 @@ fn with<T>(generation: u64, work: impl FnOnce(&mut Take) -> T) -> Option<T> {
 /// Returns None while another headless take is armed.
 ///
 /// [`StartSource::FileTake`]: crate::recording::start_source::StartSource::FileTake
-pub(crate) fn arm(spec: Spec) -> Option<watch::Receiver<bool>> {
+pub(crate) fn arm(spec: Spec) -> Option<Armed> {
     let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
     if pending.is_some() {
         return None;
     }
     let (settled, receiver) = watch::channel(false);
+    let bound = Arc::new(AtomicU64::new(0));
     *pending = Some(Take {
         spec,
+        bound: bound.clone(),
         feed_taken: false,
         orphaned: false,
         report: Report::default(),
         settled,
     });
-    Some(receiver)
+    Some(Armed {
+        settled: receiver,
+        bound,
+    })
 }
 
 /// The armed spec was not started; forget it.
@@ -109,14 +134,23 @@ pub(crate) fn bind(generation: u64) {
     let Some(take) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take() else {
         return;
     };
+    take.bound.store(generation, Ordering::Release);
+    EVER.store(true, Ordering::Release);
     if takes().insert(generation, take).is_none() {
         ACTIVE.fetch_add(1, Ordering::AcqRel);
     }
 }
 
-/// Whether this take is headless.
+/// Whether this take is (or was) headless.
 pub(crate) fn is(generation: u64) -> bool {
+    if !EVER.load(Ordering::Acquire) {
+        return false;
+    }
     with(generation, |_| ()).is_some()
+        || FINISHED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&generation)
 }
 
 /// The file to capture from, once, for the recorder.
@@ -223,20 +257,37 @@ pub(crate) fn settled(generation: u64) {
     }
 }
 
-/// The command stopped waiting for a take that has not settled: it stays
-/// headless until it does. Returns what it reported so far.
-pub(crate) fn orphan(generation: u64) -> Option<Report> {
-    with(generation, |take| {
+/// The command is done with the take: a settled take is removed, one that has
+/// not settled stays headless until it does. Returns what it reported, and
+/// whether it had settled.
+pub(crate) fn release(generation: u64) -> Option<(Report, bool)> {
+    let mut takes = takes();
+    let take = takes.get_mut(&generation)?;
+    if !*take.settled.borrow() {
         take.orphaned = true;
-        take.report.clone()
-    })
+        return Some((take.report.clone(), false));
+    }
+    let take = takes.remove(&generation)?;
+    drop(takes);
+    retire(generation);
+    Some((take.report, true))
 }
 
 /// Remove the take and return what it reported.
 pub(crate) fn finish(generation: u64) -> Option<Report> {
     let take = takes().remove(&generation)?;
-    ACTIVE.fetch_sub(1, Ordering::AcqRel);
+    retire(generation);
     Some(take.report)
+}
+
+fn retire(generation: u64) {
+    let mut finished = FINISHED.lock().unwrap_or_else(|e| e.into_inner());
+    if finished.len() == FINISHED_KEPT {
+        finished.pop_front();
+    }
+    finished.push_back(generation);
+    drop(finished);
+    ACTIVE.fetch_sub(1, Ordering::AcqRel);
 }
 
 /// `Refused(NoSource { .. })` -> `refused.no_source`: variant names only,
@@ -248,9 +299,14 @@ fn kind(outcome: &crate::outcome::Outcome) -> String {
         .split(|c: char| !c.is_ascii_alphanumeric())
         .take_while(|part| part.is_empty() || part.starts_with(|c: char| c.is_ascii_uppercase()))
         .filter(|part| !part.is_empty())
-        .take(2)
+        .take(3)
         .map(snake)
-        .collect::<Vec<_>>()
+        .fold(Vec::<String>::new(), |mut names, name| {
+            if names.last() != Some(&name) {
+                names.push(name);
+            }
+            names
+        })
         .join(".")
 }
 
@@ -270,6 +326,9 @@ mod tests {
     use super::*;
     use crate::outcome::{NothingHeard, Outcome};
 
+    /// One armed slot is shared by the tests that arm it.
+    static SLOT: Mutex<()> = Mutex::new(());
+
     #[test]
     fn outcome_kinds_carry_variant_names_only() {
         assert_eq!(
@@ -280,7 +339,8 @@ mod tests {
 
     #[test]
     fn a_bound_take_reports_once_and_others_are_untouched() {
-        let receiver = arm(Spec {
+        let _slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
+        let armed = arm(Spec {
             feed: FileFeed::new(vec![0.0; 4]),
             engine: Some("whisper".into()),
             model: None,
@@ -295,7 +355,9 @@ mod tests {
         })
         .is_none());
         let generation = u64::MAX - 7;
+        assert_eq!(armed.generation(), None);
         bind(generation);
+        assert_eq!(armed.generation(), Some(generation));
         assert!(is(generation));
         assert!(!is(generation - 1));
         assert!(take_feed(generation).is_some());
@@ -304,11 +366,40 @@ mod tests {
         assert!(deliver(generation, "words"));
         assert!(!deliver(generation - 1, "words"));
         settled(generation);
-        assert!(*receiver.borrow());
-        let report = finish(generation).unwrap();
+        assert!(*armed.settled.borrow());
+        let (report, was_settled) = release(generation).unwrap();
+        assert!(was_settled);
         assert_eq!(report.stages.get("inference_ms"), Some(&42));
         assert_eq!(report.text.as_deref(), Some("words"));
-        assert!(!is(generation));
-        assert!(finish(generation).is_none());
+        assert!(release(generation).is_none());
+        assert!(
+            is(generation),
+            "a finished take stays headless for late work"
+        );
+        assert!(!deliver(generation, "words"));
+    }
+
+    #[test]
+    fn a_take_released_before_it_settles_is_finished_by_its_settle() {
+        let _slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
+        let armed = arm(Spec {
+            feed: FileFeed::new(vec![0.0; 4]),
+            engine: None,
+            model: None,
+            stall_ms: None,
+        })
+        .unwrap();
+        let generation = u64::MAX - 11;
+        bind(generation);
+        let (_, was_settled) = release(generation).unwrap();
+        assert!(!was_settled);
+        assert!(
+            take_feed(generation).is_some(),
+            "still headless until it settles"
+        );
+        settled(generation);
+        assert!(*armed.settled.borrow());
+        assert!(release(generation).is_none(), "its settle removed it");
+        assert!(is(generation));
     }
 }

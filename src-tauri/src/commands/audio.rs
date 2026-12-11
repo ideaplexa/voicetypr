@@ -4976,6 +4976,7 @@ fn spawn_silence_event_listener(
 ) {
     std::thread::spawn(move || {
         let mut active_silence_notice: Option<crate::outcome::NoticeKind> = None;
+        let headless = crate::recording::headless::is(generation);
 
         while let Ok(event) = silence_event_rx.recv() {
             let current_state = crate::get_recording_state(&app);
@@ -4988,7 +4989,9 @@ fn spawn_silence_event_listener(
 
             match event {
                 SilenceDetectorEvent::Clear => {
-                    island::withdraw_live_mic_silent(&app, generation);
+                    if !headless {
+                        island::withdraw_live_mic_silent(&app, generation);
+                    }
                     clear_active_silence_notice(&app, &mut active_silence_notice);
                 }
                 SilenceDetectorEvent::DeadMicWarn => {
@@ -5006,7 +5009,9 @@ fn spawn_silence_event_listener(
                         crate::outcome::Scope::take(generation),
                         crate::outcome::Outcome::Live(crate::outcome::Live::LongSilence),
                     );
-                    active_silence_notice = Some(crate::outcome::NoticeKind::LongSilence);
+                    if !headless {
+                        active_silence_notice = Some(crate::outcome::NoticeKind::LongSilence);
+                    }
                 }
                 event @ (SilenceDetectorEvent::TimeoutWithSpeech
                 | SilenceDetectorEvent::TimeoutNoSpeech) => {
@@ -6651,7 +6656,9 @@ pub(crate) async fn stop_take(
         // Update state to transcribing
         update_recording_state_for(&app_for_task, Some(TakeId::new(task_generation)), RecordingState::Transcribing, None);
         // Also emit legacy event to pill window
-        if !recording_generation_is_stale(task_generation) {
+        if !recording_generation_is_stale(task_generation)
+            && !crate::recording::headless::is(task_generation)
+        {
             let _ = emit_to_window(
                 &app_for_task,
                 "pill",

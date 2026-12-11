@@ -638,6 +638,23 @@ fn the_switch_off_answers_the_cli_with_its_name() {
     assert_eq!(reply, Reply::CliDictationOff);
 }
 
+#[test]
+fn a_refused_take_answers_with_its_reason_before_any_samples_are_sent() {
+    let (_dir, app) = mock_app();
+    allow_cli_dictation(&app, false);
+    let handle = app.handle().clone();
+    // Ten seconds of samples: far more than a socket buffer holds.
+    let body = vec![0u8; 48_000 * 4 * 10];
+    let outcome = super::client::take_request(&body, Duration::from_secs(10), |forwarded| {
+        assert!(handle_second_instance(&handle, forwarded));
+        Ok(())
+    });
+    assert!(matches!(
+        outcome,
+        super::client::TakeOutcome::Reply(Reply::CliDictationOff)
+    ));
+}
+
 #[tokio::test]
 async fn the_switch_survives_a_relaunch() {
     use tauri_plugin_store::StoreExt;

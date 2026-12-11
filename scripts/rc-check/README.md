@@ -51,7 +51,10 @@ no_text, cancelled, timed_out, or the refusal), `stages` in ms (`start_ms`,
 
 Bounds live in `bounds.json` (Apple silicon, the founder's Mac) and
 `bounds.ci.json` (shared runners). A rule applies when its `engines`,
-`platforms` and `audio_ms_below` filters match.
+`platforms` and `audio_ms_below` filters match; a `warm_only` rule skips a
+cold take (`cold: true`): the first take of each engine and model in a run,
+which may load the model (on a new profile, compile it). A take also fails
+when it ran on another engine than `--engines` asked for.
 
 ## Clips
 
