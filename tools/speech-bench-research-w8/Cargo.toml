@@ -1,0 +1,23 @@
+[package]
+name = "speech-bench-research-w8"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"
+publish = false
+license-file = "../../LICENSE"
+
+[workspace]
+exclude = ["research"]
+
+[[bin]]
+name = "speech-bench-research-w8"
+path = "src/main.rs"
+
+[dependencies]
+speech-bench = { path = "../speech-bench" }
+serde_json = "1"
+# Materialised by fetch-research.sh from the pinned VOIC-41 research commit.
+rust-speech-cpu = { path = "research/tools/rust-speech-cpu", features = ["host", "affine-bench"] }
+
+[profile.release]
+panic = "abort"

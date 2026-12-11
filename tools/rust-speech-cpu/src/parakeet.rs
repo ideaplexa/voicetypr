@@ -2,12 +2,20 @@ use crate::frontend::{Config as FrontendConfig, Frontend, ReferenceMode};
 use crate::kernels::{matmul, ops};
 use crate::weights::{TensorData, Weights};
 
+#[path = "parakeet/biased.rs"]
+mod biased;
 #[path = "parakeet/fast_attention.rs"]
 mod fast_attention;
 #[path = "parakeet/gate_memo.rs"]
 mod gate_memo;
 #[path = "parakeet/layer_team.rs"]
 mod layer_team;
+#[cfg(feature = "arm-bench")]
+#[path = "parakeet/reference_attention.rs"]
+mod reference_attention;
+#[cfg(kleidiai_sme)]
+#[path = "parakeet/sme_attention.rs"]
+mod sme_attention;
 
 pub const WIDTH: usize = 1024;
 pub const HIDDEN: usize = 640;
@@ -65,6 +73,11 @@ pub struct Model {
     weights: Weights,
     max_samples: usize,
     pool: Pool,
+    #[cfg(feature = "arm-bench")]
+    w8_backend: Option<matmul::Backend>,
+    #[cfg(feature = "arm-bench")]
+    int8_sme: bool,
+    f32_tier: matmul::F32Tier,
     gate_memo: gate_memo::GateMemo,
 }
 
@@ -176,8 +189,45 @@ impl Model {
             weights,
             max_samples,
             pool,
+            #[cfg(feature = "arm-bench")]
+            w8_backend: None,
+            #[cfg(feature = "arm-bench")]
+            int8_sme: false,
+            f32_tier: matmul::F32Tier::Neon,
             gate_memo: gate_memo::GateMemo::new(gate_memo::DECODER_MEMO_CAP),
         })
+    }
+
+    #[cfg(feature = "arm-bench")]
+    pub(crate) fn load_rowq8(
+        bytes: &[u8],
+        max_samples: usize,
+        max_workers: u32,
+        backend: matmul::Backend,
+        f32_tier: matmul::F32Tier,
+        int8_sme: bool,
+        neutral_placement: bool,
+    ) -> Result<(Self, crate::weights::compact::RowQ8Model), Error> {
+        let (weights, source) = Weights::load_rowq8(bytes, backend, int8_sme, &|| false).map_err(
+            |error| match error {
+                crate::weights::Error::Allocation => Error::Limit,
+                _ => Error::Weights,
+            },
+        )?;
+        let model = Self {
+            weights,
+            max_samples,
+            pool: if neutral_placement {
+                Pool::neutral(max_workers)?
+            } else {
+                Pool::new(max_workers)?
+            },
+            w8_backend: Some(backend),
+            int8_sme,
+            f32_tier,
+            gate_memo: gate_memo::GateMemo::new(gate_memo::DECODER_MEMO_CAP),
+        };
+        Ok((model, source))
     }
 
     pub(crate) fn run<T: Send>(&self, f: impl FnOnce() -> T + Send) -> T {
@@ -188,8 +238,42 @@ impl Model {
         self.pool.info()
     }
 
+    #[cfg(feature = "arm-bench")]
+    pub(crate) fn worker_qos_applied(&self) -> bool {
+        self.pool.qos_applied()
+    }
+
     fn in_layer_team(&self) -> bool {
+        !self.pinned_non_affine() && self.parallel()
+    }
+
+    fn parallel(&self) -> bool {
         self.pool.info().workers > 1
+    }
+
+    fn pinned_non_affine(&self) -> bool {
+        #[cfg(feature = "arm-bench")]
+        if self.w8_backend == Some(matmul::Backend::Scalar) {
+            return true;
+        }
+        false
+    }
+
+    #[cfg(feature = "arm-bench")]
+    pub(crate) fn int8_sme(&self) -> bool {
+        self.int8_sme
+    }
+
+    pub(crate) fn f32_tier(&self) -> matmul::F32Tier {
+        self.f32_tier
+    }
+
+    fn backend(&self) -> matmul::Backend {
+        #[cfg(feature = "arm-bench")]
+        if let Some(backend) = self.w8_backend {
+            return backend;
+        }
+        BACKEND
     }
 
     pub fn metadata(&self, name: &str) -> Option<&[u8]> {
@@ -225,7 +309,31 @@ impl Model {
         } else {
             None
         };
-        if self.in_layer_team() && name == "encoder.pre_encode.out" {
+        #[cfg(kleidiai_sme)]
+        if name == "encoder.pre_encode.out"
+            && self.f32_tier() == matmul::F32Tier::Sme2
+            && matmul::exact_sme::available()
+        {
+            if let TensorData::F32(weights) = &tensor.data {
+                let mut output = vec![0.0; output_len];
+                matmul::exact_sme::linear(
+                    input,
+                    rows,
+                    weights,
+                    output_width,
+                    input_width,
+                    bias,
+                    &mut output,
+                )?;
+                return Ok(output);
+            }
+        }
+        let team_projection = if self.pinned_non_affine() {
+            rows > 1
+        } else {
+            name == "encoder.pre_encode.out"
+        };
+        if self.parallel() && team_projection {
             if let TensorData::F32(weights) = &tensor.data {
                 return layer_team::input_projection(
                     input,
@@ -233,22 +341,27 @@ impl Model {
                     output_width,
                     input_width,
                     bias,
-                    BACKEND,
+                    self.backend(),
                 );
             }
         }
         let mut output = vec![0.0; output_len];
         match &tensor.data {
-            TensorData::F32(weights) if name != "encoder.pre_encode.out" => matmul::fast::linear(
-                input,
-                rows,
-                weights,
-                output_width,
-                input_width,
-                bias,
-                &mut output,
-                BACKEND,
-            )?,
+            TensorData::F32(weights)
+                if name != "encoder.pre_encode.out" && !self.pinned_non_affine() =>
+            {
+                matmul::fast::linear(
+                    input,
+                    rows,
+                    weights,
+                    output_width,
+                    input_width,
+                    bias,
+                    &mut output,
+                    self.backend(),
+                    self.f32_tier(),
+                )?
+            }
             TensorData::F32(weights) => matmul::linear_f32_weights(
                 input,
                 rows,
@@ -257,22 +370,69 @@ impl Model {
                 input_width,
                 bias,
                 &mut output,
-                BACKEND,
+                self.backend(),
             )?,
             TensorData::RowQ8(weights) => matmul::linear_q8_weights(
                 &matmul::quantize_rows(input, rows, input_width)?,
                 weights,
                 bias,
                 &mut output,
-                BACKEND,
+                self.backend(),
             )?,
             TensorData::PackedAffine(weight) => {
+                #[cfg(feature = "arm-bench")]
+                if let Some(backend) = self.w8_backend {
+                    use matmul::affine::{linear_affine_widened, quantize_shared_chunks, TILE_M};
+                    use rayon::prelude::*;
+                    let chunk_rows = TILE_M * if rows >= 48 { 2 } else { 1 };
+                    #[cfg(kleidiai_sme)]
+                    if weight.uses_sme() {
+                        let chunks = matmul::affine::quantize_shared_chunks_rows(
+                            input,
+                            rows,
+                            input_width,
+                            chunk_rows,
+                            backend,
+                            255,
+                        )?;
+                        matmul::affine::linear_affine_sme_chunks(
+                            &chunks,
+                            weight,
+                            bias,
+                            &mut output,
+                        )?;
+                        return Ok(output);
+                    }
+                    let chunks = quantize_shared_chunks(
+                        input,
+                        rows,
+                        input_width,
+                        chunk_rows,
+                        backend,
+                        255,
+                        weight.uses_k4(),
+                    )?;
+                    chunks
+                        .par_iter()
+                        .zip_eq(output.par_chunks_mut(chunk_rows * output_width))
+                        .try_for_each(|(x, out)| {
+                            linear_affine_widened(
+                                x,
+                                weight,
+                                0..out.len() / output_width,
+                                bias,
+                                out,
+                                backend,
+                            )
+                        })?;
+                    return Ok(output);
+                }
                 let activations = matmul::affine::AffineActivations::quantize_range(
                     input,
                     rows,
                     input_width,
                     false,
-                    BACKEND,
+                    self.backend(),
                     255,
                     true,
                 )?;
@@ -282,7 +442,7 @@ impl Model {
                     0..rows,
                     bias,
                     &mut output,
-                    BACKEND,
+                    self.backend(),
                 )?;
             }
             _ => return Err(Error::Weights),
@@ -293,16 +453,27 @@ impl Model {
     fn norm(&self, name: &str, input: &[f32]) -> Result<Vec<f32>, Error> {
         let weight = self.f32(&format!("{name}.weight"))?;
         let bias = self.f32(&format!("{name}.bias"))?;
+        if self.pinned_non_affine() {
+            return Ok(ops::layer_norm(input, WIDTH, weight, bias, 1e-5)?);
+        }
         let fast = ops::fast::FastOps::new().ok_or(Error::UnsupportedBackend)?;
         Ok(fast.layer_norm(input, WIDTH, weight, bias, 1e-5)?)
     }
 
     fn conv_glu(&self, input: &[f32]) -> Result<Vec<f32>, Error> {
+        #[cfg(feature = "arm-bench")]
+        if self.pinned_non_affine() {
+            return Ok(ops::glu(input, WIDTH * 2)?);
+        }
         let fast = ops::fast::FastOps::new().ok_or(Error::UnsupportedBackend)?;
         Ok(fast.glu(input, WIDTH * 2)?)
     }
 
     fn activate_silu(&self, input: &mut [f32]) -> Result<(), Error> {
+        if self.pinned_non_affine() {
+            input.iter_mut().for_each(|x| *x = ops::silu(*x));
+            return Ok(());
+        }
         let fast = ops::fast::FastOps::new().ok_or(Error::UnsupportedBackend)?;
         fast.silu_in_place(input);
         Ok(())
@@ -338,6 +509,56 @@ impl Model {
         {
             return Err(Error::Shape);
         }
+        let fused = if self.in_layer_team() {
+            layer_team::frontend(features, frames, &self.frontend_weights()?)?
+        } else {
+            None
+        };
+        let (flattened, time) = match fused {
+            Some(fused) => fused,
+            None => self.stagewise_subsample(features, frames)?,
+        };
+        Ok(Encoded {
+            data: self.linear("encoder.pre_encode.out", &flattened, time, true)?,
+            frames: time,
+            valid_frames: valid.div_ceil(8),
+        })
+    }
+
+    fn frontend_weights(&self) -> Result<layer_team::Frontend<'_>, Error> {
+        Ok(layer_team::Frontend {
+            conv: self.conv_pair(0)?,
+            depthwise: [self.conv_pair(2)?, self.conv_pair(5)?],
+            pointwise: [self.pointwise_pair(3)?, self.pointwise_pair(6)?],
+            backend: self.backend(),
+            tier: self.f32_tier(),
+        })
+    }
+
+    fn conv_pair(&self, index: usize) -> Result<(&[f32], &[f32]), Error> {
+        Ok((
+            self.f32(&format!("encoder.pre_encode.conv.{index}.weight"))?,
+            self.f32(&format!("encoder.pre_encode.conv.{index}.bias"))?,
+        ))
+    }
+
+    fn pointwise_pair(&self, index: usize) -> Result<(&matmul::F32Weights, &[f32]), Error> {
+        let name = format!("encoder.pre_encode.conv.{index}.weight");
+        let tensor = self.weights.tensor(&name).map_err(|_| Error::Weights)?;
+        let TensorData::F32(weights) = &tensor.data else {
+            return Err(Error::Weights);
+        };
+        Ok((
+            weights,
+            self.f32(&format!("encoder.pre_encode.conv.{index}.bias"))?,
+        ))
+    }
+
+    fn stagewise_subsample(
+        &self,
+        features: &[f32],
+        frames: usize,
+    ) -> Result<(Vec<f32>, usize), Error> {
         let mut x = features.to_vec();
         let mut shape = ops::Shape2d {
             time: frames,
@@ -358,12 +579,12 @@ impl Model {
             };
             let bias = self.f32(&format!("encoder.pre_encode.conv.{index}.bias"))?;
             let weights = self.f32(&format!("encoder.pre_encode.conv.{index}.weight"))?;
-            let team = self.in_layer_team() && strided;
+            let team = self.parallel() && strided;
             x = if team {
                 layer_team::strided_conv2d(&x, shape, weights, bias, config, depthwise)?
             } else if depthwise {
                 ops::depthwise_conv2d(&x, shape, weights, Some(bias), config)?
-            } else if !strided {
+            } else if !strided && !self.pinned_non_affine() {
                 let name = format!("encoder.pre_encode.conv.{index}.weight");
                 let tensor = self.weights.tensor(&name).map_err(|_| Error::Weights)?;
                 let TensorData::F32(weights) = &tensor.data else {
@@ -377,8 +598,18 @@ impl Model {
                     self.team_subsample(&x, shape, weights, bias)
                 } else {
                     let mut out = vec![0.0; x.len()];
-                    matmul::fast::linear(&x, rows, weights, 256, 256, Some(bias), &mut out, BACKEND)
-                        .map(|()| out)
+                    matmul::fast::linear(
+                        &x,
+                        rows,
+                        weights,
+                        256,
+                        256,
+                        Some(bias),
+                        &mut out,
+                        self.backend(),
+                        self.f32_tier(),
+                    )
+                    .map(|()| out)
                 };
                 match result {
                     Ok(out) => out,
@@ -405,11 +636,7 @@ impl Model {
                 }
             }
         }
-        Ok(Encoded {
-            data: self.linear("encoder.pre_encode.out", &flattened, shape.time, true)?,
-            frames: shape.time,
-            valid_frames: valid.div_ceil(8),
-        })
+        Ok((flattened, shape.time))
     }
 
     pub fn encode(
@@ -424,11 +651,16 @@ impl Model {
         }
         let _scratch = self.in_layer_team().then(layer_team::ScratchScope::new);
         let mut encoded = self.subsample(features, frames, valid)?;
-        let positions = if self.in_layer_team() {
+        let positions = if self.parallel() {
             layer_team::position_encoding(encoded.frames)?
         } else {
             position_encoding(encoded.frames)?
         };
+        if self.in_layer_team() {
+            check_layer_input(&encoded, &positions)?;
+            encoded.data = layer_team::layers(self, &encoded, &positions, cancelled)?;
+            return Ok(encoded);
+        }
         for layer in 0..24 {
             if cancelled() {
                 return Err(Error::Cancelled);
@@ -445,15 +677,10 @@ impl Model {
         positions: &[f32],
         cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<Vec<f32>, Error> {
-        if layer >= 24
-            || input.frames == 0
-            || input.valid_frames == 0
-            || input.valid_frames > input.frames
-            || input.data.len() != input.frames.checked_mul(WIDTH).ok_or(Error::Shape)?
-            || positions.len() != (2 * input.frames - 1) * WIDTH
-        {
+        if layer >= 24 {
             return Err(Error::Shape);
         }
+        check_layer_input(input, positions)?;
         if self.in_layer_team() {
             return layer_team::layer(self, layer, input, positions, cancelled);
         }
@@ -544,9 +771,15 @@ impl Model {
     ) -> Result<Vec<f32>, Error> {
         let name = format!("{prefix}.self_attn");
         let project = |part| self.linear(&format!("{name}.{part}"), x, frames, false);
-        let (q, k, v) = if prefix != "encoder.layers.17" {
+        let (q, k, v) = if prefix != "encoder.layers.17" && !self.pinned_non_affine() {
             let activations = matmul::affine::AffineActivations::quantize_range(
-                x, frames, WIDTH, false, BACKEND, 255, true,
+                x,
+                frames,
+                WIDTH,
+                false,
+                self.backend(),
+                255,
+                true,
             )?;
             let project_affine = |part| {
                 let tensor = self
@@ -563,7 +796,7 @@ impl Model {
                     0..frames,
                     None,
                     &mut out,
-                    BACKEND,
+                    self.backend(),
                 )?;
                 Ok::<_, Error>(out)
             };
@@ -587,10 +820,36 @@ impl Model {
         )?;
         let u = self.f32(&format!("{name}.pos_bias_u"))?;
         let b = self.f32(&format!("{name}.pos_bias_v"))?;
+        #[cfg(feature = "arm-bench")]
+        if self.pinned_non_affine() {
+            let context =
+                reference_attention::context(&q, &k, &v, &p, u, b, frames, valid, cancelled)?;
+            return self.linear(&format!("{name}.linear_out"), &context, frames, false);
+        }
         let mut context = vec![0.0; frames * WIDTH];
 
         use fast_attention::{FastAttention, QUERY_TILE};
         let fast = ops::fast::FastOps::new().ok_or(Error::UnsupportedBackend)?;
+        #[cfg(kleidiai_sme)]
+        if self.f32_tier() == matmul::F32Tier::Sme2 {
+            use sme_attention::{SmeAttention, HEADS, HEAD_DIM};
+            let packed = SmeAttention::new(&k, &p, &v, frames, valid)?;
+            let mut scratch = sme_attention::Scratch::default();
+            let mut head_context = vec![0.0; valid * HEAD_DIM];
+            for head in 0..HEADS {
+                if cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                packed.head(&q, u, b, head, &fast, &mut scratch, &mut head_context)?;
+                for (row, source) in context
+                    .chunks_exact_mut(WIDTH)
+                    .zip(head_context.chunks_exact(HEAD_DIM))
+                {
+                    row[head * HEAD_DIM..(head + 1) * HEAD_DIM].copy_from_slice(source);
+                }
+            }
+            return self.linear(&format!("{name}.linear_out"), &context, frames, false);
+        }
         let packed = FastAttention::new(&k, &p, &v, frames, valid).ok_or(Error::Shape)?;
         let mut scores = vec![0.0; QUERY_TILE * frames];
         let mut probabilities = vec![0.0; scores.len()];
@@ -760,17 +1019,24 @@ impl Model {
                 HIDDEN,
                 bias,
                 output,
-                BACKEND,
+                self.backend(),
             )?,
-            TensorData::F32(w) => {
-                matmul::linear_f32_weights(input, 1, w, 4 * HIDDEN, HIDDEN, bias, output, BACKEND)?
-            }
+            TensorData::F32(w) => matmul::linear_f32_weights(
+                input,
+                1,
+                w,
+                4 * HIDDEN,
+                HIDDEN,
+                bias,
+                output,
+                self.backend(),
+            )?,
             TensorData::RowQ8(w) => matmul::linear_q8_weights(
                 &matmul::quantize_rows(input, 1, HIDDEN)?,
                 w,
                 bias,
                 output,
-                BACKEND,
+                self.backend(),
             )?,
             _ => return Err(Error::Weights),
         }
@@ -803,7 +1069,7 @@ impl Model {
                     weights,
                     bias,
                     &mut output,
-                    BACKEND,
+                    self.backend(),
                 )?;
                 return Ok(output);
             }
@@ -870,6 +1136,18 @@ fn lstm_cell(
     }
 }
 
+fn check_layer_input(input: &Encoded, positions: &[f32]) -> Result<(), Error> {
+    if input.frames == 0
+        || input.valid_frames == 0
+        || input.valid_frames > input.frames
+        || input.data.len() != input.frames.checked_mul(WIDTH).ok_or(Error::Shape)?
+        || positions.len() != (2 * input.frames - 1) * WIDTH
+    {
+        return Err(Error::Shape);
+    }
+    Ok(())
+}
+
 pub fn position_encoding(frames: usize) -> Result<Vec<f32>, Error> {
     if frames == 0 {
         return Err(Error::Shape);
@@ -895,7 +1173,7 @@ fn position_row(frames: usize, p: usize, row: &mut [f32]) {
     }
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 pub struct GreedyWalk {
     pub frame: usize,
     last_label_frame: Option<usize>,
@@ -1020,6 +1298,11 @@ mod tests {
             weights: Weights::from_tensors(tensors),
             max_samples: 0,
             pool: Pool::new(4).unwrap(),
+            #[cfg(feature = "arm-bench")]
+            w8_backend: None,
+            #[cfg(feature = "arm-bench")]
+            int8_sme: false,
+            f32_tier: matmul::F32Tier::Neon,
             gate_memo: gate_memo::GateMemo::new(memo_cap),
         }
     }
@@ -1166,5 +1449,164 @@ mod tests {
         assert_eq!(winning_margin(&[2.0, 2.0, 1.0]), Ok((0, 1, 0.0)));
         assert_eq!(winning_margin(&[0.0, 2.0, 1.0]), Ok((1, 2, 1.0)));
         assert_eq!(winning_margin(&[f32::NAN, 0.0]), Err(Error::Numerical));
+    }
+
+    #[cfg(all(target_arch = "aarch64", feature = "arm-bench"))]
+    #[test]
+    #[ignore = "native microbenchmark; QEMU timings are not evidence"]
+    fn arm_encoder_op_throughput() {
+        use std::time::Instant;
+        let fill = |len: usize, seed: u32| -> Vec<f32> {
+            let mut state = seed;
+            (0..len)
+                .map(|_| {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    ((state >> 8) as f32 / 8_388_608.0 - 1.0) * 0.5
+                })
+                .collect()
+        };
+        let median_ms = |f: &mut dyn FnMut()| {
+            f();
+            let mut samples: Vec<f64> = (0..7)
+                .map(|_| {
+                    let start = Instant::now();
+                    f();
+                    start.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            samples.sort_by(f64::total_cmp);
+            samples[3]
+        };
+        let report = |op: &str, reference: f64, fast: f64| {
+            println!(
+                "arm_encoder_op op={op} frames=136 workers=1 exact_ms={reference:.3} fast_ms={fast:.3} speedup={:.2}",
+                reference / fast
+            );
+        };
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let frames = 136;
+            let backend = matmul::Backend::Neon;
+            for (op, m, n, k) in [
+                ("pointwise_conv1", frames, 2048, WIDTH),
+                ("pointwise_conv2", frames, WIDTH, WIDTH),
+                ("subsample_conv3", 64 * frames, 256, 256),
+                ("subsample_conv6", 16 * frames, 256, 256),
+            ] {
+                let x = fill(m * k, 3);
+                let w = matmul::F32Weights::new(fill(n * k, 5)).unwrap();
+                let mut y = vec![0.0; m * n];
+                let reference = median_ms(&mut || {
+                    matmul::linear_f32_weights(&x, m, &w, n, k, None, &mut y, backend).unwrap()
+                });
+                let fast = median_ms(&mut || {
+                    matmul::fast::linear(
+                        &x,
+                        m,
+                        &w,
+                        n,
+                        k,
+                        None,
+                        &mut y,
+                        backend,
+                        matmul::F32Tier::Neon,
+                    )
+                    .unwrap()
+                });
+                report(op, reference, fast);
+            }
+            if matmul::F32Tier::sme2_supported() {
+                for (op, m, n, k) in [
+                    ("pointwise_conv1", frames, 2048, WIDTH),
+                    ("pointwise_conv2", frames, WIDTH, WIDTH),
+                    ("ffn_linear1", frames, 4096, WIDTH),
+                    ("ffn_linear2", frames, WIDTH, 4096),
+                    ("pre_encode_out", frames, WIDTH, 4096),
+                    ("subsample_conv6", 16 * frames, 256, 256),
+                ] {
+                    let x = fill(m * k, 3);
+                    let w = matmul::F32Weights::new(fill(n * k, 5)).unwrap();
+                    let mut y = vec![0.0; m * n];
+                    let mut time = |tier| {
+                        median_ms(&mut || {
+                            matmul::fast::linear(&x, m, &w, n, k, None, &mut y, backend, tier)
+                                .unwrap()
+                        })
+                    };
+                    let neon = time(matmul::F32Tier::Neon);
+                    let sme = time(matmul::F32Tier::Sme2);
+                    let gmac = (m * n * k) as f64 / 1e9;
+                    println!(
+                        "arm_sme_op op={op} m={m} n={n} k={k} workers=1 neon_ms={neon:.3} sme2_ms={sme:.3} neon_gmacs={:.1} sme2_gmacs={:.1}",
+                        gmac / neon * 1e3,
+                        gmac / sme * 1e3
+                    );
+                }
+            }
+            #[cfg(kleidiai_sme)]
+            if matmul::exact_sme::available() {
+                let (m, n, k) = (frames, WIDTH, 4096);
+                let x = fill(m * k, 3);
+                let w = matmul::F32Weights::new(fill(n * k, 5)).unwrap();
+                let mut y = vec![0.0; m * n];
+                let neon = median_ms(&mut || {
+                    matmul::linear_f32_weights(&x, m, &w, n, k, None, &mut y, backend).unwrap()
+                });
+                let sme = median_ms(&mut || {
+                    matmul::exact_sme::linear(&x, m, &w, n, k, None, &mut y).unwrap()
+                });
+                let gmac = (m * n * k) as f64 / 1e9;
+                println!(
+                    "arm_sme_op op=pre_encode_out_exact m={m} n={n} k={k} workers=1 neon_ms={neon:.3} sme2_f64_ms={sme:.3} neon_gmacs={:.1} sme2_f64_gmacs={:.1}",
+                    gmac / neon * 1e3,
+                    gmac / sme * 1e3
+                );
+            }
+            let [q, k, v] = [7, 11, 13].map(|seed| fill(frames * WIDTH, seed));
+            let p = fill((2 * frames - 1) * WIDTH, 17);
+            let [u, b] = [19, 23].map(|seed| fill(WIDTH, seed));
+            let reference = median_ms(&mut || {
+                reference_attention::context(&q, &k, &v, &p, &u, &b, frames, frames, &|| false)
+                    .unwrap();
+            });
+            let ops = ops::fast::FastOps::new().unwrap();
+            let fast = median_ms(&mut || {
+                use fast_attention::{FastAttention, QUERY_TILE};
+                let packed = FastAttention::new(&k, &p, &v, frames, frames).unwrap();
+                let mut context = vec![0.0; frames * WIDTH];
+                let mut scores = vec![0.0; QUERY_TILE * frames];
+                let mut probabilities = vec![0.0; scores.len()];
+                for t in (0..frames).step_by(QUERY_TILE) {
+                    let len = (frames - t).min(QUERY_TILE) * frames;
+                    for head in 0..8 {
+                        packed.scores(&q, &u, &b, t, head, &mut scores[..len]);
+                        ops.softmax_into(&scores[..len], frames, &mut probabilities[..len])
+                            .unwrap();
+                        packed.av(&probabilities[..len], t, head, &mut context);
+                    }
+                }
+            });
+            report("attention_context", reference, fast);
+            #[cfg(kleidiai_sme)]
+            if matmul::F32Tier::sme2_supported() {
+                use sme_attention::{Scratch, SmeAttention, HEADS, HEAD_DIM};
+                let sme = median_ms(&mut || {
+                    let packed = SmeAttention::new(&k, &p, &v, frames, frames).unwrap();
+                    let mut scratch = Scratch::default();
+                    let mut out = vec![0.0; frames * HEAD_DIM];
+                    for head in 0..HEADS {
+                        packed
+                            .head(&q, &u, &b, head, &ops, &mut scratch, &mut out)
+                            .unwrap();
+                    }
+                });
+                println!(
+                    "arm_sme_op op=attention_context frames={frames} workers=1 neon_ms={fast:.3} sme2_ms={sme:.3}"
+                );
+            }
+        });
     }
 }

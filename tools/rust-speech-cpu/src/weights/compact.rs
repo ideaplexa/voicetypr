@@ -1,9 +1,15 @@
 use super::{
-    expected_shapes, f32_values, hex, sha256::Digest, storage_shape, validate_source_metadata,
-    Error, Metadata, Reader, Tensor, TensorData, Weights,
+    expected_shapes, f32_values, hex, sha256::Digest, storage_shape, v3_source,
+    validate_source_metadata, Error, Metadata, Reader, Tensor, TensorData, Weights,
 };
 use crate::kernels::matmul::{affine::AffineWeights, F32Weights, Q8Rows, Q8Weights};
 use std::{collections::BTreeMap, sync::Arc};
+
+#[cfg(feature = "arm-bench")]
+#[path = "w8.rs"]
+mod w8;
+#[cfg(feature = "arm-bench")]
+pub use w8::{RowQ8Model, RowQ8Pack, ROWQ8_PACKS};
 
 pub const COMPACT_W7_BYTES: usize = 683_503_278;
 pub const COMPACT_W7_SHA: &str = "b40944502cb3c16589681aa0743f73cce8195da042cf60de7c560aaf9fcf4148";
@@ -70,13 +76,18 @@ fn digest_cancelable(bytes: &[u8], cancelled: &dyn Fn() -> bool) -> Result<[u8; 
     Ok(hash.finish())
 }
 
-fn load_metadata(bytes: &[u8]) -> Result<Metadata, Error> {
+fn load_metadata(bytes: &[u8], expected_source: &str) -> Result<Metadata, Error> {
     let mut r = Reader::new(bytes);
     if r.u32()? as usize != TYPES.len() {
         return Err(Error::Metadata);
     }
     let mut result = BTreeMap::new();
     for (name, size) in TYPES {
+        let size = if name == "source.txt" {
+            expected_source.len()
+        } else {
+            size
+        };
         if r.u16()? as usize != name.len()
             || r.usize64()? != size
             || r.take(name.len())? != name.as_bytes()
@@ -88,7 +99,7 @@ fn load_metadata(bytes: &[u8]) -> Result<Metadata, Error> {
     if !r.done() {
         return Err(Error::Metadata);
     }
-    validate_source_metadata(&result)?;
+    validate_source_metadata(&result, expected_source)?;
     Ok(result)
 }
 
@@ -286,7 +297,7 @@ impl Weights {
             COMPACT_W7_TABLE_SHA,
             cancelled,
         )?;
-        let metadata = load_metadata(metadata)?;
+        let metadata = load_metadata(metadata, &v3_source())?;
         let mut expected = expected_shapes();
         let mut tensors = BTreeMap::new();
         load_w7(

@@ -1,13 +1,15 @@
 use super::WIDTH;
 
 pub(super) const QUERY_TILE: usize = 4;
-#[cfg(any(test, target_arch = "x86_64"))]
+#[cfg(any(test, target_arch = "x86_64", target_arch = "aarch64"))]
 const HEAD_DIM: usize = 128;
 
 pub(super) struct FastAttention {
     #[cfg(target_arch = "x86_64")]
     packed: x86::Packed,
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(target_arch = "aarch64")]
+    packed: arm::Packed,
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     unsupported: std::convert::Infallible,
 }
 
@@ -54,8 +56,13 @@ impl FastAttention {
                 packed: unsafe { x86::Packed::new(k, p, v, frames, valid, team) },
             });
         }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(target_arch = "aarch64")]
+        return Some(Self {
+            packed: unsafe { arm::Packed::new(k, p, v, frames, valid, team) },
+        });
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         let _ = team;
+        #[cfg(not(target_arch = "aarch64"))]
         None
     }
 
@@ -68,9 +75,9 @@ impl FastAttention {
         head: usize,
         scores: &mut [f32],
     ) {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         self.packed.scores(q, u, b, t, head, scores);
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         {
             let _ = (q, u, b, t, head, scores);
             match self.unsupported {}
@@ -78,9 +85,9 @@ impl FastAttention {
     }
 
     pub(super) fn av(&self, probabilities: &[f32], t: usize, head: usize, context: &mut [f32]) {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         self.packed.av(probabilities, t, head, context);
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         {
             let _ = (probabilities, t, head, context);
             match self.unsupported {}
@@ -88,9 +95,9 @@ impl FastAttention {
     }
 
     pub(super) fn av_local(&self, probabilities: &[f32], head: usize, context: &mut [f32]) {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         self.packed.av_local(probabilities, head, context);
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         {
             let _ = (probabilities, head, context);
             match self.unsupported {}
@@ -442,6 +449,320 @@ mod x86 {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
+mod arm {
+    use super::{HEAD_DIM, QUERY_TILE, WIDTH};
+    use std::arch::aarch64::*;
+    use std::mem::MaybeUninit;
+
+    type Lanes8 = [float32x4_t; 2];
+
+    #[inline]
+    unsafe fn load8(source: *const f32) -> Lanes8 {
+        [vld1q_f32(source), vld1q_f32(source.add(4))]
+    }
+
+    #[inline]
+    unsafe fn store8(dest: *mut f32, value: Lanes8) {
+        vst1q_f32(dest, value[0]);
+        vst1q_f32(dest.add(4), value[1]);
+    }
+
+    #[inline]
+    unsafe fn splat8(value: f32) -> Lanes8 {
+        [vdupq_n_f32(value); 2]
+    }
+
+    #[inline]
+    unsafe fn add8(a: Lanes8, b: Lanes8) -> Lanes8 {
+        [vaddq_f32(a[0], b[0]), vaddq_f32(a[1], b[1])]
+    }
+
+    #[inline]
+    unsafe fn div8(a: Lanes8, b: Lanes8) -> Lanes8 {
+        [vdivq_f32(a[0], b[0]), vdivq_f32(a[1], b[1])]
+    }
+
+    #[inline]
+    unsafe fn fma8(a: Lanes8, b: Lanes8, c: Lanes8) -> Lanes8 {
+        [vfmaq_f32(c[0], a[0], b[0]), vfmaq_f32(c[1], a[1], b[1])]
+    }
+
+    const HEADS: usize = WIDTH / HEAD_DIM;
+    const PANEL: usize = 16;
+    const MASKED: f32 = -10000.0;
+    const SCALE: f32 = 11.313_708;
+
+    pub(super) struct Packed {
+        k: Vec<f32>,
+        p: Vec<f32>,
+        v: Vec<f32>,
+        frames: usize,
+        valid: usize,
+    }
+
+    impl Packed {
+        pub(super) unsafe fn new(
+            k: &[f32],
+            p: &[f32],
+            v: &[f32],
+            frames: usize,
+            valid: usize,
+            team: bool,
+        ) -> Self {
+            let positions = 2 * frames - 1;
+            let mut pv = Box::<[f32]>::new_uninit_slice(valid * WIDTH);
+            let panel_len = PANEL * valid;
+            if team {
+                use rayon::prelude::*;
+                pv.par_chunks_mut(panel_len)
+                    .enumerate()
+                    .for_each(|(panel, dest)| unsafe { pack_value_panel(v, valid, panel, dest) });
+            } else {
+                for (panel, dest) in pv.chunks_mut(panel_len).enumerate() {
+                    pack_value_panel(v, valid, panel, dest);
+                }
+            }
+            Self {
+                k: pack_transposed(k, valid, team),
+                p: pack_transposed(p, positions, team),
+                v: pv.assume_init().into_vec(),
+                frames,
+                valid,
+            }
+        }
+
+        fn rows(&self, t: usize, head: usize) -> usize {
+            assert!(t < self.valid && head < HEADS);
+            (self.valid - t).min(QUERY_TILE)
+        }
+
+        pub(super) fn scores(
+            &self,
+            q: &[f32],
+            u: &[f32],
+            b: &[f32],
+            t: usize,
+            head: usize,
+            scores: &mut [f32],
+        ) {
+            let rows = self.rows(t, head);
+            assert_eq!(q.len(), self.frames * WIDTH);
+            assert_eq!(u.len(), WIDTH);
+            assert_eq!(b.len(), WIDTH);
+            assert_eq!(scores.len(), rows * self.frames);
+            unsafe {
+                match rows {
+                    4 => self.score_tile::<4>(q, u, b, t, head, scores),
+                    3 => self.score_tile::<3>(q, u, b, t, head, scores),
+                    2 => self.score_tile::<2>(q, u, b, t, head, scores),
+                    1 => self.score_tile::<1>(q, u, b, t, head, scores),
+                    _ => unreachable!(),
+                }
+            }
+        }
+        unsafe fn score_tile<const ROWS: usize>(
+            &self,
+            q: &[f32],
+            u: &[f32],
+            b: &[f32],
+            t: usize,
+            head: usize,
+            scores: &mut [f32],
+        ) {
+            let start = head * HEAD_DIM;
+            let mut qu = [[0.0; HEAD_DIM]; QUERY_TILE];
+            let mut qb = [[0.0; HEAD_DIM]; QUERY_TILE];
+            let scale = splat8(SCALE);
+            for r in 0..ROWS {
+                let source = (t + r) * WIDTH + start;
+                let query = &q[source..source + HEAD_DIM];
+                for d in 0..HEAD_DIM {
+                    qu[r][d] = query[d] + u[start + d];
+                    qb[r][d] = query[d] + b[start + d];
+                }
+                scores[r * self.frames + self.valid..(r + 1) * self.frames].fill(MASKED);
+            }
+            let lhs_u = qu.each_ref().map(|row| row.as_ptr());
+            let lhs_b = qb.each_ref().map(|row| row.as_ptr());
+            let k = self
+                .k
+                .as_ptr()
+                .add(head * self.valid.next_multiple_of(PANEL) * HEAD_DIM);
+            for s in (0..self.valid).step_by(PANEL) {
+                let panel = multiply::<ROWS>(lhs_u, k.add(s * HEAD_DIM), HEAD_DIM);
+                let count = (self.valid - s).min(PANEL);
+                for (r, row) in panel.into_iter().enumerate().take(ROWS) {
+                    let dest = scores.as_mut_ptr().add(r * self.frames + s);
+                    if count == PANEL {
+                        store8(dest, row[0]);
+                        store8(dest.add(8), row[1]);
+                    } else {
+                        let tail = lanes(row);
+                        std::ptr::copy_nonoverlapping(tail.as_ptr(), dest, count);
+                    }
+                }
+            }
+
+            let pos_stride = (2 * self.frames - 1).next_multiple_of(PANEL);
+            let p = self.p.as_ptr().add(head * pos_stride * HEAD_DIM);
+            let shift = self.frames - 1 - t;
+            let first = (shift + 1 - ROWS) / PANEL * PANEL;
+            for pos in (first..shift + self.valid).step_by(PANEL) {
+                let panel = multiply::<ROWS>(lhs_b, p.add(pos * HEAD_DIM), HEAD_DIM);
+                for (r, row) in panel.into_iter().enumerate().take(ROWS) {
+                    let offset = shift - r;
+                    let start = pos.max(offset);
+                    let end = (pos + PANEL).min(offset + self.valid);
+                    if start >= end {
+                        continue;
+                    }
+                    let dest = scores.as_mut_ptr().add(r * self.frames + start - offset);
+                    if end - start == PANEL {
+                        let low = add8(load8(dest), row[0]);
+                        let high = add8(load8(dest.add(8)), row[1]);
+                        store8(dest, div8(low, scale));
+                        store8(dest.add(8), div8(high, scale));
+                    } else {
+                        let tail = lanes(row);
+                        for (i, &x) in tail[start - pos..end - pos].iter().enumerate() {
+                            *dest.add(i) = (*dest.add(i) + x) / SCALE;
+                        }
+                    }
+                }
+            }
+        }
+
+        pub(super) fn av(&self, probabilities: &[f32], t: usize, head: usize, context: &mut [f32]) {
+            let rows = self.rows(t, head);
+            assert_eq!(context.len(), self.frames * WIDTH);
+            self.av_local(
+                probabilities,
+                head,
+                &mut context[t * WIDTH..(t + rows) * WIDTH],
+            );
+        }
+
+        pub(super) fn av_local(&self, probabilities: &[f32], head: usize, context: &mut [f32]) {
+            let rows = context.len() / WIDTH;
+            assert!(head < HEADS && (1..=QUERY_TILE).contains(&rows));
+            assert_eq!(context.len(), rows * WIDTH);
+            assert_eq!(probabilities.len(), rows * self.frames);
+            unsafe {
+                match rows {
+                    4 => self.av_tile::<4>(probabilities, head, context),
+                    3 => self.av_tile::<3>(probabilities, head, context),
+                    2 => self.av_tile::<2>(probabilities, head, context),
+                    1 => self.av_tile::<1>(probabilities, head, context),
+                    _ => unreachable!(),
+                }
+            }
+        }
+        unsafe fn av_tile<const ROWS: usize>(
+            &self,
+            probabilities: &[f32],
+            head: usize,
+            context: &mut [f32],
+        ) {
+            let lhs = std::array::from_fn(|r| {
+                if r < ROWS {
+                    probabilities.as_ptr().add(r * self.frames)
+                } else {
+                    probabilities.as_ptr()
+                }
+            });
+            let start = head * HEAD_DIM;
+            for d in (0..HEAD_DIM).step_by(PANEL) {
+                let rhs = self.v.as_ptr().add((start + d) * self.valid);
+                let panel = multiply::<ROWS>(lhs, rhs, self.valid);
+                for (r, row) in panel.into_iter().enumerate().take(ROWS) {
+                    let dest = context.as_mut_ptr().add(r * WIDTH + start + d);
+                    store8(dest, row[0]);
+                    store8(dest.add(8), row[1]);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    unsafe fn multiply<const ROWS: usize>(
+        lhs: [*const f32; QUERY_TILE],
+        rhs: *const f32,
+        depth: usize,
+    ) -> [[Lanes8; 2]; QUERY_TILE] {
+        let mut acc = [[splat8(0.0); 2]; QUERY_TILE];
+        for k in 0..depth {
+            let low = load8(rhs.add(k * PANEL));
+            let high = load8(rhs.add(k * PANEL + 8));
+            for r in 0..ROWS {
+                let a = splat8(*lhs[r].add(k));
+                acc[r][0] = fma8(a, low, acc[r][0]);
+                acc[r][1] = fma8(a, high, acc[r][1]);
+            }
+        }
+        acc
+    }
+
+    #[inline]
+    unsafe fn lanes(tile: [Lanes8; 2]) -> [f32; PANEL] {
+        let mut out = [0.0; PANEL];
+        store8(out.as_mut_ptr(), tile[0]);
+        store8(out.as_mut_ptr().add(8), tile[1]);
+        out
+    }
+
+    unsafe fn pack_value_panel(
+        v: &[f32],
+        valid: usize,
+        panel: usize,
+        dest: &mut [MaybeUninit<f32>],
+    ) {
+        let d = panel * PANEL;
+        for s in 0..valid {
+            let source = v.as_ptr().add(s * WIDTH + d);
+            let dest = dest.as_mut_ptr().add(s * PANEL).cast::<f32>();
+            store8(dest, load8(source));
+            store8(dest.add(8), load8(source.add(8)));
+        }
+    }
+
+    unsafe fn pack_transposed(input: &[f32], rows: usize, team: bool) -> Vec<f32> {
+        let padded = rows.next_multiple_of(PANEL);
+        let mut packed = Box::<[f32]>::new_uninit_slice(padded * WIDTH);
+        if team {
+            use rayon::prelude::*;
+            packed
+                .par_chunks_mut(padded * HEAD_DIM)
+                .enumerate()
+                .for_each(|(head, dest)| unsafe { pack_head(input, rows, head, dest) });
+        } else {
+            for (head, dest) in packed.chunks_mut(padded * HEAD_DIM).enumerate() {
+                pack_head(input, rows, head, dest);
+            }
+        }
+        packed.assume_init().into_vec()
+    }
+
+    unsafe fn pack_head(input: &[f32], rows: usize, head: usize, packed: &mut [MaybeUninit<f32>]) {
+        {
+            for row in (0..rows).step_by(PANEL) {
+                let source = input.as_ptr().add(row * WIDTH + head * HEAD_DIM);
+                let dest = packed.as_mut_ptr().add(row * HEAD_DIM);
+                let count = (rows - row).min(PANEL);
+                for d in 0..HEAD_DIM {
+                    for r in 0..count {
+                        dest.add(d * PANEL + r)
+                            .write(MaybeUninit::new(*source.add(r * WIDTH + d)));
+                    }
+                    for r in count..PANEL {
+                        dest.add(d * PANEL + r).write(MaybeUninit::new(0.0));
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -577,9 +898,10 @@ mod tests {
         worst
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[test]
     fn team_packing_preserves_score_and_context_bits() {
+        #[cfg(target_arch = "x86_64")]
         if !std::is_x86_feature_detected!("avx2") || !std::is_x86_feature_detected!("fma") {
             return;
         }

@@ -149,7 +149,10 @@ impl Weights {
 
 type Metadata = BTreeMap<String, Vec<u8>>;
 
-fn validate_source_metadata(result: &Metadata) -> Result<(), Error> {
+fn v3_source() -> String {
+    format!("NVIDIA parakeet-tdt-0.6b-v3\nrevision={SOURCE_REVISION}\nsha256={SOURCE_SHA256}\nbytes=2509332480\nlicense=CC-BY-4.0\narchive_nemo=2.3.0rc5\noracle_nemo=2.4.0\noracle_revision={NEMO_REVISION}\n")
+}
+fn validate_source_metadata(result: &Metadata, expected_source: &str) -> Result<(), Error> {
     for (name, hash) in [
         (
             "model_config.yaml",
@@ -173,7 +176,6 @@ fn validate_source_metadata(result: &Metadata) -> Result<(), Error> {
             return Err(Error::Metadata);
         }
     }
-    let expected_source = format!("NVIDIA parakeet-tdt-0.6b-v3\nrevision={SOURCE_REVISION}\nsha256={SOURCE_SHA256}\nbytes=2509332480\nlicense=CC-BY-4.0\narchive_nemo=2.3.0rc5\noracle_nemo=2.4.0\noracle_revision={NEMO_REVISION}\n");
     if result.get("source.txt").map(Vec::as_slice) != Some(expected_source.as_bytes()) {
         return Err(Error::Metadata);
     }

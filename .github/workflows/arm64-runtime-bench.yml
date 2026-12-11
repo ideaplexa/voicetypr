@@ -1,0 +1,124 @@
+name: ARM64 runtime benchmarks
+
+on:
+  push:
+    branches: [b9/own-runtime-arm64]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arm64-runtime-bench-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kernels:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, macos-26, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 18
+    defaults:
+      run:
+        working-directory: tools/rust-speech-cpu
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Identify native ARM64 CPU
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw 'Expected a native ARM64 runner' }
+          $hostArch = rustc -vV | Select-String '^host: aarch64-'
+          if (!$hostArch) { throw 'Expected a native AArch64 Rust toolchain' }
+          if ($IsLinux) {
+            lscpu | Select-String 'Architecture:|Model name:|^CPU\(s\):'
+            Get-Content /proc/cpuinfo | Select-String '^CPU (implementer|part)' | Sort-Object -Unique
+          } elseif ($IsMacOS) {
+            sysctl machdep.cpu.brand_string hw.perflevel0.physicalcpu hw.perflevel1.physicalcpu
+          } else {
+            Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores, NumberOfLogicalProcessors | Format-List
+          }
+      - name: Test release kernels
+        run: cargo test --locked --release --lib --features arm-bench
+      - name: Measure one worker per arm
+        shell: pwsh
+        run: |
+          $result = cargo test --quiet --locked --release --lib arm_affine_throughput -- --ignored --nocapture --test-threads=1
+          if ($LASTEXITCODE -ne 0) { throw 'Kernel benchmark failed' }
+          $rows = $result | Select-String '^arm_affine tier=' | ForEach-Object { $_.Line }
+          if (($rows | Measure-Object).Count -lt 3) { throw 'Missing kernel benchmark rows' }
+          if (($rows | Select-String 'tier=dotprod ' | Measure-Object).Count -ne 3) { throw 'Missing SDOT evidence' }
+          if ($IsLinux -and ($rows | Select-String 'tier=i8mm ' | Measure-Object).Count -ne 3) { throw 'Missing I8MM evidence on Neoverse-N2' }
+          $ops = cargo test --quiet --locked --release --lib --features arm-bench arm_encoder_op_throughput -- --ignored --nocapture --test-threads=1
+          if ($LASTEXITCODE -ne 0) { throw 'Encoder op benchmark failed' }
+          $ops = $ops | Select-String '^arm_encoder_op op=' | ForEach-Object { $_.Line }
+          if (($ops | Measure-Object).Count -ne 5) { throw 'Missing encoder op benchmark rows' }
+          @($rows) + @($ops) | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'kernel-receipt.txt')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arm64-kernels-${{ matrix.runner }}
+          path: ${{ runner.temp }}/kernel-receipt.txt
+          if-no-files-found: error
+          retention-days: 7
+      - name: Keep the macOS kernel test binary for Apple SME2 hosts
+        if: runner.os == 'macOS'
+        shell: pwsh
+        run: |
+          $built = cargo test --locked --release --lib --features arm-bench --no-run --message-format=json |
+            ForEach-Object { $_ | ConvertFrom-Json -ErrorAction SilentlyContinue } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.target.name -eq 'rust_speech_cpu' }
+          if ($LASTEXITCODE -ne 0 -or !$built) { throw 'Kernel test binary build failed' }
+          Copy-Item $built[-1].executable (Join-Path $env:RUNNER_TEMP 'rust-speech-cpu-kernel-tests')
+      - if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm64-kernel-tests-macos
+          path: ${{ runner.temp }}/rust-speech-cpu-kernel-tests
+          if-no-files-found: error
+          retention-days: 7
+
+  pair-build:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, macos-26, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 18
+    defaults:
+      run:
+        working-directory: tools/speech-bench
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Build native paired runner and test the protocol
+        shell: pwsh
+        env:
+          SPEECH_BENCH_SOURCE_COMMIT: ${{ github.sha }}
+        run: |
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw 'Expected a native ARM64 runner' }
+          cargo test --locked --release --features product-w8
+          if ($LASTEXITCODE -ne 0) { throw 'Pair protocol tests failed' }
+          cargo build --locked --release --features product-w8
+          if ($LASTEXITCODE -ne 0) { throw 'Pair build failed' }
+          $name = if ($IsWindows) { 'speech-bench.exe' } else { 'speech-bench' }
+          $binary = Join-Path 'target/release' $name
+          $receipt = Join-Path $env:RUNNER_TEMP 'pair-binary-receipt.txt'
+          $digest = (Get-FileHash -Algorithm SHA256 $binary).Hash.ToLowerInvariant()
+          "sha256=$digest bytes=$((Get-Item $binary).Length) source=$env:SPEECH_BENCH_SOURCE_COMMIT" |
+            Tee-Object -FilePath $receipt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arm64-pair-build-${{ matrix.runner }}
+          path: ${{ runner.temp }}/pair-binary-receipt.txt
+          if-no-files-found: error
+          retention-days: 7
+      - if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm64-pair-binary-macos
+          path: tools/speech-bench/target/release/speech-bench
+          if-no-files-found: error
+          retention-days: 7

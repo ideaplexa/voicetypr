@@ -1,10 +1,14 @@
-use super::{area, finite, validate_output, Backend, Error, F32Weights};
+use super::{area, finite, validate_output, Backend, Error, F32Tier, F32Weights};
 
 pub(crate) const TILE_M: usize = 6;
 const TILE_N: usize = 16;
 const BLOCK_K: usize = 256;
 
 pub(crate) struct PackedWeights {
+    #[cfg_attr(
+        not(any(target_arch = "x86_64", target_arch = "aarch64")),
+        allow(dead_code)
+    )]
     panel: Vec<f32>,
     n: usize,
     k: usize,
@@ -17,7 +21,14 @@ pub(crate) fn available(backend: Backend) -> bool {
             && std::is_x86_feature_detected!("avx2")
             && std::is_x86_feature_detected!("fma")
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(target_arch = "aarch64")]
+    {
+        matches!(
+            backend,
+            Backend::Auto | Backend::Neon | Backend::NeonDotprod | Backend::NeonI8mm
+        )
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
         let _ = backend;
         false
@@ -46,9 +57,25 @@ fn pack(weights: &[f32], n: usize, k: usize) -> Result<PackedWeights, Error> {
     Ok(PackedWeights { panel, n, k })
 }
 
-pub(crate) fn prepare(w: &F32Weights, n: usize, k: usize) -> Result<(), Error> {
+pub(crate) fn prepare(w: &F32Weights, n: usize, k: usize, tier: F32Tier) -> Result<(), Error> {
     if w.len() != area(n, k)? {
         return Err(Error::Shape);
+    }
+    if tier == F32Tier::Sme2 {
+        #[cfg(kleidiai_sme)]
+        {
+            if w.sme.get().is_none() {
+                let _ = w.sme.set(super::sme::pack(w, n, k)?);
+            }
+            let panel = w.sme.get().ok_or(Error::Allocation)?;
+            return if panel.shape() == (n, k) {
+                Ok(())
+            } else {
+                Err(Error::Shape)
+            };
+        }
+        #[cfg(not(kleidiai_sme))]
+        return Err(Error::UnsupportedBackend);
     }
     if w.fast.get().is_none() {
         let _ = w.fast.set(pack(w, n, k)?);
@@ -58,6 +85,18 @@ pub(crate) fn prepare(w: &F32Weights, n: usize, k: usize) -> Result<(), Error> {
         return Err(Error::Shape);
     }
     Ok(())
+}
+
+/// Rows one call should cover when callers split a GEMM across workers.
+#[cfg(not(target_arch = "x86_64"))]
+pub(crate) fn rows_per_call(tier: F32Tier) -> usize {
+    match tier {
+        F32Tier::Neon => TILE_M,
+        #[cfg(kleidiai_sme)]
+        F32Tier::Sme2 => super::sme::step(),
+        #[cfg(not(kleidiai_sme))]
+        F32Tier::Sme2 => TILE_M,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -70,6 +109,7 @@ pub(crate) fn linear(
     bias: Option<&[f32]>,
     c: &mut [f32],
     backend: Backend,
+    tier: F32Tier,
 ) -> Result<(), Error> {
     if a.len() != area(m, k)? || w.len() != area(n, k)? {
         return Err(Error::Shape);
@@ -92,11 +132,20 @@ pub(crate) fn linear(
         }
         return Ok(());
     }
-    prepare(w, n, k)?;
-    let panel = w.fast.get().ok_or(Error::Allocation)?;
-    #[cfg(target_arch = "x86_64")]
-    unsafe {
-        gemm(a, m, panel, c);
+    prepare(w, n, k, tier)?;
+    match tier {
+        #[cfg(kleidiai_sme)]
+        F32Tier::Sme2 => {
+            let panel = w.sme.get().ok_or(Error::Allocation)?;
+            super::sme::gemm(a, m, panel, c)?;
+        }
+        _ => {
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+            unsafe {
+                let panel = w.fast.get().ok_or(Error::Allocation)?;
+                gemm(a, m, panel, c);
+            }
+        }
     }
     if let Some(b) = bias {
         for row in c.chunks_exact_mut(n) {
@@ -112,6 +161,7 @@ pub(crate) fn linear(
 /// an `m` x `cols.len()` row-major tile. Each value is computed exactly as
 /// `linear` computes it.
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub(crate) fn linear_columns(
     a: &[f32],
     m: usize,
@@ -143,13 +193,15 @@ pub(crate) fn linear_columns(
         c.fill(0.0);
         return Ok(());
     }
-    prepare(w, n, k)?;
-    let panel = w.fast.get().ok_or(Error::Allocation)?;
+    #[cfg(not(target_arch = "x86_64"))]
+    return Err(Error::UnsupportedBackend);
     #[cfg(target_arch = "x86_64")]
-    unsafe {
-        gemm_columns(a, m, panel, cols, c);
+    {
+        prepare(w, n, k, F32Tier::Neon)?;
+        let panel = w.fast.get().ok_or(Error::Allocation)?;
+        unsafe { gemm_columns(a, m, panel, cols, c) };
+        finite(c)
     }
-    finite(c)
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -203,8 +255,8 @@ unsafe fn gemm_columns(
     }
 }
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2,fma")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2,fma"))]
 unsafe fn gemm(a: &[f32], m: usize, w: &PackedWeights, c: &mut [f32]) {
     let PackedWeights { panel, n, k } = w;
     let (n, k) = (*n, *k);
@@ -276,52 +328,139 @@ unsafe fn tile(
     }
 }
 
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn tile(
+    a: [*const f32; TILE_M],
+    b: *const f32,
+    k: usize,
+    c: [*mut f32; TILE_M],
+    first: bool,
+) {
+    use std::arch::aarch64::*;
+    let mut accum = [[vdupq_n_f32(0.0); 4]; TILE_M];
+    if !first {
+        for r in 0..TILE_M {
+            accum[r] = std::array::from_fn(|j| vld1q_f32(c[r].add(4 * j)));
+        }
+    }
+    for i in 0..k {
+        let w: [float32x4_t; 4] = std::array::from_fn(|j| vld1q_f32(b.add(i * TILE_N + 4 * j)));
+        for (row, lhs) in accum.iter_mut().zip(a) {
+            let x = *lhs.add(i);
+            for (acc, w) in row.iter_mut().zip(w) {
+                *acc = vfmaq_n_f32(*acc, w, x);
+            }
+        }
+    }
+    for (row, dst) in accum.into_iter().zip(c) {
+        for (j, acc) in row.into_iter().enumerate() {
+            vst1q_f32(dst.add(4 * j), acc);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(target_arch = "x86_64")]
+    const FAST: Backend = Backend::Avx2;
+    #[cfg(not(target_arch = "x86_64"))]
+    const FAST: Backend = Backend::Neon;
+
+    fn tiers() -> Vec<F32Tier> {
+        let mut tiers = vec![F32Tier::Neon];
+        if F32Tier::sme2_supported() {
+            tiers.push(F32Tier::Sme2);
+        }
+        tiers
+    }
+
     #[test]
-    fn packed_dense_preserves_bias_tails_and_reference_accuracy() {
-        if !available(Backend::Avx2) {
+    fn packed_dense_is_an_in_order_fma_chain_per_output() {
+        if !available(FAST) {
             return;
         }
-        for (m, n, k) in [(1, 1, 0), (1, 17, 7), (7, 32, 257), (13, 35, 513)] {
-            let input: Vec<f32> = (0..m * k)
-                .map(|i| ((i * 13 % 97) as f32 - 48.0) / 32.0)
-                .collect();
-            let w: Vec<f32> = (0..n * k)
-                .map(|i| ((i * 19 % 89) as f32 - 44.0) / 128.0)
-                .collect();
-            let w = F32Weights::new(w).unwrap();
-            let bias: Vec<_> = (0..n).map(|i| i as f32 / 64.0).collect();
-            let mut reference = vec![0.0; m * n];
-            let mut actual = vec![f32::NAN; m * n];
-            super::super::linear_f32_weights(
-                &input,
-                m,
-                &w,
-                n,
-                k,
-                Some(&bias),
-                &mut reference,
-                Backend::Avx2,
-            )
-            .unwrap();
-            linear(&input, m, &w, n, k, Some(&bias), &mut actual, Backend::Avx2).unwrap();
-            for (&reference, &actual) in reference.iter().zip(&actual) {
-                let delta = (actual - reference).abs();
-                assert!(delta <= 0.002 && delta / reference.abs().max(0.25) <= 0.002);
+        for tier in tiers() {
+            for (m, n, k) in [
+                (1, 1, 1),
+                (5, 17, 255),
+                (6, 16, 256),
+                (13, 35, 600),
+                (33, 65, 129),
+                (70, 80, 300),
+            ] {
+                let input: Vec<f32> = (0..m * k)
+                    .map(|i| ((i * 37 % 101) as f32 - 50.0) / 7.0)
+                    .collect();
+                let values: Vec<f32> = (0..n * k)
+                    .map(|i| ((i * 23 % 97) as f32 - 48.0) / 13.0)
+                    .collect();
+                let bias: Vec<_> = (0..n).map(|i| i as f32 / 3.0 - 2.0).collect();
+                let w = F32Weights::new(values.clone()).unwrap();
+                let mut actual = vec![f32::NAN; m * n];
+                linear(&input, m, &w, n, k, Some(&bias), &mut actual, FAST, tier).unwrap();
+                for r in 0..m {
+                    for j in 0..n {
+                        let chain = (0..k).fold(0.0_f32, |acc, d| {
+                            input[r * k + d].mul_add(values[j * k + d], acc)
+                        });
+                        assert_eq!(
+                            actual[r * n + j].to_bits(),
+                            (chain + bias[j]).to_bits(),
+                            "{tier:?} {m}x{n}x{k}"
+                        );
+                    }
+                }
             }
-            let hashes: Vec<_> = actual.iter().map(|x| x.to_bits()).collect();
-            actual.fill(f32::NAN);
-            linear(&input, m, &w, n, k, Some(&bias), &mut actual, Backend::Avx2).unwrap();
-            assert!(actual.iter().map(|x| x.to_bits()).eq(hashes));
+        }
+    }
+
+    #[test]
+    fn packed_dense_preserves_bias_tails_and_reference_accuracy() {
+        if !available(FAST) {
+            return;
+        }
+        for tier in tiers() {
+            for (m, n, k) in [(1, 1, 0), (1, 17, 7), (7, 32, 257), (13, 35, 513)] {
+                let input: Vec<f32> = (0..m * k)
+                    .map(|i| ((i * 13 % 97) as f32 - 48.0) / 32.0)
+                    .collect();
+                let w: Vec<f32> = (0..n * k)
+                    .map(|i| ((i * 19 % 89) as f32 - 44.0) / 128.0)
+                    .collect();
+                let w = F32Weights::new(w).unwrap();
+                let bias: Vec<_> = (0..n).map(|i| i as f32 / 64.0).collect();
+                let mut reference = vec![0.0; m * n];
+                let mut actual = vec![f32::NAN; m * n];
+                super::super::linear_f32_weights(
+                    &input,
+                    m,
+                    &w,
+                    n,
+                    k,
+                    Some(&bias),
+                    &mut reference,
+                    FAST,
+                )
+                .unwrap();
+                linear(&input, m, &w, n, k, Some(&bias), &mut actual, FAST, tier).unwrap();
+                for (&reference, &actual) in reference.iter().zip(&actual) {
+                    let delta = (actual - reference).abs();
+                    assert!(delta <= 0.002 && delta / reference.abs().max(0.25) <= 0.002);
+                }
+                let hashes: Vec<_> = actual.iter().map(|x| x.to_bits()).collect();
+                actual.fill(f32::NAN);
+                linear(&input, m, &w, n, k, Some(&bias), &mut actual, FAST, tier).unwrap();
+                assert!(actual.iter().map(|x| x.to_bits()).eq(hashes));
+            }
         }
     }
 
     #[test]
     fn packed_pointwise_preserves_bias_and_spatial_row_order() {
-        if !available(Backend::Avx2) {
+        if !available(FAST) {
             return;
         }
         use crate::kernels::ops::{conv2d, Conv2d, Shape2d};
@@ -345,21 +484,24 @@ mod tests {
             padding: [[0; 2]; 2],
         };
         let reference = conv2d(&input, shape, &w, Some(&bias), 256, config).unwrap();
-        let mut actual = vec![0.0; input.len()];
-        linear(
-            &input,
-            rows,
-            &w,
-            256,
-            256,
-            Some(&bias),
-            &mut actual,
-            Backend::Avx2,
-        )
-        .unwrap();
-        for (&reference, &actual) in reference.iter().zip(&actual) {
-            let delta = (actual - reference).abs();
-            assert!(delta <= 0.002 && delta / reference.abs().max(0.25) <= 0.002);
+        for tier in tiers() {
+            let mut actual = vec![0.0; input.len()];
+            linear(
+                &input,
+                rows,
+                &w,
+                256,
+                256,
+                Some(&bias),
+                &mut actual,
+                FAST,
+                tier,
+            )
+            .unwrap();
+            for (&reference, &actual) in reference.iter().zip(&actual) {
+                let delta = (actual - reference).abs();
+                assert!(delta <= 0.002 && delta / reference.abs().max(0.25) <= 0.002);
+            }
         }
     }
 }

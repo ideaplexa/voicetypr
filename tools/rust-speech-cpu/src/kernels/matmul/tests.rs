@@ -66,6 +66,56 @@ fn canonical_four_lane_dot_is_bit_exact_on_every_backend_and_tail() {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn neon_f64_fma_preserves_reference_bits_for_extreme_f32_products() {
+    let m = 3;
+    let n = 7;
+    let k = 65;
+    let scale = [
+        f32::from_bits(1),
+        f32::MIN_POSITIVE,
+        0.125,
+        1.0,
+        2.0_f32.powi(100),
+    ];
+    let input: Vec<_> = (0..m * k)
+        .map(|i| (if i % 2 == 0 { 1.0 } else { -1.0 }) * scale[i % scale.len()])
+        .collect();
+    let weights: Vec<_> = (0..n * k)
+        .map(|i| (if i % 3 == 0 { -0.5 } else { 0.25 }) * scale[(i * 3) % scale.len()].min(1.0))
+        .collect();
+    let bias = [0.0, -0.0, f32::from_bits(1), -0.25, 0.5, 1.0, -1.0];
+    let mut reference = vec![0.0; m * n];
+    let mut actual = vec![0.0; m * n];
+    linear_f32(
+        &input,
+        m,
+        &weights,
+        n,
+        k,
+        Some(&bias),
+        &mut reference,
+        Backend::Scalar,
+    )
+    .unwrap();
+    linear_f32(
+        &input,
+        m,
+        &weights,
+        n,
+        k,
+        Some(&bias),
+        &mut actual,
+        Backend::Neon,
+    )
+    .unwrap();
+    assert!(reference
+        .iter()
+        .zip(actual)
+        .all(|(a, b)| a.to_bits() == b.to_bits()));
+}
+
 #[test]
 fn quantization_matches_f64_reference_including_subnormals_and_ties() {
     let mut input = data(1025 * 7, 9921);
@@ -115,12 +165,14 @@ fn immutable_validated_weights_preserve_public_results_and_reject_nonfinite() {
     }
 }
 
-const BACKENDS: [Backend; 5] = [
+const BACKENDS: [Backend; 7] = [
     Backend::Scalar,
     Backend::Auto,
     Backend::Avx2,
     Backend::AvxVnni,
     Backend::NeonDotprod,
+    Backend::Neon,
+    Backend::NeonI8mm,
 ];
 
 fn supported() -> impl Iterator<Item = Backend> {
@@ -562,7 +614,18 @@ fn fast_column_ranges_match_full_linear_bits() {
         let a = data(m * k, 3 + m as u32);
         let w = F32Weights::new(data(n * k, 5 + n as u32)).unwrap();
         let mut full = vec![0.0; m * n];
-        fast::linear(&a, m, &w, n, k, None, &mut full, Backend::Avx2).unwrap();
+        fast::linear(
+            &a,
+            m,
+            &w,
+            n,
+            k,
+            None,
+            &mut full,
+            Backend::Avx2,
+            F32Tier::Neon,
+        )
+        .unwrap();
         for width in [16, 32, 48] {
             for start in (0..n).step_by(width) {
                 let cols = start..(start + width).min(n);
