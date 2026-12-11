@@ -32,6 +32,16 @@ pub(super) fn show<R: tauri::Runtime>(app: &AppHandle<R>, scope: Scope, outcome:
                 ..Default::default()
             },
         ),
+        // Sent from memory: a full disk may have stopped the log writer too.
+        Outcome::Note(Note::DiskFull { .. }) | Outcome::Refused(Refusal::DiskFull) => {
+            crate::telemetry::capture_error(
+                "recording_disk_full",
+                crate::telemetry::ErrorContext {
+                    generation: Some(generation),
+                    ..Default::default()
+                },
+            )
+        }
         _ => {}
     }
     // A stale take loses its pill and tray feedback, never its dashboard message.
@@ -164,6 +174,20 @@ fn notify_when_pill_is_off<R: tauri::Runtime>(
         ) => (
             "Your words were not saved",
             "Voicetypr could not paste, copy or save them. Please dictate again.",
+            None,
+        ),
+        Outcome::Note(Note::DiskFull { captured_ms }) => (
+            "Disk full",
+            match captured_ms {
+                Some(0) => "Nothing was recorded. Free up space to keep dictating.",
+                Some(_) => "Recording stopped early. Voicetypr is using the audio it got.",
+                None => "Your recording is kept. Free up space, then retry it in Voicetypr.",
+            },
+            None,
+        ),
+        Outcome::Refused(Refusal::DiskFull) => (
+            "Disk is full",
+            "Free up space to dictate.",
             None,
         ),
         Outcome::Refused(Refusal::CloudKeyRejected) => (
@@ -368,6 +392,9 @@ fn blocked_kind(outcome: &Outcome) -> Option<(BlockedKind, IslandAction)> {
             Refusal::SonioxStorageFull => {
                 (BlockedKind::SonioxStorageFull, IslandAction::OpenStorage)
             }
+            // Space is freed outside Voicetypr: the pill notice has no button;
+            // the tray's item opens Settings.
+            Refusal::DiskFull => (BlockedKind::DiskFull, IslandAction::OpenSettings),
             Refusal::AccessibilityOff => (
                 BlockedKind::AccessibilityOff,
                 IslandAction::OpenAccessibility,
@@ -535,6 +562,7 @@ fn dashboard_event(outcome: &Outcome) -> Option<(&'static str, Value)> {
         Refusal::LicenseLoading
         | Refusal::CloudKeyRejected
         | Refusal::SonioxStorageFull
+        | Refusal::DiskFull
         | Refusal::AccessibilityOff
         | Refusal::StillFinishing => return None,
     })

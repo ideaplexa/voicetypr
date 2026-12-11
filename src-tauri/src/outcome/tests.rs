@@ -149,6 +149,10 @@ fn golden() -> Vec<(Outcome, Vec<(&'static str, Value)>)> {
             blocked("soniox_storage_full", "open_storage"),
         ),
         (
+            Outcome::Refused(Refusal::DiskFull),
+            blocked("disk_full", "open_settings"),
+        ),
+        (
             Outcome::Refused(Refusal::AccessibilityOff),
             blocked("accessibility_off", "open_accessibility"),
         ),
@@ -285,6 +289,15 @@ fn golden() -> Vec<(Outcome, Vec<(&'static str, Value)>)> {
             )],
         ),
         (
+            Outcome::Note(Note::DiskFull {
+                captured_ms: Some(14_700),
+            }),
+            vec![(
+                "dictation-note",
+                json!({"generation": 7, "kind": "disk_full", "captured_ms": 14_700}),
+            )],
+        ),
+        (
             Outcome::Note(Note::PolishSkipped {
                 reason: PolishReason::Guard,
             }),
@@ -333,6 +346,37 @@ fn golden() -> Vec<(Outcome, Vec<(&'static str, Value)>)> {
             notice("open_dashboard_failed"),
         ),
     ]
+}
+
+#[test]
+fn low_disk_preflight_blocks_start_with_reason() {
+    use crate::recording::storage::{start_refusal, START_FREE_BYTES};
+    // Five minutes of a 48 kHz stereo capture and its 16 kHz engine copy.
+    assert_eq!(START_FREE_BYTES, 67_200_000);
+    assert_eq!(
+        start_refusal(Some(START_FREE_BYTES - 1)),
+        Some(Refusal::DiskFull)
+    );
+    assert_eq!(start_refusal(Some(START_FREE_BYTES)), None);
+    // Free space that cannot be read never blocks dictation.
+    assert_eq!(start_refusal(None), None);
+    // Telemetry carries the free space as a closed bucket, never the number.
+    use crate::recording::storage::free_disk_bucket;
+    assert_eq!(free_disk_bucket(Some(START_FREE_BYTES - 1)), "32_67mb");
+    assert_eq!(free_disk_bucket(Some(START_FREE_BYTES)), "over_67mb");
+    assert_eq!(free_disk_bucket(Some(15_999_999)), "under_16mb");
+    assert_eq!(free_disk_bucket(None), "unknown");
+    for bucket in crate::observability::FREE_DISK {
+        let mut event = posthog_rs::Event::new(String::from("disk_full"), String::from("id"));
+        event.insert_prop("stage", "start").unwrap();
+        event.insert_prop("free_disk", *bucket).unwrap();
+        assert!(crate::observability::validated(&event).is_some());
+    }
+    // The refusal is the pill's fixed blocked notice, not a free-form string.
+    assert_eq!(
+        pill_events(Scope::take(7), &Outcome::Refused(Refusal::DiskFull)),
+        blocked("disk_full", "open_settings")
+    );
 }
 
 #[test]
