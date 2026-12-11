@@ -761,6 +761,7 @@ impl Team<'_> {
             #[cfg(target_arch = "x86_64")]
             TensorData::F32(weights) => {
                 matmul::fast::prepare(weights, n, k)?;
+                matmul::finite(input)?;
                 let out = Shared::new(output.as_mut(), n)?;
                 let width = column_block(n);
                 trace::region(Site::ProjectF32, || {
@@ -769,23 +770,24 @@ impl Team<'_> {
                         .try_for_each(|block| {
                             trace::task(|| {
                                 let cols = block * width..((block + 1) * width).min(n);
-                                with_tile(m * cols.len(), |tile| {
-                                    matmul::fast::linear_columns(
+                                // SAFETY: `out` holds the `m` x `n` output and
+                                // every block writes only its own columns.
+                                unsafe {
+                                    matmul::fast::linear_columns_in_place(
                                         input,
                                         m,
                                         weights,
                                         n,
                                         k,
-                                        cols.clone(),
-                                        tile,
+                                        cols,
+                                        out.as_mut_ptr(),
                                         backend,
-                                    )?;
-                                    // SAFETY: every block writes only its own columns.
-                                    unsafe { Sink::Store(out).write(0..m, cols, tile) }
-                                })
+                                    )
+                                }
                             })
                         })
                 })?;
+                matmul::finite(output.as_slice())?;
             }
             #[cfg(not(target_arch = "x86_64"))]
             TensorData::F32(weights) => {

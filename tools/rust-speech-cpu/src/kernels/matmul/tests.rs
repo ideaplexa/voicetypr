@@ -566,23 +566,42 @@ fn fast_column_ranges_match_full_linear_bits() {
         for width in [16, 32, 48] {
             for start in (0..n).step_by(width) {
                 let cols = start..(start + width).min(n);
-                let mut tile = vec![f32::NAN; m * cols.len()];
-                fast::linear_columns(&a, m, &w, n, k, cols.clone(), &mut tile, Backend::Avx2)
-                    .unwrap();
+                let mut out = vec![f32::NAN; m * n];
+                // SAFETY: `out` holds `m * n` values and nothing else touches it.
+                unsafe {
+                    fast::linear_columns_in_place(
+                        &a,
+                        m,
+                        &w,
+                        n,
+                        k,
+                        cols.clone(),
+                        out.as_mut_ptr(),
+                        Backend::Avx2,
+                    )
+                }
+                .unwrap();
                 for row in 0..m {
-                    let expected = &full[row * n + cols.start..row * n + cols.end];
-                    let actual = &tile[row * cols.len()..(row + 1) * cols.len()];
-                    assert!(
-                        expected
-                            .iter()
-                            .zip(actual)
-                            .all(|(x, y)| x.to_bits() == y.to_bits()),
-                        "m {m} n {n} k {k} cols {cols:?} row {row}"
-                    );
+                    for col in 0..n {
+                        let (x, y) = (full[row * n + col], out[row * n + col]);
+                        if cols.contains(&col) {
+                            assert_eq!(
+                                x.to_bits(),
+                                y.to_bits(),
+                                "m {m} n {n} k {k} cols {cols:?} row {row}"
+                            );
+                        } else {
+                            assert!(y.is_nan(), "m {m} n {n} k {k} cols {cols:?} wrote {col}");
+                        }
+                    }
                 }
             }
         }
-        let mut tile = vec![0.0; m * 16];
-        assert!(fast::linear_columns(&a, m, &w, n, k, 8..24, &mut tile, Backend::Avx2).is_err());
+        let mut out = vec![0.0; m * n];
+        // SAFETY: as above.
+        let misaligned = unsafe {
+            fast::linear_columns_in_place(&a, m, &w, n, k, 8..24, out.as_mut_ptr(), Backend::Avx2)
+        };
+        assert!(misaligned.is_err());
     }
 }
