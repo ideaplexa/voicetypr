@@ -2,7 +2,7 @@ use super::{
     expected_shapes, f32_values, hex, sha256::Digest, storage_shape, validate_source_metadata,
     Error, Metadata, Reader, Tensor, TensorData, Weights,
 };
-use crate::kernels::matmul::{affine::AffineWeights, F32Weights, Q8Rows, Q8Weights};
+use crate::kernels::matmul::{self, affine::AffineWeights, F32Weights, Q8Rows, Q8Weights};
 use std::{collections::BTreeMap, sync::Arc};
 
 pub const COMPACT_W7_BYTES: usize = 683_503_278;
@@ -200,7 +200,8 @@ fn parse_w7_tensor<'a>(
 }
 
 /// Pointwise-conv weights stay W7 codes in the pack and run as F32, so their
-/// inputs are never quantized: each weight is `(code - zero_point) * scale`.
+/// inputs are never quantized: each weight is `(code - zero_point) * scale`,
+/// kept only as the fast GEMM panel.
 fn pointwise_weights(
     codes: &[u8],
     zero_points: &[u8],
@@ -220,7 +221,11 @@ fn pointwise_weights(
                 .map(|&code| (i32::from(code) - i32::from(zero_point)) as f32 * scale),
         );
     }
-    F32Weights::new(values).map_err(|_| Error::NonFinite)
+    F32Weights::panel_only(values, zero_points.len(), k).map_err(|error| match error {
+        matmul::Error::NonFinite => Error::NonFinite,
+        matmul::Error::Allocation => Error::Allocation,
+        _ => Error::Tensor,
+    })
 }
 
 fn load_retained(

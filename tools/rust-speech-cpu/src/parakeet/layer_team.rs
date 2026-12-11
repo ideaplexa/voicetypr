@@ -1500,8 +1500,14 @@ mod exact_team_tests {
     #[test]
     fn pointwise_activations_follow_reference_precision() {
         use crate::weights::{compact::load_w7_records, Tensor, Weights};
+        use matmul::affine::{
+            linear_affine_widened, quantize_shared_chunks, AffineActivations, AffineWeights,
+        };
         use std::sync::Arc;
         if !matmul::fast::available(BACKEND) {
+            eprintln!(
+                "skipped: pointwise_activations_follow_reference_precision needs AVX2 and FMA"
+            );
             return;
         }
         let w7 = |n: usize, k: usize, seed: usize| {
@@ -1516,9 +1522,9 @@ mod exact_team_tests {
         };
         let dequantized = |(codes, zero_points, scales): &(Vec<u8>, Vec<u8>, Vec<f32>), k| {
             let mut values = Vec::new();
-            for (row, code) in codes.iter().enumerate() {
-                let r = row / k;
-                values.push((i32::from(*code) - i32::from(zero_points[r])) as f32 * scales[r]);
+            for (index, code) in codes.iter().enumerate() {
+                let row = index / k;
+                values.push((i32::from(*code) - i32::from(zero_points[row])) as f32 * scales[row]);
             }
             values
         };
@@ -1526,13 +1532,19 @@ mod exact_team_tests {
             "encoder.layers.0.conv.pointwise_conv1",
             "encoder.layers.0.conv.pointwise_conv2",
         ];
-        let shapes = [(2 * WIDTH, WIDTH), (WIDTH, WIDTH)];
-        let raw = [w7(shapes[0].0, WIDTH, 3), w7(shapes[1].0, WIDTH, 11)];
+        let rows = [2 * WIDTH, WIDTH];
+        let raw = [w7(rows[0], WIDTH, 3), w7(rows[1], WIDTH, 11)];
         let records: Vec<_> = (0..2)
             .map(|i| {
-                let (n, k) = shapes[i];
                 let (codes, zero_points, scales) = &raw[i];
-                (names[i], n, k, &codes[..], &zero_points[..], &scales[..])
+                (
+                    names[i],
+                    rows[i],
+                    WIDTH,
+                    &codes[..],
+                    &zero_points[..],
+                    &scales[..],
+                )
             })
             .collect();
         let mut tensors = load_w7_records(&records).unwrap();
@@ -1541,27 +1553,86 @@ mod exact_team_tests {
             let TensorData::F32(loaded) = &tensors[&format!("{name}.weight")].data else {
                 panic!("pointwise weights must load as F32, never as U8-input affine");
             };
-            let values = dequantized(&raw[i], WIDTH);
-            assert_eq!(bits(loaded), bits(&values));
-            expected.push(matmul::F32Weights::new(values).unwrap());
+            let reference = matmul::F32Weights::new(dequantized(&raw[i], WIDTH)).unwrap();
+            matmul::fast::prepare(&reference, rows[i], WIDTH).unwrap();
+            assert!(loaded.is_empty() && loaded.elements() == rows[i] * WIDTH);
+            assert_eq!(
+                bits(loaded.fast.get().unwrap().panel()),
+                bits(reference.fast.get().unwrap().panel())
+            );
+            expected.push(reference);
         }
         let f32_tensor = |shape: Vec<usize>, values: Vec<f32>| Tensor {
             shape,
             data: TensorData::F32(Arc::new(matmul::F32Weights::new(values).unwrap())),
         };
-        let prefix = "encoder.layers.0.conv";
+        let affine = |n: usize, k: usize, seed: usize| {
+            let (codes, zero_points, scales) = w7(n, k, seed);
+            Tensor {
+                shape: vec![n, k],
+                data: TensorData::PackedAffine(
+                    AffineWeights::pack_range(&codes, &scales, &zero_points, k, 64, true).unwrap(),
+                ),
+            }
+        };
+        let layer = "encoder.layers.0";
+        let hidden = 80;
+        for (index, (name, n, k)) in [
+            ("feed_forward1.linear1", hidden, WIDTH),
+            ("feed_forward1.linear2", WIDTH, hidden),
+            ("feed_forward2.linear1", hidden, WIDTH),
+            ("feed_forward2.linear2", WIDTH, hidden),
+            ("self_attn.linear_q", WIDTH, WIDTH),
+            ("self_attn.linear_k", WIDTH, WIDTH),
+            ("self_attn.linear_v", WIDTH, WIDTH),
+            ("self_attn.linear_pos", WIDTH, WIDTH),
+            ("self_attn.linear_out", WIDTH, WIDTH),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            tensors.insert(format!("{layer}.{name}.weight"), affine(n, k, 20 + index));
+        }
+        for (index, norm) in [
+            "norm_feed_forward1",
+            "norm_self_att",
+            "norm_conv",
+            "norm_feed_forward2",
+            "norm_out",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let seed = 40 + 2 * index as u32;
+            let gamma = data(WIDTH, seed).iter().map(|v| 1.0 + v).collect();
+            tensors.insert(
+                format!("{layer}.{norm}.weight"),
+                f32_tensor(vec![WIDTH], gamma),
+            );
+            tensors.insert(
+                format!("{layer}.{norm}.bias"),
+                f32_tensor(vec![WIDTH], data(WIDTH, seed + 1)),
+            );
+        }
+        for (name, seed) in [("pos_bias_u", 60), ("pos_bias_v", 61)] {
+            tensors.insert(
+                format!("{layer}.self_attn.{name}"),
+                f32_tensor(vec![8, WIDTH / 8], data(WIDTH, seed)),
+            );
+        }
+        let conv = format!("{layer}.conv");
         tensors.insert(
-            format!("{prefix}.depthwise_conv.weight"),
+            format!("{conv}.depthwise_conv.weight"),
             f32_tensor(vec![9, WIDTH], data(9 * WIDTH, 5)),
         );
         for (suffix, seed) in [("weight", 6), ("bias", 7), ("running_mean", 8)] {
             tensors.insert(
-                format!("{prefix}.batch_norm.{suffix}"),
+                format!("{conv}.batch_norm.{suffix}"),
                 f32_tensor(vec![WIDTH], data(WIDTH, seed)),
             );
         }
         tensors.insert(
-            format!("{prefix}.batch_norm.running_var"),
+            format!("{conv}.batch_norm.running_var"),
             f32_tensor(
                 vec![WIDTH],
                 data(WIDTH, 9).iter().map(|v| v.abs() + 0.5).collect(),
@@ -1575,76 +1646,98 @@ mod exact_team_tests {
         };
         let team = Team {
             model: &model,
-            prefix: "encoder.layers.0".into(),
+            prefix: layer.into(),
             fast: ops::fast::FastOps::new().unwrap(),
         };
         let (frames, valid) = (13, 11);
         let input: Vec<f32> = data(frames * WIDTH, 21).iter().map(|v| v * 9.0).collect();
+        let positions = position_encoding(frames).unwrap();
         model.run(|| {
-            let mut hidden = vec![0.0; frames * 2 * WIDTH];
-            matmul::fast::linear(
-                &input,
-                frames,
-                &expected[0],
-                2 * WIDTH,
-                WIDTH,
-                None,
-                &mut hidden,
-                BACKEND,
-            )
-            .unwrap();
-            let mixed = team.glu_depthwise(&hidden, frames, valid).unwrap();
-            let mut reference = vec![0.0; frames * WIDTH];
-            matmul::fast::linear(
-                mixed.as_slice(),
-                frames,
-                &expected[1],
-                WIDTH,
-                WIDTH,
-                None,
-                &mut reference,
-                BACKEND,
-            )
-            .unwrap();
-            let actual = team.conv(&input, valid).unwrap();
-            assert_eq!(bits(actual.as_slice()), bits(&reference));
-
-            let (codes, zero_points, scales) = &raw[0];
-            let affine = matmul::affine::AffineWeights::pack_range(
-                codes,
-                scales,
-                zero_points,
-                WIDTH,
-                64,
-                true,
-            )
-            .unwrap();
-            let quantized = matmul::affine::quantize_shared_chunks(
-                &input,
-                frames,
-                WIDTH,
-                AFFINE_TILE,
-                BACKEND,
-                255,
-                true,
-            )
-            .unwrap();
-            let mut u8_hidden = vec![0.0; frames * 2 * WIDTH];
-            for (x, y) in quantized
-                .iter()
-                .zip(u8_hidden.chunks_mut(AFFINE_TILE * 2 * WIDTH))
-            {
-                matmul::affine::linear_affine_widened(
+            let reference_conv = |x: &[f32]| {
+                let mut hidden = vec![0.0; frames * 2 * WIDTH];
+                matmul::fast::linear(
                     x,
-                    &affine,
-                    0..y.len() / (2 * WIDTH),
+                    frames,
+                    &expected[0],
+                    2 * WIDTH,
+                    WIDTH,
                     None,
-                    y,
+                    &mut hidden,
                     BACKEND,
                 )
                 .unwrap();
+                let mixed = team.glu_depthwise(&hidden, frames, valid).unwrap();
+                let mut output = vec![0.0; frames * WIDTH];
+                matmul::fast::linear(
+                    mixed.as_slice(),
+                    frames,
+                    &expected[1],
+                    WIDTH,
+                    WIDTH,
+                    None,
+                    &mut output,
+                    BACKEND,
+                )
+                .unwrap();
+                (hidden, mixed, output)
+            };
+
+            let (hidden, mixed, reference) = reference_conv(&input);
+            let actual = team.conv(&input, valid).unwrap();
+            assert_eq!(bits(actual.as_slice()), bits(&reference));
+
+            let mut x = input.clone();
+            team.ffn_residual("feed_forward1", "norm_feed_forward1", &mut x)
+                .unwrap();
+            team.attention_residual(&mut x, valid, &positions, &|| false)
+                .unwrap();
+            let (_, _, y) = reference_conv(team.norm("norm_conv", &x).unwrap().as_slice());
+            residual(&mut x, &y, 1.0).unwrap();
+            team.ffn_residual("feed_forward2", "norm_feed_forward2", &mut x)
+                .unwrap();
+            let reference_layer = team.norm("norm_out", &x).unwrap();
+            let mut production = Aligned::overwritten(input.len());
+            production.as_mut().copy_from_slice(&input);
+            let production =
+                layer_in_place(&model, 0, production, valid, &positions, &|| false).unwrap();
+            assert_eq!(
+                bits(production.as_slice()),
+                bits(reference_layer.as_slice())
+            );
+
+            for (i, (x, f32_output)) in [
+                (&input[..], &hidden[..]),
+                (mixed.as_slice(), &reference[..]),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let (codes, zero_points, scales) = &raw[i];
+                let weights =
+                    AffineWeights::pack_range(codes, scales, zero_points, WIDTH, 64, true).unwrap();
+                let quantized: Vec<AffineActivations> =
+                    quantize_shared_chunks(x, frames, WIDTH, AFFINE_TILE, BACKEND, 255, true)
+                        .unwrap();
+                let mut u8_output = vec![0.0; frames * rows[i]];
+                for (q, y) in quantized
+                    .iter()
+                    .zip(u8_output.chunks_mut(AFFINE_TILE * rows[i]))
+                {
+                    linear_affine_widened(q, &weights, 0..y.len() / rows[i], None, y, BACKEND)
+                        .unwrap();
+                }
+                assert_ne!(bits(&u8_output), bits(f32_output));
+                let peak = f32_output.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                let error = u8_output
+                    .iter()
+                    .zip(f32_output)
+                    .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+                assert!(
+                    peak > 0.0 && error < 0.05 * peak,
+                    "pw{} U8 contrast {error} vs {peak}",
+                    i + 1
+                );
             }
-            assert_ne!(bits(&u8_hidden), bits(&hidden));
         });
     }
 

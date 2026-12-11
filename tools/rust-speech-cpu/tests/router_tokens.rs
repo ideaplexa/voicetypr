@@ -1,18 +1,17 @@
 //! Model-gated: needs the compact packs and the private 100-clip router corpus
-//! (`VT_ROUTER_F32` and `VT_ROUTER_S16` point at its two `router.jsonl`
-//! files; `VT_ROUTER_V3_PACK` / `VT_ROUTER_ULTRA_PACK` at the packs). Each
-//! model whose pack is not given is skipped. Run with `--features test-fixtures`.
+//! (see `common`). Run with `--features test-fixtures`.
 #![cfg(feature = "test-fixtures")]
 
-use rust_speech_cpu::{test_fixtures::digest, CompactW7Options, Model};
-use serde_json::Value;
-use std::path::{Path, PathBuf};
+mod common;
 
-const ROUTER_F32_SHA256: &str = "908fec4760880eefb1ebc34fbc8208e525e55a7756c42da05c940c155b74927d";
-const ROUTER_S16_SHA256: &str = "e89d7e66007c626b7d8e692e27719f2af2708b4ccdd7a6731a2b300f7e75848b";
+use common::{model, router, PACKS, ROUTERS};
 
 pub const SEED: u64 = 20_261_211;
 pub const REPLICATES: usize = 10_000;
+
+/// REF emits 5,383 (V3) and 5,396 (Ultra) f32-input tokens on these clips; a
+/// run far below that is broken and must fail rather than pass as 0/0.
+pub const MIN_TOKENS: u32 = 5_000;
 
 /// REF's per-clip f32-vs-s16 token edits and f32-input token counts on the
 /// router-100 clips, as (runtime_id, edits, tokens). Receipt:
@@ -223,45 +222,6 @@ pub const REF_ULTRA: [(u32, u32, u32); 100] = [
     (99, 0, 76),
 ];
 
-fn router(variable: &str, sha256: &str) -> Option<(PathBuf, Vec<Value>)> {
-    let path = PathBuf::from(std::env::var_os(variable)?);
-    let bytes = std::fs::read(&path).expect("router manifest read failed");
-    assert_eq!(
-        hex(&digest(&bytes)),
-        sha256,
-        "{variable} is not the pinned router-100 manifest"
-    );
-    let rows = String::from_utf8(bytes)
-        .expect("router manifest is UTF-8")
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("router row"))
-        .collect::<Vec<Value>>();
-    assert_eq!(rows.len(), 100);
-    Some((path.parent().expect("router folder").to_path_buf(), rows))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn samples(root: &Path, row: &Value) -> Vec<f32> {
-    let mut wav = hound::WavReader::open(root.join(row["file"].as_str().expect("file")))
-        .expect("router clip");
-    let spec = wav.spec();
-    assert!(
-        spec.channels == 1
-            && spec.sample_rate == 16_000
-            && spec.bits_per_sample == 32
-            && spec.sample_format == hound::SampleFormat::Float
-    );
-    let samples: Vec<f32> = wav.samples::<f32>().map(Result::unwrap).collect();
-    assert_eq!(
-        samples.len() as u64,
-        row["samples"].as_u64().expect("samples")
-    );
-    samples
-}
-
 pub fn edits(a: &[u32], b: &[u32]) -> u32 {
     let mut row: Vec<u32> = (0..=b.len() as u32).collect();
     for (i, x) in a.iter().enumerate() {
@@ -334,40 +294,24 @@ pub fn interval(own: &[(u32, u32)], reference: &[(u32, u32)]) -> (f64, f64) {
 #[test]
 #[ignore = "requires the compact packs and the private router-100 corpus"]
 fn s16_and_f32_inputs_agree_on_router_tokens_within_reference_rate() {
-    let (Some((f32_root, f32_rows)), Some((s16_root, s16_rows))) = (
-        router("VT_ROUTER_F32", ROUTER_F32_SHA256),
-        router("VT_ROUTER_S16", ROUTER_S16_SHA256),
-    ) else {
-        eprintln!("router-100 corpus not given; skipped");
+    let [(_, f32_variable, f32_sha), (_, s16_variable, s16_sha)] = ROUTERS;
+    let (Some(f32_router), Some(s16_router)) =
+        (router(f32_variable, f32_sha), router(s16_variable, s16_sha))
+    else {
         return;
     };
-    for (variable, reference) in [
-        ("VT_ROUTER_V3_PACK", REF_V3),
-        ("VT_ROUTER_ULTRA_PACK", REF_ULTRA),
-    ] {
-        let Some(pack) = std::env::var_os(variable) else {
-            eprintln!("{variable} not given; skipped");
+    for ((name, variable, sha256), reference) in PACKS.into_iter().zip([REF_V3, REF_ULTRA]) {
+        let Some(model) = model(name, variable, sha256) else {
             continue;
         };
-        let bytes = std::fs::read(pack).expect("pack read failed");
-        let model = Model::load_compact_w7_cancelable(
-            &bytes,
-            CompactW7Options {
-                max_samples: 16_000 * 60,
-                max_workers: 4,
-            },
-            &|| false,
-        )
-        .expect("pinned pack load");
-        drop(bytes);
         let mut own = Vec::new();
-        for ((a, b), (id, _, _)) in f32_rows.iter().zip(&s16_rows).zip(reference) {
+        for ((a, b), (id, _, _)) in f32_router.rows.iter().zip(&s16_router.rows).zip(reference) {
             assert!(a["runtime_id"] == id && b["runtime_id"] == id);
             let f = model
-                .transcribe_compact(&samples(&f32_root, a), &|| false)
+                .transcribe_compact(&f32_router.samples(a), &|| false)
                 .unwrap();
             let s = model
-                .transcribe_compact(&samples(&s16_root, b), &|| false)
+                .transcribe_compact(&s16_router.samples(b), &|| false)
                 .unwrap();
             own.push((edits(&f.tokens, &s.tokens), f.tokens.len() as u32));
         }
@@ -376,6 +320,11 @@ fn s16_and_f32_inputs_agree_on_router_tokens_within_reference_rate() {
             let (e, t) = arm.iter().fold((0, 0), |(e, t), &(a, b)| (e + a, t + b));
             (e, t, arm.iter().filter(|&&(e, _)| e > 0).count())
         };
+        let (_, tokens, _) = count(&own);
+        assert!(
+            tokens >= MIN_TOKENS,
+            "{variable}: only {tokens} f32-input tokens on router-100"
+        );
         let (low, high) = interval(&own, &reference);
         eprintln!(
             "{variable}: own {:?} vs REF {:?} (edits, tokens, clips that differ); own - REF 95% [{low:+.5}, {high:+.5}]",

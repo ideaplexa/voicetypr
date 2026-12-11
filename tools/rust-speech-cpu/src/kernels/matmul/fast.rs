@@ -10,6 +10,13 @@ pub(crate) struct PackedWeights {
     k: usize,
 }
 
+#[cfg(test)]
+impl PackedWeights {
+    pub(crate) fn panel(&self) -> &[f32] {
+        &self.panel
+    }
+}
+
 pub(crate) fn available(backend: Backend) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
@@ -47,7 +54,7 @@ fn pack(weights: &[f32], n: usize, k: usize) -> Result<PackedWeights, Error> {
 }
 
 pub(crate) fn prepare(w: &F32Weights, n: usize, k: usize) -> Result<(), Error> {
-    if w.len() != area(n, k)? {
+    if w.elements() != area(n, k)? {
         return Err(Error::Shape);
     }
     if w.fast.get().is_none() {
@@ -71,7 +78,7 @@ pub(crate) fn linear(
     c: &mut [f32],
     backend: Backend,
 ) -> Result<(), Error> {
-    if a.len() != area(m, k)? || w.len() != area(n, k)? {
+    if a.len() != area(m, k)? || w.elements() != area(n, k)? {
         return Err(Error::Shape);
     }
     validate_output(m, n, bias, c)?;
@@ -123,7 +130,7 @@ pub(crate) fn linear_columns(
     backend: Backend,
 ) -> Result<(), Error> {
     if a.len() != area(m, k)?
-        || w.len() != area(n, k)?
+        || w.elements() != area(n, k)?
         || cols.start > cols.end
         || cols.end > n
         || !cols.start.is_multiple_of(TILE_N)

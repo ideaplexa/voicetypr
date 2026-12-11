@@ -40,6 +40,7 @@ pub struct Q8Rows {
 
 pub(crate) struct F32Weights {
     values: Vec<f32>,
+    elements: usize,
     pub(crate) fast: std::sync::OnceLock<fast::PackedWeights>,
 }
 
@@ -47,9 +48,26 @@ impl F32Weights {
     pub(crate) fn new(values: Vec<f32>) -> Result<Self, Error> {
         finite(&values)?;
         Ok(Self {
+            elements: values.len(),
             values,
             fast: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Weights used only by the fast GEMM: the panel is built here and the
+    /// row-major values are not kept, so the weights are stored once.
+    pub(crate) fn panel_only(values: Vec<f32>, n: usize, k: usize) -> Result<Self, Error> {
+        let weights = Self::new(values)?;
+        fast::prepare(&weights, n, k)?;
+        Ok(Self {
+            values: Vec::new(),
+            elements: weights.elements,
+            fast: weights.fast,
+        })
+    }
+
+    pub(crate) fn elements(&self) -> usize {
+        self.elements
     }
 }
 
