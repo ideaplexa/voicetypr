@@ -1,0 +1,280 @@
+//! Client for the `cohere-worker` child (protocol in
+//! tools/cohere-speech-runtime/README.md). Stderr is discarded; protocol
+//! lines are never logged.
+
+use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::mpsc;
+use tokio::time::{timeout, Instant};
+
+pub(super) const READY_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const LOAD_TIMEOUT: Duration = Duration::from_secs(60);
+pub(super) const TAKE_TIMEOUT: Duration = Duration::from_secs(30);
+/// A cancel the worker does not acknowledge within this is a hung worker.
+pub(super) const CANCEL_ACK: Duration = Duration::from_millis(100);
+const CANCEL_DRAIN: Duration = Duration::from_millis(500);
+const SHUTDOWN_GRACE: Duration = Duration::from_millis(500);
+const CANCEL_POLL: Duration = Duration::from_millis(5);
+const MAX_LINE: usize = 1 << 20;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Stats {
+    pub frames: u64,
+    pub tokens: u64,
+    pub passes: u64,
+    pub accepted: u64,
+    pub spec: bool,
+    pub encode_us: u64,
+    pub decode_us: u64,
+}
+
+#[derive(Debug)]
+pub(super) struct Output {
+    pub text: String,
+    pub stats: Stats,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Failure {
+    /// The worker refused or failed the take with a protocol error code.
+    Error {
+        code: String,
+        first_token: bool,
+    },
+    /// The process died, hung or broke the protocol; it has been killed.
+    Lost {
+        first_token: bool,
+    },
+    Cancelled,
+}
+
+impl Failure {
+    pub(super) fn first_token(&self) -> bool {
+        match self {
+            Self::Error { first_token, .. } | Self::Lost { first_token } => *first_token,
+            Self::Cancelled => false,
+        }
+    }
+}
+
+pub(super) struct Worker {
+    child: Child,
+    stdin: ChildStdin,
+    lines: mpsc::Receiver<Value>,
+    next: u64,
+}
+
+impl Worker {
+    /// Starts the child and waits for `ready` with a Metal backend.
+    pub(super) async fn spawn(program: &Path) -> Option<Self> {
+        let mut child = Command::new(program)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .ok()?;
+        let stdin = child.stdin.take()?;
+        let stdout = child.stdout.take()?;
+        let (tx, lines) = mpsc::channel(64);
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(stdout);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                match (&mut reader)
+                    .take(MAX_LINE as u64 + 1)
+                    .read_until(b'\n', &mut line)
+                    .await
+                {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) if line.len() > MAX_LINE || line.last() != Some(&b'\n') => break,
+                    Ok(_) => match serde_json::from_slice::<Value>(&line) {
+                        Ok(value) if value["v"] == 1 => {
+                            if tx.send(value).await.is_err() {
+                                break;
+                            }
+                        }
+                        _ => break,
+                    },
+                }
+            }
+        });
+        let mut worker = Self {
+            child,
+            stdin,
+            lines,
+            next: 0,
+        };
+        let ready = timeout(READY_TIMEOUT, worker.lines.recv())
+            .await
+            .ok()
+            .flatten();
+        if ready.is_some_and(|r| r["type"] == "ready" && r["backend"] == "metal") {
+            Some(worker)
+        } else {
+            worker.kill().await;
+            None
+        }
+    }
+
+    async fn send(&mut self, mut request: Value, frame: &[u8]) -> std::io::Result<String> {
+        self.next += 1;
+        let id = self.next.to_string();
+        request["v"] = json!(1);
+        request["id"] = json!(id);
+        let mut bytes = serde_json::to_vec(&request)?;
+        bytes.push(b'\n');
+        self.stdin.write_all(&bytes).await?;
+        if !frame.is_empty() {
+            self.stdin.write_all(frame).await?;
+        }
+        self.stdin.flush().await?;
+        Ok(id)
+    }
+
+    /// Next line for `id`; `None` when the worker is gone or the deadline passed.
+    async fn line_for(&mut self, id: &str, deadline: Instant) -> Option<Value> {
+        loop {
+            let line = tokio::time::timeout_at(deadline, self.lines.recv())
+                .await
+                .ok()??;
+            if line["id"] == id {
+                return Some(line);
+            }
+            if line["type"] == "fatal" {
+                return None;
+            }
+        }
+    }
+
+    /// Loads the admitted files; `Some(spec)` reports whether the draft head loaded.
+    pub(super) async fn load(
+        &mut self,
+        model: &Path,
+        head: Option<(&Path, &Path)>,
+    ) -> Option<bool> {
+        let mut request = json!({"type": "load", "model_path": model});
+        if let Some((weights, bias)) = head {
+            request["head_weights"] = json!(weights);
+            request["head_bias"] = json!(bias);
+        }
+        let id = self.send(request, &[]).await.ok()?;
+        let line = self.line_for(&id, Instant::now() + LOAD_TIMEOUT).await?;
+        (line["type"] == "loaded").then(|| line["spec"] == true)
+    }
+
+    pub(super) async fn transcribe(
+        &mut self,
+        pcm: &[f32],
+        language: &str,
+        stop: impl Fn() -> bool,
+    ) -> Result<Output, Failure> {
+        let frame: Vec<u8> = pcm.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let request = json!({"type": "transcribe", "language": language, "samples": pcm.len()});
+        let lost = |first_token| Failure::Lost { first_token };
+        let id = self.send(request, &frame).await.map_err(|_| lost(false))?;
+        drop(frame);
+        let deadline = Instant::now() + TAKE_TIMEOUT;
+        let mut first_token = false;
+        loop {
+            if stop() {
+                return Err(self.cancel(&id).await);
+            }
+            let line = match tokio::time::timeout(CANCEL_POLL, self.lines.recv()).await {
+                Err(_) if Instant::now() < deadline => continue,
+                Err(_) | Ok(None) => return Err(lost(first_token)),
+                Ok(Some(line)) => line,
+            };
+            if line["type"] == "fatal" {
+                return Err(lost(first_token));
+            }
+            if line["id"] != id.as_str() {
+                continue;
+            }
+            match line["type"].as_str() {
+                Some("first_token") => first_token = true,
+                Some("result") => {
+                    let Some(text) = line["text"].as_str() else {
+                        return Err(lost(first_token));
+                    };
+                    let s = &line["stats"];
+                    let n = |k: &str| s[k].as_u64().unwrap_or(0);
+                    return Ok(Output {
+                        text: text.to_owned(),
+                        stats: Stats {
+                            frames: n("frames"),
+                            tokens: n("tokens"),
+                            passes: n("passes"),
+                            accepted: n("accepted"),
+                            spec: s["spec"] == true,
+                            encode_us: n("encode_us"),
+                            decode_us: n("decode_us"),
+                        },
+                    });
+                }
+                Some("error") => {
+                    return Err(Failure::Error {
+                        code: line["code"].as_str().unwrap_or("decode_failed").to_owned(),
+                        first_token: first_token || line["first_token"] == true,
+                    })
+                }
+                Some("cancelled") => return Err(Failure::Cancelled),
+                _ => return Err(lost(first_token)),
+            }
+        }
+    }
+
+    /// Asks the worker to drop the take. Without an acknowledgement inside
+    /// `CANCEL_ACK`, or a drained take inside `CANCEL_DRAIN`, it is killed.
+    async fn cancel(&mut self, target: &str) -> Failure {
+        let sent = self
+            .send(json!({"type": "cancel", "target_id": target}), &[])
+            .await;
+        let Ok(id) = sent else {
+            self.kill().await;
+            return Failure::Cancelled;
+        };
+        let ack = self.line_for(&id, Instant::now() + CANCEL_ACK).await;
+        let drained = match ack {
+            Some(ack) if ack["type"] == "cancel_ack" => {
+                ack["draining"] != true
+                    || self
+                        .line_for(target, Instant::now() + CANCEL_DRAIN)
+                        .await
+                        .is_some_and(|end| {
+                            matches!(end["type"].as_str(), Some("cancelled" | "result" | "error"))
+                        })
+            }
+            _ => false,
+        };
+        if !drained {
+            self.kill().await;
+        }
+        Failure::Cancelled
+    }
+
+    pub(super) fn alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    pub(super) async fn kill(&mut self) {
+        let _ = self.child.start_kill();
+        let _ = self.child.wait().await;
+    }
+
+    /// Asks for `bye` and waits briefly for the exit; kills the child otherwise.
+    pub(super) async fn shutdown(mut self) {
+        if self.send(json!({"type": "shutdown"}), &[]).await.is_ok()
+            && timeout(SHUTDOWN_GRACE, self.child.wait()).await.is_ok()
+        {
+            return;
+        }
+        self.kill().await;
+    }
+}

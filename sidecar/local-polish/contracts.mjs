@@ -39,6 +39,9 @@ export function checkPackaging(repo = resolve(root, '../..')) {
   for (const platform of ['macos', 'windows']) {
     checkOverlay(config(''), config(`.${platform}`), config(`.${platform}.local-polish`));
   }
+  const arm64 = config('.macos.local-polish').bundle;
+  assert.ok(arm64.externalBin.includes('../tools/cohere-speech-runtime/dist/cohere-worker'), 'arm64 overlay drops cohere-worker');
+  assert.ok(arm64.resources.includes('../tools/cohere-speech-runtime/NOTICE'), 'arm64 overlay drops the cohere-worker NOTICE');
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

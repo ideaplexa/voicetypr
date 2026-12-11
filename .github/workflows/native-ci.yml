@@ -120,9 +120,25 @@ jobs:
       - name: Build Tauri (release)
         run: cd src-tauri && cargo build --release
 
+      - name: Build and test the Nano Metal worker
+        run: |
+          start=$(date +%s)
+          bash tools/cohere-speech-runtime/build.sh
+          export VT_COHERE_UPSTREAM="$PWD/tools/cohere-speech-runtime/.upstream" MACOSX_DEPLOYMENT_TARGET=14.0
+          worker=(--locked --release --features metal --target aarch64-apple-darwin --manifest-path tools/cohere-speech-runtime/Cargo.toml)
+          cargo fmt --check --manifest-path tools/cohere-speech-runtime/Cargo.toml
+          cargo clippy "${worker[@]}" --all-targets -- -D warnings
+          cargo test "${worker[@]}"
+          echo "Nano Metal worker build and tests: $(( $(date +%s) - start ))s" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Bundle arm64 app and measure installer
         run: |
           pnpm tauri bundle --bundles app,dmg --ci --config src-tauri/tauri.macos.conf.json --config src-tauri/tauri.macos.local-polish.conf.json
+          worker=src-tauri/target/release/bundle/macos/Voicetypr.app/Contents/MacOS/cohere-worker
+          lipo -archs "$worker" | grep -qx arm64
+          ready=$("$worker" < /dev/null | head -1)
+          jq -e '.type == "ready" and .backend == "metal"' <<< "$ready"
+          cmp tools/cohere-speech-runtime/NOTICE src-tauri/target/release/bundle/macos/Voicetypr.app/Contents/Resources/_up_/tools/cohere-speech-runtime/NOTICE
           node sidecar/local-polish/verify.mjs src-tauri/target/release/bundle/macos/Voicetypr.app/Contents/MacOS/local-polish-sidecar
           cmp sidecar/local-polish/NOTICE src-tauri/target/release/bundle/macos/Voicetypr.app/Contents/Resources/_up_/sidecar/local-polish/NOTICE
           node sidecar/local-polish/installer-size.mjs src-tauri/target/release/bundle/dmg

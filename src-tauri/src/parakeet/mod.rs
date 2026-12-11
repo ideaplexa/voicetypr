@@ -3,6 +3,7 @@ pub mod error;
 pub mod manager;
 pub mod messages;
 pub mod models;
+pub(crate) mod nano_metal;
 pub(crate) mod onnx;
 pub(crate) mod preload;
 pub mod sidecar;

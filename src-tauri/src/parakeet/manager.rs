@@ -100,6 +100,8 @@ pub struct ParakeetManager {
     last_warmup_ms: AtomicU64,
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     real_transcription_active: AtomicBool,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    nano_metal: super::nano_metal::NanoMetal,
     #[allow(dead_code)]
     http: Client,
 }
@@ -179,6 +181,8 @@ impl ParakeetManager {
     }
 
     pub fn new(root_dir: PathBuf) -> Self {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let nano_metal = super::nano_metal::NanoMetal::new(&root_dir);
         Self {
             client: ParakeetClient::new("parakeet-sidecar"),
             #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -189,6 +193,8 @@ impl ParakeetManager {
             last_warmup_ms: AtomicU64::new(0),
             #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
             real_transcription_active: AtomicBool::new(false),
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            nano_metal,
             http: Client::new(),
         }
     }
@@ -1114,6 +1120,27 @@ impl ParakeetManager {
                 )));
             };
             let _active_guard = self.mark_real_transcription_active();
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            {
+                use tauri_plugin_store::StoreExt;
+                let enabled = app
+                    .store("settings")
+                    .ok()
+                    .is_some_and(|store| crate::commands::settings::load_own_nano_metal(&store));
+                let attempt = self
+                    .nano_metal
+                    .take(
+                        enabled,
+                        model_name,
+                        &audio_path,
+                        options.language.as_deref(),
+                        options.cancel_flag.as_deref(),
+                    )
+                    .await;
+                if let super::nano_metal::Attempt::Done(result) = attempt {
+                    return result;
+                }
+            }
             let inference_start = Instant::now();
             let command = Self::transcribe_command(
                 definition,
@@ -1204,6 +1231,13 @@ impl ParakeetManager {
                 Err(e)
             }
         }
+    }
+
+    /// Exit teardown for the Nano Metal pilot's worker; runs beside the
+    /// in-process model cache clear, before analytics shut down.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub async fn shutdown_nano_metal(&self) {
+        self.nano_metal.shutdown().await;
     }
 
     #[allow(dead_code)]
