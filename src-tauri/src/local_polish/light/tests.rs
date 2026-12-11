@@ -159,11 +159,16 @@ async fn local_light_without_its_model_keeps_formatted_text() {
     let result = light
         .attempt("send it to anna", Some("en"), &[], &cancel)
         .await;
-    if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
-        assert_eq!(result, Err(Reason::Missing));
+    // The runtime is checked before the model: a machine without it says so.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    let expected = if crate::parakeet::onnx::runtime::initialize().is_ok() {
+        Reason::Missing
     } else {
-        assert_eq!(result, Err(Reason::Unsupported));
-    }
+        Reason::Unsupported
+    };
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    let expected = Reason::Unsupported;
+    assert_eq!(result, Err(expected));
     cancel.cancel();
     assert_eq!(
         light
