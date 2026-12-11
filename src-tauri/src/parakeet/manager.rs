@@ -202,14 +202,17 @@ impl ParakeetManager {
         }
     }
 
-    /// Waits out a keep-warm inference already holding the sidecar.
+    /// Waits out a keep-warm inference already holding the sidecar, with the
+    /// request's engine clock paused, until `cancel` is set.
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
-    pub async fn wait_for_warm_ms(&self) -> u64 {
-        self.keep_warm.wait_for_warm().await.as_millis() as u64
+    pub async fn wait_for_warm_ms(&self, cancel: Option<&AtomicBool>) -> u64 {
+        crate::transcription::engine_clock::queue(self.keep_warm.wait_for_warm(cancel))
+            .await
+            .as_millis() as u64
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    pub async fn wait_for_warm_ms(&self) -> u64 {
+    pub async fn wait_for_warm_ms(&self, _cancel: Option<&AtomicBool>) -> u64 {
         0
     }
 
@@ -1143,7 +1146,7 @@ impl ParakeetManager {
             let _active_guard = self.mark_real_transcription_active();
             let warm_wait_ms = options
                 .warm_wait_ms
-                .saturating_add(self.keep_warm.wait_for_warm().await.as_millis() as u64);
+                .saturating_add(self.wait_for_warm_ms(options.cancel_flag.as_deref()).await);
             let inference_start = Instant::now();
             let command = Self::transcribe_command(
                 definition,

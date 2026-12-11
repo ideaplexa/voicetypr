@@ -19,6 +19,7 @@ use tokio::time::Instant;
 pub(crate) const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(180);
 /// A recording starts a warm when the engine has been idle at least this long.
 pub(crate) const START_WARM_AFTER: Duration = Duration::from_secs(30);
+const CANCEL_POLL: Duration = Duration::from_millis(100);
 /// How long the heartbeat backs off when a recording or request owns the engine.
 pub(crate) const BUSY_RETRY: Duration = Duration::from_secs(20);
 /// A warm, or a wait for one, at least this long paid for a program reload.
@@ -173,16 +174,20 @@ impl KeepWarm {
 
     /// Waits out a warm already running, so a take's wait for a reload is
     /// measured apart from its inference. The take would queue behind it anyway.
-    pub(crate) async fn wait_for_warm(&self) -> Duration {
+    /// Gives up within 100 ms of `cancel` being set.
+    pub(crate) async fn wait_for_warm(&self, cancel: Option<&AtomicBool>) -> Duration {
         let start = Instant::now();
         loop {
             let settled = self.settled.notified();
             tokio::pin!(settled);
             settled.as_mut().enable();
-            if !self.lock().warming {
+            if !self.lock().warming || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
                 return start.elapsed();
             }
-            settled.await;
+            tokio::select! {
+                () = &mut settled => {}
+                () = tokio::time::sleep(CANCEL_POLL), if cancel.is_some() => {}
+            }
         }
     }
 

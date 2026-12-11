@@ -243,7 +243,7 @@ async fn route_once(
 
             // A keep-warm in flight holds the sidecar; wait it out before the load
             // so the take's log separates that reload from load and inference.
-            let warm_wait_ms = manager.wait_for_warm_ms().await;
+            let warm_wait_ms = manager.wait_for_warm_ms(Some(&*cancel)).await;
             let load = async {
                 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
                 if ParakeetManager::uses_pilot_admission(app, model_name) {

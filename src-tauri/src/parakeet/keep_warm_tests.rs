@@ -92,7 +92,7 @@ async fn take_after_idle(warm_at_start: bool, speech: Duration) -> (Duration, Du
     });
     tokio::time::sleep(speech).await;
 
-    let waited = keep.wait_for_warm().await;
+    let waited = keep.wait_for_warm(None).await;
     let inference = engine.infer().await;
     keep.used();
     if let Some(warm) = start_warm {
@@ -131,6 +131,32 @@ async fn idle_reload_is_paid_before_the_take() {
         TakeReload::classify(ms(waited), ms(inference), 5.0),
         TakeReload::WaitedOnWarm
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_take_stops_waiting_for_a_warm() {
+    let keep = Arc::new(KeepWarm::default());
+    let engine = Engine::new();
+    keep.model_loaded();
+    engine.evicted.store(true, Ordering::SeqCst);
+    let warm = {
+        let (keep, engine) = (keep.clone(), engine.clone());
+        tokio::spawn(async move { keep.warm(&*engine, WarmCause::RecordingStart).await })
+    };
+    tokio::task::yield_now().await;
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let canceller = {
+        let cancel = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            cancel.store(true, Ordering::SeqCst);
+        })
+    };
+    let waited = keep.wait_for_warm(Some(&*cancel)).await;
+    assert!(waited <= Duration::from_millis(1_100), "waited {waited:?}");
+    canceller.await.unwrap();
+    warm.await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
