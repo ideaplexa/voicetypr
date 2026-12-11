@@ -1,7 +1,7 @@
 //! Shared local formatting stage.
 //!
-//! Runs for every engine when Polish is off (and the take is not a literal
-//! snippet): per-line spacing, English sentence-start capitals and standalone "i",
+//! Runs for every engine when Polish is off or falls back (and the take is not
+//! a literal snippet): per-line spacing, English sentence-start capitals and standalone "i",
 //! optional filler/stutter removal and pause-based paragraph breaks.
 //!
 //! The stage is pure (no I/O, no settings, no logging of text) and idempotent:
@@ -615,6 +615,47 @@ fn contains_quantity(text: &str) -> bool {
     text.chars().any(char::is_numeric)
 }
 
+/// Spelled-out cardinals: "five mm" is a unit, not a hesitation.
+fn is_number_word(core: &str) -> bool {
+    const NUMBER_WORDS: &[&str] = &[
+        "zero",
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
+        "eighteen",
+        "nineteen",
+        "twenty",
+        "thirty",
+        "forty",
+        "fifty",
+        "sixty",
+        "seventy",
+        "eighty",
+        "ninety",
+        "hundred",
+        "thousand",
+        "million",
+        "half",
+        "quarter",
+        "dozen",
+    ];
+    NUMBER_WORDS.contains(&core.to_lowercase().as_str())
+}
+
 /// "th-" before "the", "I-" before "I": a word cut off and restarted.
 fn is_cut_off_fragment(token: &str, next: Option<&Token>, protected_terms: &[String]) -> bool {
     let (lead, core, trail) = split_token(token);
@@ -690,7 +731,13 @@ fn strip_fillers(
             && !is_protected_word(core, protected_terms)
             && !((core.eq_ignore_ascii_case("mm") || core.eq_ignore_ascii_case("um"))
                 && (out.last().is_some_and(|prev| contains_quantity(&prev.text))
-                    || next.is_some_and(|n| n.text.starts_with(char::is_numeric))));
+                    || next.is_some_and(|n| n.text.starts_with(char::is_numeric))))
+            && !(core.eq_ignore_ascii_case("mm")
+                && trail.is_empty()
+                && out.last().is_some_and(|prev| {
+                    let (_, prev_core, prev_trail) = split_token(&prev.text);
+                    prev_trail.is_empty() && is_number_word(prev_core)
+                }));
 
         if removable_filler {
             let was_start = at_sentence_start(&out, starts_sentence);
@@ -1456,6 +1503,12 @@ mod tests {
         ] {
             assert_eq!(fmt(sample, &fillers()), sample, "sample: {sample}");
         }
+    }
+
+    #[test]
+    fn mm_after_a_spelled_number_is_a_unit() {
+        assert_eq!(fmt("five mm screws.", &fillers()), "five mm screws.");
+        assert_eq!(fmt("one, um, thing.", &fillers()), "one, thing.");
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! own, Voicetypr's server cleans up the dictation during an active trial or
 //! with a licence. Text leaves the device only while the user's
 //! `builtin_polish_enabled` setting is on. Any failure returns an error the
-//! writing pipeline turns into the engine's own text, without a notice.
+//! writing pipeline turns into the formatted take Polish off would give, without a notice.
 //!
 //! Before any trial or licence, onboarding's First try may be polished
 //! through a small allowance of its own (`/polish/onboarding`, capped per
@@ -455,7 +455,7 @@ pub(crate) async fn polish(
         }
         Err(error) => {
             log::info!(
-                "Built-in Polish unavailable ({}); pasting the engine's text (duration_ms: {})",
+                "Built-in Polish unavailable ({}); pasting the formatted take (duration_ms: {})",
                 crate::ai::polish::error_category(&error),
                 duration_ms
             );

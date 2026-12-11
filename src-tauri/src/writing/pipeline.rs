@@ -923,22 +923,10 @@ async fn process_transcription_with_options(
         }
         library_result.text.clone()
     } else if should_run_ai {
-        // A rejected or failed Polish delivers what the take gets with Polish
-        // off: the shared format stage, not the bare engine text.
-        let format_fallback = format_for_transcription(
-            &library_result.text,
-            &transcription,
-            transcript_language.as_deref(),
-            FormatStageSettings {
-                paragraphs: crate::commands::settings::read_transcript_paragraphs(&app),
-                remove_fillers: crate::commands::settings::read_transcript_remove_fillers(&app),
-            },
-            &protected_terms(&settings, transcript_language.as_deref()),
-        );
         let ai_polish_started = std::time::Instant::now();
         let smart_formatting = run_smart_formatting(SmartFormattingRequest {
             generation,
-            app,
+            app: app.clone(),
             text: &library_result.text,
             transcript_language: transcript_language.clone(),
             output_language: &mut output_language,
@@ -952,6 +940,32 @@ async fn process_transcription_with_options(
         })
         .await;
         let attempted_ai_polish_ms = ai_polish_started.elapsed().as_millis() as u64;
+        // A rejected or failed Polish delivers what the take gets with Polish
+        // off: the shared format stage, not the bare engine text.
+        let format_fallback = smart_formatting
+            .is_err()
+            .then(|| {
+                let format_started = Instant::now();
+                let formatted = format_for_transcription(
+                    &library_result.text,
+                    &transcription,
+                    transcript_language.as_deref(),
+                    FormatStageSettings {
+                        paragraphs: crate::commands::settings::read_transcript_paragraphs(&app),
+                        remove_fillers: crate::commands::settings::read_transcript_remove_fillers(
+                            &app,
+                        ),
+                    },
+                    &protected_terms(&settings, transcript_language.as_deref()),
+                );
+                log::info!(
+                    "transcription_stage_timing stage=format duration_ms={} changed={} polish_fallback=true",
+                    format_started.elapsed().as_millis(),
+                    formatted.is_some()
+                );
+                formatted
+            })
+            .flatten();
         let outcome = match resolve_smart_formatting_outcome(
             smart_formatting,
             format_fallback.as_deref().unwrap_or(&library_result.text),
