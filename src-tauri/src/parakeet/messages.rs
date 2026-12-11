@@ -96,12 +96,17 @@ pub enum ParakeetCommand {
         chunk_ms: Option<u16>,
         #[serde(skip_serializing_if = "Option::is_none")]
         config: Option<ParakeetStreamConfig>,
+        /// Run one keep-warm inference before the first live decode.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        warm: bool,
     },
     AudioChunk {
         pcm_b64: String,
     },
     FinalizeStream {},
     CancelStream {},
+    /// Run one keep-warm between live decodes of the open stream (MOI-1686).
+    StreamWarm {},
     DeleteModel {
         #[serde(skip_serializing_if = "Option::is_none")]
         model_id: Option<String>,
@@ -135,6 +140,7 @@ impl ParakeetCommand {
             Self::AudioChunk { .. } => "audio_chunk",
             Self::FinalizeStream { .. } => "finalize_stream",
             Self::CancelStream { .. } => "cancel_stream",
+            Self::StreamWarm { .. } => "stream_warm",
             Self::DeleteModel { .. } => "delete_model",
             Self::Shutdown { .. } => "shutdown",
         }
@@ -160,6 +166,7 @@ impl ParakeetCommand {
             | Self::AudioChunk { .. }
             | Self::FinalizeStream { .. }
             | Self::CancelStream { .. }
+            | Self::StreamWarm { .. }
             | Self::DeleteModel { .. }
             | Self::UnloadModel { .. } => SHORT_REQUEST_TIMEOUT_SECS,
         }
@@ -328,6 +335,13 @@ pub enum ParakeetResponse {
     StreamFinal { text: String },
     #[serde(rename_all = "camelCase")]
     StreamCancelled {},
+    /// Reply to `stream_warm`: `ran` is false when the stream had stopped
+    /// taking input before the warm could start.
+    StreamWarmed {
+        ran: bool,
+        #[serde(default)]
+        ms: u64,
+    },
     #[serde(rename_all = "camelCase")]
     Diarization {
         #[serde(default)]
@@ -440,6 +454,7 @@ mod tests {
             engine: ParakeetStreamEngine::DecodeAhead,
             chunk_ms: None,
             config: None,
+            warm: false,
         };
 
         let german = serde_json::to_value(command(Some("de".to_string()))).unwrap();
@@ -447,6 +462,7 @@ mod tests {
         assert_eq!(german["language"], "de");
         let absent = serde_json::to_value(command(None)).unwrap();
         assert!(absent.get("language").is_none());
+        assert!(absent.get("warm").is_none());
     }
 
     #[test]

@@ -537,6 +537,7 @@ impl RealTranscriptionContext {
                         false
                     }
                 };
+                let warm_wait_ms = parakeet_manager.wait_for_warm_ms(None).await;
                 if !admission_loads_model {
                     parakeet_manager
                         .load_model(&app_handle_clone, &model_name_owned)
@@ -545,14 +546,18 @@ impl RealTranscriptionContext {
                 }
 
                 // Perform transcription
+                let mut options = crate::parakeet::manager::ParakeetTranscriptionOptions::new(
+                    spoken_language.clone(),
+                    translate_to_english,
+                    None,
+                );
+                options.warm_wait_ms = warm_wait_ms;
                 let response = parakeet_manager
-                    .transcribe(
+                    .transcribe_with_custom_vocabulary(
                         &app_handle_clone,
                         &model_name_owned,
                         audio_path_clone,
-                        spoken_language.clone(),
-                        translate_to_english,
-                        None,
+                        options,
                     )
                     .await
                     .map_err(|e| format!("Parakeet transcription failed: {}", e))?;
