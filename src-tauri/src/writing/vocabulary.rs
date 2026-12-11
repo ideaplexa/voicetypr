@@ -282,6 +282,31 @@ pub fn compile_parakeet_custom_vocabulary(
     terms
 }
 
+/// The vocabulary a Parakeet take carries, on every OS: TDT models only. The
+/// runtime decides whether it biases recognition (`parakeet_vocabulary_bias`).
+pub fn parakeet_vocabulary_for_model(
+    settings: &WritingSettings,
+    model: &str,
+    transcript_language: Option<&str>,
+) -> Vec<ParakeetVocabularyTerm> {
+    if !model.starts_with("parakeet-tdt-") {
+        return Vec::new();
+    }
+    compile_parakeet_custom_vocabulary(settings, transcript_language)
+}
+
+/// [`parakeet_vocabulary_for_model`] over the stored writing settings; the
+/// one loader every Parakeet pass uses.
+pub fn load_parakeet_vocabulary<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    model: &str,
+    transcript_language: Option<&str>,
+) -> Vec<ParakeetVocabularyTerm> {
+    super::load_writing_settings(app)
+        .map(|settings| parakeet_vocabulary_for_model(&settings, model, transcript_language))
+        .unwrap_or_default()
+}
+
 /// Maximum number of `keyterm` query-param values Deepgram Nova-3 accepts in a
 /// single request (see developers.deepgram.com/docs/keyterm).
 const DEEPGRAM_KEYTERM_MAX: usize = 100;
@@ -458,6 +483,22 @@ mod tests {
             ..WritingSettings::default()
         };
         crate::writing::smart_formatting_ai_context(&settings, transcript_language)
+    }
+
+    #[test]
+    fn parakeet_vocabulary_compiled_on_every_os() {
+        let settings = WritingSettings {
+            custom_words: vec![custom_word("Voicetypr", None, Some("en"), true)],
+            ..WritingSettings::default()
+        };
+        for model in ["parakeet-tdt-0.6b-v3", "parakeet-tdt-0.6b-v2"] {
+            let terms = parakeet_vocabulary_for_model(&settings, model, Some("en"));
+            assert_eq!(terms.len(), 1);
+            assert_eq!(terms[0].text, "Voicetypr");
+        }
+        for model in ["large-v3", "parakeet-ctc-110m", ""] {
+            assert!(parakeet_vocabulary_for_model(&settings, model, Some("en")).is_empty());
+        }
     }
 
     #[test]
