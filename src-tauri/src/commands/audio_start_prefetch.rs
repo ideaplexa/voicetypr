@@ -33,6 +33,28 @@ pub(super) fn spawn(
             });
         });
     }
+    // A live-preview stream warms itself in the sidecar; a warm here would hold
+    // the engine while that stream opens. Never cancelled: dropping a sidecar
+    // request mid-flight retires the child.
+    #[cfg(target_os = "macos")]
+    if config.current_engine == "parakeet"
+        && !state.recording_live_preview.load(AtomicOrdering::SeqCst)
+    {
+        let app = app.clone();
+        state.pending_start.with_active(&state, generation, || {
+            tokio::spawn(async move {
+                let remote_active = {
+                    let remote = app.state::<AsyncMutex<RemoteSettings>>();
+                    let guard = remote.lock().await;
+                    guard.get_active_connection().is_some()
+                };
+                if !remote_active {
+                    let manager = app.state::<crate::parakeet::ParakeetManager>();
+                    manager.warm_for_recording(&app).await;
+                }
+            });
+        });
+    }
     if config.ai_enabled && !config.ai_provider.is_empty() {
         let app = app.clone();
         let provider_id = config.ai_provider.clone();

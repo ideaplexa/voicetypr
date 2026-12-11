@@ -651,6 +651,7 @@ final class ActiveStreamSession {
     private func ensureDecodeAheadDrain(decodeSession: DecodeAheadAsrSession) {
         guard !decodeAheadNoMoreInput, decodeAheadDrainTask == nil else { return }
         decodeAheadDrainTask = Task { @MainActor in
+            await decodeSession.warmIfRequested()
             while !Task.isCancelled && !self.decodeAheadNoMoreInput {
                 guard await decodeSession.runLiveDecodeIfNeeded() else { break }
             }
@@ -1168,11 +1169,28 @@ actor DecodeAheadAsrSession {
     private let languageHint: Language?
     private let encoder: JSONEncoder
 
-    init(manager: AsrManager, decoderLayers: Int, language: String?, encoder: JSONEncoder) {
+    private var warmFirst: Bool
+
+    init(manager: AsrManager, decoderLayers: Int, language: String?, encoder: JSONEncoder, warmFirst: Bool = false) {
         self.manager = manager
         self.decoderLayers = decoderLayers
         self.languageHint = Self.languageHint(for: language)
         self.encoder = encoder
+        self.warmFirst = warmFirst
+    }
+
+    /// One keep-warm pass before the first live decode after an idle gap, so a
+    /// reloaded program recompiles while the user speaks, not after the stop.
+    func warmIfRequested() async {
+        guard warmFirst, let manager else { return }
+        warmFirst = false
+        let start = Date()
+        do {
+            try await ParakeetSidecar.warmTdt(manager)
+            log("✅ decode_ahead: warm in \(Int(Date().timeIntervalSince(start) * 1000))ms")
+        } catch {
+            log("⚠️ decode_ahead: warm failed: \((error as NSError).domain) code: \((error as NSError).code)")
+        }
     }
 
     static func languageHint(for language: String?) -> Language? {
@@ -2716,7 +2734,6 @@ struct ParakeetSidecar {
         log("───────────────────────────────────────────────────────")
 
         let startTime = Date()
-        var warmupURL: URL?
 
         func finish(warmed: Bool, error: String? = nil) {
             let elapsedMs = Int(Date().timeIntervalSince(startTime) * 1000.0)
@@ -2737,14 +2754,7 @@ struct ParakeetSidecar {
             switch loadedModel {
             case .tdt:
                 guard let manager = asrManager else { throw ASRError.notInitialized }
-                let fileURL = try writeWarmupSilenceWav()
-                warmupURL = fileURL
-                var decoderState = TdtDecoderState.make(
-                    decoderLayers: await manager.decoderLayerCount
-                )
-                _ = try await withLibraryStdoutRedirected {
-                    try await manager.transcribe(fileURL, decoderState: &decoderState)
-                }
+                try await warmTdt(manager)
             case .unified640:
                 guard let manager = unifiedManager,
                       let buffer = makeFloatPcmBuffer(Array(repeating: 0, count: 16_000))
@@ -2777,58 +2787,26 @@ struct ParakeetSidecar {
             finish(warmed: false, error: error.localizedDescription)
         }
 
-        if let warmupURL {
-            do {
-                try FileManager.default.removeItem(at: warmupURL)
-            } catch {
-                log("⚠️ Failed to delete warmup wav: \(type(of: error))")
-            }
-        }
-
         log("───────────────────────────────────────────────────────")
     }
 
-    static func writeWarmupSilenceWav() throws -> URL {
-        let fileURL = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("voicetypr-parakeet-warmup-\(UUID().uuidString).wav")
-        let sampleRate: UInt32 = 16_000
-        let channels: UInt16 = 1
-        let bitsPerSample: UInt16 = 32
-        let formatCode: UInt16 = 3 // IEEE float
-        let durationSeconds: UInt32 = 1
-        let samples = Int(sampleRate * durationSeconds)
-        let dataBytes = UInt32(samples * MemoryLayout<Float32>.size)
-        let byteRate = sampleRate * UInt32(channels) * UInt32(bitsPerSample / 8)
-        let blockAlign = channels * (bitsPerSample / 8)
+    /// Low-level noise long enough to span several windows, so the warm runs the
+    /// same chunked, multi-worker encoder path as a long final (MOI-1686). Not
+    /// zeros: the chunker trims a pure-silence tail.
+    static let tdtWarmSamples: [Float] = {
+        var seed: UInt32 = 0x9E37_79B9
+        return (0..<(64 * 16_000)).map { _ in
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            return (Float(seed >> 8) / Float(1 << 24) - 0.5) * 0.002
+        }
+    }()
 
-        var data = Data()
-        data.append(contentsOf: "RIFF".utf8)
-        appendUInt32LE(36 + dataBytes, to: &data)
-        data.append(contentsOf: "WAVE".utf8)
-        data.append(contentsOf: "fmt ".utf8)
-        appendUInt32LE(16, to: &data)
-        appendUInt16LE(formatCode, to: &data)
-        appendUInt16LE(channels, to: &data)
-        appendUInt32LE(sampleRate, to: &data)
-        appendUInt32LE(byteRate, to: &data)
-        appendUInt16LE(blockAlign, to: &data)
-        appendUInt16LE(bitsPerSample, to: &data)
-        data.append(contentsOf: "data".utf8)
-        appendUInt32LE(dataBytes, to: &data)
-        data.append(Data(repeating: 0, count: Int(dataBytes)))
-
-        try data.write(to: fileURL, options: .atomic)
-        return fileURL
-    }
-
-    static func appendUInt32LE(_ value: UInt32, to data: inout Data) {
-        var little = value.littleEndian
-        withUnsafeBytes(of: &little) { data.append(contentsOf: $0) }
-    }
-
-    static func appendUInt16LE(_ value: UInt16, to data: inout Data) {
-        var little = value.littleEndian
-        withUnsafeBytes(of: &little) { data.append(contentsOf: $0) }
+    @MainActor
+    static func warmTdt(_ manager: AsrManager) async throws {
+        var decoderState = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
+        _ = try await withLibraryStdoutRedirected {
+            try await manager.transcribe(tdtWarmSamples, decoderState: &decoderState)
+        }
     }
 
     static func isHeavyCommandBlockedDuringStream(_ commandType: String?) -> Bool {
@@ -3183,7 +3161,8 @@ struct ParakeetSidecar {
                     log("⚠️ Unsupported language hint (\(language.count) chars)")
                 }
                 let session = DecodeAheadAsrSession(
-                    manager: sharedManager, decoderLayers: decoderLayers, language: language, encoder: encoder
+                    manager: sharedManager, decoderLayers: decoderLayers, language: language, encoder: encoder,
+                    warmFirst: command["warm"] as? Bool ?? false
                 )
                 let activeSession = ActiveStreamSession(
                     engine: .decodeAhead(session),

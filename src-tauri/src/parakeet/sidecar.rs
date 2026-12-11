@@ -62,6 +62,7 @@ pub struct ParakeetStreamOpenRequest {
     pub engine: ParakeetStreamEngine,
     pub chunk_ms: Option<u16>,
     pub config: Option<ParakeetStreamConfig>,
+    pub warm: bool,
 }
 
 impl ParakeetStreamHandle {
@@ -614,6 +615,13 @@ async fn acquire_slot(
     }
 }
 
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+pub(crate) enum SlotRun {
+    Busy,
+    NoChild,
+    Ran(Result<ParakeetResponse, ParakeetError>),
+}
+
 pub struct ParakeetClient {
     binary_name: String,
     inner: Arc<RwLock<Option<ParakeetSidecar>>>,
@@ -710,6 +718,32 @@ impl ParakeetClient {
         )
         .await
         .map(Some)
+    }
+
+    /// Background work such as a keep-warm inference: waits at most `wait`
+    /// for the slot and never spawns a child.
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    pub(crate) async fn send_when_free(
+        &self,
+        command: &ParakeetCommand,
+        wait: Duration,
+    ) -> SlotRun {
+        let Ok(guard) = tokio::time::timeout(wait, self.inner.clone().write_owned()).await else {
+            return SlotRun::Busy;
+        };
+        if guard.is_none() {
+            return SlotRun::NoChild;
+        }
+        SlotRun::Ran(
+            self.run_holding(
+                guard,
+                command,
+                None,
+                |_, _| {},
+                || async { Err(ParakeetError::Terminated) },
+            )
+            .await,
+        )
     }
 
     /// Runs one request while owning the sidecar slot. The slot is held
@@ -860,6 +894,7 @@ impl ParakeetClient {
             engine,
             chunk_ms,
             config,
+            warm,
         } = request;
         let (chunk_tx, mut chunk_rx) =
             tokio::sync::mpsc::channel::<Vec<i16>>(STREAM_PREVIEW_CHUNK_CHANNEL_CAPACITY);
@@ -914,6 +949,7 @@ impl ParakeetClient {
                 engine,
                 chunk_ms,
                 config,
+                warm,
             };
             if let Err(error) = write_command_to_child(&mut sidecar.child, &start_command) {
                 Self::clear_sidecar(&mut guard);

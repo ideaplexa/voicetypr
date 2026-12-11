@@ -96,6 +96,9 @@ pub enum ParakeetCommand {
         chunk_ms: Option<u16>,
         #[serde(skip_serializing_if = "Option::is_none")]
         config: Option<ParakeetStreamConfig>,
+        /// Run one keep-warm inference before the first live decode.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        warm: bool,
     },
     AudioChunk {
         pcm_b64: String,
@@ -440,6 +443,7 @@ mod tests {
             engine: ParakeetStreamEngine::DecodeAhead,
             chunk_ms: None,
             config: None,
+            warm: false,
         };
 
         let german = serde_json::to_value(command(Some("de".to_string()))).unwrap();
@@ -447,6 +451,7 @@ mod tests {
         assert_eq!(german["language"], "de");
         let absent = serde_json::to_value(command(None)).unwrap();
         assert!(absent.get("language").is_none());
+        assert!(absent.get("warm").is_none());
     }
 
     #[test]

@@ -1,0 +1,265 @@
+//! Keeps a loaded Core ML model's compiled Neural Engine programs resident.
+//!
+//! macOS can drop a sidecar model's compiled programs while it sits idle; the
+//! next request then waits while aned recompiles the encoder (~13 s for
+//! Parakeet V2, MOI-1686). A warm at recording start and an idle heartbeat pay
+//! that compile off the take, and a take that still waits says so in the log.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
+use tokio::sync::Notify;
+use tokio::time::Instant;
+
+/// Idle time after which the heartbeat runs one dummy inference.
+pub(crate) const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(180);
+/// A recording starts a warm when the engine has been idle at least this long.
+pub(crate) const START_WARM_AFTER: Duration = Duration::from_secs(30);
+/// How long the heartbeat backs off when a recording or request owns the engine.
+pub(crate) const BUSY_RETRY: Duration = Duration::from_secs(20);
+/// A warm, or a wait for one, at least this long paid for a program reload.
+pub(crate) const RELOAD_FLOOR_MS: u64 = 1_000;
+/// Inference slower than the floor plus this per audio second paid for one too.
+const RELOAD_MS_PER_AUDIO_SECOND: u64 = 40;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WarmRun {
+    Warmed {
+        ms: u64,
+    },
+    /// Another request or a live stream owns the engine.
+    Busy,
+    /// No child, or the child holds no model.
+    NoModel,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WarmCause {
+    RecordingStart,
+    Heartbeat,
+}
+
+impl WarmCause {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::RecordingStart => "recording_start",
+            Self::Heartbeat => "heartbeat",
+        }
+    }
+}
+
+pub(crate) type WarmFuture<'a> = Pin<Box<dyn Future<Output = WarmRun> + Send + 'a>>;
+
+pub(crate) trait WarmTarget: Send + Sync {
+    /// A recording or a transcription owns the engine.
+    fn busy(&self) -> bool;
+    /// One dummy inference through every compiled program of the loaded model.
+    fn warm(&self) -> WarmFuture<'_>;
+}
+
+#[derive(Default)]
+pub(crate) struct KeepWarm {
+    state: Mutex<State>,
+    changed: Notify,
+    settled: Notify,
+    heartbeat_started: AtomicBool,
+}
+
+#[derive(Default)]
+struct State {
+    loaded: bool,
+    last_use: Option<Instant>,
+    warming: bool,
+}
+
+struct WarmingGuard<'a>(&'a KeepWarm);
+
+impl Drop for WarmingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.lock().warming = false;
+        self.0.settled.notify_waiters();
+    }
+}
+
+impl KeepWarm {
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// A load of the model already loaded runs nothing, so only a real load
+    /// counts as use; the app re-checks the load at every take.
+    pub(crate) fn model_loaded(&self) {
+        {
+            let mut state = self.lock();
+            if state.loaded {
+                return;
+            }
+            state.loaded = true;
+            state.last_use = Some(Instant::now());
+        }
+        self.changed.notify_waiters();
+    }
+
+    pub(crate) fn model_unloaded(&self) {
+        self.lock().loaded = false;
+        self.changed.notify_waiters();
+    }
+
+    /// The engine ran the model: its programs are resident now.
+    pub(crate) fn used(&self) {
+        self.lock().last_use = Some(Instant::now());
+    }
+
+    /// True once per process: the caller spawns the heartbeat.
+    pub(crate) fn claim_heartbeat(&self) -> bool {
+        !self.heartbeat_started.swap(true, Ordering::SeqCst)
+    }
+
+    pub(crate) fn start_warm_due(&self) -> bool {
+        let state = self.lock();
+        state.loaded
+            && !state.warming
+            && state
+                .last_use
+                .is_none_or(|used| used.elapsed() >= START_WARM_AFTER)
+    }
+
+    pub(crate) async fn warm(&self, target: &dyn WarmTarget, cause: WarmCause) -> WarmRun {
+        {
+            let mut state = self.lock();
+            if !state.loaded {
+                return WarmRun::NoModel;
+            }
+            if state.warming {
+                return WarmRun::Busy;
+            }
+            state.warming = true;
+        }
+        let guard = WarmingGuard(self);
+        let run = target.warm().await;
+        {
+            let mut state = self.lock();
+            match run {
+                WarmRun::Warmed { .. } | WarmRun::Failed => state.last_use = Some(Instant::now()),
+                WarmRun::NoModel => state.loaded = false,
+                WarmRun::Busy => {}
+            }
+        }
+        drop(guard);
+        if let WarmRun::Warmed { ms } = run {
+            crate::utils::logger::log_performance(
+                "PARAKEET_KEEP_WARM",
+                ms,
+                Some(&format!(
+                    "cause={} reload={}",
+                    cause.as_str(),
+                    if ms >= RELOAD_FLOOR_MS { "yes" } else { "no" }
+                )),
+            );
+        }
+        run
+    }
+
+    /// Waits out a warm already running, so a take's wait for a reload is
+    /// measured apart from its inference. The take would queue behind it anyway.
+    pub(crate) async fn wait_for_warm(&self) -> Duration {
+        let start = Instant::now();
+        loop {
+            let settled = self.settled.notified();
+            tokio::pin!(settled);
+            settled.as_mut().enable();
+            if !self.lock().warming {
+                return start.elapsed();
+            }
+            settled.await;
+        }
+    }
+
+    /// Runs forever: one dummy inference after every `HEARTBEAT_INTERVAL` of
+    /// idle while a model is loaded, never while a recording or request owns
+    /// the engine. Parks without waking while no model is loaded.
+    pub(crate) async fn heartbeat(&self, target: &dyn WarmTarget) {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let due = {
+                let state = self.lock();
+                state.loaded.then(|| {
+                    state
+                        .last_use
+                        .map_or_else(Instant::now, |used| used + HEARTBEAT_INTERVAL)
+                })
+            };
+            let Some(due) = due else {
+                changed.await;
+                continue;
+            };
+            if due > Instant::now() {
+                tokio::select! {
+                    () = tokio::time::sleep_until(due) => {}
+                    () = &mut changed => {}
+                }
+                continue;
+            }
+            if target.busy() {
+                tokio::time::sleep(BUSY_RETRY).await;
+                continue;
+            }
+            if self.warm(target, WarmCause::Heartbeat).await == WarmRun::Busy {
+                tokio::time::sleep(BUSY_RETRY).await;
+            }
+        }
+    }
+}
+
+/// How a take's time split between a program reload and inference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TakeReload {
+    None,
+    /// The take waited for a warm that was still recompiling.
+    WaitedOnWarm,
+    /// No warm ran and inference was far slower than its audio explains.
+    PaidByTake,
+}
+
+impl TakeReload {
+    pub(crate) fn classify(warm_wait_ms: u64, inference_ms: u64, audio_seconds: f32) -> Self {
+        let audio_ms = (audio_seconds.max(0.0) as u64).saturating_mul(RELOAD_MS_PER_AUDIO_SECOND);
+        if warm_wait_ms >= RELOAD_FLOOR_MS {
+            Self::WaitedOnWarm
+        } else if inference_ms >= RELOAD_FLOOR_MS.saturating_add(audio_ms) {
+            Self::PaidByTake
+        } else {
+            Self::None
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::WaitedOnWarm => "waited_on_warm",
+            Self::PaidByTake => "paid_by_take",
+        }
+    }
+
+    /// The `PARAKEET_RELOAD` fields; `None` when the take paid no reload.
+    pub(crate) fn log_fields(self, warm_wait_ms: u64, inference_ms: u64) -> Option<String> {
+        (self != Self::None).then(|| {
+            format!(
+                "reload={} wait_ms={warm_wait_ms} inference_ms={inference_ms}",
+                self.as_str()
+            )
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "keep_warm_tests.rs"]
+mod tests;
