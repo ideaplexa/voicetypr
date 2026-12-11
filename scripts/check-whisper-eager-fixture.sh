@@ -27,16 +27,14 @@ download_pinned "$MODEL_URL" "$MODEL_SHA256" ggml-tiny.en.bin 300
 export VOICETYPR_TEST_WHISPER_MODEL="$fixture_dir/ggml-tiny.en.bin"
 export VOICETYPR_TEST_SPEECH_WAV="$fixture_dir/jfk.wav"
 
-cd "$(dirname "$0")/../src-tauri"
-# Run the lib test binary the "Rust tests" step just linked. Any cargo call here
-# could rerun build scripts and relink it (about 20 minutes on a macOS runner).
-deps="${CARGO_TARGET_DIR:-target}/debug/deps"
-test_bin=$(find "$deps" -maxdepth 1 -type f -perm -u+x -name 'voicetypr_lib-????????????????' \
-  -exec stat -f '%m %N' {} + | sort -rn | head -n 1 | cut -d ' ' -f 2-)
-if [[ -z $test_bin ]]; then
-  echo "::error::No voicetypr_lib test binary in $deps; run cargo test --workspace first" >&2
+# The exact lib test binary "Rust tests" ran. Any cargo call here could rerun
+# build scripts and relink it (about 20 minutes on a macOS runner).
+test_bin=${VOICETYPR_LIB_TEST_BIN:-}
+if [[ -z $test_bin || ! -x $test_bin ]]; then
+  echo "::error::VOICETYPR_LIB_TEST_BIN is unset or not an executable" >&2
   exit 1
 fi
+cd "$(dirname "$0")/../src-tauri"
 echo "Using $(basename "$test_bin")"
 for test in \
   eager_window_local_batch_matches_bytes_on_cpu_fixture \

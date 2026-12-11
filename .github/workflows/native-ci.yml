@@ -108,7 +108,38 @@ jobs:
         run: bash sidecar/parakeet-swift/build.sh release
 
       - name: Rust tests
-        run: cd src-tauri && cargo test --workspace
+        env:
+          CARGO_LOG: cargo::core::compiler::fingerprint=info
+        run: |
+          set -o pipefail
+          cd src-tauri && cargo test --workspace 2>&1 | tee "$RUNNER_TEMP/rust-tests.log"
+
+      # The fixture step runs this exact binary; a renamed lib or a missing run fails here.
+      - name: Record voicetypr_lib test binary
+        run: |
+          bins=$(perl -ne 's/\e\[[0-9;]*m//g; print "$1\n" if m{^\s*Running unittests src/lib\.rs \((\S*voicetypr_lib-[0-9a-f]{16})\)\s*$}' "$RUNNER_TEMP/rust-tests.log" | sort -u)
+          case "$bins" in /*) bin=$bins ;; *) bin=$PWD/src-tauri/$bins ;; esac
+          if [ -z "$bins" ] || [ "$(printf '%s\n' "$bins" | wc -l)" -ne 1 ] || [ ! -x "$bin" ]; then
+            echo "::error::Rust tests did not run exactly one voicetypr_lib unit-test binary (found: ${bins:-none})" >&2
+            exit 1
+          fi
+          echo "VOICETYPR_LIB_TEST_BIN=$bin" >> "$GITHUB_ENV"
+          echo "voicetypr_lib test binary: $(basename "$bin")"
+
+      # Temporary (VOIC-31): names the input that reruns voicetypr's build script after
+      # "Rust tests". Cargo logs stale reasons before it compiles; stopped after 90 s.
+      - name: Probe voicetypr build-script freshness
+        continue-on-error: true
+        env:
+          CARGO_LOG: cargo::core::compiler::fingerprint=info
+        run: |
+          cd src-tauri
+          perl -e 'setpgrp(0, 0); exec @ARGV' -- cargo test --workspace --lib --no-run --color never > "$RUNNER_TEMP/probe.log" 2>&1 &
+          pid=$!
+          for _ in $(seq 90); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+          kill -TERM -- "-$pid" 2>/dev/null || true
+          wait "$pid" || true
+          grep -nE 'stale|dirty|changed|Compiling|Finished' "$RUNNER_TEMP/probe.log" | head -n 80
 
       - name: Whisper eager CPU fixture parity
         env:
@@ -120,9 +151,13 @@ jobs:
         run: bash scripts/check-whisper-eager-fixture.sh
 
       - name: Clippy
+        env:
+          CARGO_LOG: cargo::core::compiler::fingerprint=info
         run: cd src-tauri && cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Build Tauri (release)
+        env:
+          CARGO_LOG: cargo::core::compiler::fingerprint=info
         run: cd src-tauri && cargo build --release
 
       - name: Bundle arm64 app and measure installer
