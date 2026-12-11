@@ -1,15 +1,22 @@
 //! macOS engine. Words, tokens, rendering and the guard stay in Rust; the
 //! Core ML tagger runs in the Parakeet sidecar. The first request starts the
-//! sidecar's load in the background and comes back Warming (the take keeps
-//! format.rs's text), so a load never holds the sidecar; the model is dropped
-//! after the idle period this side names.
+//! sidecar's load in the background and comes back warming, so a load never
+//! holds the sidecar; the take asks again after a short pause until the model
+//! answers or the take's budget runs out (it then keeps format.rs's text). The
+//! model is dropped after the idle period this side names.
 use super::{artifact, text, tokens, Reason};
 use crate::parakeet::ParakeetManager;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use tokenizers::Tokenizer;
+
+/// Pauses between requests while the sidecar loads: short, so a load that
+/// ends inside the budget is seen soon; each request frees the sidecar again.
+const WARMING_FIRST_PAUSE: Duration = Duration::from_millis(50);
+const WARMING_LONGEST_PAUSE: Duration = Duration::from_millis(200);
 
 #[derive(Default)]
 struct Shared {
@@ -133,25 +140,36 @@ async fn run(
     let manager = app
         .try_state::<ParakeetManager>()
         .ok_or(Reason::Unsupported)?;
-    let reply = manager
-        .light_probs(
-            app,
-            directory.join(artifact::WEIGHTS),
-            encoded.ids.clone(),
-            super::super::IDLE_TIMEOUT.as_secs(),
-            abandoned,
-        )
-        .await;
-    let (punct, case) = match reply {
-        Ok(Some(probs)) => probs,
-        Ok(None) => return Err(Reason::Warming),
-        Err(crate::parakeet::error::ParakeetError::SidecarError { code, .. })
-            if code == "light_load_failed" =>
-        {
-            return Err(*shared.failed.get_or_init(|| Reason::Corrupt));
+    let mut pause = WARMING_FIRST_PAUSE;
+    let (punct, case) = loop {
+        let reply = manager
+            .light_probs(
+                app,
+                directory.join(artifact::WEIGHTS),
+                encoded.ids.clone(),
+                super::super::IDLE_TIMEOUT.as_secs(),
+                abandoned,
+            )
+            .await;
+        match reply {
+            Ok(Some(probs)) => break probs,
+            Ok(None) => {
+                tokio::time::sleep(pause).await;
+                if abandoned.load(Ordering::SeqCst) {
+                    return Err(Reason::Warming);
+                }
+                pause = (pause * 2).min(WARMING_LONGEST_PAUSE);
+            }
+            Err(crate::parakeet::error::ParakeetError::SidecarError { code, .. })
+                if code == "light_load_failed" =>
+            {
+                return Err(*shared.failed.get_or_init(|| Reason::Corrupt));
+            }
+            Err(crate::parakeet::error::ParakeetError::Timeout { .. }) => {
+                return Err(Reason::Timeout)
+            }
+            Err(_) => return Err(Reason::Crash),
         }
-        Err(crate::parakeet::error::ParakeetError::Timeout { .. }) => return Err(Reason::Timeout),
-        Err(_) => return Err(Reason::Crash),
     };
     let probs = tokens::word_probs(encoded.positions, encoded.ids.len(), &punct, &case)
         .map_err(|_| Reason::BadReply)?;

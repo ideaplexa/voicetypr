@@ -1826,7 +1826,7 @@ struct ParakeetSidecar {
         {
             LightTagger.runCacheHarness(weights: CommandLine.arguments[index + 1])
         }
-        LightTagger.purgeCompiledCopies(in: LightTagger.compiledCacheRoots(), removeEmptyFolders: true)
+        LightTagger.sweepCompiledCopies(in: LightTagger.compiledCacheRoots(), current: nil)
         if CommandLine.arguments.contains("--decode-ahead-token-harness") {
             DecodeAheadTokenNormalizationHarness.run()
             return
