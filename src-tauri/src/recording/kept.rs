@@ -719,6 +719,18 @@ async fn handoff_with(
     kind: RecoveryKind,
     attempted: Option<RetrySelection>,
 ) {
+    if crate::recording::headless::is(generation) {
+        crate::recording::headless::note(
+            generation,
+            format!(
+                "kept.{}",
+                serde_json::json!(kind).as_str().unwrap_or("unknown")
+            ),
+        );
+        audio::clear_in_flight_transcription_audio_for_generation(generation);
+        super::storage::remove_finished_audio(path);
+        return;
+    }
     STORE
         .lock()
         .unwrap_or_else(|e| e.into_inner())

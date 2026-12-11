@@ -72,6 +72,9 @@ Windows run Rust tests with `src-tauri/run-tests.ps1`.
   in shadow mode.
 - CLI local and remote transcription use the shared writing pipeline (vocabulary,
   library rules and optional Polish); CLI/file jobs have no recording hot-spare lifecycle.
+- `voicetypr dictate take` runs the hotkey's own path from a file (no paste,
+  History or UI); a new desk-side effect in the stop path must skip
+  `recording::headless` takes. Release rows: `scripts/rc-check/README.md`.
 - Base UI, not Radix: tests mock pointer capture and `getAnimations`.
 - `dist/` folders are gitignored; a new Windows worktree needs the Vulkan
   sidecar built or copied.

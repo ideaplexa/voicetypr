@@ -469,6 +469,11 @@ pub(crate) fn with_record<T>(generation: u64, work: impl FnOnce(&mut Record) -> 
     queue().takes.get_mut(&generation).map(work)
 }
 
+/// Takes this app state still owns that have not settled.
+pub(crate) fn unfinished_takes(state: &AppState) -> usize {
+    queue().unfinished(state.take_owner)
+}
+
 /// The take is in the order: stopped, not cancelled and not settled.
 pub(crate) fn is_alive(generation: u64) -> bool {
     queue().alive(generation)
@@ -510,6 +515,7 @@ impl Drop for Ticket {
         changed();
         log::debug!("take {} settled", self.generation);
         (self.notify)();
+        crate::recording::headless::settled(self.generation);
     }
 }
 
@@ -1314,6 +1320,9 @@ pub(crate) fn older_unfinished(state: &AppState) -> bool {
 /// A take may hide the pill only when it is the newest take and no other take
 /// is still finishing: an older take never hides the pill a newer take shows.
 pub(crate) fn owns_pill(generation: u64) -> bool {
+    if crate::recording::headless::is(generation) {
+        return false;
+    }
     let queue = queue();
     newest(generation)
         && !queue
@@ -1330,7 +1339,8 @@ pub(crate) fn publish<R: RecordingRuntime>(app: &AppHandle<R>) {
     // Snapshot and send under one lock, so an older snapshot never lands last.
     static PUBLISH: Mutex<()> = Mutex::new(());
     let _order = PUBLISH.lock().unwrap_or_else(|e| e.into_inner());
-    let rows = queue().rows(state.take_owner);
+    let mut rows = queue().rows(state.take_owner);
+    rows.retain(|row| !crate::recording::headless::is(row.generation));
     crate::outcome::show_queue(app, &rows);
 }
 

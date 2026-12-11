@@ -84,6 +84,16 @@ them): `commands/audio.rs` (~8.7k lines), `cloud_stt/soniox.rs` (~4.6k),
 Idle`; any → `Error`; `Error → Idle`. Transitions happen in
 `commands/audio.rs`, not in the hotkey layer.
 
+Headless takes (`voicetypr dictate take`, `dictate_cli/take.rs`): the CLI sends
+decoded samples to the running app, `audio/file_feed.rs` plays them into the
+recorder's callback in place of a device, and steps 2–7 run unchanged.
+`recording/headless.rs` marks the generation; the pill, sounds, media pause,
+focused-app capture, voice-command keys, delivery, History, saved and kept
+audio and analytics skip a marked take at their one owner, and its text and
+stage timings return to the CLI. The app's recording state is real during the
+take (tray, state events; the hotkey stops it like any recording).
+`scripts/rc-check/` runs the release rows on it.
+
 ## Engines and live preview
 
 | Engine | Where | Live preview | Notes |

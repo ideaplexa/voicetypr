@@ -86,7 +86,7 @@ jobs:
         run: node --test .github/scripts/*.node-test.mjs
 
       - name: Test packaging script contracts
-        run: node --test scripts/*.test.cjs sidecar/local-polish/*.test.mjs
+        run: node --test scripts/*.test.cjs sidecar/local-polish/*.test.mjs scripts/rc-check/*.test.mjs
 
       - name: Check logs stay private
         run: node scripts/check-private-logs.mjs

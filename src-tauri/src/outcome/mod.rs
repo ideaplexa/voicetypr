@@ -234,12 +234,22 @@ pub(crate) async fn capture<F: std::future::Future>(work: F) -> (F::Output, Vec<
 
 /// The only way dictation feedback reaches the user.
 pub fn present<R: tauri::Runtime>(app: &AppHandle<R>, scope: Scope, outcome: Outcome) {
+    if scope
+        .generation()
+        .is_some_and(|generation| crate::recording::headless::outcome(generation, &outcome))
+    {
+        return;
+    }
     let _ = CAPTURED.try_with(|shown| {
         shown
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(outcome.clone())
     });
+    // A headless start's refusal goes back to the command line only.
+    if crate::recording::headless::starting() {
+        return;
+    }
     wire::show(app, scope, outcome);
 }
 
@@ -253,12 +263,19 @@ pub(crate) fn show_queue<R: tauri::Runtime>(
 }
 
 /// Present an outcome for the take the app is on now.
+/// A headless start's outcome belongs to no earlier take (it is captured for
+/// the command line); while a headless take is current, anything else (the
+/// user's hotkey refused, say) is the app's, and the user sees it.
 pub fn present_now<R: tauri::Runtime>(app: &AppHandle<R>, outcome: Outcome) {
-    present(
-        app,
-        Scope::Take(crate::commands::audio::current_take()),
-        outcome,
-    );
+    let take = crate::commands::audio::current_take();
+    let scope = if crate::recording::headless::starting()
+        || crate::recording::headless::is(take.generation())
+    {
+        Scope::Session
+    } else {
+        Scope::Take(take)
+    };
+    present(app, scope, outcome);
 }
 
 /// A failure the user has already been shown. Only [`fail`] makes one, so a

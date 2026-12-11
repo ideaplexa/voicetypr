@@ -300,7 +300,9 @@ impl StartRequest<'_> {
                 return Ok(None);
             }
             // A new start supersedes an in-flight kept retry, settling its phase.
-            super::kept::cancel_active_retry_owned(app);
+            if source != crate::recording::start_source::StartSource::FileTake {
+                super::kept::cancel_active_retry_owned(app);
+            }
             // Only a settled mic admits Starting, and only while the dictation
             // queue has room; check before the take changes so a busy take is
             // never made stale by a start that loses.
@@ -337,6 +339,9 @@ impl StartRequest<'_> {
             state.current_recording_path.begin(generation);
             state.capture_files.begin(generation);
             crate::perf::begin_take(generation);
+            if source == crate::recording::start_source::StartSource::FileTake {
+                crate::recording::headless::bind(generation);
+            }
             let hold = !source.is_toggle()
                 && state
                     .recording_mode
