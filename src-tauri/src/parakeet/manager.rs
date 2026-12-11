@@ -1122,21 +1122,15 @@ impl ParakeetManager {
             let _active_guard = self.mark_real_transcription_active();
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             {
-                let enabled = Self::own_nano_metal_enabled(app);
-                if self.nano_metal.serves(enabled, model_name) {
-                    // One model resident: a Core ML model the sidecar still holds
-                    // (a download, another model's preload) goes first. Never
-                    // spawns the sidecar or waits behind it.
-                    let _ = self
-                        .client
-                        .send_if_idle(&ParakeetCommand::UnloadModel {})
-                        .await;
+                let serving = self.nano_metal_serves(app, model_name);
+                if serving {
+                    self.unload_coreml_if_idle().await;
                 }
                 let pilot_start = Instant::now();
                 let pilot = self
                     .nano_metal
                     .take_or_load(
-                        enabled,
+                        serving,
                         model_name,
                         &audio_path,
                         options.language.as_deref(),
@@ -1250,38 +1244,52 @@ impl ParakeetManager {
         }
     }
 
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    fn own_nano_metal_enabled<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
-        use tauri_plugin_store::StoreExt;
-        app.store("settings")
-            .ok()
-            .is_some_and(|store| crate::commands::settings::load_own_nano_metal(&store))
-    }
-
-    /// The Nano Metal pilot's worker serves this model: Core ML is not loaded
-    /// for it ahead of time, only on the pilot's first fallback.
+    /// The Nano Metal pilot's worker serves this model under the current
+    /// settings: Core ML is not loaded for it ahead of time, only on the
+    /// pilot's first fallback. The language is the one a desktop take sends.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub(crate) fn nano_metal_serves<R: tauri::Runtime>(
         &self,
         app: &tauri::AppHandle<R>,
         model_name: &str,
     ) -> bool {
-        self.nano_metal
-            .serves(Self::own_nano_metal_enabled(app), model_name)
+        use tauri_plugin_store::StoreExt;
+        let Ok(store) = app.store("settings") else {
+            return false;
+        };
+        let stored = store
+            .get("speech_language")
+            .or_else(|| store.get("language"))
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "en".to_owned());
+        // An empty choice sends no language (Core ML detects it).
+        let language = (!stored.is_empty()).then(|| {
+            crate::commands::speech_language::language_for_source(
+                app, "parakeet", model_name, &stored,
+            )
+        });
+        self.nano_metal.serves(
+            crate::commands::settings::load_own_nano_metal(&store),
+            model_name,
+            language.as_deref(),
+        )
     }
 
-    /// A model change away from what the worker serves stops the worker
-    /// (bounded, as at exit), so it never sits beside another model. Coming
-    /// back starts it again; a model change is not a fallback.
+    /// Stops the pilot's worker on the bounded exit path; a model or setting
+    /// change is not a fallback, so the worker starts again once it serves.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    pub(crate) async fn release_nano_metal_unless_serving<R: tauri::Runtime>(
-        &self,
-        app: &tauri::AppHandle<R>,
-        model_name: &str,
-    ) {
-        if !self.nano_metal_serves(app, model_name) {
-            self.nano_metal.release().await;
-        }
+    pub(crate) async fn release_nano_metal(&self) {
+        self.nano_metal.release().await;
+    }
+
+    /// One model resident: a Core ML model the sidecar still holds (a download,
+    /// another model's preload) goes. Never spawns the sidecar or waits on it.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) async fn unload_coreml_if_idle(&self) {
+        let _ = self
+            .client
+            .send_if_idle(&ParakeetCommand::UnloadModel {})
+            .await;
     }
 
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]

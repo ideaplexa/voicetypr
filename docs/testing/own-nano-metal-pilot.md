@@ -29,28 +29,41 @@ Generic settings saves keep the stored key.
 
 ## What happens on a take
 
-While the flag is on and the selected model is one of the two Nano models,
-the worker is the only model resident: the app does not preload Core ML at
-start or on a model change, nor load it before a take. A Core ML model the
-sidecar still holds (from a download in Settings, or another model's preload)
-is unloaded before the next pilot take. Selecting another model stops the
-worker; selecting Nano again starts it on the next take.
+The pilot is active while the flag is on, the selected model is one of the two
+Nano models, the side-loaded model file is there at its pinned size, and the
+speech language is one of the 14 (automatic language, the empty choice, is
+not). Otherwise nothing changes: Core ML preloads and serves as with the flag
+off, and no worker starts. The app re-checks this where it preloads models:
+at start and when settings are saved.
+
+While the pilot is active, the worker is the only model resident: the app does
+not preload Core ML or load it before a take, and a Core ML model the sidecar
+still holds (from a download in Settings, or another model's preload) is
+unloaded. When a settings change makes the pilot inactive (another model,
+automatic language), the worker stops on the same bounded path as quit and
+Core ML preloads; when the pilot becomes active again, the worker starts on
+the next take.
 
 The first pilot take of a session checks every file's exact size and SHA-256
 once, starts the worker, loads the model and runs a one-second silent warm-up.
 
-Any failure before the first decoded token is a fallback: the worker is asked
-to exit (and killed if it does not, within the same bounds as quit), then Core
-ML loads and runs that same take, which is slower by Core ML's cold load (the
-pill shows the usual "preparing" note when that load runs long). The
-rest of the session stays on Core ML and the worker is not started again.
-That includes the routing fallbacks: a take over 35 s, a language outside the
-14, automatic language, or audio the worker cannot take. A worker that dies
-(during a take or between takes) or is killed because it hung on a cancel also
-ends the pilot for the session. Restart the app to try the pilot again, for
-example after repairing the files. A cancel that lands during the first take's
+A **fallback** is a worker failure before the first decoded token: a rejected
+file, a worker that does not start or load, an error, a crash, a timeout or
+bad output. The worker is asked to exit (and killed if it does not, within the
+same bounds as quit), then Core ML loads and runs that same take, which is
+slower by Core ML's cold load (the pill shows the usual "preparing" note when
+that load runs long). The rest of the session stays on Core ML and the worker
+is not started again. A worker that dies between takes, or is killed because it
+hung on a cancel, also ends the pilot for the session. Restart the app to try
+again, for example after repairing the files.
+
+**Routing** is a take the active pilot still cannot serve by design: one over
+35 s, or a language that arrives with the request (a LAN request with none, or
+one outside the 14), or audio it cannot take. It goes the same way as a
+fallback (worker stopped, Core ML loaded for that take, the session stays on
+Core ML) but is counted apart. A cancel that lands during the first take's
 checks or load ends that take, stops the half-loaded worker and ends nothing
-else; the next take starts again.
+else.
 
 A failure after the first token, a partial result or a cancel is never retried
 in the other engine; the take ends with its typed error. A cancel that the
@@ -60,8 +73,13 @@ shut down, and it exits by itself if the app's end of its stdin closes.
 
 Each pilot take writes one log line, `NANO_METAL_TAKE`, with numbers and fixed
 words only (engine, spec, frames, tokens, passes, accepted, encode and decode
-milliseconds). A fallback writes the session's fallback count and no reason.
-No text, audio, path or language reaches a log.
+milliseconds). A take that goes to Core ML writes the session's counts,
+`fallbacks`, `routed_long` and `routed_other`, and no reason. No text, audio,
+path or language reaches a log.
+
+The flag does not become a default while either inactive-by-setting or
+per-take routing exists: language detection and long takes in the worker are
+follow-ups under MOI-1598.
 
 ## What CI and hardware prove
 

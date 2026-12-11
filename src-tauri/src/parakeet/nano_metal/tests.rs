@@ -473,7 +473,10 @@ async fn a_cancel_during_load_ends_the_take_without_falling_back() {
     let session = pilot.session.lock().await;
     assert!(session.worker.is_none());
     drop(session);
-    assert!(pilot.serves(true, NANO), "a cancel retires nothing");
+    assert!(
+        pilot.serves(true, NANO, Some("en")),
+        "a cancel retires nothing"
+    );
 
     let f = fixture();
     std::fs::remove_file(f.models().join(MODEL.name)).unwrap();
@@ -552,7 +555,7 @@ async fn fallback_leaves_one_model_resident() {
     let f = fixture();
     let pilot = f.worker(error_before);
     let wav = f.wav(1.0);
-    assert!(pilot.serves(true, NANO));
+    assert!(pilot.serves(true, NANO, Some("en")));
     let coreml = AtomicBool::new(false);
     let outcome = pilot
         .take_or_load(true, NANO, &wav, Some("en"), None, || {
@@ -570,7 +573,7 @@ async fn fallback_leaves_one_model_resident() {
         "Core ML loaded for the fallback"
     );
     assert!(
-        !pilot.serves(true, NANO),
+        !pilot.serves(true, NANO, Some("en")),
         "Core ML serves the rest of the session"
     );
     assert!(pilot.session.lock().await.worker.is_none());
@@ -603,7 +606,101 @@ async fn a_model_change_stops_the_worker_without_retiring() {
     let pid = f.last_pid();
     pilot.release().await;
     assert!(!running(pid));
-    assert!(pilot.serves(true, NANO));
+    assert!(pilot.serves(true, NANO, Some("en")));
     assert_eq!(text(take(&pilot, &wav).await), "own words");
     assert_eq!(f.pids().len(), 2);
+}
+
+/// App-level gates, against a mock app whose Parakeet root holds a stand-in
+/// for the side-loaded model (right name and size, sparse).
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod app_level {
+    use super::*;
+    use crate::parakeet::preload::coreml_preload_skipped;
+    use crate::parakeet::ParakeetManager;
+    use tauri_plugin_store::StoreExt;
+
+    fn app(root: &Path) -> tauri::App<tauri::test::MockRuntime> {
+        let parakeet = root.join("parakeet");
+        let models = parakeet.join(DIRECTORY);
+        std::fs::create_dir_all(&models).unwrap();
+        std::fs::File::create(models.join(MODEL.name))
+            .unwrap()
+            .set_len(MODEL.size)
+            .unwrap();
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.config_mut().identifier = root.to_str().unwrap().into();
+        tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::default().build())
+            .manage(ParakeetManager::new(parakeet))
+            .build(context)
+            .unwrap()
+    }
+
+    /// Start-up and model-change preloads both ask this before loading Core ML.
+    #[test]
+    fn flag_on_does_not_preload_coreml() {
+        let root = tempfile::tempdir().unwrap();
+        let app = app(root.path());
+        let app = app.handle();
+        let nano = [NANO, "cohere-transcribe-2-nano-full"];
+        for model in nano {
+            assert!(!coreml_preload_skipped(app, model), "flag off: as before");
+        }
+        let store = app.store("settings").unwrap();
+        store.set(FLAG, true);
+        for model in nano {
+            assert!(coreml_preload_skipped(app, model), "{model}");
+        }
+        assert!(!coreml_preload_skipped(app, "parakeet-tdt-0.6b-v3"));
+        let model = root
+            .path()
+            .join("parakeet")
+            .join(DIRECTORY)
+            .join(MODEL.name);
+        std::fs::remove_file(model).unwrap();
+        assert!(
+            !coreml_preload_skipped(app, NANO),
+            "no side-loaded model: Core ML as before"
+        );
+    }
+
+    /// Automatic language is the empty choice: a desktop take then carries no
+    /// language, which the worker cannot serve. Core ML preloads as with the
+    /// flag off, no worker starts, and choosing a language makes the pilot
+    /// active again.
+    #[test]
+    fn auto_language_keeps_coreml_preloaded_and_spawns_no_worker() {
+        let root = tempfile::tempdir().unwrap();
+        let app = app(root.path());
+        let app = app.handle();
+        let store = app.store("settings").unwrap();
+        store.set(FLAG, true);
+        store.set("speech_language", "");
+        assert!(!coreml_preload_skipped(app, NANO));
+
+        let f = fixture();
+        let pilot = f.worker(OK);
+        let wav = f.wav(1.0);
+        let serving = pilot.serves(true, NANO, None);
+        assert!(!serving);
+        let outcome = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(pilot.take_or_load(
+                serving,
+                NANO,
+                &wav,
+                None,
+                None,
+                || -> std::future::Ready<Result<(), ParakeetError>> {
+                    panic!("Core ML is preloaded; the pilot loads nothing")
+                },
+            ));
+        assert!(outcome.is_none(), "the take runs on Core ML");
+        assert!(f.pids().is_empty(), "no worker");
+
+        store.set("speech_language", "ja");
+        assert!(coreml_preload_skipped(app, NANO));
+        assert!(pilot.serves(true, NANO, Some("ja")), "nothing was retired");
+    }
 }

@@ -93,7 +93,9 @@ struct Pins {
     bias: Pinned,
 }
 
-/// Why a pilot take went to Core ML. Never logged: the log counts fallbacks.
+/// Why a pilot take went to Core ML. Never logged: the log carries counts.
+/// `Language`, `Audio` and `TooLong` are routing (a take the worker cannot
+/// serve by design); the rest are fallbacks (the worker failed).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Fallback {
     Language,
@@ -229,6 +231,8 @@ pub(crate) struct NanoMetal {
     /// the session, and the worker is never respawned.
     retired: AtomicBool,
     fallbacks: AtomicU64,
+    routed_long: AtomicU64,
+    routed_other: AtomicU64,
 }
 
 fn cancelled() -> ParakeetError {
@@ -268,13 +272,21 @@ impl NanoMetal {
             exiting: AtomicBool::new(false),
             retired: AtomicBool::new(false),
             fallbacks: AtomicU64::new(0),
+            routed_long: AtomicU64::new(0),
+            routed_other: AtomicU64::new(0),
         }
     }
 
     /// Whether the worker, not Core ML, serves `model` now. While it does,
     /// Core ML is neither preloaded nor loaded ahead of a take.
-    pub(crate) fn serves(&self, enabled: bool, model: &str) -> bool {
-        enabled && MODELS.contains(&model) && !self.retired.load(Ordering::SeqCst)
+    /// `language` is the one the settings give a take. A setting the worker
+    /// cannot serve, or a missing model file, leaves the pilot inactive and
+    /// Core ML in place, as with the flag off.
+    pub(crate) fn serves(&self, enabled: bool, model: &str, language: Option<&str>) -> bool {
+        matches!(route(enabled, model, language), Route::Own(_))
+            && !self.retired.load(Ordering::SeqCst)
+            && std::fs::symlink_metadata(self.directory.join(self.pins.model.name))
+                .is_ok_and(|meta| meta.is_file() && meta.len() == self.pins.model.size)
     }
 
     /// A pilot take, or this take on Core ML. On a fallback the worker has
@@ -299,24 +311,41 @@ impl NanoMetal {
         }
     }
 
+    /// `serving`: the pilot is active for this model under the settings
+    /// (see `serves`). A take it still cannot serve (a language arriving with
+    /// the request, a take over the cap) is routed to Core ML like a fallback,
+    /// but counted apart from worker failures.
     pub(crate) async fn take(
         &self,
-        enabled: bool,
+        serving: bool,
         model: &str,
         audio: &Path,
         language: Option<&str>,
         cancel: Option<&AtomicBool>,
     ) -> Attempt {
-        if enabled && MODELS.contains(&model) && self.exiting.load(Ordering::SeqCst) {
-            return Attempt::Done(Err(cancelled()));
-        }
-        if !self.serves(enabled, model) {
+        if !serving || !MODELS.contains(&model) {
             return Attempt::Off;
         }
-        let attempt = self.attempt(enabled, model, audio, language, cancel).await;
-        if matches!(attempt, Attempt::Fallback(_)) {
-            let fallbacks = self.fallbacks.fetch_add(1, Ordering::SeqCst) + 1;
-            log::info!("NANO_METAL_TAKE engine=coreml fallbacks={fallbacks}");
+        if self.exiting.load(Ordering::SeqCst) {
+            return Attempt::Done(Err(cancelled()));
+        }
+        if self.retired.load(Ordering::SeqCst) {
+            return Attempt::Off;
+        }
+        let attempt = self.attempt(serving, model, audio, language, cancel).await;
+        if let Attempt::Fallback(reason) = attempt {
+            match reason {
+                Fallback::TooLong => &self.routed_long,
+                Fallback::Language | Fallback::Audio => &self.routed_other,
+                _ => &self.fallbacks,
+            }
+            .fetch_add(1, Ordering::SeqCst);
+            log::info!(
+                "NANO_METAL_TAKE engine=coreml fallbacks={} routed_long={} routed_other={}",
+                self.fallbacks.load(Ordering::SeqCst),
+                self.routed_long.load(Ordering::SeqCst),
+                self.routed_other.load(Ordering::SeqCst)
+            );
             self.retired.store(true, Ordering::SeqCst);
             self.release().await;
         }

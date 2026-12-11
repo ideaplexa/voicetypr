@@ -929,6 +929,10 @@ async fn save_settings_with(
     }
     let old_speech_language = stored_speech_language();
     let (old_engine, old_model) = stored_selection();
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let nano_metal_was_serving = app
+        .try_state::<ParakeetManager>()
+        .is_some_and(|parakeet| parakeet.nano_metal_serves(&app, &old_model));
     if guarded_selection.is_none() {
         if let Some(keys) = changed_keys.as_deref() {
             if !keys
@@ -1266,12 +1270,21 @@ async fn save_settings_with(
     let is_cloud_engine =
         crate::cloud_stt::CloudProvider::from_id(&settings.current_model_engine).is_some();
 
+    // At the model preload: the Nano Metal pilot is active only while the
+    // model and language suit it, and only one engine's model is resident.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    if old_model != settings.current_model {
-        if let Some(parakeet) = app.try_state::<crate::parakeet::ParakeetManager>() {
-            parakeet
-                .release_nano_metal_unless_serving(&app, &settings.current_model)
-                .await;
+    if let Some(parakeet) = app.try_state::<ParakeetManager>() {
+        let serving = parakeet.nano_metal_serves(&app, &settings.current_model);
+        if serving && !nano_metal_was_serving {
+            parakeet.unload_coreml_if_idle().await;
+        } else if !serving && nano_metal_was_serving {
+            parakeet.release_nano_metal().await;
+            if is_parakeet_engine && old_model == settings.current_model {
+                crate::parakeet::preload::selected_in_background(
+                    app.clone(),
+                    settings.current_model.clone(),
+                );
+            }
         }
     }
 

@@ -378,39 +378,3 @@ mod startup_model_decision_tests {
         });
     }
 }
-
-#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
-mod nano_metal_preload_tests {
-    use super::coreml_preload_skipped;
-    use crate::parakeet::ParakeetManager;
-    use tauri_plugin_store::StoreExt;
-
-    /// Start-up and model-change preloads both ask this before loading Core ML.
-    #[test]
-    fn flag_on_does_not_preload_coreml() {
-        let root = tempfile::tempdir().unwrap();
-        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
-        context.config_mut().identifier = root.path().to_str().unwrap().into();
-        let app = tauri::test::mock_builder()
-            .plugin(tauri_plugin_store::Builder::default().build())
-            .manage(ParakeetManager::new(root.path().join("parakeet")))
-            .build(context)
-            .unwrap();
-        let app = app.handle();
-        let nano = [
-            "cohere-transcribe-2-nano-8bit",
-            "cohere-transcribe-2-nano-full",
-        ];
-        for model in nano {
-            assert!(!coreml_preload_skipped(app, model), "flag off: as before");
-        }
-        let store = app.store("settings").unwrap();
-        store.set(crate::parakeet::nano_metal::FLAG, true);
-        for model in nano {
-            assert!(coreml_preload_skipped(app, model), "{model}");
-        }
-        assert!(!coreml_preload_skipped(app, "parakeet-tdt-0.6b-v3"));
-        store.set(crate::parakeet::nano_metal::FLAG, false);
-        assert!(!coreml_preload_skipped(app, nano[0]));
-    }
-}
