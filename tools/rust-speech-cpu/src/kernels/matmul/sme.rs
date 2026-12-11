@@ -121,6 +121,36 @@ pub(crate) fn step() -> usize {
     })
 }
 
+/// Rows `first..first + height` of `base` (rows `stride` apart), null past `height`: the
+/// pack kernels load every slot of a block and predicate off the rows past `height`.
+fn row_pointers<T>(slots: &mut [*const T], base: &[T], first: usize, height: usize, stride: usize) {
+    for (i, slot) in slots.iter_mut().enumerate() {
+        *slot = if i < height {
+            base[(first + i) * stride..].as_ptr()
+        } else {
+            std::ptr::null()
+        };
+    }
+}
+
+/// SME calls here own ZA for their whole length and cannot commit a caller's lazily saved
+/// ZA state, so they refuse to run while TPIDR2_EL0 is set (AAPCS64 SME lazy-save scheme).
+pub(crate) fn za_free() -> Result<(), Error> {
+    let tpidr2: u64;
+    unsafe {
+        std::arch::asm!(
+            "mrs {}, S3_3_C13_C0_5",
+            out(reg) tpidr2,
+            options(nomem, nostack, preserves_flags)
+        )
+    };
+    if tpidr2 == 0 {
+        Ok(())
+    } else {
+        Err(Error::UnsupportedBackend)
+    }
+}
+
 fn zeroed<T: Copy + Default>(len: usize) -> Result<Vec<T>, Error> {
     let mut data = Vec::new();
     data.try_reserve_exact(len).map_err(|_| Error::Allocation)?;
@@ -158,15 +188,15 @@ pub(crate) fn pack_strided(
     if n == 0 || k == 0 || stride < k || weights.len() < area(n - 1, stride)? + k {
         return Err(Error::Shape);
     }
+    za_free()?;
     let step = step();
     let packed_stride = k + 1;
     let mut data: Vec<f32> = zeroed(area(n.div_ceil(step) * step, packed_stride)?)?;
     let bias: Vec<f32> = zeroed(step)?;
-    let mut rows = Vec::with_capacity(step);
+    let mut rows = vec![std::ptr::null(); step];
     for block in (0..n).step_by(step) {
         let height = step.min(n - block);
-        rows.clear();
-        rows.extend((block..block + height).map(|r| weights[r * stride..].as_ptr()));
+        row_pointers(&mut rows, weights, block, height, stride);
         unsafe {
             kai_kernel_rhs_pack_nxk_f32p2vlx1biasf32_f32_f32_sme(
                 height,
@@ -208,6 +238,7 @@ pub(crate) fn gemm_strided(
     {
         return Err(Error::Shape);
     }
+    za_free()?;
     thread_local! {
         static LHS: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
     }
@@ -215,11 +246,10 @@ pub(crate) fn gemm_strided(
     LHS.with(|lhs| {
         let mut lhs = lhs.borrow_mut();
         grow(&mut lhs, area(m.div_ceil(step) * step, k)?)?;
-        let mut rows = Vec::with_capacity(step);
+        let mut rows = vec![std::ptr::null(); step];
         for block in (0..m).step_by(step) {
             let height = step.min(m - block);
-            rows.clear();
-            rows.extend((block..block + height).map(|r| a[r * lda..].as_ptr()));
+            row_pointers(&mut rows, a, block, height, lda);
             unsafe {
                 kai_kernel_lhs_pack_f32p2vlx1_f32_sme(
                     height,
@@ -274,15 +304,15 @@ pub(crate) fn pack_u8(weights: &[u8], n: usize, k: usize) -> Result<PanelU8, Err
     if n == 0 || k == 0 || weights.len() != area(n, k)? {
         return Err(Error::Shape);
     }
+    za_free()?;
     let block = u8_block();
     let stride = area(block, k.next_multiple_of(4))?;
     let blocks = n.div_ceil(block);
     let mut data: Vec<u8> = zeroed(area(blocks, stride)?)?;
-    let mut rows = Vec::with_capacity(block);
+    let mut rows = vec![std::ptr::null(); block];
     for (index, start) in (0..n).step_by(block).enumerate() {
         let height = block.min(n - start);
-        rows.clear();
-        rows.extend((start..start + height).map(|r| weights[r * k..].as_ptr()));
+        row_pointers(&mut rows, weights, start, height, k);
         unsafe {
             kai_matmul_pack_rows_x8p4vsx4_x8_sme(
                 height,
@@ -339,6 +369,7 @@ pub(crate) fn gemm_u8_cols(
     {
         return Err(Error::Shape);
     }
+    za_free()?;
     thread_local! {
         static LHS: RefCell<(Vec<u8>, Vec<i32>)> = const { RefCell::new((Vec::new(), Vec::new())) };
     }
@@ -349,11 +380,10 @@ pub(crate) fn gemm_u8_cols(
         grow(lhs, area(blocks, stride)?)?;
         grow(bias, blocks * block)?;
         bias[..m].copy_from_slice(row_bias);
-        let mut rows = Vec::with_capacity(block);
+        let mut rows = vec![std::ptr::null(); block];
         for (index, start) in (0..m).step_by(block).enumerate() {
             let height = block.min(m - start);
-            rows.clear();
-            rows.extend((start..start + height).map(|r| a[r * k..].as_ptr()));
+            row_pointers(&mut rows, a, start, height, k);
             unsafe {
                 kai_matmul_pack_rows_x8p4vsx4_x8_sme(
                     height,

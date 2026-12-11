@@ -95,6 +95,44 @@ impl AffineWeights {
         k4: bool,
         backend: Backend,
     ) -> Result<Self, Error> {
+        Self::pack_inner(values, scales, zero_points, k, midpoint, k4, backend, true)
+    }
+
+    /// Weights for the SME2 u8 kernel only, without building the NEON panels first.
+    #[cfg(kleidiai_sme)]
+    #[cfg_attr(not(feature = "arm-bench"), allow(dead_code))]
+    pub(crate) fn pack_sme_u8(
+        values: &[u8],
+        scales: &[f32],
+        zero_points: &[u8],
+        k: usize,
+        midpoint: u8,
+    ) -> Result<Self, Error> {
+        let mut weights = Self::pack_inner(
+            values,
+            scales,
+            zero_points,
+            k,
+            midpoint,
+            true,
+            Backend::Neon,
+            false,
+        )?;
+        weights.use_sme_u8(values)?;
+        Ok(weights)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pack_inner(
+        values: &[u8],
+        scales: &[f32],
+        zero_points: &[u8],
+        k: usize,
+        midpoint: u8,
+        k4: bool,
+        backend: Backend,
+        neon_layout: bool,
+    ) -> Result<Self, Error> {
         validate_k(k)?;
         let n = scales.len();
         if n == 0
@@ -115,13 +153,20 @@ impl AffineWeights {
             && backend == Backend::NeonI8mm
             && k4
             && k.is_multiple_of(8);
-        let mut packed = alloc(area(area(n.div_ceil(TILE_N), pairs)?, TILE_N * 2)?, 0i8)?;
+        let mut packed = if neon_layout {
+            alloc(area(area(n.div_ceil(TILE_N), pairs)?, TILE_N * 2)?, 0i8)?
+        } else {
+            Vec::new()
+        };
         let mut sums = alloc(n, 0i32)?;
         for (ni, row) in values.chunks_exact(k).enumerate() {
             let column = ((ni / TILE_N) * pairs * TILE_N + ni % TILE_N) * 2;
             for (ki, &v) in row.iter().enumerate() {
                 let signed = v.wrapping_sub(midpoint) as i8;
                 sums[ni] += i32::from(signed);
+                if !neon_layout {
+                    continue;
+                }
                 let offset = if i8mm {
                     (ni / TILE_N) * k * TILE_N + ki / 8 * TILE_N * 8 + ni % TILE_N * 8 + ki % 8
                 } else if k4 {

@@ -302,6 +302,25 @@ impl Model {
         } else {
             None
         };
+        #[cfg(kleidiai_sme)]
+        if name == "encoder.pre_encode.out"
+            && self.f32_tier() == matmul::F32Tier::Sme2
+            && matmul::exact_sme::available()
+        {
+            if let TensorData::F32(weights) = &tensor.data {
+                let mut output = vec![0.0; output_len];
+                matmul::exact_sme::linear(
+                    input,
+                    rows,
+                    weights,
+                    output_width,
+                    input_width,
+                    bias,
+                    &mut output,
+                )?;
+                return Ok(output);
+            }
+        }
         if self.parallel()
             && rows > 1
             && (self.pinned_non_affine() || name == "encoder.pre_encode.out")
@@ -1247,6 +1266,25 @@ mod tests {
                         gmac / sme * 1e3
                     );
                 }
+            }
+            #[cfg(kleidiai_sme)]
+            if matmul::exact_sme::available() {
+                let (m, n, k) = (frames, WIDTH, 4096);
+                let x = fill(m * k, 3);
+                let w = matmul::F32Weights::new(fill(n * k, 5)).unwrap();
+                let mut y = vec![0.0; m * n];
+                let neon = median_ms(&mut || {
+                    matmul::linear_f32_weights(&x, m, &w, n, k, None, &mut y, backend).unwrap()
+                });
+                let sme = median_ms(&mut || {
+                    matmul::exact_sme::linear(&x, m, &w, n, k, None, &mut y).unwrap()
+                });
+                let gmac = (m * n * k) as f64 / 1e9;
+                println!(
+                    "arm_sme_op op=pre_encode_out_exact m={m} n={n} k={k} workers=1 neon_ms={neon:.3} sme2_f64_ms={sme:.3} neon_gmacs={:.1} sme2_f64_gmacs={:.1}",
+                    gmac / neon * 1e3,
+                    gmac / sme * 1e3
+                );
             }
             let [q, k, v] = [7, 11, 13].map(|seed| fill(frames * WIDTH, seed));
             let p = fill((2 * frames - 1) * WIDTH, 17);

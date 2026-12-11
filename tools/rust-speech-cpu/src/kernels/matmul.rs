@@ -3,6 +3,9 @@ pub mod affine;
 #[cfg(target_arch = "aarch64")]
 #[path = "matmul/arm.rs"]
 mod arm;
+#[cfg(kleidiai_sme)]
+#[path = "matmul/exact_sme.rs"]
+pub(crate) mod exact_sme;
 #[path = "matmul/fast.rs"]
 pub(crate) mod fast;
 #[path = "matmul/scalar.rs"]
@@ -48,6 +51,8 @@ pub(crate) struct F32Weights {
     pub(crate) fast: std::sync::OnceLock<fast::PackedWeights>,
     #[cfg(kleidiai_sme)]
     pub(crate) sme: std::sync::OnceLock<sme::Panel>,
+    #[cfg(kleidiai_sme)]
+    pub(crate) exact: std::sync::OnceLock<exact_sme::ExactPanel>,
 }
 
 /// Where dense f32 GEMMs run on the FAST path.
@@ -80,6 +85,8 @@ impl F32Weights {
             fast: std::sync::OnceLock::new(),
             #[cfg(kleidiai_sme)]
             sme: std::sync::OnceLock::new(),
+            #[cfg(kleidiai_sme)]
+            exact: std::sync::OnceLock::new(),
         })
     }
 }

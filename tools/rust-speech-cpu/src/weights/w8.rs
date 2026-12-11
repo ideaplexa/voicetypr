@@ -103,16 +103,17 @@ impl Weights {
                 crate::kernels::matmul::Error::Allocation => Error::Allocation,
                 _ => Error::Tensor,
             };
-            #[allow(unused_mut)]
-            let mut packed =
-                AffineWeights::pack_for_backend(values, &scales, zero_points, k, 128, k4, backend)
-                    .map_err(map)?;
-            if int8_sme {
+            let packed = if int8_sme {
                 #[cfg(kleidiai_sme)]
-                packed.use_sme_u8(values).map_err(map)?;
+                {
+                    AffineWeights::pack_sme_u8(values, &scales, zero_points, k, 128).map_err(map)?
+                }
                 #[cfg(not(kleidiai_sme))]
                 return Err(Error::Tensor);
-            }
+            } else {
+                AffineWeights::pack_for_backend(values, &scales, zero_points, k, 128, k4, backend)
+                    .map_err(map)?
+            };
             tensors.insert(
                 name.to_owned(),
                 Tensor {

@@ -19,5 +19,9 @@ fn main() {
         .files(files)
         .flag("-march=armv9-a+sve2")
         .compile("kleidiai_sme");
+    println!("cargo::rerun-if-changed=src/kernels/matmul/exact_sme.S");
+    cc::Build::new()
+        .file("src/kernels/matmul/exact_sme.S")
+        .compile("vt_exact_sme");
     println!("cargo::rustc-cfg=kleidiai_sme");
 }

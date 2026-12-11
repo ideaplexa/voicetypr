@@ -481,19 +481,20 @@ mod tests {
                         &input, rows, k, per_frame, backend, 255, k4,
                     )
                     .unwrap();
-                    let mut w = AffineWeights::pack_for_backend(
-                        &values,
-                        &scales,
-                        &zero_points,
-                        k,
-                        128,
-                        k4,
-                        backend,
-                    )
-                    .unwrap();
-                    if sme {
-                        w.use_sme_u8(&values).unwrap();
+                    let w = if sme {
+                        AffineWeights::pack_sme_u8(&values, &scales, &zero_points, k, 128)
+                    } else {
+                        AffineWeights::pack_for_backend(
+                            &values,
+                            &scales,
+                            &zero_points,
+                            k,
+                            128,
+                            k4,
+                            backend,
+                        )
                     }
+                    .unwrap();
                     let mut out = vec![0.0; range.len() * n];
                     linear_affine_widened(&a, &w, range, Some(&bias), &mut out, backend).unwrap();
                     out.into_iter().map(f32::to_bits).collect::<Vec<_>>()
