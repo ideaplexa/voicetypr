@@ -942,8 +942,7 @@ async fn process_transcription_with_options(
         let attempted_ai_polish_ms = ai_polish_started.elapsed().as_millis() as u64;
         // A rejected or failed Polish delivers what the take gets with Polish
         // off: the shared format stage, not the bare engine text.
-        let format_fallback = smart_formatting
-            .is_err()
+        let format_fallback = (smart_formatting.is_err() && !needs_output_language_transform)
             .then(|| {
                 let format_started = Instant::now();
                 let formatted = format_for_transcription(
