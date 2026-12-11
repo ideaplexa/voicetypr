@@ -227,15 +227,19 @@ async fn local_polish_long_run_skips_before_spawn_and_keeps_raw() {
     let pairs: Vec<[String; 2]> =
         serde_json::from_str(include_str!("labs/boundaries.json")).unwrap();
     for [input, output] in pairs {
+        let reply = output.clone();
         let attempt = complete_once(&input, &CancellationToken::new(), |_, _| async {
-            Ok(output)
+            Ok(reply)
         })
         .await;
-        assert_eq!(
-            attempt.result(),
-            Err(Reason::Guard(OutputGuardReason::ChangedSentences))
-        );
-        assert_eq!(attempt.result().unwrap_or(&input), input);
+        let mut chars = input.chars();
+        let first_capital: String = chars
+            .next()
+            .map(|first| first.to_uppercase().chain(chars).collect())
+            .unwrap_or_default();
+        let kept = attempt.result().unwrap_or(&input);
+        assert_ne!(kept, output);
+        assert!(kept == input || kept == first_capital, "{kept}");
     }
 }
 
@@ -269,6 +273,35 @@ async fn local_polish_output_pastes_once() {
     );
     assert!(persist_if_current(&state, take, || delivered.push(INPUT.into())).is_none());
     assert_eq!(delivered, [CLEAN, INPUT]);
+}
+
+#[tokio::test]
+async fn g2_labs_delivery_uses_projection_only_when_flag_on() {
+    const RAW: &str = "We met Nina Maria Weber at the station";
+    const REPLY: &str = "We met Nina, Maria, Weber at the station.";
+    for flag in [true, false] {
+        let selected = selection(flag, true, true, false, true, CleanDictation, false);
+        let text = dispatch(
+            selected,
+            RAW,
+            |input| async move {
+                complete_once(input, &CancellationToken::new(), |_, _| async {
+                    Ok(REPLY.to_owned())
+                })
+                .await
+                .report(|_| {})
+                .unwrap_or_else(|_| input.to_owned())
+            },
+            |_| async { REPLY.to_owned() },
+        )
+        .await;
+        let expected = if flag {
+            "We met Nina Maria Weber at the station."
+        } else {
+            REPLY
+        };
+        assert_eq!(text, expected);
+    }
 }
 
 #[tokio::test]

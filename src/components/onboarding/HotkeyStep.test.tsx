@@ -30,6 +30,7 @@ function renderStep(props: Partial<Parameters<typeof HotkeyStep>[0]> = {}) {
       onBack={vi.fn()}
       onNext={onNext}
       nextDisabled={false}
+      saving={false}
       {...props}
     />,
   );

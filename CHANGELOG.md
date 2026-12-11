@@ -202,6 +202,61 @@ Changes since 2.1.0-beta.7, including the spoken-punctuation fixes from 2.0.12 a
 * **settings:** complete Polish initialization under React StrictMode and restore model-picker refresh behavior
 * **release:** pin the Tauri CLI to 2.6.2 and restore the changelog command used by the local release script
 
+## 2.0.17 (2026-12-09)
+
+### Bug Fixes
+
+* **windows:** transcription on computers without a supported graphics card is several times faster; Voicetypr now builds its speech engine fully optimised and uses one thread per processor core
+
+## 2.0.16 (2026-12-04)
+
+### Bug Fixes
+
+* **windows:** your shortcut now works while a Voicetypr window is in front; before, Windows often missed it there
+* **windows:** setup and Settings → Recording no longer accept Ctrl, Alt or Shift on its own as a shortcut, and say to add a key, like Ctrl+Shift+Space. If you already record with one of those keys, it stays; Recording says Windows may miss it and asks once whether to keep it or use Ctrl+Shift+Space
+* **onboarding:** after you save your shortcut, setup says "Press it now to check", tells you when Voicetypr heard it, and says when it did not hear a press
+* **onboarding:** "Report a problem" is in the same place on every setup step, and "Finish later" on every step before the last; Finish later opens the app and setup comes back at the next launch
+* **shortcuts:** while you are setting a shortcut, pressing keys no longer starts a recording or fires another shortcut
+* **shortcuts:** changing the main shortcut no longer turns off other single-key shortcuts you set up
+* **privacy:** finishing setup no longer turns diagnostics or usage data back on when your saved choice could not be loaded
+* **recording:** when your microphone sent no sound, Voicetypr says so and points you to the microphone setting; "No speech detected" now stays on screen longer
+
+## 2.0.15 (2026-12-03)
+
+### Bug Fixes
+
+* **windows:** on some Windows PCs Voicetypr closed the moment a dictation finished; it no longer does
+* **windows:** when the main window opens or comes to the front, it fits above the taskbar on small or scaled displays, so setup's Back and Continue buttons are no longer hidden; on a larger display it returns to its usual size
+* **onboarding:** setup's lists of local models, cloud providers and network computers get shorter in short windows, to help keep Back and Continue in view
+* **license:** if setup finds the trial has ended or no trial or licence is active, the last step says "Setup is done" and explains why dictation won't work; Buy now opens the pricing page, I have a key opens License with the key field ready, and Open Voicetypr opens the app
+* **license:** the License page says "Your free trial has ended" or "No active trial or license on this device", with one Buy now button and the key field
+* **license:** a trial checked offline no longer shows as ended during its final hour
+
+## 2.0.14 (2026-12-02)
+
+### Bug Fixes
+
+* **onboarding:** the hotkey field refuses a lone letter or ` as soon as it is pressed and says to add Ctrl, Alt or Shift, or use a function key such as F9. Before, Save hotkey failed with "Failed to continue onboarding" and setup could not go on with that key
+* **onboarding:** when the hotkey can't be saved, setup says why and offers to continue with the default hotkey (Ctrl+Shift+Space, or Cmd+Shift+Space on macOS) or to report the problem; if even the default can't be saved, setup still moves on and points to Settings → Recording
+* **onboarding:** when setup can't save where dictation runs, or can't save that it is finished, it names the problem instead of showing a generic error. If finishing fails after your privacy choices were saved, "Open Voicetypr anyway" opens the app, and setup shows again at the next launch
+* **onboarding:** Report a problem opens the report form during setup
+
+## 2.0.13 (2026-11-29)
+
+### Bug Fixes
+
+* **writing:** German spoken punctuation: "Strichpunkt" works when the recognizer writes it as "Strich Punkt" or "Strich-Punkt", Austrian "Glammer auf/zu" gives brackets, and the stray commas the recognizer adds next to quotes and brackets are removed
+* **writing:** a period word at the end of a dictation becomes a period even when the recognizer adds a comma after it ("Das ist der Vertrag Punkt,"); "Bewerte folgenden Punkt:" stays as dictated
+* **writing:** a period word the recognizer sets off with commas ("zweimal täglich, Punkt, Lisinopril") becomes a period and the next word starts the sentence, in every spoken-punctuation language
+* **build:** FFmpeg for Apple Silicon and Windows is downloaded from pinned builds and checked against fixed checksums
+
+## 2.0.12 (2026-11-12)
+
+### Features
+
+* **writing:** spoken punctuation, opt-in under Polish → Corrections: say "comma", "new paragraph", "open parenthesis" and more while dictating in English, German, French, Spanish, Italian, Portuguese, Dutch or Polish. Works offline with Polish off; "Show commands" lists every command per language
+* **polish:** with spoken punctuation on, Polish also converts command words the offline step leaves alone, such as a period word mid-sentence or a language outside the list
+
 ## 2.0.11 (2026-11-02)
 
 ### Bug Fixes

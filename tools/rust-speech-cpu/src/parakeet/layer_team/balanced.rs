@@ -1,7 +1,7 @@
 use super::{Error, AFFINE_TILE};
 use crate::handoff_trace as trace;
 use rayon::prelude::*;
-use std::{cell::RefCell, marker::PhantomData, ops::Range};
+use std::{cell::RefCell, marker::PhantomData, ops::Range, sync::OnceLock};
 
 const LANES: usize = 16;
 
@@ -25,7 +25,7 @@ pub(super) fn with_tile<T>(len: usize, f: impl FnOnce(&mut [f32]) -> T) -> T {
     })
 }
 
-const UNITS_PER_THREAD: usize = 8;
+const UNITS_PER_THREAD: usize = 16;
 
 /// Splits a `rows` x `cols` output into (row tile, column block) units, enough
 /// for every worker to take several, and lets the workers steal them one by one.
@@ -52,6 +52,28 @@ where
             trace::task(|| f(r, col(block)..col(block + 1)))
         })
         .try_reduce(|| (0.0, 0.0), |a, b| Ok(merge(a, b)))
+}
+
+/// One lazily built value per row tile, shared by every column block of that tile.
+pub(super) struct PerTile<T>(Vec<OnceLock<Result<T, Error>>>);
+
+impl<T> PerTile<T> {
+    pub(super) fn new(rows: usize) -> Self {
+        Self(
+            (0..rows.div_ceil(AFFINE_TILE))
+                .map(|_| OnceLock::new())
+                .collect(),
+        )
+    }
+
+    pub(super) fn get(
+        &self,
+        rows: &Range<usize>,
+        build: impl FnOnce() -> Result<T, Error>,
+    ) -> Result<&T, Error> {
+        let cell = self.0.get(rows.start / AFFINE_TILE).ok_or(Error::Shape)?;
+        cell.get_or_init(build).as_ref().map_err(|e| *e)
+    }
 }
 
 /// A row-major matrix that share closures write through. Every writer must

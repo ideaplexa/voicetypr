@@ -3,6 +3,11 @@ use regex::Regex;
 use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization;
 
+#[path = "clean_projection.rs"]
+mod projection;
+pub(super) use projection::project;
+pub(crate) use projection::Projection;
+
 struct SpeechRules {
     language: &'static str,
     fillers: &'static [&'static str],
