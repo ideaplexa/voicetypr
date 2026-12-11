@@ -12,13 +12,8 @@ fn main() {
         let sidecar_dir = std::path::Path::new("../sidecar/parakeet-swift");
         let build_script = sidecar_dir.join("build.sh");
         let dist_dir = sidecar_dir.join("dist");
-        let current = std::env::var("TARGET")
-            .map(|triple| dist_dir.join(format!("parakeet-sidecar-{triple}")))
-            .is_ok_and(|binary| sidecar_is_current(sidecar_dir, &binary));
 
-        if current {
-            println!("Parakeet sidecar is up to date; not rebuilding");
-        } else if build_script.exists() {
+        if build_script.exists() {
             println!("Building Swift Parakeet sidecar...");
 
             // Ensure dist directory exists
@@ -27,6 +22,7 @@ fn main() {
             let output = Command::new("bash")
                 .arg("build.sh")
                 .arg("release")
+                .arg("--if-stale")
                 .current_dir(sidecar_dir)
                 .output();
 
@@ -120,28 +116,4 @@ fn main() {
     }
 
     tauri_build::build()
-}
-
-// tauri-build watches the sidecar binary, so a SwiftPM relink inside this script
-// (CI relinks under cargo's environment) rebuilds voicetypr_lib on the next run.
-#[cfg(target_os = "macos")]
-fn sidecar_is_current(sidecar_dir: &Path, binary: &Path) -> bool {
-    fn newest(path: &Path) -> Option<std::time::SystemTime> {
-        let meta = std::fs::metadata(path).ok()?;
-        let own = meta.modified().ok()?;
-        if !meta.is_dir() {
-            return Some(own);
-        }
-        std::fs::read_dir(path)
-            .ok()?
-            .try_fold(own, |latest, entry| {
-                Some(latest.max(newest(&entry.ok()?.path())?))
-            })
-    }
-    let Some(built) = newest(binary) else {
-        return false;
-    };
-    ["Sources", "Package.swift", "Package.resolved", "build.sh"]
-        .iter()
-        .all(|input| newest(&sidecar_dir.join(input)).is_some_and(|changed| changed <= built))
 }
