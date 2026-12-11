@@ -114,17 +114,42 @@ export function faultChecks(result, { fileMs, toleranceMs = 25 } = {}) {
 }
 
 /**
- * A take whose file lost audio may still return text only if it says so: text
- * from a file that holds less than the take recorded, with no kept card beside
- * it, is a silent partial paste.
+ * Stop-result outcomes that tell the user a take lost audio: the disk filled
+ * (or was full at the start), or the write failed for another reason.
  */
-export function silentPartial(result, { toleranceMs = 250 } = {}) {
-  const audio = result.stages?.audio_ms;
+export const LOSS_OUTCOMES = ["note.disk_full", "note.write_failed", "refused.disk_full"];
+
+/**
+ * Fails for a take that lost audio: success counts only when the take's file
+ * holds all `fedMs` the runner fed it. Otherwise the stop result must name the
+ * loss, and nothing (no text, no delivery) may go out for the part it kept,
+ * whatever else was kept or said.
+ */
+export function lossChecks(result, { fedMs, toleranceMs = 250 }) {
   const file = result.stages?.file_audio_ms;
-  if (typeof result.text !== "string" || audio == null) return [];
-  const stated = (result.outcomes ?? []).some((k) => k.startsWith("kept."));
-  if (file != null && file + toleranceMs >= audio) return [];
-  return stated ? [] : [{ rule: "silent-partial", value: file ?? null, expected: audio }];
+  if (file != null && file + toleranceMs >= fedMs) return [];
+  const outcomes = result.outcomes ?? [];
+  const fails = [];
+  if (typeof result.text === "string" || outcomes.some((k) => k.startsWith("delivered."))) {
+    fails.push({ rule: "prefix-delivered", value: file ?? null, expected: fedMs });
+  }
+  if (!outcomes.some((k) => LOSS_OUTCOMES.includes(k))) {
+    fails.push({ rule: "loss-not-stated", value: outcomes });
+  }
+  return fails;
+}
+
+/** Fails unless `entries` is one incomplete kept take, retry-ready, holding `fileMs`. */
+export function fragmentChecks(entries, { fileMs, toleranceMs = 25 }) {
+  const shape = entries.map(({ kind, retry_ready, audio_ms, remaining_ms }) => ({ kind, retry_ready, audio_ms, remaining_ms }));
+  const [k] = entries;
+  const ok =
+    entries.length === 1 &&
+    k.kind === "incomplete" &&
+    k.retry_ready === true &&
+    k.audio_ms != null &&
+    Math.abs(k.audio_ms - fileMs) <= toleranceMs;
+  return ok ? [] : [{ rule: "kept-incomplete", value: shape, expected: { kind: "incomplete", retry_ready: true, audio_ms: fileMs } }];
 }
 
 const DIGITS = ["zulu", "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india"];
@@ -176,8 +201,7 @@ export function record({ row, index, result, reference, expect, rules, platform,
     wer: expect === "text" && text != null && reference ? round(wer(reference, text)) : null,
   };
   const fails = [];
-  const settled = expect === "settled" ? ["text", "no_text"].includes(take.ended) : take.ended === expect;
-  if (!settled) fails.push({ rule: "ended", value: take.ended, expected: expect });
+  if (![expect].flat().includes(take.ended)) fails.push({ rule: "ended", value: take.ended, expected: expect });
   if (expect === "cancelled" && text != null) fails.push({ rule: "cancelled-take-returned-text" });
   if (requested && result.engine && (result.engine !== requested.engine || result.model !== requested.model)) {
     fails.push({ rule: "engine", value: `${result.engine}:${result.model}`, expected: `${requested.engine}:${requested.model}` });

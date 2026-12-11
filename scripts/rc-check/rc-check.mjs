@@ -25,7 +25,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_ROWS, ROWS, faultChecks, hangChecks, silentPartial, installedLocalEngines, parseArgs, parseEngines, platformKey, record, soakGaps, summary } from "./lib.mjs";
+import { DEFAULT_ROWS, ROWS, faultChecks, fragmentChecks, hangChecks, lossChecks, installedLocalEngines, parseArgs, parseEngines, platformKey, record, soakGaps, summary } from "./lib.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -170,51 +170,49 @@ function check(row, index, name, fails) {
 
 /**
  * A full disk at each point of a take (MOI-1745), and a plain I/O error mid-take
- * after which the file still finalizes, then the next take: one
- * terminal outcome, the exact audio the file kept, and a kept take that can
- * still be retried after ten minutes. Debug builds only (the faults are ignored
- * by release builds).
+ * after which the file still finalizes (both debug faults). A take counts as a
+ * success only when its file holds all the audio the runner fed it (the clip
+ * lengths, not what the app reports). A take that lost audio must state the
+ * loss in its stop result, deliver nothing, and keep exactly the audio written
+ * as an incomplete take that can still be retried 10.5 minutes later. The
+ * runner cannot see a paste: delivery here is the take's own result (text or a
+ * delivered outcome); the paste itself is proven by the stop/delivery tests.
  */
 async function faultDisk(row, engine) {
   const short = ["6930-75918-0002"];
   const mid = ["6930-75918-0003"];
   // 117.4 s: every pinned clip, then 0003 and 0001 again.
   const long = [...pins.clips.map((c) => c.id), "6930-75918-0003", "6930-75918-0001"];
-  const one = (r) => faultChecks(r);
+  const losses = (ids) => (r) => [...faultChecks(r), ...lossChecks(r, { fedMs: seconds(ids) * 1000 })];
   let i = 0;
-  const next = () => take(row, i++, short, engine, { checks: one });
-  take(row, i++, short, engine, { faults: ["capture-open"], expect: "no_text", checks: one });
+  const next = () => take(row, i++, short, engine, { checks: losses(short) });
+  const fragments = [];
+  const fragment = (fault) => {
+    const before = new Set((kept() ?? []).map((k) => k.id));
+    take(row, i++, long, engine, {
+      faults: [fault],
+      persist: true,
+      expect: "no_text",
+      checks: (r) => [...faultChecks(r, { fileMs: 15_000 }), ...lossChecks(r, { fedMs: seconds(long) * 1000 })],
+    });
+    const added = (kept() ?? []).filter((k) => !before.has(k.id));
+    check(row, i - 1, "kept-incomplete", fragmentChecks(added, { fileMs: 15_000 }));
+    fragments.push(...added.map((k) => k.id));
+  };
+  take(row, i++, short, engine, { faults: ["capture-open"], expect: "no_text", checks: losses(short) });
   next();
-  take(row, i++, long, engine, { faults: ["capture-write=15000"], checks: (r) => faultChecks(r, { fileMs: 15_000 }) });
+  fragment("capture-write=15000");
   next();
-  // A plain I/O error (not a full disk) after 15 s, and the file finalizes:
-  // either the whole take's text, or a stated loss with the take kept.
-  take(row, i++, long, engine, {
-    faults: ["capture-io=15000"],
-    expect: "settled",
-    // Partial text with the take kept beside it is a stated loss, not two outcomes.
-    checks: (r) => [
-      ...faultChecks(r, { fileMs: 15_000 }).filter((f) => !(f.rule === "one-terminal-outcome" && f.value.length === 2 && f.value.includes("text") && f.value.includes("failed"))),
-      ...silentPartial(r),
-    ],
-  });
+  fragment("capture-io=15000");
   next();
-  take(row, i++, mid, engine, {
-    faults: ["capture-finalize"],
-    checks: (r) => faultChecks(r, { fileMs: r.stages?.audio_ms ?? Infinity, toleranceMs: 150 }),
-  });
+  // Text only if the app read every fed sample back despite the failed finalize.
+  take(row, i++, mid, engine, { faults: ["capture-finalize"], expect: ["text", "no_text"], checks: losses(mid) });
   next();
-  take(row, i++, short, engine, { faults: ["history-write", "log-write"], persist: true, checks: one });
+  take(row, i++, short, engine, { faults: ["history-write", "log-write"], persist: true, checks: losses(short) });
   next();
-  const before = new Set((kept() ?? []).map((k) => k.id));
-  take(row, i++, mid, engine, { faults: ["capture-write=15000", "engine-fail"], persist: true, expect: "no_text", checks: one });
-  const keptNow = (kept() ?? []).filter((k) => !before.has(k.id));
-  const usable = (list) => list.filter((k) => k.retry_ready && k.audio_ms != null && Math.abs(k.audio_ms - 15_000) <= 25);
-  check(row, i, "kept-retry-ready", usable(keptNow).length === 1 ? [] : [{ rule: "kept-retry-ready", value: keptNow.map(({ kind, retry_ready, audio_ms }) => ({ kind, retry_ready, audio_ms })) }]);
-  const ids = new Set(keptNow.map((k) => k.id));
   await sleep(Number(args["retry-wait-minutes"] ?? 10.5) * 60_000);
-  const later = (kept() ?? []).filter((k) => ids.has(k.id));
-  check(row, i, "kept-retry-ready-later", usable(later).length === 1 ? [] : [{ rule: "kept-retry-ready-later", value: later.map(({ kind, retry_ready, audio_ms, remaining_ms }) => ({ kind, retry_ready, audio_ms, remaining_ms })) }]);
+  const later = (kept() ?? []).filter((k) => fragments.includes(k.id));
+  check(row, i, "kept-incomplete-later", later.length === 2 ? later.flatMap((k) => fragmentChecks([k], { fileMs: 15_000 })) : [{ rule: "kept-incomplete-later", value: later.length, expected: 2 }]);
   next();
 }
 

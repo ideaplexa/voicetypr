@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { evaluate, faultChecks, finals, hangChecks, installedLocalEngines, markerSeconds, silentPartial, parseEngines, record, soakGaps } from "./lib.mjs";
+import { evaluate, faultChecks, finals, hangChecks, installedLocalEngines, markerSeconds, lossChecks, fragmentChecks, parseEngines, record, soakGaps } from "./lib.mjs";
 
 const rules = JSON.parse(readFileSync(new URL("./bounds.json", import.meta.url), "utf8")).rules;
 const reference = "CONCORD RETURNED TO ITS PLACE AMIDST THE TENTS";
@@ -116,10 +116,30 @@ test("a reply that belongs to another take fails the hang row", () => {
   assert.deepEqual(hangChecks(stalled, { stopToTextMs: 4_000 }).map((f) => f.rule), ["stop-to-text"]);
 });
 
-test("text from a file that lost audio must come with a kept take", () => {
-  const silent = { text: "some words", outcomes: [], stages: { audio_ms: 117_400, file_audio_ms: 15_000 } };
-  assert.deepEqual(silentPartial(silent).map((f) => f.rule), ["silent-partial"]);
-  assert.deepEqual(silentPartial({ ...silent, outcomes: ["kept.integrity"] }), []);
-  assert.deepEqual(silentPartial({ ...silent, stages: { audio_ms: 117_400, file_audio_ms: 117_300 } }), []);
-  assert.deepEqual(silentPartial({ ended: "no_text", outcomes: ["kept.integrity"], stages: { audio_ms: 117_400 } }), []);
+test("truncated text with a kept take and an ordinary success fails", () => {
+  const fedMs = 117_400;
+  const truncated = {
+    ended: "text",
+    text: "the first fifteen seconds",
+    outcomes: ["delivered.text", "kept.recovery"],
+    stages: { audio_ms: 117_400, file_audio_ms: 15_000 },
+  };
+  assert.deepEqual(lossChecks(truncated, { fedMs }).map((f) => f.rule), ["prefix-delivered", "loss-not-stated"]);
+  // Saying so does not make delivering a prefix right.
+  const stated = { ...truncated, outcomes: ["note.write_failed", "delivered.text"] };
+  assert.deepEqual(lossChecks(stated, { fedMs }).map((f) => f.rule), ["prefix-delivered"]);
+  // The app's own length is no proof of coverage: only the fed audio is.
+  const selfReported = { ...truncated, stages: { audio_ms: 15_000, file_audio_ms: 15_000 } };
+  assert.deepEqual(lossChecks(selfReported, { fedMs }).map((f) => f.rule), ["prefix-delivered", "loss-not-stated"]);
+  const right = { ended: "no_text", outcomes: ["note.write_failed", "kept.recovery"], stages: { audio_ms: 117_400, file_audio_ms: 15_000 } };
+  assert.deepEqual(lossChecks(right, { fedMs }), []);
+  assert.deepEqual(lossChecks({ ...right, text: "x", stages: { file_audio_ms: 117_500 } }, { fedMs }), []);
+});
+
+test("the kept fragment must be one retry-ready incomplete take of the right length", () => {
+  const good = { kind: "incomplete", retry_ready: true, audio_ms: 15_010, remaining_ms: 1 };
+  assert.deepEqual(fragmentChecks([good], { fileMs: 15_000 }), []);
+  for (const bad of [[], [good, good], [{ ...good, kind: "integrity" }], [{ ...good, retry_ready: false }], [{ ...good, audio_ms: 14_000 }]]) {
+    assert.equal(fragmentChecks(bad, { fileMs: 15_000 }).length, 1);
+  }
 });
