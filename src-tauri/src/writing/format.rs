@@ -1,7 +1,7 @@
 //! Shared local formatting stage.
 //!
-//! Runs for every engine when Polish is off (and the take is not a literal
-//! snippet): per-line spacing, English sentence-start capitals and standalone "i",
+//! Runs for every engine when Polish is off or falls back (and the take is not
+//! a literal snippet): per-line spacing, English sentence-start capitals and standalone "i",
 //! optional filler/stutter removal and pause-based paragraph breaks.
 //!
 //! The stage is pure (no I/O, no settings, no logging of text) and idempotent:
@@ -26,21 +26,33 @@ pub const PARAGRAPH_MIN_WORDS_BETWEEN_BREAKS: usize = 40;
 pub const PARAGRAPH_MIN_TAIL_WORDS: usize = 6;
 
 const FILLERS: &[&str] = &["um", "umm", "uh", "uhh", "erm", "er", "hmm", "mm"];
-// A word said twice in a row is a stutter, except these doubles that can be
-// meant: "is is" (double copula), "in in" (phrasal verb: "come in in June"),
-// "you you"/"it it" (object then subject), "to to" (stranded/infinitive then
-// purpose), "of of" ("unheard of of course"), "and and" (naming conjunctions),
-// "was was", "her her", "on on" ("come on on Monday"), "had had", "that that",
-// "very very", "really really", "no no", spoken numbers ("two two", "fifty
-// fifty") and reduplications ("bye bye", "blah blah"). A comma between two
-// copies is kept: "If you can, can you help?". Prefer speech to deletion.
-const DOUBLETS: &[&str] = &[
-    "is", "was", "are", "were", "has", "had", "do", "does", "did", "can", "will", "in", "on", "at",
-    "for", "with", "from", "out", "up", "off", "over", "back", "down", "you", "it", "her", "his",
-    "to", "of", "and", "that", "there", "very", "really", "well", "now", "no", "zero", "oh", "one",
-    "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
-    "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety", "hundred",
-    "thousand", "bye", "night", "knock", "chop", "ha", "ho", "la", "blah", "tut",
+// A word said twice in a row is collapsed only when it is on this closed list:
+// function words whose double carries nothing in English, so one copy says it
+// all. Articles ("the the", "an an"), the pronoun "I" and subject pronouns
+// ("we we", "they they", "he he", "she she"), their contractions ("I'm I'm",
+// "it's it's", "that's that's"), possessive determiners ("our our", "your
+// your", "their their"), conjunctions ("but but", "or or", "if if", "because
+// because", "when when", "where where", "though though", "although although",
+// "unless unless"), "how"/"which", demonstratives ("this this", "these these",
+// "those those"), the modals "would", "could", "should", "am", and "just".
+// Left off because a double can be meant: "my" ("My my, look at that"),
+// "might" ("Might might win"), "while" ("worth your while while it lasts").
+// Everything else is kept, because a double outside this list can carry
+// information and cannot be told from a stutter: numbers and digits ("five
+// five five", "double oh oh seven", "nineteen nineteen", "5 5"), letters ("a a
+// a batteries", "x x l", "A A meeting", so "a a" is kept even as an article),
+// emphasis ("very very", "so so", "long long ago", "no no"), answers ("yes
+// yes"), grammar that doubles ("had had", "that that", "is is", "come in in
+// June", "it's not not true", "what it does does matter"), reduplications
+// ("bye bye", "Bora Bora"), and command or code words ("dash dash", "enter
+// enter"). A comma between two copies is kept: "If you can, can you help?".
+// Prefer speech to deletion.
+const STUTTERS: &[&str] = &[
+    "the", "an", "i", "we", "they", "he", "she", "i'm", "i've", "i'll", "i'd", "we're", "we've",
+    "we'll", "they're", "they've", "they'll", "he's", "she's", "it's", "that's", "there's",
+    "you're", "you've", "you'll", "our", "your", "their", "but", "or", "if", "because", "when",
+    "where", "though", "although", "unless", "how", "which", "this", "these", "those", "would",
+    "could", "should", "am", "just",
 ];
 /// Words whose trailing period does not end a sentence.
 const ABBREVIATIONS: &[&str] = &[
@@ -615,6 +627,47 @@ fn contains_quantity(text: &str) -> bool {
     text.chars().any(char::is_numeric)
 }
 
+/// Spelled-out cardinals: "five mm" is a unit, not a hesitation.
+fn is_number_word(core: &str) -> bool {
+    const NUMBER_WORDS: &[&str] = &[
+        "zero",
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
+        "eighteen",
+        "nineteen",
+        "twenty",
+        "thirty",
+        "forty",
+        "fifty",
+        "sixty",
+        "seventy",
+        "eighty",
+        "ninety",
+        "hundred",
+        "thousand",
+        "million",
+        "half",
+        "quarter",
+        "dozen",
+    ];
+    NUMBER_WORDS.contains(&core.to_lowercase().as_str())
+}
+
 /// "th-" before "the", "I-" before "I": a word cut off and restarted.
 fn is_cut_off_fragment(token: &str, next: Option<&Token>, protected_terms: &[String]) -> bool {
     let (lead, core, trail) = split_token(token);
@@ -690,7 +743,12 @@ fn strip_fillers(
             && !is_protected_word(core, protected_terms)
             && !((core.eq_ignore_ascii_case("mm") || core.eq_ignore_ascii_case("um"))
                 && (out.last().is_some_and(|prev| contains_quantity(&prev.text))
-                    || next.is_some_and(|n| n.text.starts_with(char::is_numeric))));
+                    || next.is_some_and(|n| n.text.starts_with(char::is_numeric))))
+            && !(core.eq_ignore_ascii_case("mm")
+                && out.last().is_some_and(|prev| {
+                    let (_, prev_core, prev_trail) = split_token(&prev.text);
+                    prev_trail.is_empty() && is_number_word(prev_core)
+                }));
 
         if removable_filler {
             let was_start = at_sentence_start(&out, starts_sentence);
@@ -765,7 +823,7 @@ fn push_with_repeat_check(
             && (lowercase(core)
                 || pronoun_i(core)
                 || (titlecase(core)
-                    && ["the", "a", "an", "we"].contains(&core.to_lowercase().as_str()))))
+                    && ["the", "an", "we"].contains(&core.to_lowercase().as_str()))))
             || (opens_sentence && titlecase(last_core) && lowercase(core));
         if last_lead.is_empty()
             && last_trail.is_empty()
@@ -776,7 +834,7 @@ fn push_with_repeat_check(
                 .chars()
                 .all(|c| c.is_alphabetic() || c == '\'' || c == '\u{2019}')
             && last_core.eq_ignore_ascii_case(core)
-            && !DOUBLETS.contains(&last_core.to_lowercase().as_str())
+            && STUTTERS.contains(&last_core.to_lowercase().replace('\u{2019}', "'").as_str())
             && !is_protected_word(core, protected_terms)
             && !is_protected_word(last_core, protected_terms)
             && stutter_case
@@ -1459,6 +1517,16 @@ mod tests {
     }
 
     #[test]
+    fn mm_after_a_spelled_number_is_a_unit() {
+        assert_eq!(fmt("five mm screws.", &fillers()), "five mm screws.");
+        assert_eq!(
+            fmt("cut it to five mm, then sand.", &fillers()),
+            "cut it to five mm, then sand."
+        );
+        assert_eq!(fmt("one, um, thing.", &fillers()), "one, thing.");
+    }
+
+    #[test]
     fn mm_after_a_number_is_a_unit() {
         assert_eq!(fmt("a 10 mm bolt.", &fillers()), "a 10 mm bolt.");
         assert_eq!(
@@ -1499,6 +1567,7 @@ mod tests {
             "Keep the The label.",
             "Keep a A label.",
             "THE the meeting",
+            "a a",
             "the The meeting",
         ] {
             assert_eq!(fmt(sample, &fillers()), sample, "sample: {sample}");
@@ -1506,7 +1575,6 @@ mod tests {
         for (sample, expected) in [
             ("the the", "The"),
             ("The the meeting", "The meeting"),
-            ("a a", "A"),
             ("I I think", "I think"),
             ("I i think", "I think"),
             ("ok. The the meeting", "ok. The meeting"),
@@ -1673,7 +1741,7 @@ mod tests {
         );
         assert_eq!(
             fmt("so a a plan and and an an idea.", &fillers()),
-            "so a plan and and an idea."
+            "so a a plan and and an idea."
         );
         assert_eq!(fmt("so the the the end.", &fillers()), "so the end.");
         assert_eq!(fmt("I I think so.", &fillers()), "I think so.");
@@ -1708,8 +1776,8 @@ mod tests {
     #[test]
     fn exact_adjacent_repeat_is_removed() {
         assert_eq!(
-            fmt("we should check check the logs.", &fillers()),
-            "we should check the logs."
+            fmt("we should just just check the logs.", &fillers()),
+            "we should just check the logs."
         );
         assert_eq!(fmt("it's it's fine.", &fillers()), "It's fine.");
         assert_eq!(fmt("if if it fails.", &fillers()), "If it fails.");
@@ -1718,7 +1786,7 @@ mod tests {
 
     #[test]
     fn case_different_repeat_at_sentence_start_is_removed() {
-        assert_eq!(fmt("So so we went home.", &fillers()), "So we went home.");
+        assert_eq!(fmt("We we went home.", &fillers()), "We went home.");
         assert_eq!(
             fmt("ok. But but it works.", &fillers()),
             "ok. But it works."
@@ -1742,8 +1810,8 @@ mod tests {
     #[test]
     fn repeat_with_filler_between_is_removed() {
         assert_eq!(
-            fmt("we need uh need more time.", &fillers()),
-            "we need more time."
+            fmt("so we uh we need more time.", &fillers()),
+            "so we need more time."
         );
     }
 
@@ -1792,6 +1860,74 @@ mod tests {
                 ..fillers()
             };
             assert_eq!(fmt(sample, &opts), sample, "{language}");
+        }
+    }
+
+    #[test]
+    fn repeated_number_words_are_kept() {
+        for sample in [
+            "call five five five one two.",
+            "double oh oh seven.",
+            "back in nineteen nineteen.",
+            "a fifty fifty split.",
+        ] {
+            assert_eq!(fmt(sample, &fillers()), sample, "sample: {sample}");
+        }
+    }
+
+    #[test]
+    fn repeated_digits_are_kept() {
+        for sample in ["dial 5 5 5 1 2.", "room 4 4 is free."] {
+            assert_eq!(fmt(sample, &fillers()), sample, "sample: {sample}");
+        }
+    }
+
+    #[test]
+    fn repeated_single_letters_are_kept() {
+        for sample in [
+            "buy a a a batteries.",
+            "size x x l please.",
+            "dial b b c.",
+            "the A A meeting.",
+            "we need a a plan.",
+        ] {
+            assert_eq!(fmt(sample, &fillers()), sample, "sample: {sample}");
+        }
+        assert_eq!(fmt("I I think so.", &fillers()), "I think so.");
+    }
+
+    #[test]
+    fn common_emphasis_doubles_are_kept() {
+        for sample in [
+            "very very good.",
+            "no no no.",
+            "bye bye.",
+            "it was so so.",
+            "a long long time ago.",
+            "yes yes I know.",
+            "really really good.",
+            "she had had enough.",
+            "that that is odd.",
+        ] {
+            assert_eq!(fmt(sample, &fillers()), sample, "sample: {sample}");
+        }
+    }
+
+    #[test]
+    fn doubles_outside_the_stutter_list_are_kept() {
+        for sample in [
+            "see you next next week.",
+            "we should check check the logs.",
+            "run it with dash dash verbose.",
+            "Bora bora is lovely.",
+            "press enter enter.",
+            "too too many, much much more, far far away, way way off.",
+            "yeah yeah, okay okay, right right, sure sure.",
+            "it's not not true.",
+            "what it does does matter.",
+            "one in a million million.",
+        ] {
+            assert_eq!(fmt(sample, &fillers()), sample, "sample: {sample}");
         }
     }
 
