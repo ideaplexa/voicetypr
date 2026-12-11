@@ -240,8 +240,12 @@ jobs:
         run: cargo test --manifest-path tools/rust-speech-cpu/Cargo.toml --locked own_v3_
 
       - name: Check compact pointwise convolutions stay F32
-        shell: pwsh
-        run: cargo test --manifest-path tools/rust-speech-cpu/Cargo.toml --locked --lib -- --exact --nocapture parakeet::layer_team::exact_team_tests::pointwise_activations_follow_reference_precision
+        shell: bash
+        run: |
+          out="$(cargo test --manifest-path tools/rust-speech-cpu/Cargo.toml --locked --lib -- --exact --nocapture parakeet::layer_team::exact_team_tests::pointwise_activations_follow_reference_precision 2>&1)" || { printf '%s\n' "$out"; exit 1; }
+          printf '%s\n' "$out"
+          grep -q 'test result: ok\. 1 passed;' <<<"$out" || { echo "::error::the pointwise precision test did not run exactly once"; exit 1; }
+          if grep -q 'skipped:' <<<"$out"; then echo "::error::the pointwise precision test was skipped"; exit 1; fi
 
       - name: Measure cold compact-model RSS when a verified CI-local pack is present
         if: ${{ github.event_name == 'pull_request' && github.head_ref == 'b9/own-parakeet-v3-pilot' }}

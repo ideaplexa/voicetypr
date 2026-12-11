@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{model, router, PACKS, ROUTERS};
+use common::{inputs, PACKS};
 
 pub const SEED: u64 = 20_261_211;
 pub const REPLICATES: usize = 10_000;
@@ -294,14 +294,9 @@ pub fn interval(own: &[(u32, u32)], reference: &[(u32, u32)]) -> (f64, f64) {
 #[test]
 #[ignore = "requires the compact packs and the private router-100 corpus"]
 fn s16_and_f32_inputs_agree_on_router_tokens_within_reference_rate() {
-    let [(_, f32_variable, f32_sha), (_, s16_variable, s16_sha)] = ROUTERS;
-    let (Some(f32_router), Some(s16_router)) =
-        (router(f32_variable, f32_sha), router(s16_variable, s16_sha))
-    else {
-        return;
-    };
-    for ((name, variable, sha256), reference) in PACKS.into_iter().zip([REF_V3, REF_ULTRA]) {
-        let Some(model) = model(name, variable, sha256) else {
+    for (index, reference) in [REF_V3, REF_ULTRA].into_iter().enumerate() {
+        let (_, variable, _) = PACKS[index];
+        let Some((model, [f32_router, s16_router])) = inputs(index) else {
             continue;
         };
         let mut own = Vec::new();

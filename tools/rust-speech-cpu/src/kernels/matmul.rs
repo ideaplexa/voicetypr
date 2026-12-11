@@ -69,11 +69,20 @@ impl F32Weights {
     pub(crate) fn elements(&self) -> usize {
         self.elements
     }
+
+    /// False for `panel_only` weights, which hold no row-major values.
+    pub(crate) fn keeps_values(&self) -> bool {
+        self.values.len() == self.elements
+    }
 }
 
 impl std::ops::Deref for F32Weights {
     type Target = [f32];
     fn deref(&self) -> &Self::Target {
+        assert!(
+            self.keeps_values(),
+            "F32 weights kept only as a GEMM panel have no row-major values"
+        );
         &self.values
     }
 }

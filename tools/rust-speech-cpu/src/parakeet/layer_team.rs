@@ -1555,7 +1555,12 @@ mod exact_team_tests {
             };
             let reference = matmul::F32Weights::new(dequantized(&raw[i], WIDTH)).unwrap();
             matmul::fast::prepare(&reference, rows[i], WIDTH).unwrap();
-            assert!(loaded.is_empty() && loaded.elements() == rows[i] * WIDTH);
+            assert!(!loaded.keeps_values() && loaded.elements() == rows[i] * WIDTH);
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| loaded.len()));
+            assert!(
+                read.is_err(),
+                "a panel-only tensor must refuse row-major reads"
+            );
             assert_eq!(
                 bits(loaded.fast.get().unwrap().panel()),
                 bits(reference.fast.get().unwrap().panel())
@@ -1644,6 +1649,9 @@ mod exact_team_tests {
             pool: Pool::new(4).unwrap(),
             gate_memo: super::super::gate_memo::GateMemo::new(0),
         };
+        for name in names {
+            assert!(model.weights.f32(&format!("{name}.weight")).is_err());
+        }
         let team = Team {
             model: &model,
             prefix: layer.into(),

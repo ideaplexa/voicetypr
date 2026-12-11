@@ -10,7 +10,7 @@
 
 mod common;
 
-use common::{hex, model, router, PACKS, ROUTERS};
+use common::{hex, inputs, PACKS, ROUTERS};
 use rust_speech_cpu::test_fixtures::digest;
 
 const HASHES: &str = include_str!("router100-step-hashes.txt");
@@ -35,15 +35,12 @@ fn join<T: ToString>(values: impl IntoIterator<Item = T>) -> String {
 }
 
 fn assert_router_steps_match_reference(index: usize) {
-    let (name, variable, sha256) = PACKS[index];
+    let (name, _, sha256) = PACKS[index];
     assert_eq!(pinned(name, "pack"), sha256);
-    let Some(loaded) = model(name, variable, sha256) else {
+    let Some((loaded, routers)) = inputs(index) else {
         return;
     };
-    for (input, router_variable, router_sha) in ROUTERS {
-        let Some(router) = router(router_variable, router_sha) else {
-            continue;
-        };
+    for ((input, _, _), router) in ROUTERS.into_iter().zip(routers) {
         let mut canonical = String::new();
         for (id, row) in router.rows.iter().enumerate() {
             let output = loaded

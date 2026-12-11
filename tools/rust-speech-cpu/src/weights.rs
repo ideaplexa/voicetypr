@@ -122,7 +122,7 @@ impl Weights {
     }
     pub fn f32(&self, name: &str) -> Result<&[f32], Error> {
         match &self.tensor(name)?.data {
-            TensorData::F32(x) => Ok(x),
+            TensorData::F32(x) if x.keeps_values() => Ok(x),
             _ => Err(Error::Tensor),
         }
     }

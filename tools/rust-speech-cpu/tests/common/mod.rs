@@ -1,7 +1,8 @@
 //! Shared inputs for the model-gated router-100 tests: the pinned router
 //! manifests (`VT_ROUTER_F32`, `VT_ROUTER_S16`) and packs
-//! (`VT_ROUTER_V3_PACK`, `VT_ROUTER_ULTRA_PACK`). Anything not given is
-//! skipped with a "skipped:" line; anything given must match its pin.
+//! (`VT_ROUTER_V3_PACK`, `VT_ROUTER_ULTRA_PACK`). A model whose pack is not
+//! given is skipped with a "skipped:" line; a given pack needs both router
+//! manifests, and anything given must match its pin.
 
 use rust_speech_cpu::{test_fixtures::digest, CompactW7Options, Model};
 use serde_json::Value;
@@ -21,11 +22,7 @@ pub const ROUTERS: [(&str, &str, &str); 2] = [
 ];
 
 pub const PACKS: [(&str, &str, &str); 2] = [
-    (
-        "v3",
-        "VT_ROUTER_V3_PACK",
-        "b40944502cb3c16589681aa0743f73cce8195da042cf60de7c560aaf9fcf4148",
-    ),
+    ("v3", "VT_ROUTER_V3_PACK", rust_speech_cpu::COMPACT_W7_SHA),
     (
         "ultra",
         "VT_ROUTER_ULTRA_PACK",
@@ -42,11 +39,23 @@ pub struct Router {
     pub rows: Vec<Value>,
 }
 
-pub fn router(variable: &str, sha256: &str) -> Option<Router> {
-    let Some(path) = std::env::var_os(variable).map(PathBuf::from) else {
+/// The pinned pack `PACKS[index]` with the f32 and s16 routers, or `None`
+/// when its pack variable is unset. A set pack without both routers fails.
+pub fn inputs(index: usize) -> Option<(Model, [Router; 2])> {
+    let (name, variable, sha256) = PACKS[index];
+    let Some(path) = std::env::var_os(variable) else {
         eprintln!("skipped: {variable} not set");
         return None;
     };
+    let routers = ROUTERS.map(|(_, router_variable, router_sha)| {
+        let router_path = std::env::var_os(router_variable)
+            .unwrap_or_else(|| panic!("{variable} is set but {router_variable} is not"));
+        router(router_variable, router_path.into(), router_sha)
+    });
+    Some((model(name, variable, path.into(), sha256), routers))
+}
+
+fn router(variable: &str, path: PathBuf, sha256: &str) -> Router {
     let bytes = std::fs::read(&path).expect("router manifest read failed");
     assert_eq!(
         hex(&digest(&bytes)),
@@ -62,10 +71,10 @@ pub fn router(variable: &str, sha256: &str) -> Option<Router> {
     for (id, row) in rows.iter().enumerate() {
         assert_eq!(row["runtime_id"], id);
     }
-    Some(Router {
+    Router {
         root: path.parent().expect("router folder").to_path_buf(),
         rows,
-    })
+    }
 }
 
 impl Router {
@@ -97,27 +106,21 @@ impl Router {
     }
 }
 
-/// The pinned pack behind `variable`, loaded with four workers.
-pub fn model(name: &str, variable: &str, sha256: &str) -> Option<Model> {
-    let Some(path) = std::env::var_os(variable) else {
-        eprintln!("skipped: {variable} not set");
-        return None;
-    };
+/// The pinned pack at `path`, loaded with four workers.
+fn model(name: &str, variable: &str, path: PathBuf, sha256: &str) -> Model {
     let bytes = std::fs::read(path).expect("pack read failed");
     assert_eq!(
         hex(&digest(&bytes)),
         sha256,
         "{variable} is not the pinned {name} pack"
     );
-    Some(
-        Model::load_compact_w7_cancelable(
-            &bytes,
-            CompactW7Options {
-                max_samples: 16_000 * 60,
-                max_workers: 4,
-            },
-            &|| false,
-        )
-        .expect("pinned pack load"),
+    Model::load_compact_w7_cancelable(
+        &bytes,
+        CompactW7Options {
+            max_samples: 16_000 * 60,
+            max_workers: 4,
+        },
+        &|| false,
     )
+    .expect("pinned pack load")
 }
