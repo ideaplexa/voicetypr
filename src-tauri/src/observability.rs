@@ -62,14 +62,41 @@ pub fn pin(generation: u64) -> Option<TraceLease> {
     }
 }
 pub fn begin(generation: u64) {
+    let epoch = crate::product_analytics::consent_epoch();
     push_trace(
         &mut TRACES.lock().ring,
         Trace {
             generation,
             id: uuid::Uuid::new_v4().to_string(),
-            properties: vec![],
+            properties: epoch
+                .map(|value| ("_take_epoch", Value::from(value)))
+                .into_iter()
+                .collect(),
         },
     );
+}
+pub(crate) fn take_epoch(generation: u64) -> Option<u64> {
+    properties(generation)
+        .into_iter()
+        .find(|(key, _)| *key == "_take_epoch")
+        .and_then(|(_, value)| value.as_u64())
+        .filter(|epoch| Some(*epoch) == crate::product_analytics::consent_epoch())
+}
+pub(crate) fn claim_completion(generation: u64) -> bool {
+    let mut traces = TRACES.lock();
+    let Some(trace) = traces.get(generation) else {
+        return false;
+    };
+    if trace.properties.iter().any(|(key, _)| *key == "_settled") {
+        return false;
+    }
+    if let Some((t, _)) = traces.outstanding.get_mut(&generation) {
+        t.properties.push(("_settled", true.into()));
+    }
+    if let Some(t) = traces.ring.iter_mut().find(|t| t.generation == generation) {
+        t.properties.push(("_settled", true.into()));
+    }
+    true
 }
 fn push_trace(traces: &mut VecDeque<Trace>, trace: Trace) {
     traces.push_back(trace);
@@ -89,6 +116,9 @@ pub fn last_ids() -> Vec<String> {
 pub fn update(generation: u64, key: &'static str, value: Value) {
     let mut traces = TRACES.lock();
     let update = |t: &mut Trace| {
+        if key == "failure_reason" && t.properties.iter().any(|(k, v)| *k == key && v != "none") {
+            return;
+        }
         t.properties.retain(|(k, _)| *k != key);
         t.properties.push((key, value.clone()));
     };
@@ -672,6 +702,7 @@ pub const COMPLETION_SCHEMA: Schema = &[
         &[
             "unknown",
             "paste_posted",
+            "direct_write",
             "delivered_confirmed",
             "incomplete",
             "copied",
@@ -784,9 +815,9 @@ pub const COMPLETION_STAGES: &[&str] = &[
     "insertion_ms",
 ];
 pub const STAGE_MAX_MS: u64 = 600_000;
-pub fn completion_properties(generation: u64) -> Vec<(&'static str, Value)> {
+pub fn completion_properties(generation: u64) -> Option<Vec<(&'static str, Value)>> {
     let saved = properties(generation);
-    COMPLETION_SCHEMA
+    let mut properties = COMPLETION_SCHEMA
         .iter()
         .map(|(key, values)| {
             let default = match *key {
@@ -811,25 +842,22 @@ pub fn completion_properties(generation: u64) -> Vec<(&'static str, Value)> {
             } else {
                 value.as_str().is_some_and(|v| values.contains(&v))
             };
-            (
-                *key,
-                if valid {
-                    value
-                } else if *key == "language" {
-                    Value::from("other")
-                } else {
-                    default
-                },
-            )
+            if valid {
+                Some((*key, value))
+            } else if *key == "language" {
+                Some((*key, Value::from("other")))
+            } else {
+                None
+            }
         })
-        .chain(COMPLETION_STAGES.iter().filter_map(|key| {
-            saved
-                .iter()
-                .find(|(k, _)| k == key)
-                .and_then(|(_, value)| value.as_u64())
-                .map(|ms| (*key, Value::from(ms.min(STAGE_MAX_MS))))
-        }))
-        .collect()
+        .collect::<Option<Vec<_>>>()?;
+    for key in COMPLETION_STAGES {
+        if let Some((_, value)) = saved.iter().find(|(k, _)| k == key) {
+            value.as_u64().filter(|ms| *ms <= STAGE_MAX_MS)?;
+            properties.push((*key, value.clone()));
+        }
+    }
+    Some(properties)
 }
 
 static STARTUP: LazyLock<Mutex<Vec<(&'static str, Value)>>> =
@@ -913,7 +941,7 @@ mod completion_contract_tests {
     use super::*;
     #[test]
     fn completion_defaults_and_values_are_closed() {
-        let properties = completion_properties(0);
+        let properties = completion_properties(0).unwrap();
         for (key, values) in COMPLETION_SCHEMA {
             let value = &properties.iter().find(|(k, _)| k == key).unwrap().1;
             if values.is_empty() {

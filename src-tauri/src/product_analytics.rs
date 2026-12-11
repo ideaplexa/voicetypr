@@ -536,7 +536,11 @@ pub(crate) fn capture_with_trace(
     let completed = matches!(&event, ProductEvent::DictationCompleted { .. });
     insert_event_properties(&mut posthog_event, event);
     if completed {
-        for (key, value) in crate::observability::completion_properties(dictation_generation) {
+        let Some(properties) = crate::observability::completion_properties(dictation_generation)
+        else {
+            return;
+        };
+        for (key, value) in properties {
             let _ = posthog_event.insert_prop(key, value);
         }
     }
@@ -1276,18 +1280,38 @@ mod tests {
     #[serial_test::serial(analytics_runtime)]
     fn consent_off_sends_no_failure_fields() {
         let _guard = CONSENT_TEST_LOCK.lock();
-        let generation = {
+        let (generation, previous) = {
             let mut state = RUNTIME.write();
+            let previous = state.enabled;
             state.enabled = false;
-            state.generation
+            (state.generation, previous)
         };
-        let mut event = event_with_generation("dictation_completed", generation);
-        insert_event_properties(&mut event, build_dictation_completed(dictation_facts()));
-        event
-            .insert_prop("failure_reason", Value::from("no_space"))
-            .unwrap();
-        assert!(scrub_event(event).is_none());
+        let build = |generation: u64| {
+            let mut event = event_with_generation("dictation_completed", generation);
+            insert_event_properties(&mut event, build_dictation_completed(dictation_facts()));
+            event
+                .insert_prop("failure_reason", Value::from("recorder_unfinalized"))
+                .unwrap();
+            event
+                .insert_prop("os_error", Value::from("no_space"))
+                .unwrap();
+            event
+        };
+        crate::observability::begin(4811);
+        let _off = crate::observability::pin(4811);
+        assert!(scrub_event(build(generation)).is_none());
         RUNTIME.write().enabled = true;
+        assert!(scrub_event(build(generation)).is_some());
+        assert_eq!(crate::observability::take_epoch(4811), None);
+        crate::observability::begin(4812);
+        let _on = crate::observability::pin(4812);
+        assert_eq!(crate::observability::take_epoch(4812), Some(generation));
+        RUNTIME.write().generation = generation.wrapping_add(1);
+        assert_eq!(crate::observability::take_epoch(4812), None);
+        assert!(scrub_event(build(generation)).is_none());
+        let mut state = RUNTIME.write();
+        state.generation = generation;
+        state.enabled = previous;
     }
 
     /// A take's payload never carries free text, on any path that ends it.

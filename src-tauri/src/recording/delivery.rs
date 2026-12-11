@@ -17,6 +17,9 @@ pub(crate) enum Delivery {
     Discarded,
     /// The text waits on a Paste here card.
     Held,
+    Written {
+        ms: u64,
+    },
     /// Auto-paste ran: `posted` is false when the text was left on the clipboard.
     Pasted {
         posted: bool,
@@ -47,6 +50,7 @@ pub(crate) async fn deliver_dictation(
     polished: bool,
     held: Option<HeldReason>,
     auto_paste: bool,
+    completion: &mut crate::commands::dictation_telemetry::DictationCompletionGuard,
 ) -> Delivery {
     use crate::insertion::return_to_field::{self, Landing};
     let state = app.state::<AppState>();
@@ -57,36 +61,38 @@ pub(crate) async fn deliver_dictation(
     } else {
         Landing::AsBefore(held)
     };
-    let held = match landing {
-        Landing::AsBefore(held) => held,
-        Landing::Discarded => return Delivery::Discarded,
-        Landing::Written { ms } => return written(app, generation, text, polished, ms),
-        Landing::Returned(give_back) => {
-            let delivery = paste(app, &state, generation, text, polished).await;
-            give_back
-                .finish(matches!(delivery, Delivery::Pasted { posted: true, .. }))
-                .await;
-            return delivery;
+    let delivery = match landing {
+        Landing::Discarded => Delivery::Discarded,
+        Landing::Written { ms } => written(app, generation, text, polished, ms),
+        Landing::AsBefore(Some(reason)) => {
+            let held_now = persist_if_current(&state, generation, || {
+                crate::recording::queue::hold(app, generation, text.to_owned());
+            });
+            if held_now.is_some() {
+                crate::outcome::present(
+                    app,
+                    crate::outcome::Scope::take(generation),
+                    crate::outcome::Outcome::Held(crate::outcome::Held { reason }),
+                );
+                Delivery::Held
+            } else {
+                Delivery::Discarded
+            }
+        }
+        Landing::AsBefore(None) if !auto_paste => {
+            copy(app, &state, generation, text, polished).await
+        }
+        Landing::AsBefore(None) | Landing::Returned(_) => {
+            paste(app, &state, generation, text, polished).await
         }
     };
-    if let Some(reason) = held {
-        let held_now = persist_if_current(&state, generation, || {
-            crate::recording::queue::hold(app, generation, text.to_owned());
-        });
-        if held_now.is_none() {
-            return Delivery::Discarded;
-        }
-        crate::outcome::present(
-            app,
-            crate::outcome::Scope::take(generation),
-            crate::outcome::Outcome::Held(crate::outcome::Held { reason }),
-        );
-        Delivery::Held
-    } else if auto_paste {
-        paste(app, &state, generation, text, polished).await
-    } else {
-        copy(app, &state, generation, text, polished).await
+    completion.delivery(&delivery);
+    if let Landing::Returned(give_back) = landing {
+        give_back
+            .finish(matches!(delivery, Delivery::Pasted { posted: true, .. }))
+            .await;
     }
+    delivery
 }
 
 async fn paste(
@@ -176,7 +182,7 @@ fn written(app: &AppHandle, generation: u64, text: &str, polished: bool, ms: u64
             polished,
         }),
     );
-    Delivery::Pasted { posted: true, ms }
+    Delivery::Written { ms }
 }
 
 async fn copy(

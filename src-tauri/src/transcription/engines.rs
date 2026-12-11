@@ -119,6 +119,7 @@ pub(crate) async fn transcribe_whisper_with_acceleration<F>(
     audio_ctx: Option<i32>,
     speed_mode_override: Option<bool>,
     gpu_owner: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    take_generation: Option<u64>,
     should_cancel: F,
 ) -> Result<WhisperTranscriptionOutput, String>
 where
@@ -185,10 +186,12 @@ where
                     return Err("Transcription cancelled".to_string());
                 }
                 Err(error) => {
-                    crate::commands::dictation_telemetry::engine_fallback(
-                        generation,
-                        crate::commands::dictation_telemetry::EngineFallback::GpuToCpu,
-                    );
+                    if let Some(generation) = take_generation {
+                        crate::commands::dictation_telemetry::engine_fallback(
+                            generation,
+                            crate::commands::dictation_telemetry::EngineFallback::GpuToCpu,
+                        );
+                    }
                     crate::outcome::present(
                         app,
                         crate::outcome::Scope::take(generation),
@@ -219,7 +222,16 @@ where
     let transcriber = {
         let cache_state = app.state::<AsyncMutex<TranscriberCache>>();
         let mut cache = cache_state.lock().await;
-        cache.get_or_create(model_path, speed_mode)?
+        let started = std::time::Instant::now();
+        let loaded = cache.get_or_create(model_path, speed_mode);
+        if let Some(generation) = take_generation {
+            crate::commands::dictation_telemetry::stage_since(
+                generation,
+                crate::commands::dictation_telemetry::Stage::EngineLoad,
+                started,
+            );
+        }
+        loaded?
     };
     // Plan 060.1: warm-cache attempts use the loaded instance's backend.
     // Cold initialization records each selected backend before attempting it,
@@ -231,6 +243,7 @@ where
     let initial_prompt = initial_prompt.map(str::to_owned);
     let should_cancel_for_decode = should_cancel.clone();
     let engine_turn = super::engine_priority::held();
+    let started = std::time::Instant::now();
     let result = tokio::task::spawn_blocking(move || {
         let _engine_turn = engine_turn;
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -245,7 +258,15 @@ where
         )
     })
     .await
-    .map_err(|error| format!("Whisper transcription worker failed: {error}"))?;
+    .map_err(|error| format!("Whisper transcription worker failed: {error}"))
+    .and_then(|result| result);
+    if let Some(generation) = take_generation.filter(|_| result.is_err()) {
+        crate::commands::dictation_telemetry::stage_since(
+            generation,
+            crate::commands::dictation_telemetry::Stage::Inference,
+            started,
+        );
+    }
 
     #[cfg(target_os = "windows")]
     {

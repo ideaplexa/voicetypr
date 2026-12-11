@@ -119,26 +119,38 @@ Events belonging to a take include dictation_id when a trace exists.
 | pill_native_error | code (panel_conversion/positioning/show/hit_testing), dictation_id? | Native operation fails; capped at 3/code/session | Native overlay reliability |
 | $exception | code, fixed AppError/panic value, fingerprint/level, sanitized stack, provider?, provider_code?, dictation_id? | Coded failure/panic, max 3/code/session | Error Tracking issue diagnosis |
 
-Failure vocabularies (closed; an unknown value drops the event):
+Use `take_result` for terminal analysis. The older `outcome` describes the
+pipeline, not whether text appeared. A consented take must still be in its
+original consent epoch at completion. No completion can be guaranteed after
+a process crash, before the recorder is acquired, or after revocation. Count
+unmatched starts separately; they are not evidence of lost or delivered text.
 
-- `take_result`: paste_posted, delivered_confirmed, incomplete, copied,
+Failure vocabularies (closed; an out-of-vocabulary value drops the event):
+
+- `take_result`: paste_posted, direct_write, delivered_confirmed, incomplete, copied,
   deferred_to_clipboard, held, history_only, kept_for_retry, no_speech,
-  cancelled, lost, command. Every ending maps to exactly one value; `unknown`
-  survives only as the default for an event that predates this field.
+  cancelled, lost, command, unknown. Each completion has one result.
+  - `unknown` — an operation was in flight when its observer stopped. Neither
+    a committed write nor a loss is known. Older events may lack the field.
   - `paste_posted` — the paste shortcut was posted at the cursor. This is an
     observation of the action, never of a result: the app cannot see another
     window's text, so a posted shortcut is never labelled delivered.
+  - `direct_write` — the direct field-write API returned success, without a
+    shortcut. Like `paste_posted`, visible output is unverified.
   - `delivered_confirmed` — visible text at the intended cursor, read back by a
     controlled harness (a document this repo opens and types into). Production
     never sets it.
   - `deferred_to_clipboard` — auto-paste was blocked (menu open, secure input,
     UI timeout, no accessibility): the text is on the clipboard, not at the
     cursor.
-  - `incomplete` — text was ready but the take ended before it left the app.
+  - `incomplete` — text was ready, but delivery did not start or the attempt
+    failed and History had not confirmed a save.
   - `held` — the text waits on a Paste here card.
   - `history_only` — the text reached History but not the cursor.
   - `kept_for_retry` — no text, and the capture is kept and retryable.
-  - `lost` — no text and the capture was not kept.
+  - `lost` — no recoverable result was recorded, including failed insertion
+    followed by failed History persistence. Missing or too-short audio is
+    not evidence of silence; inspect `failure_reason` and recovery status.
   - `copied` — auto-paste is off by the user's choice and the text was copied.
   - `command`, `no_speech`, `cancelled` — the take was a voice command, heard
     nothing, or was cancelled by the user.
@@ -160,7 +172,8 @@ Failure vocabularies (closed; an unknown value drops the event):
   error with this platform's own errno table; the message text is never sent.
 - `paste_block`: none, secure_input, no_app, ui_dispatch_failed, ui_timeout,
   menu_tracking, no_run_loop_mode, active_without_key_window, accessibility_off.
-- `engine_reload`: none, waited_on_warm, paid_by_take (#401's classification).
+- `engine_reload`: none, waited_on_warm, paid_by_take (the Parakeet warm-wait
+  and inference timing heuristic from voicetypr#401, not a hardware probe).
 - `engine_fallback`: none, model, gpu_to_cpu, ws_to_rest.
 - `disk_free`: unknown, lt_256mb, 256mb_1gb, 1_5gb, 5_20gb, gte_20gb, sampled
   at take start on the capture volume.
@@ -168,10 +181,15 @@ Failure vocabularies (closed; an unknown value drops the event):
   physical memory (>=20 %, 10-19 %, 5-9 %, <5 %), sampled at take start.
 - `preview_stream_failed`, `kept_storage_failed`: booleans on the take.
 
-Stage times are bounded to 600000 ms and absent when the stage did not run.
-`release_to_delivery_ms` is stop request to text out of the app and is a
-different quantity from `stop_to_text_ms` (stop request to text ready), so a
-slow paste shows in the first and not the second.
+Stage times are capped at 600000 ms. Missing means not run or not observed;
+never fill with zero. `inference_ms` is the local decode or remote/provider
+round trip, not server-only compute. A streaming final can skip the batch
+call. `engine_ms` includes the overall decode, not just inference.
+`release_to_delivery_ms` ends when the paste, direct write, copy or clipboard
+deferral returns. It includes insertion, unlike `stop_to_text_ms` (stop to
+text ready). Neither proves visibility. Failed attempts can have `insertion_ms`
+without a delivery time. Exclude takes without text from stop-to-text analysis:
+the legacy field falls back to elapsed time at completion.
 
 Completion vocabularies: start_source=hotkey/pointer/tray/cli; mode=hold/toggle;
 details=always/changed/never; words buckets=0/1_5/6_20/21_60/61_200/gt_200;
@@ -223,8 +241,8 @@ remain separate from the content-free Diagnostics block.
 
 | Insight | Definition |
 |---|---|
-| Dictation funnel | recording.started → recording.stopped → dictation_completed, matched by dictation_id; completion outcome breakdown |
-| Stop-to-text | p50/p95 stop_to_text_ms, outcome=delivered; engine and app_version breakdown |
+| Dictation funnel | recording.started → recording.stopped → dictation_completed, matched by dictation_id; break down by take_result and report unmatched starts separately |
+| Stop-to-text | p50/p95 stop_to_text_ms for paste_posted, direct_write and copied, split by take_result, engine and app_version |
 | Failure rate | failed completions / all completions; join typed error/recovery kind by dictation_id |
 | Blocked rate | dictation_blocked by kind / (starts + blocked attempts); treat delivery blockers separately from start blockers |
 | Recovery resolution | recovery_resolved count/share by kind and resolution; alternative engine breakdown |
@@ -233,14 +251,14 @@ remain separate from the content-free Diagnostics block.
 | Errors by code | Error Tracking issues/frequency grouped by fixed fingerprint/code, version and OS |
 | Stall rate | dictation_completed where any of engine_wait_ms, engine_load_ms, inference_ms, prepare_ms, formatting_ms, polish_ms or insertion_ms > 1000, over all completions; breakdown by app_version, os, engine and model. Answers "how often is a take slow", not "why". |
 | Reload-paid rate | take_result any, engine_reload=paid_by_take over completions; breakdown by app_version, os, engine, model. A take that waited on a warm is `waited_on_warm` and is not counted, so the two causes stay apart. |
-| Loss rate | take_result=lost over (lost + paste_posted + copied + deferred_to_clipboard + history_only + held + kept_for_retry); breakdown by failure_reason, os_error, disk_free and app_version. lost means no text reached the user and the capture was not kept. |
+| Loss rate | take_result=lost over (lost + paste_posted + direct_write + copied + deferred_to_clipboard + history_only + held + kept_for_retry); split by failure_reason, os_error, disk_free and app_version. Report incomplete and unknown separately. |
 | Deferral rate | take_result=deferred_to_clipboard over (paste_posted + deferred_to_clipboard + copied + held); breakdown by paste_block and app_version. A deferred take is not a lost one: the text is on the clipboard. |
-| Keep rate | take_result=kept_for_retry over failed completions; breakdown by failure_reason and recovery_kind. Complements recovery_resolved, which reports what happened next. |
+| Keep rate | kept_for_retry over (kept_for_retry + lost), by failure_reason and recovery_kind. Complements recovery_resolved, which reports what happened next. |
 | Full-disk losses | take_result=lost AND os_error=no_space, with disk_free at take start; a take that starts under lt_256mb is the leading indicator, so plot the two together. |
 | Stage split | p50/p95 of capture_stop_ms, prepare_ms, engine_wait_ms, engine_load_ms, inference_ms, formatting_ms, polish_ms, release_to_delivery_ms and insertion_ms for paste_posted takes; engine and app_version breakdown. Shows which stage owns a regression. |
-| Release-to-delivery | p50/p95 release_to_delivery_ms against stop_to_text_ms on the same take; a widening gap is paste/insertion, not transcription. |
-| Stage p50/p95 by platform | p50/p95 of every stage on `dictation_completed` split by os and arch (macOS arm64, macOS x86_64, Windows x86_64), then by engine and model. A stage that is slow on one platform only is a platform problem, not a model one. |
-| First successful dictation | Per install: the first take whose take_result is paste_posted, delivered_confirmed, copied or deferred_to_clipboard (a take the user got text from), measured from the install's first `app_started` (time_to_first_text); and the share of installs that reach it within the first session and within 24 h of `onboarding.completed`. A deferred take counts as a first text because the text is on the clipboard, but it is reported as its own outcome so the onboarding funnel can separate "text appeared" from "text landed at the cursor". |
+| Release-to-delivery | p50/p95 of release_to_delivery_ms and of the per-take difference from stop_to_text_ms where both exist, split by take_result. The gap includes queueing and insertion; compare insertion_ms. |
+| Stage p50/p95 by platform | p50/p95 for each present stage, with sample count, by os × arch (macOS aarch64, macOS x86_64, Windows x86_64), engine, model and take_result. |
+| First successful dictation | Production proxy per anonymous installation: first paste_posted, direct_write or intentionally copied take after onboarding.completed. Report elapsed time from first app_started and share of onboarded installations reaching that action within 24 h, split by result. Never count deferred, held, incomplete or unknown as success. Visible delivery requires a controlled readback test; do not infer it from this proxy. |
 | Outcome mix | take_result share over all completions, by app_version and os, so deferred, lost and incomplete are never folded into one "failed" number. |
 
 ## Validation and runtime gates

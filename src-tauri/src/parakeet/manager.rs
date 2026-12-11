@@ -71,6 +71,7 @@ pub struct ParakeetTranscriptionOptions {
     pub cancel_flag: Option<Arc<AtomicBool>>,
     /// Time this take already spent waiting out a keep-warm before its load.
     pub warm_wait_ms: u64,
+    pub take_generation: Option<u64>,
 }
 
 impl ParakeetTranscriptionOptions {
@@ -85,6 +86,7 @@ impl ParakeetTranscriptionOptions {
             custom_vocabulary: Vec::new(),
             cancel_flag,
             warm_wait_ms: 0,
+            take_generation: None,
         }
     }
 }
@@ -1141,7 +1143,13 @@ impl ParakeetManager {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         {
             return self
-                .transcribe_windows(app, model_name, audio_path, options.cancel_flag)
+                .transcribe_windows(
+                    app,
+                    model_name,
+                    audio_path,
+                    options.cancel_flag,
+                    options.take_generation,
+                )
                 .await;
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
@@ -1155,6 +1163,13 @@ impl ParakeetManager {
             let warm_wait_ms = options
                 .warm_wait_ms
                 .saturating_add(self.wait_for_warm_ms(options.cancel_flag.as_deref()).await);
+            if let Some(generation) = options.take_generation {
+                crate::commands::dictation_telemetry::stage(
+                    generation,
+                    crate::commands::dictation_telemetry::Stage::EngineWait,
+                    warm_wait_ms,
+                );
+            }
             let inference_start = Instant::now();
             let command = Self::transcribe_command(
                 definition,
@@ -1172,8 +1187,25 @@ impl ParakeetManager {
                     |_, _| {},
                 )
                 .await;
+            let elapsed_ms = inference_start.elapsed().as_millis() as u64;
+            if let Some(generation) = options.take_generation {
+                crate::commands::dictation_telemetry::stage(
+                    generation,
+                    crate::commands::dictation_telemetry::Stage::Inference,
+                    elapsed_ms,
+                );
+            }
             if let Ok(ParakeetResponse::Transcription { duration, .. }) = &result {
-                let elapsed_ms = inference_start.elapsed().as_millis() as u64;
+                if let Some(generation) = options.take_generation {
+                    crate::commands::dictation_telemetry::engine_reload(
+                        generation,
+                        super::keep_warm::TakeReload::classify(
+                            warm_wait_ms,
+                            elapsed_ms,
+                            duration.unwrap_or(0.0),
+                        ),
+                    );
+                }
                 self.last_inference_ms.store(elapsed_ms, Ordering::Relaxed);
                 self.keep_warm.used();
                 log_performance(

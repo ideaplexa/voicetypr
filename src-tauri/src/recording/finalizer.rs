@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
 use crate::commands::audio::StopInFlightGuard;
+use crate::commands::dictation_telemetry::DictationCompletionGuard;
 use crate::commands::recording_runtime::RecordingRuntime;
 use crate::outcome::{present, Outcome, Scope, TranscribeFailed};
 use crate::recording::island::RecoveryKind;
@@ -25,6 +26,7 @@ pub(crate) struct TakeFinalizer<R: RecordingRuntime> {
     generation: u64,
     stop: Option<StopInFlightGuard>,
     audio: Option<(PathBuf, Option<CaptureFiles>)>,
+    completion: Option<DictationCompletionGuard>,
     settled: bool,
 }
 
@@ -35,6 +37,7 @@ impl<R: RecordingRuntime> TakeFinalizer<R> {
             generation,
             stop: Some(stop),
             audio: None,
+            completion: None,
             settled: false,
         }
     }
@@ -43,6 +46,10 @@ impl<R: RecordingRuntime> TakeFinalizer<R> {
     /// by this stop from here on.
     pub(crate) fn holds(&mut self, audio: PathBuf, capture: Option<CaptureFiles>) {
         self.audio = Some((audio, capture));
+    }
+
+    pub(crate) fn complete_after_recovery(&mut self, completion: DictationCompletionGuard) {
+        self.completion = Some(completion.awaiting_recovery());
     }
 
     /// This exit already left the take in a defined state.
@@ -62,6 +69,7 @@ impl<R: RecordingRuntime> Drop for TakeFinalizer<R> {
             self.generation,
             self.audio.take(),
             self.stop.take(),
+            self.completion.take(),
         ));
     }
 }
@@ -71,6 +79,7 @@ async fn recover<R: RecordingRuntime>(
     generation: u64,
     audio: Option<(PathBuf, Option<CaptureFiles>)>,
     _stop: Option<StopInFlightGuard>,
+    _completion: Option<DictationCompletionGuard>,
 ) {
     // The take's own question: still wanted, and (while it is the newest take)
     // still the one the mic state says is stopping.
