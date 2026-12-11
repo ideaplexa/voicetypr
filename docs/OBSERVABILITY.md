@@ -106,7 +106,7 @@ Events belonging to a take include dictation_id when a trace exists.
 | recording.stopped | duration_bucket, dictation_id | Capture stops | Funnel/drop-off |
 | transcription.stage_finished | stage, outcome, duration_bucket, engine?, dictation_id | Decode/formatting/delivery terminates | Identify the failing stage |
 | polish.finished | outcome, attempted, preset, provider, model, dictation_id | Polish terminates | Formatting adoption/fallback |
-| dictation_completed | outcome, engine, model, transport, live_preview, recording_ms, first-audio and stop-to-text latency, post-roll booleans, words_bucket, polish, paste, app_category; start_source, mode, start_card_shown, island_start_details, language, polish_skip_used, polish_guard_reason, polish_keep_words, polish_style, recovery_kind, recovery_resolution, focus_safe; dictation_id | Exactly once for a stopped/cancelled desktop take, including early failures | End-to-end outcome and latency |
+| dictation_completed | outcome, engine, model, transport, live_preview, recording_ms, first-audio and stop-to-text latency, Parakeet cold load (Windows), post-roll booleans, words_bucket, polish, paste, app_category; start_source, mode, start_card_shown, island_start_details, language, polish_skip_used, polish_guard_reason, polish_keep_words, polish_style, recovery_kind, recovery_resolution, focus_safe; dictation_id | Exactly once for a stopped/cancelled desktop take, including early failures | End-to-end outcome and latency |
 | dictation_blocked | kind, dictation_id? | Native start/delivery blocker presented | Know why the user could not proceed |
 | island_action | action, source (island/tray), dictation_id? | An island action is attempted or a shared tray action succeeds | Actions taken to recover or dictate |
 | island_state | state, dictation_id? | Note, notice, too-short, Escape hint or recovery is presented | Understand new visible states without content |
@@ -124,6 +124,9 @@ details=always/changed/never; words buckets=0/1_5/6_20/21_60/61_200/gt_200;
 guard=meta_reply/answered/none; style=off/clean/writing/notes/message/code.
 Polish skip_used measures the existing conservative zero-wait skip decision.
 start_to_first_audio_ms is absent when the recorder has no first-audio measurement.
+parakeet_cold_load_ms (capped at 120000) and parakeet_cold_load_after_whisper are present
+together only on a Windows x64 take that waited for a Parakeet model load; the flag says the
+model had been unloaded for a Whisper run.
 
 Blocked kinds and actions match src/types/island-events.ts.
 Recovery kinds: unknown, cloud_failed, network_offline, model_missing, remote_offline,

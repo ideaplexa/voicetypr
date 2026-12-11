@@ -842,6 +842,8 @@ fn validated_dynamic_properties(event: &Event) -> Option<Vec<(&'static str, Valu
                 "recording_ms",
                 "start_to_first_audio_ms",
                 "stop_to_text_ms",
+                "parakeet_cold_load_ms",
+                "parakeet_cold_load_after_whisper",
                 "post_roll_speech_detected",
                 "post_roll_interrupted",
                 "words_bucket",
@@ -936,6 +938,26 @@ fn validated_dynamic_properties(event: &Event) -> Option<Vec<(&'static str, Valu
                     "start_to_first_audio_ms",
                     Value::from(integer("start_to_first_audio_ms", 10_000)?),
                 ));
+            }
+            match (
+                properties.contains_key("parakeet_cold_load_ms"),
+                properties.contains_key("parakeet_cold_load_after_whisper"),
+            ) {
+                (true, true) => safe.extend([
+                    (
+                        "parakeet_cold_load_ms",
+                        Value::from(integer(
+                            "parakeet_cold_load_ms",
+                            crate::observability::PARAKEET_COLD_LOAD_MAX_MS,
+                        )?),
+                    ),
+                    (
+                        "parakeet_cold_load_after_whisper",
+                        Value::Bool(boolean("parakeet_cold_load_after_whisper")?),
+                    ),
+                ]),
+                (false, false) => {}
+                _ => return None,
             }
             for (key, vocabulary) in crate::observability::COMPLETION_SCHEMA {
                 if let Some(value) = properties.get(*key) {
@@ -1183,6 +1205,29 @@ mod tests {
                 "accepted {key}"
             );
         }
+        let mut event = dictation_event();
+        event.insert_prop("parakeet_cold_load_ms", 1_840).unwrap();
+        event
+            .insert_prop("parakeet_cold_load_after_whisper", true)
+            .unwrap();
+        let safe = validated_dynamic_properties(&event).expect("a cold load is accepted");
+        assert!(safe.contains(&("parakeet_cold_load_ms", Value::from(1_840))));
+        assert!(safe.contains(&("parakeet_cold_load_after_whisper", Value::Bool(true))));
+        for (key, value) in [
+            ("parakeet_cold_load_ms", serde_json::json!(120_001)),
+            ("parakeet_cold_load_ms", serde_json::json!(1.5)),
+            ("parakeet_cold_load_after_whisper", serde_json::json!("yes")),
+        ] {
+            let mut bad = event.clone();
+            bad.insert_prop(key, value).unwrap();
+            assert!(
+                validated_dynamic_properties(&bad).is_none(),
+                "accepted {key}"
+            );
+        }
+        let mut alone = dictation_event();
+        alone.insert_prop("parakeet_cold_load_ms", 1_840).unwrap();
+        assert!(validated_dynamic_properties(&alone).is_none());
         let mut event = dictation_event();
         event.insert_prop("transcript", "private").unwrap();
         assert!(validated_dynamic_properties(&event).is_none());

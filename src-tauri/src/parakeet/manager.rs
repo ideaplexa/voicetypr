@@ -780,14 +780,21 @@ impl ParakeetManager {
         if let Some(gpu) = app.try_state::<crate::whisper::gpu_sidecar::GpuSidecarClient>() {
             gpu.abort_active_process().await;
         }
+        let cold = !self.onnx.is_loaded(&directory);
         let start = Instant::now();
         self.onnx
             .load(directory, cancel)
             .await
             .map_err(ParakeetError::Unavailable)?;
-        self.last_model_load_ms
-            .store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
-        super::onnx::resident::UNLOADED_FOR_WHISPER.store(false, Ordering::SeqCst);
+        let elapsed_ms = start.elapsed().as_millis() as u64;
+        self.last_model_load_ms.store(elapsed_ms, Ordering::Relaxed);
+        if cold {
+            super::onnx::resident::note_cold_load(super::onnx::resident::ColdLoad {
+                ms: elapsed_ms,
+                after_whisper: super::onnx::resident::UNLOADED_FOR_WHISPER
+                    .swap(false, Ordering::SeqCst),
+            });
+        }
         Ok(())
     }
 

@@ -194,6 +194,29 @@ async fn route_once(
     input_path: &Path,
     request: &TranscriptionRequest,
 ) -> Result<TranscriptionResult, TranscriptionError> {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    if let (ActiveEngineSelection::Parakeet { .. }, QueueWait::Take(generation)) =
+        (active, request.queue_wait)
+    {
+        let (result, cold_load) = crate::parakeet::onnx::resident::measure_cold_load(route_engine(
+            app, active, job, input_path, request,
+        ))
+        .await;
+        if let Some(cold_load) = cold_load {
+            cold_load.record(generation);
+        }
+        return result;
+    }
+    route_engine(app, active, job, input_path, request).await
+}
+
+async fn route_engine(
+    app: &AppHandle,
+    active: &ActiveEngineSelection,
+    job: &TranscriptionJob,
+    input_path: &Path,
+    request: &TranscriptionRequest,
+) -> Result<TranscriptionResult, TranscriptionError> {
     let source = request.source;
     let language = request.spoken_language.as_deref();
     let translate = matches!(request.task, TranscriptionTask::TranslateToEnglish);

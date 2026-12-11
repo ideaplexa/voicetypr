@@ -1,6 +1,8 @@
-//! Whether the Windows Parakeet model stays loaded beside a Whisper run, and the
-//! background reload after a Whisper run had to unload it.
+//! Whether the Windows Parakeet model stays loaded beside a Whisper run, the
+//! background reload after a Whisper run had to unload it, and the cold load a
+//! take records when it paid for one.
 
+use std::cell::Cell;
 use std::future::Future;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -114,6 +116,51 @@ where
     }
     reload().await;
     true
+}
+
+/// A model load one take waited for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ColdLoad {
+    pub ms: u64,
+    /// The model had been unloaded for a Whisper run.
+    pub after_whisper: bool,
+}
+
+impl ColdLoad {
+    /// Records the load on take `generation`; numbers and a flag only.
+    pub(crate) fn record(self, generation: u64) {
+        let ms = self.ms.min(crate::observability::PARAKEET_COLD_LOAD_MAX_MS);
+        log::info!(
+            "parakeet_cold_load_ms={ms} after_whisper={}",
+            self.after_whisper
+        );
+        crate::observability::update(generation, "parakeet_cold_load_ms", ms.into());
+        crate::observability::update(
+            generation,
+            "parakeet_cold_load_after_whisper",
+            self.after_whisper.into(),
+        );
+    }
+}
+
+tokio::task_local! {
+    static COLD_LOAD: Cell<Option<ColdLoad>>;
+}
+
+/// Runs one take's Parakeet work and returns the load it paid for, if any.
+pub(crate) async fn measure_cold_load<F: Future>(work: F) -> (F::Output, Option<ColdLoad>) {
+    COLD_LOAD
+        .scope(Cell::new(None), async {
+            let output = work.await;
+            (output, COLD_LOAD.with(Cell::take))
+        })
+        .await
+}
+
+/// Called after a cold load; counts only inside [`measure_cold_load`], so a
+/// background load is never charged to a take.
+pub(crate) fn note_cold_load(load: ColdLoad) {
+    let _ = COLD_LOAD.try_with(|cell| cell.set(Some(load)));
 }
 
 /// Available physical memory, from `GlobalMemoryStatusEx`.
@@ -333,5 +380,18 @@ mod tests {
         assert!(!waiting.await, "superseded while it waited for the engine");
         assert!(!ran.load(Ordering::SeqCst));
         drop(whisper);
+    }
+
+    #[tokio::test]
+    async fn only_the_measured_take_is_charged_for_a_cold_load() {
+        let load = ColdLoad {
+            ms: 1_840,
+            after_whisper: true,
+        };
+        note_cold_load(load);
+        let ((), charged) = measure_cold_load(async { note_cold_load(load) }).await;
+        assert_eq!(charged, Some(load));
+        let ((), warm) = measure_cold_load(async {}).await;
+        assert_eq!(warm, None);
     }
 }
