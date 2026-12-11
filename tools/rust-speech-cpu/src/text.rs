@@ -30,8 +30,6 @@ struct PieceProto {
 struct Trainer {
     #[prost(bool, tag = "35")]
     byte_fallback: bool,
-    #[prost(string, optional, tag = "44")]
-    unk_surface: Option<String>,
 }
 
 #[derive(Message)]
@@ -51,7 +49,6 @@ enum Piece {
 
 pub(crate) struct Tokenizer {
     pieces: Vec<Piece>,
-    unk_surface: String,
     normalizer: Normalizer,
 }
 
@@ -138,13 +135,8 @@ impl Tokenizer {
         if !has_unk || (trainer.byte_fallback && !has_byte.iter().all(|&v| v)) {
             return Err(());
         }
-        let unk_surface = trainer.unk_surface.unwrap_or_else(|| " ⁇ ".to_owned());
-        if unk_surface.contains('\0') {
-            return Err(());
-        }
         Ok(Self {
             pieces,
-            unk_surface,
             normalizer: model.normalizer.unwrap_or_default(),
         })
     }
@@ -189,12 +181,7 @@ impl Tokenizer {
                         out.push(if ch == SPACE { ' ' } else { ch }, span);
                     }
                 }
-                Piece::Unknown => {
-                    for ch in self.unk_surface.chars() {
-                        out.push(ch, span);
-                    }
-                }
-                Piece::Control => (),
+                Piece::Unknown | Piece::Control => (),
                 Piece::Byte(_) => unreachable!(),
             }
         }
@@ -235,7 +222,6 @@ mod tests {
                 Piece::Control,
                 Piece::Text("▁works,▁too".into()),
             ],
-            unk_surface: String::new(),
             normalizer: Normalizer::default(),
         };
         let (text, words) = tokenizer
@@ -250,5 +236,30 @@ mod tests {
             .map(|w| (&text[w.byte_range], w.start_frame, w.end_frame))
             .collect();
         assert_eq!(words, [("café", 2, 6), ("works,", 8, 8), ("too", 8, 8)]);
+    }
+
+    #[test]
+    fn unknown_pieces_leave_no_text_or_word_span() {
+        let tokenizer = Tokenizer {
+            pieces: vec![
+                Piece::Text("▁amolai".into()),
+                Piece::Unknown,
+                Piece::Text(",".into()),
+                Piece::Text("▁bread".into()),
+            ],
+            normalizer: Normalizer::default(),
+        };
+        let (text, words) = tokenizer
+            .decode(
+                &[0, 1, 2, 1, 3, 1],
+                &[(0, 2), (2, 3), (3, 4), (4, 5), (5, 7), (7, 9)],
+            )
+            .unwrap();
+        assert_eq!(text, "amolai, bread");
+        let words: Vec<_> = words
+            .into_iter()
+            .map(|w| (&text[w.byte_range], w.start_frame, w.end_frame))
+            .collect();
+        assert_eq!(words, [("amolai,", 0, 4), ("bread", 5, 7)]);
     }
 }
