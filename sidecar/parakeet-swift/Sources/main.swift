@@ -102,26 +102,41 @@ func getArchitectureInfo() -> String {
 // FluidAudio/CoreML can write diagnostics directly to stdout from native code.
 // Stdout is our line-delimited JSON protocol, so run library calls with stdout
 // temporarily redirected to stderr and restore it before sending responses.
+// Redirections may overlap (a Local Light load runs beside other commands):
+// the first one in redirects and the last one out restores.
 @MainActor
 func withLibraryStdoutRedirected<T>(_ operation: @MainActor () async throws -> T) async throws -> T {
-    fflush(stdout)
-    let savedStdout = dup(STDOUT_FILENO)
-    guard savedStdout >= 0 else {
-        return try await operation()
-    }
-
-    if dup2(STDERR_FILENO, STDOUT_FILENO) < 0 {
-        close(savedStdout)
-        return try await operation()
-    }
-
-    defer {
-        fflush(stdout)
-        dup2(savedStdout, STDOUT_FILENO)
-        close(savedStdout)
-    }
-
+    LibraryStdout.begin()
+    defer { LibraryStdout.end() }
     return try await operation()
+}
+
+@MainActor
+enum LibraryStdout {
+    private static var depth = 0
+    private static var saved: Int32 = -1
+
+    static func begin() {
+        depth += 1
+        guard depth == 1 else { return }
+        fflush(stdout)
+        let copy = dup(STDOUT_FILENO)
+        guard copy >= 0 else { return }
+        if dup2(STDERR_FILENO, STDOUT_FILENO) < 0 {
+            close(copy)
+            return
+        }
+        saved = copy
+    }
+
+    static func end() {
+        depth -= 1
+        guard depth == 0, saved >= 0 else { return }
+        fflush(stdout)
+        dup2(saved, STDOUT_FILENO)
+        close(saved)
+        saved = -1
+    }
 }
 
 // Log system information for debugging

@@ -344,6 +344,8 @@ pub enum ParakeetResponse {
         punct_b64: String,
         case_b64: String,
     },
+    /// The tagger is loading off the command loop; ask again later.
+    LightWarming {},
     #[serde(rename_all = "camelCase")]
     Diarization {
         #[serde(default)]
@@ -499,6 +501,9 @@ mod tests {
             ParakeetResponse::LightProbs { tokens: 3, ref punct_b64, ref case_b64 }
                 if punct_b64 == "AAA=" && case_b64 == "AAAA"
         ));
+        let warming: ParakeetResponse =
+            serde_json::from_value(serde_json::json!({ "type": "light_warming" })).unwrap();
+        assert!(matches!(warming, ParakeetResponse::LightWarming {}));
     }
 
     #[test]

@@ -1,6 +1,8 @@
 //! macOS engine. Words, tokens, rendering and the guard stay in Rust; the
-//! Core ML tagger runs in the Parakeet sidecar, which loads it on the first
-//! request and drops it after the idle period this side names.
+//! Core ML tagger runs in the Parakeet sidecar. The first request starts the
+//! sidecar's load in the background and comes back Warming (the take keeps
+//! format.rs's text), so a load never holds the sidecar; the model is dropped
+//! after the idle period this side names.
 use super::{artifact, text, tokens, Reason};
 use crate::parakeet::ParakeetManager;
 use std::path::Path;
@@ -141,7 +143,8 @@ async fn run(
         )
         .await;
     let (punct, case) = match reply {
-        Ok(probs) => probs,
+        Ok(Some(probs)) => probs,
+        Ok(None) => return Err(Reason::Warming),
         Err(crate::parakeet::error::ParakeetError::SidecarError { code, .. })
             if code == "light_load_failed" =>
         {

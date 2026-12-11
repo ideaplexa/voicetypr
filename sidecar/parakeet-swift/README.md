@@ -86,6 +86,10 @@ The sidecar communicates via JSON messages on stdin/stdout:
 // case probabilities, little-endian f32, base64
 {"type": "light_probs", "tokens": 3, "punct_b64": "...", "case_b64": "..."}
 
+// Local Light while the model loads in the background (it never blocks other
+// commands); the take keeps its text and a later request gets probabilities
+{"type": "light_warming"}
+
 // Error response
 {
   "type": "error",
