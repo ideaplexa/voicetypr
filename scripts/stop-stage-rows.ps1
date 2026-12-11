@@ -116,18 +116,76 @@ function Click($name) {
 }
 function Focused-On($name) { [Native]::FocusedWindow() -eq (Edit $name) }
 
+# The person's clipboard, every format we can carry, kept in files under this
+# run's own folder until the restore at the end is verified. Never read into
+# the log or copied anywhere else.
+function Save-Clipboard($dir) {
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  $saved = New-Object System.Collections.Generic.List[object]
+  $data = [Windows.Forms.Clipboard]::GetDataObject()
+  if ($data) {
+    $i = 0
+    foreach ($format in $data.GetFormats($false)) {
+      try { $value = $data.GetData($format, $false) } catch { continue }
+      $file = Join-Path $dir "f$i"
+      if ($value -is [string]) { [IO.File]::WriteAllText($file, $value, [Text.Encoding]::UTF8); $kind = 'string' }
+      elseif ($value -is [string[]]) { [IO.File]::WriteAllLines($file, $value, [Text.Encoding]::UTF8); $kind = 'strings' }
+      elseif ($value -is [IO.MemoryStream]) { [IO.File]::WriteAllBytes($file, $value.ToArray()); $kind = 'stream' }
+      elseif ($value -is [byte[]]) { [IO.File]::WriteAllBytes($file, $value); $kind = 'bytes' }
+      else { continue }
+      $saved.Add([pscustomobject]@{ format = $format; kind = $kind; file = "f$i" })
+      $i++
+    }
+  }
+  ConvertTo-Json -InputObject @($saved) -Depth 3 | Set-Content (Join-Path $dir 'formats.json')
+}
+function Restore-Clipboard($dir) {
+  $saved = @(Get-Content (Join-Path $dir 'formats.json') -Raw | ConvertFrom-Json)
+  if ($saved.Count -eq 0) {
+    [Windows.Forms.Clipboard]::Clear()
+    $now = [Windows.Forms.Clipboard]::GetDataObject()
+    return ($null -eq $now -or @($now.GetFormats($false)).Count -eq 0)
+  }
+  $object = New-Object Windows.Forms.DataObject
+  foreach ($entry in $saved) {
+    $file = Join-Path $dir $entry.file
+    if ($entry.kind -eq 'string') { $object.SetData($entry.format, $false, [IO.File]::ReadAllText($file, [Text.Encoding]::UTF8)) }
+    elseif ($entry.kind -eq 'strings') { $object.SetData($entry.format, $false, [string[]][IO.File]::ReadAllLines($file, [Text.Encoding]::UTF8)) }
+    elseif ($entry.kind -eq 'stream') { $object.SetData($entry.format, $false, (New-Object IO.MemoryStream(, [IO.File]::ReadAllBytes($file)))) }
+    else { $object.SetData($entry.format, $false, [byte[]][IO.File]::ReadAllBytes($file)) }
+  }
+  [Windows.Forms.Clipboard]::SetDataObject($object, $true)
+  Start-Sleep -Milliseconds 200
+  $current = [Windows.Forms.Clipboard]::GetDataObject()
+  if ($null -eq $current) { return $false }
+  $now = @($current.GetFormats($false))
+  foreach ($entry in $saved) { if ($now -notcontains $entry.format) { return $false } }
+  return $true
+}
+function Quote($value) { '"' + $value + '"' }
+
+$clipboardDir = Join-Path $Out 'clipboard'
+Save-Clipboard $clipboardDir
+
 # CPU Whisper (hosted runners have no GPU for the Vulkan sidecar); Polish stays
-# off with no licence. A fresh runner has no settings of its own to keep.
+# off with no licence. Refuses to touch settings it did not create.
 $data = Join-Path $env:APPDATA 'com.ideaplexa.voicetypr'
 New-Item -ItemType Directory -Force -Path $data | Out-Null
 $settings = Join-Path $data 'settings'
-if (Test-Path -LiteralPath $settings) { throw 'This runner already has Voicetypr settings; refusing to replace them.' }
-'{"transcription_acceleration":"cpu"}' | Set-Content -LiteralPath $settings -Encoding ascii
+if (Test-Path -LiteralPath $settings) { throw 'This machine already has Voicetypr settings; refusing to replace them.' }
+$createdSettings = $false
 
+# Five rows share the 75-minute step: 12 minutes each leaves room for the
+# summary below.
+$rowLimitMs = 12 * 60 * 1000
 $results = New-Object System.Collections.Generic.List[object]
 $failed = $false
-$hostProc = Start-Process powershell -ArgumentList @('-NoProfile', '-STA', '-File', $hostScript, '-Dir', $Out) -PassThru
+$clipboardRestored = $false
+$hostProc = $null
 try {
+  '{"transcription_acceleration":"cpu"}' | Set-Content -LiteralPath $settings -Encoding ascii
+  $createdSettings = $true
+  $hostProc = Start-Process powershell -ArgumentList @('-NoProfile', '-STA', '-File', (Quote $hostScript), '-Dir', (Quote $Out)) -PassThru
   Wait-File (Join-Path $Out 'host-ready') 30
   Start-Sleep -Milliseconds 200
   $script:handles = Get-Content (Join-Path $Out 'host-ready') -Raw | ConvertFrom-Json
@@ -135,59 +193,88 @@ try {
 
   foreach ($row in $rows) {
     $lines = Join-Path $Out "$($row.name).jsonl"
+    # The probe's stderr stays in this file on the runner; it is never printed.
     $errors = Join-Path $Out "$($row.name).err"
     Remove-Item $lines, $errors -ErrorAction SilentlyContinue
     Click 'T'
     if (-not (Focused-On 'T')) { throw "Could not put focus in the target field for $($row.name)" }
     Set-Clipboard -Value $sentinel
     $before = Field-Lengths
-    $probeArgs = @('stop-probe', '--wav', $row.clip, '--takes', "$($row.takes)", '--gap-ms', "$GapMs",
-      '--onnx-threads', "$OnnxThreads", '--cli-decode', '--download', '--out', $lines)
+    $probeArgs = @('stop-probe', '--wav', (Quote $row.clip), '--takes', "$($row.takes)", '--gap-ms', "$GapMs",
+      '--onnx-threads', "$OnnxThreads", '--cli-decode', '--download', '--out', (Quote $lines))
     foreach ($engine in $row.engines) { $probeArgs += @('--engine', $engine) }
     $p = Start-Process -FilePath $Exe -ArgumentList $probeArgs -PassThru -RedirectStandardError $errors
-    # The probe's hidden main window must not keep focus from the field.
-    Start-Sleep -Milliseconds 2500
-    if (-not (Focused-On 'T')) { Click 'T' }
-    if (-not $p.WaitForExit(1200000)) { $p.Kill(); throw "$($row.name) did not finish in 20 minutes" }
+    # Holding the handle keeps ExitCode readable after the process exits.
+    $null = $p.Handle
+    # Focus must stay in T for the whole row. One click is allowed in the
+    # first five seconds, while the probe sets up its hidden window.
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $refocused = $false
+    $focusLeft = $false
+    $timedOut = $false
+    while (-not $p.HasExited) {
+      if ($watch.ElapsedMilliseconds -gt $rowLimitMs) { $p.Kill(); $timedOut = $true; break }
+      Start-Sleep -Milliseconds 500
+      if ($p.HasExited -or (Focused-On 'T')) { continue }
+      if (-not $refocused -and $watch.ElapsedMilliseconds -lt 5000) {
+        Click 'T'; $refocused = $true
+        Write-Host "$($row.name): focus left the field while the probe started; clicked it back once"
+      } else {
+        $focusLeft = $true
+      }
+    }
+    $p.WaitForExit()
     $after = Field-Lengths
     $clip = Get-Clipboard -Raw
     if ($clip) { $clip = $clip.TrimEnd("`r`n") }
     $got = @(Get-Content $lines -ErrorAction SilentlyContinue | ForEach-Object { $_ | ConvertFrom-Json })
     $takeLines = @($got | Where-Object { $_.kind -eq 'take' })
+    $cliLines = @($got | Where-Object { $_.kind -eq 'cli' })
     $expected = $row.takes * $row.engines.Count
+    $distinct = @($row.engines | Sort-Object -Unique)
     $pasted = @($takeLines | Where-Object { $_.pasted -eq 1 }).Count
+    $decoded = @($takeLines | Where-Object { $null -ne $_.decode_ms }).Count
+    $heard = @($takeLines | Where-Object { $null -ne $_.hotkey_to_handler_ms }).Count
+    $cliDecoded = @($distinct | Where-Object { $e = $_; @($cliLines | Where-Object { $_.engine -eq $e -and $null -ne $_.decode_ms }).Count -eq 1 }).Count
     $added = $after.T - $before.T
     $decoyClean = $after.D -eq $before.D
     $clipBack = $clip -eq $sentinel
     $why = @()
-    if ($p.ExitCode -ne 0) { $why += "exit $($p.ExitCode)" }
+    if ($timedOut) { $why += 'timed out' }
+    elseif ($p.ExitCode -ne 0) { $why += "exit $($p.ExitCode)" }
     if ($takeLines.Count -ne $expected) { $why += "$($takeLines.Count) of $expected takes" }
     if ($pasted -ne $expected) { $why += "$pasted of $expected takes pasted" }
+    if ($decoded -ne $expected) { $why += "$decoded of $expected takes decoded" }
+    if ($heard -ne $expected) { $why += "$heard of $expected releases heard by the hook" }
+    if ($cliDecoded -ne $distinct.Count) { $why += "$cliDecoded of $($distinct.Count) CLI decodes" }
     if ($added -le 0) { $why += 'nothing landed in the field' }
     if (-not $decoyClean) { $why += 'text landed in the decoy field' }
+    if ($focusLeft) { $why += 'focus left the field' }
     if (-not $clipBack) { $why += 'the clipboard sentinel was not restored' }
     $verdict = if ($why.Count -eq 0) { 'PASS' } else { 'FAIL' }
-    if ($verdict -eq 'FAIL') {
-      $script:failed = $true
-      # The probe's errors are product error strings: no transcript or audio.
-      if (Test-Path $errors) { Get-Content $errors -Tail 5 | ForEach-Object { Write-Host "  stderr: $_" } }
-    }
-    $results.Add([pscustomobject]@{ row = $row.name; verdict = $verdict; why = ($why -join '; '); takes = $takeLines.Count; pasted = $pasted; field_chars_added = $added; decoy_clean = $decoyClean; clipboard_back = $clipBack; lines = $lines })
-    Write-Host "$($row.name) $verdict $($why -join '; ') (takes $($takeLines.Count), chars added $added, decoy clean $decoyClean, clipboard back $clipBack)"
+    if ($verdict -eq 'FAIL') { $script:failed = $true }
+    $results.Add([pscustomobject]@{ row = $row.name; verdict = $verdict; why = ($why -join '; '); takes = $takeLines.Count; pasted = $pasted; field_chars_added = $added; decoy_clean = $decoyClean; focus_stayed = (-not $focusLeft); refocused = $refocused; clipboard_back = $clipBack; lines = $lines })
+    Write-Host "$($row.name) $verdict $($why -join '; ') (takes $($takeLines.Count), chars added $added, decoy clean $decoyClean, focus stayed $(-not $focusLeft), clipboard back $clipBack)"
   }
 } finally {
   Set-Content (Join-Path $Out 'quit') 'x'
-  if (-not $hostProc.WaitForExit(5000)) { $hostProc.Kill() }
+  if ($hostProc -and -not $hostProc.WaitForExit(5000)) { $hostProc.Kill() }
   Remove-Item $hostScript -ErrorAction SilentlyContinue
+  if ($createdSettings) { Remove-Item -LiteralPath $settings -ErrorAction SilentlyContinue }
+  try { $clipboardRestored = Restore-Clipboard $clipboardDir } catch { $clipboardRestored = $false }
+  if ($clipboardRestored) { Remove-Item -LiteralPath $clipboardDir -Recurse -Force }
+  else { Write-Host 'The clipboard restore could not be verified; the saved copy stays in the run folder.' }
   if ($env:GITHUB_STEP_SUMMARY) {
     $md = @('## Stop-stage rows (windows-2022, 4 vCPU VM)', '',
       'Parakeet V3 on ONNX Runtime at 8 intra-op threads, Whisper Base (English) on the CPU. Whisper on Vulkan is not measurable here: hosted runners have no GPU.',
-      'Decode / CLI decode compares each take with the same clip''s decode through the CLI file path in the same process on this runner.', '')
+      'Decode / CLI decode compares each take with the same clip''s decode through the CLI file path in the same process on this runner.',
+      'Pill settle is the app''s fixed 20 ms sleep after hiding the pill; the probe has no pill, so it is synthetic. Release to SendInput includes it, as a take with a pill does.', '')
     $pairs = @($results | Where-Object { Test-Path $_.lines } | ForEach-Object { "$($_.row)=$($_.lines)" })
     if ($pairs.Count -gt 0) { $md += (& node (Join-Path $PSScriptRoot 'stop-stage-table.cjs') @pairs) }
-    $md += ''; $md += '| Row | Verdict | Why | Takes | Pasted | Field chars added | Decoy clean | Clipboard back |'; $md += '| --- | --- | --- | --- | --- | --- | --- | --- |'
-    foreach ($r in $results) { $md += "| $($r.row) | $($r.verdict) | $($r.why) | $($r.takes) | $($r.pasted) | $($r.field_chars_added) | $($r.decoy_clean) | $($r.clipboard_back) |" }
+    $md += ''; $md += '| Row | Verdict | Why | Takes | Pasted | Field chars added | Decoy clean | Focus stayed | Refocus click | Clipboard back |'; $md += '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |'
+    foreach ($r in $results) { $md += "| $($r.row) | $($r.verdict) | $($r.why) | $($r.takes) | $($r.pasted) | $($r.field_chars_added) | $($r.decoy_clean) | $($r.focus_stayed) | $($r.refocused) | $($r.clipboard_back) |" }
+    $md += ''; $md += "Clipboard restored at the end: $clipboardRestored"
     $md -join "`n" | Add-Content $env:GITHUB_STEP_SUMMARY
   }
 }
-if ($failed -or $results.Count -ne $rows.Count) { Write-Error 'A stop-stage row failed'; exit 1 }
+if ($failed -or -not $clipboardRestored -or $results.Count -ne $rows.Count) { Write-Error 'A stop-stage row failed'; exit 1 }

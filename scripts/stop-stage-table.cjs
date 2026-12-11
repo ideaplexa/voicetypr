@@ -26,13 +26,13 @@ const STAGES = [
   ["engine_ms", "Engine total"],
   ["writing_ms", "Writing"],
   ["land_ms", "Land"],
-  ["pill_settle_ms", "Pill settle"],
+  ["pill_settle_ms", "Pill settle (fixed 20 ms sleep; no pill)"],
   ["leading_space_ms", "Leading-space probe"],
   ["clipboard_settle_ms", "Clipboard settle"],
   ["pre_paste_ms", "Pre-paste"],
   ["sendinput_settle_ms", "SendInput settle"],
   ["release_to_text_ms", "Release to text"],
-  ["release_to_sendinput_ms", "Release to SendInput"],
+  ["release_to_sendinput_ms", "Release to SendInput (incl. pill settle)"],
 ];
 
 function median(values) {
