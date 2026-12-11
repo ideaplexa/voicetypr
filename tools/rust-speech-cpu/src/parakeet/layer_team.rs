@@ -407,6 +407,17 @@ impl Team<'_> {
         k: usize,
     ) -> Result<Vec<matmul::affine::AffineActivations>, Error> {
         let m = input.len() / k;
+        #[cfg(all(kleidiai_sme, feature = "arm-bench"))]
+        if self.model.int8_sme() {
+            return Ok(matmul::affine::quantize_shared_chunks_rows(
+                input,
+                m,
+                k,
+                AFFINE_TILE,
+                self.model.backend(),
+                255,
+            )?);
+        }
         Ok(matmul::affine::quantize_shared_chunks(
             input,
             m,
@@ -571,11 +582,11 @@ impl Team<'_> {
         let mut intermediate = Aligned::overwritten(x.len() / WIDTH * hidden);
         #[cfg(kleidiai_sme)]
         if up.uses_sme() && down.uses_sme() {
-            use matmul::affine::linear_affine_sme_chunks;
+            use matmul::affine::{linear_affine_sme_chunks, quantize_fixed_chunk_rows};
             let q = normalized
                 .as_slice()
                 .par_chunks(width_stride)
-                .map(|input| quantize_fixed_chunk(input, WIDTH, input_params, max_code, k4))
+                .map(|input| quantize_fixed_chunk_rows(input, WIDTH, input_params, max_code))
                 .collect::<Result<Vec<_>, _>>()?;
             linear_affine_sme_chunks(&q, up, None, intermediate.as_mut())?;
             let hidden_range = intermediate
@@ -590,7 +601,7 @@ impl Team<'_> {
             let q = intermediate
                 .as_slice()
                 .par_chunks(AFFINE_TILE * hidden)
-                .map(|input| quantize_fixed_chunk(input, hidden, hidden_params, max_code, k4))
+                .map(|input| quantize_fixed_chunk_rows(input, hidden, hidden_params, max_code))
                 .collect::<Result<Vec<_>, _>>()?;
             let mut projected = Aligned::overwritten(x.len());
             linear_affine_sme_chunks(&q, down, None, projected.as_mut())?;

@@ -574,6 +574,108 @@ mod tests {
         }
     }
 
+    #[cfg(all(kleidiai_sme, feature = "arm-bench"))]
+    #[test]
+    fn sme_u8_row_major_codes_match_per_tile_bits() {
+        use crate::kernels::matmul::affine::{
+            linear_affine_sme_chunks, params_from_extrema, quantize_fixed_chunk,
+            quantize_fixed_chunk_rows, quantize_shared_chunks, quantize_shared_chunks_rows,
+        };
+        use crate::kernels::matmul::Error;
+        if !crate::kernels::matmul::sme::available() {
+            return;
+        }
+        let backend = Backend::NeonDotprod;
+        if !backend.is_supported() {
+            return;
+        }
+        for (rows, n, k, chunk_rows, threads) in [
+            (7, 37, 68, TILE_M, 3),
+            (40, 300, 1024, 2 * TILE_M, 4),
+            (13, 64, 260, TILE_M, 2),
+        ] {
+            let values: Vec<u8> = (0..n * k).map(|i| (i * 7919 % 251) as u8).collect();
+            let input: Vec<f32> = (0..rows * k)
+                .map(|i| ((i * 104_729 % 1_009) as f32 - 500.0) * 0.013)
+                .collect();
+            let zero_points: Vec<u8> = (0..n).map(|i| (i * 47) as u8).collect();
+            let scales: Vec<f32> = (0..n).map(|i| 0.017 + i as f32 * 0.0007).collect();
+            let bias: Vec<f32> = (0..n).map(|i| 0.084 - i as f32 * 0.007).collect();
+            let neon = AffineWeights::pack_for_backend(
+                &values,
+                &scales,
+                &zero_points,
+                k,
+                128,
+                true,
+                backend,
+            )
+            .unwrap();
+            let tiles =
+                quantize_shared_chunks(&input, rows, k, chunk_rows, backend, 255, true).unwrap();
+            let mut expected = vec![0.0f32; rows * n];
+            for (a, out) in tiles.iter().zip(expected.chunks_mut(chunk_rows * n)) {
+                linear_affine_widened(a, &neon, 0..out.len() / n, Some(&bias), out, backend)
+                    .unwrap();
+            }
+            let row_major =
+                quantize_shared_chunks_rows(&input, rows, k, chunk_rows, backend, 255).unwrap();
+            assert_eq!(
+                linear_affine_widened(
+                    &row_major[0],
+                    &neon,
+                    0..row_major[0].rows,
+                    Some(&bias),
+                    &mut vec![0.0; row_major[0].rows * n],
+                    backend,
+                ),
+                Err(Error::Shape)
+            );
+            let (lo, hi) = input
+                .iter()
+                .fold((0.0f32, 0.0f32), |(lo, hi), &x| (lo.min(x), hi.max(x)));
+            let params = params_from_extrema(lo, hi, 255).unwrap();
+            let fixed: Vec<_> = input
+                .chunks(TILE_M * k)
+                .map(|part| quantize_fixed_chunk_rows(part, k, params, 255).unwrap())
+                .collect();
+            let fixed_tiles: Vec<_> = input
+                .chunks(TILE_M * k)
+                .map(|part| quantize_fixed_chunk(part, k, params, 255, true).unwrap())
+                .collect();
+            let mut sme = AffineWeights::pack_for_backend(
+                &values,
+                &scales,
+                &zero_points,
+                k,
+                128,
+                true,
+                backend,
+            )
+            .unwrap();
+            sme.use_sme_u8(&values).unwrap();
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            let bits = |x: &[f32]| x.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            for (label, chunks) in [
+                ("shared rows", &row_major),
+                ("fixed rows", &fixed),
+                ("fixed tiles", &fixed_tiles),
+            ] {
+                let mut got = vec![0.0f32; rows * n];
+                pool.install(|| linear_affine_sme_chunks(chunks, &sme, Some(&bias), &mut got))
+                    .unwrap();
+                assert_eq!(
+                    bits(&got),
+                    bits(&expected),
+                    "{label} {rows}x{n}x{k} threads={threads}"
+                );
+            }
+        }
+    }
+
     #[cfg(kleidiai_sme)]
     #[test]
     #[ignore = "native microbenchmark; QEMU timings are not evidence"]
@@ -686,6 +788,57 @@ mod tests {
                 "arm_sme_micro switch={name} median_ns_per_pair={mid:.2} min={lo:.2} max={hi:.2}"
             );
         }
+
+        macro_rules! za_rows {
+            ($op:literal) => {
+                |buffer: &mut [u8], rounds: u64| unsafe {
+                    std::arch::asm!(
+                        ".inst 0xd503457f",
+                        ".inst 0x04bf5821",
+                        "2:",
+                        "mov w12, #0",
+                        "mov x2, {base}",
+                        "3:",
+                        concat!(".inst ", $op),
+                        ".inst 0x04225822",
+                        "add w12, w12, #1",
+                        "cmp w12, w1",
+                        "b.lt 3b",
+                        "subs {n}, {n}, #1",
+                        "b.ne 2b",
+                        ".inst 0xd503447f",
+                        base = in(reg) buffer.as_mut_ptr(),
+                        n = inout(reg) rounds => _,
+                        out("x1") _, out("x2") _, out("x12") _,
+                        options(nostack),
+                    )
+                }
+            };
+        }
+        let za_bytes = sme::step() * sme::step() / 4;
+        let mut za_buffer = vec![0u8; za_bytes];
+        type ZaRun = fn(&mut [u8], u64);
+        let za_ops: [(&str, ZaRun); 2] = [
+            ("save", za_rows!("0xe1200040")),
+            ("restore", za_rows!("0xe1000040")),
+        ];
+        let rounds = 100_000;
+        for (name, run) in za_ops {
+            run(&mut za_buffer, rounds);
+            let (mid, lo, hi) = median(
+                (0..7)
+                    .map(|_| {
+                        let start = Instant::now();
+                        run(&mut za_buffer, rounds);
+                        start.elapsed().as_secs_f64() * 1e9 / rounds as f64
+                    })
+                    .collect(),
+            );
+            println!(
+                "arm_sme_micro za_{name} bytes={za_bytes} median_ns={mid:.2} min={lo:.2} max={hi:.2}"
+            );
+        }
+        black_box(&za_buffer);
 
         let codes = |len: usize, seed: u32| -> Vec<u8> {
             let mut state = seed;

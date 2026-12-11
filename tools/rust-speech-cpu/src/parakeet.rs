@@ -376,6 +376,24 @@ impl Model {
                     use matmul::affine::{linear_affine_widened, quantize_shared_chunks, TILE_M};
                     use rayon::prelude::*;
                     let chunk_rows = TILE_M * if rows >= 48 { 2 } else { 1 };
+                    #[cfg(kleidiai_sme)]
+                    if weight.uses_sme() {
+                        let chunks = matmul::affine::quantize_shared_chunks_rows(
+                            input,
+                            rows,
+                            input_width,
+                            chunk_rows,
+                            backend,
+                            255,
+                        )?;
+                        matmul::affine::linear_affine_sme_chunks(
+                            &chunks,
+                            weight,
+                            bias,
+                            &mut output,
+                        )?;
+                        return Ok(output);
+                    }
                     let chunks = quantize_shared_chunks(
                         input,
                         rows,
@@ -385,16 +403,6 @@ impl Model {
                         255,
                         weight.uses_k4(),
                     )?;
-                    #[cfg(kleidiai_sme)]
-                    if weight.uses_sme() {
-                        matmul::affine::linear_affine_sme_chunks(
-                            &chunks,
-                            weight,
-                            bias,
-                            &mut output,
-                        )?;
-                        return Ok(output);
-                    }
                     chunks
                         .par_iter()
                         .zip_eq(output.par_chunks_mut(chunk_rows * output_width))

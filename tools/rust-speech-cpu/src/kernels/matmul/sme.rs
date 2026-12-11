@@ -356,10 +356,28 @@ pub(crate) fn gemm_u8_cols(
     c: &mut [i32],
     ldc: usize,
 ) -> Result<(), Error> {
+    let k = panel.shape().1;
+    if m == 0 || a.len() != area(m, k)? {
+        return Err(Error::Shape);
+    }
+    let rows: Vec<&[u8]> = a.chunks_exact(k).collect();
+    gemm_u8_rows(&rows, panel, cols, row_bias, c, ldc)
+}
+
+/// [`gemm_u8_cols`] with each activation row given as its own slice of `k` codes.
+pub(crate) fn gemm_u8_rows(
+    a: &[&[u8]],
+    panel: &PanelU8,
+    cols: std::ops::Range<usize>,
+    row_bias: &[i32],
+    c: &mut [i32],
+    ldc: usize,
+) -> Result<(), Error> {
     let (n, k) = panel.shape();
     let block = u8_block();
+    let m = a.len();
     if m == 0
-        || a.len() != area(m, k)?
+        || a.iter().any(|row| row.len() != k)
         || row_bias.len() != m
         || cols.start >= cols.end
         || cols.end > n
@@ -383,7 +401,12 @@ pub(crate) fn gemm_u8_cols(
         let mut rows = vec![std::ptr::null(); block];
         for (index, start) in (0..m).step_by(block).enumerate() {
             let height = block.min(m - start);
-            row_pointers(&mut rows, a, start, height, k);
+            for (i, slot) in rows.iter_mut().enumerate() {
+                *slot = a
+                    .get(start + i)
+                    .filter(|_| i < height)
+                    .map_or(std::ptr::null(), |row| row.as_ptr());
+            }
             unsafe {
                 kai_matmul_pack_rows_x8p4vsx4_x8_sme(
                     height,
