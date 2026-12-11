@@ -5,7 +5,8 @@
 # speech end plus a gap, and pastes its text into a throwaway WinForms field.
 #
 # A row fails when its text lands anywhere but its own field, when nothing
-# lands, when the clipboard sentinel is not back after the probe exits, or
+# lands, when the clipboard sentinel is not back after the probe exits, when
+# focus leaves the field (the probe is stopped at once), or
 # when a take is missing. The step summary gets the stage table (numbers
 # only) and each row's checks (character counts and flags, never text).
 #
@@ -37,6 +38,7 @@ public static class Native {
   }
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
 }
 '@
 
@@ -116,63 +118,23 @@ function Click($name) {
 }
 function Focused-On($name) { [Native]::FocusedWindow() -eq (Edit $name) }
 
-# The person's clipboard, every format we can carry, kept in files under this
-# run's own folder until the restore at the end is verified. Never read into
-# the log or copied anywhere else.
-function Save-Clipboard($dir) {
-  New-Item -ItemType Directory -Force -Path $dir | Out-Null
-  $saved = New-Object System.Collections.Generic.List[object]
+# The run starts only on an empty clipboard, so it never holds anyone's
+# content and has nothing to save: the probe's own restore brings the
+# sentinel back after each row, and the end of the run empties it again.
+function Clipboard-Empty {
   $data = [Windows.Forms.Clipboard]::GetDataObject()
-  if ($data) {
-    $i = 0
-    foreach ($format in $data.GetFormats($false)) {
-      try { $value = $data.GetData($format, $false) } catch { continue }
-      $file = Join-Path $dir "f$i"
-      if ($value -is [string]) { [IO.File]::WriteAllText($file, $value, [Text.Encoding]::UTF8); $kind = 'string' }
-      elseif ($value -is [string[]]) { [IO.File]::WriteAllLines($file, $value, [Text.Encoding]::UTF8); $kind = 'strings' }
-      elseif ($value -is [IO.MemoryStream]) { [IO.File]::WriteAllBytes($file, $value.ToArray()); $kind = 'stream' }
-      elseif ($value -is [byte[]]) { [IO.File]::WriteAllBytes($file, $value); $kind = 'bytes' }
-      else { continue }
-      $saved.Add([pscustomobject]@{ format = $format; kind = $kind; file = "f$i" })
-      $i++
-    }
-  }
-  ConvertTo-Json -InputObject @($saved) -Depth 3 | Set-Content (Join-Path $dir 'formats.json')
+  $null -eq $data -or @($data.GetFormats($false)).Count -eq 0
 }
-function Restore-Clipboard($dir) {
-  $saved = @(Get-Content (Join-Path $dir 'formats.json') -Raw | ConvertFrom-Json)
-  if ($saved.Count -eq 0) {
-    [Windows.Forms.Clipboard]::Clear()
-    $now = [Windows.Forms.Clipboard]::GetDataObject()
-    return ($null -eq $now -or @($now.GetFormats($false)).Count -eq 0)
-  }
-  $object = New-Object Windows.Forms.DataObject
-  foreach ($entry in $saved) {
-    $file = Join-Path $dir $entry.file
-    if ($entry.kind -eq 'string') { $object.SetData($entry.format, $false, [IO.File]::ReadAllText($file, [Text.Encoding]::UTF8)) }
-    elseif ($entry.kind -eq 'strings') { $object.SetData($entry.format, $false, [string[]][IO.File]::ReadAllLines($file, [Text.Encoding]::UTF8)) }
-    elseif ($entry.kind -eq 'stream') { $object.SetData($entry.format, $false, (New-Object IO.MemoryStream(, [IO.File]::ReadAllBytes($file)))) }
-    else { $object.SetData($entry.format, $false, [byte[]][IO.File]::ReadAllBytes($file)) }
-  }
-  [Windows.Forms.Clipboard]::SetDataObject($object, $true)
-  Start-Sleep -Milliseconds 200
-  $current = [Windows.Forms.Clipboard]::GetDataObject()
-  if ($null -eq $current) { return $false }
-  $now = @($current.GetFormats($false))
-  foreach ($entry in $saved) { if ($now -notcontains $entry.format) { return $false } }
-  return $true
-}
-function Quote($value) { '"' + $value + '"' }
-
-$clipboardDir = Join-Path $Out 'clipboard'
-Save-Clipboard $clipboardDir
+# Doubling trailing backslashes keeps them from escaping the closing quote.
+function Quote($value) { '"' + ($value -replace '\\+$', '$0$0') + '"' }
 
 # CPU Whisper (hosted runners have no GPU for the Vulkan sidecar); Polish stays
 # off with no licence. Refuses to touch settings it did not create.
 $data = Join-Path $env:APPDATA 'com.ideaplexa.voicetypr'
-New-Item -ItemType Directory -Force -Path $data | Out-Null
 $settings = Join-Path $data 'settings'
 if (Test-Path -LiteralPath $settings) { throw 'This machine already has Voicetypr settings; refusing to replace them.' }
+if (-not (Clipboard-Empty)) { throw 'The clipboard is not empty; refusing to run. Nothing was changed.' }
+New-Item -ItemType Directory -Force -Path $data | Out-Null
 $createdSettings = $false
 
 # Five rows share the 75-minute step: 12 minutes each leaves room for the
@@ -213,7 +175,7 @@ try {
     $focusLeft = $false
     $timedOut = $false
     while (-not $p.HasExited) {
-      if ($watch.ElapsedMilliseconds -gt $rowLimitMs) { $p.Kill(); $timedOut = $true; break }
+      if ($watch.ElapsedMilliseconds -gt $rowLimitMs) { try { $p.Kill() } catch {}; $timedOut = $true; break }
       Start-Sleep -Milliseconds 500
       if ($p.HasExited -or (Focused-On 'T')) { continue }
       if (-not $refocused -and $watch.ElapsedMilliseconds -lt 5000) {
@@ -221,8 +183,12 @@ try {
         Write-Host "$($row.name): focus left the field while the probe started; clicked it back once"
       } else {
         $focusLeft = $true
+        try { $p.Kill() } catch {}
+        break
       }
     }
+    # A killed probe never sends its F24 key-up: send it here (VK_F24, KEYEVENTF_KEYUP).
+    if ($timedOut -or $focusLeft) { [Native]::keybd_event(0x87, 0, 0x2, [UIntPtr]::Zero) }
     $p.WaitForExit()
     $after = Field-Lengths
     $clip = Get-Clipboard -Raw
@@ -261,9 +227,7 @@ try {
   if ($hostProc -and -not $hostProc.WaitForExit(5000)) { $hostProc.Kill() }
   Remove-Item $hostScript -ErrorAction SilentlyContinue
   if ($createdSettings) { Remove-Item -LiteralPath $settings -ErrorAction SilentlyContinue }
-  try { $clipboardRestored = Restore-Clipboard $clipboardDir } catch { $clipboardRestored = $false }
-  if ($clipboardRestored) { Remove-Item -LiteralPath $clipboardDir -Recurse -Force }
-  else { Write-Host 'The clipboard restore could not be verified; the saved copy stays in the run folder.' }
+  try { [Windows.Forms.Clipboard]::Clear(); $clipboardRestored = Clipboard-Empty } catch { $clipboardRestored = $false }
   if ($env:GITHUB_STEP_SUMMARY) {
     $md = @('## Stop-stage rows (windows-2022, 4 vCPU VM)', '',
       'Parakeet V3 on ONNX Runtime at 8 intra-op threads, Whisper Base (English) on the CPU. Whisper on Vulkan is not measurable here: hosted runners have no GPU.',
@@ -273,7 +237,7 @@ try {
     if ($pairs.Count -gt 0) { $md += (& node (Join-Path $PSScriptRoot 'stop-stage-table.cjs') @pairs) }
     $md += ''; $md += '| Row | Verdict | Why | Takes | Pasted | Field chars added | Decoy clean | Focus stayed | Refocus click | Clipboard back |'; $md += '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |'
     foreach ($r in $results) { $md += "| $($r.row) | $($r.verdict) | $($r.why) | $($r.takes) | $($r.pasted) | $($r.field_chars_added) | $($r.decoy_clean) | $($r.focus_stayed) | $($r.refocused) | $($r.clipboard_back) |" }
-    $md += ''; $md += "Clipboard restored at the end: $clipboardRestored"
+    $md += ''; $md += "Clipboard empty again at the end: $clipboardRestored"
     $md -join "`n" | Add-Content $env:GITHUB_STEP_SUMMARY
   }
 }
