@@ -616,6 +616,33 @@ impl Team<'_> {
         let p = self.project("self_attn.linear_pos", positions, None)?;
         let u = self.get("self_attn", "pos_bias_u")?;
         let b = self.get("self_attn", "pos_bias_v")?;
+        #[cfg(kleidiai_sme)]
+        if self.model.f32_tier() == matmul::F32Tier::Sme2 {
+            use super::sme_attention::{Scratch, SmeAttention, HEADS, HEAD_DIM};
+            let pack = SmeAttention::new(&k, &p, &v, frames, valid)?;
+            let heads = (0..HEADS)
+                .into_par_iter()
+                .map_init(Scratch::default, |scratch, head| {
+                    if cancelled() {
+                        return Err(Error::Cancelled);
+                    }
+                    let mut out = vec![0.0; valid * HEAD_DIM];
+                    pack.head(&q, u, b, head, &self.fast, scratch, &mut out)?;
+                    Ok(out)
+                })
+                .collect::<Result<Vec<_>, Error>>()?;
+            let mut context = Aligned::new(input.len());
+            for (head, source) in heads.iter().enumerate() {
+                for (row, source) in context
+                    .as_mut()
+                    .chunks_exact_mut(WIDTH)
+                    .zip(source.chunks_exact(HEAD_DIM))
+                {
+                    row[head * HEAD_DIM..(head + 1) * HEAD_DIM].copy_from_slice(source);
+                }
+            }
+            return self.project("self_attn.linear_out", context.as_slice(), None);
+        }
         let pack = FastAttention::new_team(&k, &p, &v, frames, valid).ok_or(Error::Shape)?;
         let mut context = Aligned::new(input.len());
         context.as_mut()[..valid * WIDTH]

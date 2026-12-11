@@ -139,27 +139,40 @@ fn grow<T: Copy + Default>(buffer: &mut Vec<T>, len: usize) -> Result<(), Error>
 }
 
 pub(crate) fn pack(weights: &[f32], n: usize, k: usize) -> Result<Panel, Error> {
+    if weights.len() != area(n, k)? {
+        return Err(Error::Shape);
+    }
+    pack_strided(weights, k, n, k)
+}
+
+/// Packs `n` rows of `k` weights whose rows start `stride` elements apart.
+pub(crate) fn pack_strided(
+    weights: &[f32],
+    stride: usize,
+    n: usize,
+    k: usize,
+) -> Result<Panel, Error> {
     if !available() {
         return Err(Error::UnsupportedBackend);
     }
-    if n == 0 || k == 0 || weights.len() != area(n, k)? {
+    if n == 0 || k == 0 || stride < k || weights.len() < area(n - 1, stride)? + k {
         return Err(Error::Shape);
     }
     let step = step();
-    let stride = k + 1;
-    let mut data: Vec<f32> = zeroed(area(n.div_ceil(step) * step, stride)?)?;
+    let packed_stride = k + 1;
+    let mut data: Vec<f32> = zeroed(area(n.div_ceil(step) * step, packed_stride)?)?;
     let bias: Vec<f32> = zeroed(step)?;
     let mut rows = Vec::with_capacity(step);
     for block in (0..n).step_by(step) {
         let height = step.min(n - block);
         rows.clear();
-        rows.extend((block..block + height).map(|r| weights[r * k..].as_ptr()));
+        rows.extend((block..block + height).map(|r| weights[r * stride..].as_ptr()));
         unsafe {
             kai_kernel_rhs_pack_nxk_f32p2vlx1biasf32_f32_f32_sme(
                 height,
                 k,
                 rows.as_ptr(),
-                data.as_mut_ptr().add(block * stride),
+                data.as_mut_ptr().add(block * packed_stride),
                 bias.as_ptr(),
             );
         }
@@ -169,9 +182,30 @@ pub(crate) fn pack(weights: &[f32], n: usize, k: usize) -> Result<Panel, Error> 
 
 /// `c[m][n] = a[m][k] · wᵀ`, one fused chain per output in `k` order.
 pub(crate) fn gemm(a: &[f32], m: usize, panel: &Panel, c: &mut [f32]) -> Result<(), Error> {
+    let (n, k) = panel.shape();
+    if a.len() != area(m, k)? || c.len() != area(m, n)? {
+        return Err(Error::Shape);
+    }
+    gemm_strided(a, k, m, panel, c, n)
+}
+
+/// [`gemm`] over rows of `a` that start `lda` apart, writing rows of `c` that start `ldc` apart.
+pub(crate) fn gemm_strided(
+    a: &[f32],
+    lda: usize,
+    m: usize,
+    panel: &Panel,
+    c: &mut [f32],
+    ldc: usize,
+) -> Result<(), Error> {
     let Panel { data, n, k } = panel;
     let (n, k) = (*n, *k);
-    if m == 0 || a.len() != area(m, k)? || c.len() != area(m, n)? {
+    if m == 0
+        || lda < k
+        || ldc < n
+        || a.len() < area(m - 1, lda)? + k
+        || c.len() < area(m - 1, ldc)? + n
+    {
         return Err(Error::Shape);
     }
     thread_local! {
@@ -185,7 +219,7 @@ pub(crate) fn gemm(a: &[f32], m: usize, panel: &Panel, c: &mut [f32]) -> Result<
         for block in (0..m).step_by(step) {
             let height = step.min(m - block);
             rows.clear();
-            rows.extend((block..block + height).map(|r| a[r * k..].as_ptr()));
+            rows.extend((block..block + height).map(|r| a[r * lda..].as_ptr()));
             unsafe {
                 kai_kernel_lhs_pack_f32p2vlx1_f32_sme(
                     height,
@@ -199,7 +233,7 @@ pub(crate) fn gemm(a: &[f32], m: usize, panel: &Panel, c: &mut [f32]) -> Result<
             a: lhs.as_ptr(),
             b: data.as_ptr(),
             c: c.as_mut_ptr(),
-            ldcb: (n * std::mem::size_of::<f32>()) as u64,
+            ldcb: (ldc * std::mem::size_of::<f32>()) as u64,
             m: m as u64,
             n: n as u64,
             k: k as u64,

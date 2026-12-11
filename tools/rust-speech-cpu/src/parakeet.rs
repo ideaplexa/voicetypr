@@ -9,6 +9,9 @@ mod layer_team;
 #[cfg(feature = "arm-bench")]
 #[path = "parakeet/reference_attention.rs"]
 mod reference_attention;
+#[cfg(kleidiai_sme)]
+#[path = "parakeet/sme_attention.rs"]
+mod sme_attention;
 
 pub const WIDTH: usize = 1024;
 pub const HIDDEN: usize = 640;
@@ -735,6 +738,26 @@ impl Model {
 
         use fast_attention::{FastAttention, QUERY_TILE};
         let fast = ops::fast::FastOps::new().ok_or(Error::UnsupportedBackend)?;
+        #[cfg(kleidiai_sme)]
+        if self.f32_tier() == matmul::F32Tier::Sme2 {
+            use sme_attention::{SmeAttention, HEADS, HEAD_DIM};
+            let packed = SmeAttention::new(&k, &p, &v, frames, valid)?;
+            let mut scratch = sme_attention::Scratch::default();
+            let mut head_context = vec![0.0; valid * HEAD_DIM];
+            for head in 0..HEADS {
+                if cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                packed.head(&q, u, b, head, &fast, &mut scratch, &mut head_context)?;
+                for (row, source) in context
+                    .chunks_exact_mut(WIDTH)
+                    .zip(head_context.chunks_exact(HEAD_DIM))
+                {
+                    row[head * HEAD_DIM..(head + 1) * HEAD_DIM].copy_from_slice(source);
+                }
+            }
+            return self.linear(&format!("{name}.linear_out"), &context, frames, false);
+        }
         let packed = FastAttention::new(&k, &p, &v, frames, valid).ok_or(Error::Shape)?;
         let mut scores = vec![0.0; QUERY_TILE * frames];
         let mut probabilities = vec![0.0; scores.len()];
@@ -1240,6 +1263,23 @@ mod tests {
                 }
             });
             report("attention_context", reference, fast);
+            #[cfg(kleidiai_sme)]
+            if matmul::F32Tier::sme2_supported() {
+                use sme_attention::{Scratch, SmeAttention, HEADS, HEAD_DIM};
+                let sme = median_ms(&mut || {
+                    let packed = SmeAttention::new(&k, &p, &v, frames, frames).unwrap();
+                    let mut scratch = Scratch::default();
+                    let mut out = vec![0.0; frames * HEAD_DIM];
+                    for head in 0..HEADS {
+                        packed
+                            .head(&q, &u, &b, head, &ops, &mut scratch, &mut out)
+                            .unwrap();
+                    }
+                });
+                println!(
+                    "arm_sme_op op=attention_context frames={frames} workers=1 neon_ms={fast:.3} sme2_ms={sme:.3}"
+                );
+            }
         });
     }
 }
