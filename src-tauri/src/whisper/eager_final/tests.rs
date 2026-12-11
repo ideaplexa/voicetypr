@@ -164,7 +164,18 @@ impl CpuTake {
     }
 
     fn result(&mut self) -> Result<Output, Reason> {
-        self.pending.result.take().unwrap().blocking_recv().unwrap()
+        let mut result = self.pending.result.take().unwrap();
+        let started = Instant::now();
+        loop {
+            match result.try_recv() {
+                Ok(outcome) => return outcome,
+                Err(oneshot::error::TryRecvError::Empty) => {
+                    assert!(started.elapsed() < Duration::from_secs(300), "timed out");
+                    std::thread::sleep(TICK);
+                }
+                Err(oneshot::error::TryRecvError::Closed) => panic!("worker dropped its result"),
+            }
+        }
     }
 
     fn write_raw(&self, samples: &[i16]) {
@@ -214,7 +225,6 @@ fn output() -> Output {
         pieces: vec![native::Segment("fixture".into(), 0, 100)],
         samples: native::WINDOW + 1,
         tail: Duration::ZERO,
-        split: Split::default(),
     }
 }
 
@@ -635,6 +645,24 @@ fn eager_cancel_after_committed_window_delivers_nothing_on_cpu_fixture() {
         .result()
         .expect("the next take decodes on a fresh state");
     assert_eq!(output.samples, speech.len());
+    assert!(
+        !next.signals().stages.read().contains(&NOT_REACHED),
+        "a delivered take times every stage"
+    );
+
+    let short = &speech[..first_window()];
+    let mut changed = cpu_take(&model, dictation_take());
+    changed.feed(short);
+    changed.sink.finalize(0);
+    let mut other = short.to_vec();
+    other[0] ^= 1;
+    changed.write_raw(&other);
+    assert!(matches!(changed.result(), Err(Reason::Mismatch)));
+    let stages = changed.signals().stages.read();
+    assert!(
+        !stages[..3].contains(&NOT_REACHED) && stages[3..].iter().all(|&ms| ms == NOT_REACHED),
+        "a fallback take keeps the stages it reached and marks the rest unreached"
+    );
     let wav = read_pre_gain_pcm(next.raw.path()).unwrap();
     let context = model.eager_context();
     let mut batch = context.create_state().unwrap();
@@ -938,20 +966,18 @@ fn eager_tail_split_on_metal() {
                 .unwrap()
                 .unwrap();
             let total = released.elapsed();
-            let s = out.split;
+            let stages = pending
+                .stop
+                .stages
+                .read()
+                .map(|ms| ms.to_string())
+                .join(" ");
             println!(
-                "split {:.1} {} {} {} {} {} {} {} {} {} {}",
+                "split {:.1} {} {} {} {stages}",
                 take.len() as f64 / 16_000.0,
                 pending.stop.admitted.load(Ordering::Relaxed),
                 total.as_millis(),
                 out.tail.as_millis(),
-                s.decode.as_millis(),
-                s.wav_wait.as_millis(),
-                s.read.as_millis(),
-                s.hash.as_millis(),
-                s.gain.as_millis(),
-                s.turn.as_millis(),
-                s.repair.as_millis()
             );
         }
     }
