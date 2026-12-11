@@ -145,35 +145,63 @@ pub(super) fn layer(
     positions: &[f32],
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<f32>, Error> {
+    let mut x = Aligned::overwritten(input.data.len());
+    x.as_mut().copy_from_slice(&input.data);
+    Ok(layer_in_place(model, layer, x, input.valid_frames, positions, cancelled)?.into_vec())
+}
+
+/// All encoder layers in order. The hidden state stays in a recycled aligned
+/// buffer from one layer to the next instead of being copied out to a `Vec`
+/// and back in for every layer.
+pub(super) fn layers(
+    model: &Model,
+    input: &Encoded,
+    positions: &[f32],
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Vec<f32>, Error> {
+    let mut x = Aligned::overwritten(input.data.len());
+    x.as_mut().copy_from_slice(&input.data);
+    for layer in 0..24 {
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        x = layer_in_place(model, layer, x, input.valid_frames, positions, cancelled)?;
+    }
+    Ok(x.into_vec())
+}
+
+fn layer_in_place(
+    model: &Model,
+    layer: usize,
+    mut x: Aligned,
+    valid: usize,
+    positions: &[f32],
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Aligned, Error> {
     let team = Team {
         model,
         prefix: format!("encoder.layers.{layer}"),
         fast: ops::fast::FastOps::new().ok_or(Error::UnsupportedBackend)?,
     };
-    let mut x = Aligned::overwritten(input.data.len());
-    x.as_mut().copy_from_slice(&input.data);
     team.ffn_residual("feed_forward1", "norm_feed_forward1", x.as_mut())?;
     #[cfg(target_arch = "x86_64")]
     if team.prefix != "encoder.layers.17" {
-        team.attention_residual(x.as_mut(), input.valid_frames, positions, cancelled)?;
-        team.conv_residual(x.as_mut(), input.valid_frames)?;
+        team.attention_residual(x.as_mut(), valid, positions, cancelled)?;
+        team.conv_residual(x.as_mut(), valid)?;
         team.ffn_residual("feed_forward2", "norm_feed_forward2", x.as_mut())?;
-        return Ok(team.norm("norm_out", x.as_slice())?.into_vec());
+        return team.norm("norm_out", x.as_slice());
     }
     let y = team.attention(
         &team.norm("norm_self_att", x.as_slice())?,
-        input.valid_frames,
+        valid,
         positions,
         cancelled,
     )?;
     residual(x.as_mut(), y.as_slice(), 1.0)?;
-    let y = team.conv(
-        team.norm("norm_conv", x.as_slice())?.as_slice(),
-        input.valid_frames,
-    )?;
+    let y = team.conv(team.norm("norm_conv", x.as_slice())?.as_slice(), valid)?;
     residual(x.as_mut(), y.as_slice(), 1.0)?;
     team.ffn_residual("feed_forward2", "norm_feed_forward2", x.as_mut())?;
-    Ok(team.norm("norm_out", x.as_slice())?.into_vec())
+    team.norm("norm_out", x.as_slice())
 }
 
 /// Output columns per task for f32 GEMMs that stream large weight panels: two
