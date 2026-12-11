@@ -185,8 +185,9 @@ fn read_clip(path: PathBuf) -> Vec<u8> {
 }
 
 /// With the side-loaded model (see tests/golden.rs for the variables): a real
-/// take keeps stdout clean, and a cancel sent while the take's frontend,
-/// encoder or decoder runs is acknowledged within 100 ms, then the take ends `cancelled` and the worker stays usable.
+/// take keeps stdout clean; a cancel sent before or after the first token is
+/// acknowledged within 100 ms, a running take then ends `cancelled`, and the
+/// worker stays usable.
 #[test]
 #[ignore = "needs the side-loaded Nano model and FLEURS clips"]
 fn real_takes_keep_stdout_clean_and_cancel_acks_within_100ms() {
@@ -208,37 +209,56 @@ fn real_takes_keep_stdout_clean_and_cancel_acks_within_100ms() {
     );
     let pcm = read_clip(clips.join("ja_jp/17808260654685775088.f32le"));
     let samples = json!(pcm.len() / 4);
-    let id = w.send(
+    w.send(
         json!({"type": "transcribe", "language": "ja", "samples": samples}),
         &pcm,
     );
     assert_eq!(w.next_line(Duration::from_secs(30))["type"], "first_token");
     assert_eq!(w.next_line(Duration::from_secs(30))["type"], "result");
     let mut worst = Duration::ZERO;
-    for _ in 0..5 {
+    let mut drained = 0;
+    // Half the cancels land while the frontend or encoder runs, half after
+    // the first token, inside the decoder (or just after the result).
+    for round in 0..6 {
         let take = w.send(
             json!({"type": "transcribe", "language": "ja", "samples": samples}),
             &pcm,
         );
+        if round % 2 == 1 {
+            assert_eq!(w.next_line(Duration::from_secs(30))["type"], "first_token");
+        }
         let sent = Instant::now();
-        w.send(json!({"type": "cancel", "target_id": take}), &[]);
-        let ack = w.next_line(Duration::from_secs(5));
+        let cancel = w.send(json!({"type": "cancel", "target_id": take}), &[]);
+        let mut finished = false;
+        let ack = loop {
+            let line = w.next_line(Duration::from_secs(5));
+            if line["id"] == json!(cancel) {
+                break line;
+            }
+            assert_eq!(line["id"], json!(take));
+            finished |= line["type"] == "result";
+        };
         worst = worst.max(sent.elapsed());
-        assert_eq!(
-            (ack["type"].clone(), ack["draining"].clone()),
-            (json!("cancel_ack"), json!(true))
-        );
-        let end = w.next_line(Duration::from_secs(30));
-        assert_eq!(
-            (end["type"].clone(), end["id"].clone()),
-            (json!("cancelled"), json!(take))
-        );
+        assert_eq!(ack["type"], "cancel_ack");
+        if ack["draining"] == true {
+            let end = w.next_line(Duration::from_secs(30));
+            assert_eq!(
+                (end["type"].clone(), end["id"].clone()),
+                (json!("cancelled"), json!(take))
+            );
+            drained += 1;
+        } else {
+            assert!(
+                finished,
+                "a cancel that found nothing running must follow the result"
+            );
+        }
     }
+    assert!(drained >= 3, "too few cancels landed while the take ran");
     assert!(
         worst < Duration::from_millis(100),
         "cancel ack took {worst:?}"
     );
-    let _ = id;
     let again = w.send(
         json!({"type": "transcribe", "language": "ja", "samples": samples}),
         &pcm,

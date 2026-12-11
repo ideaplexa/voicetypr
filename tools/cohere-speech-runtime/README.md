@@ -33,8 +33,8 @@ the script) and verifies every changed upstream file against
 worker is built in the configuration the speed measurements used: the
 command-buffer extension build with runtime profiling off. Output is
 `dist/cohere-worker-aarch64-apple-darwin`, replaced only when its bytes change.
-Without the `metal` feature the crate builds a worker that reports no backend,
-which is what the protocol tests use off macOS.
+Without the `metal` feature the crate builds, on any Unix, a worker that
+reports no backend; the protocol tests can run there.
 
 ## Protocol (version 1)
 
@@ -63,8 +63,9 @@ skips C++ static destructors so no Metal teardown races it.
 `frontend_us`, `encode_us`, `decode_us`, `total_us`. Error codes:
 `unsupported_backend`, `load_failed`, `memory`, `model_loaded`,
 `model_not_loaded`, `busy`, `shutting_down`, `invalid_request`,
-`unsupported_language`, `invalid_audio`, `input_too_large`, `decode_failed`,
-`decode_limit`, `cancelled`.
+`unsupported_language`, `invalid_audio`, `input_too_large` (frontend
+refusal), `decode_failed`, `decode_limit`. A cancelled take ends with
+`cancelled`, not an error. A panic inside the runtime exits the worker (70).
 
 ## Tests
 

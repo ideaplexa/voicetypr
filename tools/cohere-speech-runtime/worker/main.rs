@@ -185,10 +185,9 @@ fn engine(shared: Arc<Shared>, work: Receiver<Work>) {
                         },
                     }),
                     Ok(Err(e)) => error(e.failure.code(), e.first_token),
-                    Err(_) => {
-                        runtime = None;
-                        error("decode_failed", true)
-                    }
+                    // The runtime's state is unknown after a panic: exit, so the
+                    // app sees a lost worker rather than a loaded one that fails.
+                    Err(_) => leave(EXIT_INTERNAL),
                 };
                 shared.finish(id, value, None);
             }
@@ -283,7 +282,6 @@ fn worker_id() -> String {
 
 fn main() {
     let mut output = protocol_stdout();
-    std::env::set_var("GGML_METAL_TENSOR_DISABLE", "1");
     let (out, lines) = mpsc::sync_channel::<Line>(OUTPUT_QUEUE);
     std::thread::spawn(move || {
         for line in lines {
@@ -319,7 +317,20 @@ fn main() {
     let mut input = BufReader::with_capacity(1 << 16, std::io::stdin().lock());
     loop {
         match protocol::read(&mut input, MAX_SAMPLES) {
-            Ok(None) => leave(0),
+            Ok(None) => {
+                // EOF: the app is gone. Exit after the lines already queued.
+                if shared
+                    .out
+                    .try_send(Line {
+                        bytes: Vec::new(),
+                        exit: Some(0),
+                    })
+                    .is_err()
+                {
+                    leave(0)
+                }
+                park();
+            }
             Ok(Some(request)) => {
                 let id = match &request {
                     Ok(r) => r.id,
@@ -339,7 +350,13 @@ fn main() {
                     state.high = id;
                 }
                 match request {
-                    Ok(request) => admit(&shared, &work, request),
+                    Ok(request) => {
+                        let shutdown = matches!(request.command, Command::Shutdown);
+                        admit(&shared, &work, request);
+                        if shutdown {
+                            park();
+                        }
+                    }
                     Err(Refused { id, code }) => shared.emit(Some(id), error(code, false), None),
                 }
             }

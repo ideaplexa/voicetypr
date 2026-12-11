@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
 #include <fstream>
 #include <memory>
 #include <utility>
@@ -103,6 +104,9 @@ struct PrefixScorer {
     State emitted;
     void load(const cohere::Session &s) {
         T = uint32_t(s.ctc_blank.size());
+        cohere::require(s.ctc_topv.size() == size_t(T) * 16 && s.ctc_topi.size() == size_t(T) * 16, VT_COHERE_STATE);
+        for (float v : s.ctc_topv) cohere::require(std::isfinite(v), VT_COHERE_COMPUTE);
+        for (float v : s.ctc_blank) cohere::require(std::isfinite(v), VT_COHERE_COMPUTE);
         blank.assign(s.ctc_blank.begin(), s.ctc_blank.end());
         ti.resize(size_t(T) * 16); tv.resize(size_t(T) * 16); floor_.resize(T);
         for (uint32_t t = 0; t < T; ++t) {
@@ -216,6 +220,9 @@ extern "C" int32_t vt_nano_open(const char *model_path, const char *head_weights
         cohere::require(model_path && out && spec && !*out);
         *spec = 0;
         ggml_log_set([](enum ggml_log_level, const char *, void *) {}, nullptr);
+        // The measured configuration: Metal tensor ops off, whatever the environment says.
+        setenv("GGML_METAL_TENSOR_DISABLE", "1", 1);
+        unsetenv("GGML_METAL_TENSOR_ENABLE");
         auto nano = std::make_unique<vt_nano>();
         nano->model = load_model(model_path);
         if (head_weights && head_bias) {
@@ -303,7 +310,11 @@ extern "C" int32_t vt_nano_transcribe(vt_nano *nano, const float *mel, size_t me
                 cohere::verify_positions(s.value, window, k, 1, raw, true);
                 ++stats->passes;
                 uint32_t a = 1;
-                while (a < k && raw[a - 1][0] == window[a]) ++a;
+                while (a < k && raw[a - 1][3] == 0 && raw[a - 1][0] == window[a]) ++a;
+                for (uint32_t j = 0; j < a; ++j)
+                    cohere::require(raw[j][3] == 0 && raw[j][0] >= 0 &&
+                                        uint32_t(raw[j][0]) < nano->model->c.vocab_size,
+                                    VT_COHERE_COMPUTE);
                 s.value.position += a;
                 for (uint32_t j = 0; j < a; ++j) {
                     ++stats->accepted;
