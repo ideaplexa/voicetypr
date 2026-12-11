@@ -221,9 +221,13 @@ pub(super) fn construct(
                         crate::whisper::eager_final::sink_factory(
                             app,
                             (setup.preview.eager_final, setup.preview.overlap_final),
-                            config,
+                            (&config.current_engine, &config.current_model),
+                            (&config.speech_language, config.language.requested()),
                             setup.generation,
                             setup.path,
+                            |spoken| {
+                                crate::commands::audio::compile_whisper_initial_prompt(app, spoken)
+                            },
                         )
                     })
                     .flatten();

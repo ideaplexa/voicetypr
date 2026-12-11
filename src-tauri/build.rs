@@ -22,6 +22,7 @@ fn main() {
             let output = Command::new("bash")
                 .arg("build.sh")
                 .arg("release")
+                .arg("--if-stale")
                 .current_dir(sidecar_dir)
                 .output();
 

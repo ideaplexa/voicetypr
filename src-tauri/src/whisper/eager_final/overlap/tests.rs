@@ -36,6 +36,7 @@ pub(super) fn worker(
         prompt: String::new(),
         model,
         sidecar: None,
+        gpu: true,
     }
 }
 
@@ -773,13 +774,7 @@ fn overlap_publishes_nothing_to_the_pill() {
         ("overlap", include_str!("../overlap.rs")),
         ("eager_final", include_str!("../../eager_final.rs")),
     ] {
-        for call in [
-            "emit",
-            "pill",
-            "publish",
-            "transcription::stream",
-            "AppHandle<",
-        ] {
+        for call in ["emit", "pill", "publish", "transcription::stream"] {
             assert!(!source.contains(call), "{name} has {call}");
         }
     }

@@ -4,7 +4,6 @@ use crate::audio::{
     stream_tap::{StreamTapSink, StreamTapSinkFactory},
     vad_shadow,
 };
-use crate::commands::audio::{compile_whisper_initial_prompt, RecordingConfig};
 use crate::recording::{queue::with_record, take};
 use crate::transcription::{
     engine_priority::{EngineUse, ENGINE},
@@ -23,7 +22,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_store::StoreExt;
 use tokio::sync::{oneshot, Mutex as AsyncMutex, RwLock as AsyncRwLock};
 
@@ -96,7 +95,7 @@ struct SidecarKey {
 }
 
 impl SidecarKey {
-    fn new(app: &AppHandle, model: &str, language: Option<String>) -> Self {
+    fn new<R: Runtime>(app: &AppHandle<R>, model: &str, language: Option<String>) -> Self {
         let vocabulary = vocabulary(app, model, language.as_deref());
         Self {
             model: model.to_owned(),
@@ -106,8 +105,8 @@ impl SidecarKey {
     }
 }
 
-fn vocabulary(
-    app: &AppHandle,
+fn vocabulary<R: Runtime>(
+    app: &AppHandle<R>,
     model: &str,
     language: Option<&str>,
 ) -> Vec<crate::parakeet::messages::ParakeetVocabularyTerm> {
@@ -204,22 +203,19 @@ fn language(lang: Option<&str>) -> &'static str {
     super::languages::validate_language(lang.filter(|lang| *lang != "auto"))
 }
 
-pub(crate) fn sink_factory(
-    app: &AppHandle,
+pub(crate) fn sink_factory<R: Runtime>(
+    app: &AppHandle<R>,
     (eager, overlap): (bool, bool),
-    config: &RecordingConfig,
+    (engine, model): (&str, &str),
+    (speech_language, requested): (&str, &str),
     generation: u64,
     raw: &Path,
+    compile_prompt: impl FnOnce(Option<&str>) -> Option<String>,
 ) -> Option<StreamTapSinkFactory> {
-    let mode = mode(
-        eager,
-        overlap,
-        &config.current_engine,
-        &config.current_model,
-    )?;
+    let mode = mode(eager, overlap, engine, model)?;
     let model_name = match mode {
         Mode::Eager => TURBO.to_owned(),
-        Mode::Overlap => config.current_model.clone(),
+        Mode::Overlap => model.to_owned(),
     };
     if !crate::recording::queue::desktop_dictation(generation)
         || with_record(generation, |r| {
@@ -235,11 +231,10 @@ pub(crate) fn sink_factory(
     }
     let app = app.clone();
     let raw = raw.to_owned();
-    let spoken = Some(config.speech_language.trim()).filter(|s| !s.is_empty());
+    let spoken = Some(speech_language.trim()).filter(|s| !s.is_empty());
     let language = language(spoken);
-    let sidecar = (mode == Mode::Overlap && config.current_engine == PARAKEET).then(|| {
-        let spoken = (!config.speech_language.is_empty()).then(|| {
-            let requested = config.language.requested();
+    let sidecar = (mode == Mode::Overlap && engine == PARAKEET).then(|| {
+        let spoken = (!speech_language.is_empty()).then(|| {
             crate::commands::speech_language::resolve_for_source(
                 &app,
                 PARAKEET,
@@ -254,7 +249,7 @@ pub(crate) fn sink_factory(
     });
     let prompt = match sidecar {
         Some(_) => String::new(),
-        None => compile_whisper_initial_prompt(&app, spoken).unwrap_or_default(),
+        None => compile_prompt(spoken).unwrap_or_default(),
     };
     if prompt.contains('\0') {
         return None;
@@ -270,7 +265,7 @@ pub(crate) fn sink_factory(
 
 /// One plain sidecar transcribe, sent only when the sidecar is idle and holds
 /// the model, so it never queues, spawns a child or loads a model.
-fn sidecar_decode(app: &AppHandle, key: &SidecarKey) -> overlap::SidecarDecode {
+fn sidecar_decode<R: Runtime>(app: &AppHandle<R>, key: &SidecarKey) -> overlap::SidecarDecode {
     let app = app.clone();
     let key = key.clone();
     let vocabulary = vocabulary(&app, &key.model, key.language.as_deref());
@@ -295,8 +290,8 @@ fn supported_capture(rate: u32, channels: u16) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn attach(
-    app: &AppHandle,
+fn attach<R: Runtime>(
+    app: &AppHandle<R>,
     generation: u64,
     raw: &Path,
     rate: u32,
@@ -313,29 +308,15 @@ fn attach(
         });
         return None;
     }
-    let (model, path, speed, decode) = match sidecar {
-        Some(key) => (
-            Weak::new(),
-            PathBuf::new(),
-            false,
-            Some(sidecar_decode(app, key)),
-        ),
-        None => {
-            let path = app
-                .state::<AsyncRwLock<WhisperManager>>()
-                .try_read()
-                .ok()?
-                .get_model_path(model_name)?;
-            let speed = crate::commands::settings::read_whisper_speed_mode(app);
-            let cache = app.state::<AsyncMutex<TranscriberCache>>();
-            let model = cache.try_lock().ok()?.get_loaded(&path, speed)?;
-            if model.backend() != "metal" {
-                return None;
-            }
-            (Arc::downgrade(&model), path, speed, None)
-        }
+    let key = |model, speed| Key {
+        mode,
+        model,
+        speed,
+        language,
+        prompt: prompt.to_owned(),
+        sidecar: sidecar.cloned(),
     };
-    let worker = Worker {
+    let worker = |model, decode| Worker {
         mode,
         cancellation: app.state::<AppState>().cancellation_for(generation),
         generation,
@@ -345,16 +326,41 @@ fn attach(
         prompt: prompt.to_owned(),
         model,
         sidecar: decode,
+        gpu: true,
     };
+    if let Some(sidecar) = sidecar {
+        let decode = sidecar_decode(app, sidecar);
+        return start(
+            generation,
+            worker(Weak::new(), Some(decode)),
+            key(PathBuf::new(), false),
+        );
+    }
+    let path = app
+        .state::<AsyncRwLock<WhisperManager>>()
+        .try_read()
+        .ok()?
+        .get_model_path(model_name)?;
+    let speed = crate::commands::settings::read_whisper_speed_mode(app);
+    let cache = app.state::<AsyncMutex<TranscriberCache>>();
+    let model = cache.try_lock().ok()?.get_loaded(&path, speed)?;
+    start_on_metal(
+        generation,
+        worker(Arc::downgrade(&model), None),
+        &model,
+        key(path, speed),
+    )
+}
+
+fn start_on_metal(generation: u64, worker: Worker, model: &Transcriber, key: Key) -> Option<Sink> {
+    if model.backend() != "metal" {
+        return None;
+    }
+    start(generation, worker, key)
+}
+
+fn start(generation: u64, worker: Worker, key: Key) -> Option<Sink> {
     let (sink, pending) = worker.start()?;
-    let key = Key {
-        mode,
-        model: path,
-        speed,
-        language,
-        prompt: prompt.to_owned(),
-        sidecar: sidecar.cloned(),
-    };
     with_record(generation, |r| {
         let t = r.eager_final.as_mut()?;
         t.key = Some(key);
@@ -426,6 +432,7 @@ struct Worker {
     prompt: String,
     model: Weak<Transcriber>,
     sidecar: Option<overlap::SidecarDecode>,
+    gpu: bool,
 }
 
 impl Worker {
@@ -556,7 +563,7 @@ impl Worker {
             &mut source,
             &cancelled,
             &prompt,
-            true,
+            self.gpu,
         );
         let mut pieces = native::segments(&state, false);
         if turn.is_none() {
@@ -594,7 +601,7 @@ impl Worker {
             &mut pieces,
             &cancelled,
             &prompt,
-            true,
+            self.gpu,
         )
         .map_err(|_| Reason::Native)?;
         if pieces.is_empty() || cancelled() {
@@ -835,10 +842,11 @@ async fn settle(
         return Err(Reason::Cancelled);
     }
     if pending.stop.admitted.load(Ordering::Relaxed) == 0 {
-        return match pending.result.as_mut().map(oneshot::Receiver::try_recv) {
-            Some(Ok(Err(reason))) => Err(reason),
-            _ => Err(Reason::NoEarly),
-        };
+        let reported = pending.result.as_mut().and_then(|r| r.try_recv().ok());
+        return Err(match reported {
+            Some(Err(reason)) => reason,
+            _ => Reason::Short,
+        });
     }
     let result = wait_with_budget(pending, budget).await;
     if cancelled() {
@@ -848,8 +856,8 @@ async fn settle(
     }
 }
 
-pub(crate) async fn finish(
-    app: &AppHandle,
+pub(crate) async fn finish<R: Runtime>(
+    app: &AppHandle<R>,
     request: &TranscriptionRequest,
     active: &ActiveEngineSelection,
     job: &TranscriptionJob,
