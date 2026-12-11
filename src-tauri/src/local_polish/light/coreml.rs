@@ -3,7 +3,7 @@
 //! request and drops it after the idle period this side names.
 use super::{artifact, text, tokens, Reason};
 use crate::parakeet::ParakeetManager;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::{AppHandle, Manager};
@@ -13,7 +13,6 @@ use tokenizers::Tokenizer;
 struct Shared {
     app: OnceLock<AppHandle>,
     tokenizer: Mutex<Option<Arc<Tokenizer>>>,
-    verified: AtomicBool,
     failed: OnceLock<Reason>,
     closed: AtomicBool,
     uses: AtomicU64,
@@ -30,6 +29,17 @@ impl Shared {
 #[derive(Default)]
 pub(super) struct Engine(Arc<Shared>);
 
+/// Set when the take stops waiting: its future was dropped on a timeout or
+/// cancel before the reply came.
+#[derive(Default)]
+struct GaveUp(Arc<AtomicBool>);
+
+impl Drop for GaveUp {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 impl Engine {
     pub(super) fn new() -> Self {
         Self::default()
@@ -41,8 +51,9 @@ impl Engine {
     }
 
     /// Runs detached, so a cold load outlives the take that started it and a
-    /// late reply never retires the sidecar. The files are hashed once per
-    /// process; a load failure stays for the process.
+    /// late reply never retires the sidecar; a request still waiting for the
+    /// sidecar when the take gives up is dropped there. The install is checked
+    /// before a cold load; a load failure stays for the process.
     pub(super) async fn tag(
         &self,
         directory: &Path,
@@ -64,12 +75,19 @@ impl Engine {
         let input = input.to_owned();
         let group = group.to_owned();
         let protected = protected.to_vec();
+        let gave_up = GaveUp::default();
+        let abandoned = gave_up.0.clone();
         let task = tokio::spawn(async move {
-            let result = run(&shared, &app, &directory, &input, &group, &protected).await;
+            let result = run(
+                &shared, &app, &directory, &input, &group, &protected, &abandoned,
+            )
+            .await;
             expire_when_idle(shared);
             result
         });
-        task.await.unwrap_or(Err(Reason::Crash))
+        let result = task.await.unwrap_or(Err(Reason::Crash));
+        drop(gave_up);
+        result
     }
 
     pub(super) async fn shutdown(&self) {
@@ -85,17 +103,11 @@ async fn run(
     input: &str,
     group: &str,
     protected: &[String],
+    abandoned: &AtomicBool,
 ) -> Result<String, Reason> {
     let thresholds = artifact::thresholds().ok_or(Reason::Corrupt)?;
     if !tokio::fs::try_exists(directory).await.unwrap_or(false) {
         return Err(Reason::Missing);
-    }
-    if !shared.verified.load(Ordering::SeqCst) {
-        let manifest = artifact::manifest();
-        if !crate::parakeet::download::verify_installed(directory, &manifest, None).await {
-            return Err(Reason::Corrupt);
-        }
-        shared.verified.store(true, Ordering::SeqCst);
     }
     let words = text::split_words(input);
     if words.is_empty() {
@@ -108,7 +120,7 @@ async fn run(
             protected,
         ));
     }
-    let tokenizer = tokenizer(shared, directory.join(artifact::TOKENIZER)).await?;
+    let tokenizer = tokenizer(shared, directory).await?;
     let encoded = {
         let (input, words) = (input.to_owned(), words.clone());
         tokio::task::spawn_blocking(move || tokens::encode(&tokenizer, &input, &words))
@@ -125,6 +137,7 @@ async fn run(
             directory.join(artifact::WEIGHTS),
             encoded.ids.clone(),
             super::super::IDLE_TIMEOUT.as_secs(),
+            abandoned,
         )
         .await;
     let (punct, case) = match reply {
@@ -144,15 +157,23 @@ async fn run(
     ))
 }
 
-async fn tokenizer(shared: &Shared, path: PathBuf) -> Result<Arc<Tokenizer>, Reason> {
+/// The tokenizer; a cold load first checks the install.
+async fn tokenizer(shared: &Shared, directory: &Path) -> Result<Arc<Tokenizer>, Reason> {
     if let Some(tokenizer) = shared.slot().clone() {
         return Ok(tokenizer);
     }
-    let loaded = tokio::task::spawn_blocking(move || Tokenizer::from_file(path))
-        .await
-        .map_err(|_| Reason::Crash)?
-        .map(Arc::new)
-        .map_err(|_| *shared.failed.get_or_init(|| Reason::Corrupt))?;
+    let directory = directory.to_owned();
+    let loaded = tokio::task::spawn_blocking(move || {
+        artifact::installed(&directory)
+            .then(|| Tokenizer::from_file(directory.join(artifact::TOKENIZER)).ok())
+    })
+    .await
+    .map_err(|_| Reason::Crash)?;
+    let loaded = match loaded {
+        None => return Err(Reason::Corrupt),
+        Some(None) => return Err(*shared.failed.get_or_init(|| Reason::Corrupt)),
+        Some(Some(tokenizer)) => Arc::new(tokenizer),
+    };
     Ok(shared.slot().get_or_insert(loaded).clone())
 }
 

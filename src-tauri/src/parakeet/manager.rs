@@ -1194,8 +1194,9 @@ impl ParakeetManager {
     }
 
     /// Local Light's tagger probabilities as `(punct, case)`, row-major per
-    /// token. Starts the sidecar whatever the selected engine, and never
-    /// raises the Parakeet unavailable notice.
+    /// token. Starts the sidecar whatever the selected engine, never raises
+    /// the Parakeet unavailable notice, and skips a request whose take gave up
+    /// while it waited for the sidecar.
     #[cfg(target_os = "macos")]
     pub async fn light_probs(
         &self,
@@ -1203,6 +1204,7 @@ impl ParakeetManager {
         model_path: PathBuf,
         input_ids: Vec<u32>,
         idle_seconds: u64,
+        abandoned: &AtomicBool,
     ) -> Result<(Vec<f32>, Vec<f32>), ParakeetError> {
         use base64::{engine::general_purpose, Engine as _};
         let tokens = input_ids.len();
@@ -1220,7 +1222,11 @@ impl ParakeetManager {
                 .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
                 .collect())
         };
-        match self.client.send(app, &command).await? {
+        match self
+            .client
+            .send_unless_abandoned(app, &command, abandoned)
+            .await?
+        {
             ParakeetResponse::LightProbs {
                 tokens: replied,
                 punct_b64,

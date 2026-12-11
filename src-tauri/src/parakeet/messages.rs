@@ -472,6 +472,36 @@ mod tests {
     }
 
     #[test]
+    fn light_tag_matches_the_sidecar_wire_shape() {
+        let command = ParakeetCommand::LightTag {
+            model_path: "/models/tagger.mlmodelc".into(),
+            input_ids: vec![2, 1000, 1],
+            idle_seconds: 120,
+        };
+        assert_eq!(
+            serde_json::to_value(command).unwrap(),
+            serde_json::json!({
+                "type": "light_tag",
+                "model_path": "/models/tagger.mlmodelc",
+                "input_ids": [2, 1000, 1],
+                "idle_seconds": 120
+            })
+        );
+        let response: ParakeetResponse = serde_json::from_value(serde_json::json!({
+            "type": "light_probs",
+            "tokens": 3,
+            "punct_b64": "AAA=",
+            "case_b64": "AAAA"
+        }))
+        .unwrap();
+        assert!(matches!(
+            response,
+            ParakeetResponse::LightProbs { tokens: 3, ref punct_b64, ref case_b64 }
+                if punct_b64 == "AAA=" && case_b64 == "AAAA"
+        ));
+    }
+
+    #[test]
     fn status_response_defaults_custom_vocabulary_flags() {
         let response: ParakeetResponse = serde_json::from_value(serde_json::json!({
             "type": "status",

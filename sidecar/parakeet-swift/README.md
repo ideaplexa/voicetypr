@@ -61,6 +61,10 @@ The sidecar communicates via JSON messages on stdin/stdout:
 
 // Shutdown sidecar
 {"type": "shutdown"}
+
+// Local Light: per-token tagger probabilities from a compiled Core ML model,
+// loaded on first use and dropped after idle_seconds
+{"type": "light_tag", "model_path": "/path/to/tagger.mlmodelc", "input_ids": [2, 1000, 1], "idle_seconds": 120}
 ```
 
 #### Responses (Swift → Rust)
@@ -77,6 +81,10 @@ The sidecar communicates via JSON messages on stdin/stdout:
   "language": "en",
   "duration": 5.2
 }
+
+// Local Light response: row-major [tokens, 7] punctuation and [tokens, 4]
+// case probabilities, little-endian f32, base64
+{"type": "light_probs", "tokens": 3, "punct_b64": "...", "case_b64": "..."}
 
 // Error response
 {

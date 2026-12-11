@@ -32,7 +32,7 @@ pub(crate) const MODEL: &str = "mmbert-small-tagger-f21df249";
     allow(dead_code)
 )]
 mod artifact {
-    use crate::parakeet::download::{Manifest, ModelFile};
+    use crate::parakeet::download::ModelFile;
     use sha2::{Digest, Sha256};
     use std::sync::LazyLock;
 
@@ -122,13 +122,11 @@ mod artifact {
     pub(super) const THRESHOLDS_SHA256: &str =
         "d3465b0f8661377f3a6eb376fac6fd9e43dc93212ba1fd157f8acef9653ede78";
 
-    pub(super) fn manifest() -> Manifest<'static> {
-        Manifest {
-            model: super::MODEL,
-            label: "Local Light",
-            revision: REVISION,
-            files: &FILES,
-        }
+    /// Installed as pinned: the marker names this revision and every file has
+    /// its pinned size. The full hash ran when the marker was written, so a
+    /// process checks only this, as Parakeet's models do.
+    pub(super) fn installed(directory: &std::path::Path) -> bool {
+        crate::parakeet::download::is_downloaded(directory, REVISION, &FILES)
     }
 
     static PARSED: LazyLock<Option<super::text::Thresholds>> = LazyLock::new(|| {
@@ -252,7 +250,6 @@ mod engine {
     struct Shared {
         slot: Mutex<Option<Tagger>>,
         ready: AtomicBool,
-        verified: AtomicBool,
         failed: OnceLock<Reason>,
         closed: AtomicBool,
         uses: AtomicU64,
@@ -334,8 +331,8 @@ mod engine {
         }
 
         /// Runs detached, so a cold load outlives the take that started it.
-        /// The runtime is checked before the model; the files are hashed once
-        /// per process; a runtime or load failure stays for the process.
+        /// The runtime is checked before the model, and the install before a
+        /// cold load; a runtime or load failure stays for the process.
         pub(super) async fn tag(
             &self,
             directory: &Path,
@@ -365,14 +362,8 @@ mod engine {
                     if !tokio::fs::try_exists(&directory).await.unwrap_or(false) {
                         return Err(Reason::Missing);
                     }
-                    if !shared.verified.load(Ordering::SeqCst) {
-                        let manifest = artifact::manifest();
-                        if !crate::parakeet::download::verify_installed(&directory, &manifest, None)
-                            .await
-                        {
-                            return Err(Reason::Corrupt);
-                        }
-                        shared.verified.store(true, Ordering::SeqCst);
+                    if !artifact::installed(&directory) {
+                        return Err(Reason::Corrupt);
                     }
                 }
                 let worker = shared.clone();

@@ -55,7 +55,9 @@ enum LightTagger {
                 try await load(path)
             }
             guard let model else { throw Failure.load }
-            let (punct, casing) = try predict(model, ids: ids)
+            let (punct, casing) = try await withLibraryStdoutRedirected {
+                try predict(model, ids: ids)
+            }
             ParakeetSidecar.sendResponse(
                 ProbsResponse(tokens: ids.count, punctB64: base64(punct), caseB64: base64(casing)),
                 encoder: encoder
