@@ -187,6 +187,26 @@ pub(crate) fn ensure_cloud_task_supported(
     Ok(())
 }
 
+/// What a Parakeet final sends the sidecar besides the audio.
+pub(crate) fn parakeet_options<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    model_name: &str,
+    request: &TranscriptionRequest,
+    translate: bool,
+    cancel_flag: Option<Arc<AtomicBool>>,
+) -> ParakeetTranscriptionOptions {
+    ParakeetTranscriptionOptions {
+        language: request.spoken_language.clone(),
+        translate,
+        custom_vocabulary: crate::writing::load_parakeet_vocabulary(
+            app,
+            model_name,
+            request.spoken_language.as_deref(),
+        ),
+        cancel_flag,
+    }
+}
+
 async fn route_once(
     app: &AppHandle,
     active: &ActiveEngineSelection,
@@ -280,23 +300,12 @@ async fn route_once(
                 return Err(cancelled(source));
             }
 
-            let custom_vocabulary = crate::writing::load_parakeet_vocabulary(
-                app,
-                model_name,
-                request.spoken_language.as_deref(),
-            );
-
             match manager
                 .transcribe_with_custom_vocabulary(
                     app,
                     model_name,
                     input_path.to_path_buf(),
-                    ParakeetTranscriptionOptions {
-                        language: request.spoken_language.clone(),
-                        translate,
-                        custom_vocabulary,
-                        cancel_flag: Some(cancel),
-                    },
+                    parakeet_options(app, model_name, request, translate, Some(cancel)),
                 )
                 .await
             {
