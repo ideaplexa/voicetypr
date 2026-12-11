@@ -41,7 +41,9 @@ for test in \
   eager_off_cpu_backend_keeps_stock_final_on_cpu_fixture \
   eager_cancel_after_committed_window_delivers_nothing_on_cpu_fixture \
   eager_tap_overflow_reports_tap_gap_on_cpu_fixture \
-  eager_quit_closes_admission_and_delivers_nothing_on_cpu_fixture; do
+  eager_quit_closes_admission_and_delivers_nothing_on_cpu_fixture \
+  eager_admits_only_past_window_and_lookahead_on_cpu_fixture \
+  eager_and_preview_take_turns_on_the_model_on_cpu_fixture; do
   if ! result=$("$test_bin" "$test" --ignored --color never); then
     printf '%s\n' "$result" | tail -n 40 >&2
     echo "::error::Whisper CPU fixture test failed: $test" >&2

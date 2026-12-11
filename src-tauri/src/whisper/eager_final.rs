@@ -66,6 +66,18 @@ struct Output {
     pieces: Vec<native::Segment>,
     samples: usize,
     tail: Duration,
+    split: Split,
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+struct Split {
+    decode: Duration,
+    wav_wait: Duration,
+    read: Duration,
+    hash: Duration,
+    gain: Duration,
+    turn: Duration,
+    repair: Duration,
 }
 
 struct Pending {
@@ -84,6 +96,7 @@ pub(crate) struct Take {
     pending: Option<Pending>,
     released: Option<Instant>,
     tail: Duration,
+    split: Split,
     windows: u32,
     reason: Reason,
     attempted: bool,
@@ -96,6 +109,7 @@ impl Default for Take {
             pending: None,
             released: None,
             tail: Duration::ZERO,
+            split: Split::default(),
             windows: 0,
             reason: Reason::NoModel,
             attempted: false,
@@ -413,22 +427,33 @@ impl Worker {
             return Err(Reason::Cancelled);
         }
         let tail = terminal.ok_or(Reason::Native)?;
+        let mut split = Split {
+            decode: tail.elapsed(),
+            ..Split::default()
+        };
+        let mut mark = Instant::now();
+        let mut lap = || std::mem::replace(&mut mark, Instant::now()).elapsed();
         while !signals.wav_ready.load(Ordering::Acquire) {
             if cancelled() {
                 return Err(Reason::Cancelled);
             }
             std::thread::sleep(TICK);
         }
+        split.wav_wait = lap();
         let mut wav = read_pre_gain_pcm(&self.raw).map_err(|_| Reason::Mismatch)?;
+        split.read = lap();
         if !pcm.matches(&wav) {
             return Err(Reason::Mismatch);
         }
+        split.hash = lap();
         let gain = whisper_gain(&wav);
         for sample in &mut wav {
             *sample = (*sample * gain).clamp(-1.0, 1.0);
         }
+        split.gain = lap();
         let _turn = engine_turn(&cancelled)?;
         let _model = model.eager_model.eager();
+        split.turn = lap();
         native::repair(
             ctx,
             parameters,
@@ -439,6 +464,7 @@ impl Worker {
             self.gpu,
         )
         .map_err(|_| Reason::Native)?;
+        split.repair = lap();
         if pieces.is_empty() || cancelled() {
             return Err(Reason::Native);
         }
@@ -446,6 +472,7 @@ impl Worker {
             pieces,
             samples: pcm.total,
             tail: tail.elapsed(),
+            split,
         })
     }
 }
@@ -727,6 +754,7 @@ pub(crate) async fn finish<R: Runtime>(
                 Ok(o) => {
                     t.reason = Reason::None;
                     t.tail = o.tail;
+                    t.split = o.split;
                 }
                 Err(e) => t.reason = *e,
             }
@@ -779,10 +807,20 @@ pub(crate) fn pasted(generation: u64) {
             t.tail.as_millis(),
             released.elapsed().as_millis(),
             t.reason as u8,
+            t.split,
         ))
     })
     .flatten();
-    if let Some((route, windows, tail, paste, reason)) = metrics {
-        log::info!("eager_final route={route} windows_committed={windows} tail_ms={tail} release_to_paste_ms={paste} fallback_reason={reason}");
+    if let Some((route, windows, tail, paste, reason, s)) = metrics {
+        log::info!(
+            "eager_final route={route} windows_committed={windows} tail_ms={tail} release_to_paste_ms={paste} fallback_reason={reason} decode_ms={} wav_wait_ms={} read_ms={} hash_ms={} gain_ms={} turn_ms={} repair_ms={}",
+            s.decode.as_millis(),
+            s.wav_wait.as_millis(),
+            s.read.as_millis(),
+            s.hash.as_millis(),
+            s.gain.as_millis(),
+            s.turn.as_millis(),
+            s.repair.as_millis()
+        );
     }
 }
