@@ -308,14 +308,40 @@ pub(crate) fn gemm_u8(
     row_bias: &[i32],
     c: &mut [i32],
 ) -> Result<(), Error> {
+    let (n, _) = panel.shape();
+    if c.len() != area(m, n)? {
+        return Err(Error::Shape);
+    }
+    gemm_u8_cols(a, m, panel, 0..n, row_bias, c, n)
+}
+
+/// [`gemm_u8`] for output columns `cols` only (starting on a [`u8_block`] boundary),
+/// writing rows of `c` that start `ldc` apart.
+pub(crate) fn gemm_u8_cols(
+    a: &[u8],
+    m: usize,
+    panel: &PanelU8,
+    cols: std::ops::Range<usize>,
+    row_bias: &[i32],
+    c: &mut [i32],
+    ldc: usize,
+) -> Result<(), Error> {
     let (n, k) = panel.shape();
-    if m == 0 || a.len() != area(m, k)? || row_bias.len() != m || c.len() != area(m, n)? {
+    let block = u8_block();
+    if m == 0
+        || a.len() != area(m, k)?
+        || row_bias.len() != m
+        || cols.start >= cols.end
+        || cols.end > n
+        || !cols.start.is_multiple_of(block)
+        || ldc < cols.len()
+        || c.len() < area(m - 1, ldc)? + cols.len()
+    {
         return Err(Error::Shape);
     }
     thread_local! {
         static LHS: RefCell<(Vec<u8>, Vec<i32>)> = const { RefCell::new((Vec::new(), Vec::new())) };
     }
-    let block = u8_block();
     let stride = area(block, k.next_multiple_of(4))?;
     let blocks = m.div_ceil(block);
     LHS.with(|scratch| {
@@ -340,14 +366,14 @@ pub(crate) fn gemm_u8(
         let args = U8Args {
             flags: 0,
             m,
-            n,
+            n: cols.len(),
             k,
             lhs: lhs.as_ptr(),
             lhs_stride: stride,
-            rhs: panel.data.as_ptr(),
+            rhs: panel.data[cols.start / block * stride..].as_ptr(),
             rhs_stride: stride,
             dst: c.as_mut_ptr(),
-            dst_stride: n * std::mem::size_of::<i32>(),
+            dst_stride: ldc * std::mem::size_of::<i32>(),
             acc: std::ptr::null_mut(),
             acc_bias_m: bias.as_ptr(),
             acc_bias_n: panel.zero_bias.as_ptr(),
@@ -388,6 +414,15 @@ mod tests {
             let panel = pack_u8(&w, n, k).unwrap();
             let mut c = vec![0; m * n];
             gemm_u8(&a, m, &panel, &bias, &mut c).unwrap();
+            let block = u8_block();
+            if n > block {
+                let mut split = vec![0; m * n];
+                for start in (0..n).step_by(block) {
+                    let cols = start..(start + block).min(n);
+                    gemm_u8_cols(&a, m, &panel, cols, &bias, &mut split[start..], n).unwrap();
+                }
+                assert_eq!(split, c, "column blocks m={m} n={n} k={k}");
+            }
             for i in 0..m {
                 for j in 0..n {
                     let dot: i32 = (0..k)

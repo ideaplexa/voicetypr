@@ -513,6 +513,68 @@ mod tests {
 
     #[cfg(kleidiai_sme)]
     #[test]
+    fn sme_u8_column_slices_match_per_tile_bits() {
+        use crate::kernels::matmul::affine::{linear_affine_sme_chunks, quantize_shared_chunks};
+        if !crate::kernels::matmul::sme::available() {
+            return;
+        }
+        for (rows, n, k, threads) in [(7, 37, 64, 3), (40, 300, 1024, 4), (13, 64, 256, 2)] {
+            let values: Vec<u8> = (0..n * k).map(|i| (i * 7919 % 251) as u8).collect();
+            let input: Vec<f32> = (0..rows * k)
+                .map(|i| ((i * 104_729 % 1_009) as f32 - 500.0) * 0.013)
+                .collect();
+            let zero_points: Vec<u8> = (0..n).map(|i| (i * 47) as u8).collect();
+            let scales: Vec<f32> = (0..n).map(|i| 0.017 + i as f32 * 0.0007).collect();
+            let bias: Vec<f32> = (0..n).map(|i| 0.084 - i as f32 * 0.007).collect();
+            let backend = Backend::NeonDotprod;
+            if !backend.is_supported() {
+                return;
+            }
+            let chunks =
+                quantize_shared_chunks(&input, rows, k, TILE_M, backend, 255, true).unwrap();
+            let neon = AffineWeights::pack_for_backend(
+                &values,
+                &scales,
+                &zero_points,
+                k,
+                128,
+                true,
+                backend,
+            )
+            .unwrap();
+            let mut expected = vec![0.0f32; rows * n];
+            for (a, out) in chunks.iter().zip(expected.chunks_mut(TILE_M * n)) {
+                linear_affine_widened(a, &neon, 0..out.len() / n, Some(&bias), out, backend)
+                    .unwrap();
+            }
+            let mut sme = AffineWeights::pack_for_backend(
+                &values,
+                &scales,
+                &zero_points,
+                k,
+                128,
+                true,
+                backend,
+            )
+            .unwrap();
+            sme.use_sme_u8(&values).unwrap();
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            let mut got = vec![0.0f32; rows * n];
+            pool.install(|| linear_affine_sme_chunks(&chunks, &sme, Some(&bias), &mut got))
+                .unwrap();
+            assert_eq!(
+                got.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                expected.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                "{rows}x{n}x{k} threads={threads}"
+            );
+        }
+    }
+
+    #[cfg(kleidiai_sme)]
+    #[test]
     #[ignore = "native microbenchmark; QEMU timings are not evidence"]
     fn arm_sme_microbench() {
         use crate::kernels::matmul::sme;

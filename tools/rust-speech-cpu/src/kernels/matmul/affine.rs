@@ -155,6 +155,11 @@ impl AffineWeights {
         })
     }
 
+    #[cfg(kleidiai_sme)]
+    pub(crate) fn uses_sme(&self) -> bool {
+        self.sme.is_some()
+    }
+
     /// Moves these weights to the SME2 u8 kernel; `values` are the codes they were packed from.
     #[cfg(kleidiai_sme)]
     #[cfg_attr(not(feature = "arm-bench"), allow(dead_code))]
@@ -778,6 +783,61 @@ fn affine_value(
     Ok(value)
 }
 
+#[cfg(kleidiai_sme)]
+impl AffineActivations {
+    fn append_sme_row(&self, row: usize, midpoint: u8, codes: &mut Vec<u8>, bias: &mut Vec<i32>) {
+        let groups = self.k / 4;
+        for g in 0..groups {
+            codes.extend_from_slice(
+                &self.pairs[panel_pair(row, g, self.rows, groups)].to_le_bytes(),
+            );
+        }
+        bias.push(-i32::from(midpoint) * self.sums[row]);
+    }
+}
+
+/// Output columns `cols` of activation row `row` from its exact raw dots, through the same
+/// epilogue as the NEON tiles. `cols.start` is a multiple of `TILE_N`.
+#[cfg(kleidiai_sme)]
+fn sme_epilogue_row(
+    a: &AffineActivations,
+    row: usize,
+    w: &AffineWeights,
+    cols: std::ops::Range<usize>,
+    dots: &[i32],
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+) -> Result<(), Error> {
+    let za = a.zero_points[row];
+    let affine = w.k as i32 * za - a.sums[row];
+    let full = cols.start + (cols.len() / TILE_N) * TILE_N;
+    for ni in (cols.start..full).step_by(TILE_N) {
+        let tile = ni..ni + TILE_N;
+        let local = ni - cols.start..ni - cols.start + TILE_N;
+        let finite = unsafe {
+            arm::epilogue(
+                dots[local.clone()].try_into().unwrap(),
+                false,
+                za,
+                affine,
+                a.scales[row],
+                &w.zero_points[tile.clone()],
+                &w.sums[tile.clone()],
+                &w.scales[tile.clone()],
+                bias.map(|b| &b[tile]),
+                &mut out[local],
+            )
+        };
+        if !finite {
+            return Err(Error::NonFinite);
+        }
+    }
+    for col in full..cols.end {
+        out[col - cols.start] = affine_value(a, w, row, col, dots[col - cols.start], bias)?;
+    }
+    Ok(())
+}
+
 /// The SME2 path: exact `Σ a·(w − midpoint)` from the u8 kernel, then the same epilogue.
 #[cfg(kleidiai_sme)]
 fn linear_affine_sme(
@@ -797,7 +857,6 @@ fn linear_affine_sme(
     if m == 0 {
         return Ok(());
     }
-    let groups = k / 4;
     SCRATCH.with(|scratch| {
         let (codes, row_bias, dots) = &mut *scratch.borrow_mut();
         codes.clear();
@@ -809,45 +868,88 @@ fn linear_affine_sme(
         dots.try_reserve(area(m, n)?)
             .map_err(|_| Error::Allocation)?;
         for row in rows.clone() {
-            for g in 0..groups {
-                codes.extend_from_slice(&a.pairs[panel_pair(row, g, a.rows, groups)].to_le_bytes());
-            }
-            row_bias.push(-i32::from(w.midpoint) * a.sums[row]);
+            a.append_sme_row(row, w.midpoint, codes, row_bias);
         }
         dots.resize(m * n, 0);
         super::sme::gemm_u8(codes, m, panel, row_bias, dots)?;
-        let full = n / TILE_N * TILE_N;
         for (i, row) in rows.enumerate() {
-            let line = &dots[i * n..(i + 1) * n];
-            let output = &mut out[i * n..(i + 1) * n];
-            let za = a.zero_points[row];
-            let affine = k as i32 * za - a.sums[row];
-            for ni in (0..full).step_by(TILE_N) {
-                let tile = ni..ni + TILE_N;
-                let finite = unsafe {
-                    arm::epilogue(
-                        line[tile.clone()].try_into().unwrap(),
-                        false,
-                        za,
-                        affine,
-                        a.scales[row],
-                        &w.zero_points[tile.clone()],
-                        &w.sums[tile.clone()],
-                        &w.scales[tile.clone()],
-                        bias.map(|b| &b[tile.clone()]),
-                        &mut output[tile],
-                    )
-                };
-                if !finite {
-                    return Err(Error::NonFinite);
-                }
-            }
-            for col in full..n {
-                output[col] = affine_value(a, w, row, col, line[col], bias)?;
-            }
+            sme_epilogue_row(
+                a,
+                row,
+                w,
+                0..n,
+                &dots[i * n..(i + 1) * n],
+                bias,
+                &mut out[i * n..(i + 1) * n],
+            )?;
         }
         Ok(())
     })
+}
+
+/// All rows of `chunks` against SME2-owned weights in one u8 GEMM per output-column slice,
+/// one slice per rayon worker, so the weights stream once instead of once per row tile.
+/// Bit-identical to calling [`linear_affine_widened`] on each chunk.
+#[cfg(kleidiai_sme)]
+pub(crate) fn linear_affine_sme_chunks(
+    chunks: &[AffineActivations],
+    w: &AffineWeights,
+    bias: Option<&[f32]>,
+    out: &mut [f32],
+) -> Result<(), Error> {
+    use rayon::prelude::*;
+    let panel = w.sme.as_ref().ok_or(Error::UnsupportedBackend)?;
+    let (n, k) = (w.n, w.k);
+    let m = chunks.iter().map(|a| a.rows).sum::<usize>();
+    if m == 0 || chunks.iter().any(|a| a.k != k || !a.k4) {
+        return Err(Error::Shape);
+    }
+    validate_output(m, n, bias, out)?;
+    let mut codes = Vec::new();
+    codes
+        .try_reserve_exact(area(m, k)?)
+        .map_err(|_| Error::Allocation)?;
+    let mut row_bias = Vec::with_capacity(m);
+    let mut rows = Vec::with_capacity(m);
+    for (index, a) in chunks.iter().enumerate() {
+        for row in 0..a.rows {
+            a.append_sme_row(row, w.midpoint, &mut codes, &mut row_bias);
+            rows.push((index, row));
+        }
+    }
+    let align = super::sme::u8_block().max(TILE_N);
+    let width = n
+        .div_ceil(rayon::current_num_threads().max(1))
+        .next_multiple_of(align);
+    let starts: Vec<usize> = (0..n).step_by(width).collect();
+    let blocks = starts
+        .into_par_iter()
+        .map(|start| {
+            let cols = start..(start + width).min(n);
+            let len = cols.len();
+            let mut dots = alloc(area(m, len)?, 0i32)?;
+            super::sme::gemm_u8_cols(&codes, m, panel, cols.clone(), &row_bias, &mut dots, len)?;
+            let mut block = alloc(area(m, len)?, 0.0f32)?;
+            for (i, &(index, row)) in rows.iter().enumerate() {
+                sme_epilogue_row(
+                    &chunks[index],
+                    row,
+                    w,
+                    cols.clone(),
+                    &dots[i * len..(i + 1) * len],
+                    bias,
+                    &mut block[i * len..(i + 1) * len],
+                )?;
+            }
+            Ok((cols, block))
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    for (cols, block) in blocks {
+        for (dst, src) in out.chunks_exact_mut(n).zip(block.chunks_exact(cols.len())) {
+            dst[cols.clone()].copy_from_slice(src);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(target_arch = "x86_64")]
