@@ -256,16 +256,22 @@ impl ParakeetManager {
         model_name: &str,
         audio_path: PathBuf,
         cancel: Option<Arc<AtomicBool>>,
+        take_generation: Option<u64>,
     ) -> Result<ParakeetResponse, ParakeetError> {
+        use crate::commands::dictation_telemetry::{stage_since, Stage};
         let cancel = cancel.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
         let pilot = own_v3::candidate(app, model_name);
         let mut counter = Counter::for_take(pilot);
+        let admission_started = Instant::now();
         let admitted = async {
             let _gate = Self::lock_local_model_gate_with_cancel(&LOCAL_MODEL_GATE, &cancel).await?;
             self.admit_windows_locked(app, model_name, pilot, &cancel, &mut counter)
                 .await
         }
         .await;
+        if let Some(generation) = take_generation.filter(|_| pilot != Pilot::Off) {
+            stage_since(generation, Stage::EngineLoad, admission_started);
+        }
         if admitted.is_err() && counter.outcome.is_some() && cancel.load(Ordering::SeqCst) {
             counter.outcome = Some(Outcome::Cancelled);
         }
@@ -290,6 +296,9 @@ impl ParakeetManager {
             .onnx
             .transcribe_wav(admitted, audio_path, Arc::clone(&cancel))
             .await;
+        if let Some(generation) = take_generation {
+            stage_since(generation, Stage::Inference, started);
+        }
         if let Err(error) = &result {
             if counter.outcome.is_some()
                 && (cancel.load(Ordering::SeqCst) || error == "Transcription cancelled")

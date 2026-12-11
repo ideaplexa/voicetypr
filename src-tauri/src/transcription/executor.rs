@@ -187,6 +187,14 @@ pub(crate) fn ensure_cloud_task_supported(
     Ok(())
 }
 
+/// The take this request belongs to, when it is a desktop dictation.
+fn take_generation(request: &TranscriptionRequest) -> Option<u64> {
+    match request.queue_wait {
+        QueueWait::Take(generation) => Some(generation),
+        QueueWait::Counted | QueueWait::FileDialog => None,
+    }
+}
+
 async fn route_once(
     app: &AppHandle,
     active: &ActiveEngineSelection,
@@ -194,6 +202,7 @@ async fn route_once(
     input_path: &Path,
     request: &TranscriptionRequest,
 ) -> Result<TranscriptionResult, TranscriptionError> {
+    use crate::commands::dictation_telemetry::{self as telemetry, FailureReason, Stage};
     let source = request.source;
     let language = request.spoken_language.as_deref();
     let translate = matches!(request.task, TranscriptionTask::TranslateToEnglish);
@@ -211,10 +220,14 @@ async fn route_once(
                 request.audio_ctx,
                 request.speed_mode_override,
                 request.cancellation.as_arc(),
+                take_generation(request),
                 move || token.is_cancelled(),
             )
             .await
             .map_err(|e| from_local_engine_string(&e, source))?;
+            if let Some(generation) = take_generation(request) {
+                telemetry::stage(generation, Stage::Inference, output.timings.inference_ms);
+            }
 
             let mut result = TranscriptionResult::new(job, output.raw_text)
                 .with_transcript_language(output.transcript_language)
@@ -241,12 +254,25 @@ async fn route_once(
             let manager = app.state::<ParakeetManager>();
             let cancel = request.cancellation.as_arc();
 
+            // A keep-warm in flight holds the sidecar; wait it out before the load
+            // so the take's log separates that reload from load and inference.
+            let warm_wait_ms = manager.wait_for_warm_ms(Some(&*cancel)).await;
+            let generation = take_generation(request);
+            #[cfg(target_os = "macos")]
+            if let Some(generation) = generation {
+                telemetry::stage(generation, Stage::EngineWait, warm_wait_ms);
+            }
             let load = async {
                 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
                 if ParakeetManager::uses_pilot_admission(app, model_name) {
                     return Ok(());
                 }
-                manager.load_model_with_cancel(app, model_name, Some(cancel.clone())).await
+                let started = Instant::now();
+                let result = manager.load_model_with_cancel(app, model_name, Some(cancel.clone())).await;
+                if let Some(generation) = generation {
+                    telemetry::stage_since(generation, Stage::EngineLoad, started);
+                }
+                result
             };
             let loaded = if cfg!(target_os = "macos")
                 && matches!(source, TranscriptionSource::DesktopRecording)
@@ -270,6 +296,15 @@ async fn route_once(
             if let Err(e) = loaded {
                 if request.cancellation.is_cancelled() {
                     return Err(cancelled(source));
+                }
+                if let Some(generation) = generation {
+                    use crate::parakeet::error::ParakeetError;
+                    let reason = match &e {
+                        ParakeetError::Terminated => FailureReason::SidecarDied,
+                        ParakeetError::Timeout { .. } => FailureReason::EngineTimeout,
+                        _ => FailureReason::EngineLoadFailed,
+                    };
+                    telemetry::failure(generation, reason);
                 }
                 return Err(from_local_engine_string(
                     &format!("Parakeet model load failed: {e}"),
@@ -302,6 +337,8 @@ async fn route_once(
                         translate,
                         custom_vocabulary,
                         cancel_flag: Some(cancel),
+                        warm_wait_ms,
+                        take_generation: generation,
                     },
                 )
                 .await
@@ -361,10 +398,14 @@ async fn route_once(
                     ))
                 }
             };
+            let sent = Instant::now();
             let outcome = execute_cloud_attempt(*provider, model_name,
                 || provider.selected_model(app).id,
                 |model| provider.transcribe_typed(app, &key, model, input_path, language),
             ).await;
+            if let Some(generation) = take_generation(request) {
+                telemetry::stage_since(generation, Stage::Inference, sent);
+            }
             match outcome {
                 Ok(transcript) => Ok(cloud_transcription_result(job, transcript)),
                 Err(e) => Err(from_stt_error(&e, source)),

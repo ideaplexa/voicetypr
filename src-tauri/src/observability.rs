@@ -62,14 +62,41 @@ pub fn pin(generation: u64) -> Option<TraceLease> {
     }
 }
 pub fn begin(generation: u64) {
+    let epoch = crate::product_analytics::consent_epoch();
     push_trace(
         &mut TRACES.lock().ring,
         Trace {
             generation,
             id: uuid::Uuid::new_v4().to_string(),
-            properties: vec![],
+            properties: epoch
+                .map(|value| ("_take_epoch", Value::from(value)))
+                .into_iter()
+                .collect(),
         },
     );
+}
+pub(crate) fn take_epoch(generation: u64) -> Option<u64> {
+    properties(generation)
+        .into_iter()
+        .find(|(key, _)| *key == "_take_epoch")
+        .and_then(|(_, value)| value.as_u64())
+        .filter(|epoch| Some(*epoch) == crate::product_analytics::consent_epoch())
+}
+pub(crate) fn claim_completion(generation: u64) -> bool {
+    let mut traces = TRACES.lock();
+    let Some(trace) = traces.get(generation) else {
+        return false;
+    };
+    if trace.properties.iter().any(|(key, _)| *key == "_settled") {
+        return false;
+    }
+    if let Some((t, _)) = traces.outstanding.get_mut(&generation) {
+        t.properties.push(("_settled", true.into()));
+    }
+    if let Some(t) = traces.ring.iter_mut().find(|t| t.generation == generation) {
+        t.properties.push(("_settled", true.into()));
+    }
+    true
 }
 fn push_trace(traces: &mut VecDeque<Trace>, trace: Trace) {
     traces.push_back(trace);
@@ -89,6 +116,9 @@ pub fn last_ids() -> Vec<String> {
 pub fn update(generation: u64, key: &'static str, value: Value) {
     let mut traces = TRACES.lock();
     let update = |t: &mut Trace| {
+        if key == "failure_reason" && t.properties.iter().any(|(k, v)| *k == key && v != "none") {
+            return;
+        }
         t.properties.retain(|(k, _)| *k != key);
         t.properties.push((key, value.clone()));
     };
@@ -667,10 +697,127 @@ pub const COMPLETION_SCHEMA: Schema = &[
         ],
     ),
     ("focus_safe", &[]),
+    (
+        "take_result",
+        &[
+            "unknown",
+            "paste_posted",
+            "direct_write",
+            "delivered_confirmed",
+            "incomplete",
+            "copied",
+            "deferred_to_clipboard",
+            "held",
+            "history_only",
+            "kept_for_retry",
+            "no_speech",
+            "cancelled",
+            "lost",
+            "command",
+        ],
+    ),
+    ("failure_reason", FAILURE_REASONS),
+    (
+        "os_error",
+        &[
+            "none",
+            "no_space",
+            "quota",
+            "read_only",
+            "permission_denied",
+            "not_found",
+            "timed_out",
+            "other",
+        ],
+    ),
+    (
+        "paste_block",
+        &[
+            "none",
+            "secure_input",
+            "no_app",
+            "ui_dispatch_failed",
+            "ui_timeout",
+            "menu_tracking",
+            "no_run_loop_mode",
+            "active_without_key_window",
+            "accessibility_off",
+        ],
+    ),
+    ("engine_reload", &["none", "waited_on_warm", "paid_by_take"]),
+    (
+        "engine_fallback",
+        &["none", "model", "gpu_to_cpu", "ws_to_rest"],
+    ),
+    (
+        "disk_free",
+        &[
+            "unknown",
+            "lt_256mb",
+            "256mb_1gb",
+            "1_5gb",
+            "5_20gb",
+            "gte_20gb",
+        ],
+    ),
+    (
+        "memory_pressure",
+        &["unknown", "normal", "elevated", "high", "critical"],
+    ),
+    ("preview_stream_failed", &[]),
+    ("kept_storage_failed", &[]),
 ];
-pub fn completion_properties(generation: u64) -> Vec<(&'static str, Value)> {
+/// Why a take produced no delivered text; `none` when nothing went wrong.
+pub const FAILURE_REASONS: &[&str] = &[
+    "none",
+    "recorder_unfinalized",
+    "recorder_integrity",
+    "no_audio",
+    "config_unavailable",
+    "engine_not_ready",
+    "cloud_key_missing",
+    "remote_offline",
+    "prepare_failed",
+    "too_short",
+    "engine_load_failed",
+    "engine_timeout",
+    "engine_failed",
+    "sidecar_died",
+    "model_unavailable",
+    "cloud_auth",
+    "cloud_transport",
+    "cloud_storage_limit",
+    "remote_auth",
+    "remote_timeout",
+    "remote_connect",
+    "remote_http",
+    "remote_response",
+    "remote_internal",
+    "not_delivered",
+    "paste_failed",
+    "copy_failed",
+    "no_speech_gate",
+    "silent_input",
+    "no_speech_engine",
+];
+/// Bounded per-stage wall times (ms) on `dictation_completed`; absent when the
+/// stage did not run for that take.
+pub const COMPLETION_STAGES: &[&str] = &[
+    "capture_stop_ms",
+    "prepare_ms",
+    "engine_wait_ms",
+    "engine_load_ms",
+    "inference_ms",
+    "engine_ms",
+    "formatting_ms",
+    "polish_ms",
+    "release_to_delivery_ms",
+    "insertion_ms",
+];
+pub const STAGE_MAX_MS: u64 = 600_000;
+pub fn completion_properties(generation: u64) -> Option<Vec<(&'static str, Value)>> {
     let saved = properties(generation);
-    COMPLETION_SCHEMA
+    let mut properties = COMPLETION_SCHEMA
         .iter()
         .map(|(key, values)| {
             let default = match *key {
@@ -695,18 +842,22 @@ pub fn completion_properties(generation: u64) -> Vec<(&'static str, Value)> {
             } else {
                 value.as_str().is_some_and(|v| values.contains(&v))
             };
-            (
-                *key,
-                if valid {
-                    value
-                } else if *key == "language" {
-                    Value::from("other")
-                } else {
-                    default
-                },
-            )
+            if valid {
+                Some((*key, value))
+            } else if *key == "language" {
+                Some((*key, Value::from("other")))
+            } else {
+                None
+            }
         })
-        .collect()
+        .collect::<Option<Vec<_>>>()?;
+    for key in COMPLETION_STAGES {
+        if let Some((_, value)) = saved.iter().find(|(k, _)| k == key) {
+            value.as_u64().filter(|ms| *ms <= STAGE_MAX_MS)?;
+            properties.push((*key, value.clone()));
+        }
+    }
+    Some(properties)
 }
 
 static STARTUP: LazyLock<Mutex<Vec<(&'static str, Value)>>> =
@@ -790,7 +941,7 @@ mod completion_contract_tests {
     use super::*;
     #[test]
     fn completion_defaults_and_values_are_closed() {
-        let properties = completion_properties(0);
+        let properties = completion_properties(0).unwrap();
         for (key, values) in COMPLETION_SCHEMA {
             let value = &properties.iter().find(|(k, _)| k == key).unwrap().1;
             if values.is_empty() {

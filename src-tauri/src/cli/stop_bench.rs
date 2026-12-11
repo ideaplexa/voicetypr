@@ -653,6 +653,7 @@ async fn decode_span(
             None,
             None,
             Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            None,
             || false,
         )
         .await

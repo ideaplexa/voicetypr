@@ -28,6 +28,8 @@ use super::sidecar::{
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 use crate::utils::logger::log_performance;
 
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+mod warm;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 mod windows;
 
@@ -67,6 +69,9 @@ pub struct ParakeetTranscriptionOptions {
     pub translate: bool,
     pub custom_vocabulary: Vec<ParakeetVocabularyTerm>,
     pub cancel_flag: Option<Arc<AtomicBool>>,
+    /// Time this take already spent waiting out a keep-warm before its load.
+    pub warm_wait_ms: u64,
+    pub take_generation: Option<u64>,
 }
 
 impl ParakeetTranscriptionOptions {
@@ -80,6 +85,8 @@ impl ParakeetTranscriptionOptions {
             translate,
             custom_vocabulary: Vec::new(),
             cancel_flag,
+            warm_wait_ms: 0,
+            take_generation: None,
         }
     }
 }
@@ -100,6 +107,8 @@ pub struct ParakeetManager {
     last_warmup_ms: AtomicU64,
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     real_transcription_active: AtomicBool,
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    keep_warm: super::keep_warm::KeepWarm,
     #[allow(dead_code)]
     http: Client,
 }
@@ -189,8 +198,24 @@ impl ParakeetManager {
             last_warmup_ms: AtomicU64::new(0),
             #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
             real_transcription_active: AtomicBool::new(false),
+            #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+            keep_warm: Default::default(),
             http: Client::new(),
         }
+    }
+
+    /// Waits out a keep-warm inference already holding the sidecar, with the
+    /// request's engine clock paused, until `cancel` is set.
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    pub async fn wait_for_warm_ms(&self, cancel: Option<&AtomicBool>) -> u64 {
+        crate::transcription::engine_clock::queue(self.keep_warm.wait_for_warm(cancel))
+            .await
+            .as_millis() as u64
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    pub async fn wait_for_warm_ms(&self, _cancel: Option<&AtomicBool>) -> u64 {
+        0
     }
 
     pub fn latest_timing_snapshot(&self) -> ParakeetTimingSnapshot {
@@ -374,8 +399,16 @@ impl ParakeetManager {
         if !self.is_model_downloaded(definition) {
             return Err(format!("Parakeet model is not downloaded: {model_name}"));
         }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+        let warm =
+            matches!(engine, ParakeetStreamEngine::DecodeAhead) && self.keep_warm.start_warm_due();
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        let warm = false;
 
-        self.client
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+        let app_for_rewarm = app.clone();
+        let stream = self
+            .client
             .open_stream(
                 ParakeetStreamOpenRequest {
                     app,
@@ -387,11 +420,17 @@ impl ParakeetManager {
                     engine,
                     chunk_ms,
                     config,
+                    warm,
                 },
                 partial_callback,
             )
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+        if matches!(engine, ParakeetStreamEngine::DecodeAhead) {
+            self.spawn_stream_rewarm(&app_for_rewarm, stream.warmer());
+        }
+        Ok(stream)
     }
 
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
@@ -970,6 +1009,7 @@ impl ParakeetManager {
                     elapsed_ms,
                     Some(&format!("model={model_name}")),
                 );
+                self.model_loaded_for_keep_warm(app);
             }
             result
         }
@@ -1103,7 +1143,13 @@ impl ParakeetManager {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         {
             return self
-                .transcribe_windows(app, model_name, audio_path, options.cancel_flag)
+                .transcribe_windows(
+                    app,
+                    model_name,
+                    audio_path,
+                    options.cancel_flag,
+                    options.take_generation,
+                )
                 .await;
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
@@ -1114,6 +1160,16 @@ impl ParakeetManager {
                 )));
             };
             let _active_guard = self.mark_real_transcription_active();
+            let warm_wait_ms = options
+                .warm_wait_ms
+                .saturating_add(self.wait_for_warm_ms(options.cancel_flag.as_deref()).await);
+            if let Some(generation) = options.take_generation {
+                crate::commands::dictation_telemetry::stage(
+                    generation,
+                    crate::commands::dictation_telemetry::Stage::EngineWait,
+                    warm_wait_ms,
+                );
+            }
             let inference_start = Instant::now();
             let command = Self::transcribe_command(
                 definition,
@@ -1131,13 +1187,37 @@ impl ParakeetManager {
                     |_, _| {},
                 )
                 .await;
-            if matches!(result, Ok(ParakeetResponse::Transcription { .. })) {
-                let elapsed_ms = inference_start.elapsed().as_millis() as u64;
+            let elapsed_ms = inference_start.elapsed().as_millis() as u64;
+            if let Some(generation) = options.take_generation {
+                crate::commands::dictation_telemetry::stage(
+                    generation,
+                    crate::commands::dictation_telemetry::Stage::Inference,
+                    elapsed_ms,
+                );
+            }
+            if let Ok(ParakeetResponse::Transcription { duration, .. }) = &result {
+                if let Some(generation) = options.take_generation {
+                    crate::commands::dictation_telemetry::engine_reload(
+                        generation,
+                        super::keep_warm::TakeReload::classify(
+                            warm_wait_ms,
+                            elapsed_ms,
+                            duration.unwrap_or(0.0),
+                        ),
+                    );
+                }
                 self.last_inference_ms.store(elapsed_ms, Ordering::Relaxed);
+                self.keep_warm.used();
                 log_performance(
                     "PARAKEET_INFERENCE",
                     elapsed_ms,
                     Some(&format!("model={model_name}")),
+                );
+                Self::log_take_reload(
+                    model_name,
+                    warm_wait_ms,
+                    elapsed_ms,
+                    duration.unwrap_or(0.0),
                 );
             }
             result
@@ -1170,7 +1250,11 @@ impl ParakeetManager {
         }
         let command =
             Self::transcribe_command(definition, audio_path, language, false, custom_vocabulary);
-        self.client.send_if_idle(&command).await
+        let response = self.client.send_if_idle(&command).await;
+        if matches!(response, Ok(Some(ParakeetResponse::Transcription { .. }))) {
+            self.keep_warm.used();
+        }
+        response
     }
 
     /// Speaker labels for an upload. Setting `cancel` stops it: a wait for the

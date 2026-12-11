@@ -272,6 +272,12 @@ struct StreamCancelledResponse: Encodable {
     let type: String = "stream_cancelled"
 }
 
+struct StreamWarmedResponse: Encodable {
+    let type: String = "stream_warmed"
+    let ran: Bool
+    let ms: Int
+}
+
 struct EouModelStatusResponse: Encodable {
     let type: String = "eou_model_status"
     let chunkMs: Int
@@ -625,6 +631,8 @@ final class ActiveStreamSession {
     var latestPartial = ""
     var decodeAheadDrainTask: Task<Void, Never>?
     var decodeAheadNoMoreInput = false
+    /// In-take re-warms asked for and not yet started (MOI-1686).
+    var decodeAheadRewarmsPending = 0
     var finalizationTask: Task<Void, Never>?
     var finalizationCancelled = false
 
@@ -648,21 +656,73 @@ final class ActiveStreamSession {
         ensureDecodeAheadDrain(decodeSession: decodeSession)
     }
 
+    /// A re-warm runs in the drain between live decodes, never beside one, and
+    /// never once the stream stopped taking input. Every request gets exactly
+    /// one `stream_warmed` reply before the stream's final.
+    func requestDecodeAheadRewarm(_ decodeSession: DecodeAheadAsrSession) {
+        guard !decodeAheadNoMoreInput else {
+            ParakeetSidecar.sendResponse(StreamWarmedResponse(ran: false, ms: 0), encoder: encoder)
+            return
+        }
+        decodeAheadRewarmsPending += 1
+        ensureDecodeAheadDrain(decodeSession: decodeSession)
+    }
+
+    private func dropPendingDecodeAheadRewarms() {
+        answerPendingDecodeAheadRewarms(nil)
+    }
+
+    /// A request that arrived while a warm ran is served by that warm.
+    private func answerPendingDecodeAheadRewarms(_ ms: Int?) {
+        let asked = decodeAheadRewarmsPending
+        decodeAheadRewarmsPending = 0
+        answerDecodeAheadRewarms(asked, ms)
+    }
+
+    private func answerDecodeAheadRewarms(_ count: Int, _ ms: Int?) {
+        for _ in 0..<count {
+            ParakeetSidecar.sendResponse(StreamWarmedResponse(ran: ms != nil, ms: ms ?? 0), encoder: encoder)
+        }
+    }
+
+    /// The stop arrived: no re-warm starts from here on, and queued ones are
+    /// answered now, before the final is decoded.
+    func stopDecodeAheadInput() {
+        decodeAheadNoMoreInput = true
+        dropPendingDecodeAheadRewarms()
+    }
+
     private func ensureDecodeAheadDrain(decodeSession: DecodeAheadAsrSession) {
         guard !decodeAheadNoMoreInput, decodeAheadDrainTask == nil else { return }
         decodeAheadDrainTask = Task { @MainActor in
+            if let ms = await decodeSession.warmIfRequested(), !Task.isCancelled {
+                self.answerPendingDecodeAheadRewarms(ms)
+            }
             while !Task.isCancelled && !self.decodeAheadNoMoreInput {
+                if self.decodeAheadRewarmsPending > 0 {
+                    let asked = self.decodeAheadRewarmsPending
+                    self.decodeAheadRewarmsPending = 0
+                    let ms = await decodeSession.runWarm()
+                    guard !Task.isCancelled else { break }
+                    self.answerDecodeAheadRewarms(asked, ms)
+                    self.answerPendingDecodeAheadRewarms(ms)
+                    continue
+                }
                 guard await decodeSession.runLiveDecodeIfNeeded() else { break }
             }
             self.decodeAheadDrainTask = nil
-            if !self.decodeAheadNoMoreInput, await decodeSession.needsLiveDecode() {
+            if self.decodeAheadNoMoreInput || Task.isCancelled {
+                self.dropPendingDecodeAheadRewarms()
+            } else if self.decodeAheadRewarmsPending > 0 {
+                self.ensureDecodeAheadDrain(decodeSession: decodeSession)
+            } else if await decodeSession.needsLiveDecode() {
                 self.ensureDecodeAheadDrain(decodeSession: decodeSession)
             }
         }
     }
 
     func finalizeDecodeAhead(_ decodeSession: DecodeAheadAsrSession) async -> String {
-        decodeAheadNoMoreInput = true
+        stopDecodeAheadInput()
         if let drain = decodeAheadDrainTask {
             await drain.value
         }
@@ -673,7 +733,7 @@ final class ActiveStreamSession {
 
     func cancelDecodeAheadImmediately(_ decodeSession: DecodeAheadAsrSession) async {
         decodeAheadDrainTask?.cancel()
-        decodeAheadNoMoreInput = true
+        stopDecodeAheadInput()
         decodeAheadDrainTask = nil
         await decodeSession.cancel()
     }
@@ -1168,11 +1228,38 @@ actor DecodeAheadAsrSession {
     private let languageHint: Language?
     private let encoder: JSONEncoder
 
-    init(manager: AsrManager, decoderLayers: Int, language: String?, encoder: JSONEncoder) {
+    private var warmFirst: Bool
+
+    init(manager: AsrManager, decoderLayers: Int, language: String?, encoder: JSONEncoder, warmFirst: Bool = false) {
         self.manager = manager
         self.decoderLayers = decoderLayers
         self.languageHint = Self.languageHint(for: language)
         self.encoder = encoder
+        self.warmFirst = warmFirst
+    }
+
+    /// One keep-warm pass before the first live decode after an idle gap, so a
+    /// reloaded program recompiles while the user speaks, not after the stop.
+    /// The start warm's result, or nil when this stream was not asked for one.
+    func warmIfRequested() async -> Int?? {
+        guard warmFirst else { return nil }
+        warmFirst = false
+        return .some(await runWarm())
+    }
+
+    /// One keep-warm on the shared manager; its ms, or nil when it failed.
+    func runWarm() async -> Int? {
+        guard let manager else { return nil }
+        let start = Date()
+        do {
+            try await ParakeetSidecar.warmTdt(manager)
+            let ms = max(0, Int(Date().timeIntervalSince(start) * 1000))
+            log("✅ decode_ahead: warm in \(ms)ms")
+            return ms
+        } catch {
+            log("⚠️ decode_ahead: warm failed: \((error as NSError).domain) code: \((error as NSError).code)")
+            return nil
+        }
     }
 
     static func languageHint(for language: String?) -> Language? {
@@ -1949,6 +2036,13 @@ struct ParakeetSidecar {
                 case "cancel_stream":
                     await cancelStream(encoder: encoder)
 
+                case "stream_warm":
+                    if let session = activeStreamSession, case .decodeAhead(let decodeSession) = session.engine {
+                        session.requestDecodeAheadRewarm(decodeSession)
+                    } else {
+                        sendResponse(StreamWarmedResponse(ran: false, ms: 0), encoder: encoder)
+                    }
+
                 case "status":
                     sendResponse(
                         StatusResponse(
@@ -2716,7 +2810,6 @@ struct ParakeetSidecar {
         log("───────────────────────────────────────────────────────")
 
         let startTime = Date()
-        var warmupURL: URL?
 
         func finish(warmed: Bool, error: String? = nil) {
             let elapsedMs = Int(Date().timeIntervalSince(startTime) * 1000.0)
@@ -2737,14 +2830,7 @@ struct ParakeetSidecar {
             switch loadedModel {
             case .tdt:
                 guard let manager = asrManager else { throw ASRError.notInitialized }
-                let fileURL = try writeWarmupSilenceWav()
-                warmupURL = fileURL
-                var decoderState = TdtDecoderState.make(
-                    decoderLayers: await manager.decoderLayerCount
-                )
-                _ = try await withLibraryStdoutRedirected {
-                    try await manager.transcribe(fileURL, decoderState: &decoderState)
-                }
+                try await warmTdt(manager)
             case .unified640:
                 guard let manager = unifiedManager,
                       let buffer = makeFloatPcmBuffer(Array(repeating: 0, count: 16_000))
@@ -2777,58 +2863,26 @@ struct ParakeetSidecar {
             finish(warmed: false, error: error.localizedDescription)
         }
 
-        if let warmupURL {
-            do {
-                try FileManager.default.removeItem(at: warmupURL)
-            } catch {
-                log("⚠️ Failed to delete warmup wav: \(type(of: error))")
-            }
-        }
-
         log("───────────────────────────────────────────────────────")
     }
 
-    static func writeWarmupSilenceWav() throws -> URL {
-        let fileURL = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("voicetypr-parakeet-warmup-\(UUID().uuidString).wav")
-        let sampleRate: UInt32 = 16_000
-        let channels: UInt16 = 1
-        let bitsPerSample: UInt16 = 32
-        let formatCode: UInt16 = 3 // IEEE float
-        let durationSeconds: UInt32 = 1
-        let samples = Int(sampleRate * durationSeconds)
-        let dataBytes = UInt32(samples * MemoryLayout<Float32>.size)
-        let byteRate = sampleRate * UInt32(channels) * UInt32(bitsPerSample / 8)
-        let blockAlign = channels * (bitsPerSample / 8)
+    /// Low-level noise spanning four windows, so the warm runs the chunked
+    /// encoder path of a long final with every worker of the default pool busy
+    /// in one round (MOI-1686).
+    static let tdtWarmSamples: [Float] = {
+        var seed: UInt32 = 0x9E37_79B9
+        return (0..<(45 * 16_000)).map { _ in
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            return (Float(seed >> 8) / Float(1 << 24) - 0.5) * 0.002
+        }
+    }()
 
-        var data = Data()
-        data.append(contentsOf: "RIFF".utf8)
-        appendUInt32LE(36 + dataBytes, to: &data)
-        data.append(contentsOf: "WAVE".utf8)
-        data.append(contentsOf: "fmt ".utf8)
-        appendUInt32LE(16, to: &data)
-        appendUInt16LE(formatCode, to: &data)
-        appendUInt16LE(channels, to: &data)
-        appendUInt32LE(sampleRate, to: &data)
-        appendUInt32LE(byteRate, to: &data)
-        appendUInt16LE(blockAlign, to: &data)
-        appendUInt16LE(bitsPerSample, to: &data)
-        data.append(contentsOf: "data".utf8)
-        appendUInt32LE(dataBytes, to: &data)
-        data.append(Data(repeating: 0, count: Int(dataBytes)))
-
-        try data.write(to: fileURL, options: .atomic)
-        return fileURL
-    }
-
-    static func appendUInt32LE(_ value: UInt32, to data: inout Data) {
-        var little = value.littleEndian
-        withUnsafeBytes(of: &little) { data.append(contentsOf: $0) }
-    }
-
-    static func appendUInt16LE(_ value: UInt16, to data: inout Data) {
-        var little = value.littleEndian
-        withUnsafeBytes(of: &little) { data.append(contentsOf: $0) }
+    @MainActor
+    static func warmTdt(_ manager: AsrManager) async throws {
+        var decoderState = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
+        _ = try await withLibraryStdoutRedirected {
+            try await manager.transcribe(tdtWarmSamples, decoderState: &decoderState)
+        }
     }
 
     static func isHeavyCommandBlockedDuringStream(_ commandType: String?) -> Bool {
@@ -3183,7 +3237,8 @@ struct ParakeetSidecar {
                     log("⚠️ Unsupported language hint (\(language.count) chars)")
                 }
                 let session = DecodeAheadAsrSession(
-                    manager: sharedManager, decoderLayers: decoderLayers, language: language, encoder: encoder
+                    manager: sharedManager, decoderLayers: decoderLayers, language: language, encoder: encoder,
+                    warmFirst: command["warm"] as? Bool ?? false
                 )
                 let activeSession = ActiveStreamSession(
                     engine: .decodeAhead(session),
@@ -3313,6 +3368,7 @@ struct ParakeetSidecar {
                 sendError("stream_busy", message: "Stream finalization is already in progress", encoder: encoder)
                 return
             }
+            session.stopDecodeAheadInput()
             // Return to the stdin loop so cancel_stream can arrive during a
             // multi-pass final decode. The session remains active until this ends.
             session.finalizationTask = Task { @MainActor in

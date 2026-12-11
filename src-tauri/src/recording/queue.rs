@@ -23,6 +23,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_store::StoreExt;
 
+use crate::commands::dictation_telemetry::DictationCompletionGuard;
 use crate::commands::recording_runtime::RecordingRuntime;
 use tokio::sync::watch;
 
@@ -935,8 +936,18 @@ pub(crate) async fn keep_in_order(
     ticket: Option<Ticket>,
     path: &std::path::Path,
     kind: crate::recording::island::RecoveryKind,
+    completion: DictationCompletionGuard,
 ) {
-    kept_in_order(app, generation, ticket, path.to_owned(), kind, false).await;
+    kept_in_order(
+        app,
+        generation,
+        ticket,
+        path.to_owned(),
+        kind,
+        false,
+        completion,
+    )
+    .await;
 }
 
 /// [`keep_in_order`] when the mic sent only silence: the note, then the card.
@@ -946,8 +957,18 @@ pub(crate) async fn keep_silent_in_order(
     ticket: Option<Ticket>,
     path: &std::path::Path,
     kind: crate::recording::island::RecoveryKind,
+    completion: DictationCompletionGuard,
 ) {
-    kept_in_order(app, generation, ticket, path.to_owned(), kind, true).await;
+    kept_in_order(
+        app,
+        generation,
+        ticket,
+        path.to_owned(),
+        kind,
+        true,
+        completion,
+    )
+    .await;
 }
 
 async fn kept_in_order(
@@ -957,13 +978,16 @@ async fn kept_in_order(
     path: PathBuf,
     kind: crate::recording::island::RecoveryKind,
     mic_silent: bool,
+    completion: DictationCompletionGuard,
 ) {
+    let completion = completion.awaiting_recovery();
     settle_in_order(
         app,
         generation,
         ticket,
         &path,
         move |app, path| async move {
+            let _completion = completion;
             if mic_silent {
                 let note = crate::outcome::Outcome::Note(crate::outcome::Note::MicSilent);
                 crate::outcome::present(&app, crate::outcome::Scope::take(generation), note);
@@ -1011,6 +1035,7 @@ pub(crate) async fn refuse_missing_engine(
     log_message: &str,
     user_message: &str,
     ticket: Option<Ticket>,
+    completion: DictationCompletionGuard,
 ) -> Result<String, String> {
     use crate::state::app_state::update_recording_state_for;
     if crate::recording::take::abandoned(generation) {
@@ -1029,12 +1054,14 @@ pub(crate) async fn refuse_missing_engine(
         crate::recording::island::RecoveryKind::ModelMissing
     };
     let cloud_key_missing = log_message.contains("key not configured");
+    let completion = completion.awaiting_recovery();
     settle_in_order(
         app,
         generation,
         ticket,
         audio_path,
         move |app, path| async move {
+            let _completion = completion;
             crate::recording::kept::handoff(&app, generation, &path, kind).await;
             crate::outcome::present(
                 &app,
@@ -1229,6 +1256,7 @@ pub(crate) fn task_in_flight(generation: u64) -> bool {
 }
 
 pub(crate) fn abort_task(generation: u64) {
+    crate::observability::update(generation, "_cancel_requested", true.into());
     if let Some(task) = with_record(generation, |r| r.task.take()).flatten() {
         task.abort();
     }
@@ -1241,6 +1269,7 @@ pub(crate) fn cancel<R: RecordingRuntime>(app: &AppHandle<R>, generation: u64) -
     let Some(cancelled) = queue().cancel(state.take_owner, generation) else {
         return false;
     };
+    crate::observability::update(generation, "_cancel_requested", true.into());
     if let Some(token) = &cancelled.token {
         token.cancel();
     }

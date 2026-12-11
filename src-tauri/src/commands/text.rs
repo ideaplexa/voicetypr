@@ -628,6 +628,13 @@ fn insert_via_clipboard(
         // A registered hotkey never authorizes injection into a protected field.
         // Keep words for deliberate manual paste, with no automatic restore.
         if keytrigger::backend::secure_input_enabled() {
+            // This early return is a deferral too, so it names its blocker.
+            if let Some(generation) = dictation_generation {
+                crate::commands::dictation_telemetry::paste_blocked(
+                    generation,
+                    crate::insertion::menu_tracking::PasteBlock::SecureInput,
+                );
+            }
             return PasteOutcome::LeftInClipboard;
         }
         let paste_current = || {
@@ -653,10 +660,19 @@ fn insert_via_clipboard(
             return PasteOutcome::NoPermission;
         }
 
+        use crate::insertion::menu_tracking::PasteBlock;
+        let probes = std::cell::Cell::new(0u8);
+        let blocked = std::cell::Cell::new(None::<PasteBlock>);
         crate::insertion::menu_tracking::dispatch_if_ready(
             || {
-                !keytrigger::backend::secure_input_enabled()
-                    && crate::insertion::menu_tracking::paste_ready(app_handle.as_ref())
+                probes.set(probes.get().saturating_add(1));
+                let block = if keytrigger::backend::secure_input_enabled() {
+                    Some(PasteBlock::SecureInput)
+                } else {
+                    crate::insertion::menu_tracking::paste_block(app_handle.as_ref())
+                };
+                blocked.set(block);
+                block.is_none()
             },
             || match try_paste_with_rdev(&paste_current) {
                 Ok(_) => {
@@ -699,7 +715,18 @@ fn insert_via_clipboard(
             },
         )
         .unwrap_or_else(|| {
-            log::info!("Paste deferred: native menu or focus unavailable; text kept on clipboard");
+            log::info!(
+                "Paste deferred: reason={} probe={} text kept on clipboard",
+                blocked.get().map_or("unknown", PasteBlock::as_str),
+                if probes.get() > 1 {
+                    "after_post"
+                } else {
+                    "before_post"
+                }
+            );
+            if let (Some(generation), Some(block)) = (dictation_generation, blocked.get()) {
+                crate::commands::dictation_telemetry::paste_blocked(generation, block);
+            }
             PasteOutcome::LeftInClipboard
         })
     };

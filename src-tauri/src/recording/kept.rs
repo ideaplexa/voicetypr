@@ -728,11 +728,14 @@ async fn handoff_with(
             super::storage::CaptureFiles::for_path(path),
         ));
     match keep(app, generation, path, kind, attempted).await {
-        Ok(()) => STORE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .fallback
-            .retain(|(p, _)| p != path),
+        Ok(()) => {
+            crate::commands::dictation_telemetry::kept(generation, kind);
+            STORE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .fallback
+                .retain(|(p, _)| p != path);
+        }
         Err(_) => {
             // Normal finalization must not delete the fallback owner's file.
             audio::clear_in_flight_transcription_audio_for_generation(generation);
@@ -762,6 +765,7 @@ async fn handoff_with(
                 app.state::<crate::AppState>().is_take_cancelled(generation),
                 generation,
             ) {
+                crate::commands::dictation_telemetry::kept_storage_failed(generation);
                 crate::telemetry::capture_error(
                     "kept_storage_failed",
                     crate::telemetry::ErrorContext {
