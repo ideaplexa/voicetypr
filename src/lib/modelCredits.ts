@@ -53,7 +53,7 @@ export const MODEL_CREDITS: readonly ModelCredit[] = [
   },
   {
     models: "Training data for the Cohere Transcribe 2 Nano draft head",
-    maker: "LibriSpeech (CC BY 4.0), YODAS (CC BY 3.0) and LibriVox (public domain)",
+    maker: "LibriSpeech (CC BY 4.0), YODAS (CC BY 4.0) and LibriVox (public domain)",
     licence: "CC BY 4.0",
     licenceUrl: CC_BY_4,
     sourceUrl: "https://www.openslr.org/12",
