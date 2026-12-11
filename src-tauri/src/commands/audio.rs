@@ -5884,6 +5884,7 @@ pub(crate) async fn stop_take(
     let capture_files = app_state.capture_files.take(task_generation);
     if let Some(files) = &capture_files {
         files.writer_stopped(writer_pending);
+        crate::recording::headless::file_audio(task_generation, &files.audio_path());
     }
     let mut dictation_telemetry =
         DictationCompletionGuard::new(&app, stop_requested, capture_metrics, task_generation).await;
@@ -5966,7 +5967,6 @@ pub(crate) async fn stop_take(
     // an early-return path that removed the file itself is harmless (a later
     // cancel hits NotFound, the next registration overwrites it).
     set_in_flight_transcription_audio(task_generation, audio_path.clone());
-    crate::recording::headless::file_audio(task_generation, &audio_path);
 
     // Fast-path: handle header-only/empty WAV files before normalization
     if let Ok(meta) = std::fs::metadata(&audio_path) {

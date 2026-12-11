@@ -80,13 +80,25 @@ if [ "$MODE" = faults ] && [ "$EXE" = voicetypr ]; then
   SIDECAR="$TARGET/debug/parakeet-sidecar"
   MODELS="$HOME/Library/Application Support/FluidAudio/Models/parakeet-tdt-0.6b-v3"
   [ -f "$SIDECAR" ] || { echo "rc-check: no Parakeet sidecar beside the debug build"; exit 1; }
-  [ -e "$MODELS" ] && { echo "rc-check: a Parakeet V3 model is already on this runner; leaving it alone"; exit 1; }
+  # Undo only what this script did, whatever point it stops at.
+  MOVED=0
+  MADE=0
+  restore() {
+    kill "$STUB" 2>/dev/null || true
+    if [ "$MOVED" = 1 ]; then mv -f "$SIDECAR.real" "$SIDECAR"; fi
+    if [ "$MADE" = 1 ]; then rm -rf "$MODELS"; fi
+  }
+  trap restore EXIT
+  mkdir -p "$(dirname "$MODELS")"
+  # mkdir without -p fails if the folder exists: a real model is never touched.
+  mkdir "$MODELS" 2>/dev/null || { echo "rc-check: a Parakeet V3 model is already on this runner; leaving it alone"; exit 1; }
+  MADE=1
+  mkdir "$MODELS"/{Preprocessor,Encoder,Decoder,JointDecisionv3}.mlmodelc
+  : > "$MODELS/parakeet_vocab.json"
   mv "$SIDECAR" "$SIDECAR.real"
+  MOVED=1
   cp "$ROOT/scripts/rc-check/fake-parakeet.py" "$SIDECAR"
   chmod +x "$SIDECAR"
-  mkdir -p "$MODELS"/{Preprocessor,Encoder,Decoder,JointDecisionv3}.mlmodelc
-  : > "$MODELS/parakeet_vocab.json"
-  trap 'kill $STUB 2>/dev/null || true; mv -f "$SIDECAR.real" "$SIDECAR"; rm -rf "$MODELS"' EXIT
   export VOICETYPR_FAKE_PARAKEET_PLAN="$WORK/fake-parakeet-plan.json"
   node "$ROOT/scripts/rc-check/seed-profile.mjs" --identifier "$ID" --engine parakeet --model parakeet-tdt-0.6b-v3
   node "$ROOT/scripts/rc-check/rc-check.mjs" --bin "$TARGET/debug/$EXE" --launch \

@@ -39,7 +39,8 @@ pub struct DictateArgs {
     /// take: model for this take only; the app's selected model otherwise.
     #[arg(long)]
     pub model: Option<String>,
-    /// take: cancel the take this long after it starts, as Escape does.
+    /// take: cancel the take this long after it starts, as Escape does (while
+    /// it records, or after the stop while it is still finishing).
     #[arg(long, value_name = "MS")]
     pub cancel_after_ms: Option<u64>,
     /// take: how long the take keeps recording after the file ends before it

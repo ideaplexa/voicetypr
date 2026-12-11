@@ -25,7 +25,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_ROWS, ROWS, faultChecks, fragmentChecks, hangChecks, lossChecks, installedLocalEngines, parseArgs, parseEngines, platformKey, record, soakGaps, summary } from "./lib.mjs";
+import { DEFAULT_ROWS, ROWS, covered, faultChecks, fragmentChecks, hangChecks, lossChecks, installedLocalEngines, parseArgs, parseEngines, platformKey, record, soakGaps, summary } from "./lib.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -187,14 +187,22 @@ async function faultDisk(row, engine) {
   let i = 0;
   const next = () => take(row, i++, short, engine, { checks: losses(short) });
   const fragments = [];
-  const fragment = (fault) => {
+  const fedLong = seconds(long) * 1000;
+  // A full disk 15 s in keeps exactly 15 s. One transient I/O error 15 s in may
+  // lose nothing (later writes work): then the take must be a plain success;
+  // if the file is short, it is a stated, undelivered, kept 15 s loss.
+  const fragment = (fault, { mayRecover = false } = {}) => {
     const before = new Set((kept() ?? []).map((k) => k.id));
-    take(row, i++, long, engine, {
+    const line = take(row, i++, long, engine, {
       faults: [fault],
       persist: true,
-      expect: "no_text",
-      checks: (r) => [...faultChecks(r, { fileMs: 15_000 }), ...lossChecks(r, { fedMs: seconds(long) * 1000 })],
+      expect: mayRecover ? ["text", "no_text"] : "no_text",
+      checks: (r) => [
+        ...(mayRecover && covered(r, fedLong) ? faultChecks(r) : faultChecks(r, { fileMs: 15_000 })),
+        ...lossChecks(r, { fedMs: fedLong }),
+      ],
     });
+    if (mayRecover && line.ended === "text" && line.ok) return;
     const added = (kept() ?? []).filter((k) => !before.has(k.id));
     check(row, i - 1, "kept-incomplete", fragmentChecks(added, { fileMs: 15_000 }));
     fragments.push(...added.map((k) => k.id));
@@ -203,7 +211,7 @@ async function faultDisk(row, engine) {
   next();
   fragment("capture-write=15000");
   next();
-  fragment("capture-io=15000");
+  fragment("capture-io=15000", { mayRecover: true });
   next();
   // Text only if the app read every fed sample back despite the failed finalize.
   take(row, i++, mid, engine, { faults: ["capture-finalize"], expect: ["text", "no_text"], checks: losses(mid) });
@@ -212,7 +220,7 @@ async function faultDisk(row, engine) {
   next();
   await sleep(Number(args["retry-wait-minutes"] ?? 10.5) * 60_000);
   const later = (kept() ?? []).filter((k) => fragments.includes(k.id));
-  check(row, i, "kept-incomplete-later", later.length === 2 ? later.flatMap((k) => fragmentChecks([k], { fileMs: 15_000 })) : [{ rule: "kept-incomplete-later", value: later.length, expected: 2 }]);
+  check(row, i, "kept-incomplete-later", later.length === fragments.length ? later.flatMap((k) => fragmentChecks([k], { fileMs: 15_000 })) : [{ rule: "kept-incomplete-later", value: later.length, expected: fragments.length }]);
   next();
 }
 
@@ -220,9 +228,9 @@ async function faultDisk(row, engine) {
  * The Parakeet sidecar stalling (MOI-1686), on the test sidecar
  * (fake-parakeet.py, macOS): its first inference after a load, or after 20 s
  * without one, waits 16 s. A take after 35 s idle and a 62 s take must not
- * pay that wait after the stop; a sidecar that dies mid-final, a 16 s final
- * and a reply sent twice must each end in one outcome, and every next take
- * must get its own text.
+ * pay that wait after the stop; a sidecar that dies mid-final, a 16 s final,
+ * and a 16 s final cancelled while it waits (its answer then comes late) must
+ * each end in one outcome, and every next take must get its own text.
  */
 async function faultHang(row, engine) {
   const planPath = process.env.VOICETYPR_FAKE_PARAKEET_PLAN;
@@ -241,8 +249,15 @@ async function faultHang(row, engine) {
   take(row, i++, ["6930-75918-0004"], engine, { scripted: true, expect: "no_text", checks: own });
   plan();
   take(row, i++, ["6930-75918-0009"], engine, { scripted: true, checks: own });
-  plan({ block_transcribe_ms: 16_000, late_reply: true });
+  plan({ block_transcribe_ms: 16_000 });
   take(row, i++, ["6930-75918-0005"], engine, { scripted: true, checks: own });
+  take(row, i++, ["6930-75918-0009"], engine, { scripted: true, checks: own });
+  // Cancelled 4 s after the stop, while the final waits; its answer comes late.
+  take(row, i++, ["6930-75918-0002"], engine, {
+    scripted: true,
+    cancelAfterMs: seconds(["6930-75918-0002"]) * 1000 + 4_000,
+    checks: own,
+  });
   plan();
   take(row, i++, ["6930-75918-0006"], engine, { scripted: true, checks: own });
 }

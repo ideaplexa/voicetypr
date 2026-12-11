@@ -131,9 +131,12 @@ test("truncated text with a kept take and an ordinary success fails", () => {
   // The app's own length is no proof of coverage: only the fed audio is.
   const selfReported = { ...truncated, stages: { audio_ms: 15_000, file_audio_ms: 15_000 } };
   assert.deepEqual(lossChecks(selfReported, { fedMs }).map((f) => f.rule), ["prefix-delivered", "loss-not-stated"]);
+  // Short by 230 ms is short.
+  const nearly = { ...truncated, outcomes: ["delivered.text"], stages: { audio_ms: 5_330, file_audio_ms: 5_100 } };
+  assert.deepEqual(lossChecks(nearly, { fedMs: 5_030 }).map((f) => f.rule), ["prefix-delivered", "loss-not-stated"]);
   const right = { ended: "no_text", outcomes: ["note.write_failed", "kept.recovery"], stages: { audio_ms: 117_400, file_audio_ms: 15_000 } };
   assert.deepEqual(lossChecks(right, { fedMs }), []);
-  assert.deepEqual(lossChecks({ ...right, text: "x", stages: { file_audio_ms: 117_500 } }, { fedMs }), []);
+  assert.deepEqual(lossChecks({ ...right, text: "x", stages: { file_audio_ms: 117_700 } }, { fedMs }), []);
 });
 
 test("the kept fragment must be one retry-ready incomplete take of the right length", () => {

@@ -1,7 +1,8 @@
 //! The file a take's WAV is written to. It is a plain file, except for a
 //! headless take run with disk faults (debug builds only), which fails the way a
-//! full disk does (at open, after a set amount of audio, or at finalize), or
-//! with a plain I/O error after a set amount of audio while finalize succeeds.
+//! full disk does (at open, at finalize, or for every write past a set amount
+//! of audio, while rewriting the header in place still works), or with one
+//! transient I/O error at a set amount of audio after which writes work again.
 use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -12,7 +13,7 @@ pub(crate) struct DiskFaults {
     pub open: bool,
     /// Audio bytes (after the header) that reach the file before writes fail.
     pub write_after_bytes: Option<u64>,
-    /// Those writes fail with a plain I/O error instead of a full disk.
+    /// One write fails there with a plain I/O error; later writes succeed.
     pub io_error: bool,
     pub finalize: bool,
 }
@@ -21,7 +22,8 @@ pub(crate) struct CaptureFile {
     file: File,
     faults: DiskFaults,
     header: u64,
-    written: u64,
+    position: u64,
+    io_error_sent: bool,
 }
 
 /// The error a full disk gives: ENOSPC, or ERROR_DISK_FULL on Windows.
@@ -58,26 +60,34 @@ pub(crate) fn create(
         file,
         faults,
         header,
-        written: 0,
+        position: 0,
+        io_error_sent: false,
     };
     hound::WavWriter::new(BufWriter::new(file), spec).map_err(|e| e.to_string())
 }
 
 impl Write for CaptureFile {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let Some(audio) = self.faults.write_after_bytes else {
-            return self.file.write(buf);
-        };
-        let room = (self.header + audio).saturating_sub(self.written);
-        if room == 0 && !buf.is_empty() {
-            return Err(if self.faults.io_error {
-                io_error()
+        let mut len = buf.len();
+        if let Some(audio) = self.faults.write_after_bytes {
+            let room = (self.header + audio).saturating_sub(self.position);
+            if self.faults.io_error {
+                if !self.io_error_sent && room == 0 && len > 0 {
+                    self.io_error_sent = true;
+                    return Err(io_error());
+                }
+                if !self.io_error_sent {
+                    len = len.min(room as usize);
+                }
             } else {
-                disk_full()
-            });
+                if room == 0 && len > 0 {
+                    return Err(disk_full());
+                }
+                len = len.min(room as usize);
+            }
         }
-        let wrote = self.file.write(&buf[..buf.len().min(room as usize)])?;
-        self.written += wrote as u64;
+        let wrote = self.file.write(&buf[..len])?;
+        self.position += wrote as u64;
         Ok(wrote)
     }
 
@@ -92,7 +102,8 @@ impl Seek for CaptureFile {
         if self.faults.finalize {
             return Err(disk_full());
         }
-        self.file.seek(to)
+        self.position = self.file.seek(to)?;
+        Ok(self.position)
     }
 }
 
@@ -151,5 +162,32 @@ mod tests {
         let mut writer = create(&path, spec(), finalize).unwrap();
         writer.write_sample(1i16).unwrap();
         assert!(writer.finalize().is_err());
+    }
+
+    #[test]
+    fn one_io_error_then_writes_and_finalize_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("take.wav");
+        let faults = DiskFaults {
+            write_after_bytes: Some(48_000 * 2),
+            io_error: true,
+            ..Default::default()
+        };
+        let mut writer = create(&path, spec(), faults).unwrap();
+        let mut errors = 0;
+        for _ in 0..20 {
+            let mut block = writer.get_i16_writer(9_600);
+            for _ in 0..9_600 {
+                block.write_sample(1i16);
+            }
+            if block.flush().is_err() {
+                errors += 1;
+            }
+        }
+        assert_eq!(errors, 1, "exactly one write fails");
+        assert!(
+            writer.finalize().is_ok(),
+            "the header is rewritten in place"
+        );
     }
 }

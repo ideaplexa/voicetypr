@@ -44,10 +44,12 @@ engine stage, to prove the bounds catch a stall. CI runs `ci.sh`.
 
 `ci.sh faults` runs them on every CI build. `fault-disk` fills the disk at the
 capture file's open, 15 s into a 117 s take, at its finalize and at the History
-write with log writes failing too, and fails writes with a plain I/O error 15 s
-in while the file still finalizes (`--fault`, `--persist`). A take counts as a
-success only when its file holds all the audio the runner fed (the clip
-lengths, never the app's own figure). A take that lost audio must name the loss
+write with log writes failing too, and makes one write fail with a plain I/O
+error 15 s in, after which writes and the finalize work again (`--fault`,
+`--persist`). A take counts as a success only when its file physically holds
+all the audio the runner fed plus the 300 ms tail (the clip lengths, never the
+app's own figure; a length cannot show a gap in the middle, which these faults
+never make). A take that lost audio must name the loss
 in its stop result (`note.disk_full`, `note.write_failed` or
 `refused.disk_full`), return no text and no delivered outcome, and keep exactly
 the 15 s written as one retry-ready `incomplete` take, still there 10.5 minutes
@@ -57,7 +59,8 @@ delivery tests. `fault-hang` (macOS) puts
 `fake-parakeet.py` in the Parakeet sidecar's place: its first inference after a
 load or after 20 s without one waits 16 s. A take after 35 s idle and a 62 s
 take must not pay that wait after the stop; a sidecar that dies mid-final, a
-16 s final and a reply sent twice must each end once, and every next take must
+16 s final, and a 16 s final cancelled while it waits (its answer then comes
+late) must each end once, and every next take must
 get its own text. Release builds ignore `--fault` and `--persist`.
 
 ## Output

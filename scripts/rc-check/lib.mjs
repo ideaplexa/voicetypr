@@ -119,15 +119,26 @@ export function faultChecks(result, { fileMs, toleranceMs = 25 } = {}) {
  */
 export const LOSS_OUTCOMES = ["note.disk_full", "note.write_failed", "refused.disk_full"];
 
+/** The silence a take plays after its clips before it stops (`dictate take --tail-ms`). */
+export const TAIL_MS = 300;
+
+/** True when the take's file physically holds every fed sample and the tail after them. */
+export function covered(result, fedMs) {
+  const file = result.stages?.file_audio_ms;
+  return file != null && file >= fedMs + TAIL_MS - 25;
+}
+
 /**
  * Fails for a take that lost audio: success counts only when the take's file
- * holds all `fedMs` the runner fed it. Otherwise the stop result must name the
- * loss, and nothing (no text, no delivery) may go out for the part it kept,
- * whatever else was kept or said.
+ * physically holds all `fedMs` the runner fed it plus the tail played after
+ * them (a lower bound: a length cannot show a gap in the middle, which the
+ * injected faults never make). Otherwise the stop result must name the loss,
+ * and nothing (no text, no delivery) may go out for the part it kept, whatever
+ * else was kept or said.
  */
-export function lossChecks(result, { fedMs, toleranceMs = 250 }) {
+export function lossChecks(result, { fedMs }) {
+  if (covered(result, fedMs)) return [];
   const file = result.stages?.file_audio_ms;
-  if (file != null && file + toleranceMs >= fedMs) return [];
   const outcomes = result.outcomes ?? [];
   const fails = [];
   if (typeof result.text === "string" || outcomes.some((k) => k.startsWith("delivered."))) {

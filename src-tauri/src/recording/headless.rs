@@ -88,8 +88,8 @@ static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 /// cleanup) still treats it as headless. Generations only grow.
 static FINISHED: Mutex<VecDeque<u64>> = Mutex::new(VecDeque::new());
 const FINISHED_KEPT: usize = 256;
-/// A take with the log fault is bound: log lines are dropped.
-static LOGS_FAILING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The take whose log fault drops log lines (debug builds), or 0.
+static LOGS_FAILING: AtomicU64 = AtomicU64::new(0);
 /// No take was ever bound, so every check is one atomic load.
 static EVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -165,7 +165,7 @@ pub(crate) fn bind(generation: u64) {
     take.bound.store(generation, Ordering::Release);
     EVER.store(true, Ordering::Release);
     if cfg!(debug_assertions) && take.spec.faults.log_write {
-        LOGS_FAILING.store(true, Ordering::Release);
+        LOGS_FAILING.store(generation, Ordering::Release);
     }
     if takes().insert(generation, take).is_none() {
         ACTIVE.fetch_add(1, Ordering::AcqRel);
@@ -284,7 +284,7 @@ pub(crate) fn disk_faults(
 
 /// Log lines are dropped while a take with the log fault runs.
 pub(crate) fn logs_failing() -> bool {
-    LOGS_FAILING.load(Ordering::Relaxed)
+    LOGS_FAILING.load(Ordering::Relaxed) != 0
 }
 
 /// History, saved and kept audio run for real for this headless take (debug
@@ -293,20 +293,47 @@ pub(crate) fn persists(generation: u64) -> bool {
     cfg!(debug_assertions) && with(generation, |take| take.spec.persist).unwrap_or(false)
 }
 
-/// The length of the audio the take's file holds, read from its header.
+/// The audio the take's file physically holds: the bytes after its data chunk
+/// starts, at the format's byte rate. Not the header's length, which a failed
+/// finalize leaves unwritten and a writer may count before the disk took it.
 pub(crate) fn file_audio(generation: u64, path: &std::path::Path) {
     if with(generation, |_| ()).is_none() {
         return;
     }
-    if let Ok(reader) = hound::WavReader::open(path) {
-        let spec = reader.spec();
-        let frames = u64::from(reader.duration());
-        stage(
-            generation,
-            "file_audio_ms",
-            frames * 1000 / u64::from(spec.sample_rate.max(1)),
-        );
+    if let Some(ms) = physical_audio_ms(path) {
+        stage(generation, "file_audio_ms", ms);
     }
+}
+
+fn physical_audio_ms(path: &std::path::Path) -> Option<u64> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let mut head = Vec::with_capacity(4096);
+    file.by_ref().take(4096).read_to_end(&mut head).ok()?;
+    if head.get(0..4)? != b"RIFF" || head.get(8..12)? != b"WAVE" {
+        return None;
+    }
+    let le32 = |at: usize| -> Option<u64> {
+        Some(u64::from(u32::from_le_bytes(
+            head.get(at..at + 4)?.try_into().ok()?,
+        )))
+    };
+    let mut byte_rate = None;
+    let mut at = 12;
+    while at + 8 <= head.len() {
+        let size = le32(at + 4)?;
+        match head.get(at..at + 4)? {
+            b"fmt " => byte_rate = le32(at + 16),
+            b"data" => {
+                let rate = byte_rate.filter(|r| *r > 0)?;
+                return Some(len.saturating_sub(at as u64 + 8) * 1000 / rate);
+            }
+            _ => {}
+        }
+        at += 8 + usize::try_from(size + (size & 1)).ok()?;
+    }
+    None
 }
 
 /// Debug builds only: a stall the command line asked for, inside the engine
@@ -375,7 +402,7 @@ pub(crate) fn finish(generation: u64) -> Option<Report> {
 
 /// Kept finished before the take leaves `TAKES`, so [`is`] never sees a gap.
 fn remember(generation: u64) {
-    LOGS_FAILING.store(false, Ordering::Release);
+    let _ = LOGS_FAILING.compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Relaxed);
     let mut finished = FINISHED.lock().unwrap_or_else(|e| e.into_inner());
     if finished.len() == FINISHED_KEPT {
         finished.pop_front();

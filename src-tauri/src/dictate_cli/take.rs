@@ -226,7 +226,7 @@ async fn run(
             && !crate::commands::audio::recording_generation_is_stale(generation)
     };
     let mut played_at = None;
-    let cancelled = loop {
+    let mut cancelled = loop {
         if !current() {
             // Stopped elsewhere: a shortcut, Escape, or the long-silence stop.
             break false;
@@ -255,13 +255,16 @@ async fn run(
         .await;
     }
     let audio = Duration::from_millis(request.samples * 1000 / u64::from(FEED_RATE));
-    let in_time = wait_settled(
-        app,
-        generation,
-        &mut armed.settled,
-        stop_requested + SETTLE_TIMEOUT + audio,
-    )
-    .await;
+    let deadline = stop_requested + SETTLE_TIMEOUT + audio;
+    // A cancel due after the stop lands while the take finishes, as Escape
+    // during Transcribing does.
+    if let Some(at) = cancel_at.filter(|at| !cancelled && *at < deadline) {
+        if !wait_settled(app, generation, &mut armed.settled, at).await {
+            cancelled = true;
+            cancel_if_current(app, generation).await;
+        }
+    }
+    let in_time = wait_settled(app, generation, &mut armed.settled, deadline).await;
     if !in_time {
         cancel_if_current(app, generation).await;
         wait_settled(

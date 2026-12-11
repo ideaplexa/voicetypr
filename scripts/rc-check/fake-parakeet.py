@@ -5,7 +5,8 @@ Speaks the sidecar's JSON-lines protocol. Its "model" has the cost that bit
 users in MOI-1686: the first inference after a load, or after it has not run
 an inference for drop_after_ms, waits reload_ms (macOS recompiling a dropped
 Neural Engine program). A plan file, re-read on every command, adds one-shot
-faults: block the next transcribe, die in the middle of it, or answer it twice.
+faults: block the next transcribe (its answer then comes late, after the take
+may have given up on it), or die in the middle of it.
 
 Each transcription is "marker" and the take's length in whole seconds, spelt
 digit by digit (23 s -> "marker bravo charlie"), so the runner can tell which
@@ -70,7 +71,10 @@ def wav_seconds(path):
 
 
 def load(model_id, version):
+    """Like the real sidecar: loading the model already loaded changes nothing."""
     global loaded, hot_until
+    if loaded == (model_id, version):
+        return
     loaded = (model_id, version)
     hot_until = 0.0
 
@@ -90,12 +94,7 @@ def transcribe(cmd, p):
     except (OSError, KeyError, ValueError, ZeroDivisionError, struct.error):
         return send({"type": "error", "code": "file_not_found", "message": "Audio file not readable"})
     infer(p)
-    reply = {"type": "transcription", "text": marker(seconds), "segments": [], "language": "en", "duration": seconds}
-    send(reply)
-    if p.get("late_reply"):
-        # The same answer again, late: it belongs to no request.
-        time.sleep(0.5)
-        send(reply)
+    send({"type": "transcription", "text": marker(seconds), "segments": [], "language": "en", "duration": seconds})
 
 
 def marker(seconds):
