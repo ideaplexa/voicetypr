@@ -144,7 +144,7 @@ mod tests {
         let spec = reader.spec();
         assert_eq!((spec.sample_rate, spec.channels), (PROBE_RATE, 1));
         let written: Vec<i16> = reader.samples::<i16>().map(Result::unwrap).collect();
-        assert!(written.len() >= PROBE_RATE as usize * 35 / 100);
+        assert!(written.len() > clip.len());
         for (sample, expected) in written.iter().zip(&clip) {
             assert!((i32::from(*sample) - (expected * 32767.0) as i32).abs() <= 1);
         }
