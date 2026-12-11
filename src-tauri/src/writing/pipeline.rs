@@ -453,7 +453,6 @@ struct SmartFormattingRequest<'a> {
     generation: u64,
     app: AppHandle,
     text: &'a str,
-    transcription: &'a TranscriptionResult,
     transcript_language: Option<String>,
     output_language: &'a mut String,
     translation_target: Option<&'a str>,
@@ -485,34 +484,22 @@ async fn run_smart_formatting(
     .await
 }
 
-/// Local Light: format.rs as with Polish off, then punctuation and case from
-/// the local tagger. Any failure or word change keeps format.rs's text.
+/// Local Light: punctuation and case from the local tagger on format.rs's
+/// output (the request text). A failure or a changed word keeps that text.
 async fn run_local_polish(
     request: SmartFormattingRequest<'_>,
 ) -> Result<(String, u64, AiExecutionMetadata), crate::commands::ai::AiPolishAttemptError> {
     use crate::local_polish::{labs::Reason, light};
     let started = Instant::now();
     let language = request.transcript_language.as_deref();
-    let formatted = format_for_transcription(
-        request.text,
-        request.transcription,
-        language,
-        FormatStageSettings {
-            paragraphs: crate::commands::settings::read_transcript_paragraphs(&request.app),
-            remove_fillers: crate::commands::settings::read_transcript_remove_fillers(&request.app),
-        },
-        &protected_terms(request.settings, language),
-    )
-    .unwrap_or_else(|| request.text.to_owned());
-    if formatted != request.text {
-        request.applied_operations.push(AppliedWritingOperation {
-            kind: WritingOperationKind::FormatTranscript,
-            detail: "Formatted transcript".to_string(),
-        });
-    }
+    let protected = protected_terms(request.settings, language);
     let cancel = crate::commands::ai_lifecycle::polish_cancellation();
     let attempt = match request.app.try_state::<light::Light>() {
-        Some(light) => light.attempt(&formatted, language, &cancel).await,
+        Some(light) => {
+            light
+                .attempt(request.text, language, &protected, &cancel)
+                .await
+        }
         None => Err(Reason::Unsupported),
     };
     let added_ms = started.elapsed().as_millis() as u64;
@@ -520,28 +507,70 @@ async fn run_local_polish(
         .as_ref()
         .map_or_else(|reason| reason.code(), |_| "ok");
     log::info!("route=local_light outcome={outcome} added_ms={added_ms}");
-    let execution = AiExecutionMetadata {
-        provider_id: "local-light".to_string(),
-        model_id: light::MODEL.to_string(),
-    };
-    let text = match attempt {
-        Ok(text) => text,
-        Err(Reason::Denied) => {
-            return Err(crate::commands::ai::AiPolishAttemptError {
-                error: AiProviderError::Canceled,
-                provider_id: execution.provider_id,
-                model_id: execution.model_id,
-            })
-        }
-        Err(_) => formatted.clone(),
-    };
-    if text != formatted {
+    let provider_id = "local-light".to_string();
+    let model_id = light::MODEL.to_string();
+    let tagged = attempt.map_err(|reason| crate::commands::ai::AiPolishAttemptError {
+        error: match reason {
+            Reason::Guard(reason) => AiProviderError::OutputGuard(reason),
+            Reason::Timeout | Reason::Warming => AiProviderError::Timeout,
+            Reason::Denied => AiProviderError::Canceled,
+            Reason::Unsupported => AiProviderError::UnsupportedProvider,
+            _ => AiProviderError::BadResponse,
+        },
+        provider_id: provider_id.clone(),
+        model_id: model_id.clone(),
+    })?;
+    if tagged != request.text {
         request.applied_operations.push(AppliedWritingOperation {
             kind: WritingOperationKind::AiCleanup,
             detail: String::new(),
         });
     }
-    Ok((text, added_ms, execution))
+    Ok((
+        tagged,
+        added_ms,
+        AiExecutionMetadata {
+            provider_id,
+            model_id,
+        },
+    ))
+}
+
+/// The shared local formatting stage, as it runs when Polish is off.
+fn run_format_stage(
+    app: &AppHandle,
+    text: &str,
+    transcription: &TranscriptionResult,
+    language: Option<&str>,
+    settings: &WritingSettings,
+    applied_operations: &mut Vec<AppliedWritingOperation>,
+) -> String {
+    let format_started = Instant::now();
+    let formatted = format_for_transcription(
+        text,
+        transcription,
+        language,
+        FormatStageSettings {
+            paragraphs: crate::commands::settings::read_transcript_paragraphs(app),
+            remove_fillers: crate::commands::settings::read_transcript_remove_fillers(app),
+        },
+        &protected_terms(settings, language),
+    );
+    log::info!(
+        "transcription_stage_timing stage=format duration_ms={} changed={}",
+        format_started.elapsed().as_millis(),
+        formatted.is_some()
+    );
+    match formatted {
+        Some(text) => {
+            applied_operations.push(AppliedWritingOperation {
+                kind: WritingOperationKind::FormatTranscript,
+                detail: "Formatted transcript".to_string(),
+            });
+            text
+        }
+        None => text.to_owned(),
+    }
 }
 
 async fn run_configured_polish(
@@ -939,11 +968,21 @@ async fn process_transcription_with_options(
         library_result.text.clone()
     } else if should_run_ai {
         let ai_polish_started = std::time::Instant::now();
+        let light_input = local_polish.then(|| {
+            run_format_stage(
+                &app,
+                &library_result.text,
+                &transcription,
+                transcript_language.as_deref(),
+                &settings,
+                &mut applied_operations,
+            )
+        });
+        let polish_input = light_input.as_deref().unwrap_or(&library_result.text);
         let smart_formatting = run_smart_formatting(SmartFormattingRequest {
             generation,
             app,
-            text: &library_result.text,
-            transcription: &transcription,
+            text: polish_input,
             transcript_language: transcript_language.clone(),
             output_language: &mut output_language,
             translation_target: translation_intent.target(),
@@ -958,7 +997,7 @@ async fn process_transcription_with_options(
         let attempted_ai_polish_ms = ai_polish_started.elapsed().as_millis() as u64;
         let outcome = match resolve_smart_formatting_outcome(
             smart_formatting,
-            &library_result.text,
+            polish_input,
             needs_output_language_transform,
             transcript_language.as_deref(),
             &output_language,
@@ -1003,32 +1042,14 @@ async fn process_transcription_with_options(
             library_result.literal_locked,
             should_run_ai
         ));
-        let format_started = Instant::now();
-        let formatted = format_for_transcription(
+        run_format_stage(
+            &app,
             &library_result.text,
             &transcription,
             transcript_language.as_deref(),
-            FormatStageSettings {
-                paragraphs: crate::commands::settings::read_transcript_paragraphs(&app),
-                remove_fillers: crate::commands::settings::read_transcript_remove_fillers(&app),
-            },
-            &protected_terms(&settings, transcript_language.as_deref()),
-        );
-        log::info!(
-            "transcription_stage_timing stage=format duration_ms={} changed={}",
-            format_started.elapsed().as_millis(),
-            formatted.is_some()
-        );
-        match formatted {
-            Some(text) => {
-                applied_operations.push(AppliedWritingOperation {
-                    kind: WritingOperationKind::FormatTranscript,
-                    detail: "Formatted transcript".to_string(),
-                });
-                text
-            }
-            None => library_result.text.clone(),
-        }
+            &settings,
+            &mut applied_operations,
+        )
     };
 
     let (guarded_text, guard_operations) = apply_final_restoration_guard(

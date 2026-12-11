@@ -21,6 +21,7 @@ const PUNCT_LABELS: [&str; PUNCT_CLASSES] = [
 const CASE_LABELS: [&str; CASE_CLASSES] = ["KEEP_AS_IS", "LOWER", "TITLE", "UPPER"];
 const PUNCT_MARKS: [&str; PUNCT_CLASSES] = ["", "", ",", ".", "?", "!", ":"];
 const CLOSERS: &[char] = &['"', '\'', '»', '”', '’', ')', ']', '}', '›'];
+const SENTENCE_MARKS: &[char] = &[',', '.', '?', '!', ':', ';'];
 
 static PUNCT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\p{P}$").expect("valid class"));
 
@@ -181,6 +182,20 @@ pub fn group(language: Option<&str>) -> String {
         .to_ascii_lowercase()
 }
 
+/// A spelling the user chose, a mixed-case or all-caps word, or one with
+/// digits or symbols keeps its letter case.
+fn case_locked(core: &str, protected: &[String]) -> bool {
+    core.chars().skip(1).any(char::is_uppercase)
+        || core
+            .chars()
+            .any(|c| c.is_numeric() || !(c.is_alphabetic() || is_punct(c)))
+        || core.contains(['@', '/', '\\', '_', '#'])
+        || protected.iter().any(|term| {
+            term.split(is_space)
+                .any(|word| word.trim_matches(is_punct) == core)
+        })
+}
+
 /// Rebuilds `text` applying, per word, the top non-keep class of each head
 /// whose probability reaches its threshold. Spacing outside edited words is kept.
 pub fn render(
@@ -189,6 +204,7 @@ pub fn render(
     probs: &[Option<WordProbs>],
     thresholds: &Thresholds,
     group: &str,
+    protected: &[String],
 ) -> String {
     let mut out = String::with_capacity(text.len() + 8);
     let mut cursor = 0;
@@ -198,10 +214,14 @@ pub fn render(
         let trail = &text[word.core_end..word.end];
         match probs {
             Some(probs) => {
-                out.push_str(&cased(
-                    core,
-                    chosen(&probs.case, &CASE_LABELS, thresholds, group),
-                ));
+                if case_locked(core, protected) {
+                    out.push_str(core);
+                } else {
+                    out.push_str(&cased(
+                        core,
+                        chosen(&probs.case, &CASE_LABELS, thresholds, group),
+                    ));
+                }
                 out.push_str(&marked(
                     trail,
                     chosen(&probs.punct, &PUNCT_LABELS, thresholds, group),
@@ -232,8 +252,18 @@ fn words_and_lines(text: &str) -> Vec<Item> {
         }
         for (_, token) in tokens(line) {
             let core = token.trim_matches(is_punct);
-            if !core.is_empty() {
-                items.push(Item::Word(core.to_lowercase()));
+            let at = token.len() - token.trim_start_matches(is_punct).len();
+            let lead = &token[..at];
+            let trail = &token[at + core.len()..];
+            let marks = |marks: &str| -> String {
+                marks
+                    .chars()
+                    .filter(|c| !SENTENCE_MARKS.contains(c))
+                    .collect()
+            };
+            let word = format!("{}{}{}", marks(lead), core.to_lowercase(), marks(trail));
+            if !word.is_empty() {
+                items.push(Item::Word(word));
             }
         }
     }
@@ -241,7 +271,8 @@ fn words_and_lines(text: &str) -> Vec<Item> {
 }
 
 /// True when `candidate` has the same words, in order and on the same lines,
-/// as `formatted`: only the marks around words and letter case may differ.
+/// as `formatted`: only letter case and the sentence marks around words
+/// (, . ? ! : ;) may differ.
 pub fn same_words(formatted: &str, candidate: &str) -> bool {
     words_and_lines(formatted) == words_and_lines(candidate)
 }

@@ -51,7 +51,7 @@ fn local_light_never_changes_a_word() {
         let words = text::split_words(formatted);
         for _ in 0..200 {
             let probs: Vec<_> = words.iter().map(|_| Some(rng.probs())).collect();
-            let tagged = text::render(formatted, &words, &probs, &everything, "de");
+            let tagged = text::render(formatted, &words, &probs, &everything, "de", &[]);
             let tagged_words_kept = text::same_words(formatted, &tagged);
             rejected += usize::from(!tagged_words_kept);
             let output = light_output(formatted, tagged.clone());
@@ -68,6 +68,8 @@ fn local_light_never_changes_a_word() {
         ("send it to anna", "send it to Anna."),
         ("so what", "So, what?"),
         ("one two", "one: two"),
+        ("really?", "really."),
+        ("\"gut.\" so", "\"gut\", so"),
     ] {
         assert_eq!(light_output(formatted, candidate.into()), candidate);
     }
@@ -79,6 +81,9 @@ fn local_light_never_changes_a_word() {
         ("version 2.1", "version 21"),
         ("first line\nsecond line", "first line, second line"),
         ("two  spaces", "twospaces"),
+        ("up 50% today", "up 50. today"),
+        ("in C# now", "in C. now"),
+        ("*urgent* note", "urgent note"),
     ] {
         assert_eq!(
             accept(formatted, candidate.into()),
@@ -111,6 +116,7 @@ fn local_light_renders_as_the_frozen_tagger() {
             ],
             thresholds,
             &text::group(Some(language)),
+            &[],
         )
     };
     assert_eq!(tagged("de", 0.62, 0.97), "ja, \"gut\". dann Haus");
@@ -150,7 +156,9 @@ async fn local_light_without_its_model_keeps_formatted_text() {
     let dir = tempfile::tempdir().unwrap();
     let light = Light::new(dir.path());
     let cancel = tokio_util::sync::CancellationToken::new();
-    let result = light.attempt("send it to anna", Some("en"), &cancel).await;
+    let result = light
+        .attempt("send it to anna", Some("en"), &[], &cancel)
+        .await;
     if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
         assert_eq!(result, Err(Reason::Missing));
     } else {
@@ -158,7 +166,25 @@ async fn local_light_without_its_model_keeps_formatted_text() {
     }
     cancel.cancel();
     assert_eq!(
-        light.attempt("send it to anna", Some("en"), &cancel).await,
+        light
+            .attempt("send it to anna", Some("en"), &[], &cancel)
+            .await,
         Err(Reason::Denied)
+    );
+}
+
+#[test]
+fn local_light_keeps_the_case_of_chosen_and_code_like_words() {
+    let thresholds = artifact::thresholds().expect("frozen thresholds verify");
+    let input = "das iphone von McDonald und v2 ist neu";
+    let words = text::split_words(input);
+    let title = Some(WordProbs {
+        punct: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        case: [0.0, 0.0, 0.99, 0.0],
+    });
+    let probs = vec![title; words.len()];
+    assert_eq!(
+        text::render(input, &words, &probs, thresholds, "de", &["iphone".into()]),
+        "Das iphone Von McDonald Und v2 Ist Neu"
     );
 }

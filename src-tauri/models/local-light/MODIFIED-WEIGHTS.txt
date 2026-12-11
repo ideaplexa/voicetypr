@@ -11,7 +11,8 @@ Upstream repository: https://huggingface.co/jhu-clsp/mmBERT-small
 Upstream snapshot: abc32620dd4f6ab06f5fbe905dc25f310618e09f
 Licensor: JHU-CLSP
 License: MIT, included unchanged as LICENSE (JHU-CLSP/mmBERT LICENSE).
-tokenizer.json is the upstream snapshot's tokenizer, unchanged.
+tokenizer.json is the upstream snapshot's tokenizer, unchanged. The upstream
+model card states that mmBERT uses the Gemma 2 tokenizer.
 
 DERIVATIVE
 Fine-tuned checkpoint SHA-256 (model.safetensors):

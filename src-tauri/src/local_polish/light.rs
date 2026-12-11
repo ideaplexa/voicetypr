@@ -46,8 +46,8 @@ mod artifact {
         },
         ModelFile {
             name: "MODIFIED-WEIGHTS.txt",
-            size: 1_018,
-            sha256: "956457f762caed4bf6bc9096c8b444150d4d05a63288b83109a2189d68596c63",
+            size: 1_089,
+            sha256: "08095d6f1bd9773fc6db310fd9b67d6ddc6fad6a7507887b876ca0a75a1abf3a",
         },
     ];
     pub(super) const THRESHOLDS: &str = include_str!("../../models/local-light/thresholds.json");
@@ -105,6 +105,7 @@ impl Light {
         &self,
         formatted: &str,
         language: Option<&str>,
+        protected: &[String],
         cancel: &CancellationToken,
     ) -> Result<String, Reason> {
         if cancel.is_cancelled() {
@@ -117,7 +118,7 @@ impl Light {
             _ = cancel.cancelled() => Err(Reason::Denied),
             result = tokio::time::timeout_at(
                 deadline,
-                self.engine.tag(&self.directory, formatted, &group),
+                self.engine.tag(&self.directory, formatted, &group, protected),
             ) => result.unwrap_or(Err(Reason::Timeout)),
         }?;
         accept(formatted, tagged)
@@ -141,7 +142,13 @@ mod engine {
             Self
         }
 
-        pub(super) async fn tag(&self, _: &Path, _: &str, _: &str) -> Result<String, Reason> {
+        pub(super) async fn tag(
+            &self,
+            _: &Path,
+            _: &str,
+            _: &str,
+            _: &[String],
+        ) -> Result<String, Reason> {
             Err(Reason::Unsupported)
         }
 
@@ -154,7 +161,7 @@ mod engine {
     use super::{artifact, model::Tagger, text, Reason};
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+    use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
     use std::time::{Duration, Instant};
 
     const THREADS: usize = 4;
@@ -164,6 +171,8 @@ mod engine {
     struct Shared {
         slot: Mutex<Option<Tagger>>,
         ready: AtomicBool,
+        verified: AtomicBool,
+        failed: OnceLock<Reason>,
         closed: AtomicBool,
         uses: AtomicU64,
     }
@@ -176,6 +185,7 @@ mod engine {
             match self.slot.try_lock() {
                 Ok(slot) => Some(slot),
                 Err(TryLockError::Poisoned(poisoned)) => {
+                    self.slot.clear_poison();
                     let mut slot = poisoned.into_inner();
                     *slot = None;
                     self.ready.store(false, Ordering::SeqCst);
@@ -196,14 +206,22 @@ mod engine {
             }
         }
 
-        fn run(&self, directory: &Path, input: &str, group: &str) -> Result<String, Reason> {
+        fn run(
+            &self,
+            directory: &Path,
+            input: &str,
+            group: &str,
+            protected: &[String],
+        ) -> Result<String, Reason> {
             let thresholds = artifact::thresholds().ok_or(Reason::Corrupt)?;
             let mut slot = self.claim().ok_or(Reason::Busy)?;
             if self.closed.load(Ordering::SeqCst) {
                 return Err(Reason::Denied);
             }
             if slot.is_none() {
-                *slot = Some(load(directory)?);
+                let loaded =
+                    load(directory).map_err(|reason| *self.failed.get_or_init(|| reason))?;
+                *slot = Some(loaded);
                 self.ready.store(true, Ordering::SeqCst);
             }
             let tagger = slot.as_mut().ok_or(Reason::Crash)?;
@@ -211,12 +229,13 @@ mod engine {
             let probs = tagger
                 .probabilities(input, &words)
                 .map_err(|_| Reason::BadReply)?;
-            Ok(text::render(input, &words, &probs, thresholds, group))
+            Ok(text::render(
+                input, &words, &probs, thresholds, group, protected,
+            ))
         }
     }
 
     fn load(directory: &Path) -> Result<Tagger, Reason> {
-        crate::parakeet::onnx::runtime::initialize().map_err(|_| Reason::Unsupported)?;
         let threads = std::thread::available_parallelism()
             .map_or(1, |count| count.get())
             .clamp(1, THREADS);
@@ -234,36 +253,53 @@ mod engine {
         }
 
         /// Runs detached, so a cold load outlives the take that started it.
+        /// The runtime is checked before the model; the files are hashed once
+        /// per process; a runtime or load failure stays for the process.
         pub(super) async fn tag(
             &self,
             directory: &Path,
             input: &str,
             group: &str,
+            protected: &[String],
         ) -> Result<String, Reason> {
             if self.0.closed.load(Ordering::SeqCst) {
                 return Err(Reason::Denied);
+            }
+            if let Some(reason) = self.0.failed.get() {
+                return Err(*reason);
             }
             let shared = self.0.clone();
             let directory = directory.to_owned();
             let input = input.to_owned();
             let group = group.to_owned();
+            let protected = protected.to_vec();
             let task = tokio::spawn(async move {
                 if !shared.ready.load(Ordering::SeqCst) {
+                    let runtime =
+                        tokio::task::spawn_blocking(crate::parakeet::onnx::runtime::initialize)
+                            .await;
+                    if !matches!(runtime, Ok(Ok(()))) {
+                        return Err(*shared.failed.get_or_init(|| Reason::Unsupported));
+                    }
                     if !tokio::fs::try_exists(&directory).await.unwrap_or(false) {
                         return Err(Reason::Missing);
                     }
-                    let manifest = artifact::manifest();
-                    if !crate::parakeet::download::verify_installed(&directory, &manifest, None)
-                        .await
-                    {
-                        return Err(Reason::Corrupt);
+                    if !shared.verified.load(Ordering::SeqCst) {
+                        let manifest = artifact::manifest();
+                        if !crate::parakeet::download::verify_installed(&directory, &manifest, None)
+                            .await
+                        {
+                            return Err(Reason::Corrupt);
+                        }
+                        shared.verified.store(true, Ordering::SeqCst);
                     }
                 }
                 let worker = shared.clone();
-                let result =
-                    tokio::task::spawn_blocking(move || worker.run(&directory, &input, &group))
-                        .await
-                        .unwrap_or(Err(Reason::Crash));
+                let result = tokio::task::spawn_blocking(move || {
+                    worker.run(&directory, &input, &group, &protected)
+                })
+                .await
+                .unwrap_or(Err(Reason::Crash));
                 expire_when_idle(shared);
                 result
             });
