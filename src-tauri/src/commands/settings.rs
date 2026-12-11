@@ -56,7 +56,9 @@ where
 
 #[path = "settings_store.rs"]
 mod settings_store;
-pub(crate) use settings_store::load_own_parakeet_v3;
+pub(crate) use settings_store::{
+    load_own_nano_metal, load_own_parakeet_v3, load_parakeet_vocabulary_bias,
+};
 
 #[cfg(test)]
 pub(crate) async fn persist_generic_settings<R: tauri::Runtime>(
@@ -121,6 +123,13 @@ pub struct Settings {
     /// Manual store opt-in. Generic saves do not write this key.
     #[serde(default)]
     pub labs_own_parakeet_v3: bool,
+    /// Manual store opt-in. Generic saves do not write this key.
+    #[serde(default)]
+    pub labs_own_nano_metal: bool,
+    /// Manual store opt-in for vocabulary biasing in the own Parakeet runtime;
+    /// effective only with `labs_own_parakeet_v3`. Generic saves do not write it.
+    #[serde(default)]
+    pub labs_parakeet_vocabulary_bias: bool,
     // Settings disclosure mode. Post-cutover this is always "recommended".
     #[serde(default = "default_settings_mode")]
     pub settings_mode: String,
@@ -215,6 +224,8 @@ impl Default for Settings {
             builtin_polish_enabled: None,
             labs_local_polish_enabled: None,
             labs_own_parakeet_v3: false,
+            labs_own_nano_metal: false,
+            labs_parakeet_vocabulary_bias: false,
             settings_mode: default_settings_mode(),
             transcription_cleanup_days: None, // None means keep forever
             pill_position: None,              // No saved position initially
@@ -540,6 +551,8 @@ pub async fn get_settings(app: AppHandle) -> Result<Settings, String> {
             .get(crate::local_polish::labs::FLAG)
             .and_then(|value| value.as_bool()),
         labs_own_parakeet_v3: load_own_parakeet_v3(&store),
+        labs_own_nano_metal: load_own_nano_metal(&store),
+        labs_parakeet_vocabulary_bias: load_parakeet_vocabulary_bias(&store),
         hotkey: store
             .get("hotkey")
             .and_then(|v| v.as_str().map(|s| s.to_string()))
@@ -924,6 +937,10 @@ async fn save_settings_with(
     }
     let old_speech_language = stored_speech_language();
     let (old_engine, old_model) = stored_selection();
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let nano_metal_was_serving = app
+        .try_state::<ParakeetManager>()
+        .is_some_and(|parakeet| parakeet.nano_metal_serves(&app, &old_model));
     if guarded_selection.is_none() {
         if let Some(keys) = changed_keys.as_deref() {
             if !keys
@@ -1260,6 +1277,24 @@ async fn save_settings_with(
     let is_parakeet_engine = settings.current_model_engine == "parakeet";
     let is_cloud_engine =
         crate::cloud_stt::CloudProvider::from_id(&settings.current_model_engine).is_some();
+
+    // At the model preload: the Nano Metal pilot is active only while the
+    // model and language suit it, and only one engine's model is resident.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if let Some(parakeet) = app.try_state::<ParakeetManager>() {
+        let serving = parakeet.nano_metal_serves(&app, &settings.current_model);
+        if serving && !nano_metal_was_serving {
+            parakeet.unload_coreml_if_idle().await;
+        } else if !serving && nano_metal_was_serving {
+            parakeet.release_nano_metal().await;
+            if is_parakeet_engine && old_model == settings.current_model {
+                crate::parakeet::preload::selected_in_background(
+                    app.clone(),
+                    settings.current_model.clone(),
+                );
+            }
+        }
+    }
 
     if !settings.current_model.is_empty() && old_model != settings.current_model {
         use crate::commands::model::preload_model;

@@ -227,6 +227,9 @@ jobs:
       - name: Build and verify pinned Local Polish sidecar (Apple Silicon only)
         run: node sidecar/local-polish/build.mjs
 
+      - name: Build Nano Metal worker (Apple Silicon only)
+        run: bash tools/cohere-speech-runtime/build.sh
+
       - name: Build Tauri app
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -238,6 +241,7 @@ jobs:
         run: |
           TAURI_CONFIG_OVERRIDE=$(jq -nc --arg identity "$APPLE_SIGNING_IDENTITY" '{bundle:{macOS:{signingIdentity:$identity}}}')
           export LOCAL_POLISH_ENTITLEMENTS="$GITHUB_WORKSPACE/sidecar/local-polish/entitlements.plist"
+          export COHERE_WORKER_ENTITLEMENTS="$GITHUB_WORKSPACE/sidecar/local-polish/entitlements.plist"
           export PATH="$GITHUB_WORKSPACE/scripts/macos-codesign-shim:$PATH"
           pnpm tauri build --target aarch64-apple-darwin --bundles app,dmg --config src-tauri/tauri.macos.conf.json --config src-tauri/tauri.macos.local-polish.conf.json --config "$TAURI_CONFIG_OVERRIDE" --ci --verbose
 
@@ -253,6 +257,15 @@ jobs:
             echo "::error::Local Polish helper carries entitlements; it must have none"
             exit 1
           fi
+          worker="$app/Contents/MacOS/cohere-worker"
+          codesign --verify --strict "$worker"
+          grep -q 'flags=0x10000(runtime)' <<< "$(codesign -dv "$worker" 2>&1)" || { echo "::error::cohere-worker lacks the hardened runtime"; exit 1; }
+          if grep -q '<key>' <<< "$(codesign -d --entitlements - --xml "$worker" 2>/dev/null)"; then
+            echo "::error::cohere-worker carries entitlements; it must have none"
+            exit 1
+          fi
+          jq -e '.type == "ready" and .backend == "metal"' <<< "$("$worker" < /dev/null | head -1)"
+          cmp tools/cohere-speech-runtime/NOTICE "$app/Contents/Resources/_up_/tools/cohere-speech-runtime/NOTICE"
           app_ent=$(codesign -d --entitlements - --xml "$app/Contents/MacOS/voicetypr" 2>/dev/null)
           grep -q 'com.apple.security.device.audio-input' <<< "$app_ent" || { echo "::error::Voicetypr lost its microphone entitlement"; exit 1; }
           cmp sidecar/local-polish/NOTICE "$app/Contents/Resources/_up_/sidecar/local-polish/NOTICE"
@@ -301,7 +314,12 @@ jobs:
             echo "::error::The DMG's notarization log does not list the shipped Local Polish helper (cdhash ${helper_cdhash:-unknown}) as accepted"
             exit 1
           fi
-          jq -r '.ticketContents[] | select(.path | endswith("/Contents/MacOS/local-polish-sidecar")) | "Notarized helper: \(.path) \(.arch) cdhash \(.cdhash)"' <<< "$log"
+          worker_cdhash=$(codesign -dvvv src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Voicetypr.app/Contents/MacOS/cohere-worker 2>&1 | sed -n 's/^CDHash=//p')
+          if ! jq -e --arg cd "$worker_cdhash" '[.ticketContents[]? | select((.path | endswith("/Contents/MacOS/cohere-worker")) and .cdhash == $cd)] | length > 0' <<< "$log" > /dev/null; then
+            echo "::error::The DMG's notarization log does not list the shipped cohere-worker (cdhash ${worker_cdhash:-unknown}) as accepted"
+            exit 1
+          fi
+          jq -r '.ticketContents[] | select(.path | (endswith("/Contents/MacOS/local-polish-sidecar") or endswith("/Contents/MacOS/cohere-worker"))) | "Notarized helper: \(.path) \(.arch) cdhash \(.cdhash)"' <<< "$log"
           xcrun stapler staple "$dmg"
           xcrun stapler validate "$dmg"
           spctl -a -t open --context context:primary-signature -v "$dmg"

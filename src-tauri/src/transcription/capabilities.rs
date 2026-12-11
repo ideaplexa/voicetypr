@@ -26,13 +26,7 @@ mod tests {
     fn helpers_match_provider_capability_matrix() {
         let expectations = [
             (ProviderEngine::Whisper, true, true, true),
-            // Parakeet accepts vocabulary context only through macOS CTC boosting.
-            (
-                ProviderEngine::Parakeet,
-                false,
-                cfg!(target_os = "macos"),
-                true,
-            ),
+            (ProviderEngine::Parakeet, false, false, true),
             (ProviderEngine::Soniox, false, true, false),
             (ProviderEngine::Openai, false, true, false),
             (ProviderEngine::Groq, false, true, false),

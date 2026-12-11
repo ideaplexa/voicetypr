@@ -241,27 +241,35 @@ async fn route_once(
             let manager = app.state::<ParakeetManager>();
             let cancel = request.cancellation.as_arc();
 
+            // The Nano Metal worker serves this take; Core ML loads only on a fallback.
+            let pilot = manager.nano_metal_serves(app, model_name);
             let load = async {
                 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
                 if ParakeetManager::uses_pilot_admission(app, model_name) {
                     return Ok(());
                 }
+                if pilot {
+                    return Ok(());
+                }
                 manager.load_model_with_cancel(app, model_name, Some(cancel.clone())).await
             };
-            let loaded = if cfg!(target_os = "macos")
-                && matches!(source, TranscriptionSource::DesktopRecording)
-            {
-                // The take this request belongs to, not whichever take is newest.
-                let generation = match request.queue_wait {
-                    QueueWait::Take(generation) => generation,
-                    _ => crate::commands::audio::current_recording_generation(),
-                };
+            // The take this request belongs to, not whichever take is newest.
+            let note_generation = (cfg!(target_os = "macos")
+                && matches!(source, TranscriptionSource::DesktopRecording))
+            .then(|| match request.queue_wait {
+                QueueWait::Take(generation) => generation,
+                _ => crate::commands::audio::current_recording_generation(),
+            });
+            let preparing = |generation| {
+                crate::outcome::present(
+                    app,
+                    crate::outcome::Scope::take(generation),
+                    crate::outcome::Outcome::Note(crate::outcome::Note::ParakeetPreparing),
+                )
+            };
+            let loaded = if let Some(generation) = note_generation {
                 tell_if_slow(load, PARAKEET_PREPARING_AFTER, || manager.is_loading_model(), || {
-                    crate::outcome::present(
-                        app,
-                        crate::outcome::Scope::take(generation),
-                        crate::outcome::Outcome::Note(crate::outcome::Note::ParakeetPreparing),
-                    )
+                    preparing(generation)
                 })
                 .await
             } else {
@@ -280,32 +288,37 @@ async fn route_once(
                 return Err(cancelled(source));
             }
 
-            let custom_vocabulary = if cfg!(target_os = "macos")
-                && model_name.starts_with("parakeet-tdt-") {
-                crate::writing::load_writing_settings(app)
-                    .map(|settings| crate::writing::compile_parakeet_custom_vocabulary(
-                        &settings,
-                        request.spoken_language.as_deref(),
-                    ))
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
+            let custom_vocabulary = crate::writing::load_parakeet_vocabulary(
+                app,
+                model_name,
+                request.spoken_language.as_deref(),
+            );
 
-            match manager
-                .transcribe_with_custom_vocabulary(
-                    app,
-                    model_name,
-                    input_path.to_path_buf(),
-                    ParakeetTranscriptionOptions {
-                        language: request.spoken_language.clone(),
-                        translate,
-                        custom_vocabulary,
-                        cancel_flag: Some(cancel),
-                    },
-                )
-                .await
-            {
+            let transcribe = manager.transcribe_with_custom_vocabulary(
+                app,
+                model_name,
+                input_path.to_path_buf(),
+                ParakeetTranscriptionOptions {
+                    language: request.spoken_language.clone(),
+                    translate,
+                    custom_vocabulary,
+                    cancel_flag: Some(cancel),
+                },
+            );
+            // A pilot fallback loads Core ML inside the take: the same note.
+            let transcribed = match note_generation.filter(|_| pilot) {
+                Some(generation) => {
+                    tell_if_slow(
+                        transcribe,
+                        PARAKEET_PREPARING_AFTER,
+                        || manager.is_loading_model(),
+                        || preparing(generation),
+                    )
+                    .await
+                }
+                None => transcribe.await,
+            };
+            match transcribed {
                 Ok(ParakeetResponse::Transcription {
                     text,
                     segments,

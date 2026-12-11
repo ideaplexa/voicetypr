@@ -583,7 +583,11 @@ fn run(
         Backend::Parakeet {
             model, vocabulary, ..
         } => {
-            *vocabulary = parakeet_vocabulary(&session.app, model, session.language.as_deref());
+            *vocabulary = crate::writing::load_parakeet_vocabulary(
+                &session.app,
+                model,
+                session.language.as_deref(),
+            );
             None
         }
     };
@@ -772,20 +776,6 @@ fn stop_begun(app: &AppHandle, generation: u64) -> bool {
         .load(Ordering::SeqCst)
         == generation
         || crate::recording::queue::is_alive(generation)
-}
-
-/// The custom vocabulary the batch pass hands Parakeet for this model.
-fn parakeet_vocabulary(
-    app: &AppHandle,
-    model: &str,
-    language: Option<&str>,
-) -> Vec<ParakeetVocabularyTerm> {
-    if !model.starts_with("parakeet-tdt-") {
-        return Vec::new();
-    }
-    crate::writing::load_writing_settings(app)
-        .map(|settings| crate::writing::compile_parakeet_custom_vocabulary(&settings, language))
-        .unwrap_or_default()
 }
 
 fn wait_for_final(finals: &mpsc::Receiver<Final>, dropped: &impl Fn() -> bool) -> Option<Final> {

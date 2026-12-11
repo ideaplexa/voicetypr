@@ -1611,6 +1611,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if let Some(cache) = app_handle.try_state::<AsyncMutex<TranscriberCache>>() {
                         cache.lock().await.clear();
                     }
+                    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                    if let Some(parakeet) = app_handle.try_state::<parakeet::ParakeetManager>() {
+                        parakeet.shutdown_nano_metal().await;
+                    }
                     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
                     if let Some(parakeet) = app_handle.try_state::<parakeet::ParakeetManager>() {
                         parakeet.shutdown().await;
@@ -1839,6 +1843,7 @@ async fn perform_startup_checks(app: tauri::AppHandle) {
                                 status.downloaded,
                             )
                             .is_some()
+                                && !parakeet::preload::coreml_preload_skipped(&app, &current_model)
                             {
                                 autoload_parakeet_model = Some(current_model.clone());
                             }

@@ -1,0 +1,38 @@
+{
+  "clean": {
+    "ggml/include/ggml-metal.h": "b5113d41764bbe93ffb4007bd439a472c4a20b35024a3a066fb36fec6f517855",
+    "ggml/src/CMakeLists.txt": "9fef966b7f7717b479795494d606d23d8d09a29823cb3148e89eb5ebc9b3bc4e",
+    "ggml/src/ggml-cpu/ops.cpp": "ce62a6116a059ba626b13aefae5603953674c38d1f74879c70c6813fa7910d23",
+    "ggml/src/ggml-metal/ggml-metal-context.h": "b6ee6265766fe0f21e741f667d0089e59a9fca9351f50393d9bf5d1c39ece607",
+    "ggml/src/ggml-metal/ggml-metal-context.m": "48969ea33b3d7180171df688773b7ff054d277241e1d90514bcc9e9b92d73fd2",
+    "ggml/src/ggml-metal/ggml-metal-device.m": "c1bfae22e11036f43291307bb25473431402e4613d80cff4334178b28551ae46",
+    "ggml/src/ggml-metal/ggml-metal-ops.cpp": "d6e5ab1dcd72764350bc140c12a5020084ee02a25897cab007159434b9ac85a2",
+    "ggml/src/ggml-metal/ggml-metal.cpp": "624d36a4321d61f6d458a2c4d9017bcbc4d343f5d705f02845994605ebb782af",
+    "ggml/src/ggml-metal/kernels/misc.metal": "06cb49c83f4375bf0a847006ef169b0e56ed63ced0a2c39e4bd9868bd05ad35d"
+  },
+  "profile": {
+    "ggml/include/ggml-metal.h": "b5113d41764bbe93ffb4007bd439a472c4a20b35024a3a066fb36fec6f517855",
+    "ggml/src/CMakeLists.txt": "9fef966b7f7717b479795494d606d23d8d09a29823cb3148e89eb5ebc9b3bc4e",
+    "ggml/src/ggml-cpu/ops.cpp": "ce62a6116a059ba626b13aefae5603953674c38d1f74879c70c6813fa7910d23",
+    "ggml/src/ggml-metal/CMakeLists.txt": "bae5488c5cbe641feb64a6c5a3803b82db3e93028cfe4abea93ee9bba7719ebb",
+    "ggml/src/ggml-metal/ggml-metal-context.h": "f34fe35321049edc2d9724d79d8b40d6c727cef4405441093635495e1e03d47f",
+    "ggml/src/ggml-metal/ggml-metal-context.m": "5c948bc222687c3ba2eae20fbdb87f0449d01723681419222b8d92efaaaf230d",
+    "ggml/src/ggml-metal/ggml-metal-device.cpp": "32047c72ee46986c62dc3951217dd99613e26abe444732b83803bc5f721a0419",
+    "ggml/src/ggml-metal/ggml-metal-device.h": "7a1bef37ce8a9adf7e598b611f2c472f33a13bb43848780138b6373c5f58f6c1",
+    "ggml/src/ggml-metal/ggml-metal-device.m": "88b0d6793192577e802a23d639306865c0113e0d363612963617e8a497f86503",
+    "ggml/src/ggml-metal/ggml-metal-ops.cpp": "0fc093f1db75dac950d4eb8fd7a5c180aa35647ca87b3c58f9ffa858f7fc2974",
+    "ggml/src/ggml-metal/ggml-metal-ops.h": "fab84fad63d14d598d56b580ffe1644a49e02be12e8607ea7fd00efe40c0dcd6",
+    "ggml/src/ggml-metal/ggml-metal.cpp": "3990f76b82f93c809455852fe8e59efcf55cfb15022b8646295bf616a88b1e4e",
+    "ggml/src/ggml-metal/kernels/misc.metal": "8d81c6a44ae357f028be429732f2c052a0b432f9c9e1bfd2aeb1ece3731d06e2",
+    "ggml/src/ggml-metal/kernels/mul_mm.metal": "fa9b282c7e3ebbccde71b3c0c84ae32bfa8e4aceb949662820c133a9a11e0f6c",
+    "ggml/include/ggml-metal-profile.h": "436b66ebfcaeb69cd04fb95dcb246d9b2abf20bdebe438ee0037ea023ede3ac5",
+    "ggml/src/ggml-metal/ggml-metal-profile.h": "3a0589554f9b1e8db8217cc2b0d440b15e1aef1d926191c9f503a091de25e47e",
+    "ggml/include/ggml-metal-pipeline.h": "92faeb09b0b21e4b833d19597b491f6669b25313798e7d62bbd1f13b9df8d286",
+    "ggml/src/ggml-metal/ggml-metal-pipeline.inc": "92c9ae220fa9cdb2bdcb1a24021ef1cbda2e321a123e40ab0cdafe084d3f4286",
+    "ggml/include/ggml-metal-position.h": "1f1706119daac1a550e9a2e3d9a2495c1f3f807433aa703f7957ac37ea48bab3",
+    "ggml/src/ggml-metal/ggml-metal-position.inc": "a69bb993dd523d91e4275c3f586ecec00909fa8ccfab97e42fe8a24991cc429d",
+    "ggml/src/ggml-metal/kernels/mul_mv.metal": "abb605bb77ca80e1794d059bc75616b7689bc6eefd75d690d19c0b1e76830a48",
+    "ggml/src/ggml-metal/kernels/rope.metal": "7abb8d9353384c7cc23a30d68d619619e1d71925e16d8818fb061bf98a821812",
+    "ggml/src/ggml-metal/kernels/softmax.metal": "a8061c5c6b397db701394b70568da4e0e55f8a60f94ca6d6c3009dbc52f3e110"
+  }
+}

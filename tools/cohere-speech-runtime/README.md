@@ -1,0 +1,81 @@
+# Cohere Transcribe 2 Nano on Metal (`cohere-worker`)
+
+Voicetypr's own runtime for Cohere Transcribe 2 Nano on Apple Silicon, run as
+a separate warm process behind the hidden `labs_own_nano_metal` pilot. It is a
+process and not a library because the app's whisper-rs already links its own
+static ggml, and two ggml copies cannot share one binary.
+
+- **Model** (side-loaded; no hosted source yet): `nano-decoder-q4.gguf`
+  (798,780,288 bytes, converted from CohereLabs/cohere-transcribe-2.0-nano,
+  Apache-2.0) and the optional CTC draft head
+  `ctc_head_w_f16_16385x1024.bin` + `ctc_head_b_f32_16385.bin`. The app
+  admits them by exact size and SHA-256 before it starts a load.
+- **Decode**: Rust frontend (128-bin log-mel), Metal resident encoder,
+  decoder partition 1, GPU greedy N8. With the head, spec-v1: a CTC prefix
+  scorer drafts up to three tokens and one verifier pass checks k = 4, 2 or 1
+  positions (confidence >= 0.7, >= 0.35, else 1). A draft only changes how many
+  positions a pass checks, so the token ids are greedy N8's exactly
+  (`tests/golden.rs`). Without the head it decodes plain N8.
+- **Limits**: at most 35 s of audio (3,501 encoder frames) and 506 tokens. A
+  token cap is the error `decode_limit`, never a truncated result.
+
+## Build
+
+```
+bash tools/cohere-speech-runtime/build.sh   # Apple Silicon macOS only
+```
+
+`native/upstream/fetch.sh` checks out whisper.cpp at
+45acbbae461c975622bdb6093176b6ddabd1b9ff, applies
+`native/upstream/whisper.cpp-45acbba-cohere-metal.patch` (its SHA-256 is pinned in
+the script) and verifies every changed upstream file against
+`native/resident-upstream-hashes.json`; CMake refuses any other tree. The
+worker is built in the configuration the speed measurements used: the
+command-buffer extension build with runtime profiling off. Output is
+`dist/cohere-worker-aarch64-apple-darwin`, replaced only when its bytes change.
+Without the `metal` feature the crate builds, on any Unix, a worker that
+reports no backend; the protocol tests can run there.
+
+## Protocol (version 1)
+
+One child per app session. Requests are UTF-8 JSON lines on stdin, at most
+64 KiB, each with `"v":1`, a `type` and an `id`: a canonical decimal
+positive integer, strictly increasing. Responses are JSON lines on stdout with
+`"v":1` and the request's `id`. Stdout carries nothing else: descriptor 1 is
+pointed at stderr before native code runs, and ggml's logger is silenced.
+Stderr carries no text, audio, path or key; the app discards it.
+
+| Request | Fields | Responses |
+| --- | --- | --- |
+| `load` | `model_path`, optional `head_weights` + `head_bias` (absolute) | `loaded` {`spec`, `load_us`} after a one-second silent warm-up take, or `error` |
+| `transcribe` | `language` (one of ar de el en es fr it ja ko nl pl pt vi zh), `samples`; the line is followed by exactly `samples` little-endian f32 PCM values (mono 16 kHz) | `first_token` as soon as the decoder has one, then `result` {`text`, `stats`} or `error` {`code`, `first_token`} |
+| `cancel` | `target_id` | `cancel_ack` {`target_id`, `draining`} at once; the target then ends `cancelled` |
+| `shutdown` | | `bye`, then exit 0 |
+
+`ready` {`protocol`, `worker_id`, `backend`: `"metal"` or null} is printed at
+start. One load or take runs at a time; another gets `error` `busy`. A
+malformed line, a missing id, a reused id or a PCM frame longer than 35 s is
+`fatal` and the worker exits 65, because it cannot find the next request.
+EOF on stdin exits at once, so the worker never outlives the app. Every exit
+skips C++ static destructors so no Metal teardown races it.
+
+`stats` are numbers only: `frames`, `tokens`, `passes`, `accepted`, `spec`,
+`frontend_us`, `encode_us`, `decode_us`, `total_us`. Error codes:
+`unsupported_backend`, `load_failed`, `memory`, `model_loaded`,
+`model_not_loaded`, `busy`, `shutting_down`, `invalid_request`,
+`unsupported_language`, `invalid_audio`, `input_too_large` (frontend
+refusal), `decode_failed`, `decode_limit`. A cancelled take ends with
+`cancelled`, not an error. A panic inside the runtime, during a load or a take, exits the worker (70).
+
+## Tests
+
+`cargo test` runs the protocol tests and the process tests
+(`worker_never_writes_non_protocol_stdout`, EOF exit, fatal exit). The
+exact-output golden and the real-model cancel test need the side-loaded model
+and the public FLEURS clips; see `tests/golden.rs`.
+
+## Licences
+
+`NOTICE` (shipped beside the app; it carries the whisper.cpp / ggml MIT licence,
+also in `native/LICENSE.ggml`) and
+`LICENSE.Apache-2.0` (the Cohere architecture reference) ship with the source.

@@ -534,7 +534,7 @@ impl RealTranscriptionContext {
                     }
                     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
                     {
-                        false
+                        parakeet_manager.nano_metal_serves(&app_handle_clone, &model_name_owned)
                     }
                 };
                 if !admission_loads_model {
