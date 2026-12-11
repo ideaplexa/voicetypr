@@ -815,7 +815,7 @@ mod tests {
                 }
             };
         }
-        let za_bytes = sme::step() * sme::step() / 4;
+        let za_bytes = (sme::step() * 2) * (sme::step() * 2);
         let mut za_buffer = vec![0u8; za_bytes];
         type ZaRun = fn(&mut [u8], u64);
         let za_ops: [(&str, ZaRun); 2] = [
