@@ -30,6 +30,8 @@ use crate::utils::logger::log_performance;
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 mod windows;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+pub(crate) use windows::WhisperBackend;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ParakeetModelStatus {
@@ -763,24 +765,27 @@ impl ParakeetManager {
         if cancel.load(Ordering::SeqCst) {
             return Err(ParakeetError::Unavailable("Transcription cancelled".into()));
         }
-        if let Some(cache) =
-            app.try_state::<tauri::async_runtime::Mutex<crate::whisper::cache::TranscriberCache>>()
-        {
-            cache.lock().await.clear();
-        }
-        if let Some(cache) = remote_cache {
-            let _ = tokio::task::spawn_blocking(move || {
-                cache
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .clear();
-            })
-            .await;
-        }
-        if let Some(gpu) = app.try_state::<crate::whisper::gpu_sidecar::GpuSidecarClient>() {
-            gpu.abort_active_process().await;
-        }
+        // Already loaded: a take or reload reuses it and leaves Whisper alone.
         let cold = !self.onnx.is_loaded(&directory);
+        if cold {
+            if let Some(cache) = app
+                .try_state::<tauri::async_runtime::Mutex<crate::whisper::cache::TranscriberCache>>()
+            {
+                cache.lock().await.clear();
+            }
+            if let Some(cache) = remote_cache {
+                let _ = tokio::task::spawn_blocking(move || {
+                    cache
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .clear();
+                })
+                .await;
+            }
+            if let Some(gpu) = app.try_state::<crate::whisper::gpu_sidecar::GpuSidecarClient>() {
+                gpu.abort_active_process().await;
+            }
+        }
         let start = Instant::now();
         self.onnx
             .load(directory, cancel)
@@ -791,8 +796,7 @@ impl ParakeetManager {
         if cold {
             super::onnx::resident::note_cold_load(super::onnx::resident::ColdLoad {
                 ms: elapsed_ms,
-                after_whisper: super::onnx::resident::UNLOADED_FOR_WHISPER
-                    .swap(false, Ordering::SeqCst),
+                after_whisper: self.onnx.restore().loaded(),
             });
         }
         Ok(())

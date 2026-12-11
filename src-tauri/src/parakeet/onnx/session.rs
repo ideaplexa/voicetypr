@@ -108,6 +108,7 @@ impl Model for BackendModel {
 pub struct OnnxSession {
     slot: Slot<BackendModel>,
     pilot_fallback: FallbackLatch,
+    restore: resident::Restore,
 }
 
 impl OnnxSession {
@@ -124,6 +125,7 @@ impl OnnxSession {
                 }
             }),
             pilot_fallback: FallbackLatch::default(),
+            restore: resident::Restore::default(),
         }
     }
 
@@ -172,7 +174,10 @@ impl OnnxSession {
             .await
     }
 
+    /// Unloads on purpose (a delete, an update, a switch to Whisper, exit), so
+    /// nothing brings the model back after a Whisper run.
     pub async fn unload(&self) {
+        self.restore.forget();
         self.slot.unload().await;
     }
 
@@ -188,17 +193,24 @@ impl OnnxSession {
         self.slot.loaded_directory().is_some()
     }
 
+    /// Whether a Whisper run unloaded the model and it should come back.
+    pub(crate) fn restore(&self) -> &resident::Restore {
+        &self.restore
+    }
+
     /// See [`resident::make_room`].
     pub(crate) async fn make_room_for_whisper(
         &self,
-        whisper_bytes: Option<u64>,
+        run: resident::WhisperRun,
         available_bytes: Option<u64>,
+        parakeet_selected: bool,
     ) -> bool {
         resident::make_room(
             &self.slot,
-            &resident::UNLOADED_FOR_WHISPER,
-            whisper_bytes,
+            &self.restore,
+            run,
             available_bytes,
+            parakeet_selected,
         )
         .await
     }
@@ -206,19 +218,30 @@ impl OnnxSession {
     /// [`Self::make_room_for_whisper`] for a blocking thread, never an async task.
     pub(crate) fn make_room_for_whisper_blocking(
         &self,
-        whisper_bytes: Option<u64>,
+        run: resident::WhisperRun,
         available_bytes: Option<u64>,
+        parakeet_selected: bool,
     ) -> bool {
-        let unload = resident::must_unload(&self.slot, whisper_bytes, available_bytes);
+        let unload = resident::must_unload(&self.slot, run, available_bytes);
         if unload {
             self.slot.unload_blocking();
         }
-        resident::reload_after_run(&resident::UNLOADED_FOR_WHISPER, unload)
+        self.restore
+            .after_run(unload, !self.holds_model(), parakeet_selected)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn unloading_on_purpose_forgets_the_reload_after_whisper() {
+        let session = super::OnnxSession::new();
+        assert!(session.restore().after_run(true, true, true));
+        // unload_onnx, delete_model and an update all unload through here.
+        session.unload().await;
+        assert!(!session.restore().after_run(false, true, true));
+    }
+
     #[test]
     fn unsupported_cpu_never_enters_model_initialization() {
         crate::onnx_runtime::without_cpu(|| {

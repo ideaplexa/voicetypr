@@ -25,17 +25,43 @@ pub(crate) const SETTLE: Duration = Duration::from_secs(2);
 /// Counts Whisper runs. A reload scheduled after one gives up once another starts.
 pub(crate) static WHISPER_RUNS: AtomicU64 = AtomicU64::new(0);
 
-/// Set while Parakeet is unloaded because of a Whisper run; the next load clears it.
-pub(crate) static UNLOADED_FOR_WHISPER: AtomicBool = AtomicBool::new(false);
+/// What a Whisper run adds to memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WhisperRun {
+    /// The model this run needs is already loaded, in the CPU cache or in the
+    /// Vulkan sidecar; available memory already excludes it.
+    Resident,
+    /// The run loads the model on the CPU.
+    Cpu { catalog_bytes: Option<u64> },
+    /// The run loads the model in the Vulkan sidecar: a staging copy plus the
+    /// device copy, both in system RAM on an integrated GPU.
+    Vulkan { catalog_bytes: Option<u64> },
+}
 
-/// Keeps Parakeet loaded beside a Whisper run only when both model sizes and
-/// the available memory are known and both models fit with the margin to spare.
+impl WhisperRun {
+    fn added_bytes(self) -> Option<u64> {
+        match self {
+            Self::Resident => Some(0),
+            Self::Cpu { catalog_bytes } => catalog_bytes.filter(|bytes| *bytes > 0),
+            Self::Vulkan { catalog_bytes } => {
+                catalog_bytes.filter(|bytes| *bytes > 0)?.checked_mul(2)
+            }
+        }
+    }
+}
+
+/// Keeps Parakeet loaded beside a Whisper run when the run's model is already
+/// resident, or when both model sizes and the available memory are known and
+/// both models fit with the margin to spare.
 pub(crate) fn keep_both(
     parakeet_bytes: Option<u64>,
-    whisper_bytes: Option<u64>,
+    run: WhisperRun,
     available_bytes: Option<u64>,
 ) -> bool {
-    match (parakeet_bytes, whisper_bytes, available_bytes) {
+    if run == WhisperRun::Resident {
+        return true;
+    }
+    match (parakeet_bytes, run.added_bytes(), available_bytes) {
         (Some(parakeet), Some(whisper), Some(available)) => parakeet
             .checked_add(whisper)
             .and_then(|both| both.checked_add(MARGIN_BYTES))
@@ -44,13 +70,19 @@ pub(crate) fn keep_both(
     }
 }
 
-/// Bytes of the files in a loaded model's folder.
+/// Bytes of the files under a loaded model's folder, a handful of files.
 fn folder_bytes(directory: &Path) -> Option<u64> {
     let mut total = 0u64;
-    for entry in std::fs::read_dir(directory).ok()? {
-        let metadata = entry.ok()?.metadata().ok()?;
-        if metadata.is_file() {
-            total = total.checked_add(metadata.len())?;
+    let mut folders = vec![directory.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).ok()? {
+            let entry = entry.ok()?;
+            let metadata = entry.metadata().ok()?;
+            if metadata.is_dir() {
+                folders.push(entry.path());
+            } else if metadata.is_file() {
+                total = total.checked_add(metadata.len())?;
+            }
         }
     }
     (total > 0).then_some(total)
@@ -59,37 +91,85 @@ fn folder_bytes(directory: &Path) -> Option<u64> {
 /// Whether a Whisper run must unload the slot's model before it starts.
 pub(crate) fn must_unload<M: Model>(
     slot: &Slot<M>,
-    whisper_bytes: Option<u64>,
+    run: WhisperRun,
     available_bytes: Option<u64>,
 ) -> bool {
-    slot.loaded_directory().is_some_and(|directory| {
-        !keep_both(folder_bytes(&directory), whisper_bytes, available_bytes)
-    })
+    slot.loaded_directory()
+        .is_some_and(|directory| !keep_both(folder_bytes(&directory), run, available_bytes))
 }
 
-/// Notes an unload for a Whisper run. Returns whether Parakeet should be
-/// reloaded after this run: it was unloaded for this run, or for an earlier
-/// Whisper run and nothing has loaded it since.
-pub(crate) fn reload_after_run(unloaded_for_whisper: &AtomicBool, unloaded_now: bool) -> bool {
-    if unloaded_now {
-        unloaded_for_whisper.store(true, Ordering::SeqCst);
+/// Whether Parakeet was unloaded for a Whisper run and should be brought back.
+#[derive(Default)]
+pub(crate) struct Restore(AtomicBool);
+
+impl Restore {
+    /// After a Whisper run's room check. Returns whether to reload Parakeet
+    /// once the run ends: it is still selected, its slot is empty, and a
+    /// Whisper run (this one or an earlier one) unloaded it.
+    pub(crate) fn after_run(&self, unloaded_now: bool, slot_empty: bool, selected: bool) -> bool {
+        if !selected {
+            self.forget();
+            return false;
+        }
+        if unloaded_now {
+            self.0.store(true, Ordering::SeqCst);
+        }
+        slot_empty && self.0.load(Ordering::SeqCst)
     }
-    unloaded_for_whisper.load(Ordering::SeqCst)
+
+    /// Parakeet is no longer the thing to bring back: it was unloaded or
+    /// deleted on purpose, the engine moved away from it, or a reload failed.
+    pub(crate) fn forget(&self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+
+    /// A load happened; returns whether a Whisper run had unloaded the model.
+    pub(crate) fn loaded(&self) -> bool {
+        self.0.swap(false, Ordering::SeqCst)
+    }
+
+    /// Runs the reload, with the local model gate held, while Parakeet is still
+    /// to be restored. A failed load forgets it, so later Whisper runs never
+    /// schedule it again. `None` when there was nothing to reload.
+    pub(crate) async fn reload<F, Fut, E>(
+        &self,
+        selected: bool,
+        slot_empty: bool,
+        load: F,
+    ) -> Option<Result<(), E>>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<(), E>>,
+    {
+        if !selected {
+            self.forget();
+            return None;
+        }
+        if !slot_empty || !self.0.load(Ordering::SeqCst) {
+            return None;
+        }
+        let result = load().await;
+        if result.is_err() {
+            self.forget();
+        }
+        Some(result)
+    }
 }
 
 /// Before a Whisper run, with the local model gate held: unloads the slot's
 /// model only when both would not fit. Returns whether to reload it afterwards.
 pub(crate) async fn make_room<M: Model>(
     slot: &Slot<M>,
-    unloaded_for_whisper: &AtomicBool,
-    whisper_bytes: Option<u64>,
+    restore: &Restore,
+    run: WhisperRun,
     available_bytes: Option<u64>,
+    parakeet_selected: bool,
 ) -> bool {
-    let unload = must_unload(slot, whisper_bytes, available_bytes);
+    let unload = must_unload(slot, run, available_bytes);
     if unload {
         slot.unload().await;
     }
-    reload_after_run(unloaded_for_whisper, unload)
+    restore.after_run(unload, slot.loaded_directory().is_none(), parakeet_selected)
 }
 
 /// Runs `reload` in one upload-window turn of `engine`: after the Whisper run
@@ -163,9 +243,10 @@ pub(crate) fn note_cold_load(load: ColdLoad) {
     let _ = COLD_LOAD.try_with(|cell| cell.set(Some(load)));
 }
 
-/// Available physical memory, from `GlobalMemoryStatusEx`.
+/// Memory a new model can take without paging: the smaller of available
+/// physical memory and the remaining commit charge, from `GlobalMemoryStatusEx`.
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-pub(crate) fn available_physical_memory() -> Option<u64> {
+pub(crate) fn available_memory() -> Option<u64> {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut status = MEMORYSTATUSEX {
         dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
@@ -173,7 +254,7 @@ pub(crate) fn available_physical_memory() -> Option<u64> {
     };
     // SAFETY: `status` is a live MEMORYSTATUSEX with `dwLength` set, as the API requires.
     unsafe { GlobalMemoryStatusEx(&mut status) }.ok()?;
-    Some(status.ullAvailPhys)
+    Some(status.ullAvailPhys.min(status.ullAvailPageFile))
 }
 
 #[cfg(test)]
@@ -185,76 +266,122 @@ mod tests {
 
     #[test]
     fn keeps_both_only_when_known_sizes_fit_with_the_margin() {
+        use WhisperRun::{Cpu, Resident, Vulkan};
         let v3 = 670 * MB;
         let large = 3_095 * MB;
         let exact = v3 + large + MARGIN_BYTES;
-        for (parakeet, whisper, available, keep, case) in [
+        let cpu = |bytes| Cpu {
+            catalog_bytes: Some(bytes),
+        };
+        let vulkan = |bytes| Vulkan {
+            catalog_bytes: Some(bytes),
+        };
+        for (parakeet, run, available, keep, case) in [
             (
                 Some(v3),
-                Some(large),
+                cpu(large),
                 Some(exact),
                 true,
                 "exactly at the budget",
             ),
             (
                 Some(v3),
-                Some(large),
+                cpu(large),
                 Some(exact - 1),
                 false,
                 "one byte short",
             ),
             (
                 Some(v3),
-                Some(large),
+                cpu(large),
                 Some(8 * GIB),
                 true,
-                "16 GB machine with 8 GB free",
+                "16 GB machine, 8 GB free",
             ),
             (
                 Some(v3),
-                Some(1_549 * MB),
+                cpu(1_549 * MB),
                 Some(3 * GIB),
                 false,
-                "8 GB machine with 3 GB free",
+                "8 GB machine, 3 GB free",
             ),
             (
                 Some(v3),
-                Some(0),
-                Some(v3 + MARGIN_BYTES),
+                vulkan(large),
+                Some(exact),
+                false,
+                "Vulkan needs two copies",
+            ),
+            (
+                Some(v3),
+                vulkan(large),
+                Some(exact + large),
                 true,
-                "empty Whisper file",
+                "Vulkan with room for both copies",
             ),
             (
                 Some(v3),
-                None,
+                Resident,
+                Some(0),
+                true,
+                "Whisper model already loaded",
+            ),
+            (
+                Some(v3),
+                cpu(0),
+                Some(64 * GIB),
+                false,
+                "zero catalog size is unknown",
+            ),
+            (
+                Some(v3),
+                Cpu {
+                    catalog_bytes: None,
+                },
                 Some(64 * GIB),
                 false,
                 "unknown Whisper model",
             ),
             (
+                Some(v3),
+                Vulkan {
+                    catalog_bytes: None,
+                },
+                Some(64 * GIB),
+                false,
+                "unknown Vulkan model",
+            ),
+            (
                 None,
-                Some(large),
+                cpu(large),
                 Some(64 * GIB),
                 false,
                 "unknown Parakeet size",
             ),
             (
                 Some(v3),
-                Some(large),
+                cpu(large),
                 None,
                 false,
                 "memory status unavailable",
             ),
             (
                 Some(u64::MAX),
-                Some(1),
+                cpu(1),
                 Some(u64::MAX),
                 false,
                 "sizes overflow",
             ),
-            (Some(v3), Some(large), Some(0), false, "no free memory"),
+            (
+                Some(v3),
+                vulkan(u64::MAX),
+                Some(u64::MAX),
+                false,
+                "Vulkan size overflows",
+            ),
+            (Some(v3), cpu(large), Some(0), false, "no free memory"),
         ] {
-            assert_eq!(keep_both(parakeet, whisper, available), keep, "{case}");
+            assert_eq!(keep_both(parakeet, run, available), keep, "{case}");
         }
     }
 
@@ -268,6 +395,8 @@ mod tests {
     async fn loaded_slot(model_bytes: usize) -> (Slot<Loaded>, tempfile::TempDir) {
         let folder = tempfile::tempdir().unwrap();
         std::fs::write(folder.path().join("encoder.onnx"), vec![0u8; model_bytes]).unwrap();
+        std::fs::create_dir(folder.path().join("extra")).unwrap();
+        std::fs::write(folder.path().join("extra").join("vocab.txt"), [0u8; 24]).unwrap();
         let slot = Slot::new(|_| Ok(Loaded));
         slot.load(
             folder.path().to_path_buf(),
@@ -279,37 +408,162 @@ mod tests {
         (slot, folder)
     }
 
+    fn cpu(bytes: u64) -> WhisperRun {
+        WhisperRun::Cpu {
+            catalog_bytes: Some(bytes),
+        }
+    }
+
     #[tokio::test]
     async fn a_whisper_run_with_enough_memory_leaves_parakeet_loaded() {
         let (slot, folder) = loaded_slot(1_000).await;
-        let flag = AtomicBool::new(false);
-        let room = 1_000 + 500 + MARGIN_BYTES;
+        let restore = Restore::default();
+        let room = 1_024 + 500 + MARGIN_BYTES;
 
-        assert!(!make_room(&slot, &flag, Some(500), Some(room)).await);
+        assert!(!make_room(&slot, &restore, cpu(500), Some(room), true).await);
         assert_eq!(slot.loaded_directory().as_deref(), Some(folder.path()));
-        assert!(!flag.load(Ordering::SeqCst));
+        assert!(
+            must_unload(&slot, cpu(500), Some(room - 1)),
+            "the nested file counts toward Parakeet's size"
+        );
+    }
+
+    #[tokio::test]
+    async fn both_windows_of_a_whisper_upload_keep_parakeet_on_a_16_gb_budget() {
+        let (slot, folder) = loaded_slot(1_000).await;
+        let restore = Restore::default();
+        let large = 3 * GIB;
+        let free_before = 6 * GIB;
+
+        assert!(!make_room(&slot, &restore, cpu(large), Some(free_before), true).await);
+        let free_with_whisper = free_before - large;
+        assert!(
+            must_unload(&slot, cpu(large), Some(free_with_whisper)),
+            "counting the loaded Whisper model again would unload Parakeet"
+        );
+        assert!(
+            !make_room(
+                &slot,
+                &restore,
+                WhisperRun::Resident,
+                Some(free_with_whisper),
+                true
+            )
+            .await
+        );
+        assert_eq!(slot.loaded_directory().as_deref(), Some(folder.path()));
     }
 
     #[tokio::test]
     async fn a_whisper_run_short_of_memory_unloads_and_every_later_run_asks_for_the_reload() {
         let (slot, _folder) = loaded_slot(1_000).await;
-        let flag = AtomicBool::new(false);
-        let short = 1_000 + 500 + MARGIN_BYTES - 1;
+        let restore = Restore::default();
+        let short = 1_024 + 500 + MARGIN_BYTES - 1;
 
-        assert!(make_room(&slot, &flag, Some(500), Some(short)).await);
+        assert!(make_room(&slot, &restore, cpu(500), Some(short), true).await);
         assert_eq!(slot.loaded_directory(), None);
         assert!(
-            make_room(&slot, &flag, Some(500), Some(64 * GIB)).await,
+            make_room(&slot, &restore, WhisperRun::Resident, Some(64 * GIB), true).await,
             "the next window of the same upload still ends with a reload"
         );
 
         let (slot, _folder) = loaded_slot(1_000).await;
-        let flag = AtomicBool::new(false);
+        let restore = Restore::default();
         assert!(
-            make_room(&slot, &flag, None, Some(64 * GIB)).await,
+            make_room(
+                &slot,
+                &restore,
+                WhisperRun::Cpu {
+                    catalog_bytes: None
+                },
+                Some(64 * GIB),
+                true
+            )
+            .await,
             "an unknown Whisper model unloads"
         );
         assert_eq!(slot.loaded_directory(), None);
+    }
+
+    #[tokio::test]
+    async fn a_whisper_run_never_reloads_parakeet_once_it_is_not_selected() {
+        let (slot, _folder) = loaded_slot(1_000).await;
+        let restore = Restore::default();
+        assert!(make_room(&slot, &restore, cpu(500), Some(0), true).await);
+        assert!(
+            !make_room(&slot, &restore, cpu(500), Some(0), false).await,
+            "the engine moved away from Parakeet"
+        );
+        assert!(
+            !restore.after_run(false, true, true),
+            "switching back does not bring back the old reload"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_reload_runs_only_while_parakeet_is_still_to_be_restored() {
+        let restore = Restore::default();
+        let ran = AtomicBool::new(false);
+        let ran_flag = &ran;
+        let load = move || async move {
+            ran_flag.store(true, Ordering::SeqCst);
+            Ok::<(), ()>(())
+        };
+        assert_eq!(
+            restore.reload(true, true, load).await,
+            None,
+            "nothing unloaded"
+        );
+
+        assert!(restore.after_run(true, true, true));
+        assert_eq!(
+            restore.reload(true, false, load).await,
+            None,
+            "already loaded"
+        );
+        assert_eq!(
+            restore.reload(false, true, load).await,
+            None,
+            "engine switched away"
+        );
+        assert!(!ran.load(Ordering::SeqCst));
+        assert!(
+            !restore.after_run(false, true, true),
+            "the switch forgot it"
+        );
+
+        assert!(restore.after_run(true, true, true));
+        assert_eq!(restore.reload(true, true, load).await, Some(Ok(())));
+        assert!(ran.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_failed_reload_is_never_scheduled_again() {
+        let restore = Restore::default();
+        assert!(restore.after_run(true, true, true));
+        let failed = restore
+            .reload(true, true, || async { Err::<(), _>("load failed") })
+            .await;
+        assert_eq!(failed, Some(Err("load failed")));
+        assert!(
+            !restore.after_run(false, true, true),
+            "the next Whisper run schedules no reload"
+        );
+        assert_eq!(
+            restore
+                .reload(true, true, || async { Ok::<(), &str>(()) })
+                .await,
+            None
+        );
+    }
+
+    #[test]
+    fn a_load_reports_and_clears_a_whisper_unload() {
+        let restore = Restore::default();
+        assert!(!restore.loaded());
+        restore.after_run(true, true, true);
+        assert!(restore.loaded());
+        assert!(!restore.loaded());
     }
 
     #[tokio::test(start_paused = true)]

@@ -81,7 +81,13 @@ enum SidecarRequest<'a> {
     },
 }
 
-impl SidecarRequest<'_> {
+impl<'a> SidecarRequest<'a> {
+    fn model_path(&self) -> &'a str {
+        match self {
+            Self::Probe { model_path, .. } | Self::Transcribe { model_path, .. } => model_path,
+        }
+    }
+
     fn id(&self) -> u64 {
         match self {
             Self::Probe { id, .. } | Self::Transcribe { id, .. } => *id,
@@ -186,6 +192,12 @@ struct GpuSidecarProcess {
     child: Child,
     stdin: ChildStdin,
     stdout: Lines<BufReader<ChildStdout>>,
+    /// The model the sidecar's context holds, known after a request on it succeeded.
+    #[cfg_attr(
+        not(all(target_os = "windows", target_arch = "x86_64")),
+        allow(dead_code)
+    )]
+    model: Option<String>,
 }
 
 impl GpuSidecarProcess {
@@ -237,6 +249,7 @@ impl GpuSidecarProcess {
             child,
             stdin,
             stdout: BufReader::new(stdout).lines(),
+            model: None,
         })
     }
 
@@ -683,10 +696,22 @@ impl GpuSidecarClient {
             ));
         }
 
-        if !response.ok() {
-            return Ok(response);
+        if let Some(process) = guard.as_mut() {
+            process.model = response.ok().then(|| request.model_path().to_string());
         }
         Ok(response)
+    }
+
+    /// Whether the running sidecar holds `model_path`; `false` while a request
+    /// is in flight or when unknown.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    pub(crate) fn holds_model(&self, model_path: &Path) -> bool {
+        self.process.try_lock().is_ok_and(|process| {
+            process
+                .as_ref()
+                .and_then(|process| process.model.as_deref())
+                .is_some_and(|model| Path::new(model) == model_path)
+        })
     }
 
     async fn record_gpu_error(&self, mode: &str, error: &str) {

@@ -458,11 +458,22 @@ impl RealTranscriptionContext {
     ) -> Result<crate::whisper::transcriber::WhisperTranscriptionOutput, String> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         let _local_model_gate = crate::parakeet::onnx::LOCAL_MODEL_GATE.blocking_lock();
+        let speed_mode = self
+            .app_handle
+            .as_ref()
+            .map(crate::commands::settings::read_whisper_speed_mode)
+            .unwrap_or(crate::commands::settings::DEFAULT_WHISPER_SPEED_MODE);
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         let _reload_parakeet = self.app_handle.as_ref().and_then(|app| {
             use tauri::Manager;
+            let whisper_loaded = self
+                .cache
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .get_loaded(model_path, speed_mode)
+                .is_some();
             app.state::<ParakeetManager>()
-                .make_room_for_whisper_blocking(app, model_path)
+                .make_room_for_whisper_blocking(app, model_path, whisper_loaded)
         });
         // Get transcriber from cache (blocking lock - serializes all transcriptions)
         let transcriber = {
@@ -470,11 +481,6 @@ impl RealTranscriptionContext {
                 .cache
                 .lock()
                 .map_err(|e| format!("Failed to acquire cache lock: {}", e))?;
-            let speed_mode = self
-                .app_handle
-                .as_ref()
-                .map(crate::commands::settings::read_whisper_speed_mode)
-                .unwrap_or(crate::commands::settings::DEFAULT_WHISPER_SPEED_MODE);
 
             cache
                 .get_or_create(model_path, speed_mode)

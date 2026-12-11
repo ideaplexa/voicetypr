@@ -6,7 +6,7 @@ use std::time::Instant;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_store::StoreExt;
 
-use super::{ParakeetManager, PreloadOutcome};
+use super::ParakeetManager;
 use crate::parakeet::error::ParakeetError;
 use crate::parakeet::messages::{ParakeetResponse, ParakeetSegment};
 use crate::parakeet::onnx::own_v3::{self, Outcome, Pilot, Placement, WindowsPilot};
@@ -329,6 +329,13 @@ impl ParakeetManager {
     }
 }
 
+/// Where a Whisper run is about to load its model.
+#[derive(Clone, Copy)]
+pub(crate) enum WhisperBackend {
+    Cpu { speed_mode: bool },
+    Vulkan,
+}
+
 /// Reloads the selected Parakeet model in the background once dropped, at the
 /// end of a Whisper run that left it unloaded.
 #[must_use]
@@ -343,9 +350,9 @@ impl Drop for ReloadAfterWhisper {
         let run = self.run;
         tauri::async_runtime::spawn(async move {
             resident::reload_in_turn(&ENGINE, &WHISPER_RUNS, run, || async {
-                app.state::<ParakeetManager>()
-                    .reload_after_whisper(&app)
-                    .await;
+                if let Some(manager) = app.try_state::<ParakeetManager>() {
+                    manager.reload_after_whisper(&app).await;
+                }
             })
             .await;
         });
@@ -353,22 +360,44 @@ impl Drop for ReloadAfterWhisper {
 }
 
 impl ParakeetManager {
-    /// Call at the start of every Whisper run, with `LOCAL_MODEL_GATE` held.
-    /// Unloads Parakeet only when it and the Whisper model would not fit in
-    /// the available memory together; keep the returned reload until the run ends.
+    /// Call at the start of every Whisper run, with `LOCAL_MODEL_GATE` held,
+    /// and again before a CPU fallback. Unloads Parakeet only when the Whisper
+    /// model is not already loaded and the two would not fit in the available
+    /// memory together; keep the returned reload until the run ends.
     pub(crate) async fn make_room_for_whisper(
         &self,
         app: &AppHandle,
         model_path: &Path,
+        backend: WhisperBackend,
     ) -> Option<ReloadAfterWhisper> {
         let run = WHISPER_RUNS.fetch_add(1, Ordering::SeqCst) + 1;
-        let whisper_bytes = match app.try_state::<tauri::async_runtime::RwLock<WhisperManager>>() {
+        let whisper_loaded = match backend {
+            WhisperBackend::Vulkan => app
+                .try_state::<crate::whisper::gpu_sidecar::GpuSidecarClient>()
+                .is_some_and(|gpu| gpu.holds_model(model_path)),
+            WhisperBackend::Cpu { speed_mode } => {
+                match app.try_state::<tauri::async_runtime::Mutex<TranscriberCache>>() {
+                    Some(cache) => cache
+                        .lock()
+                        .await
+                        .get_loaded(model_path, speed_mode)
+                        .is_some(),
+                    None => false,
+                }
+            }
+        };
+        let catalog_bytes = match app.try_state::<tauri::async_runtime::RwLock<WhisperManager>>() {
             Some(manager) => manager.read().await.catalog_size(model_path),
             None => None,
         };
+        let whisper = whisper_run(whisper_loaded, backend, catalog_bytes);
         let reload = self
             .onnx
-            .make_room_for_whisper(whisper_bytes, resident::available_physical_memory())
+            .make_room_for_whisper(
+                whisper,
+                resident::available_memory(),
+                selected_parakeet(app).is_some(),
+            )
             .await;
         reload.then(|| ReloadAfterWhisper {
             app: app.clone(),
@@ -376,41 +405,73 @@ impl ParakeetManager {
         })
     }
 
-    /// [`Self::make_room_for_whisper`] for a blocking thread, never an async task.
+    /// [`Self::make_room_for_whisper`] for a CPU run on a blocking thread,
+    /// never an async task; `whisper_loaded` says the run's cache holds its model.
     pub(crate) fn make_room_for_whisper_blocking(
         &self,
         app: &AppHandle,
         model_path: &Path,
+        whisper_loaded: bool,
     ) -> Option<ReloadAfterWhisper> {
         let run = WHISPER_RUNS.fetch_add(1, Ordering::SeqCst) + 1;
-        let whisper_bytes = app
+        let catalog_bytes = app
             .try_state::<tauri::async_runtime::RwLock<WhisperManager>>()
             .and_then(|manager| manager.blocking_read().catalog_size(model_path));
-        let reload = self
-            .onnx
-            .make_room_for_whisper_blocking(whisper_bytes, resident::available_physical_memory());
+        let whisper = whisper_run(
+            whisper_loaded,
+            WhisperBackend::Cpu { speed_mode: false },
+            catalog_bytes,
+        );
+        let reload = self.onnx.make_room_for_whisper_blocking(
+            whisper,
+            resident::available_memory(),
+            selected_parakeet(app).is_some(),
+        );
         reload.then(|| ReloadAfterWhisper {
             app: app.clone(),
             run,
         })
     }
 
-    /// The same load as a selection preload, for a model a Whisper run unloaded.
+    /// Loads the selected model a Whisper run unloaded, through the plain load
+    /// path: no pilot reset, staging or download.
     async fn reload_after_whisper(&self, app: &AppHandle) {
-        if self.onnx.holds_model() {
-            return;
-        }
-        let Some(model_name) = selected_parakeet(app) else {
-            return;
-        };
-        match self.preload_selected_onnx(app, &model_name).await {
-            Ok(PreloadOutcome::Loaded) => log::info!("Parakeet reloaded after a Whisper run"),
-            Ok(PreloadOutcome::Superseded) => {}
-            Err(error) => log::warn!(
-                "Parakeet reload after a Whisper run failed: {}",
+        let _gate = LOCAL_MODEL_GATE.lock().await;
+        let selected = selected_parakeet(app);
+        let outcome = self
+            .onnx
+            .restore()
+            .reload(selected.is_some(), !self.onnx.holds_model(), || async {
+                self.preload_windows_locked(
+                    app,
+                    selected.as_deref().unwrap_or_default(),
+                    Arc::new(AtomicBool::new(false)),
+                    crate::remote::lifecycle::remote_whisper_cache_handle(),
+                )
+                .await
+            })
+            .await;
+        match outcome {
+            None => {}
+            Some(Ok(())) if selected_parakeet(app) != selected => self.onnx.unload().await,
+            Some(Ok(())) => log::info!("Parakeet reloaded after a Whisper run"),
+            Some(Err(error)) => log::warn!(
+                "Parakeet reload after a Whisper run failed; not retrying: {}",
                 crate::utils::ring_log::redact_all_paths(&error.to_string())
             ),
         }
+    }
+}
+
+fn whisper_run(
+    loaded: bool,
+    backend: WhisperBackend,
+    catalog_bytes: Option<u64>,
+) -> resident::WhisperRun {
+    match (loaded, backend) {
+        (true, _) => resident::WhisperRun::Resident,
+        (false, WhisperBackend::Cpu { .. }) => resident::WhisperRun::Cpu { catalog_bytes },
+        (false, WhisperBackend::Vulkan) => resident::WhisperRun::Vulkan { catalog_bytes },
     }
 }
 
