@@ -17,7 +17,8 @@ param(
   [Parameter(Mandatory)][string]$Out,
   [int]$Takes = 5,
   [int]$GapMs = 300,
-  [int]$OnnxThreads = 8
+  # 0 keeps the app's own choice (one per physical core, up to 8).
+  [int]$OnnxThreads = 0
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
@@ -163,7 +164,8 @@ try {
     Set-Clipboard -Value $sentinel
     $before = Field-Lengths
     $probeArgs = @('stop-probe', '--wav', (Quote $row.clip), '--takes', "$($row.takes)", '--gap-ms', "$GapMs",
-      '--onnx-threads', "$OnnxThreads", '--cli-decode', '--download', '--out', (Quote $lines))
+      '--cli-decode', '--download', '--out', (Quote $lines))
+    if ($OnnxThreads -gt 0) { $probeArgs += @('--onnx-threads', "$OnnxThreads") }
     foreach ($engine in $row.engines) { $probeArgs += @('--engine', $engine) }
     $p = Start-Process -FilePath $Exe -ArgumentList $probeArgs -PassThru -RedirectStandardError $errors
     # Holding the handle keeps ExitCode readable after the process exits.
@@ -219,7 +221,9 @@ try {
     if (-not $clipBack) { $why += 'the clipboard sentinel was not restored' }
     $verdict = if ($why.Count -eq 0) { 'PASS' } else { 'FAIL' }
     if ($verdict -eq 'FAIL') { $script:failed = $true }
-    $results.Add([pscustomobject]@{ row = $row.name; verdict = $verdict; why = ($why -join '; '); takes = $takeLines.Count; pasted = $pasted; field_chars_added = $added; decoy_clean = $decoyClean; focus_stayed = (-not $focusLeft); refocused = $refocused; clipboard_back = $clipBack; lines = $lines })
+    $threads = @($takeLines | Where-Object { $_.engine -eq 'parakeet' -and $null -ne $_.onnx_threads } | ForEach-Object { [int]$_.onnx_threads } | Sort-Object -Unique)
+    $rowThreads = if ($threads.Count -gt 0) { $threads -join '/' } else { '-' }
+    $results.Add([pscustomobject]@{ row = $row.name; onnx_threads = $rowThreads; verdict = $verdict; why = ($why -join '; '); takes = $takeLines.Count; pasted = $pasted; field_chars_added = $added; decoy_clean = $decoyClean; focus_stayed = (-not $focusLeft); refocused = $refocused; clipboard_back = $clipBack; lines = $lines })
     Write-Host "$($row.name) $verdict $($why -join '; ') (takes $($takeLines.Count), chars added $added, decoy clean $decoyClean, focus stayed $(-not $focusLeft), clipboard back $clipBack)"
   }
 } finally {
@@ -229,14 +233,14 @@ try {
   if ($createdSettings) { Remove-Item -LiteralPath $settings -ErrorAction SilentlyContinue }
   try { [Windows.Forms.Clipboard]::Clear(); $clipboardRestored = Clipboard-Empty } catch { $clipboardRestored = $false }
   if ($env:GITHUB_STEP_SUMMARY) {
-    $md = @('## Stop-stage rows (windows-2022, 4 vCPU VM)', '',
-      'Parakeet V3 on ONNX Runtime at 8 intra-op threads, Whisper Base (English) on the CPU. Whisper on Vulkan is not measurable here: hosted runners have no GPU.',
+    $md = @('## Stop-stage rows (windows-2022)', '',
+      "Logical processors: $([Environment]::ProcessorCount). Parakeet V3 on ONNX Runtime at the intra-op threads in the ONNX threads column ($(if ($OnnxThreads -gt 0) { "forced to $OnnxThreads" } else { 'the app''s own choice' })), Whisper Base (English) on the CPU. Whisper on Vulkan is not measurable here: hosted runners have no GPU.",
       'Decode / CLI decode compares each take with the same clip''s decode through the CLI file path in the same process on this runner.',
       'Pill settle is the app''s fixed 20 ms sleep after hiding the pill; the probe has no pill, so it is synthetic. Release to SendInput includes it, as a take with a pill does.', '')
     $pairs = @($results | Where-Object { Test-Path $_.lines } | ForEach-Object { "$($_.row)=$($_.lines)" })
     if ($pairs.Count -gt 0) { $md += (& node (Join-Path $PSScriptRoot 'stop-stage-table.cjs') @pairs) }
-    $md += ''; $md += '| Row | Verdict | Why | Takes | Pasted | Field chars added | Decoy clean | Focus stayed | Refocus click | Clipboard back |'; $md += '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |'
-    foreach ($r in $results) { $md += "| $($r.row) | $($r.verdict) | $($r.why) | $($r.takes) | $($r.pasted) | $($r.field_chars_added) | $($r.decoy_clean) | $($r.focus_stayed) | $($r.refocused) | $($r.clipboard_back) |" }
+    $md += ''; $md += '| Row | Verdict | Why | ONNX threads | Takes | Pasted | Field chars added | Decoy clean | Focus stayed | Refocus click | Clipboard back |'; $md += '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |'
+    foreach ($r in $results) { $md += "| $($r.row) | $($r.verdict) | $($r.why) | $($r.onnx_threads) | $($r.takes) | $($r.pasted) | $($r.field_chars_added) | $($r.decoy_clean) | $($r.focus_stayed) | $($r.refocused) | $($r.clipboard_back) |" }
     $md += ''; $md += "Clipboard empty again at the end: $clipboardRestored"
     $md -join "`n" | Add-Content $env:GITHUB_STEP_SUMMARY
   }
