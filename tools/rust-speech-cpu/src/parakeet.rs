@@ -66,6 +66,7 @@ pub struct Model {
     max_samples: usize,
     pool: Pool,
     gate_memo: gate_memo::GateMemo,
+    positions: layer_team::PositionCache,
 }
 
 const BACKEND: matmul::Backend = matmul::Backend::Avx2;
@@ -177,6 +178,7 @@ impl Model {
             max_samples,
             pool,
             gate_memo: gate_memo::GateMemo::new(gate_memo::DECODER_MEMO_CAP),
+            positions: layer_team::PositionCache::default(),
         })
     }
 
@@ -468,16 +470,21 @@ impl Model {
         }
         let _scratch = self.in_layer_team().then(layer_team::ScratchScope::new);
         let mut encoded = self.subsample(features, frames, valid)?;
-        let positions = if self.in_layer_team() {
-            layer_team::position_encoding(encoded.frames)?
-        } else {
-            position_encoding(encoded.frames)?
-        };
         if self.in_layer_team() {
-            check_layer_input(&encoded, &positions)?;
-            encoded.data = layer_team::layers(self, &encoded, &positions, cancelled)?;
+            check_encoded(&encoded)?;
+            let table;
+            let positions = match self.positions.positions(self, encoded.frames, cancelled) {
+                Some(projected) => projected,
+                None => {
+                    table = layer_team::position_encoding(encoded.frames)?;
+                    check_layer_input(&encoded, &table)?;
+                    layer_team::Positions::Table(&table)
+                }
+            };
+            encoded.data = layer_team::layers(self, &encoded, positions, cancelled)?;
             return Ok(encoded);
         }
+        let positions = position_encoding(encoded.frames)?;
         for layer in 0..24 {
             if cancelled() {
                 return Err(Error::Cancelled);
@@ -914,13 +921,20 @@ fn lstm_cell(
     }
 }
 
-fn check_layer_input(input: &Encoded, positions: &[f32]) -> Result<(), Error> {
+fn check_encoded(input: &Encoded) -> Result<(), Error> {
     if input.frames == 0
         || input.valid_frames == 0
         || input.valid_frames > input.frames
         || input.data.len() != input.frames.checked_mul(WIDTH).ok_or(Error::Shape)?
-        || positions.len() != (2 * input.frames - 1) * WIDTH
     {
+        return Err(Error::Shape);
+    }
+    Ok(())
+}
+
+fn check_layer_input(input: &Encoded, positions: &[f32]) -> Result<(), Error> {
+    check_encoded(input)?;
+    if positions.len() != (2 * input.frames - 1) * WIDTH {
         return Err(Error::Shape);
     }
     Ok(())
@@ -1077,6 +1091,7 @@ mod tests {
             max_samples: 0,
             pool: Pool::new(4).unwrap(),
             gate_memo: gate_memo::GateMemo::new(memo_cap),
+            positions: layer_team::PositionCache::default(),
         }
     }
 
