@@ -346,6 +346,10 @@ pub use state::{
 /// - Symphonia crates (always): their probe and demuxers log bytes read from the file
 /// - HTTP/transport crates below Warn: h2, hyper, hyper_util, reqwest, tower
 fn log_filter_predicate(metadata: &log::Metadata) -> bool {
+    // A fault row (debug builds) proves a take survives a log that cannot be written.
+    if crate::recording::headless::logs_failing() {
+        return false;
+    }
     let target = metadata.target();
     // Always drop low-level audio processing noise
     if target.contains("whisper_rs")

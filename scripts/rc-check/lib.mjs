@@ -11,7 +11,7 @@ export function appDataDir(identifier, platform = process.platform, env = proces
   return join(env.XDG_DATA_HOME ?? join(home, ".local", "share"), identifier);
 }
 
-export const ROWS = ["single", "back-to-back", "cancel", "long", "idle", "soak"];
+export const ROWS = ["single", "back-to-back", "cancel", "long", "idle", "soak", "fault-disk", "fault-hang"];
 export const DEFAULT_ROWS = ["single", "back-to-back", "cancel", "long"];
 export const LOCAL_ENGINES = new Set(["whisper", "parakeet"]);
 
@@ -83,7 +83,66 @@ export function evaluate(take, rules, platform) {
  * One result line from `voicetypr dictate take --json` -> one record with counts
  * and timings only. `expect` is "text" or "cancelled".
  */
-export function record({ row, index, result, reference, expect, rules, platform, requested, cold = false }) {
+/**
+ * How a take ended, by class: text, failed (an engine failure, a kept take) or
+ * ended (a refusal, a start that failed, nothing heard). A take the user sees
+ * end twice (text and a kept card, say) has more than one.
+ */
+export function finals(result) {
+  const classes = new Set();
+  if (typeof result.text === "string") classes.add("text");
+  for (const kind of result.outcomes ?? []) {
+    const head = kind.split(".")[0];
+    if (head === "kept" || head === "transcribe_failed") classes.add("failed");
+    if (head === "refused" || head === "start_failed" || head === "nothing_heard") classes.add("ended");
+  }
+  return [...classes];
+}
+
+/** Fails for a fault take: exactly one terminal outcome, and the audio the file kept. */
+export function faultChecks(result, { fileMs, toleranceMs = 25 } = {}) {
+  const fails = [];
+  const ended = finals(result);
+  if (ended.length !== 1) fails.push({ rule: "one-terminal-outcome", value: ended });
+  if (fileMs != null) {
+    const kept = result.stages?.file_audio_ms;
+    if (kept == null || Math.abs(kept - fileMs) > toleranceMs) {
+      fails.push({ rule: "file-coverage", value: kept ?? null, expected: fileMs });
+    }
+  }
+  return fails;
+}
+
+const DIGITS = ["zulu", "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india"];
+
+/** The take length the test sidecar spelt into its text ("marker bravo charlie" is 23 s). */
+export function markerSeconds(text) {
+  const [head, ...rest] = words(text ?? "");
+  if (head !== "marker" || rest.length === 0 || rest.some((w) => !DIGITS.includes(w))) return null;
+  return Number(rest.map((w) => DIGITS.indexOf(w)).join(""));
+}
+
+/**
+ * Fails for a take on the test sidecar: one terminal outcome, text (if any)
+ * that belongs to this take and no other, and the wait after the stop.
+ */
+export function hangChecks(result, { stopToTextMs } = {}) {
+  const fails = faultChecks(result);
+  if (typeof result.text === "string") {
+    const said = markerSeconds(result.text);
+    const audio = result.stages?.audio_ms;
+    if (said == null || audio == null || Math.abs(said - audio / 1000) > 1) {
+      fails.push({ rule: "own-text", value: said, expected: audio == null ? null : Math.round(audio / 1000) });
+    }
+  }
+  const waited = result.stages?.stop_to_text_ms;
+  if (stopToTextMs != null && (waited == null || waited > stopToTextMs)) {
+    fails.push({ rule: "stop-to-text", value: waited ?? null, limit: stopToTextMs });
+  }
+  return fails;
+}
+
+export function record({ row, index, result, reference, expect, rules, platform, requested, cold = false, extra = [] }) {
   const text = typeof result.text === "string" ? result.text : null;
   const stages = result.stages ?? {};
   const take = {
@@ -100,7 +159,7 @@ export function record({ row, index, result, reference, expect, rules, platform,
     wall_ms: result.wall_ms ?? null,
     ref_words: words(reference).length,
     hyp_words: text == null ? 0 : words(text).length,
-    wer: expect === "text" && text != null ? round(wer(reference, text)) : null,
+    wer: expect === "text" && text != null && reference ? round(wer(reference, text)) : null,
   };
   const fails = [];
   if (take.ended !== expect) fails.push({ rule: "ended", value: take.ended, expected: expect });
@@ -109,6 +168,7 @@ export function record({ row, index, result, reference, expect, rules, platform,
     fails.push({ rule: "engine", value: `${result.engine}:${result.model}`, expected: `${requested.engine}:${requested.model}` });
   }
   if (expect === "text") fails.push(...evaluate(take, rules, platform));
+  fails.push(...extra);
   return { ...take, ok: fails.length === 0, fails };
 }
 

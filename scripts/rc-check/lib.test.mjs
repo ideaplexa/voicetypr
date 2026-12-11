@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { evaluate, installedLocalEngines, parseEngines, record, soakGaps } from "./lib.mjs";
+import { evaluate, faultChecks, finals, hangChecks, installedLocalEngines, markerSeconds, parseEngines, record, soakGaps } from "./lib.mjs";
 
 const rules = JSON.parse(readFileSync(new URL("./bounds.json", import.meta.url), "utf8")).rules;
 const reference = "CONCORD RETURNED TO ITS PLACE AMIDST THE TENTS";
@@ -89,4 +89,29 @@ test("a take that ran on another engine than requested fails", () => {
   const line = record({ row: "single", index: 0, result: result({ engine: "soniox", model: "stt-rt" }), reference, expect: "text", rules, platform: "darwin-arm64", requested: { engine: "parakeet", model: "parakeet-tdt-0.6b-v2" } });
   assert.deepEqual(line.fails.map((f) => f.rule), ["engine"]);
   assert.equal(record({ row: "single", index: 0, result: result(), reference, expect: "text", rules, platform: "darwin-arm64", requested: { engine: "parakeet", model: "parakeet-tdt-0.6b-v2" } }).ok, true);
+});
+
+test("a take that ends twice (text and a kept card) breaks the one-outcome rule", () => {
+  assert.deepEqual(finals(result()), ["text"]);
+  assert.deepEqual(finals({ outcomes: ["transcribe_failed.transcribe_failed", "kept.recovery"] }), ["failed"]);
+  assert.deepEqual(faultChecks(result({ outcomes: ["kept.integrity"] })).map((f) => f.rule), ["one-terminal-outcome"]);
+  assert.deepEqual(faultChecks({ outcomes: [] }).map((f) => f.rule), ["one-terminal-outcome"]);
+});
+
+test("a disk fault 15 s in must leave exactly 15 s in the file", () => {
+  const salvaged = result({ stages: { audio_ms: 15_200, file_audio_ms: 15_000 } });
+  assert.deepEqual(faultChecks(salvaged, { fileMs: 15_000 }), []);
+  const lost = { ended: "no_text", outcomes: ["kept.integrity"], stages: { audio_ms: 117_400 } };
+  assert.deepEqual(faultChecks(lost, { fileMs: 15_000 }).map((f) => f.rule), ["file-coverage"]);
+});
+
+test("a reply that belongs to another take fails the hang row", () => {
+  assert.equal(markerSeconds("Marker bravo charlie."), 23);
+  assert.equal(markerSeconds("hello there"), null);
+  const own = result({ text: "Marker foxtrot.", stages: { audio_ms: 5_850, stop_to_text_ms: 300 } });
+  assert.deepEqual(hangChecks(own, { stopToTextMs: 4_000 }), []);
+  const stale = result({ text: "Marker bravo charlie.", stages: { audio_ms: 5_850 } });
+  assert.deepEqual(hangChecks(stale).map((f) => f.rule), ["own-text"]);
+  const stalled = result({ text: "Marker bravo charlie.", stages: { audio_ms: 23_320, stop_to_text_ms: 16_400 } });
+  assert.deepEqual(hangChecks(stalled, { stopToTextMs: 4_000 }).map((f) => f.rule), ["stop-to-text"]);
 });

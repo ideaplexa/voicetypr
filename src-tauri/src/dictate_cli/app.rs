@@ -37,6 +37,23 @@ pub(super) async fn serve_request<R: RecordingRuntime>(app: &AppHandle<R>, reque
         log::info!("dictate CLI: requester gone; nothing done");
         return;
     };
+    if request.action == DictateAction::Kept {
+        let line = match (refusal(app), R::native(app)) {
+            (Some(reply), _) => reply_line(&request.token, reply),
+            (None, None) => reply_line(&request.token, Reply::Failed),
+            (None, Some(native)) => format!(
+                "{} {} {}\n",
+                request.token,
+                super::KEPT,
+                crate::recording::kept::cli_list(native).await
+            ),
+        };
+        if let Err(error) = stream.write_all(line.as_bytes()).await {
+            log::warn!("dictate CLI: kept reply not delivered ({})", error.kind());
+        }
+        let _ = stream.shutdown().await;
+        return;
+    }
     if request.action == DictateAction::Take {
         let line = match (refusal(app), R::native(app)) {
             (Some(reply), _) => reply_line(&request.token, reply),
@@ -146,8 +163,8 @@ async fn perform<R: RecordingRuntime>(
             route => route,
         },
         DictateAction::Toggle => crate::recording::toggle::route(&state),
-        // Served by `take::serve`, never routed here.
-        DictateAction::Take => ToggleRoute::NoChange,
+        // Served by `take::serve` and `serve_request`, never routed here.
+        DictateAction::Take | DictateAction::Kept => ToggleRoute::NoChange,
     };
     match route {
         ToggleRoute::Start => {

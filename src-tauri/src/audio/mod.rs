@@ -1,3 +1,4 @@
+pub(crate) mod capture_file;
 pub mod decode;
 pub mod device_watcher;
 pub mod file_feed;

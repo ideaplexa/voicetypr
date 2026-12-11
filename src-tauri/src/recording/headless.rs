@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::audio::file_feed::FileFeed;
@@ -24,6 +24,29 @@ pub(crate) struct Spec {
     pub model: Option<String>,
     /// Debug builds only; see [`injected_stall`].
     pub stall_ms: Option<u64>,
+    /// Debug builds only: failures to simulate (fault rows).
+    pub faults: Faults,
+    /// History, saved and kept audio run for real (in a test profile).
+    pub persist: bool,
+}
+
+/// Failures a debug build simulates for one headless take, so the check runner
+/// can prove the stop path survives them. Release builds ignore them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Faults {
+    /// The capture file cannot be created: the disk is full.
+    pub capture_open: bool,
+    /// The disk fills after this much audio reached the capture file.
+    pub capture_write_after_ms: Option<u64>,
+    /// The capture file cannot be finalized.
+    pub capture_finalize: bool,
+    /// The History write fails.
+    pub history_write: bool,
+    /// No log line is written while the take runs.
+    pub log_write: bool,
+    /// The engine fails, so the audio is kept for Retry.
+    pub engine_fail: bool,
 }
 
 /// What came back from one take. `text` is returned to the command line and
@@ -62,6 +85,8 @@ static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 /// cleanup) still treats it as headless. Generations only grow.
 static FINISHED: Mutex<VecDeque<u64>> = Mutex::new(VecDeque::new());
 const FINISHED_KEPT: usize = 256;
+/// A take with the log fault is bound: log lines are dropped.
+static LOGS_FAILING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// No take was ever bound, so every check is one atomic load.
 static EVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -136,6 +161,9 @@ pub(crate) fn bind(generation: u64) {
     };
     take.bound.store(generation, Ordering::Release);
     EVER.store(true, Ordering::Release);
+    if cfg!(debug_assertions) && take.spec.faults.log_write {
+        LOGS_FAILING.store(true, Ordering::Release);
+    }
     if takes().insert(generation, take).is_none() {
         ACTIVE.fetch_add(1, Ordering::AcqRel);
     }
@@ -223,6 +251,59 @@ pub(crate) fn preview_event(
     .is_some()
 }
 
+/// The take's simulated failures; none in release builds.
+pub(crate) fn faults(generation: u64) -> Faults {
+    if !cfg!(debug_assertions) {
+        return Faults::default();
+    }
+    with(generation, |take| take.spec.faults).unwrap_or_default()
+}
+
+/// The capture file's disk faults, in bytes of this capture's format.
+pub(crate) fn disk_faults(
+    generation: u64,
+    spec: &hound::WavSpec,
+) -> crate::audio::capture_file::DiskFaults {
+    let faults = faults(generation);
+    let bytes_per_ms = u64::from(spec.sample_rate)
+        * u64::from(spec.channels)
+        * u64::from(spec.bits_per_sample / 8);
+    crate::audio::capture_file::DiskFaults {
+        open: faults.capture_open,
+        write_after_bytes: faults
+            .capture_write_after_ms
+            .map(|ms| ms * bytes_per_ms / 1000),
+        finalize: faults.capture_finalize,
+    }
+}
+
+/// Log lines are dropped while a take with the log fault runs.
+pub(crate) fn logs_failing() -> bool {
+    LOGS_FAILING.load(Ordering::Relaxed)
+}
+
+/// History, saved and kept audio run for real for this headless take (debug
+/// builds only, for the fault rows).
+pub(crate) fn persists(generation: u64) -> bool {
+    cfg!(debug_assertions) && with(generation, |take| take.spec.persist).unwrap_or(false)
+}
+
+/// The length of the audio the take's file holds, read from its header.
+pub(crate) fn file_audio(generation: u64, path: &std::path::Path) {
+    if with(generation, |_| ()).is_none() {
+        return;
+    }
+    if let Ok(reader) = hound::WavReader::open(path) {
+        let spec = reader.spec();
+        let frames = u64::from(reader.duration());
+        stage(
+            generation,
+            "file_audio_ms",
+            frames * 1000 / u64::from(spec.sample_rate.max(1)),
+        );
+    }
+}
+
 /// Debug builds only: a stall the command line asked for, inside the engine
 /// stage, so the check runner can prove it catches one. Release builds ignore it.
 pub(crate) async fn injected_stall(generation: u64) {
@@ -289,6 +370,7 @@ pub(crate) fn finish(generation: u64) -> Option<Report> {
 
 /// Kept finished before the take leaves `TAKES`, so [`is`] never sees a gap.
 fn remember(generation: u64) {
+    LOGS_FAILING.store(false, Ordering::Release);
     let mut finished = FINISHED.lock().unwrap_or_else(|e| e.into_inner());
     if finished.len() == FINISHED_KEPT {
         finished.pop_front();
@@ -351,6 +433,8 @@ mod tests {
             engine: Some("whisper".into()),
             model: None,
             stall_ms: None,
+            faults: Faults::default(),
+            persist: false,
         })
         .unwrap();
         assert!(arm(Spec {
@@ -358,6 +442,8 @@ mod tests {
             engine: None,
             model: None,
             stall_ms: None,
+            faults: Faults::default(),
+            persist: false,
         })
         .is_none());
         let generation = u64::MAX - 7;
@@ -393,6 +479,8 @@ mod tests {
             engine: None,
             model: None,
             stall_ms: None,
+            faults: Faults::default(),
+            persist: false,
         })
         .unwrap();
         let generation = u64::MAX - 11;

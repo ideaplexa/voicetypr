@@ -4464,12 +4464,28 @@ pub(crate) fn should_save_recording_audio(
     }
 }
 
+/// A headless take writes no History row, unless it persists (a fault row in a
+/// test profile), where a simulated full disk fails the write.
+fn headless_history(generation: u64) -> Option<Option<Result<(), String>>> {
+    if !crate::recording::headless::is(generation) {
+        return None;
+    }
+    if !crate::recording::headless::persists(generation) {
+        return Some(None);
+    }
+    crate::recording::headless::faults(generation)
+        .history_write
+        .then(|| Some(Err(crate::audio::capture_file::disk_full().to_string())))
+}
+
 async fn maybe_save_recording_if_current(
     app: &AppHandle,
     generation: u64,
     audio_path: &Path,
 ) -> Option<String> {
-    if crate::recording::headless::is(generation) {
+    if crate::recording::headless::is(generation)
+        && !crate::recording::headless::persists(generation)
+    {
         return None;
     }
     save_recording_internal(app, audio_path, true, Some(generation)).await
@@ -5950,6 +5966,7 @@ pub(crate) async fn stop_take(
     // an early-return path that removed the file itself is harmless (a later
     // cancel hits NotFound, the next registration overwrites it).
     set_in_flight_transcription_audio(task_generation, audio_path.clone());
+    crate::recording::headless::file_audio(task_generation, &audio_path);
 
     // Fast-path: handle header-only/empty WAV files before normalization
     if let Ok(meta) = std::fs::metadata(&audio_path) {
@@ -6875,6 +6892,11 @@ pub(crate) async fn stop_take(
                 }
             }
         }
+        let transcription_result = if crate::recording::headless::faults(task_generation).engine_fail {
+            Err(TranscriptionFailure::local("Simulated engine failure".into()))
+        } else {
+            transcription_result
+        };
         drop(decode_journey);
         crate::audio::tail_shadow::decoded(task_generation, decode_started);
         crate::recording::headless::since(task_generation, "inference_ms", decode_started);
@@ -7801,8 +7823,8 @@ pub(crate) async fn save_transcription_with_recording_if_current(
     copy: &mut UnrecordedCopy,
     writing_metadata: Option<serde_json::Value>,
 ) -> Option<Result<(), String>> {
-    if crate::recording::headless::is(generation) {
-        return None;
+    if let Some(skipped) = headless_history(generation) {
+        return skipped;
     }
     let recording_file = copy.filename.clone();
     save_transcription_with_recording_internal(
@@ -7915,8 +7937,8 @@ async fn save_failed_transcription_if_current(
     model: String,
     copy: &mut UnrecordedCopy,
 ) -> Option<Result<(), String>> {
-    if crate::recording::headless::is(generation) {
-        return None;
+    if let Some(skipped) = headless_history(generation) {
+        return skipped;
     }
     let recording_file = copy.filename.clone()?;
     save_failed_transcription_internal(

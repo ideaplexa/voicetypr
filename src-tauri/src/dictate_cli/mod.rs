@@ -49,6 +49,40 @@ pub struct DictateArgs {
     /// take, debug builds only: stall the engine stage this long.
     #[arg(long, value_name = "MS", hide = true)]
     pub inject_stall_ms: Option<u64>,
+    /// take, debug builds only: simulate a failure (capture-open,
+    /// capture-write=MS, capture-finalize, history-write, log-write, engine-fail).
+    #[arg(long = "fault", value_name = "FAULT", hide = true)]
+    pub faults: Vec<String>,
+    /// take: let History, saved and kept audio run for real (test profiles only).
+    #[arg(long, hide = true)]
+    pub persist: bool,
+}
+
+/// `--fault` values, in the shape the app reads them.
+pub(crate) fn parse_faults(
+    values: &[String],
+) -> Result<crate::recording::headless::Faults, String> {
+    let mut faults = crate::recording::headless::Faults::default();
+    for value in values {
+        let (name, arg) = value
+            .split_once('=')
+            .map_or((value.as_str(), None), |(n, a)| (n, Some(a)));
+        match (name, arg) {
+            ("capture-open", None) => faults.capture_open = true,
+            ("capture-write", Some(ms)) => {
+                faults.capture_write_after_ms = Some(
+                    ms.parse()
+                        .map_err(|_| format!("--fault {value}: not a number"))?,
+                )
+            }
+            ("capture-finalize", None) => faults.capture_finalize = true,
+            ("history-write", None) => faults.history_write = true,
+            ("log-write", None) => faults.log_write = true,
+            ("engine-fail", None) => faults.engine_fail = true,
+            _ => return Err(format!("--fault {value}: unknown fault")),
+        }
+    }
+    Ok(faults)
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +97,9 @@ pub enum DictateAction {
     /// print the text and every stage's timing instead of pasting. Nothing is
     /// shown, pasted, copied or saved to History.
     Take,
+    /// List the dictations kept for Retry (Home → Needs you): ids, kinds and
+    /// lengths, never text.
+    Kept,
 }
 
 impl DictateAction {
@@ -72,13 +109,20 @@ impl DictateAction {
             Self::Stop => "stop",
             Self::Toggle => "toggle",
             Self::Take => "take",
+            Self::Kept => "kept",
         }
     }
 
     fn parse(value: &str) -> Option<Self> {
-        [Self::Start, Self::Stop, Self::Toggle, Self::Take]
-            .into_iter()
-            .find(|action| action.as_str() == value)
+        [
+            Self::Start,
+            Self::Stop,
+            Self::Toggle,
+            Self::Take,
+            Self::Kept,
+        ]
+        .into_iter()
+        .find(|action| action.as_str() == value)
     }
 }
 
@@ -327,6 +371,7 @@ impl Reply {
 }
 
 const ACCEPTED: &str = "accepted";
+pub(crate) const KEPT: &str = "kept";
 
 /// The app's first line: it has the request and is acting on it.
 pub(crate) fn accepted_line(token: &str) -> String {

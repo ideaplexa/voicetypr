@@ -1,0 +1,139 @@
+//! The file a take's WAV is written to. It is a plain file, except for a
+//! headless take run with disk faults (debug builds only), which fails the way a
+//! full disk does: at open, after a set amount of audio, or at finalize.
+use std::fs::File;
+use std::io::{BufWriter, Seek, SeekFrom, Write};
+use std::path::Path;
+
+/// Where a full disk is simulated for one capture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DiskFaults {
+    pub open: bool,
+    /// Audio bytes (after the header) that reach the file before writes fail.
+    pub write_after_bytes: Option<u64>,
+    pub finalize: bool,
+}
+
+pub(crate) struct CaptureFile {
+    file: File,
+    faults: DiskFaults,
+    header: u64,
+    written: u64,
+}
+
+/// The error a full disk gives: ENOSPC, or ERROR_DISK_FULL on Windows.
+pub(crate) fn disk_full() -> std::io::Error {
+    #[cfg(windows)]
+    const CODE: i32 = 112;
+    #[cfg(not(windows))]
+    const CODE: i32 = 28;
+    std::io::Error::from_raw_os_error(CODE)
+}
+
+pub(crate) type CaptureWriter = hound::WavWriter<BufWriter<CaptureFile>>;
+
+pub(crate) fn create(
+    path: &Path,
+    spec: hound::WavSpec,
+    faults: DiskFaults,
+) -> Result<CaptureWriter, String> {
+    if faults.open {
+        return Err(disk_full().to_string());
+    }
+    let file = File::create(path).map_err(|e| e.to_string())?;
+    let header = if spec.channels > 2 { 68 } else { 44 };
+    let file = CaptureFile {
+        file,
+        faults,
+        header,
+        written: 0,
+    };
+    hound::WavWriter::new(BufWriter::new(file), spec).map_err(|e| e.to_string())
+}
+
+impl Write for CaptureFile {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let Some(audio) = self.faults.write_after_bytes else {
+            return self.file.write(buf);
+        };
+        let room = (self.header + audio).saturating_sub(self.written);
+        if room == 0 && !buf.is_empty() {
+            return Err(disk_full());
+        }
+        let wrote = self.file.write(&buf[..buf.len().min(room as usize)])?;
+        self.written += wrote as u64;
+        Ok(wrote)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
+impl Seek for CaptureFile {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        // hound seeks back to the header only to finalize it.
+        if self.faults.finalize {
+            return Err(disk_full());
+        }
+        self.file.seek(to)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec() -> hound::WavSpec {
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        }
+    }
+
+    #[test]
+    fn a_full_disk_keeps_exactly_the_audio_written_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("take.wav");
+        let faults = DiskFaults {
+            write_after_bytes: Some(48_000 * 2),
+            ..Default::default()
+        };
+        let mut writer = create(&path, spec(), faults).unwrap();
+        let mut failed = false;
+        for _ in 0..20 {
+            let mut block = writer.get_i16_writer(9_600);
+            for _ in 0..9_600 {
+                block.write_sample(1i16);
+            }
+            if block.flush().is_err() {
+                failed = true;
+                break;
+            }
+        }
+        assert!(failed, "writes past the room fail");
+        drop(writer);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 44 + 48_000 * 2);
+    }
+
+    #[test]
+    fn open_and_finalize_faults_fail_like_a_full_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("take.wav");
+        let open = DiskFaults {
+            open: true,
+            ..Default::default()
+        };
+        assert!(create(&path, spec(), open).is_err());
+        assert!(!path.exists());
+        let finalize = DiskFaults {
+            finalize: true,
+            ..Default::default()
+        };
+        let mut writer = create(&path, spec(), finalize).unwrap();
+        writer.write_sample(1i16).unwrap();
+        assert!(writer.finalize().is_err());
+    }
+}

@@ -664,6 +664,34 @@ pub async fn list_kept_dictations(app: AppHandle) -> Vec<KeptSummary> {
         })
         .collect()
 }
+/// `voicetypr dictate kept`: what Home → Needs you lists, with each clip's
+/// audio length read from its file. Ids, kinds and numbers only.
+pub(crate) async fn cli_list(app: &AppHandle) -> serde_json::Value {
+    let listed = list_kept_dictations(app.clone()).await;
+    let lengths: std::collections::HashMap<String, Option<u64>> = STORE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clips
+        .iter()
+        .map(|clip| (clip.recovery.id.clone(), wav_ms(&clip.path)))
+        .collect();
+    listed
+        .into_iter()
+        .map(|summary| {
+            let audio_ms = lengths.get(&summary.id).copied().flatten();
+            let mut value = serde_json::to_value(&summary).unwrap_or_default();
+            value["audio_ms"] = serde_json::json!(audio_ms);
+            value
+        })
+        .collect()
+}
+
+fn wav_ms(path: &Path) -> Option<u64> {
+    let reader = hound::WavReader::open(path).ok()?;
+    let rate = u64::from(reader.spec().sample_rate.max(1));
+    Some(u64::from(reader.duration()) * 1000 / rate)
+}
+
 /// Called only inside StartRequest's publication transaction.
 pub(crate) fn cancel_active_retry_owned<R: crate::commands::recording_runtime::RecordingRuntime>(
     app: &AppHandle<R>,
@@ -727,9 +755,11 @@ async fn handoff_with(
                 serde_json::json!(kind).as_str().unwrap_or("unknown")
             ),
         );
-        audio::clear_in_flight_transcription_audio_for_generation(generation);
-        super::storage::remove_finished_audio(path);
-        return;
+        if !crate::recording::headless::persists(generation) {
+            audio::clear_in_flight_transcription_audio_for_generation(generation);
+            super::storage::remove_finished_audio(path);
+            return;
+        }
     }
     STORE
         .lock()

@@ -41,6 +41,10 @@ pub(crate) struct TakeRequest {
     pub cancel_after_ms: Option<u64>,
     pub tail_ms: u64,
     pub stall_ms: Option<u64>,
+    #[serde(default)]
+    pub faults: headless::Faults,
+    #[serde(default)]
+    pub persist: bool,
 }
 
 impl TakeRequest {
@@ -171,6 +175,8 @@ async fn run(
         engine: request.engine.clone(),
         model: request.model.clone(),
         stall_ms: request.stall_ms,
+        faults: request.faults,
+        persist: request.persist,
     }) else {
         return Err(Reply::StillFinishing);
     };

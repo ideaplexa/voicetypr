@@ -31,6 +31,24 @@ pub(crate) fn run(identifier: &str, args: &DictateArgs) -> i32 {
     if args.action == super::DictateAction::Take {
         return run_take(args, |forwarded| forward(identifier, forwarded));
     }
+    if args.action == super::DictateAction::Kept {
+        return match kept_request(REPLY_TIMEOUT, |forwarded| forward(identifier, forwarded)) {
+            Ok(kept) => {
+                println!("{kept}");
+                0
+            }
+            Err(reply) => {
+                println!(
+                    "{}",
+                    json!({ "outcome": reply.code(), "ok": false, "message": reply.message() })
+                );
+                match reply.exit_code() {
+                    0 => 1,
+                    code => code,
+                }
+            }
+        };
+    }
     let reply = request(args.action, REPLY_TIMEOUT, |forwarded| {
         forward(identifier, forwarded)
     });
@@ -70,6 +88,31 @@ pub(crate) fn request(
     await_reply(&listener, &token, Instant::now() + timeout)
 }
 
+/// `dictate kept`: the app's kept list as JSON, or why there is none.
+pub(crate) fn kept_request(
+    timeout: Duration,
+    forward: impl FnOnce(&[String]) -> Result<(), ForwardError>,
+) -> Result<serde_json::Value, Reply> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| Reply::Failed)?;
+    let port = listener.local_addr().map_err(|_| Reply::Failed)?.port();
+    let token = new_token();
+    match forward(&forwarded_args(super::DictateAction::Kept, port, &token)) {
+        Ok(()) => {}
+        Err(ForwardError::NotRunning) => return Err(Reply::NotRunning),
+        Err(ForwardError::NoAnswer) => return Err(Reply::NoAnswer),
+        Err(ForwardError::Failed) => return Err(Reply::Failed),
+    }
+    let deadline = Instant::now() + timeout;
+    let mut lines = accept_app(&listener, &token, deadline).ok_or(Reply::NoAnswer)?;
+    lines.max = MAX_TAKE_LINE_BYTES;
+    let line = lines.next(deadline).ok_or(Reply::NoAnswer)?;
+    let prefix = format!("{token} {} ", super::KEPT);
+    match line.trim_end().strip_prefix(&prefix) {
+        Some(kept) => serde_json::from_str(kept).map_err(|_| Reply::Failed),
+        None => Err(parse_reply_line(&line, &token).unwrap_or(Reply::NoAnswer)),
+    }
+}
+
 /// `dictate take`: decode the files here, hand the samples to the app, and
 /// print its one result line (or the reason nothing happened).
 pub(crate) fn run_take(
@@ -86,6 +129,10 @@ pub(crate) fn run_take(
             eprintln!("{message}");
         }
         1
+    };
+    let faults = match super::parse_faults(&args.faults) {
+        Ok(faults) => faults,
+        Err(message) => return fail(message),
     };
     let paths: Vec<&std::path::Path> = args.files.iter().map(|p| p.as_path()).collect();
     let samples = match crate::audio::file_feed::decode(&paths, &std::env::temp_dir()) {
@@ -107,6 +154,8 @@ pub(crate) fn run_take(
         cancel_after_ms: args.cancel_after_ms,
         tail_ms: args.tail_ms,
         stall_ms: args.inject_stall_ms,
+        faults,
+        persist: args.persist,
     };
     let mut body = serde_json::to_vec(&header).unwrap_or_default();
     body.push(b'\n');
