@@ -1127,6 +1127,7 @@ impl ParakeetManager {
                     .store("settings")
                     .ok()
                     .is_some_and(|store| crate::commands::settings::load_own_nano_metal(&store));
+                let pilot_start = Instant::now();
                 let attempt = self
                     .nano_metal
                     .take(
@@ -1138,6 +1139,10 @@ impl ParakeetManager {
                     )
                     .await;
                 if let super::nano_metal::Attempt::Done(result) = attempt {
+                    if matches!(result, Ok(ParakeetResponse::Transcription { .. })) {
+                        self.last_inference_ms
+                            .store(pilot_start.elapsed().as_millis() as u64, Ordering::Relaxed);
+                    }
                     return result;
                 }
             }

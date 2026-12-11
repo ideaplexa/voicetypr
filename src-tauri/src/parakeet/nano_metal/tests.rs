@@ -97,7 +97,7 @@ done
         );
         std::fs::write(&script, body).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        NanoMetal::with(self.models(), script, self.pins)
+        NanoMetal::with(self.models(), Some(script), self.pins)
     }
 
     fn worker(&self, on_transcribe: &str) -> NanoMetal {
@@ -223,14 +223,40 @@ async fn an_admitted_package_is_not_hashed_again() {
     assert_eq!(text(take(&pilot, &wav).await), "own words");
 }
 
-#[test]
-fn a_missing_or_wrong_head_decodes_plain_without_fallback() {
+/// A missing or rejected draft head still runs the take on our runtime, as
+/// plain greedy N8: the load names no head and nothing falls back.
+#[tokio::test]
+async fn a_missing_or_wrong_head_decodes_plain_without_fallback() {
+    type Damage = fn(&Path);
+    let damage: [(&str, Damage); 4] = [
+        ("intact", |_| {}),
+        ("corrupt bias", |m| {
+            std::fs::write(m.join(HEAD_BIAS.name), b"bias!").unwrap()
+        }),
+        ("corrupt weights", |m| {
+            std::fs::write(m.join(HEAD_WEIGHTS.name), b"weightz").unwrap()
+        }),
+        ("missing weights", |m| {
+            std::fs::remove_file(m.join(HEAD_WEIGHTS.name)).unwrap()
+        }),
+    ];
+    for (name, damage) in damage {
+        let f = fixture();
+        damage(&f.models());
+        let loads = f.dir.path().join("loads");
+        let on_load = format!(
+            r#"printf '%s\n' "$line" >> '{}'; case "$line" in *head_weights*) s=true ;; *) s=false ;; esac; echo "{{\"v\":1,\"id\":\"$id\",\"type\":\"loaded\",\"spec\":$s,\"load_us\":1}}""#,
+            loads.display()
+        );
+        let pilot = f.script(&on_load, OK, "");
+        assert_eq!(text(take(&pilot, &f.wav(1.0)).await), "own words", "{name}");
+        let load = std::fs::read_to_string(&loads).unwrap();
+        let intact = name == "intact";
+        assert_eq!(load.contains("head_weights"), intact, "{name}");
+        assert_eq!(load.contains("head_bias"), intact, "{name}");
+        assert_eq!(pilot.session.lock().await.spec, intact, "{name}");
+    }
     let f = fixture();
-    assert!(admit(&f.models(), f.pins).unwrap().head.is_some());
-    std::fs::write(f.models().join(HEAD_BIAS.name), b"bias!").unwrap();
-    assert_eq!(admit(&f.models(), f.pins).unwrap().head, None);
-    std::fs::remove_file(f.models().join(HEAD_WEIGHTS.name)).unwrap();
-    assert_eq!(admit(&f.models(), f.pins).unwrap().head, None);
     std::fs::remove_file(f.models().join(MODEL.name)).unwrap();
     assert_eq!(admit(&f.models(), f.pins), None);
 }
@@ -307,7 +333,11 @@ async fn worker_crash_falls_back_to_coreml() {
 #[tokio::test]
 async fn load_failure_is_latched_for_the_session() {
     let f = fixture();
-    let pilot = NanoMetal::with(f.models(), f.dir.path().join("missing-worker"), f.pins);
+    let pilot = NanoMetal::with(
+        f.models(),
+        Some(f.dir.path().join("missing-worker")),
+        f.pins,
+    );
     let wav = f.wav(1.0);
     for _ in 0..2 {
         assert!(matches!(
@@ -335,7 +365,9 @@ async fn worker_cancel_stops_within_100ms_or_is_killed() {
     for (script, killed) in [(acks, false), (FIRST_THEN_HANG, true)] {
         let f = fixture();
         let pilot = Arc::new(f.worker(script));
-        let wav = f.wav(1.0);
+        // Short: the stand-in reads the frame a byte at a time, and a cancel
+        // that lands mid-frame is the stalled-writer case tested below.
+        let wav = f.wav(0.1);
         let cancel = Arc::new(AtomicBool::new(false));
         let task = {
             let (pilot, cancel, wav) = (pilot.clone(), cancel.clone(), wav.clone());
@@ -409,4 +441,113 @@ async fn teardown_with_a_take_in_flight_cancels_it_and_stops_the_worker() {
     // Nothing starts once the app is exiting.
     assert!(matches!(take(&pilot, &wav).await, Attempt::Done(Err(_))));
     assert_eq!(f.pids().len(), 1);
+}
+
+/// A cancel during the cold load ends the take cancelled, kills the half-
+/// loaded worker and latches nothing; a take cancelled before it starts never
+/// reaches Core ML even when the package is missing.
+#[tokio::test]
+async fn a_cancel_during_load_ends_the_take_without_falling_back() {
+    let f = fixture();
+    let pilot = Arc::new(f.script("exec sleep 30", OK, ""));
+    let wav = f.wav(1.0);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let task = {
+        let (pilot, cancel, wav) = (pilot.clone(), cancel.clone(), wav.clone());
+        tokio::spawn(async move {
+            pilot
+                .take(true, NANO, &wav, Some("en"), Some(&cancel))
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let pid = f.last_pid();
+    let start = std::time::Instant::now();
+    cancel.store(true, Ordering::SeqCst);
+    let attempt = task.await.unwrap();
+    assert!(
+        start.elapsed() < Duration::from_millis(400),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(
+        matches!(&attempt, Attempt::Done(Err(ParakeetError::Unavailable(_)))),
+        "{attempt:?}"
+    );
+    assert!(!running(pid));
+    let session = pilot.session.lock().await;
+    assert!(session.worker.is_none() && session.latched.is_none());
+    drop(session);
+
+    let f = fixture();
+    std::fs::remove_file(f.models().join(MODEL.name)).unwrap();
+    let pilot = f.worker(OK);
+    let stopped = AtomicBool::new(true);
+    let attempt = pilot
+        .take(true, NANO, &f.wav(1.0), Some("en"), Some(&stopped))
+        .await;
+    assert!(
+        matches!(&attempt, Attempt::Done(Err(ParakeetError::Unavailable(_)))),
+        "{attempt:?}"
+    );
+}
+
+/// A worker that stops reading stdin cannot wedge the take: the PCM write
+/// gives way to the cancel, the worker is killed and the pilot is latched.
+#[tokio::test]
+async fn a_worker_that_stops_reading_is_killed_on_cancel_and_latched() {
+    let f = fixture();
+    let pilot = Arc::new(f.script(&format!("{LOADED}; exec sleep 30"), OK, ""));
+    let wav = f.wav(30.0);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let task = {
+        let (pilot, cancel, wav) = (pilot.clone(), cancel.clone(), wav.clone());
+        tokio::spawn(async move {
+            pilot
+                .take(true, NANO, &wav, Some("en"), Some(&cancel))
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let pid = f.last_pid();
+    let start = std::time::Instant::now();
+    cancel.store(true, Ordering::SeqCst);
+    let attempt = task.await.unwrap();
+    assert!(
+        start.elapsed() < Duration::from_millis(400),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(
+        matches!(&attempt, Attempt::Done(Err(ParakeetError::Unavailable(_)))),
+        "{attempt:?}"
+    );
+    assert!(!running(pid));
+    assert!(matches!(
+        take(&pilot, &wav).await,
+        Attempt::Fallback(Fallback::Lost)
+    ));
+    assert_eq!(f.pids().len(), 1);
+}
+
+#[tokio::test]
+async fn a_worker_that_dies_between_takes_is_latched() {
+    let f = fixture();
+    let pilot = f.worker(OK);
+    let wav = f.wav(1.0);
+    assert_eq!(text(take(&pilot, &wav).await), "own words");
+    let pid = f.last_pid();
+    std::process::Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+        .unwrap();
+    // Unreaped until the pilot looks, so `running` cannot tell; give it time to die.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    for _ in 0..2 {
+        assert!(matches!(
+            take(&pilot, &wav).await,
+            Attempt::Fallback(Fallback::Lost)
+        ));
+    }
+    assert_eq!(f.pids().len(), 1, "no respawn after a lost worker");
 }

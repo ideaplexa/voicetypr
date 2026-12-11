@@ -123,18 +123,31 @@ impl Worker {
         }
     }
 
-    async fn send(&mut self, mut request: Value, frame: &[u8]) -> std::io::Result<String> {
+    /// Writes one request. A worker that stops reading stdin fails the write
+    /// at `deadline`; the stream is then out of step and the caller kills it.
+    async fn send(
+        &mut self,
+        mut request: Value,
+        frame: &[u8],
+        deadline: Instant,
+    ) -> std::io::Result<String> {
         self.next += 1;
         let id = self.next.to_string();
         request["v"] = json!(1);
         request["id"] = json!(id);
         let mut bytes = serde_json::to_vec(&request)?;
         bytes.push(b'\n');
-        self.stdin.write_all(&bytes).await?;
-        if !frame.is_empty() {
-            self.stdin.write_all(frame).await?;
-        }
-        self.stdin.flush().await?;
+        let stdin = &mut self.stdin;
+        let write = async {
+            stdin.write_all(&bytes).await?;
+            if !frame.is_empty() {
+                stdin.write_all(frame).await?;
+            }
+            stdin.flush().await
+        };
+        tokio::time::timeout_at(deadline, write)
+            .await
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
         Ok(id)
     }
 
@@ -164,8 +177,9 @@ impl Worker {
             request["head_weights"] = json!(weights);
             request["head_bias"] = json!(bias);
         }
-        let id = self.send(request, &[]).await.ok()?;
-        let line = self.line_for(&id, Instant::now() + LOAD_TIMEOUT).await?;
+        let deadline = Instant::now() + LOAD_TIMEOUT;
+        let id = self.send(request, &[], deadline).await.ok()?;
+        let line = self.line_for(&id, deadline).await?;
         (line["type"] == "loaded").then(|| line["spec"] == true)
     }
 
@@ -178,9 +192,31 @@ impl Worker {
         let frame: Vec<u8> = pcm.iter().flat_map(|v| v.to_le_bytes()).collect();
         let request = json!({"type": "transcribe", "language": language, "samples": pcm.len()});
         let lost = |first_token| Failure::Lost { first_token };
-        let id = self.send(request, &frame).await.map_err(|_| lost(false))?;
-        drop(frame);
         let deadline = Instant::now() + TAKE_TIMEOUT;
+        // A stop while the frame is still going in gives the worker
+        // `CANCEL_ACK` to take the rest before it is killed.
+        let mut give_up = deadline;
+        let sent = {
+            let send = self.send(request, &frame, deadline);
+            tokio::pin!(send);
+            loop {
+                match tokio::time::timeout(CANCEL_POLL, &mut send).await {
+                    Ok(sent) => break sent.ok(),
+                    Err(_) if Instant::now() >= give_up => break None,
+                    Err(_) if stop() => give_up = give_up.min(Instant::now() + CANCEL_ACK),
+                    Err(_) => {}
+                }
+            }
+        };
+        drop(frame);
+        let Some(id) = sent else {
+            self.kill().await;
+            return Err(if stop() {
+                Failure::Cancelled
+            } else {
+                lost(false)
+            });
+        };
         let mut first_token = false;
         loop {
             if stop() {
@@ -234,7 +270,11 @@ impl Worker {
     /// `CANCEL_ACK`, or a drained take inside `CANCEL_DRAIN`, it is killed.
     async fn cancel(&mut self, target: &str) -> Failure {
         let sent = self
-            .send(json!({"type": "cancel", "target_id": target}), &[])
+            .send(
+                json!({"type": "cancel", "target_id": target}),
+                &[],
+                Instant::now() + CANCEL_ACK,
+            )
             .await;
         let Ok(id) = sent else {
             self.kill().await;
@@ -270,8 +310,14 @@ impl Worker {
 
     /// Asks for `bye` and waits briefly for the exit; kills the child otherwise.
     pub(super) async fn shutdown(mut self) {
-        if self.send(json!({"type": "shutdown"}), &[]).await.is_ok()
-            && timeout(SHUTDOWN_GRACE, self.child.wait()).await.is_ok()
+        let deadline = Instant::now() + SHUTDOWN_GRACE;
+        if self
+            .send(json!({"type": "shutdown"}), &[], deadline)
+            .await
+            .is_ok()
+            && tokio::time::timeout_at(deadline, self.child.wait())
+                .await
+                .is_ok()
         {
             return;
         }

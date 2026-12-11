@@ -31,14 +31,24 @@ Generic settings saves keep the stored key.
 
 The first pilot take of a session checks every file's exact size and SHA-256
 once, starts the worker, loads the model and runs a one-second silent warm-up.
-A rejected model file, a worker that does not start or load, and a worker that
-dies are latched until the app restarts: later takes go straight to Core ML
+A rejected model file, a worker that does not start or load, a worker that
+dies (during a take or between takes) and a worker killed because it hung on a
+cancel are latched until the app restarts: later takes go straight to Core ML
 without hashing or spawning again. Restart the app after repairing the files.
+A cancel that lands during the first take's checks or load ends that take,
+stops the half-loaded worker and latches nothing; the next take starts again.
+
+The Core ML model stays loaded beside the worker, as the app loads the
+selected model at start and before each take: a take that falls back runs on a
+warm Core ML model. With the flag on, both models are resident (the worker's
+peak footprint is about 1.0 GB), which the 8 GB check below has to confirm is
+acceptable.
 
 Any failure before the first decoded token sends that same take to Core ML. A
 failure after the first token, a partial result or a cancel is never retried in
 the other engine; the take ends with its typed error. A cancel that the worker
-does not acknowledge within 100 ms kills the worker. On quit the worker is
+does not acknowledge within 100 ms kills the worker, as does a worker that
+stops reading its input. On quit the worker is
 stopped before analytics shut down, and it exits by itself if the app's end of
 its stdin closes.
 

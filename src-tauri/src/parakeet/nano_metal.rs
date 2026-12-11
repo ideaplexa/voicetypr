@@ -39,6 +39,17 @@ const MIN_SAMPLES: usize = 320;
 const WORKER: &str = "cohere-worker";
 /// Exit teardown waits this long for a take or load in flight to let go.
 const EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+/// How often admission and load look at the take's cancel and app exit.
+const STOP_POLL: std::time::Duration = std::time::Duration::from_millis(5);
+/// Worker error codes the log line may carry; anything else logs `unknown`.
+const WORKER_CODES: [&str; 6] = [
+    "unsupported_language",
+    "invalid_audio",
+    "input_too_large",
+    "memory",
+    "decode_failed",
+    "decode_limit",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pinned {
@@ -225,7 +236,8 @@ struct Session {
 
 pub(crate) struct NanoMetal {
     directory: PathBuf,
-    program: PathBuf,
+    /// The bundled worker beside the app's executable; never a `$PATH` lookup.
+    program: Option<PathBuf>,
     pins: Pins,
     session: tokio::sync::Mutex<Session>,
     exiting: AtomicBool,
@@ -235,16 +247,31 @@ fn cancelled() -> ParakeetError {
     ParakeetError::Unavailable("Transcription cancelled".into())
 }
 
+/// Runs `work` until it finishes, or `None` as soon as `stop` holds.
+async fn until_stopped<T>(
+    work: impl std::future::Future<Output = T>,
+    stop: &impl Fn() -> bool,
+) -> Option<T> {
+    tokio::pin!(work);
+    loop {
+        if let Ok(value) = tokio::time::timeout(STOP_POLL, &mut work).await {
+            return Some(value);
+        }
+        if stop() {
+            return None;
+        }
+    }
+}
+
 impl NanoMetal {
     pub(crate) fn new(models_root: &Path) -> Self {
         let program = std::env::current_exe()
             .ok()
-            .and_then(|exe| exe.parent().map(|dir| dir.join(WORKER)))
-            .unwrap_or_else(|| PathBuf::from(WORKER));
+            .and_then(|exe| exe.parent().map(|dir| dir.join(WORKER)));
         Self::with(models_root.join(DIRECTORY), program, PINS)
     }
 
-    fn with(directory: PathBuf, program: PathBuf, pins: Pins) -> Self {
+    fn with(directory: PathBuf, program: Option<PathBuf>, pins: Pins) -> Self {
         Self {
             directory,
             program,
@@ -262,39 +289,51 @@ impl NanoMetal {
         language: Option<&str>,
         cancel: Option<&AtomicBool>,
     ) -> Attempt {
+        let stop = || {
+            self.exiting.load(Ordering::SeqCst) || cancel.is_some_and(|c| c.load(Ordering::SeqCst))
+        };
+        // A cancelled take never moves to the other engine.
+        let give_up = |reason| {
+            if stop() {
+                Attempt::Done(Err(cancelled()))
+            } else {
+                self.fallback(reason)
+            }
+        };
         let language = match route(enabled, model, language) {
             Route::Off => return Attempt::Off,
-            Route::CoreMl(reason) => return self.fallback(reason),
+            Route::CoreMl(reason) => return give_up(reason),
             Route::Own(language) => language,
         };
         let start = Instant::now();
         let path = audio.to_path_buf();
         let pcm = match tokio::task::spawn_blocking(move || read_audio(&path)).await {
             Ok(Ok(pcm)) => pcm,
-            Ok(Err(reason)) => return self.fallback(reason),
-            Err(_) => return self.fallback(Fallback::Audio),
+            Ok(Err(reason)) => return give_up(reason),
+            Err(_) => return give_up(Fallback::Audio),
         };
         let mut session = self.session.lock().await;
-        if self.exiting.load(Ordering::SeqCst) {
+        if let Some(reason) = session.latched {
+            return give_up(reason);
+        }
+        if stop() {
             return Attempt::Done(Err(cancelled()));
         }
-        if let Some(reason) = session.latched {
-            return self.fallback(reason);
-        }
-        if let Err(reason) = self.prepare(&mut session).await {
-            session.latched = Some(reason);
-            return self.fallback(reason);
+        match self.prepare(&mut session, &stop).await {
+            Ok(()) => {}
+            Err(Some(reason)) => {
+                session.latched = Some(reason);
+                return give_up(reason);
+            }
+            Err(None) => return Attempt::Done(Err(cancelled())),
         }
         let Some(worker) = session.worker.as_mut() else {
-            return self.fallback(Fallback::Load);
-        };
-        let stop = || {
-            self.exiting.load(Ordering::SeqCst) || cancel.is_some_and(|c| c.load(Ordering::SeqCst))
+            return give_up(Fallback::Load);
         };
         let outcome = worker.transcribe(&pcm, &language, stop).await;
         let duration = pcm.len() as f32 / SAMPLE_RATE as f32;
         let spec = session.spec;
-        match outcome {
+        let attempt = match outcome {
             Ok(output) => {
                 let s = output.stats;
                 log::info!(
@@ -310,8 +349,10 @@ impl NanoMetal {
                 }))
             }
             Err(Failure::Cancelled) => {
+                // A worker that had to be killed over a cancel hung: latched.
                 if !session.worker.as_mut().is_some_and(Worker::alive) {
                     session.worker = None;
+                    session.latched = Some(Fallback::Lost);
                 }
                 log::info!(
                     "NANO_METAL_TAKE engine=own spec={} outcome=cancelled",
@@ -332,24 +373,34 @@ impl NanoMetal {
                     _ => Fallback::Refused,
                 };
                 if first_token {
-                    let code = match failure {
-                        Failure::Error { code, .. } => code,
-                        _ => "worker_lost".to_owned(),
+                    let code = match &failure {
+                        Failure::Error { code, .. } => WORKER_CODES
+                            .into_iter()
+                            .find(|known| known == code)
+                            .unwrap_or("unknown"),
+                        _ => "worker_lost",
                     };
                     log::info!(
-                        "NANO_METAL_TAKE engine=own spec={} outcome=error_after_first_token code={}",
-                        u8::from(spec),
-                        reason.code()
+                        "NANO_METAL_TAKE engine=own spec={} outcome=error_after_first_token code={code}",
+                        u8::from(spec)
                     );
                     Attempt::Done(Err(ParakeetError::SidecarError {
                         code: format!("nano_metal_{code}"),
                         message: "Cohere Nano stopped partway through this take".into(),
                     }))
                 } else {
-                    self.fallback(reason)
+                    give_up(reason)
                 }
             }
+        };
+        // Exit teardown may have given up waiting for this take: the worker
+        // does not outlive it.
+        if self.exiting.load(Ordering::SeqCst) {
+            if let Some(mut worker) = session.worker.take() {
+                worker.kill().await;
+            }
         }
+        attempt
     }
 
     fn fallback(&self, reason: Fallback) -> Attempt {
@@ -361,37 +412,50 @@ impl NanoMetal {
         Attempt::Fallback(reason)
     }
 
-    async fn prepare(&self, session: &mut Session) -> Result<(), Fallback> {
+    /// Admits the files once and keeps one loaded worker. `Err(None)` means
+    /// the take was cancelled (or the app is exiting) on the way: nothing is
+    /// latched and a half-started worker is killed.
+    async fn prepare(
+        &self,
+        session: &mut Session,
+        stop: &impl Fn() -> bool,
+    ) -> Result<(), Option<Fallback>> {
         if session.package.is_none() {
             let directory = self.directory.clone();
             let pins = self.pins;
-            let package = tokio::task::spawn_blocking(move || admit(&directory, pins))
-                .await
-                .ok()
-                .flatten();
-            session.package = Some(package);
+            let hashing = tokio::task::spawn_blocking(move || admit(&directory, pins));
+            let package = until_stopped(hashing, stop).await.ok_or(None)?;
+            session.package = Some(package.ok().flatten());
         }
         let Some(Some(package)) = session.package.clone() else {
-            return Err(Fallback::Package);
+            return Err(Some(Fallback::Package));
         };
-        if session.worker.as_mut().is_some_and(Worker::alive) {
-            return Ok(());
+        if let Some(worker) = session.worker.as_mut() {
+            if worker.alive() {
+                return Ok(());
+            }
+            // Died between takes (jetsam, a GPU reset): latched like any lost worker.
+            session.worker = None;
+            return Err(Some(Fallback::Lost));
         }
-        session.worker = None;
-        let mut worker = Worker::spawn(&self.program).await.ok_or(Fallback::Load)?;
+        let program = self.program.as_deref().ok_or(Some(Fallback::Load))?;
+        let mut worker = until_stopped(Worker::spawn(program), stop)
+            .await
+            .ok_or(None)?
+            .ok_or(Some(Fallback::Load))?;
         let head = package
             .head
             .as_ref()
             .map(|(w, b)| (w.as_path(), b.as_path()));
-        match worker.load(&package.model, head).await {
-            Some(spec) => {
+        match until_stopped(worker.load(&package.model, head), stop).await {
+            Some(Some(spec)) => {
                 session.spec = spec;
                 session.worker = Some(worker);
                 Ok(())
             }
-            None => {
+            loaded => {
                 worker.kill().await;
-                Err(Fallback::Load)
+                Err(loaded.map(|_| Fallback::Load))
             }
         }
     }
