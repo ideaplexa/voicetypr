@@ -10,6 +10,7 @@ pub mod silence_detector;
 pub mod silero_vad;
 pub mod speech_evidence;
 pub mod stream_tap;
+pub mod tail_shadow;
 pub mod vad_cli;
 pub mod vad_shadow;
 pub mod worker;

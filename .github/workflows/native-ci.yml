@@ -51,7 +51,7 @@ jobs:
           )
           if [ -n "$clang_runtime" ]; then
             echo "Linking compiler-rt archive: $clang_runtime"
-            echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }--cfg voicetypr_vad_cpu_only_v1 -C link-arg=$clang_runtime" >> "$GITHUB_ENV"
+            echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }--cfg voicetypr_vad_cpu_only_v1 --cfg voicetypr_whisper_eager_v1 -C link-arg=$clang_runtime" >> "$GITHUB_ENV"
           else
             echo "No libclang_rt.osx.a in $xcode; continuing without explicit compiler-rt."
           fi
@@ -88,7 +88,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
-          prefix-key: v0-rust-cpu-vad-v1
+          prefix-key: v0-rust-whisper-eager-v1
           # Only the batch branch saves, so its cache is not evicted (see docs/RELEASING.md).
           save-if: ${{ github.ref == 'refs/heads/b9/batch' }}
           workspaces: src-tauri
@@ -104,6 +104,15 @@ jobs:
 
       - name: Rust tests
         run: cd src-tauri && cargo test --workspace
+
+      - name: Whisper eager CPU fixture parity
+        env:
+          # Same pinned public real-speech and MIT tiny.en fixtures as haswell-whisper-smoke.
+          JFK_URL: https://raw.githubusercontent.com/ggml-org/whisper.cpp/b0a11594aec50892a02cd8d129eee2dfe93a8bb8/samples/jfk.wav
+          JFK_SHA256: 59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e
+          MODEL_URL: https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.en.bin
+          MODEL_SHA256: 921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f
+        run: bash scripts/check-whisper-eager-fixture.sh
 
       - name: Clippy
         run: cd src-tauri && cargo clippy --workspace --all-targets -- -D warnings
@@ -238,6 +247,18 @@ jobs:
       - name: Check compact runtime fixture and worker lifecycle
         shell: pwsh
         run: cargo test --manifest-path tools/rust-speech-cpu/Cargo.toml --locked own_v3_
+
+      - name: Check compact pointwise convolutions stay F32
+        shell: bash
+        run: |
+          out="$(cargo test --manifest-path tools/rust-speech-cpu/Cargo.toml --locked --lib -- --exact --nocapture parakeet::layer_team::exact_team_tests::pointwise_activations_follow_reference_precision 2>&1)" || { printf '%s\n' "$out"; exit 1; }
+          printf '%s\n' "$out"
+          grep -q 'test result: ok\. 1 passed;' <<<"$out" || { echo "::error::the pointwise precision test did not run exactly once"; exit 1; }
+          if grep -q 'skipped:' <<<"$out"; then echo "::error::the pointwise precision test was skipped"; exit 1; fi
+
+      - name: Check vocabulary biasing (decoder, tokenizer, trie)
+        shell: pwsh
+        run: "cargo test --manifest-path tools/rust-speech-cpu/Cargo.toml --locked --features test-fixtures --lib --test bias_corpus -- biased:: bias:: bpe_ encode_takes_the_best_scoring_spelling"
 
       - name: Measure cold compact-model RSS when a verified CI-local pack is present
         if: ${{ github.event_name == 'pull_request' && github.head_ref == 'b9/own-parakeet-v3-pilot' }}

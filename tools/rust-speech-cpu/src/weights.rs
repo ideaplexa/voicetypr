@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 #[path = "weights/sha256.rs"]
 mod sha256;
-use sha256::digest;
+pub use sha256::digest;
 
 const SOURCE_REVISION: &str = "541d1f99c6b0c3cd0b11a95167540bb8edefd82b";
 const SOURCE_SHA256: &str = "3cbdc85877e668ca7b82d0d56770eb1fac76691f55d6b97545e8d61ca588d10d";
@@ -122,7 +122,7 @@ impl Weights {
     }
     pub fn f32(&self, name: &str) -> Result<&[f32], Error> {
         match &self.tensor(name)?.data {
-            TensorData::F32(x) => Ok(x),
+            TensorData::F32(x) if x.keeps_values() => Ok(x),
             _ => Err(Error::Tensor),
         }
     }

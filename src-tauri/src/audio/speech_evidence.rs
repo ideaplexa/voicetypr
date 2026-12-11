@@ -152,7 +152,12 @@ impl Drop for SpeechEvidenceAttempt {
         let line = self.formatted_summary();
         log::info!("{}", line);
         if let Some(shadow) = self.shadow.take() {
-            shadow.finish(classify_speech_evidence(self.capture, self.prepared));
+            let tail = super::tail_shadow::Context::new(
+                self.capture,
+                self.prepared.map(|p| p.applied_gain),
+                &self.engine,
+            );
+            shadow.finish(classify_speech_evidence(self.capture, self.prepared), tail);
         }
         #[cfg(test)]
         {
@@ -279,6 +284,7 @@ mod tests {
             post_roll_ms: 0,
             post_roll_interrupted: false,
             post_roll_speech_detected: false,
+            samples_at_post_roll_start: None,
         }
     }
 

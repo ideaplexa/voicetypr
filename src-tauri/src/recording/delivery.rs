@@ -121,6 +121,8 @@ async fn paste(
             Delivery::Held
         }
         Ok(Inserted::Posted) => {
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            crate::whisper::eager_final::pasted(generation);
             log::debug!("Paste posted at cursor");
             crate::insertion::agent_note::pasted(
                 app,
@@ -161,6 +163,8 @@ async fn paste(
 /// An older take written straight into its field: shown as pasted. No key
 /// was pressed, so Enter and the agent note never follow it.
 fn written(app: &AppHandle, generation: u64, text: &str, polished: bool, ms: u64) -> Delivery {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    crate::whisper::eager_final::pasted(generation);
     log::debug!("Take {generation} written into its field");
     crate::insertion::return_to_field::after_write(generation);
     crate::outcome::present(

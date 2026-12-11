@@ -2,7 +2,7 @@ use super::{
     expected_shapes, f32_values, hex, sha256::Digest, storage_shape, validate_source_metadata,
     Error, Metadata, Reader, Tensor, TensorData, Weights,
 };
-use crate::kernels::matmul::{affine::AffineWeights, F32Weights, Q8Rows, Q8Weights};
+use crate::kernels::matmul::{self, affine::AffineWeights, F32Weights, Q8Rows, Q8Weights};
 use std::{collections::BTreeMap, sync::Arc};
 
 pub const COMPACT_W7_BYTES: usize = 683_503_278;
@@ -133,22 +133,20 @@ fn load_w7(
     canonical.update(&count.to_le_bytes());
     for _ in 0..count {
         check_cancelled(cancelled)?;
-        let (key, packed) = parse_w7_tensor(&mut r, &mut canonical)?;
+        let (key, (n, k), data) = parse_w7_tensor(&mut r, &mut canonical)?;
         let full = format!("{key}.weight");
         if !w7_scope(&full) {
             return Err(Error::Tensor);
         }
         let shape = expected.remove(&full).ok_or(Error::Tensor)?;
-        if shape.first() != Some(&packed.rows())
-            || shape[1..].iter().product::<usize>() != packed.cols()
-        {
+        if shape.first() != Some(&n) || shape[1..].iter().product::<usize>() != k {
             return Err(Error::Shape);
         }
         tensors.insert(
             full.clone(),
             Tensor {
                 shape: storage_shape(&full, &shape),
-                data: TensorData::PackedAffine(packed),
+                data,
             },
         );
     }
@@ -168,7 +166,7 @@ fn parse_w7_header(r: &mut Reader<'_>) -> Result<u32, Error> {
 fn parse_w7_tensor<'a>(
     r: &mut Reader<'a>,
     canonical: &mut Digest,
-) -> Result<(&'a str, AffineWeights), Error> {
+) -> Result<(&'a str, (usize, usize), TensorData), Error> {
     let start = r.cursor;
     let name_len = r.u32()? as usize;
     let n = r.u32()? as usize;
@@ -184,9 +182,50 @@ fn parse_w7_tensor<'a>(
     canonical.update(&values);
     canonical.update(zero_points);
     canonical.update(scales);
-    let packed = AffineWeights::pack_range(&values, &f32_values(scales)?, zero_points, k, 64, true)
-        .map_err(|_| Error::Tensor)?;
-    Ok((name, packed))
+    let scales = f32_values(scales)?;
+    let data = if name.contains(".conv.pointwise_conv") {
+        TensorData::F32(Arc::new(pointwise_weights(
+            &values,
+            zero_points,
+            &scales,
+            k,
+        )?))
+    } else {
+        TensorData::PackedAffine(
+            AffineWeights::pack_range(&values, &scales, zero_points, k, 64, true)
+                .map_err(|_| Error::Tensor)?,
+        )
+    };
+    Ok((name, (n, k), data))
+}
+
+/// Pointwise-conv weights stay W7 codes in the pack and run as F32, so their
+/// inputs are never quantized: each weight is `(code - zero_point) * scale`,
+/// kept only as the fast GEMM panel.
+fn pointwise_weights(
+    codes: &[u8],
+    zero_points: &[u8],
+    scales: &[f32],
+    k: usize,
+) -> Result<F32Weights, Error> {
+    if zero_points.iter().any(|&z| z > 127) || scales.iter().any(|&s| s <= 0.0) {
+        return Err(Error::Tensor);
+    }
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(codes.len())
+        .map_err(|_| Error::Allocation)?;
+    for ((row, &zero_point), &scale) in codes.chunks_exact(k).zip(zero_points).zip(scales) {
+        values.extend(
+            row.iter()
+                .map(|&code| (i32::from(code) - i32::from(zero_point)) as f32 * scale),
+        );
+    }
+    F32Weights::panel_only(values, zero_points.len(), k).map_err(|error| match error {
+        matmul::Error::NonFinite => Error::NonFinite,
+        matmul::Error::Allocation => Error::Allocation,
+        _ => Error::Tensor,
+    })
 }
 
 fn load_retained(
@@ -301,6 +340,43 @@ impl Weights {
         model.validate_parakeet()?;
         Ok(model)
     }
+}
+
+#[cfg(test)]
+pub(crate) type W7Record<'a> = (&'a str, usize, usize, &'a [u8], &'a [u8], &'a [f32]);
+
+/// Serializes W7 records `(name, n, k, codes, zero_points, scales)` into one
+/// table section and loads it exactly as a pack's table is loaded.
+#[cfg(test)]
+pub(crate) fn load_w7_records(records: &[W7Record<'_>]) -> Result<BTreeMap<String, Tensor>, Error> {
+    let count = (records.len() as u32).to_le_bytes();
+    let mut canonical = [b"VCAFF007".as_slice(), &count].concat();
+    let mut table = [b"VCPAK007".as_slice(), &count].concat();
+    let mut expected = BTreeMap::new();
+    for &(name, n, k, codes, zero_points, scales) in records {
+        let mut header = Vec::new();
+        for field in [name.len(), n, k] {
+            header.extend_from_slice(&(field as u32).to_le_bytes());
+        }
+        header.extend_from_slice(name.as_bytes());
+        let scales: Vec<u8> = scales.iter().flat_map(|x| x.to_le_bytes()).collect();
+        canonical.extend([&header, codes, zero_points, &scales].concat());
+        table.extend_from_slice(&header);
+        for chunk in codes.chunks_exact(8) {
+            let word = chunk
+                .iter()
+                .rev()
+                .fold(0u64, |word, &code| (word << 7) | u64::from(code));
+            table.extend_from_slice(&word.to_le_bytes()[..7]);
+        }
+        table.extend_from_slice(zero_points);
+        table.extend_from_slice(&scales);
+        expected.insert(format!("{name}.weight"), vec![n, k, 1]);
+    }
+    let mut tensors = BTreeMap::new();
+    let sha = hex(&super::digest(&canonical));
+    load_w7(&table, &mut expected, &mut tensors, &sha, &|| false)?;
+    Ok(tensors)
 }
 
 #[cfg(test)]

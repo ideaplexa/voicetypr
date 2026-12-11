@@ -2,6 +2,8 @@ use crate::frontend::{Config as FrontendConfig, Frontend, ReferenceMode};
 use crate::kernels::{matmul, ops};
 use crate::weights::{TensorData, Weights};
 
+#[path = "parakeet/biased.rs"]
+mod biased;
 #[path = "parakeet/fast_attention.rs"]
 mod fast_attention;
 #[path = "parakeet/gate_memo.rs"]
@@ -951,7 +953,7 @@ fn position_row(frames: usize, p: usize, row: &mut [f32]) {
     }
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 pub struct GreedyWalk {
     pub frame: usize,
     last_label_frame: Option<usize>,

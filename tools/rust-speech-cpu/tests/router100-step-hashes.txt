@@ -1,0 +1,8 @@
+# Router-100 step hashes regenerated from the pointwise-F32 release build (one line per model and input).
+# Hash definition: tests/compact_w7_parity.rs. Receipt: reference-regeneration.json, sha256 6a911de83aefaec545caf45ce72f151e9ee20e9c8052ed25c07960d1f564ee70.
+v3 pack b40944502cb3c16589681aa0743f73cce8195da042cf60de7c560aaf9fcf4148
+v3 f32 48a16304773ff7f184c1b1b9a0be5d6bb0644e93cbeeeb634610a1ecc4c9f8ad
+v3 s16 245d5e9538e7bfd981a564182415e49c8851b9d82c534a4d7d05d3d52f55cd95
+ultra pack 5c29b7ab6ea1a0a9843484002d738d33a5ce27e85d10c96b1715be8dfb3cb00e
+ultra f32 f17675305d191dcfb32b0540bc461ed90d0e49f0de8005577bfbad36a3e7c995
+ultra s16 29eb09851eef2c3812b2ba1e5b1fcb6eaa7391f14a5ac1e9467f9b7d6961529a
