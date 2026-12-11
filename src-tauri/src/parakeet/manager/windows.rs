@@ -12,6 +12,7 @@ use crate::parakeet::onnx::own_v3::{
     self, BiasList, BiasReport, Outcome, Pilot, Placement, WindowsPilot,
 };
 use crate::parakeet::onnx::{session::Admission, LOCAL_MODEL_GATE};
+use crate::utils::stop_stages::{self, Mark};
 use crate::whisper::cache::TranscriberCache;
 
 type RemoteCache = Option<Arc<Mutex<TranscriberCache>>>;
@@ -298,10 +299,12 @@ impl ParakeetManager {
             }
         };
         let started = Instant::now();
+        stop_stages::mark(Mark::DecodeStart);
         let result = self
             .onnx
             .transcribe_wav(admitted, audio_path, Arc::clone(&cancel), vocabulary)
             .await;
+        stop_stages::mark(Mark::DecodeEnd);
         if let Err(error) = &result {
             if counter.outcome.is_some()
                 && (cancel.load(Ordering::SeqCst) || error == "Transcription cancelled")

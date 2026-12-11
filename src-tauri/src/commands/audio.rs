@@ -1471,7 +1471,7 @@ fn should_hide_pill_when_idle(mode: &str) -> bool {
 }
 
 /// Focus settles after the pill hides; a take that hid nothing waits for nothing.
-fn focus_settle_after_hide(hidden: bool) -> Option<Duration> {
+pub(crate) fn focus_settle_after_hide(hidden: bool) -> Option<Duration> {
     hidden.then_some(Duration::from_millis(20))
 }
 
@@ -1938,7 +1938,7 @@ pub(crate) fn build_failed_transcription_row(
     })
 }
 
-fn build_transcription_job(
+pub(crate) fn build_transcription_job(
     source: TranscriptionSource,
     engine: impl Into<String>,
     model: impl Into<String>,
@@ -1965,7 +1965,7 @@ fn upload_error_to_string(error: TranscriptionError) -> String {
 /// already-resolved [`ActiveEngineSelection`]. The desktop owns recording history
 /// and cleanup, so it passes `CleanupPolicy::CallerOwns`; the executor enforces the
 /// interactive timeout/watchdog, Whisper retry, and (idempotent) normalization.
-fn build_desktop_transcription_request(
+pub(crate) fn build_desktop_transcription_request(
     app: &AppHandle,
     active: &ActiveEngineSelection,
     job: &TranscriptionJob,

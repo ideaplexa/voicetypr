@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 use crate::audio::resampler::resample_to_16khz;
+use crate::utils::stop_stages::{self, Mark};
 use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 use std::fs;
 use std::io::Read;
@@ -95,7 +96,9 @@ pub fn normalize_to_whisper_wav_with_metrics(
 
     fs::create_dir_all(out_dir).map_err(|e| format!("Failed to create out_dir: {}", e))?;
 
-    let (pcm_i16, metrics) = normalize_samples(read_pre_gain_pcm(input_wav)?);
+    let resampled = read_pre_gain_pcm(input_wav)?;
+    stop_stages::mark(Mark::NormalizeRead);
+    let (pcm_i16, metrics) = normalize_samples(resampled);
 
     // Write final WAV
     let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
@@ -141,8 +144,10 @@ pub(crate) fn normalize_samples(resampled: Vec<f32>) -> (Vec<i16>, Normalization
     } else {
         resampled
     };
+    stop_stages::mark(Mark::NormalizeGain);
 
     let trimmed = trim_trailing_silence_for_whisper(&normalized);
+    stop_stages::mark(Mark::NormalizeTrim);
     let output_duration_ms = duration_ms(trimmed.len());
     let metrics = NormalizationMetrics {
         pre_gain_peak: peak,

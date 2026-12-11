@@ -27,6 +27,8 @@ use super::sidecar::{
 };
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 use crate::utils::logger::log_performance;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+use crate::utils::stop_stages::{self, Mark};
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 mod windows;
@@ -787,10 +789,12 @@ impl ParakeetManager {
             gpu.abort_active_process().await;
         }
         let start = Instant::now();
+        stop_stages::mark(Mark::ModelLoadStart);
         self.onnx
             .load(directory, cancel)
             .await
             .map_err(ParakeetError::Unavailable)?;
+        stop_stages::mark(Mark::ModelLoadEnd);
         self.last_model_load_ms
             .store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
         Ok(())
