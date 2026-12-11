@@ -6,6 +6,7 @@ use std::sync::Arc;
 use parakeet_rs::{ExecutionConfig, ExecutionProvider, ParakeetTDT, TimestampMode, Transcriber};
 
 use super::own_v3::{self, FallbackLatch, Outcome, OwnModel, Placement};
+use super::resident;
 use super::slot::{Admitted, Model, Output, Slot, Word};
 
 struct TdtModel {
@@ -183,9 +184,36 @@ impl OnnxSession {
         self.slot.shutdown().await;
     }
 
-    /// Call only from a blocking thread, never from an async task.
-    pub fn unload_blocking(&self) {
-        self.slot.unload_blocking();
+    pub(crate) fn holds_model(&self) -> bool {
+        self.slot.loaded_directory().is_some()
+    }
+
+    /// See [`resident::make_room`].
+    pub(crate) async fn make_room_for_whisper(
+        &self,
+        whisper_bytes: Option<u64>,
+        available_bytes: Option<u64>,
+    ) -> bool {
+        resident::make_room(
+            &self.slot,
+            &resident::UNLOADED_FOR_WHISPER,
+            whisper_bytes,
+            available_bytes,
+        )
+        .await
+    }
+
+    /// [`Self::make_room_for_whisper`] for a blocking thread, never an async task.
+    pub(crate) fn make_room_for_whisper_blocking(
+        &self,
+        whisper_bytes: Option<u64>,
+        available_bytes: Option<u64>,
+    ) -> bool {
+        let unload = resident::must_unload(&self.slot, whisper_bytes, available_bytes);
+        if unload {
+            self.slot.unload_blocking();
+        }
+        resident::reload_after_run(&resident::UNLOADED_FOR_WHISPER, unload)
     }
 }
 

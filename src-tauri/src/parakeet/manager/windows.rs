@@ -1,16 +1,20 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
+use tauri_plugin_store::StoreExt;
 
-use super::ParakeetManager;
+use super::{ParakeetManager, PreloadOutcome};
 use crate::parakeet::error::ParakeetError;
 use crate::parakeet::messages::{ParakeetResponse, ParakeetSegment};
 use crate::parakeet::onnx::own_v3::{self, Outcome, Pilot, Placement, WindowsPilot};
+use crate::parakeet::onnx::resident::{self, WHISPER_RUNS};
 use crate::parakeet::onnx::{session::Admission, LOCAL_MODEL_GATE};
+use crate::transcription::engine_priority::ENGINE;
 use crate::whisper::cache::TranscriberCache;
+use crate::whisper::manager::WhisperManager;
 
 type RemoteCache = Option<Arc<Mutex<TranscriberCache>>>;
 
@@ -323,6 +327,99 @@ impl ParakeetManager {
             duration: Some(duration),
         })
     }
+}
+
+/// Reloads the selected Parakeet model in the background once dropped, at the
+/// end of a Whisper run that left it unloaded.
+#[must_use]
+pub(crate) struct ReloadAfterWhisper {
+    app: AppHandle,
+    run: u64,
+}
+
+impl Drop for ReloadAfterWhisper {
+    fn drop(&mut self) {
+        let app = self.app.clone();
+        let run = self.run;
+        tauri::async_runtime::spawn(async move {
+            resident::reload_in_turn(&ENGINE, &WHISPER_RUNS, run, || async {
+                app.state::<ParakeetManager>()
+                    .reload_after_whisper(&app)
+                    .await;
+            })
+            .await;
+        });
+    }
+}
+
+impl ParakeetManager {
+    /// Call at the start of every Whisper run, with `LOCAL_MODEL_GATE` held.
+    /// Unloads Parakeet only when it and the Whisper model would not fit in
+    /// the available memory together; keep the returned reload until the run ends.
+    pub(crate) async fn make_room_for_whisper(
+        &self,
+        app: &AppHandle,
+        model_path: &Path,
+    ) -> Option<ReloadAfterWhisper> {
+        let run = WHISPER_RUNS.fetch_add(1, Ordering::SeqCst) + 1;
+        let whisper_bytes = match app.try_state::<tauri::async_runtime::RwLock<WhisperManager>>() {
+            Some(manager) => manager.read().await.catalog_size(model_path),
+            None => None,
+        };
+        let reload = self
+            .onnx
+            .make_room_for_whisper(whisper_bytes, resident::available_physical_memory())
+            .await;
+        reload.then(|| ReloadAfterWhisper {
+            app: app.clone(),
+            run,
+        })
+    }
+
+    /// [`Self::make_room_for_whisper`] for a blocking thread, never an async task.
+    pub(crate) fn make_room_for_whisper_blocking(
+        &self,
+        app: &AppHandle,
+        model_path: &Path,
+    ) -> Option<ReloadAfterWhisper> {
+        let run = WHISPER_RUNS.fetch_add(1, Ordering::SeqCst) + 1;
+        let whisper_bytes = app
+            .try_state::<tauri::async_runtime::RwLock<WhisperManager>>()
+            .and_then(|manager| manager.blocking_read().catalog_size(model_path));
+        let reload = self
+            .onnx
+            .make_room_for_whisper_blocking(whisper_bytes, resident::available_physical_memory());
+        reload.then(|| ReloadAfterWhisper {
+            app: app.clone(),
+            run,
+        })
+    }
+
+    /// The same load as a selection preload, for a model a Whisper run unloaded.
+    async fn reload_after_whisper(&self, app: &AppHandle) {
+        if self.onnx.holds_model() {
+            return;
+        }
+        let Some(model_name) = selected_parakeet(app) else {
+            return;
+        };
+        match self.preload_selected_onnx(app, &model_name).await {
+            Ok(PreloadOutcome::Loaded) => log::info!("Parakeet reloaded after a Whisper run"),
+            Ok(PreloadOutcome::Superseded) => {}
+            Err(error) => log::warn!(
+                "Parakeet reload after a Whisper run failed: {}",
+                crate::utils::ring_log::redact_all_paths(&error.to_string())
+            ),
+        }
+    }
+}
+
+fn selected_parakeet(app: &AppHandle) -> Option<String> {
+    let store = app.store("settings").ok()?;
+    if store.get("current_model_engine")?.as_str()? != "parakeet" {
+        return None;
+    }
+    store.get("current_model")?.as_str().map(str::to_owned)
 }
 
 fn require_running(cancel: &AtomicBool) -> Result<(), ParakeetError> {

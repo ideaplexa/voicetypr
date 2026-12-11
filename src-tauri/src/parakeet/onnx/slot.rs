@@ -126,6 +126,18 @@ impl<M: Model> Slot<M> {
                 == Some(directory)
     }
 
+    /// Where the model that admits takes was loaded from; `None` when empty.
+    pub fn loaded_directory(&self) -> Option<PathBuf> {
+        if !self.core.admitting.load(Ordering::SeqCst) {
+            return None;
+        }
+        self.core
+            .current_directory
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
     /// Admits one transcription on the model loaded from `directory`. Call
     /// with the load gate held, right after loading, so a publish of the model
     /// cannot slip in between and the take is counted before the gate is free.

@@ -132,7 +132,10 @@ where
     let local_model_gate =
         lock_local_model_gate(&crate::parakeet::onnx::LOCAL_MODEL_GATE, &should_cancel).await?;
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    app.state::<ParakeetManager>().unload_onnx().await;
+    let _reload_parakeet = app
+        .state::<ParakeetManager>()
+        .make_room_for_whisper(app, model_path)
+        .await;
 
     let speed_mode = speed_mode_override.unwrap_or_else(|| read_whisper_speed_mode(app));
 

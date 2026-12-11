@@ -1,0 +1,337 @@
+//! Whether the Windows Parakeet model stays loaded beside a Whisper run, and the
+//! background reload after a Whisper run had to unload it.
+
+use std::future::Future;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use super::slot::{Model, Slot};
+use crate::transcription::engine_priority::{EnginePriority, EngineUse};
+
+const GIB: u64 = 1 << 30;
+
+/// Memory left free beyond both models: Whisper's decode buffers, ONNX
+/// Runtime's arenas and everything else running on the machine.
+pub(crate) const MARGIN_BYTES: u64 = 2 * GIB;
+
+/// How long a reload waits after a Whisper run before it queues for the
+/// engine. The next window of a Whisper upload starts well within it, so a
+/// reload never evicts Whisper between two windows of one upload.
+pub(crate) const SETTLE: Duration = Duration::from_secs(2);
+
+/// Counts Whisper runs. A reload scheduled after one gives up once another starts.
+pub(crate) static WHISPER_RUNS: AtomicU64 = AtomicU64::new(0);
+
+/// Set while Parakeet is unloaded because of a Whisper run; the next load clears it.
+pub(crate) static UNLOADED_FOR_WHISPER: AtomicBool = AtomicBool::new(false);
+
+/// Keeps Parakeet loaded beside a Whisper run only when both model sizes and
+/// the available memory are known and both models fit with the margin to spare.
+pub(crate) fn keep_both(
+    parakeet_bytes: Option<u64>,
+    whisper_bytes: Option<u64>,
+    available_bytes: Option<u64>,
+) -> bool {
+    match (parakeet_bytes, whisper_bytes, available_bytes) {
+        (Some(parakeet), Some(whisper), Some(available)) => parakeet
+            .checked_add(whisper)
+            .and_then(|both| both.checked_add(MARGIN_BYTES))
+            .is_some_and(|needed| needed <= available),
+        _ => false,
+    }
+}
+
+/// Bytes of the files in a loaded model's folder.
+fn folder_bytes(directory: &Path) -> Option<u64> {
+    let mut total = 0u64;
+    for entry in std::fs::read_dir(directory).ok()? {
+        let metadata = entry.ok()?.metadata().ok()?;
+        if metadata.is_file() {
+            total = total.checked_add(metadata.len())?;
+        }
+    }
+    (total > 0).then_some(total)
+}
+
+/// Whether a Whisper run must unload the slot's model before it starts.
+pub(crate) fn must_unload<M: Model>(
+    slot: &Slot<M>,
+    whisper_bytes: Option<u64>,
+    available_bytes: Option<u64>,
+) -> bool {
+    slot.loaded_directory().is_some_and(|directory| {
+        !keep_both(folder_bytes(&directory), whisper_bytes, available_bytes)
+    })
+}
+
+/// Notes an unload for a Whisper run. Returns whether Parakeet should be
+/// reloaded after this run: it was unloaded for this run, or for an earlier
+/// Whisper run and nothing has loaded it since.
+pub(crate) fn reload_after_run(unloaded_for_whisper: &AtomicBool, unloaded_now: bool) -> bool {
+    if unloaded_now {
+        unloaded_for_whisper.store(true, Ordering::SeqCst);
+    }
+    unloaded_for_whisper.load(Ordering::SeqCst)
+}
+
+/// Before a Whisper run, with the local model gate held: unloads the slot's
+/// model only when both would not fit. Returns whether to reload it afterwards.
+pub(crate) async fn make_room<M: Model>(
+    slot: &Slot<M>,
+    unloaded_for_whisper: &AtomicBool,
+    whisper_bytes: Option<u64>,
+    available_bytes: Option<u64>,
+) -> bool {
+    let unload = must_unload(slot, whisper_bytes, available_bytes);
+    if unload {
+        slot.unload().await;
+    }
+    reload_after_run(unloaded_for_whisper, unload)
+}
+
+/// Runs `reload` in one upload-window turn of `engine`: after the Whisper run
+/// `run` has settled and released the engine, and behind every dictation that
+/// waits for it. Gives up once another Whisper run starts. Returns whether
+/// `reload` ran.
+pub(crate) async fn reload_in_turn<F, Fut>(
+    engine: &EnginePriority,
+    runs: &AtomicU64,
+    run: u64,
+    reload: F,
+) -> bool
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = ()>,
+{
+    let superseded = || runs.load(Ordering::SeqCst) != run;
+    tokio::time::sleep(SETTLE).await;
+    let Some(_turn) = engine.acquire(EngineUse::UploadWindow, superseded).await else {
+        return false;
+    };
+    if superseded() {
+        return false;
+    }
+    reload().await;
+    true
+}
+
+/// Available physical memory, from `GlobalMemoryStatusEx`.
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+pub(crate) fn available_physical_memory() -> Option<u64> {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `status` is a live MEMORYSTATUSEX with `dwLength` set, as the API requires.
+    unsafe { GlobalMemoryStatusEx(&mut status) }.ok()?;
+    Some(status.ullAvailPhys)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    const MB: u64 = 1 << 20;
+
+    #[test]
+    fn keeps_both_only_when_known_sizes_fit_with_the_margin() {
+        let v3 = 670 * MB;
+        let large = 3_095 * MB;
+        let exact = v3 + large + MARGIN_BYTES;
+        for (parakeet, whisper, available, keep, case) in [
+            (
+                Some(v3),
+                Some(large),
+                Some(exact),
+                true,
+                "exactly at the budget",
+            ),
+            (
+                Some(v3),
+                Some(large),
+                Some(exact - 1),
+                false,
+                "one byte short",
+            ),
+            (
+                Some(v3),
+                Some(large),
+                Some(8 * GIB),
+                true,
+                "16 GB machine with 8 GB free",
+            ),
+            (
+                Some(v3),
+                Some(1_549 * MB),
+                Some(3 * GIB),
+                false,
+                "8 GB machine with 3 GB free",
+            ),
+            (
+                Some(v3),
+                Some(0),
+                Some(v3 + MARGIN_BYTES),
+                true,
+                "empty Whisper file",
+            ),
+            (
+                Some(v3),
+                None,
+                Some(64 * GIB),
+                false,
+                "unknown Whisper model",
+            ),
+            (
+                None,
+                Some(large),
+                Some(64 * GIB),
+                false,
+                "unknown Parakeet size",
+            ),
+            (
+                Some(v3),
+                Some(large),
+                None,
+                false,
+                "memory status unavailable",
+            ),
+            (
+                Some(u64::MAX),
+                Some(1),
+                Some(u64::MAX),
+                false,
+                "sizes overflow",
+            ),
+            (Some(v3), Some(large), Some(0), false, "no free memory"),
+        ] {
+            assert_eq!(keep_both(parakeet, whisper, available), keep, "{case}");
+        }
+    }
+
+    struct Loaded;
+    impl Model for Loaded {
+        fn transcribe_chunk(&mut self, _: &[f32]) -> Result<super::super::slot::Output, String> {
+            Ok(Default::default())
+        }
+    }
+
+    async fn loaded_slot(model_bytes: usize) -> (Slot<Loaded>, tempfile::TempDir) {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("encoder.onnx"), vec![0u8; model_bytes]).unwrap();
+        let slot = Slot::new(|_| Ok(Loaded));
+        slot.load(
+            folder.path().to_path_buf(),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(slot.loaded_directory().as_deref(), Some(folder.path()));
+        (slot, folder)
+    }
+
+    #[tokio::test]
+    async fn a_whisper_run_with_enough_memory_leaves_parakeet_loaded() {
+        let (slot, folder) = loaded_slot(1_000).await;
+        let flag = AtomicBool::new(false);
+        let room = 1_000 + 500 + MARGIN_BYTES;
+
+        assert!(!make_room(&slot, &flag, Some(500), Some(room)).await);
+        assert_eq!(slot.loaded_directory().as_deref(), Some(folder.path()));
+        assert!(!flag.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_whisper_run_short_of_memory_unloads_and_every_later_run_asks_for_the_reload() {
+        let (slot, _folder) = loaded_slot(1_000).await;
+        let flag = AtomicBool::new(false);
+        let short = 1_000 + 500 + MARGIN_BYTES - 1;
+
+        assert!(make_room(&slot, &flag, Some(500), Some(short)).await);
+        assert_eq!(slot.loaded_directory(), None);
+        assert!(
+            make_room(&slot, &flag, Some(500), Some(64 * GIB)).await,
+            "the next window of the same upload still ends with a reload"
+        );
+
+        let (slot, _folder) = loaded_slot(1_000).await;
+        let flag = AtomicBool::new(false);
+        assert!(
+            make_room(&slot, &flag, None, Some(64 * GIB)).await,
+            "an unknown Whisper model unloads"
+        );
+        assert_eq!(slot.loaded_directory(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_reload_starts_after_the_whisper_turn_and_never_ahead_of_a_waiting_dictation() {
+        let engine: &'static EnginePriority = Box::leak(Box::new(EnginePriority::new()));
+        let runs: &'static AtomicU64 = Box::leak(Box::new(AtomicU64::new(1)));
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let whisper = engine
+            .acquire(EngineUse::Dictation, || false)
+            .await
+            .unwrap();
+
+        let reload_order = order.clone();
+        let reload = tokio::spawn(reload_in_turn(engine, runs, 1, move || async move {
+            reload_order.lock().unwrap().push("reload");
+        }));
+        tokio::time::sleep(SETTLE * 3).await;
+        assert!(
+            order.lock().unwrap().is_empty(),
+            "the Whisper turn is still held"
+        );
+
+        let dictation_order = order.clone();
+        let dictation = tokio::spawn(async move {
+            let _turn = engine
+                .acquire(EngineUse::Dictation, || false)
+                .await
+                .unwrap();
+            dictation_order.lock().unwrap().push("dictation");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            dictation_order.lock().unwrap().push("dictation done");
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(engine.dictation_pending());
+
+        drop(whisper);
+        dictation.await.unwrap();
+        assert!(reload.await.unwrap());
+        assert_eq!(
+            *order.lock().unwrap(),
+            ["dictation", "dictation done", "reload"]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reload_gives_up_once_another_whisper_run_starts() {
+        let engine: &'static EnginePriority = Box::leak(Box::new(EnginePriority::new()));
+        let runs = AtomicU64::new(1);
+        let ran = AtomicBool::new(false);
+        let first = reload_in_turn(engine, &runs, 1, || async {
+            ran.store(true, Ordering::SeqCst);
+        });
+        runs.fetch_add(1, Ordering::SeqCst);
+        assert!(!first.await, "superseded while it settled");
+
+        let whisper = engine
+            .acquire(EngineUse::Dictation, || false)
+            .await
+            .unwrap();
+        let waiting = reload_in_turn(engine, &runs, 2, || async {
+            ran.store(true, Ordering::SeqCst);
+        });
+        tokio::pin!(waiting);
+        assert!(tokio::time::timeout(SETTLE * 2, &mut waiting)
+            .await
+            .is_err());
+        runs.fetch_add(1, Ordering::SeqCst);
+        assert!(!waiting.await, "superseded while it waited for the engine");
+        assert!(!ran.load(Ordering::SeqCst));
+        drop(whisper);
+    }
+}

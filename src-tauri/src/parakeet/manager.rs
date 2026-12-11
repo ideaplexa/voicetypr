@@ -708,12 +708,6 @@ impl ParakeetManager {
         self.onnx.unload().await;
     }
 
-    /// Call only from a blocking thread, never from an async task.
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    pub fn unload_onnx_blocking(&self) {
-        self.onnx.unload_blocking();
-    }
-
     #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
     async fn lock_local_model_gate_with_cancel<'a>(
         gate: &'a tokio::sync::Mutex<()>,
@@ -793,6 +787,7 @@ impl ParakeetManager {
             .map_err(ParakeetError::Unavailable)?;
         self.last_model_load_ms
             .store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
+        super::onnx::resident::UNLOADED_FOR_WHISPER.store(false, Ordering::SeqCst);
         Ok(())
     }
 

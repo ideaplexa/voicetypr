@@ -447,7 +447,7 @@ impl RealTranscriptionContext {
     }
 
     /// Transcribe using Whisper model. Call only from a blocking thread, never
-    /// from an async task: Windows takes a blocking model gate and unloads ONNX.
+    /// from an async task: Windows takes a blocking model gate and may unload ONNX.
     fn transcribe_with_whisper(
         &self,
         audio_path: &Path,
@@ -459,10 +459,11 @@ impl RealTranscriptionContext {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         let _local_model_gate = crate::parakeet::onnx::LOCAL_MODEL_GATE.blocking_lock();
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-        if let Some(app) = &self.app_handle {
+        let _reload_parakeet = self.app_handle.as_ref().and_then(|app| {
             use tauri::Manager;
-            app.state::<ParakeetManager>().unload_onnx_blocking();
-        }
+            app.state::<ParakeetManager>()
+                .make_room_for_whisper_blocking(app, model_path)
+        });
         // Get transcriber from cache (blocking lock - serializes all transcriptions)
         let transcriber = {
             let mut cache = self
