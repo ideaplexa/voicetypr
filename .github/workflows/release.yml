@@ -628,6 +628,11 @@ jobs:
         run: |
           & ./src-tauri/windows/assert-no-vulkan-import.ps1 -ExePath "$env:CARGO_TARGET_DIR\x86_64-pc-windows-msvc\release\voicetypr.exe"
 
+      - name: Assert the main-thread stack reserve (MOI-1674)
+        shell: pwsh
+        run: |
+          & ./src-tauri/windows/assert-stack-reserve.ps1 -ExePath "$env:CARGO_TARGET_DIR\x86_64-pc-windows-msvc\release\voicetypr.exe"
+
       - name: Check CPU baseline (no AVX-512 code)
         shell: bash
         run: bash scripts/check-cpu-baseline.sh D:/b/app/x86_64-pc-windows-msvc/release/voicetypr.exe D:/b/vulkan/release/whisper-vulkan-sidecar.exe
