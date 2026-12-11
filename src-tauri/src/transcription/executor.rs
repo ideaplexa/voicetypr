@@ -198,8 +198,10 @@ async fn route_once(
     if let (ActiveEngineSelection::Parakeet { .. }, QueueWait::Take(generation)) =
         (active, request.queue_wait)
     {
-        let (result, cold_load) = crate::parakeet::onnx::resident::measure_cold_load(route_engine(
-            app, active, job, input_path, request,
+        // Boxed: inline, a second engine future would triple this future and
+        // every command future that nests it, past the main thread's stack.
+        let (result, cold_load) = Box::pin(crate::parakeet::onnx::resident::measure_cold_load(
+            route_engine(app, active, job, input_path, request),
         ))
         .await;
         if let Some(cold_load) = cold_load {
@@ -1047,6 +1049,38 @@ fn should_delete_input(policy: &CleanupPolicy, success: bool, retryable: bool) -
 #[cfg(test)]
 mod tests {
     use super::decode_windows;
+
+    fn future_size<F: std::future::Future>(_never_called: impl FnOnce() -> F) -> usize {
+        std::mem::size_of::<F>()
+    }
+
+    #[allow(unreachable_code, unused_variables)]
+    #[test]
+    fn routing_a_take_adds_almost_nothing_to_the_engine_future() {
+        let route = future_size(|| {
+            super::route_once(
+                unreachable!(),
+                unreachable!(),
+                unreachable!(),
+                unreachable!(),
+                unreachable!(),
+            )
+        });
+        let engine = future_size(|| {
+            super::route_engine(
+                unreachable!(),
+                unreachable!(),
+                unreachable!(),
+                unreachable!(),
+                unreachable!(),
+            )
+        });
+        // Every transcription command future nests this one several times.
+        assert!(
+            route <= engine + 256,
+            "route_once {route} bytes, route_engine {engine}"
+        );
+    }
     use super::should_delete_input;
     use super::{
         cancelled, deferred_executor_route_error, effective_parakeet_audio_duration_ms,
