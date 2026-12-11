@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 const REPLY_TIMEOUT: Duration = Duration::from_secs(20);
 const ACCEPT_POLL: Duration = Duration::from_millis(20);
 const MAX_LINE_BYTES: usize = 256;
+/// A take's result carries its text.
+const MAX_TAKE_LINE_BYTES: usize = 4 << 20;
 /// The app says it took the request as soon as it connects.
 const LINE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -26,6 +28,9 @@ pub(crate) enum ForwardError {
 
 /// Run the command and return the process exit code.
 pub(crate) fn run(identifier: &str, args: &DictateArgs) -> i32 {
+    if args.action == super::DictateAction::Take {
+        return run_take(args, |forwarded| forward(identifier, forwarded));
+    }
     let reply = request(args.action, REPLY_TIMEOUT, |forwarded| {
         forward(identifier, forwarded)
     });
@@ -65,17 +70,165 @@ pub(crate) fn request(
     await_reply(&listener, &token, Instant::now() + timeout)
 }
 
+/// `dictate take`: decode the files here, hand the samples to the app, and
+/// print its one result line (or the reason nothing happened).
+pub(crate) fn run_take(
+    args: &DictateArgs,
+    forward: impl FnOnce(&[String]) -> Result<(), ForwardError>,
+) -> i32 {
+    let fail = |message: String| {
+        if args.json {
+            println!(
+                "{}",
+                json!({ "outcome": "failed", "ok": false, "message": message })
+            );
+        } else {
+            eprintln!("{message}");
+        }
+        1
+    };
+    let paths: Vec<&std::path::Path> = args.files.iter().map(|p| p.as_path()).collect();
+    let samples = match crate::audio::file_feed::decode(&paths, &std::env::temp_dir()) {
+        Ok(samples) if !samples.is_empty() => samples,
+        Ok(_) => return fail("The audio file has no samples.".into()),
+        Err(error) => return fail(error),
+    };
+    let rate = u64::from(crate::audio::file_feed::FEED_RATE);
+    if samples.len() as u64 > super::take::MAX_TAKE.as_secs() * rate {
+        return fail(format!(
+            "A take is at most {} minutes long.",
+            super::take::MAX_TAKE.as_secs() / 60
+        ));
+    }
+    let header = super::take::TakeRequest {
+        samples: samples.len() as u64,
+        engine: args.engine.clone(),
+        model: args.model.clone(),
+        cancel_after_ms: args.cancel_after_ms,
+        tail_ms: args.tail_ms,
+        stall_ms: args.inject_stall_ms,
+    };
+    let mut body = serde_json::to_vec(&header).unwrap_or_default();
+    body.push(b'\n');
+    body.reserve(samples.len() * 4);
+    for sample in &samples {
+        body.extend_from_slice(&sample.to_le_bytes());
+    }
+    let audio = std::time::Duration::from_millis(samples.len() as u64 * 1000 / rate);
+    let timeout = REPLY_TIMEOUT
+        + audio
+        + std::time::Duration::from_millis(args.tail_ms)
+        + super::take::SETTLE_TIMEOUT
+        + std::time::Duration::from_secs(20);
+    let outcome = take_request(&body, timeout, forward);
+    match outcome {
+        TakeOutcome::Result(result) => {
+            let ok = result["ended"] == "text"
+                || (args.cancel_after_ms.is_some() && result["ended"] == "cancelled");
+            if args.json {
+                println!("{result}");
+            } else if let Some(text) = result["text"].as_str() {
+                println!("{text}");
+            } else {
+                eprintln!("No text: {}", result["ended"].as_str().unwrap_or("failed"));
+            }
+            if ok {
+                0
+            } else {
+                1
+            }
+        }
+        TakeOutcome::Reply(reply) => {
+            if args.json {
+                println!(
+                    "{}",
+                    json!({ "outcome": reply.code(), "ok": false, "message": reply.message() })
+                );
+            } else {
+                println!("{}", reply.message());
+            }
+            match reply.exit_code() {
+                0 => 1,
+                code => code,
+            }
+        }
+    }
+}
+
+pub(crate) enum TakeOutcome {
+    Result(serde_json::Value),
+    Reply(Reply),
+}
+
+pub(crate) fn take_request(
+    body: &[u8],
+    timeout: Duration,
+    forward: impl FnOnce(&[String]) -> Result<(), ForwardError>,
+) -> TakeOutcome {
+    use std::io::Write;
+    let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)) else {
+        return TakeOutcome::Reply(Reply::Failed);
+    };
+    let Ok(port) = listener.local_addr().map(|addr| addr.port()) else {
+        return TakeOutcome::Reply(Reply::Failed);
+    };
+    let token = new_token();
+    match forward(&forwarded_args(super::DictateAction::Take, port, &token)) {
+        Ok(()) => {}
+        Err(ForwardError::NotRunning) => return TakeOutcome::Reply(Reply::NotRunning),
+        Err(ForwardError::NoAnswer) => return TakeOutcome::Reply(Reply::NoAnswer),
+        Err(ForwardError::Failed) => return TakeOutcome::Reply(Reply::Failed),
+    }
+    let deadline = Instant::now() + timeout;
+    let Some(mut lines) = accept_app(
+        &listener,
+        &token,
+        (Instant::now() + REPLY_TIMEOUT).min(deadline),
+    ) else {
+        return TakeOutcome::Reply(Reply::NoAnswer);
+    };
+    if lines
+        .stream
+        .write_all(body)
+        .and_then(|()| lines.stream.flush())
+        .is_err()
+    {
+        return TakeOutcome::Reply(Reply::Failed);
+    }
+    lines.max = MAX_TAKE_LINE_BYTES;
+    let Some(line) = lines.next(deadline) else {
+        return TakeOutcome::Reply(Reply::NoAnswer);
+    };
+    let take_prefix = format!("{token} {} ", super::take::TAKE);
+    if let Some(result) = line.trim_end().strip_prefix(&take_prefix) {
+        return serde_json::from_str(result)
+            .map(TakeOutcome::Result)
+            .unwrap_or(TakeOutcome::Reply(Reply::Failed));
+    }
+    TakeOutcome::Reply(parse_reply_line(&line, &token).unwrap_or(Reply::NoAnswer))
+}
+
 /// The app first says it took the request, then sends the outcome on the same
 /// connection. Only a connection that opens with our token is the app's; any
 /// other local connection gets at most LINE_TIMEOUT before we stop reading it.
 fn await_reply(listener: &TcpListener, token: &str, deadline: Instant) -> Reply {
-    if listener.set_nonblocking(true).is_err() {
-        return Reply::Failed;
-    }
+    let Some(mut lines) = accept_app(listener, token, deadline) else {
+        return Reply::NoAnswer;
+    };
+    // The app has the request; whatever it says next is the outcome.
+    lines
+        .next(deadline)
+        .and_then(|line| parse_reply_line(&line, token))
+        .unwrap_or(Reply::NoAnswer)
+}
+
+/// The connection that opens with the app's acceptance of our token.
+fn accept_app(listener: &TcpListener, token: &str, deadline: Instant) -> Option<Lines> {
+    listener.set_nonblocking(true).ok()?;
     loop {
         let now = Instant::now();
         if now >= deadline {
-            return Reply::NoAnswer;
+            return None;
         }
         match listener.accept() {
             Ok((stream, _)) => {
@@ -84,14 +237,9 @@ fn await_reply(listener: &TcpListener, token: &str, deadline: Instant) -> Reply 
                 }
                 let mut lines = Lines::new(stream);
                 let opening = lines.next((now + LINE_TIMEOUT).min(deadline));
-                if !opening.is_some_and(|line| is_accepted_line(&line, token)) {
-                    continue;
+                if opening.is_some_and(|line| is_accepted_line(&line, token)) {
+                    return Some(lines);
                 }
-                // The app has the request; whatever it says next is the outcome.
-                return lines
-                    .next(deadline)
-                    .and_then(|line| parse_reply_line(&line, token))
-                    .unwrap_or(Reply::NoAnswer);
             }
             Err(_) => std::thread::sleep(ACCEPT_POLL.min(deadline - now)),
         }
@@ -103,6 +251,7 @@ fn await_reply(listener: &TcpListener, token: &str, deadline: Instant) -> Reply 
 struct Lines {
     stream: TcpStream,
     buffer: Vec<u8>,
+    max: usize,
 }
 
 impl Lines {
@@ -110,6 +259,7 @@ impl Lines {
         Self {
             stream,
             buffer: Vec::new(),
+            max: MAX_LINE_BYTES,
         }
     }
 
@@ -119,7 +269,7 @@ impl Lines {
                 let line: Vec<u8> = self.buffer.drain(..=end).collect();
                 return String::from_utf8(line).ok();
             }
-            if self.buffer.len() >= MAX_LINE_BYTES {
+            if self.buffer.len() >= self.max {
                 return None;
             }
             let remaining = deadline

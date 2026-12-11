@@ -234,12 +234,22 @@ pub(crate) async fn capture<F: std::future::Future>(work: F) -> (F::Output, Vec<
 
 /// The only way dictation feedback reaches the user.
 pub fn present<R: tauri::Runtime>(app: &AppHandle<R>, scope: Scope, outcome: Outcome) {
+    if scope
+        .generation()
+        .is_some_and(|generation| crate::recording::headless::outcome(generation, &outcome))
+    {
+        return;
+    }
     let _ = CAPTURED.try_with(|shown| {
         shown
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(outcome.clone())
     });
+    // A headless start's refusal goes back to the command line only.
+    if crate::recording::headless::starting() {
+        return;
+    }
     wire::show(app, scope, outcome);
 }
 

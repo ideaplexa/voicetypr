@@ -114,6 +114,22 @@ jobs:
           MODEL_SHA256: 921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f
         run: bash scripts/check-whisper-eager-fixture.sh
 
+      - name: Cache the RC check model and clips
+        uses: actions/cache@v5
+        with:
+          path: |
+            ${{ runner.temp }}/rc-check/ggml-base.en.bin
+            ${{ runner.temp }}/rc-check/clips
+          key: rc-check-base-en-a03779c8-${{ hashFiles('scripts/rc-check/clips.json') }}
+
+      # The CLI test route (scripts/rc-check): a debug build under its own
+      # identifier plays public LibriSpeech clips as the microphone through the
+      # real dictation path, back to back and one take over 60 s. Fails on a
+      # stage over bounds.ci.json, a History row, or a changed clipboard.
+      - name: RC check rows, headless
+        timeout-minutes: 30
+        run: bash scripts/rc-check/ci.sh
+
       - name: Clippy
         run: cd src-tauri && cargo clippy --workspace --all-targets -- -D warnings
 
@@ -238,6 +254,20 @@ jobs:
         shell: pwsh
         working-directory: src-tauri
         run: ./run-tests.ps1
+
+      - name: Cache the RC check model and clips
+        uses: actions/cache@v5
+        with:
+          path: |
+            ${{ runner.temp }}/rc-check/ggml-base.en.bin
+            ${{ runner.temp }}/rc-check/clips
+          key: rc-check-base-en-a03779c8-${{ hashFiles('scripts/rc-check/clips.json') }}
+
+      # Same rows as on macOS (scripts/rc-check/ci.sh), on the CPU build.
+      - name: RC check rows, headless
+        timeout-minutes: 30
+        shell: bash
+        run: bash scripts/rc-check/ci.sh
 
       - name: Check compact decoder tokens against pinned ORT
         shell: pwsh

@@ -337,6 +337,9 @@ impl StartRequest<'_> {
             state.current_recording_path.begin(generation);
             state.capture_files.begin(generation);
             crate::perf::begin_take(generation);
+            if source == crate::recording::start_source::StartSource::FileTake {
+                crate::recording::headless::bind(generation);
+            }
             let hold = !source.is_toggle()
                 && state
                     .recording_mode

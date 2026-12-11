@@ -8,18 +8,31 @@ use rubato::{Fft, FixedSync, Indexing, Resampler};
 /// partial tails, and internal delay buffer flushing. This eliminates tail-sample
 /// loss that occurred with manual single-shot `process_into_buffer` calls.
 pub fn resample_to_16khz(input: &[f32], input_sample_rate: u32) -> Result<Vec<f32>, String> {
-    if input_sample_rate == 16_000 {
-        log::debug!("Audio already at 16kHz, no resampling needed");
+    resample(input, input_sample_rate, 16_000)
+}
+
+/// Resample mono audio between any two rates, as [`resample_to_16khz`] does.
+pub fn resample(
+    input: &[f32],
+    input_sample_rate: u32,
+    output_rate: u32,
+) -> Result<Vec<f32>, String> {
+    if input_sample_rate == output_rate {
+        log::debug!("Audio already at {output_rate} Hz, no resampling needed");
         return Ok(input.to_vec());
     }
 
-    log::info!("Resampling audio from {} Hz to 16000 Hz", input_sample_rate);
+    log::info!(
+        "Resampling audio from {} Hz to {} Hz",
+        input_sample_rate,
+        output_rate
+    );
 
     // Fft resampler: fast, always best quality for fixed-ratio offline resampling.
     // FixedSync::Both lets rubato pick optimal chunk sizes for the ratio.
     let mut resampler = Fft::<f32>::new(
         input_sample_rate as usize,
-        16_000,
+        output_rate as usize,
         1024, // Internal processing block size; process_all_into_buffer handles any input length
         1,    // sub_chunks
         1,    // mono
@@ -48,7 +61,7 @@ pub fn resample_to_16khz(input: &[f32], input_sample_rate: u32) -> Result<Vec<f3
         "Resampled {} samples to {} samples (ratio: {:.4})",
         input.len(),
         output.len(),
-        16_000_f64 / input_sample_rate as f64
+        output_rate as f64 / input_sample_rate as f64
     );
 
     Ok(output)

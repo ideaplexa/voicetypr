@@ -469,6 +469,11 @@ pub(crate) fn with_record<T>(generation: u64, work: impl FnOnce(&mut Record) -> 
     queue().takes.get_mut(&generation).map(work)
 }
 
+/// Takes this app state still owns that have not settled.
+pub(crate) fn unfinished_takes(state: &AppState) -> usize {
+    queue().unfinished(state.take_owner)
+}
+
 /// The take is in the order: stopped, not cancelled and not settled.
 pub(crate) fn is_alive(generation: u64) -> bool {
     queue().alive(generation)
@@ -510,6 +515,7 @@ impl Drop for Ticket {
         changed();
         log::debug!("take {} settled", self.generation);
         (self.notify)();
+        crate::recording::headless::settled(self.generation);
     }
 }
 

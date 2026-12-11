@@ -220,9 +220,12 @@ pub(super) fn wait_for_previous_capture(previous: Option<mpsc::Receiver<()>>) {
 /// stream is not `Send`). On Windows some USB/wireless WASAPI devices hang in
 /// `Stream::drop()`, so the drop runs on a helper thread bounded to 3 seconds;
 /// past that the resources are reclaimed on process exit.
-pub(super) fn teardown_stream(stream: Option<cpal::Stream>) {
-    let Some(stream) = stream else {
-        return;
+pub(super) fn teardown_stream(stream: Option<crate::audio::file_feed::CaptureStream>) {
+    use crate::audio::file_feed::CaptureStream;
+    let stream = match stream {
+        None => return,
+        Some(CaptureStream::File(pump)) => return drop(pump),
+        Some(CaptureStream::Device(stream)) => stream,
     };
     if let Err(e) = stream.pause() {
         log::warn!("Failed to pause audio stream: {}", e);
