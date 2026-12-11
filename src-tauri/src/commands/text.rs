@@ -717,6 +717,9 @@ fn insert_via_clipboard(
                     "before_post"
                 }
             );
+            if let (Some(generation), Some(block)) = (dictation_generation, blocked.get()) {
+                crate::commands::dictation_telemetry::paste_blocked(generation, block);
+            }
             PasteOutcome::LeftInClipboard
         })
     };

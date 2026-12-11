@@ -119,6 +119,7 @@ struct ParakeetPreviewStreamSink {
     session_id: u64,
     revision: Arc<AtomicU64>,
     gate: Arc<Mutex<StreamSessionGate>>,
+    failed: bool,
 }
 
 impl ParakeetPreviewStreamSink {
@@ -135,6 +136,9 @@ impl StreamTapSink for ParakeetPreviewStreamSink {
     fn send_frame(&mut self, samples: &[i16]) {
         if let Err(error) = self.handle.send_chunk(samples) {
             log::warn!("Failed to enqueue Parakeet stream audio chunk: {}", error);
+            if !std::mem::replace(&mut self.failed, true) {
+                crate::commands::dictation_telemetry::preview_stream_failed(self.session_id);
+            }
         }
     }
 
@@ -351,6 +355,7 @@ fn build_parakeet_stream_sink_factory(
                     session_id: recording_generation,
                     revision,
                     gate,
+                    failed: false,
                 }) as Box<dyn StreamTapSink>)
             }
             Err(error) => {
@@ -1801,6 +1806,14 @@ fn engine_model_label(selection: &ActiveEngineSelection) -> String {
 /// Closed failure-class vocabulary driving `flow.transcription.failed.*`
 /// event names. Executor failures retain their typed code; legacy desktop
 /// failures still use the string marker fallback.
+/// The failure's own message, for local classification only. Never sent.
+fn transcription_failure_message(failure: &TranscriptionFailure) -> &str {
+    match failure {
+        TranscriptionFailure::Local { message, .. } => message,
+        TranscriptionFailure::Remote(_) => "",
+    }
+}
+
 fn transcription_failure_class(failure: &TranscriptionFailure) -> String {
     let class = match failure {
         TranscriptionFailure::Local {
@@ -5320,6 +5333,10 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
         .expect("capture requires the native runtime")
         .clone();
     let audio_path = capture_files.audio_path();
+    crate::commands::dictation_telemetry::sample_take_resources(
+        recording_generation,
+        audio_path.parent().map(std::path::Path::to_path_buf),
+    );
 
     let app_state = app.state::<AppState>();
     if !app_state
@@ -5757,6 +5774,7 @@ pub(crate) async fn stop_take(
     let mut stop_unfinalized = false;
     let mut writer_pending = false;
     let mut stop_integrity_failure = false;
+    let mut stop_os_error = None;
     // Stop recording (lock only within this scope to stay Send)
     log::info!("🛑 Stopping recording...");
     {
@@ -5808,6 +5826,7 @@ pub(crate) async fn stop_take(
             Err(e) => {
                 writer_pending = crate::recording::storage::writer_may_be_running(&e);
                 mic_dropped = e.starts_with("Audio device error:");
+                stop_os_error = crate::commands::dictation_telemetry::OsError::in_message(&e);
                 log::error!("Recorder stop returned error");
                 if crate::audio::recorder::stop_error_is_integrity_failure(&e) {
                     stop_integrity_failure = true;
@@ -5857,7 +5876,7 @@ pub(crate) async fn stop_take(
     }
 
     if stop_integrity_failure || stop_unfinalized {
-        dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Failed;
+        dictation_telemetry.recorder_failed(stop_integrity_failure, stop_os_error);
         let path = app_state.current_recording_path.take(task_generation);
         if let Some(path) = path {
             if delivery_aborted(
@@ -5909,7 +5928,10 @@ pub(crate) async fn stop_take(
             path
         }
         None => {
-            dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Empty;
+            dictation_telemetry.no_text(
+                crate::product_analytics::DictationOutcome::Empty,
+                crate::commands::dictation_telemetry::FailureReason::NoAudio,
+            );
             log::warn!("No audio file found - no recording was made");
             // Make sure to transition back to Idle state
             start_cleanup::update_state(&app, task_generation, RecordingState::Idle, None);
@@ -5933,7 +5955,10 @@ pub(crate) async fn stop_take(
     if let Ok(meta) = std::fs::metadata(&audio_path) {
         // A valid WAV header is typically 44 bytes; <= 44 implies no audio samples were written
         if meta.len() <= 44 {
-            dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Empty;
+            dictation_telemetry.no_text(
+                crate::product_analytics::DictationOutcome::Empty,
+                crate::commands::dictation_telemetry::FailureReason::NoAudio,
+            );
 
             let kind = if mic_dropped {
                 RecoveryKind::MicDroppedEmpty
@@ -5980,8 +6005,10 @@ pub(crate) async fn stop_take(
         if evidence_class
             == crate::audio::speech_evidence::SpeechEvidenceClass::HighConfidenceNoSpeech
         {
-            dictation_telemetry.facts.outcome =
-                crate::product_analytics::DictationOutcome::NoSpeech;
+            dictation_telemetry.no_text(
+                crate::product_analytics::DictationOutcome::NoSpeech,
+                crate::commands::dictation_telemetry::FailureReason::NoSpeechGate,
+            );
             speech_evidence_attempt.set_outcome(SpeechEvidenceOutcome::SkippedNoSpeech);
             log::info!(
                 "Skipping speech engine: capture below calibrated no-speech floor (no sustained speech, negligible energy)"
@@ -6000,7 +6027,10 @@ pub(crate) async fn stop_take(
         }
 
         speech_evidence_attempt.set_outcome(SpeechEvidenceOutcome::SkippedNoInput);
-        dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Empty;
+        dictation_telemetry.no_text(
+            crate::product_analytics::DictationOutcome::Empty,
+            crate::commands::dictation_telemetry::FailureReason::SilentInput,
+        );
         log::info!("Skipping speech engine: capture contained only exact digital zero samples");
         let kind = if mic_dropped {
             RecoveryKind::MicDroppedEmpty
@@ -6022,7 +6052,8 @@ pub(crate) async fn stop_take(
     let config = match get_recording_config(&app).await {
         Ok(config) => config,
         Err(_) => {
-            dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Failed;
+            dictation_telemetry
+                .fail(crate::commands::dictation_telemetry::FailureReason::ConfigUnavailable);
             let kind = RecoveryKind::Integrity;
             keep_in_order(&app, task_generation, ticket, &audio_path, kind).await;
             update_recording_state_for(
@@ -6085,7 +6116,8 @@ pub(crate) async fn stop_take(
                 password: remote_conn.password,
             }
         } else {
-            dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Failed;
+            dictation_telemetry
+                .fail(crate::commands::dictation_telemetry::FailureReason::RemoteOffline);
             finalizer.settled();
             return refuse_missing_engine(
                 &app,
@@ -6101,8 +6133,8 @@ pub(crate) async fn stop_take(
         match config.current_engine.as_str() {
             "parakeet" => {
                 if config.current_model.is_empty() {
-                    dictation_telemetry.facts.outcome =
-                        crate::product_analytics::DictationOutcome::Failed;
+                    dictation_telemetry
+                        .fail(crate::commands::dictation_telemetry::FailureReason::EngineNotReady);
                     finalizer.settled();
                     return refuse_missing_engine(
                         &app,
@@ -6119,8 +6151,9 @@ pub(crate) async fn stop_take(
                 let models = parakeet_manager.list_models();
                 if let Some(status) = models.into_iter().find(|m| m.name == config.current_model) {
                     if !status.downloaded {
-                        dictation_telemetry.facts.outcome =
-                            crate::product_analytics::DictationOutcome::Failed;
+                        dictation_telemetry.fail(
+                            crate::commands::dictation_telemetry::FailureReason::EngineNotReady,
+                        );
                         finalizer.settled();
                         return refuse_missing_engine(
                             &app,
@@ -6133,8 +6166,8 @@ pub(crate) async fn stop_take(
                         .await;
                     }
                 } else {
-                    dictation_telemetry.facts.outcome =
-                        crate::product_analytics::DictationOutcome::Failed;
+                    dictation_telemetry
+                        .fail(crate::commands::dictation_telemetry::FailureReason::EngineNotReady);
                     finalizer.settled();
                     return refuse_missing_engine(
                         &app,
@@ -6154,8 +6187,8 @@ pub(crate) async fn stop_take(
             engine if crate::cloud_stt::CloudProvider::from_id(engine).is_some() => {
                 let provider = crate::cloud_stt::CloudProvider::from_id(engine).unwrap();
                 if config.current_model.is_empty() {
-                    dictation_telemetry.facts.outcome =
-                        crate::product_analytics::DictationOutcome::Failed;
+                    dictation_telemetry
+                        .fail(crate::commands::dictation_telemetry::FailureReason::EngineNotReady);
                     finalizer.settled();
                     return refuse_missing_engine(
                         &app,
@@ -6169,8 +6202,8 @@ pub(crate) async fn stop_take(
                 }
 
                 if !crate::secure_store::secure_has(&app, provider.key_name()).unwrap_or(false) {
-                    dictation_telemetry.facts.outcome =
-                        crate::product_analytics::DictationOutcome::Failed;
+                    dictation_telemetry
+                        .fail(crate::commands::dictation_telemetry::FailureReason::CloudKeyMissing);
                     finalizer.settled();
                     return refuse_missing_engine(
                         &app,
@@ -6204,8 +6237,8 @@ pub(crate) async fn stop_take(
                 .await;
 
                 if downloaded_models.is_empty() {
-                    dictation_telemetry.facts.outcome =
-                        crate::product_analytics::DictationOutcome::Failed;
+                    dictation_telemetry
+                        .fail(crate::commands::dictation_telemetry::FailureReason::EngineNotReady);
                     finalizer.settled();
                     let (title, message) = if any_downloaded {
                         (
@@ -6277,6 +6310,10 @@ pub(crate) async fn stop_take(
                             }),
                         );
 
+                        crate::commands::dictation_telemetry::engine_fallback(
+                            task_generation,
+                            crate::commands::dictation_telemetry::EngineFallback::Model,
+                        );
                         crate::outcome::present(
                             &app,
                             crate::outcome::Scope::take(task_generation),
@@ -6316,8 +6353,8 @@ pub(crate) async fn stop_take(
 
                 let model_path = whisper_manager.read().await.get_model_path(&chosen_model);
                 let Some(model_path) = model_path else {
-                    dictation_telemetry.facts.outcome =
-                        crate::product_analytics::DictationOutcome::Failed;
+                    dictation_telemetry
+                        .fail(crate::commands::dictation_telemetry::FailureReason::EngineNotReady);
                     finalizer.settled();
                     return refuse_missing_engine(
                         &app,
@@ -6406,8 +6443,9 @@ pub(crate) async fn stop_take(
                         {
                             speech_evidence_attempt
                                 .set_outcome(SpeechEvidenceOutcome::PreparationFailure);
-                            dictation_telemetry.facts.outcome =
-                                crate::product_analytics::DictationOutcome::Failed;
+                            dictation_telemetry.fail(
+                                crate::commands::dictation_telemetry::FailureReason::PrepareFailed,
+                            );
                             log::error!("Audio normalization (decode) failed");
                             if !crate::recording::queue::waits_for_older(task_generation) {
                                 update_recording_state_for(
@@ -6438,6 +6476,10 @@ pub(crate) async fn stop_take(
                 normalization_started.elapsed().as_millis()
             );
             speech_evidence_attempt.set_prepared(prepared_metrics);
+            dictation_telemetry.stage_since(
+                crate::commands::dictation_telemetry::Stage::Prepare,
+                normalization_started,
+            );
             crate::audio::tail_shadow::prepared(task_generation, normalization_started.elapsed());
 
             crate::recording::storage::remove_after_preparing(task_generation, &audio_path);
@@ -6481,8 +6523,10 @@ pub(crate) async fn stop_take(
             })();
 
             if matches!(duration_gate, Ok((true, _))) && !mic_dropped {
-                dictation_telemetry.facts.outcome =
-                    crate::product_analytics::DictationOutcome::Empty;
+                dictation_telemetry.no_text(
+                    crate::product_analytics::DictationOutcome::Empty,
+                    crate::commands::dictation_telemetry::FailureReason::TooShort,
+                );
                 speech_evidence_attempt.set_outcome(SpeechEvidenceOutcome::RecordingTooShort);
                 let label = min_duration_label.to_string();
                 settle_in_order(
@@ -6565,8 +6609,8 @@ pub(crate) async fn stop_take(
                 )
             })
             .inspect_err(|_| {
-                dictation_telemetry.facts.outcome =
-                    crate::product_analytics::DictationOutcome::Failed;
+                dictation_telemetry
+                    .fail(crate::commands::dictation_telemetry::FailureReason::ConfigUnavailable);
             })?;
     let translate_to_english = task_uses_translate_to_english(&transcription_task);
 
@@ -6828,11 +6872,13 @@ pub(crate) async fn stop_take(
                     } else {
                         None
                     };
+                    let class = transcription_failure_class(failure);
+                    dictation_telemetry.engine_failed(&class, transcription_failure_message(failure));
                     crate::telemetry::capture_transcription_failure(
                         engine_kind_label(&engine_selection_for_task),
                         &engine_model_label(&engine_selection_for_task),
                         backend,
-                        &transcription_failure_class(failure),
+                        &class,
                         Some(decode_started.elapsed().as_millis() as u64),
                         task_generation,
                     );
@@ -6840,6 +6886,7 @@ pub(crate) async fn stop_take(
             }
         }
         drop(decode_journey);
+        dictation_telemetry.stage_since(crate::commands::dictation_telemetry::Stage::Engine, decode_started);
         crate::audio::tail_shadow::decoded(task_generation, decode_started);
 
         speech_evidence_attempt.set_outcome(if transcription_result.is_ok() {
@@ -6983,11 +7030,10 @@ pub(crate) async fn stop_take(
                 // Check if transcription is empty or just noise
                 if is_non_speech_transcript(&transcription.raw_text) {
                     update_recording_state_for(&app_for_task, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
-                    dictation_telemetry.facts.outcome = if transcription.raw_text.trim().is_empty() {
-                        crate::product_analytics::DictationOutcome::Empty
-                    } else {
-                        crate::product_analytics::DictationOutcome::NoSpeech
-                    };
+                    dictation_telemetry.no_text(
+                        if transcription.raw_text.trim().is_empty() { crate::product_analytics::DictationOutcome::Empty } else { crate::product_analytics::DictationOutcome::NoSpeech },
+                        crate::commands::dictation_telemetry::FailureReason::NoSpeechEngine,
+                    );
                     dictation_telemetry.text_ready("");
                     log::info!("Whisper returned empty transcription - no speech detected");
 
@@ -7032,11 +7078,7 @@ pub(crate) async fn stop_take(
                             return;
                         }
                         let result = super::voice_commands::run(&app_for_task, command, task_generation).await;
-                        dictation_telemetry.facts.outcome = if result.is_ok() {
-                            crate::product_analytics::DictationOutcome::Delivered
-                        } else {
-                            crate::product_analytics::DictationOutcome::Failed
-                        };
+                        dictation_telemetry.command(result.is_ok());
                         dictation_telemetry.text_ready("");
                         let feedback_owns_pill = match result {
                             Err(super::voice_commands::Failure::NoPermission) => true,
@@ -7145,6 +7187,7 @@ pub(crate) async fn stop_take(
                                     writing_result.ai_execution.is_some(),
                                 );
                                 dictation_telemetry.facts.polish = polish_outcome;
+                                dictation_telemetry.writing(&writing_result.stage_timings);
                                 dictation_telemetry.facts.app_category = writing_result.context_hint.as_ref()
                                     .map(crate::writing::classify)
                                     .unwrap_or(dictation_telemetry.facts.app_category);
@@ -7297,7 +7340,7 @@ pub(crate) async fn stop_take(
                     }
 
                     if !should_deliver {
-                        dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Failed;
+                        dictation_telemetry.fail(crate::commands::dictation_telemetry::FailureReason::NotDelivered);
                         update_recording_state_for(&app_for_process, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                         return;
                     }
@@ -7345,6 +7388,7 @@ pub(crate) async fn stop_take(
                     let delivery = crate::recording::delivery::deliver_dictation(&app_for_process, task_generation, &final_text, polished, held, auto_paste).await;
                     use crate::product_analytics::DictationPaste;
                     use crate::recording::delivery::Delivery;
+                    dictation_telemetry.delivery(&delivery);
                     let (delivered, paste, timing) = match delivery {
                         Delivery::Discarded => {
                             dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Cancelled;

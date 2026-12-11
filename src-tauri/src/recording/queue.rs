@@ -958,6 +958,7 @@ async fn kept_in_order(
     kind: crate::recording::island::RecoveryKind,
     mic_silent: bool,
 ) {
+    crate::commands::dictation_telemetry::kept(generation, kind);
     settle_in_order(
         app,
         generation,

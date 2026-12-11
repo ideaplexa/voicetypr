@@ -858,8 +858,16 @@ fn validated_dynamic_properties(event: &Event) -> Option<Vec<(&'static str, Valu
                 "arch",
                 INTERNAL_GENERATION_PROPERTY,
             ];
+            let trace_key = |key: &str| {
+                crate::observability::COMPLETION_SCHEMA
+                    .iter()
+                    .any(|(known, _)| *known == key)
+                    || crate::observability::COMPLETION_STAGES.contains(&key)
+            };
             if properties.keys().any(|key| {
-                !DYNAMIC_KEYS.contains(&key.as_str()) && !BASE_KEYS.contains(&key.as_str())
+                !DYNAMIC_KEYS.contains(&key.as_str())
+                    && !BASE_KEYS.contains(&key.as_str())
+                    && !trace_key(key)
             }) {
                 return None;
             }
@@ -945,6 +953,14 @@ fn validated_dynamic_properties(event: &Event) -> Option<Vec<(&'static str, Valu
                         return None;
                     }
                     safe.push((*key, value.clone()));
+                }
+            }
+            for key in crate::observability::COMPLETION_STAGES {
+                if properties.contains_key(*key) {
+                    safe.push((
+                        *key,
+                        Value::from(integer(key, crate::observability::STAGE_MAX_MS)?),
+                    ));
                 }
             }
             Some(safe)
@@ -1189,6 +1205,114 @@ mod tests {
         let mut event = dictation_event();
         event.remove_prop("outcome");
         assert!(validated_dynamic_properties(&event).is_none());
+    }
+
+    fn event_with_trace_properties(pairs: &[(&'static str, Value)]) -> Event {
+        let mut event = Event::new("dictation_completed".to_string(), "install-id".to_string());
+        insert_event_properties(&mut event, build_dictation_completed(dictation_facts()));
+        for (key, value) in pairs {
+            event.insert_prop(*key, value.clone()).unwrap();
+        }
+        event
+    }
+
+    /// The new failure fields are closed enums and bounded integers; anything
+    /// else (a path, a word, an out-of-range number) flips the whole event closed.
+    #[test]
+    #[serial_test::serial(analytics_runtime)]
+    fn failure_fields_are_closed_and_bounded() {
+        let good = [
+            ("take_result", Value::from("deferred_to_clipboard")),
+            ("failure_reason", Value::from("recorder_unfinalized")),
+            ("os_error", Value::from("no_space")),
+            ("paste_block", Value::from("menu_tracking")),
+            ("engine_reload", Value::from("paid_by_take")),
+            ("engine_fallback", Value::from("model")),
+            ("disk_free", Value::from("lt_256mb")),
+            ("memory_pressure", Value::from("critical")),
+            ("preview_stream_failed", Value::Bool(true)),
+            ("kept_storage_failed", Value::Bool(false)),
+            ("capture_stop_ms", Value::from(127)),
+            ("prepare_ms", Value::from(41)),
+            ("engine_wait_ms", Value::from(0)),
+            ("engine_load_ms", Value::from(17)),
+            ("inference_ms", Value::from(15_457)),
+            ("engine_ms", Value::from(15_480)),
+            ("formatting_ms", Value::from(3)),
+            ("polish_ms", Value::from(210)),
+            ("release_to_delivery_ms", Value::from(640)),
+            ("insertion_ms", Value::from(88)),
+        ];
+        let event = event_with_trace_properties(&good);
+        let validated = validated_dynamic_properties(&event).expect("closed fields accepted");
+        let keys: Vec<&str> = validated.iter().map(|(key, _)| *key).collect();
+        assert!(keys.contains(&"take_result"));
+        assert!(keys.contains(&"inference_ms"));
+
+        for (key, bad) in [
+            ("take_result", Value::from("/Users/alice/take.wav")),
+            ("failure_reason", Value::from("the user said hello")),
+            ("os_error", Value::from("EDQUOT-ish")),
+            ("paste_block", Value::from("Slack")),
+            ("engine_reload", Value::from("slow")),
+            ("engine_fallback", Value::from("other")),
+            ("disk_free", Value::from("plenty")),
+            ("memory_pressure", Value::from("fine")),
+            ("inference_ms", Value::from(600_001)),
+            ("inference_ms", Value::from("15457")),
+            ("preview_stream_failed", Value::from("yes")),
+        ] {
+            let event = event_with_trace_properties(&[(key, bad.clone())]);
+            assert!(
+                validated_dynamic_properties(&event).is_none(),
+                "accepted {key}={bad}"
+            );
+        }
+    }
+
+    /// With sharing off, a take's failure fields never leave the process: the
+    /// scrubber drops the event before egress and leaves the trace untouched.
+    #[test]
+    #[serial_test::serial(analytics_runtime)]
+    fn consent_off_sends_no_failure_fields() {
+        let _guard = CONSENT_TEST_LOCK.lock();
+        let generation = {
+            let mut state = RUNTIME.write();
+            state.enabled = false;
+            state.generation
+        };
+        let mut event = event_with_generation("dictation_completed", generation);
+        insert_event_properties(&mut event, build_dictation_completed(dictation_facts()));
+        event
+            .insert_prop("failure_reason", Value::from("no_space"))
+            .unwrap();
+        assert!(scrub_event(event).is_none());
+        RUNTIME.write().enabled = true;
+    }
+
+    /// A take's payload never carries free text, on any path that ends it.
+    #[test]
+    #[serial_test::serial(analytics_runtime)]
+    fn a_failed_take_payload_carries_no_free_text() {
+        for (name, value) in [
+            ("/Users/moinul/Library/Logs/take.wav", Value::from("path")),
+            ("Hello, this is what I said.", Value::from("words")),
+            ("com.apple.Terminal", Value::from("app")),
+        ] {
+            let mut facts = dictation_facts();
+            facts.outcome = DictationOutcome::Failed;
+            facts.model = name.to_string();
+            let generation = {
+                let mut state = RUNTIME.write();
+                state.enabled = true;
+                state.generation
+            };
+            let mut event = event_with_generation("dictation_completed", generation);
+            insert_event_properties(&mut event, build_dictation_completed(facts));
+            let scrubbed = scrub_event(event).expect("closed event accepted");
+            let payload = serde_json::to_string(scrubbed.properties()).unwrap();
+            assert!(!payload.contains(name), "{value:?} leaked into the payload");
+        }
     }
 
     #[test]

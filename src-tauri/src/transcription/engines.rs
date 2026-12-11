@@ -185,6 +185,10 @@ where
                     return Err("Transcription cancelled".to_string());
                 }
                 Err(error) => {
+                    crate::commands::dictation_telemetry::engine_fallback(
+                        generation,
+                        crate::commands::dictation_telemetry::EngineFallback::GpuToCpu,
+                    );
                     crate::outcome::present(
                         app,
                         crate::outcome::Scope::take(generation),

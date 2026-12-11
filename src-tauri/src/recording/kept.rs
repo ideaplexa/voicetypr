@@ -719,6 +719,7 @@ async fn handoff_with(
     kind: RecoveryKind,
     attempted: Option<RetrySelection>,
 ) {
+    crate::commands::dictation_telemetry::kept(generation, kind);
     STORE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -762,6 +763,7 @@ async fn handoff_with(
                 app.state::<crate::AppState>().is_take_cancelled(generation),
                 generation,
             ) {
+                crate::commands::dictation_telemetry::kept_storage_failed(generation);
                 crate::telemetry::capture_error(
                     "kept_storage_failed",
                     crate::telemetry::ErrorContext {

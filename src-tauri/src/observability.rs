@@ -667,7 +667,123 @@ pub const COMPLETION_SCHEMA: Schema = &[
         ],
     ),
     ("focus_safe", &[]),
+    (
+        "take_result",
+        &[
+            "unknown",
+            "paste_posted",
+            "delivered_confirmed",
+            "incomplete",
+            "copied",
+            "deferred_to_clipboard",
+            "held",
+            "history_only",
+            "kept_for_retry",
+            "no_speech",
+            "cancelled",
+            "lost",
+            "command",
+        ],
+    ),
+    ("failure_reason", FAILURE_REASONS),
+    (
+        "os_error",
+        &[
+            "none",
+            "no_space",
+            "quota",
+            "read_only",
+            "permission_denied",
+            "not_found",
+            "timed_out",
+            "other",
+        ],
+    ),
+    (
+        "paste_block",
+        &[
+            "none",
+            "secure_input",
+            "no_app",
+            "ui_dispatch_failed",
+            "ui_timeout",
+            "menu_tracking",
+            "no_run_loop_mode",
+            "active_without_key_window",
+            "accessibility_off",
+        ],
+    ),
+    ("engine_reload", &["none", "waited_on_warm", "paid_by_take"]),
+    (
+        "engine_fallback",
+        &["none", "model", "gpu_to_cpu", "ws_to_rest"],
+    ),
+    (
+        "disk_free",
+        &[
+            "unknown",
+            "lt_256mb",
+            "256mb_1gb",
+            "1_5gb",
+            "5_20gb",
+            "gte_20gb",
+        ],
+    ),
+    (
+        "memory_pressure",
+        &["unknown", "normal", "elevated", "high", "critical"],
+    ),
+    ("preview_stream_failed", &[]),
+    ("kept_storage_failed", &[]),
 ];
+/// Why a take produced no delivered text; `none` when nothing went wrong.
+pub const FAILURE_REASONS: &[&str] = &[
+    "none",
+    "recorder_unfinalized",
+    "recorder_integrity",
+    "no_audio",
+    "config_unavailable",
+    "engine_not_ready",
+    "cloud_key_missing",
+    "remote_offline",
+    "prepare_failed",
+    "too_short",
+    "engine_load_failed",
+    "engine_timeout",
+    "engine_failed",
+    "sidecar_died",
+    "model_unavailable",
+    "cloud_auth",
+    "cloud_transport",
+    "cloud_storage_limit",
+    "remote_auth",
+    "remote_timeout",
+    "remote_connect",
+    "remote_http",
+    "remote_response",
+    "remote_internal",
+    "not_delivered",
+    "paste_failed",
+    "copy_failed",
+    "no_speech_gate",
+    "silent_input",
+    "no_speech_engine",
+];
+/// Bounded per-stage wall times (ms) on `dictation_completed`; absent when the
+/// stage did not run for that take.
+pub const COMPLETION_STAGES: &[&str] = &[
+    "capture_stop_ms",
+    "prepare_ms",
+    "engine_wait_ms",
+    "engine_load_ms",
+    "inference_ms",
+    "engine_ms",
+    "formatting_ms",
+    "polish_ms",
+    "release_to_delivery_ms",
+    "insertion_ms",
+];
+pub const STAGE_MAX_MS: u64 = 600_000;
 pub fn completion_properties(generation: u64) -> Vec<(&'static str, Value)> {
     let saved = properties(generation);
     COMPLETION_SCHEMA
@@ -706,6 +822,13 @@ pub fn completion_properties(generation: u64) -> Vec<(&'static str, Value)> {
                 },
             )
         })
+        .chain(COMPLETION_STAGES.iter().filter_map(|key| {
+            saved
+                .iter()
+                .find(|(k, _)| k == key)
+                .and_then(|(_, value)| value.as_u64())
+                .map(|ms| (*key, Value::from(ms.min(STAGE_MAX_MS))))
+        }))
         .collect()
 }
 

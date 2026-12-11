@@ -187,6 +187,14 @@ pub(crate) fn ensure_cloud_task_supported(
     Ok(())
 }
 
+/// The take this request belongs to, when it is a desktop dictation.
+fn take_generation(request: &TranscriptionRequest) -> Option<u64> {
+    match request.queue_wait {
+        QueueWait::Take(generation) => Some(generation),
+        QueueWait::Counted | QueueWait::FileDialog => None,
+    }
+}
+
 async fn route_once(
     app: &AppHandle,
     active: &ActiveEngineSelection,
@@ -215,6 +223,14 @@ async fn route_once(
             )
             .await
             .map_err(|e| from_local_engine_string(&e, source))?;
+            if let Some(generation) = take_generation(request) {
+                crate::commands::dictation_telemetry::engine_stages(
+                    generation,
+                    0,
+                    None,
+                    output.timings.inference_ms,
+                );
+            }
 
             let mut result = TranscriptionResult::new(job, output.raw_text)
                 .with_transcript_language(output.transcript_language)
@@ -274,6 +290,12 @@ async fn route_once(
                 if request.cancellation.is_cancelled() {
                     return Err(cancelled(source));
                 }
+                if let Some(generation) = take_generation(request) {
+                    crate::commands::dictation_telemetry::failure(
+                        generation,
+                        crate::commands::dictation_telemetry::FailureReason::EngineLoadFailed,
+                    );
+                }
                 return Err(from_local_engine_string(
                     &format!("Parakeet model load failed: {e}"),
                     source,
@@ -317,6 +339,22 @@ async fn route_once(
                     duration,
                 }) => {
                     let timings = manager.latest_timing_snapshot();
+                    if let Some(generation) = take_generation(request) {
+                        crate::commands::dictation_telemetry::engine_stages(
+                            generation,
+                            warm_wait_ms,
+                            Some(timings.model_load_ms),
+                            timings.inference_ms,
+                        );
+                        crate::commands::dictation_telemetry::engine_reload(
+                            generation,
+                            crate::parakeet::keep_warm::TakeReload::classify(
+                                warm_wait_ms,
+                                timings.inference_ms,
+                                duration.unwrap_or(0.0),
+                            ),
+                        );
+                    }
                     let result = TranscriptionResult::new(job, text)
                         .with_transcript_language(language)
                         .with_segments(parakeet_segments_to_transcription_segments(segments))
