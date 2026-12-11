@@ -785,11 +785,16 @@ impl AudioRecorder {
                             sample_writer.write_sample(sample);
                         }
                         if let Err(e) = sample_writer.flush() {
-                            write_error = Some(format!("Failed to write audio samples: {}", e));
+                            write_error = Some(write_failure(&e));
                         }
                     }
 
+                    // Nothing more can be kept: end the take now, not when the
+                    // user stops talking into a file that no longer grows.
                     if write_error.is_some() {
+                        let _ = stop_tx_for_size.send(RecorderCommand::Stop {
+                            post_roll: Duration::ZERO,
+                        });
                         break;
                     }
 
@@ -805,9 +810,16 @@ impl AudioRecorder {
                     let _ = recycle_tx.send(samples);
                 }
 
-                writer
-                    .finalize()
-                    .map_err(|e| format!("WAV finalize failed: {e}"))?;
+                // The write's own failure names the cause better than the
+                // finalize that follows it on the same full disk.
+                let finalized = writer.finalize();
+                if let Some(error) = write_error.take() {
+                    return Err(error);
+                }
+                finalized.map_err(|e| match &e {
+                    hound::Error::IoError(io) if disk_full(io) => write_failure(&e),
+                    _ => format!("WAV finalize failed: {e}"),
+                })?;
 
                 let dropped = writer_dropped.load(Ordering::SeqCst);
                 if dropped > 0 {
@@ -1365,6 +1377,29 @@ fn join_stream_tap_bounded(
     }
 }
 
+/// The prefix of a stop error whose capture ran out of disk space.
+const DISK_FULL: &str = "Recording disk full: ";
+
+fn disk_full(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::StorageFull
+        // ENOSPC; Windows ERROR_HANDLE_DISK_FULL and ERROR_DISK_FULL.
+        || matches!(error.raw_os_error(), Some(28) if cfg!(unix))
+        || matches!(error.raw_os_error(), Some(39 | 112) if cfg!(windows))
+}
+
+fn write_failure(error: &hound::Error) -> String {
+    match error {
+        hound::Error::IoError(io) if disk_full(io) => format!("{DISK_FULL}{error}"),
+        _ => format!("Failed to write audio samples: {error}"),
+    }
+}
+
+/// The capture stopped because the disk was full: the samples written before
+/// that are on disk, and the take ended there.
+pub(crate) fn stop_error_is_disk_full(error: &str) -> bool {
+    error.starts_with(DISK_FULL)
+}
+
 /// Classifies an error returned by [`AudioRecorder::stop_recording`]. Returns true when the
 /// recording worker did NOT finish, or the WAV writer could not finalize the file, so the
 /// capture must not be transcribed. A worker that finishes with an error (e.g. a CPAL device
@@ -1384,6 +1419,19 @@ pub(crate) fn stop_error_is_integrity_failure(error: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_disk_write_is_a_disk_full_stop_with_audio_on_disk() {
+        let full = std::io::Error::from_raw_os_error(if cfg!(windows) { 112 } else { 28 });
+        let error = write_failure(&hound::Error::IoError(full));
+        assert!(stop_error_is_disk_full(&error));
+        assert!(!stop_error_is_unfinalized(&error));
+        assert!(!stop_error_is_integrity_failure(&error));
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let other = write_failure(&hound::Error::IoError(denied));
+        assert!(other.starts_with("Failed to write audio samples:"));
+        assert!(!stop_error_is_disk_full(&other));
+    }
     use std::thread;
 
     #[test]

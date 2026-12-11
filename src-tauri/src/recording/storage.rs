@@ -54,6 +54,9 @@ impl CaptureFiles {
     pub fn writer_stopped(&self, pending: bool) {
         self.0.writer_pending.store(pending, Ordering::Release);
     }
+    pub(crate) fn writer_pending(&self) -> bool {
+        self.0.writer_pending.load(Ordering::Acquire)
+    }
     pub(super) fn preserve_on_exit(&self) {
         self.0.preserve_on_exit.store(true, Ordering::Release);
     }
@@ -65,6 +68,58 @@ impl CaptureFiles {
             .and_then(Weak::upgrade)
             .map(Self)
     }
+}
+
+/// What a second of dictation can cost the disk at most: the capture at the
+/// widest format the recorder commonly writes (48 kHz stereo PCM16) plus the
+/// 16 kHz mono copy a local engine reads, deleted after the take.
+const WORST_CASE_BYTES_PER_SECOND: u64 = 48_000 * 2 * 2 + 16_000 * 2;
+/// A start needs room for this much speech. A longer take on a disk that fills
+/// stops where it is and keeps what was written.
+const START_ROOM_SECONDS: u64 = 5 * 60;
+pub(crate) const START_FREE_BYTES: u64 = WORST_CASE_BYTES_PER_SECOND * START_ROOM_SECONDS;
+
+/// Refuse a start that has no room to keep its take. Free space that cannot be
+/// read never blocks dictation.
+pub(crate) fn start_refusal(free_bytes: Option<u64>) -> Option<crate::outcome::Refusal> {
+    free_bytes
+        .is_some_and(|free| free < START_FREE_BYTES)
+        .then_some(crate::outcome::Refusal::DiskFull)
+}
+
+/// Bytes the current user may still write on the volume holding `dir`.
+#[cfg(unix)]
+pub(crate) fn free_bytes(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `path` is NUL-terminated and `stat` is written before it is read.
+    if unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: statvfs returned 0, so it filled `stat`.
+    let stat = unsafe { stat.assume_init() };
+    #[allow(clippy::unnecessary_cast)] // The field widths differ per platform.
+    Some((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+}
+
+/// Bytes the current user may still write on the volume holding `dir`.
+#[cfg(windows)]
+pub(crate) fn free_bytes(dir: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut free = 0u64;
+    // SAFETY: `wide` is NUL-terminated and outlives the call.
+    unsafe {
+        windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+            windows::core::PCWSTR(wide.as_ptr()),
+            Some(&mut free),
+            None,
+            None,
+        )
+    }
+    .ok()?;
+    Some(free)
 }
 
 pub fn writer_may_be_running(error: &str) -> bool {

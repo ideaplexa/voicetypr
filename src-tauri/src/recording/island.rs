@@ -48,6 +48,7 @@ pub enum BlockedKind {
     CloudKeyMissing,
     CloudKeyRejected,
     SonioxStorageFull,
+    DiskFull,
     MicPermissionDenied,
     MicMissing,
     MicBusy,
@@ -95,6 +96,12 @@ pub enum Note {
     MicSilent,
     MicSilentLive,
     StorageFailed,
+    /// The disk filled mid-take and the take stopped there. `captured_ms` is
+    /// how much of it is readable (0: nothing reached the disk); `None` when
+    /// its audio is kept for a retry but could not be read yet.
+    DiskFull {
+        captured_ms: Option<u64>,
+    },
     TranslateFailed,
     ModelFallback {
         engine_short: String,

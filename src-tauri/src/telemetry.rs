@@ -22,6 +22,7 @@ pub const CODES: &[&str] = &[
     "cloud_stt_failed",
     "polish_provider_failed",
     "audio_device_failed",
+    "recording_disk_full",
     "transcription_failed",
     "paste_failed",
     "history_save_failed",

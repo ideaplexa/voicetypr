@@ -5754,6 +5754,7 @@ pub(crate) async fn stop_take(
 
     let capture_metrics;
     let mut mic_dropped = false;
+    let mut disk_full = false;
     let mut stop_unfinalized = false;
     let mut writer_pending = false;
     let mut stop_integrity_failure = false;
@@ -5808,6 +5809,7 @@ pub(crate) async fn stop_take(
             Err(e) => {
                 writer_pending = crate::recording::storage::writer_may_be_running(&e);
                 mic_dropped = e.starts_with("Audio device error:");
+                disk_full = crate::audio::recorder::stop_error_is_disk_full(&e);
                 log::error!("Recorder stop returned error");
                 if crate::audio::recorder::stop_error_is_integrity_failure(&e) {
                     stop_integrity_failure = true;
@@ -5852,6 +5854,48 @@ pub(crate) async fn stop_take(
 
     crate::trigger::engine_host::rebuild_engine_bindings_for_generation(&app, task_generation);
     if !stopped_take_is_current(&app_state, task_generation) {
+        finalizer.settled();
+        return Ok(String::new());
+    }
+
+    // A stopped writer leaves its whole frames on disk even when the header
+    // never got its sizes: repair them, so the take still ends in text.
+    use crate::recording::kept::Salvage;
+    let salvage = (!writer_pending && (disk_full || stop_unfinalized))
+        .then(|| capture_files.as_ref().map(|files| files.audio_path()))
+        .flatten()
+        .map(|path| crate::recording::kept::salvage_stopped_capture(&path));
+    if matches!(salvage, Some(Salvage::Audio(_))) {
+        stop_unfinalized = false;
+    } else if disk_full {
+        // Samples on disk that are not readable yet stay kept for Retry.
+        stop_unfinalized = true;
+    }
+    if disk_full {
+        crate::outcome::present(
+            &app,
+            crate::outcome::Scope::take(task_generation),
+            crate::outcome::Outcome::Note(Note::DiskFull {
+                captured_ms: match salvage {
+                    Some(Salvage::Audio(ms)) => Some(ms),
+                    Some(Salvage::Nothing) => Some(0),
+                    Some(Salvage::Unrepaired) | None => None,
+                },
+            }),
+        );
+    }
+    if salvage == Some(Salvage::Nothing) {
+        // Nothing readable reached the disk: the loss is stated, nothing is kept.
+        dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Failed;
+        if !disk_full {
+            crate::outcome::present(
+                &app,
+                crate::outcome::Scope::take(task_generation),
+                crate::outcome::Outcome::Note(Note::StorageFailed),
+            );
+        }
+        let _ = app_state.current_recording_path.take(task_generation);
+        start_cleanup::update_state(&app, task_generation, RecordingState::Idle, None);
         finalizer.settled();
         return Ok(String::new());
     }

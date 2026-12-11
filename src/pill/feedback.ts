@@ -25,6 +25,7 @@ export function blockedCard(e: DictationBlocked, mac: boolean): FeedbackCard {
     cloud_key_missing: ['Cloud key missing','Add a key to keep dictating','Fix key'],
     cloud_key_rejected: ['Cloud key rejected','Update the key in Settings','Fix key'],
     soniox_storage_full: ['Soniox storage is full','Delete old recordings to keep dictating','Clean up'],
+    disk_full: ['Disk is full',mac ? 'Free up space on this Mac to dictate' : 'Free up space on this PC to dictate',''],
     mic_permission_denied: ['Microphone access is off',mac ? 'Allow Voicetypr in Privacy & Security' : 'Allow Voicetypr in Privacy settings',settings],
     mic_missing: ['No microphone','Plug one in, or choose another','Choose mic'],
     mic_busy: ['Mic in use by another app','Close the call, or choose another mic','Choose mic'],
@@ -99,6 +100,11 @@ export function noteCard(e: DictationNote): FeedbackCard {
   switch(e.kind) {
     case 'mic_dropped': return {...card(e.kind,`Mic disconnected · using the ${elapsed(Math.floor(e.captured_ms/1000))} we got`),micStatus:{generation:e.generation,resolves:'new_take'}};
     case 'storage_failed': return card(e.kind,"Couldn't keep the recording",'',5000,'amber');
+    case 'disk_full': return e.captured_ms === null
+      ? card(e.kind,'Disk full · recording kept','Free up space, then retry it from Home',null,'amber')
+      : e.captured_ms > 0
+      ? card(e.kind,`Disk full · stopped at ${elapsed(Math.floor(e.captured_ms/1000))}`,'Using the audio we got. Free up space to keep dictating.',6000,'amber')
+      : card(e.kind,'Disk full · nothing was recorded','Free up space to keep dictating',null,'amber');
     case 'mic_silent_live': return {...card(`mic_silent_live:${e.generation}`,'Your mic sent silence — is it muted?','',null,'amber',[action('Choose mic','choose_mic')]),liveGeneration:e.generation};
     case 'mic_silent': return {...card(e.kind,'Your mic sent silence — is it muted?','',5000,'amber',[action('Choose mic','choose_mic')]),micStatus:{generation:e.generation,resolves:'new_take'}};
     case 'translate_failed': return card(e.kind,'Pasted untranslated · translation failed');
