@@ -17,9 +17,11 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $script:appPid = $null
+$script:appProcess = $null
 function Stop-App {
     if ($script:appPid) { Stop-Process -Id $script:appPid -Force -ErrorAction SilentlyContinue }
     $script:appPid = $null
+    $script:appProcess = $null
     Start-Sleep -Seconds 2
 }
 
@@ -255,6 +257,16 @@ function Write-FocusDiagnostics([uint32]$ProcessId) {
         if ($fgProc) { $fgName = $fgProc.ProcessName }
     }
     Write-Host ("focus diagnostics: foreground pid {0} ({1}), ours {2}" -f $fgPid, $fgName, ($fgPid -eq $ProcessId))
+    # A crash must never read as a focus problem: say whether our process is gone.
+    $proc = $script:appProcess
+    if ($proc -and $proc.Id -eq $ProcessId) {
+        $proc.Refresh()
+        if ($proc.HasExited) {
+            Write-Host ("  our process exited, exit code {0} (0x{1:X8})" -f $proc.ExitCode, $proc.ExitCode)
+        } else {
+            Write-Host '  our process is running'
+        }
+    }
     $picked = [HotkeySmoke]::FindMainWindow($ProcessId)
     foreach ($hwnd in [HotkeySmoke]::TopLevelWindows($ProcessId)) {
         Write-Host ("  window 0x{0:X}: visible {1}, iconic {2}, owner {3}, exstyle 0x{4:X8}, picked {5}" -f
@@ -267,7 +279,10 @@ function Write-FocusDiagnostics([uint32]$ProcessId) {
 function Start-App {
     $engineBefore = Get-LogCount 'keytrigger: native trigger engine started'
     $app = Start-Process -FilePath $ExePath -PassThru
+    # Reading the handle now keeps the exit code readable after the process ends.
+    $null = $app.Handle
     $script:appPid = $app.Id
+    $script:appProcess = $app
     if (-not (Wait-Until { (Get-LogCount 'keytrigger: native trigger engine started') -gt $engineBefore } 90)) {
         throw 'FAIL: trigger engine did not start'
     }

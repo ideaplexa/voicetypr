@@ -1,16 +1,22 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
+use tauri_plugin_store::StoreExt;
 
-use super::ParakeetManager;
+use super::{ParakeetManager, ParakeetTranscriptionOptions};
 use crate::parakeet::error::ParakeetError;
 use crate::parakeet::messages::{ParakeetResponse, ParakeetSegment};
-use crate::parakeet::onnx::own_v3::{self, Outcome, Pilot, Placement, WindowsPilot};
+use crate::parakeet::onnx::own_v3::{
+    self, BiasList, BiasReport, Outcome, Pilot, Placement, WindowsPilot,
+};
+use crate::parakeet::onnx::resident::{self, WHISPER_RUNS};
 use crate::parakeet::onnx::{session::Admission, LOCAL_MODEL_GATE};
+use crate::transcription::engine_priority::ENGINE;
 use crate::whisper::cache::TranscriberCache;
+use crate::whisper::manager::WhisperManager;
 
 type RemoteCache = Option<Arc<Mutex<TranscriberCache>>>;
 
@@ -18,6 +24,7 @@ type RemoteCache = Option<Arc<Mutex<TranscriberCache>>>;
 struct Counter {
     outcome: Option<Outcome>,
     placement: Placement,
+    bias: BiasReport,
     rtf: f64,
 }
 
@@ -37,7 +44,7 @@ impl Counter {
 impl Drop for Counter {
     fn drop(&mut self) {
         if let Some(outcome) = self.outcome {
-            own_v3::report(outcome, self.rtf, self.placement);
+            own_v3::report(outcome, self.rtf, self.placement, self.bias);
         }
     }
 }
@@ -255,10 +262,19 @@ impl ParakeetManager {
         app: &AppHandle,
         model_name: &str,
         audio_path: PathBuf,
-        cancel: Option<Arc<AtomicBool>>,
+        options: ParakeetTranscriptionOptions,
     ) -> Result<ParakeetResponse, ParakeetError> {
-        let cancel = cancel.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+        let cancel = options
+            .cancel_flag
+            .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
         let pilot = own_v3::candidate(app, model_name);
+        let vocabulary = BiasList::for_take(
+            own_v3::bias_enabled(app),
+            pilot,
+            options.language.as_deref(),
+            &options.custom_vocabulary,
+        )
+        .map(Arc::new);
         let mut counter = Counter::for_take(pilot);
         let admitted = async {
             let _gate = Self::lock_local_model_gate_with_cancel(&LOCAL_MODEL_GATE, &cancel).await?;
@@ -288,7 +304,7 @@ impl ParakeetManager {
         let started = Instant::now();
         let result = self
             .onnx
-            .transcribe_wav(admitted, audio_path, Arc::clone(&cancel))
+            .transcribe_wav(admitted, audio_path, Arc::clone(&cancel), vocabulary)
             .await;
         if let Err(error) = &result {
             if counter.outcome.is_some()
@@ -299,8 +315,9 @@ impl ParakeetManager {
                 counter.outcome = Some(Outcome::InferenceFailed);
             }
         }
-        let (output, duration, placement) = result.map_err(ParakeetError::Unavailable)?;
+        let (output, duration, (placement, bias)) = result.map_err(ParakeetError::Unavailable)?;
         counter.placement = placement;
+        counter.bias = bias;
         let elapsed = started.elapsed();
         self.last_inference_ms
             .store(elapsed.as_millis() as u64, Ordering::Relaxed);
@@ -323,6 +340,203 @@ impl ParakeetManager {
             duration: Some(duration),
         })
     }
+}
+
+/// Where a Whisper run is about to load its model.
+#[derive(Clone, Copy)]
+pub(crate) enum WhisperBackend {
+    Cpu { speed_mode: bool },
+    Vulkan,
+}
+
+/// Reloads the selected Parakeet model in the background once dropped, at the
+/// end of a Whisper run that left it unloaded.
+#[must_use]
+pub(crate) struct ReloadAfterWhisper {
+    app: Option<AppHandle>,
+    run: u64,
+}
+
+impl Drop for ReloadAfterWhisper {
+    fn drop(&mut self) {
+        let Some(app) = self.app.take() else {
+            return;
+        };
+        let run = self.run;
+        tauri::async_runtime::spawn(async move {
+            resident::reload_in_turn(&ENGINE, &WHISPER_RUNS, run, || async {
+                if let Some(manager) = app.try_state::<ParakeetManager>() {
+                    manager.reload_after_whisper(&app).await;
+                }
+            })
+            .await;
+        });
+    }
+}
+
+impl ReloadAfterWhisper {
+    fn new(app: &AppHandle, run: u64) -> Self {
+        Self {
+            app: Some(app.clone()),
+            run,
+        }
+    }
+
+    /// Drops the reload without starting it.
+    fn disarm(mut self) {
+        self.app = None;
+    }
+}
+
+impl ParakeetManager {
+    /// Call at the start of every Whisper run, with `LOCAL_MODEL_GATE` held.
+    /// Unloads Parakeet only when it and the Whisper model would not fit in the
+    /// available memory together; keep the returned reload until the run ends.
+    pub(crate) async fn make_room_for_whisper(
+        &self,
+        app: &AppHandle,
+        model_path: &Path,
+        backend: WhisperBackend,
+    ) -> Option<ReloadAfterWhisper> {
+        let run = WHISPER_RUNS.fetch_add(1, Ordering::SeqCst) + 1;
+        self.room_for_whisper(app, model_path, backend)
+            .await
+            .then(|| ReloadAfterWhisper::new(app, run))
+    }
+
+    /// The same check before a CPU fallback after a failed Vulkan attempt, in
+    /// the same run: it keeps the run's one reload, adds it if the fallback
+    /// had to unload Parakeet, or drops it unstarted when no reload is wanted.
+    pub(crate) async fn make_room_for_cpu_fallback(
+        &self,
+        app: &AppHandle,
+        model_path: &Path,
+        speed_mode: bool,
+        reload: &mut Option<ReloadAfterWhisper>,
+    ) {
+        let wanted = self
+            .room_for_whisper(app, model_path, WhisperBackend::Cpu { speed_mode })
+            .await;
+        match (wanted, reload.take()) {
+            (true, Some(kept)) => *reload = Some(kept),
+            (true, None) => {
+                *reload = Some(ReloadAfterWhisper::new(
+                    app,
+                    WHISPER_RUNS.load(Ordering::SeqCst),
+                ))
+            }
+            (false, Some(unwanted)) => unwanted.disarm(),
+            (false, None) => {}
+        }
+    }
+
+    async fn room_for_whisper(
+        &self,
+        app: &AppHandle,
+        model_path: &Path,
+        backend: WhisperBackend,
+    ) -> bool {
+        let whisper_loaded = match backend {
+            WhisperBackend::Vulkan => app
+                .try_state::<crate::whisper::gpu_sidecar::GpuSidecarClient>()
+                .is_some_and(|gpu| gpu.holds_model(model_path)),
+            WhisperBackend::Cpu { speed_mode } => {
+                match app.try_state::<tauri::async_runtime::Mutex<TranscriberCache>>() {
+                    Some(cache) => cache
+                        .lock()
+                        .await
+                        .get_loaded(model_path, speed_mode)
+                        .is_some(),
+                    None => false,
+                }
+            }
+        };
+        let catalog_bytes = match app.try_state::<tauri::async_runtime::RwLock<WhisperManager>>() {
+            Some(manager) => manager.read().await.catalog_size(model_path),
+            None => None,
+        };
+        self.onnx
+            .make_room_for_whisper(
+                whisper_run(whisper_loaded, backend, catalog_bytes),
+                resident::available_memory(),
+                selected_parakeet(app).is_some(),
+            )
+            .await
+    }
+
+    /// [`Self::make_room_for_whisper`] for a CPU run on a blocking thread,
+    /// never an async task; `whisper_loaded` says the run's cache holds its model.
+    pub(crate) fn make_room_for_whisper_blocking(
+        &self,
+        app: &AppHandle,
+        model_path: &Path,
+        whisper_loaded: bool,
+    ) -> Option<ReloadAfterWhisper> {
+        let run = WHISPER_RUNS.fetch_add(1, Ordering::SeqCst) + 1;
+        let catalog_bytes = app
+            .try_state::<tauri::async_runtime::RwLock<WhisperManager>>()
+            .and_then(|manager| manager.blocking_read().catalog_size(model_path));
+        let whisper = whisper_run(
+            whisper_loaded,
+            WhisperBackend::Cpu { speed_mode: false },
+            catalog_bytes,
+        );
+        let reload = self.onnx.make_room_for_whisper_blocking(
+            whisper,
+            resident::available_memory(),
+            selected_parakeet(app).is_some(),
+        );
+        reload.then(|| ReloadAfterWhisper::new(app, run))
+    }
+
+    /// Loads the selected model a Whisper run unloaded, through the plain load
+    /// path: no pilot reset, staging or download.
+    async fn reload_after_whisper(&self, app: &AppHandle) {
+        let _gate = LOCAL_MODEL_GATE.lock().await;
+        let selected = selected_parakeet(app);
+        let outcome = self
+            .onnx
+            .restore()
+            .reload(selected.is_some(), !self.onnx.holds_model(), || async {
+                self.preload_windows_locked(
+                    app,
+                    selected.as_deref().unwrap_or_default(),
+                    Arc::new(AtomicBool::new(false)),
+                    crate::remote::lifecycle::remote_whisper_cache_handle(),
+                )
+                .await
+            })
+            .await;
+        match outcome {
+            None => {}
+            Some(Ok(())) if selected_parakeet(app) != selected => self.onnx.unload().await,
+            Some(Ok(())) => log::info!("Parakeet reloaded after a Whisper run"),
+            Some(Err(error)) => log::warn!(
+                "Parakeet reload after a Whisper run failed; not retrying: {}",
+                crate::utils::ring_log::redact_all_paths(&error.to_string())
+            ),
+        }
+    }
+}
+
+fn whisper_run(
+    loaded: bool,
+    backend: WhisperBackend,
+    catalog_bytes: Option<u64>,
+) -> resident::WhisperRun {
+    match (loaded, backend) {
+        (true, _) => resident::WhisperRun::Resident,
+        (false, WhisperBackend::Cpu { .. }) => resident::WhisperRun::Cpu { catalog_bytes },
+        (false, WhisperBackend::Vulkan) => resident::WhisperRun::Vulkan { catalog_bytes },
+    }
+}
+
+fn selected_parakeet(app: &AppHandle) -> Option<String> {
+    let store = app.store("settings").ok()?;
+    if store.get("current_model_engine")?.as_str()? != "parakeet" {
+        return None;
+    }
+    store.get("current_model")?.as_str().map(str::to_owned)
 }
 
 fn require_running(cancel: &AtomicBool) -> Result<(), ParakeetError> {

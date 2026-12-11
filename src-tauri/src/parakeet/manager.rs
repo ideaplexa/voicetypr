@@ -30,6 +30,8 @@ use crate::utils::logger::log_performance;
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 mod windows;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+pub(crate) use windows::WhisperBackend;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ParakeetModelStatus {
@@ -59,8 +61,8 @@ pub struct ParakeetEouModelStatus {
 const EOU_MODEL_SIZE_BYTES: u64 = 250 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
-// The Windows ONNX backend reads only the cancel flag (no language hint,
-// translation or CTC vocabulary).
+// The Windows ONNX backend reads the cancel flag, the language and the
+// vocabulary (own runtime only), never `translate`.
 #[cfg_attr(all(target_os = "windows", target_arch = "x86_64"), allow(dead_code))]
 pub struct ParakeetTranscriptionOptions {
     pub language: Option<String>,
@@ -708,12 +710,6 @@ impl ParakeetManager {
         self.onnx.unload().await;
     }
 
-    /// Call only from a blocking thread, never from an async task.
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    pub fn unload_onnx_blocking(&self) {
-        self.onnx.unload_blocking();
-    }
-
     #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
     async fn lock_local_model_gate_with_cancel<'a>(
         gate: &'a tokio::sync::Mutex<()>,
@@ -769,30 +765,44 @@ impl ParakeetManager {
         if cancel.load(Ordering::SeqCst) {
             return Err(ParakeetError::Unavailable("Transcription cancelled".into()));
         }
-        if let Some(cache) =
-            app.try_state::<tauri::async_runtime::Mutex<crate::whisper::cache::TranscriberCache>>()
-        {
-            cache.lock().await.clear();
-        }
-        if let Some(cache) = remote_cache {
-            let _ = tokio::task::spawn_blocking(move || {
-                cache
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .clear();
-            })
-            .await;
-        }
-        if let Some(gpu) = app.try_state::<crate::whisper::gpu_sidecar::GpuSidecarClient>() {
-            gpu.abort_active_process().await;
+        // Already loaded: a take or reload reuses it and leaves Whisper alone
+        // while the memory margin is still free.
+        let cold = !self.onnx.is_loaded(&directory);
+        if super::onnx::resident::parakeet_load_evicts_whisper(
+            cold,
+            super::onnx::resident::available_memory(),
+        ) {
+            if let Some(cache) = app
+                .try_state::<tauri::async_runtime::Mutex<crate::whisper::cache::TranscriberCache>>()
+            {
+                cache.lock().await.clear();
+            }
+            if let Some(cache) = remote_cache {
+                let _ = tokio::task::spawn_blocking(move || {
+                    cache
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .clear();
+                })
+                .await;
+            }
+            if let Some(gpu) = app.try_state::<crate::whisper::gpu_sidecar::GpuSidecarClient>() {
+                gpu.abort_active_process().await;
+            }
         }
         let start = Instant::now();
         self.onnx
             .load(directory, cancel)
             .await
             .map_err(ParakeetError::Unavailable)?;
-        self.last_model_load_ms
-            .store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
+        let elapsed_ms = start.elapsed().as_millis() as u64;
+        self.last_model_load_ms.store(elapsed_ms, Ordering::Relaxed);
+        if cold {
+            super::onnx::resident::note_cold_load(super::onnx::resident::ColdLoad {
+                ms: elapsed_ms,
+                after_whisper: self.onnx.restore().loaded(),
+            });
+        }
         Ok(())
     }
 
@@ -1103,7 +1113,7 @@ impl ParakeetManager {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         {
             return self
-                .transcribe_windows(app, model_name, audio_path, options.cancel_flag)
+                .transcribe_windows(app, model_name, audio_path, options)
                 .await;
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]

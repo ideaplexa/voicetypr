@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use tokio::sync::Mutex as AsyncMutex;
 
+use super::own_v3::BiasList;
 use super::{chunking, unknown_token};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -22,6 +23,10 @@ pub struct Output {
 
 pub trait Model: Send + 'static {
     fn transcribe_chunk(&mut self, samples: &[f32]) -> Result<Output, String>;
+
+    /// The vocabulary for every chunk of the next take; `None` decodes plain.
+    /// Runtimes that cannot bias ignore it.
+    fn use_vocabulary(&mut self, _list: Option<&BiasList>) {}
 
     fn transcribe_chunk_with_cancel(
         &mut self,
@@ -124,6 +129,18 @@ impl<M: Model> Slot<M> {
                 .unwrap_or_else(|error| error.into_inner())
                 .as_deref()
                 == Some(directory)
+    }
+
+    /// Where the model that admits takes was loaded from; `None` when empty.
+    pub fn loaded_directory(&self) -> Option<PathBuf> {
+        if !self.core.admitting.load(Ordering::SeqCst) {
+            return None;
+        }
+        self.core
+            .current_directory
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
     }
 
     /// Admits one transcription on the model loaded from `directory`. Call
@@ -319,7 +336,7 @@ impl<M: Model> Slot<M> {
         path: PathBuf,
         cancel: Arc<AtomicBool>,
     ) -> Result<(Output, f32), String> {
-        self.transcribe_wav_described(admitted, path, cancel, |_| ())
+        self.transcribe_wav_described(admitted, path, cancel, None, |_| ())
             .await
             .map(|(output, duration, ())| (output, duration))
     }
@@ -329,6 +346,7 @@ impl<M: Model> Slot<M> {
         admitted: Admitted<M>,
         path: PathBuf,
         cancel: Arc<AtomicBool>,
+        vocabulary: Option<Arc<BiasList>>,
         describe: impl FnOnce(&M) -> T + Send + 'static,
     ) -> Result<(Output, f32, T), String> {
         let core = Arc::clone(&self.core);
@@ -358,6 +376,7 @@ impl<M: Model> Slot<M> {
                 return Err("Transcription cancelled".into());
             }
             let model = state.model.as_mut().ok_or("Parakeet model is not loaded")?;
+            model.use_vocabulary(vocabulary.as_deref());
             let mut text = Vec::new();
             let mut words = Vec::new();
             let mut sample_count = 0usize;
@@ -631,6 +650,60 @@ mod tests {
             .windows(2)
             .all(|pair| (pair[0].end - pair[1].start).abs() < 0.001));
         assert!((words.last().unwrap().end - duration).abs() < 0.001);
+    }
+
+    struct Recording {
+        biased: bool,
+        prepared: Arc<Mutex<Vec<bool>>>,
+    }
+    impl Model for Recording {
+        fn transcribe_chunk(&mut self, _samples: &[f32]) -> Result<Output, String> {
+            Ok(Output {
+                text: if self.biased { "biased" } else { "plain" }.into(),
+                words: Vec::new(),
+            })
+        }
+
+        fn use_vocabulary(&mut self, list: Option<&BiasList>) {
+            self.biased = list.is_some();
+            self.prepared.lock().unwrap().push(self.biased);
+        }
+    }
+
+    #[tokio::test]
+    async fn take_vocabulary_reaches_every_chunk_and_resets() {
+        let prepared = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&prepared);
+        let slot = Slot::new(move |_| {
+            Ok(Recording {
+                biased: false,
+                prepared: Arc::clone(&recorded),
+            })
+        });
+        slot.load("model".into(), token()).await.unwrap();
+        let list = BiasList::for_take(
+            true,
+            super::super::own_v3::Pilot::TryOwn,
+            Some("en"),
+            &[crate::parakeet::messages::ParakeetVocabularyTerm {
+                text: "Voicetypr".into(),
+                aliases: Vec::new(),
+            }],
+        )
+        .map(Arc::new);
+        assert!(list.is_some());
+        let file = wav_file(31);
+        let mut texts = Vec::new();
+        for vocabulary in [None, list, None] {
+            let admitted = slot.admit(Path::new("model"), &token()).unwrap();
+            let (output, _, ()) = slot
+                .transcribe_wav_described(admitted, file.path().into(), token(), vocabulary, |_| ())
+                .await
+                .unwrap();
+            texts.push(output.text);
+        }
+        assert_eq!(texts, ["plain plain", "biased biased", "plain plain"]);
+        assert_eq!(*prepared.lock().unwrap(), [false, true, false]);
     }
 
     #[tokio::test]

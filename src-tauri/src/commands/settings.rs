@@ -56,7 +56,7 @@ where
 
 #[path = "settings_store.rs"]
 mod settings_store;
-pub(crate) use settings_store::load_own_parakeet_v3;
+pub(crate) use settings_store::{load_own_parakeet_v3, load_parakeet_vocabulary_bias};
 
 #[cfg(test)]
 pub(crate) async fn persist_generic_settings<R: tauri::Runtime>(
@@ -121,6 +121,10 @@ pub struct Settings {
     /// Manual store opt-in. Generic saves do not write this key.
     #[serde(default)]
     pub labs_own_parakeet_v3: bool,
+    /// Manual store opt-in for vocabulary biasing in the own Parakeet runtime;
+    /// effective only with `labs_own_parakeet_v3`. Generic saves do not write it.
+    #[serde(default)]
+    pub labs_parakeet_vocabulary_bias: bool,
     // Settings disclosure mode. Post-cutover this is always "recommended".
     #[serde(default = "default_settings_mode")]
     pub settings_mode: String,
@@ -215,6 +219,7 @@ impl Default for Settings {
             builtin_polish_enabled: None,
             labs_local_polish_enabled: None,
             labs_own_parakeet_v3: false,
+            labs_parakeet_vocabulary_bias: false,
             settings_mode: default_settings_mode(),
             transcription_cleanup_days: None, // None means keep forever
             pill_position: None,              // No saved position initially
@@ -540,6 +545,7 @@ pub async fn get_settings(app: AppHandle) -> Result<Settings, String> {
             .get(crate::local_polish::labs::FLAG)
             .and_then(|value| value.as_bool()),
         labs_own_parakeet_v3: load_own_parakeet_v3(&store),
+        labs_parakeet_vocabulary_bias: load_parakeet_vocabulary_bias(&store),
         hotkey: store
             .get("hotkey")
             .and_then(|v| v.as_str().map(|s| s.to_string()))

@@ -219,6 +219,10 @@ jobs:
             throw "Whisper Vulkan sidecar binary not found: $sidecarExe"
           }
           Copy-Item $sidecarExe "sidecar/whisper-vulkan/dist/whisper-vulkan-sidecar-x86_64-pc-windows-msvc.exe"
+          cargo test --manifest-path sidecar/whisper-vulkan/Cargo.toml --release
+          if ($LASTEXITCODE -ne 0) {
+            throw "Whisper Vulkan sidecar tests failed with exit code $LASTEXITCODE"
+          }
 
       - name: Stage Visual C++ runtime DLLs
         shell: pwsh
@@ -244,9 +248,18 @@ jobs:
         working-directory: src-tauri
         run: ./run-tests.ps1 -TestFilter own_v3_golden_tokens_vs_ort_fixture -IgnoredOnly -VerifiedOrtDll windows/resources/vcredist/onnxruntime.dll
 
+      - name: Check a discarded ONNX Runtime run stops within its bound
+        shell: pwsh
+        working-directory: src-tauri
+        run: ./run-tests.ps1 -TestFilter ort_terminate_stops_a_discarded_run_within_bound -IgnoredOnly -VerifiedOrtDll windows/resources/vcredist/onnxruntime.dll
+
       - name: Check compact runtime fixture and worker lifecycle
         shell: pwsh
         run: cargo test --manifest-path tools/rust-speech-cpu/Cargo.toml --locked own_v3_
+
+      - name: Check vocabulary biasing (decoder, tokenizer, trie)
+        shell: pwsh
+        run: "cargo test --manifest-path tools/rust-speech-cpu/Cargo.toml --locked --features test-fixtures --lib --test bias_corpus -- biased:: bias:: bpe_ encode_takes_the_best_scoring_spelling"
 
       - name: Measure cold compact-model RSS when a verified CI-local pack is present
         if: ${{ github.event_name == 'pull_request' && github.head_ref == 'b9/own-parakeet-v3-pilot' }}

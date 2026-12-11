@@ -593,6 +593,18 @@ impl WhisperManager {
         }
     }
 
+    /// Catalog size of the model stored at `model_path`; `None` for any other file.
+    #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
+    pub fn catalog_size(&self, model_path: &std::path::Path) -> Option<u64> {
+        let name = model_path.file_stem()?.to_str()?;
+        if !self.is_valid_model_name(name)
+            || self.models_dir.join(format!("{name}.bin")) != model_path
+        {
+            return None;
+        }
+        self.models.get(name).map(|model| model.size)
+    }
+
     pub fn get_models_status(&self) -> HashMap<String, ModelInfo> {
         self.models.clone()
     }
@@ -800,6 +812,23 @@ impl WhisperManager {
 #[cfg(test)]
 mod listing_tests {
     use super::*;
+
+    #[test]
+    fn catalog_size_names_only_a_catalog_model_in_the_models_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = WhisperManager::new_for_test(dir.path().to_path_buf());
+        assert_eq!(
+            manager.catalog_size(&dir.path().join("large-v3.bin")),
+            Some(2048)
+        );
+        for other in [
+            dir.path().join("custom.bin"),
+            dir.path().join("elsewhere").join("large-v3.bin"),
+            dir.path().join("large-v3.gguf"),
+        ] {
+            assert_eq!(manager.catalog_size(&other), None);
+        }
+    }
 
     #[test]
     fn moi_1533_t1_small_catalog_is_pinned_and_windows_x64_only() {

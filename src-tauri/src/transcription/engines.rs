@@ -82,6 +82,12 @@ fn use_whisper_vulkan(mode: &str, audio_ctx: Option<i32>) -> bool {
     mode != "cpu" && audio_ctx.is_none()
 }
 
+/// Auto mode skips the Vulkan sidecar once it has failed; GPU mode always tries it.
+#[cfg(target_os = "windows")]
+fn tries_gpu(mode: &str, gpu_available: Option<bool>) -> bool {
+    mode == "gpu" || gpu_available != Some(false)
+}
+
 #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
 pub(crate) async fn lock_local_model_gate<'a>(
     gate: &'a tokio::sync::Mutex<()>,
@@ -131,13 +137,29 @@ where
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     let local_model_gate =
         lock_local_model_gate(&crate::parakeet::onnx::LOCAL_MODEL_GATE, &should_cancel).await?;
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    app.state::<ParakeetManager>().unload_onnx().await;
 
     let speed_mode = speed_mode_override.unwrap_or_else(|| read_whisper_speed_mode(app));
 
     #[cfg(target_os = "windows")]
     let mode = transcription_acceleration_mode(app).await;
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    let mut reload_parakeet = {
+        use crate::parakeet::manager::WhisperBackend;
+        let gpu_available = app
+            .state::<crate::whisper::gpu_sidecar::GpuSidecarClient>()
+            .status()
+            .await
+            .gpu_available;
+        let backend = if use_whisper_vulkan(&mode, audio_ctx) && tries_gpu(&mode, gpu_available) {
+            WhisperBackend::Vulkan
+        } else {
+            WhisperBackend::Cpu { speed_mode }
+        };
+        app.state::<ParakeetManager>()
+            .make_room_for_whisper(app, model_path, backend)
+            .await
+    };
 
     #[cfg(target_os = "windows")]
     let mut preserve_gpu_status = false;
@@ -150,7 +172,7 @@ where
 
         let gpu_client = app.state::<crate::whisper::gpu_sidecar::GpuSidecarClient>();
         let status = gpu_client.status().await;
-        let should_try_gpu = mode == "gpu" || status.gpu_available != Some(false);
+        let should_try_gpu = tries_gpu(&mode, status.gpu_available);
 
         if should_try_gpu {
             // Plan 060.1: mark the ACTUAL attempt BEFORE the await. Success-only
@@ -181,7 +203,7 @@ where
                 {
                     // User cancel / watchdog abort: not a GPU fault. Surface the
                     // canonical cancellation — no CPU re-run, no GPU-status change.
-                    gpu_client.abort_active_process().await;
+                    // The client already stopped or discarded its process.
                     return Err("Transcription cancelled".to_string());
                 }
                 Err(error) => {
@@ -198,6 +220,15 @@ where
                         crate::utils::ring_log::redact_all_paths(&error.to_string())
                     );
                     gpu_client.abort_active_process().await;
+                    #[cfg(target_arch = "x86_64")]
+                    app.state::<ParakeetManager>()
+                        .make_room_for_cpu_fallback(
+                            app,
+                            model_path,
+                            speed_mode,
+                            &mut reload_parakeet,
+                        )
+                        .await;
                 }
             }
         } else {

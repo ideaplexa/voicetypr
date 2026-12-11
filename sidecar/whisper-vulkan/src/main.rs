@@ -1,5 +1,7 @@
 use std::io::{self, BufRead, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::Instant;
 
 use rubato::{audioadapter_buffers::direct::InterleavedSlice, Fft, FixedSync, Resampler};
@@ -30,7 +32,16 @@ enum Request {
     Shutdown {
         id: u64,
     },
+    /// Stop the transcription with this id. It is read while that request runs,
+    /// answered by that request's own `cancelled` error, and ignored for any
+    /// other id.
+    Cancel {
+        id: u64,
+    },
 }
+
+/// The id a cancel names; 0 is never a request id.
+const NO_CANCEL: u64 = 0;
 
 #[derive(Debug, Serialize)]
 struct Segment {
@@ -89,56 +100,143 @@ struct TranscriptionOutput {
 }
 
 fn main() {
-    let stdin = io::stdin();
-    let mut stdout = io::stdout();
+    let cancel = Arc::new(AtomicU64::new(NO_CANCEL));
+    let requests = read_requests(io::BufReader::new(io::stdin()), cancel.clone());
     let mut cache: Option<CachedContext> = None;
+    serve(
+        requests,
+        &cancel,
+        &mut io::stdout(),
+        |request, cancelled| handle_request(request, &mut cache, cancelled),
+    );
+}
 
-    for line_result in stdin.lock().lines() {
-        let line = match line_result {
-            Ok(line) => line,
-            Err(err) => {
-                let _ = write_response(
-                    &mut stdout,
-                    &Response::Error {
-                        id: 0,
-                        ok: false,
-                        code: "stdin_read_failed",
-                        message: err.to_string(),
-                    },
-                );
-                break;
-            }
-        };
+/// One parsed stdin line, or the error to answer it with.
+type Incoming = Result<Request, Response<'static>>;
 
-        if line.trim().is_empty() {
-            continue;
-        }
-
-        let request = match serde_json::from_str::<Request>(&line) {
-            Ok(request) => request,
-            Err(err) => {
-                let _ = write_response(
-                    &mut stdout,
-                    &Response::Error {
-                        id: 0,
-                        ok: false,
-                        code: "invalid_request",
-                        message: format!("invalid JSON request: {err}"),
-                    },
-                );
+/// Reads stdin on its own thread so a cancel lands while a transcription runs.
+/// A cancel only records its id; every other line queues for `serve` in order.
+fn read_requests(
+    input: impl BufRead + Send + 'static,
+    cancel: Arc<AtomicU64>,
+) -> mpsc::Receiver<Incoming> {
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line_result in input.lines() {
+            let incoming = match line_result {
+                Ok(line) if line.trim().is_empty() => continue,
+                Ok(line) => serde_json::from_str::<Request>(&line).map_err(|err| Response::Error {
+                    id: 0,
+                    ok: false,
+                    code: "invalid_request",
+                    message: format!("invalid JSON request: {err}"),
+                }),
+                Err(err) => Err(Response::Error {
+                    id: 0,
+                    ok: false,
+                    code: "stdin_read_failed",
+                    message: err.to_string(),
+                }),
+            };
+            let stop = matches!(
+                incoming,
+                Err(Response::Error {
+                    code: "stdin_read_failed",
+                    ..
+                })
+            );
+            if let Ok(Request::Cancel { id }) = incoming {
+                cancel.store(id, Ordering::SeqCst);
                 continue;
             }
-        };
+            if send.send(incoming).is_err() || stop {
+                break;
+            }
+        }
+    });
+    receive
+}
 
-        let should_shutdown = matches!(request, Request::Shutdown { .. });
-        let response = handle_request(request, &mut cache);
-        if write_response(&mut stdout, &response).is_err() || should_shutdown {
+/// Answers each request in order. A transcription is stopped by a cancel for its
+/// id, including one that arrived before it started.
+fn serve(
+    requests: mpsc::Receiver<Incoming>,
+    cancel: &Arc<AtomicU64>,
+    output: &mut impl Write,
+    mut handle: impl FnMut(Request, Cancelled) -> Response<'static>,
+) {
+    for incoming in requests {
+        let (response, stop) = match incoming {
+            Err(error) => {
+                let stop = matches!(
+                    error,
+                    Response::Error {
+                        code: "stdin_read_failed",
+                        ..
+                    }
+                );
+                (error, stop)
+            }
+            Ok(request) => {
+                let should_shutdown = matches!(request, Request::Shutdown { .. });
+                let response = match request {
+                    Request::Transcribe { id, .. } if cancel.load(Ordering::SeqCst) == id => {
+                        cancelled_response(id)
+                    }
+                    request => {
+                        let id = request.id();
+                        let cancel = cancel.clone();
+                        handle(
+                            request,
+                            Cancelled(Arc::new(move || cancel.load(Ordering::SeqCst) == id)),
+                        )
+                    }
+                };
+                (response, should_shutdown)
+            }
+        };
+        if write_response(output, &response).is_err() || stop {
             break;
         }
     }
 }
 
-fn handle_request<'a>(request: Request, cache: &'a mut Option<CachedContext>) -> Response<'a> {
+/// True once a cancel names the running request.
+#[derive(Clone)]
+struct Cancelled(Arc<dyn Fn() -> bool + Send + Sync>);
+
+impl Cancelled {
+    fn get(&self) -> bool {
+        (self.0)()
+    }
+}
+
+fn cancelled_response(id: u64) -> Response<'static> {
+    Response::Error {
+        id,
+        ok: false,
+        code: "cancelled",
+        message: "transcription cancelled".to_string(),
+    }
+}
+
+impl Request {
+    fn id(&self) -> u64 {
+        match self {
+            Self::Health { id }
+            | Self::Probe { id, .. }
+            | Self::Transcribe { id, .. }
+            | Self::Shutdown { id }
+            | Self::Cancel { id } => *id,
+        }
+    }
+}
+
+fn handle_request(
+    request: Request,
+    cache: &mut Option<CachedContext>,
+    cancelled: Cancelled,
+) -> Response<'static> {
     match request {
         Request::Health { id } => Response::Health {
             id,
@@ -171,6 +269,9 @@ fn handle_request<'a>(request: Request, cache: &'a mut Option<CachedContext>) ->
             initial_prompt,
         } => {
             let started = Instant::now();
+            if cancelled.get() {
+                return cancelled_response(id);
+            }
             match ensure_context(cache, &model_path) {
                 Err(message) => Response::Error {
                     id,
@@ -178,12 +279,14 @@ fn handle_request<'a>(request: Request, cache: &'a mut Option<CachedContext>) ->
                     code: "context_failed",
                     message,
                 },
+                Ok(_) if cancelled.get() => cancelled_response(id),
                 Ok(ctx) => match transcribe_with_context(
                     ctx,
                     Path::new(&audio_path),
                     language.as_deref(),
                     translate,
                     initial_prompt.as_deref(),
+                    cancelled.clone(),
                 ) {
                     Ok(output) => Response::Transcription {
                         id,
@@ -195,6 +298,7 @@ fn handle_request<'a>(request: Request, cache: &'a mut Option<CachedContext>) ->
                         audio_duration_ms: output.audio_duration_ms,
                         processing_duration_ms: elapsed_millis_u64(started),
                     },
+                    Err(_) if cancelled.get() => cancelled_response(id),
                     Err(message) => Response::Error {
                         id,
                         ok: false,
@@ -209,6 +313,8 @@ fn handle_request<'a>(request: Request, cache: &'a mut Option<CachedContext>) ->
             ok: true,
             backend: "vulkan",
         },
+        // Cancels never reach here: the reader records them.
+        Request::Cancel { id } => cancelled_response(id),
     }
 }
 
@@ -253,8 +359,10 @@ fn ensure_preferred_vulkan_device_selected() {
 
     match select_preferred_vulkan_device() {
         Ok(Some((index, descriptor))) => {
-            // SAFETY: sidecar main() is a single-threaded stdin loop with no concurrent
-            // env readers; unsafe is required under edition 2024, harmless under 2021.
+            // SAFETY: the only other thread is the stdin reader, which reads lines and
+            // sends them on a channel and never reads or writes the environment;
+            // ggml starts no threads before this. unsafe is required under edition
+            // 2024, harmless under 2021.
             unsafe {
                 std::env::set_var("GGML_VK_VISIBLE_DEVICES", index.to_string());
             }
@@ -283,8 +391,8 @@ fn select_preferred_vulkan_device(
     use ash::vk;
     use vulkan_device_select::{VulkanDeviceDescriptor, VulkanDeviceType};
 
-    let entry =
-        unsafe { ash::Entry::load() }.map_err(|err| format!("failed to load Vulkan entry: {err}"))?;
+    let entry = unsafe { ash::Entry::load() }
+        .map_err(|err| format!("failed to load Vulkan entry: {err}"))?;
     let app_info = vk::ApplicationInfo::default().api_version(vk::make_api_version(0, 1, 0, 0));
     let create_info = vk::InstanceCreateInfo::default().application_info(&app_info);
     let instance = unsafe { entry.create_instance(&create_info, None) }
@@ -331,7 +439,9 @@ fn select_preferred_vulkan_device(
         let chosen = descriptors
             .into_iter()
             .find(|d| d.index == index)
-            .ok_or_else(|| "preferred Vulkan device index missing from descriptor list".to_string())?;
+            .ok_or_else(|| {
+                "preferred Vulkan device index missing from descriptor list".to_string()
+            })?;
         Ok(Some((index, chosen)))
     })();
 
@@ -377,6 +487,7 @@ fn transcribe_with_context(
     language: Option<&str>,
     translate: bool,
     initial_prompt: Option<&str>,
+    cancelled: Cancelled,
 ) -> Result<TranscriptionOutput, String> {
     let audio = load_audio_16khz_mono(audio_path)?;
     let audio_duration_ms = ((audio.len() as f32 / 16_000.0) * 1_000.0) as u64;
@@ -428,12 +539,10 @@ fn transcribe_with_context(
     let mut state = context
         .create_state()
         .map_err(|err| format!("failed to create Whisper state: {err}"))?;
-    state
-        .full(params, &audio)
+    full_with_cancel(&mut state, params, &audio, move || cancelled.get())
         .map_err(|err| format!("Whisper inference failed: {err}"))?;
 
-    let transcript_language =
-        resolve_transcript_language(language, translate, &state, threads);
+    let transcript_language = resolve_transcript_language(language, translate, &state, threads);
 
     let mut text = String::new();
     let mut segments = Vec::new();
@@ -542,9 +651,47 @@ fn elapsed_millis_u64(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
+unsafe extern "C" fn whisper_abort_callback<F: Fn() -> bool>(
+    user_data: *mut std::ffi::c_void,
+) -> bool {
+    // SAFETY: full_with_cancel passes a live F, not a boxed trait object's address.
+    let should_cancel = unsafe { &*user_data.cast::<F>() };
+    should_cancel()
+}
+
+/// The host app's pattern (src-tauri whisper/transcriber.rs): whisper-rs 0.16.0's
+/// safe helper casts its boxed closure to the wrong type.
+fn full_with_cancel<F: Fn() -> bool + 'static>(
+    state: &mut whisper_rs::WhisperState,
+    mut params: FullParams<'_, '_>,
+    audio: &[f32],
+    should_cancel: F,
+) -> Result<(), whisper_rs::WhisperError> {
+    // SAFETY: this concrete F stays alive and unmoved until synchronous full()
+    // returns. whisper.cpp polls on the calling thread and does not retain the
+    // callback beyond full().
+    unsafe {
+        params.set_abort_callback(Some(whisper_abort_callback::<F>));
+        params.set_abort_callback_user_data(std::ptr::from_ref(&should_cancel).cast_mut().cast());
+    }
+    state.full(params, audio)
+}
+
+fn write_response(output: &mut impl Write, response: &Response<'_>) -> io::Result<()> {
+    serde_json::to_writer(&mut *output, response)?;
+    output.write_all(b"\n")?;
+    output.flush()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{sanitize_initial_prompt, Request, Response, Segment};
+    use super::{
+        cancelled_response, read_requests, sanitize_initial_prompt, serve, Request, Response,
+        Segment, NO_CANCEL,
+    };
+    use std::sync::atomic::AtomicU64;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn timing_responses_serialize_as_json_numbers() {
@@ -616,15 +763,125 @@ mod tests {
         }
     }
 
+    /// A transcription that runs until cancelled, polling like whisper.cpp's
+    /// abort callback, so the test measures the protocol, not a model.
+    fn serve_fake(input: std::io::PipeReader) -> std::sync::mpsc::Receiver<(String, Instant)> {
+        let (lines, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            struct Lines(std::sync::mpsc::Sender<(String, Instant)>, Vec<u8>);
+            impl std::io::Write for Lines {
+                fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                    self.1.extend_from_slice(buf);
+                    while let Some(end) = self.1.iter().position(|&b| b == b'\n') {
+                        let line: Vec<u8> = self.1.drain(..=end).collect();
+                        let _ = self.0.send((
+                            String::from_utf8_lossy(&line).trim().to_string(),
+                            Instant::now(),
+                        ));
+                    }
+                    Ok(buf.len())
+                }
+                fn flush(&mut self) -> std::io::Result<()> {
+                    Ok(())
+                }
+            }
+            let cancel = Arc::new(AtomicU64::new(NO_CANCEL));
+            let requests = read_requests(std::io::BufReader::new(input), cancel.clone());
+            serve(
+                requests,
+                &cancel,
+                &mut Lines(lines, Vec::new()),
+                |request, cancelled| match request {
+                    Request::Transcribe { id, .. } => {
+                        let started = Instant::now();
+                        while !cancelled.get() {
+                            if started.elapsed() > Duration::from_secs(10) {
+                                return Response::Error {
+                                    id,
+                                    ok: false,
+                                    code: "transcription_failed",
+                                    message: "never cancelled".into(),
+                                };
+                            }
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        cancelled_response(id)
+                    }
+                    request => Response::Health {
+                        id: request.id(),
+                        ok: true,
+                        backend: "vulkan",
+                    },
+                },
+            );
+        });
+        received
+    }
+
+    fn send(writer: &mut std::io::PipeWriter, line: &str) -> Instant {
+        use std::io::Write;
+        writer.write_all(line.as_bytes()).unwrap();
+        writer.write_all(b"\n").unwrap();
+        writer.flush().unwrap();
+        Instant::now()
+    }
+
+    const TRANSCRIBE_7: &str = r#"{"type":"transcribe","id":7,"model_path":"m","audio_path":"a","language":null,"translate":false,"initial_prompt":null}"#;
+
+    /// Stated bound: a cancelled transcription answers within 100 ms of the cancel
+    /// line, from a fake that polls every millisecond. The native engine adds its
+    /// own polling interval on top (whisper.cpp checks between graph computes).
+    #[test]
+    fn cancel_stops_the_running_transcription_within_bound() {
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let responses = serve_fake(reader);
+        send(&mut writer, TRANSCRIBE_7);
+        std::thread::sleep(Duration::from_millis(50));
+        let cancelled_at = send(&mut writer, r#"{"type":"cancel","id":7}"#);
+        let (line, at) = responses.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            line,
+            r#"{"type":"error","id":7,"ok":false,"code":"cancelled","message":"transcription cancelled"}"#
+        );
+        let waited = at.duration_since(cancelled_at);
+        assert!(
+            waited < Duration::from_millis(100),
+            "stopped after {waited:?}"
+        );
+
+        // The process stays and serves the next request.
+        send(&mut writer, r#"{"type":"health","id":8}"#);
+        let (line, _) = responses.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(line.contains(r#""id":8"#), "{line}");
+    }
+
+    #[test]
+    fn cancel_for_another_id_does_not_stop_the_transcription() {
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let responses = serve_fake(reader);
+        send(&mut writer, TRANSCRIBE_7);
+        send(&mut writer, r#"{"type":"cancel","id":6}"#);
+        assert!(responses.recv_timeout(Duration::from_millis(200)).is_err());
+        send(&mut writer, r#"{"type":"cancel","id":7}"#);
+        let (line, _) = responses.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(line.contains(r#""code":"cancelled""#), "{line}");
+    }
+
+    #[test]
+    fn cancel_before_the_transcription_starts_answers_at_once() {
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let responses = serve_fake(reader);
+        send(&mut writer, r#"{"type":"cancel","id":7}"#);
+        std::thread::sleep(Duration::from_millis(20));
+        let sent = send(&mut writer, TRANSCRIBE_7);
+        let (line, at) = responses.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(line.contains(r#""code":"cancelled""#), "{line}");
+        assert!(at.duration_since(sent) < Duration::from_millis(100));
+    }
+
     #[test]
     fn sanitize_initial_prompt_strips_nul_bytes() {
         assert_eq!(sanitize_initial_prompt(Some("hello\0world")), "helloworld");
         assert_eq!(sanitize_initial_prompt(None), "");
     }
-}
-
-fn write_response(stdout: &mut io::Stdout, response: &Response<'_>) -> io::Result<()> {
-    serde_json::to_writer(&mut *stdout, response)?;
-    stdout.write_all(b"\n")?;
-    stdout.flush()
 }

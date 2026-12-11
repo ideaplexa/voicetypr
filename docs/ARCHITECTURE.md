@@ -99,7 +99,11 @@ Idle`; any → `Error`; `Error → Idle`. Transitions happen in
 
 Windows Parakeet uses `parakeet/onnx/` with the official Microsoft CPU
 `onnxruntime.dll` beside the executable, lazily loaded by verified absolute
-path after CPU admission; Macs do not use ORT. `audio/vad_shadow.rs` runs
+path after CPU admission; Macs do not use ORT. A Whisper run whose model is not
+already loaded unloads it only when Parakeet, the Whisper model (twice on
+Vulkan) and a 2 GiB margin exceed available memory (`parakeet/onnx/resident.rs`),
+then reloads it as an upload-window turn; a failed reload is not retried.
+Either side drops the other once the 2 GiB margin is no longer free. `audio/vad_shadow.rs` runs
 whisper.cpp Silero CPU VAD after finalization, measuring only: it never gates
 capture, recognition or delivery.
 
