@@ -166,7 +166,18 @@ impl CpuTake {
     }
 
     fn result(&mut self) -> Result<Output, Reason> {
-        self.pending.result.take().unwrap().blocking_recv().unwrap()
+        let mut result = self.pending.result.take().unwrap();
+        let started = Instant::now();
+        loop {
+            match result.try_recv() {
+                Ok(outcome) => return outcome,
+                Err(oneshot::error::TryRecvError::Empty) => {
+                    assert!(started.elapsed() < Duration::from_secs(300), "timed out");
+                    std::thread::sleep(TICK);
+                }
+                Err(oneshot::error::TryRecvError::Closed) => panic!("worker dropped its result"),
+            }
+        }
     }
 
     fn write_raw(&self, samples: &[i16]) {
@@ -644,6 +655,24 @@ fn eager_cancel_after_committed_window_delivers_nothing_on_cpu_fixture() {
         .result()
         .expect("the next take decodes on a fresh state");
     assert_eq!(output.samples, speech.len());
+    assert!(
+        !next.signals().stages.read().contains(&NOT_REACHED),
+        "a delivered take times every stage"
+    );
+
+    let short = &speech[..first_window()];
+    let mut changed = cpu_take(&model, dictation_take());
+    changed.feed(short);
+    changed.sink.finalize(0);
+    let mut other = short.to_vec();
+    other[0] ^= 1;
+    changed.write_raw(&other);
+    assert!(matches!(changed.result(), Err(Reason::Mismatch)));
+    let stages = changed.signals().stages.read();
+    assert!(
+        !stages[..3].contains(&NOT_REACHED) && stages[3..].iter().all(|&ms| ms == NOT_REACHED),
+        "a fallback take keeps the stages it reached and marks the rest unreached"
+    );
     let wav = read_pre_gain_pcm(next.raw.path()).unwrap();
     let context = model.eager_context();
     let mut batch = context.create_state().unwrap();
@@ -966,4 +995,180 @@ fn overlap_and_final_send_the_same_vocabulary() {
         serde_json::to_value(&speculative).unwrap(),
         serde_json::to_value(&stock).unwrap()
     );
+}
+
+#[test]
+#[ignore = "timing harness: Metal Turbo model and a list of public 16 kHz WAVs; run by hand under the GPU lock"]
+fn eager_tail_split_on_metal() {
+    let _guard = lifecycle();
+    let model = Arc::new(Transcriber::new(&model_path(), false).unwrap());
+    assert_eq!(model.backend(), "metal");
+    let list =
+        std::env::var("VOICETYPR_EAGER_SPLIT_LIST").expect("file with one WAV path per line");
+    let cuts: Vec<usize> = std::env::var("VOICETYPR_EAGER_SPLIT_SECONDS")
+        .unwrap_or_else(|_| "0".into())
+        .split(',')
+        .map(|s| s.trim().parse().unwrap())
+        .collect();
+    println!("split take_s early_windows total_ms tail_ms decode_ms wav_wait_ms read_ms hash_ms gain_ms turn_ms repair_ms");
+    for path in std::fs::read_to_string(list)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.is_empty())
+    {
+        let mut reader = hound::WavReader::open(path).unwrap();
+        assert_eq!(reader.spec().sample_rate, 16_000);
+        assert_eq!(reader.spec().channels, 1);
+        let all: Vec<i16> = reader.samples::<i16>().map(Result::unwrap).collect();
+        for &cut in &cuts {
+            let take = if cut == 0 {
+                &all[..]
+            } else {
+                &all[..(cut * 16_000).min(all.len())]
+            };
+            let generation = dictation_take();
+            let raw = tempfile::Builder::new().suffix(".wav").tempfile().unwrap();
+            let spec = hound::WavSpec {
+                channels: 1,
+                sample_rate: 16_000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            };
+            let mut writer = hound::WavWriter::create(raw.path(), spec).unwrap();
+            for &sample in take {
+                writer.write_sample(sample).unwrap();
+            }
+            writer.finalize().unwrap();
+            let worker = Worker {
+                mode: Mode::Eager,
+                cancellation: CancellationToken::new(),
+                generation,
+                raw: raw.path().to_owned(),
+                rate: 16_000,
+                language: if path.contains("/de-") { "de" } else { "en" },
+                prompt: String::new(),
+                model: Arc::downgrade(&model),
+                sidecar: None,
+                gpu: true,
+            };
+            let (mut sink, mut pending) = worker.start().unwrap();
+            let started = Instant::now();
+            for (i, chunk) in take.chunks(512).enumerate() {
+                let due = Duration::from_secs_f64(((i + 1) * 512) as f64 / 16_000.0);
+                if let Some(wait) = due.checked_sub(started.elapsed()) {
+                    std::thread::sleep(wait);
+                }
+                sink.send_frame(chunk);
+            }
+            let released = Instant::now();
+            sink.finalize(0);
+            pending.stop.wav_ready.store(true, Ordering::Release);
+            let out = pending
+                .result
+                .take()
+                .unwrap()
+                .blocking_recv()
+                .unwrap()
+                .unwrap();
+            let total = released.elapsed();
+            let stages = pending
+                .stop
+                .stages
+                .read()
+                .map(|ms| ms.to_string())
+                .join(" ");
+            println!(
+                "split {:.1} {} {} {} {stages}",
+                take.len() as f64 / 16_000.0,
+                pending.stop.admitted.load(Ordering::Relaxed),
+                total.as_millis(),
+                out.tail.as_millis(),
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires hash-checked public speech and a CPU Whisper model; runs in native CI"]
+fn eager_admits_only_past_window_and_lookahead_on_cpu_fixture() {
+    let _guard = lifecycle();
+    let model = cpu_model();
+    let speech = speech_i16(65);
+    let mut take = cpu_take(&model, dictation_take());
+    take.feed(&speech[..first_window() - 1]);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(
+        take.signals().admitted.load(Ordering::Acquire),
+        0,
+        "a full window plus lookahead is not enough to admit"
+    );
+    assert!(
+        matches!(
+            take.pending.result.as_mut().unwrap().try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ),
+        "the worker is still waiting for one more sample"
+    );
+    take.feed(&speech[first_window() - 1..first_window()]);
+    wait_for(|| take.signals().admitted.load(Ordering::Acquire) >= 1);
+    take.cancellation.cancel();
+    assert!(matches!(take.result(), Err(Reason::Cancelled)));
+}
+
+#[test]
+#[ignore = "requires hash-checked public speech and a CPU Whisper model; runs in native CI"]
+fn eager_and_preview_take_turns_on_the_model_on_cpu_fixture() {
+    let _guard = lifecycle();
+    let model = cpu_model();
+    let speech = speech_i16(65);
+    let mut take = cpu_take(&model, dictation_take());
+    let stop = take.pending.stop.clone();
+
+    let (entered, preview_entered) = mpsc::channel();
+    let (release, preview_release) = mpsc::channel::<()>();
+    let first = AtomicBool::new(true);
+    let preview_model = model.clone();
+    let preview = std::thread::spawn(move || {
+        preview_model.decode_window(&[0.0; 16_000], Some("en"), move || {
+            if first.swap(false, Ordering::AcqRel) {
+                entered.send(()).unwrap();
+                preview_release.recv().unwrap();
+            }
+            false
+        })
+    });
+    preview_entered
+        .recv_timeout(Duration::from_secs(60))
+        .unwrap();
+    take.feed(&speech[..first_window()]);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(
+        stop.admitted.load(Ordering::Acquire),
+        0,
+        "an in-flight preview holds the model, so no eager window starts"
+    );
+    release.send(()).unwrap();
+    assert!(preview.join().unwrap().is_ok());
+    wait_for(|| stop.admitted.load(Ordering::Acquire) >= 1);
+
+    let seen = Arc::new(AtomicU32::new(u32::MAX));
+    let (preview_seen, windows) = (seen.clone(), stop.clone());
+    let once = AtomicBool::new(true);
+    let preview_model = model.clone();
+    let preview = std::thread::spawn(move || {
+        preview_model.decode_window(&[0.0; 16_000], Some("en"), move || {
+            if once.swap(false, Ordering::AcqRel) {
+                preview_seen.store(windows.windows.load(Ordering::Acquire), Ordering::Release);
+            }
+            false
+        })
+    });
+    take.feed(&speech[first_window()..]);
+    assert!(preview.join().unwrap().is_ok());
+    assert!(
+        seen.load(Ordering::Acquire) >= 1,
+        "a preview enters only after the eager window in flight has finished"
+    );
+    take.cancellation.cancel();
+    assert!(matches!(take.result(), Err(Reason::Cancelled)));
 }

@@ -42,6 +42,8 @@ for test in \
   eager_cancel_after_committed_window_delivers_nothing_on_cpu_fixture \
   eager_tap_overflow_reports_tap_gap_on_cpu_fixture \
   eager_quit_closes_admission_and_delivers_nothing_on_cpu_fixture \
+  eager_admits_only_past_window_and_lookahead_on_cpu_fixture \
+  eager_and_preview_take_turns_on_the_model_on_cpu_fixture \
   overlap_discards_when_post_roll_holds_speech; do
   if ! result=$("$test_bin" "$test" --ignored --color never); then
     printf '%s\n' "$result" | tail -n 40 >&2

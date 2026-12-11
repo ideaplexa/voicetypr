@@ -121,6 +121,30 @@ struct Output {
     sidecar: Option<overlap::Transcript>,
 }
 
+const STAGES: [&str; 7] = [
+    "decode", "wav_wait", "read", "hash", "gain", "turn", "repair",
+];
+const NOT_REACHED: u32 = u32::MAX;
+
+struct Stages([AtomicU32; STAGES.len()]);
+
+impl Default for Stages {
+    fn default() -> Self {
+        Self(std::array::from_fn(|_| AtomicU32::new(NOT_REACHED)))
+    }
+}
+
+impl Stages {
+    fn set(&self, stage: usize, took: Duration) {
+        let ms = u32::try_from(took.as_millis()).unwrap_or(NOT_REACHED - 1);
+        self.0[stage].store(ms, Ordering::Relaxed);
+    }
+
+    fn read(&self) -> [u32; STAGES.len()] {
+        self.0.each_ref().map(|stage| stage.load(Ordering::Relaxed))
+    }
+}
+
 struct Pending {
     stop: Arc<Signals>,
     result: Option<oneshot::Receiver<Result<Output, Reason>>>,
@@ -137,6 +161,7 @@ pub(crate) struct Take {
     pending: Option<Pending>,
     released: Option<Instant>,
     tail: Duration,
+    stages: [u32; STAGES.len()],
     windows: u32,
     reason: Reason,
     attempted: bool,
@@ -152,6 +177,7 @@ impl Default for Take {
             pending: None,
             released: None,
             tail: Duration::ZERO,
+            stages: [NOT_REACHED; STAGES.len()],
             windows: 0,
             reason: Reason::NoModel,
             attempted: false,
@@ -175,6 +201,7 @@ struct Signals {
     delivered: AtomicUsize,
     release: OnceLock<usize>,
     prefix: OnceLock<overlap::Prefix>,
+    stages: Stages,
 }
 
 fn eligible(flag: bool, model: &str) -> bool {
@@ -578,22 +605,36 @@ impl Worker {
             return Err(Reason::Cancelled);
         }
         let tail = terminal.ok_or(Reason::Native)?;
+        signals.stages.set(0, tail.elapsed());
+        let mut mark = Instant::now();
+        let mut next = 1;
+        let mut lap = || {
+            signals
+                .stages
+                .set(next, std::mem::replace(&mut mark, Instant::now()).elapsed());
+            next += 1;
+        };
         while !signals.wav_ready.load(Ordering::Acquire) {
             if cancelled() {
                 return Err(Reason::Cancelled);
             }
             std::thread::sleep(TICK);
         }
+        lap();
         let mut wav = read_pre_gain_pcm(&self.raw).map_err(|_| Reason::Mismatch)?;
+        lap();
         if !pcm.matches(&wav) {
             return Err(Reason::Mismatch);
         }
+        lap();
         let gain = whisper_gain(&wav);
         for sample in &mut wav {
             *sample = (*sample * gain).clamp(-1.0, 1.0);
         }
+        lap();
         let _turn = engine_turn(&cancelled)?;
         let _model = model.eager_model.eager();
+        lap();
         native::repair(
             ctx,
             parameters,
@@ -604,6 +645,7 @@ impl Worker {
             self.gpu,
         )
         .map_err(|_| Reason::Native)?;
+        lap();
         if pieces.is_empty() || cancelled() {
             return Err(Reason::Native);
         }
@@ -950,10 +992,12 @@ pub(crate) async fn finish<R: Runtime>(
         }
     };
     let windows = pending.stop.windows.load(Ordering::Relaxed);
+    let stages = pending.stop.stages.read();
     drop(pending);
     with_record(generation, |r| {
         if let Some(t) = r.eager_final.as_mut() {
             t.windows = windows;
+            t.stages = stages;
             match &output {
                 Ok(o) => {
                     t.reason = Reason::None;
@@ -1019,10 +1063,24 @@ pub(crate) fn pasted(generation: u64) {
             t.tail.as_millis(),
             released.elapsed().as_millis(),
             t.reason as u8,
+            t.stages,
         ))
     })
     .flatten();
-    if let Some((route, windows, tail, paste, reason)) = metrics {
-        log::info!("eager_final route={route} windows_committed={windows} tail_ms={tail} release_to_paste_ms={paste} fallback_reason={reason}");
+    if let Some((route, windows, tail, paste, reason, stages)) = metrics {
+        let stages = stage_fields(stages);
+        log::info!("eager_final route={route} windows_committed={windows} tail_ms={tail} release_to_paste_ms={paste} fallback_reason={reason} {stages}");
     }
+}
+
+fn stage_fields(stages: [u32; STAGES.len()]) -> String {
+    STAGES
+        .iter()
+        .zip(stages)
+        .map(|(name, ms)| match ms {
+            NOT_REACHED => format!("{name}_ms=na"),
+            ms => format!("{name}_ms={ms}"),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
