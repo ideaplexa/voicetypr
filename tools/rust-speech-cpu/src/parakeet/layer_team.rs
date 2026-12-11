@@ -14,6 +14,11 @@ mod balanced;
 #[cfg(target_arch = "x86_64")]
 use balanced::{for_each_share, merge, with_tile, Extrema, PerTile, Shared};
 
+#[path = "layer_team/positions.rs"]
+mod positions;
+use positions::LayerPositions;
+pub(super) use positions::{PositionCache, Positions};
+
 const AFFINE_TILE: usize = matmul::affine::TILE_M;
 #[cfg(not(target_arch = "x86_64"))]
 const GEMM_TILE: usize = matmul::fast::TILE_M;
@@ -138,6 +143,16 @@ struct Team<'a> {
     fast: ops::fast::FastOps,
 }
 
+impl<'a> Team<'a> {
+    fn new(model: &'a Model, layer: usize) -> Result<Self, Error> {
+        Ok(Self {
+            model,
+            prefix: format!("encoder.layers.{layer}"),
+            fast: ops::fast::FastOps::new().ok_or(Error::UnsupportedBackend)?,
+        })
+    }
+}
+
 pub(super) fn layer(
     model: &Model,
     layer: usize,
@@ -147,6 +162,7 @@ pub(super) fn layer(
 ) -> Result<Vec<f32>, Error> {
     let mut x = Aligned::overwritten(input.data.len());
     x.as_mut().copy_from_slice(&input.data);
+    let positions = Positions::Table(positions);
     Ok(layer_in_place(model, layer, x, input.valid_frames, positions, cancelled)?.into_vec())
 }
 
@@ -156,7 +172,7 @@ pub(super) fn layer(
 pub(super) fn layers(
     model: &Model,
     input: &Encoded,
-    positions: &[f32],
+    positions: Positions<'_>,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<f32>, Error> {
     let mut x = Aligned::overwritten(input.data.len());
@@ -175,14 +191,11 @@ fn layer_in_place(
     layer: usize,
     mut x: Aligned,
     valid: usize,
-    positions: &[f32],
+    positions: Positions<'_>,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Aligned, Error> {
-    let team = Team {
-        model,
-        prefix: format!("encoder.layers.{layer}"),
-        fast: ops::fast::FastOps::new().ok_or(Error::UnsupportedBackend)?,
-    };
+    let team = Team::new(model, layer)?;
+    let positions = positions.layer(layer);
     team.ffn_residual("feed_forward1", "norm_feed_forward1", x.as_mut())?;
     #[cfg(target_arch = "x86_64")]
     if team.prefix != "encoder.layers.17" {
@@ -970,7 +983,7 @@ impl Team<'_> {
         &self,
         input: &[f32],
         valid: usize,
-        positions: &[f32],
+        positions: LayerPositions<'_>,
         cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<Aligned, Error> {
         let frames = input.len() / WIDTH;
@@ -983,9 +996,16 @@ impl Team<'_> {
         let q = project("self_attn.linear_q")?;
         let k = project("self_attn.linear_k")?;
         let v = project("self_attn.linear_v")?;
-        let p = self.project("self_attn.linear_pos", positions, None)?;
+        let projected;
+        let p = match positions {
+            LayerPositions::Projected(p) => p,
+            LayerPositions::Table(table) => {
+                projected = self.project("self_attn.linear_pos", table, None)?;
+                projected.as_slice()
+            }
+        };
         let (context, _) = self.attend(
-            [q.as_slice(), k.as_slice(), v.as_slice(), p.as_slice()],
+            [q.as_slice(), k.as_slice(), v.as_slice(), p],
             frames,
             valid,
             cancelled,
@@ -1222,28 +1242,46 @@ impl Team<'_> {
         Ok(())
     }
 
+    /// `linear_pos` of a position table, as this layer's attention projects it.
+    #[cfg(target_arch = "x86_64")]
+    fn project_positions(&self, table: &[f32], range: Extrema) -> Result<Aligned, Error> {
+        if self.prefix == "encoder.layers.17" {
+            return self.project("self_attn.linear_pos", table, None);
+        }
+        let wp = self.packed("self_attn.linear_pos")?;
+        let mut p = Aligned::overwritten(table.len() / wp.cols() * wp.rows());
+        self.project_shared(
+            table,
+            range,
+            &[(wp, Sink::Store(Shared::new(p.as_mut(), wp.rows())?))],
+        )?;
+        Ok(p)
+    }
+
     #[cfg(target_arch = "x86_64")]
     fn attention_residual(
         &self,
         x: &mut [f32],
         valid: usize,
-        positions: &[f32],
+        positions: LayerPositions<'_>,
         cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<(), Error> {
         let frames = x.len() / WIDTH;
-        let (normalized, range, position_range) =
-            self.norm_extrema("norm_self_att", x, Some(positions))?;
+        let table = match positions {
+            LayerPositions::Table(table) => Some(table),
+            LayerPositions::Projected(_) => None,
+        };
+        let (normalized, range, position_range) = self.norm_extrema("norm_self_att", x, table)?;
         let weight = |name| self.packed(&format!("self_attn.{name}"));
         let (wq, wk, wv) = (
             weight("linear_q")?,
             weight("linear_k")?,
             weight("linear_v")?,
         );
-        let (wp, wo) = (weight("linear_pos")?, weight("linear_out")?);
+        let wo = weight("linear_out")?;
         let mut q = Aligned::overwritten(frames * wq.rows());
         let mut k = Aligned::overwritten(frames * wk.rows());
         let mut v = Aligned::overwritten(frames * wv.rows());
-        let mut p = Aligned::overwritten(positions.len() / wp.cols() * wp.rows());
         self.project_shared(
             normalized.as_slice(),
             range,
@@ -1253,13 +1291,16 @@ impl Team<'_> {
                 (wv, Sink::Store(Shared::new(v.as_mut(), wv.rows())?)),
             ],
         )?;
-        self.project_shared(
-            positions,
-            position_range,
-            &[(wp, Sink::Store(Shared::new(p.as_mut(), wp.rows())?))],
-        )?;
+        let projected;
+        let p = match positions {
+            LayerPositions::Projected(p) => p,
+            LayerPositions::Table(table) => {
+                projected = self.project_positions(table, position_range)?;
+                projected.as_slice()
+            }
+        };
         let (context, range) = self.attend(
-            [q.as_slice(), k.as_slice(), v.as_slice(), p.as_slice()],
+            [q.as_slice(), k.as_slice(), v.as_slice(), p],
             frames,
             valid,
             cancelled,
@@ -1522,6 +1563,7 @@ mod exact_team_tests {
             max_samples: 0,
             pool: Pool::new(4).unwrap(),
             gate_memo: super::super::gate_memo::GateMemo::new(0),
+            positions: PositionCache::default(),
         };
         let project = |model: &Model, input: &[f32]| {
             let team = Team {
@@ -1703,6 +1745,7 @@ mod exact_team_tests {
             max_samples: 0,
             pool: Pool::new(4).unwrap(),
             gate_memo: super::super::gate_memo::GateMemo::new(0),
+            positions: PositionCache::default(),
         };
         for name in names {
             assert!(model.weights.f32(&format!("{name}.weight")).is_err());
@@ -1752,7 +1795,7 @@ mod exact_team_tests {
             let mut x = input.clone();
             team.ffn_residual("feed_forward1", "norm_feed_forward1", &mut x)
                 .unwrap();
-            team.attention_residual(&mut x, valid, &positions, &|| false)
+            team.attention_residual(&mut x, valid, LayerPositions::Table(&positions), &|| false)
                 .unwrap();
             let (_, _, y) = reference_conv(team.norm("norm_conv", &x).unwrap().as_slice());
             residual(&mut x, &y, 1.0).unwrap();
@@ -1761,8 +1804,15 @@ mod exact_team_tests {
             let reference_layer = team.norm("norm_out", &x).unwrap();
             let mut production = Aligned::overwritten(input.len());
             production.as_mut().copy_from_slice(&input);
-            let production =
-                layer_in_place(&model, 0, production, valid, &positions, &|| false).unwrap();
+            let production = layer_in_place(
+                &model,
+                0,
+                production,
+                valid,
+                Positions::Table(&positions),
+                &|| false,
+            )
+            .unwrap();
             assert_eq!(
                 bits(production.as_slice()),
                 bits(reference_layer.as_slice())
