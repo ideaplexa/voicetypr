@@ -787,10 +787,16 @@ fn affine_value(
 impl AffineActivations {
     fn append_sme_row(&self, row: usize, midpoint: u8, codes: &mut Vec<u8>, bias: &mut Vec<i32>) {
         let groups = self.k / 4;
-        for g in 0..groups {
-            codes.extend_from_slice(
-                &self.pairs[panel_pair(row, g, self.rows, groups)].to_le_bytes(),
-            );
+        let first = row / TILE_M * TILE_M;
+        let count = (self.rows - first).min(TILE_M);
+        let words = &self.pairs[first * groups + row - first..];
+        let start = codes.len();
+        codes.resize(start + self.k, 0);
+        for (dst, &word) in codes[start..]
+            .chunks_exact_mut(4)
+            .zip(words.iter().step_by(count))
+        {
+            dst.copy_from_slice(&word.to_le_bytes());
         }
         bias.push(-i32::from(midpoint) * self.sums[row]);
     }

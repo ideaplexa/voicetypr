@@ -366,6 +366,16 @@ impl Model {
                         255,
                         weight.uses_k4(),
                     )?;
+                    #[cfg(kleidiai_sme)]
+                    if weight.uses_sme() {
+                        matmul::affine::linear_affine_sme_chunks(
+                            &chunks,
+                            weight,
+                            bias,
+                            &mut output,
+                        )?;
+                        return Ok(output);
+                    }
                     chunks
                         .par_iter()
                         .zip_eq(output.par_chunks_mut(chunk_rows * output_width))
