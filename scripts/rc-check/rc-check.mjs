@@ -22,10 +22,10 @@
 //                      only for your own build under its own identifier
 //   --inject-stall-ms N  debug builds only: stall every take's engine stage (proves the bounds catch it)
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_ROWS, ROWS, installedLocalEngines, parseArgs, parseEngines, platformKey, record, soakGaps, summary } from "./lib.mjs";
+import { DEFAULT_ROWS, ROWS, feedSamples, faultChecks, fragmentChecks, hangChecks, lossChecks, installedLocalEngines, parseArgs, parseEngines, platformKey, record, soakGaps, summary } from "./lib.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -38,7 +38,7 @@ function fail(message) {
 let args;
 try {
   args = parseArgs(process.argv.slice(2), {
-    values: new Set(["bin", "clips", "rows", "engines", "bounds", "idle-minutes", "soak-minutes", "seed", "out", "inject-stall-ms"]),
+    values: new Set(["bin", "clips", "rows", "engines", "bounds", "idle-minutes", "soak-minutes", "seed", "out", "inject-stall-ms", "retry-wait-minutes"]),
     flags: new Set(["launch"]),
   });
 } catch (error) {
@@ -87,10 +87,12 @@ function seconds(ids) {
   return ids.reduce((sum, id) => sum + (pins.clips.find((c) => c.id === id)?.seconds ?? 0), 0);
 }
 
-function take(row, index, ids, engine, { cancelAfterMs } = {}) {
+function take(row, index, ids, engine, { cancelAfterMs, faults = [], persist = false, expect, checks, scripted = false } = {}) {
   const argv = ["dictate", "take", "--json", ...clipFiles(ids).flatMap((f) => ["--file", f])];
   if (engine) argv.push("--engine", engine.engine, "--model", engine.model);
   if (cancelAfterMs != null) argv.push("--cancel-after-ms", String(cancelAfterMs));
+  for (const fault of faults) argv.push("--fault", fault);
+  if (persist) argv.push("--persist");
   if (args["inject-stall-ms"]) argv.push("--inject-stall-ms", args["inject-stall-ms"]);
   const timeoutMs = Math.ceil((2 * seconds(ids) + 240) * 1000);
   let value = null;
@@ -105,18 +107,22 @@ function take(row, index, ids, engine, { cancelAfterMs } = {}) {
   const key = `${result.engine ?? engine?.engine ?? ""}:${result.model ?? engine?.model ?? ""}`;
   const cold = !warmed.has(key);
   if (result.ended === "text") warmed.add(key);
+  // A faulted take keeps part of the audio, and the test sidecar's text is not
+  // speech: neither gets a WER or latency bounds.
+  const faulted = faults.length > 0 || scripted;
   const line = record({
     cold,
     row,
     index,
     result,
-    reference: ids.map((id) => references[id] ?? "").join(" "),
-    expect: cancelAfterMs != null ? "cancelled" : "text",
-    rules,
+    reference: faulted ? "" : ids.map((id) => references[id] ?? "").join(" "),
+    expect: expect ?? (cancelAfterMs != null ? "cancelled" : "text"),
+    rules: faulted ? [] : rules,
     platform,
     requested: engine,
+    extra: checks ? checks(result) : [],
   });
-  if (result.ok === false && result.message) line.message = result.message;
+  if (faults.length > 0) line.faults = faults;
   records.push(line);
   emit(line);
   return line;
@@ -150,6 +156,129 @@ function engines() {
   return parseEngines(value);
 }
 
+function kept() {
+  const { value } = cli(["dictate", "kept", "--json"], 30_000);
+  return Array.isArray(value) ? value : null;
+}
+
+function check(row, index, name, fails) {
+  const line = { row, take: index, check: name, ok: fails.length === 0, fails };
+  records.push(line);
+  emit(line);
+}
+
+async function faultDisk(row, engine) {
+  const short = ["6930-75918-0002"];
+  const mid = ["6930-75918-0003"];
+  const long = [2, 4, 5, 4, 3, 4, 5, 4, 2, 4].map((n) => `6930-75918-000${n}`);
+  const lengths = new Map(pins.clips.map(({ id }) => [id, feedSamples(readFileSync(clipFiles([id])[0]))]));
+  const coverage = (ids) => {
+    const fedSamples = ids.reduce((n, id) => n + lengths.get(id), 0);
+    return { fedSamples, fedMs: fedSamples / 48 };
+  };
+  const losses = (ids) => (r) => [...faultChecks(r), ...lossChecks(r, coverage(ids))];
+  let i = 0;
+  const next = () => take(row, i++, short, engine, { checks: losses(short) });
+  const fragments = [];
+  const fragment = (fault, loss) => {
+    const before = kept();
+    let generation;
+    take(row, i++, long, engine, {
+      faults: [fault],
+      persist: true,
+      expect: "no_text",
+      checks: (r) => {
+        generation = r.take ?? null;
+        return [
+          ...faultChecks(r, { fileMs: 15_000 }),
+          ...lossChecks(r, { ...coverage(long), fragment: 720_000, loss }),
+        ];
+      },
+    });
+    const existing = new Set(before?.map((k) => k.id));
+    const added = before ? (kept() ?? []).filter((k) => !existing.has(k.id)) : [];
+    check(row, i - 1, "kept-incomplete", fragmentChecks(added, { fileMs: 15_000, generation }));
+    fragments.push({ id: added[0]?.id, generation });
+  };
+  take(row, i++, short, engine, { faults: ["capture-open"], expect: "no_text", checks: losses(short) });
+  next();
+  fragment("capture-write=15000", "note.disk_full");
+  next();
+  fragment("capture-io=15000", "note.write_failed");
+  next();
+  take(row, i++, mid, engine, { faults: ["capture-finalize"], expect: ["text", "no_text"], checks: losses(mid) });
+  next();
+  take(row, i++, short, engine, {
+    faults: ["history-write"],
+    persist: true,
+    checks: (r) => [
+      ...losses(short)(r),
+      ...["history_write_errors", "log_write_errors"].filter((key) => !r.stages?.[key]).map((rule) => ({ rule })),
+    ],
+  });
+  next();
+  await sleep(Number(args["retry-wait-minutes"] ?? 10.5) * 60_000);
+  const later = kept() ?? [];
+  for (const { id, generation } of fragments) {
+    const entries = later.filter((k) => id && k.id === id);
+    check(row, i, "kept-incomplete-later", fragmentChecks(entries, { fileMs: 15_000, generation }));
+  }
+  next();
+}
+
+/**
+ * The Parakeet sidecar stalling (MOI-1686), on the test sidecar
+ * (fake-parakeet.py, macOS): its first inference after a load, or after 20 s
+ * without one, waits 16 s. A take after 35 s idle and a 62 s take must not
+ * pay that wait after the stop; a sidecar that dies mid-final, a 16 s final,
+ * and a 16 s final cancelled while it waits (its answer then comes late) must
+ * each end in one outcome, and every next take must get its own text.
+ */
+async function faultHang(row, engine) {
+  const planPath = process.env.VOICETYPR_FAKE_PARAKEET_PLAN;
+  if (!planPath) fail("fault-hang runs on the test sidecar only (scripts/rc-check/ci.sh faults, macOS)");
+  const eventsPath = `${planPath}.events`;
+  writeFileSync(eventsPath, "");
+  const events = () => readFileSync(eventsPath, "utf8").trim().split("\n");
+  const base = { reload_ms: 16_000, drop_after_ms: 20_000 };
+  const plan = (extra = {}) => writeFileSync(planPath, JSON.stringify({ ...base, ...extra }));
+  const own = (r) => hangChecks(r);
+  const quick = (r) => hangChecks(r, { stopToTextMs: 4_000 });
+  let i = 0;
+  const witnessed = (...markers) => check(row, i - 1, markers[0],
+    markers.some((m) => events().includes(m)) ? [] : [{ rule: "fault-not-observed" }]);
+  plan();
+  take(row, i++, ["6930-75918-0002"], engine, { scripted: true, checks: own });
+  witnessed("cold-predict", "cold-warm");
+  writeFileSync(eventsPath, "");
+  await sleep(35_000);
+  take(row, i++, ["6930-75918-0003"], engine, { scripted: true, checks: quick });
+  witnessed("cold-warm");
+  plan({ block_mid: true });
+  take(row, i++, ["6930-75918-0001", "6930-75918-0003", "6930-75918-0004", "6930-75918-0005"], engine, { scripted: true, checks: quick });
+  witnessed("mid-warm");
+  plan({ kill_transcribe: true });
+  take(row, i++, ["6930-75918-0004"], engine, { scripted: true, expect: "no_text", checks: own });
+  witnessed("worker-exit");
+  plan();
+  take(row, i++, ["6930-75918-0009"], engine, { scripted: true, checks: own });
+  plan({ block_transcribe_ms: 16_000 });
+  take(row, i++, ["6930-75918-0005"], engine, { scripted: true, checks: own });
+  witnessed("final-block");
+  plan();
+  take(row, i++, ["6930-75918-0009"], engine, { scripted: true, checks: own });
+  plan({ late: true });
+  take(row, i++, ["6930-75918-0002"], engine, {
+    scripted: true,
+    cancelAfterMs: 9_030,
+    checks: own,
+  });
+  witnessed("late-started");
+  plan();
+  take(row, i++, ["6930-75918-0001"], engine, { scripted: true, checks: own });
+  witnessed("late-sent", "late-disconnected");
+}
+
 const launched = args.launch ? await launch() : null;
 try {
   const list = engines();
@@ -160,6 +289,8 @@ try {
     if (row === "back-to-back") ids.forEach((id, i) => take(row, i, [id], first));
     if (row === "cancel") take(row, 0, ids, first, { cancelAfterMs: 3000 });
     if (row === "long") take(row, 0, ids, first);
+    if (row === "fault-disk") await faultDisk(row, first);
+    if (row === "fault-hang") await faultHang(row, first);
     if (row === "idle") {
       take(row, 0, ids, first);
       await sleep(Number(args["idle-minutes"] ?? 10) * 60_000);

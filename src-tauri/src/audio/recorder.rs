@@ -728,7 +728,11 @@ impl AudioRecorder {
             if capture_interrupt.is_interrupted() {
                 return Ok("Recording interrupted".to_string());
             }
-            let writer = hound::WavWriter::create(&output_path, spec).map_err(|e| e.to_string())?;
+            let writer = super::capture_file::create(
+                &output_path,
+                spec,
+                crate::recording::headless::disk_faults(recording_generation, &spec),
+            )?;
 
             let (writer_tx, writer_rx) = mpsc::sync_channel::<WriterMsg>(WRITER_QUEUE_CAPACITY);
             // Bounded so returning a buffer is alloc-free (fixed ring buffer; no

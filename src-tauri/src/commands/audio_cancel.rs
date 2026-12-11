@@ -7,6 +7,30 @@ pub(super) async fn cancel<R: RecordingRuntime>(app: AppHandle<R>) -> Result<(),
     if pending_only {
         return Ok(());
     }
+    finish_cancel(app, cancel_generation).await
+}
+
+pub(crate) async fn cancel_file_take(app: AppHandle, generation: u64) -> bool {
+    let state = app.state::<AppState>();
+    let latched = state.pending_start.with_current(generation, || {
+        if matches!(
+            state.get_current_state(),
+            RecordingState::Idle | RecordingState::Error
+        ) || state.is_take_cancelled(generation)
+        {
+            return false;
+        }
+        state.cancel_capture(generation);
+        true
+    });
+    latched == Some(true) && finish_cancel(app, generation).await.is_ok()
+}
+
+async fn finish_cancel<R: RecordingRuntime>(
+    app: AppHandle<R>,
+    cancel_generation: u64,
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
     let Some(phase) = state.pending_start.with_current(cancel_generation, || {
         super::super::ai_lifecycle::cancel_take(cancel_generation);
         crate::recording::kept::cancel_generation(&app, cancel_generation);

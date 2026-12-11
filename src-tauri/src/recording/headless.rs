@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::audio::file_feed::FileFeed;
@@ -24,6 +24,30 @@ pub(crate) struct Spec {
     pub model: Option<String>,
     /// Debug builds only; see [`injected_stall`].
     pub stall_ms: Option<u64>,
+    /// Debug builds only: failures to simulate (fault rows).
+    pub faults: Faults,
+    /// History, saved and kept audio run for real (in a test profile).
+    pub persist: bool,
+}
+
+/// Failures a debug build simulates for one headless take, so the check runner
+/// can prove the stop path survives them. Release builds ignore them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Faults {
+    /// The capture file cannot be created: the disk is full.
+    pub capture_open: bool,
+    /// The disk fills after this much audio reached the capture file.
+    pub capture_write_after_ms: Option<u64>,
+    /// Writes fail with a plain I/O error (not a full disk) after this much
+    /// audio, and the file still finalizes.
+    pub capture_io_after_ms: Option<u64>,
+    /// The capture file cannot be finalized.
+    pub capture_finalize: bool,
+    /// The History write fails.
+    pub history_write: bool,
+    /// The engine fails, so the audio is kept for Retry.
+    pub engine_fail: bool,
 }
 
 /// What came back from one take. `text` is returned to the command line and
@@ -31,6 +55,7 @@ pub(crate) struct Spec {
 #[derive(Clone, Debug, Default, Serialize)]
 pub(crate) struct Report {
     pub text: Option<String>,
+    pub deliveries: u64,
     pub engine: Option<String>,
     pub model: Option<String>,
     /// Outcome kinds the take would have shown, in order (`refused.no_source`).
@@ -41,6 +66,7 @@ pub(crate) struct Report {
 }
 
 struct Take {
+    log_failures_at_start: u64,
     spec: Spec,
     bound: Arc<AtomicU64>,
     feed_taken: bool,
@@ -62,6 +88,8 @@ static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 /// cleanup) still treats it as headless. Generations only grow.
 static FINISHED: Mutex<VecDeque<u64>> = Mutex::new(VecDeque::new());
 const FINISHED_KEPT: usize = 256;
+static LOG_FAILURES: AtomicU64 = AtomicU64::new(0);
+pub(crate) const RC_PROFILE: &str = "com.ideaplexa.voicetypr.rccheck";
 /// No take was ever bound, so every check is one atomic load.
 static EVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -101,6 +129,7 @@ pub(crate) fn arm(spec: Spec) -> Option<Armed> {
     let (settled, receiver) = watch::channel(false);
     let bound = Arc::new(AtomicU64::new(0));
     *pending = Some(Take {
+        log_failures_at_start: LOG_FAILURES.load(Ordering::Relaxed),
         spec,
         bound: bound.clone(),
         feed_taken: false,
@@ -223,6 +252,81 @@ pub(crate) fn preview_event(
     .is_some()
 }
 
+/// The take's simulated failures; none in release builds.
+pub(crate) fn faults(generation: u64) -> Faults {
+    if !cfg!(debug_assertions) {
+        return Faults::default();
+    }
+    with(generation, |take| take.spec.faults).unwrap_or_default()
+}
+
+/// The capture file's disk faults, in bytes of this capture's format.
+pub(crate) fn disk_faults(
+    generation: u64,
+    spec: &hound::WavSpec,
+) -> crate::audio::capture_file::DiskFaults {
+    let faults = faults(generation);
+    let bytes_per_ms = u64::from(spec.sample_rate)
+        * u64::from(spec.channels)
+        * u64::from(spec.bits_per_sample / 8);
+    crate::audio::capture_file::DiskFaults {
+        open: faults.capture_open,
+        write_after_bytes: faults
+            .capture_write_after_ms
+            .or(faults.capture_io_after_ms)
+            .map(|ms| ms.saturating_mul(bytes_per_ms) / 1000),
+        io_error: faults.capture_write_after_ms.is_none() && faults.capture_io_after_ms.is_some(),
+        finalize: faults.capture_finalize,
+    }
+}
+
+struct FullLog;
+
+pub(crate) fn full_log() -> tauri_plugin_log::fern::Dispatch {
+    let writer: Box<dyn std::io::Write + Send> = Box::new(FullLog);
+    tauri_plugin_log::fern::Dispatch::new()
+        .format(|out, _, _| out.finish(format_args!("rc-check")))
+        .chain(writer)
+}
+
+impl std::io::Write for FullLog {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        LOG_FAILURES.fetch_add(1, Ordering::Relaxed);
+        Err(crate::audio::capture_file::disk_full())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// History, saved and kept audio run for real for this headless take (debug
+/// builds only, for the fault rows).
+pub(crate) fn persists(generation: u64) -> bool {
+    cfg!(debug_assertions) && with(generation, |take| take.spec.persist).unwrap_or(false)
+}
+
+pub(crate) fn file_audio(generation: u64, path: &std::path::Path) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let Some(feed) = with(generation, |take| take.spec.feed.clone()) else {
+        return;
+    };
+    if let Some((fed, written, matched)) = feed.coverage(path) {
+        with(generation, |take| {
+            let stages = &mut take.report.stages;
+            stages.insert("fed_samples", fed);
+            stages.insert("file_samples", written);
+            stages.insert("matched_samples", matched);
+            stages.insert(
+                "file_audio_ms",
+                written * 1000 / u64::from(crate::audio::file_feed::FEED_RATE),
+            );
+        });
+    }
+}
+
 /// Debug builds only: a stall the command line asked for, inside the engine
 /// stage, so the check runner can prove it catches one. Release builds ignore it.
 pub(crate) async fn injected_stall(generation: u64) {
@@ -234,7 +338,11 @@ pub(crate) async fn injected_stall(generation: u64) {
 
 /// The take's finished text, in place of a paste.
 pub(crate) fn deliver(generation: u64, text: &str) -> bool {
-    with(generation, |take| take.report.text = Some(text.to_owned())).is_some()
+    with(generation, |take| {
+        take.report.deliveries += 1;
+        take.report.text = Some(text.to_owned());
+    })
+    .is_some()
 }
 
 /// Record what the take would have shown, by kind only.
@@ -263,6 +371,10 @@ pub(crate) fn settled(generation: u64) {
 pub(crate) fn release(generation: u64) -> Option<(Report, bool)> {
     let mut takes = takes();
     let take = takes.get_mut(&generation)?;
+    let failures = LOG_FAILURES.load(Ordering::Relaxed) - take.log_failures_at_start;
+    if failures != 0 {
+        take.report.stages.insert("log_write_errors", failures);
+    }
     if !*take.settled.borrow() {
         take.orphaned = true;
         return Some((take.report.clone(), false));
@@ -298,7 +410,7 @@ fn remember(generation: u64) {
 
 /// `Refused(NoSource { .. })` -> `refused.no_source`: variant names only,
 /// never a field, so no message or path reaches the report.
-fn kind(outcome: &crate::outcome::Outcome) -> String {
+pub(crate) fn kind(outcome: &crate::outcome::Outcome) -> String {
     let debug = format!("{outcome:?}");
     let names = debug.split(['"', '\'']).next().unwrap_or_default();
     names
@@ -351,6 +463,8 @@ mod tests {
             engine: Some("whisper".into()),
             model: None,
             stall_ms: None,
+            faults: Faults::default(),
+            persist: false,
         })
         .unwrap();
         assert!(arm(Spec {
@@ -358,6 +472,8 @@ mod tests {
             engine: None,
             model: None,
             stall_ms: None,
+            faults: Faults::default(),
+            persist: false,
         })
         .is_none());
         let generation = u64::MAX - 7;
@@ -393,6 +509,8 @@ mod tests {
             engine: None,
             model: None,
             stall_ms: None,
+            faults: Faults::default(),
+            persist: false,
         })
         .unwrap();
         let generation = u64::MAX - 11;

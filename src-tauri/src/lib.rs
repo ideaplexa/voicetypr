@@ -368,8 +368,18 @@ fn log_filter_predicate(metadata: &log::Metadata) -> bool {
 }
 
 // Setup logging with daily rotation
-fn setup_logging() -> tauri_plugin_log::Builder {
+fn setup_logging(identifier: &str) -> tauri_plugin_log::Builder {
     let today = Local::now().format("%Y-%m-%d").to_string();
+    let file_target = if cfg!(debug_assertions)
+        && identifier == recording::headless::RC_PROFILE
+        && std::env::var("VOICETYPR_RC_FAIL_LOG").as_deref() == Ok("1")
+    {
+        TargetKind::Dispatch(recording::headless::full_log())
+    } else {
+        TargetKind::LogDir {
+            file_name: Some(format!("voicetypr-{}", today)),
+        }
+    };
 
     // Release builds keep stdout + the FILE sink at Info (no DEBUG firehose
     // on disk) while the global level stays Debug: the in-memory ring target
@@ -398,11 +408,9 @@ fn setup_logging() -> tauri_plugin_log::Builder {
             Target::new(TargetKind::Stdout)
                 .filter(log_filter_predicate)
                 .filter(move |m| m.level() <= file_sink_max),
-            Target::new(TargetKind::LogDir {
-                file_name: Some(format!("voicetypr-{}", today)),
-            })
-            .filter(log_filter_predicate)
-            .filter(move |m| m.level() <= file_sink_max),
+            Target::new(file_target)
+                .filter(log_filter_predicate)
+                .filter(move |m| m.level() <= file_sink_max),
             Target::new(TargetKind::Dispatch(crate::utils::ring_log::ring_dispatch()))
                 .filter(log_filter_predicate),
         ])
@@ -586,7 +594,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_os::init())
-        .plugin(setup_logging().build())
+        .plugin(setup_logging(&app_context.config().identifier).build())
         // Replaced tauri-plugin-cache with simple_store-backed cache
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_store::Builder::new().build())

@@ -130,6 +130,14 @@ jobs:
         timeout-minutes: 30
         run: bash scripts/rc-check/ci.sh
 
+      # Fault rows (MOI-1745): a full disk at open, 15 s into a 115 s take, at
+      # finalize and at the History write with logs failing too. Fails on more
+      # than one terminal outcome, the wrong audio kept, a next take without
+      # text, or a kept take that cannot be retried after ten minutes.
+      - name: RC fault rows, headless
+        timeout-minutes: 45
+        run: bash scripts/rc-check/ci.sh faults
+
       - name: Clippy
         run: cd src-tauri && cargo clippy --workspace --all-targets -- -D warnings
 
@@ -268,6 +276,11 @@ jobs:
         timeout-minutes: 30
         shell: bash
         run: bash scripts/rc-check/ci.sh
+
+      - name: RC fault rows, headless
+        timeout-minutes: 45
+        shell: bash
+        run: bash scripts/rc-check/ci.sh faults
 
       - name: Check compact decoder tokens against pinned ORT
         shell: pwsh
