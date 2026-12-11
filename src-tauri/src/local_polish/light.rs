@@ -7,16 +7,28 @@ use crate::ai::output_guard::OutputGuardReason;
 use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
 
+#[cfg(target_os = "macos")]
+mod coreml;
+#[cfg(target_os = "macos")]
+use coreml as engine;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 mod model;
 #[cfg(test)]
 mod tests;
 pub(crate) mod text;
+#[cfg(any(
+    target_os = "macos",
+    all(target_os = "windows", target_arch = "x86_64")
+))]
+mod tokens;
 
 pub(crate) const MODEL: &str = "mmbert-small-tagger-f21df249";
 
 #[cfg_attr(
-    not(all(target_os = "windows", target_arch = "x86_64")),
+    not(any(
+        target_os = "macos",
+        all(target_os = "windows", target_arch = "x86_64")
+    )),
     allow(dead_code)
 )]
 mod artifact {
@@ -25,15 +37,58 @@ mod artifact {
     use std::sync::LazyLock;
 
     pub(super) const DIRECTORY: &str = "local-light";
-    pub(super) const WEIGHTS: &str = "tagger.onnx";
     pub(super) const TOKENIZER: &str = "tokenizer.json";
+
+    /// The ONNX export: int8 token embedding, fp16 other weights.
+    #[cfg(not(target_os = "macos"))]
+    pub(super) const WEIGHTS: &str = "tagger.onnx";
+    #[cfg(not(target_os = "macos"))]
     pub(super) const REVISION: &str = "206432a29f8d5d806e3bf8d59a9249632adb3ef4";
-    pub(super) const FILES: [ModelFile; 6] = [
+    #[cfg(not(target_os = "macos"))]
+    pub(super) const MODEL_FILES: [ModelFile; 1] = [ModelFile {
+        name: WEIGHTS,
+        size: 184_283_780,
+        sha256: "206432a29f8d5d806e3bf8d59a9249632adb3ef4f90e0df7ad1ce142c5d8e17e",
+    }];
+
+    /// The compiled Core ML model the sidecar loads: an ML Program, fp32
+    /// weights and compute, compiled by coremlcompiler so users never compile.
+    #[cfg(target_os = "macos")]
+    pub(super) const WEIGHTS: &str = "tagger.mlmodelc";
+    #[cfg(target_os = "macos")]
+    pub(super) const REVISION: &str = "38fcffc804d09a7d59837ee5f448800a921e8c90";
+    #[cfg(target_os = "macos")]
+    pub(super) const MODEL_FILES: [ModelFile; 5] = [
         ModelFile {
-            name: WEIGHTS,
-            size: 184_283_780,
-            sha256: "206432a29f8d5d806e3bf8d59a9249632adb3ef4f90e0df7ad1ce142c5d8e17e",
+            name: "tagger.mlmodelc/weights/weight.bin",
+            size: 562_016_192,
+            sha256: "38fcffc804d09a7d59837ee5f448800a921e8c9078172429ebde54c0ed0a0812",
         },
+        ModelFile {
+            name: "tagger.mlmodelc/model.mil",
+            size: 355_574,
+            sha256: "6a87fd4038623d4d4241a1ee5e0a2a13324cfa00783055a46f3251ee15f74855",
+        },
+        ModelFile {
+            name: "tagger.mlmodelc/coremldata.bin",
+            size: 467,
+            sha256: "6651550aac8401aafe731e31474361c11994ab5943bc25cc9a073334ba00fb1a",
+        },
+        ModelFile {
+            name: "tagger.mlmodelc/metadata.json",
+            size: 2_619,
+            sha256: "0629ae81db187087d4bd5d483127b98988cd1eb5b055a525a5dcdcd9f83aa1bd",
+        },
+        ModelFile {
+            name: "tagger.mlmodelc/analytics/coremldata.bin",
+            size: 243,
+            sha256: "8b4507a14e43499a6de31dd0e3e6f29aa1e0ee02792a2cc664f400c338d1cde8",
+        },
+    ];
+
+    /// Travel with every platform's weights; all but the tokenizer are in
+    /// models/local-light.
+    pub(super) const SHARED_FILES: [ModelFile; 5] = [
         ModelFile {
             name: TOKENIZER,
             size: 17_525_329,
@@ -46,8 +101,8 @@ mod artifact {
         },
         ModelFile {
             name: "MODIFIED-WEIGHTS.txt",
-            size: 1_223,
-            sha256: "5caad07184b3859bc0333cc7ba3b4dbc45d4d2532c89a3e1eb62690197879687",
+            size: 1_400,
+            sha256: "29c404f7e4f0393753858e6226bb38e6be8d78177774099088bdb4d97beed405",
         },
         ModelFile {
             name: "NOTICE",
@@ -60,6 +115,9 @@ mod artifact {
             sha256: "6107e406c32fc6d16c15ec8c443d26b11e7b24b0c4c217be2463ef5b5f10d140",
         },
     ];
+
+    static FILES: LazyLock<Vec<ModelFile>> =
+        LazyLock::new(|| [&MODEL_FILES[..], &SHARED_FILES[..]].concat());
     pub(super) const THRESHOLDS: &str = include_str!("../../models/local-light/thresholds.json");
     pub(super) const THRESHOLDS_SHA256: &str =
         "d3465b0f8661377f3a6eb376fac6fd9e43dc93212ba1fd157f8acef9653ede78";
@@ -100,6 +158,16 @@ pub(crate) struct Light {
 }
 
 impl Light {
+    /// The app's Light; on macOS it reaches the tagger through the app's sidecar.
+    pub(crate) fn for_app(app_local_data: &Path, app: &tauri::AppHandle) -> Self {
+        let light = Self::new(app_local_data);
+        #[cfg(target_os = "macos")]
+        light.engine.connect(app.clone());
+        #[cfg(not(target_os = "macos"))]
+        let _ = app;
+        light
+    }
+
     pub(crate) fn new(app_local_data: &Path) -> Self {
         Self {
             directory: crate::parakeet::download::model_directory(
@@ -140,7 +208,10 @@ impl Light {
     }
 }
 
-#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+#[cfg(not(any(
+    target_os = "macos",
+    all(target_os = "windows", target_arch = "x86_64")
+)))]
 mod engine {
     use super::Reason;
     use std::path::Path;

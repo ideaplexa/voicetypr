@@ -109,6 +109,13 @@ pub enum ParakeetCommand {
         model_version: Option<String>,
     },
     Shutdown {},
+    /// Local Light: per-token probabilities from the Core ML tagger at
+    /// `model_path`, loaded on first use and dropped after `idle_seconds`.
+    LightTag {
+        model_path: String,
+        input_ids: Vec<u32>,
+        idle_seconds: u64,
+    },
 }
 
 pub const SHORT_REQUEST_TIMEOUT_SECS: u64 = 30;
@@ -137,6 +144,7 @@ impl ParakeetCommand {
             Self::CancelStream { .. } => "cancel_stream",
             Self::DeleteModel { .. } => "delete_model",
             Self::Shutdown { .. } => "shutdown",
+            Self::LightTag { .. } => "light_tag",
         }
     }
 
@@ -161,7 +169,8 @@ impl ParakeetCommand {
             | Self::FinalizeStream { .. }
             | Self::CancelStream { .. }
             | Self::DeleteModel { .. }
-            | Self::UnloadModel { .. } => SHORT_REQUEST_TIMEOUT_SECS,
+            | Self::UnloadModel { .. }
+            | Self::LightTag { .. } => SHORT_REQUEST_TIMEOUT_SECS,
         }
     }
 }
@@ -328,6 +337,13 @@ pub enum ParakeetResponse {
     StreamFinal { text: String },
     #[serde(rename_all = "camelCase")]
     StreamCancelled {},
+    /// Row-major `[tokens, 7]` and `[tokens, 4]` little-endian f32, base64.
+    #[serde(rename_all = "snake_case")]
+    LightProbs {
+        tokens: usize,
+        punct_b64: String,
+        case_b64: String,
+    },
     #[serde(rename_all = "camelCase")]
     Diarization {
         #[serde(default)]

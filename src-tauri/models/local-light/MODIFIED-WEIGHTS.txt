@@ -1,10 +1,12 @@
 MODIFIED WEIGHTS - IDEAPLEXA LOCAL LIGHT TAGGER
 
-tagger.onnx is a modified derivative: the mmBERT-small encoder fine-tuned by
-IdeaPlexa with two token-classification heads (punctuation, letter case),
-exported to ONNX with the calibrated softmax of both heads in the graph, and
-stored with an int8 per-row token embedding and fp16 other weights (computed in
-fp32).
+tagger.onnx (Windows) and tagger.mlmodelc (macOS) are modified derivatives:
+the mmBERT-small encoder fine-tuned by IdeaPlexa with two token-classification
+heads (punctuation, letter case), with the calibrated softmax of both heads in
+the graph. tagger.onnx is the ONNX export, stored with an int8 per-row token
+embedding and fp16 other weights (computed in fp32). tagger.mlmodelc is a
+Core ML ML Program converted with coremltools 9.0, fp32 weights and compute,
+compiled with coremlcompiler.
 It is NOT the original, unmodified model. No upstream endorsement is implied.
 
 UPSTREAM AND LICENSE

@@ -963,7 +963,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if let Ok(labs) = local_polish::labs::Labs::new(&dir) {
                         app.manage(labs);
                     }
-                    app.manage(local_polish::light::Light::new(&dir));
+                    app.manage(local_polish::light::Light::for_app(&dir, app.handle()));
                 }
             }
             app.manage(crate::pill::hit_test::PointerState::default());

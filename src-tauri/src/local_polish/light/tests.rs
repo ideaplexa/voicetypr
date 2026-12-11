@@ -131,7 +131,7 @@ fn local_light_renders_as_the_frozen_tagger() {
 #[test]
 fn local_light_artifact_pins_its_licence_and_thresholds() {
     let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("models/local-light");
-    for file in &artifact::FILES[2..] {
+    for file in &artifact::SHARED_FILES[1..] {
         let bytes = std::fs::read(base.join(file.name)).unwrap();
         assert_eq!(bytes.len() as u64, file.size, "{}", file.name);
         assert_eq!(
@@ -147,7 +147,10 @@ fn local_light_artifact_pins_its_licence_and_thresholds() {
     );
     assert!(artifact::thresholds().is_some());
     assert!(
-        artifact::REVISION.len() == 40 && artifact::FILES[0].sha256.starts_with(artifact::REVISION)
+        artifact::REVISION.len() == 40
+            && artifact::MODEL_FILES[0]
+                .sha256
+                .starts_with(artifact::REVISION)
     );
 }
 
