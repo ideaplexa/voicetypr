@@ -116,13 +116,17 @@ pub(crate) fn run_take(
     }
     let audio = std::time::Duration::from_millis(samples.len() as u64 * 1000 / rate);
     let max_ms = super::take::MAX_TAKE.as_millis() as u64;
-    if args.tail_ms > max_ms || args.cancel_after_ms.is_some_and(|ms| ms > max_ms) {
+    if args.tail_ms > max_ms
+        || args.cancel_after_ms.is_some_and(|ms| ms > max_ms)
+        || args.inject_stall_ms.is_some_and(|ms| ms > max_ms)
+    {
         return fail(format!(
-            "--tail-ms and --cancel-after-ms are at most {max_ms}."
+            "--tail-ms, --cancel-after-ms and --inject-stall-ms are at most {max_ms}."
         ));
     }
+    // Playing the take, then settling it (the app allows its length again).
     let timeout = REPLY_TIMEOUT
-        + audio
+        + audio * 2
         + std::time::Duration::from_millis(args.tail_ms)
         + super::take::SETTLE_TIMEOUT
         + std::time::Duration::from_secs(20);
@@ -139,6 +143,8 @@ pub(crate) fn run_take(
                 println!("{result}");
             } else if let Some(text) = result["text"].as_str() {
                 println!("{text}");
+            } else if ok {
+                println!("Cancelled.");
             } else {
                 eprintln!("No text: {}", result["ended"].as_str().unwrap_or("failed"));
             }

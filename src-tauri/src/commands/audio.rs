@@ -7038,7 +7038,7 @@ pub(crate) async fn stop_take(
                             if recording_generation_is_stale(task_generation) { return; }
 
                         // Hide pill window (only if show_pill_indicator is false)
-                        if should_hide_pill(&app_for_hide).await && !crate::recording::kept::has_generation(task_generation) {
+                        if !crate::recording::headless::is(task_generation) && should_hide_pill(&app_for_hide).await && !crate::recording::kept::has_generation(task_generation) {
                             if let Err(e) =
                                 crate::commands::window::hide_pill_widget(app_for_hide.clone())
                                     .await
@@ -7322,6 +7322,7 @@ pub(crate) async fn stop_take(
                     // pill is proven non-activating. Never show it for feedback.
                     let mut pill_hidden = false;
                     if held.is_none()
+                        && !crate::recording::headless::is(task_generation)
                         && should_hide_pill(&app_for_process).await
                         && !(should_deliver && crate::commands::pill_feedback::keep_visible_for_terminal(&app_for_process))
                     {
@@ -7489,7 +7490,7 @@ pub(crate) async fn stop_take(
                     {
                         log::info!("Handling transcription cancellation");
                         // For cancellation, hide pill (only if show_pill_indicator is false) and go to Idle
-                        if should_hide_pill(&app_for_task).await {
+                        if !crate::recording::headless::is(task_generation) && should_hide_pill(&app_for_task).await {
                             if let Err(hide_err) =
                                 crate::commands::window::hide_pill_widget(app_for_task.clone())
                                     .await
@@ -7519,7 +7520,7 @@ pub(crate) async fn stop_take(
                             if recording_generation_is_stale(task_generation) { return; }
 
                             // Only hide if show_pill_indicator is false
-                            if should_hide_pill(&app_for_reset).await && !crate::recording::kept::has_generation(task_generation) {
+                            if !crate::recording::headless::is(task_generation) && should_hide_pill(&app_for_reset).await && !crate::recording::kept::has_generation(task_generation) {
                                 if let Err(e) =
                                     crate::commands::window::hide_pill_widget(app_for_reset.clone())
                                         .await
@@ -7577,7 +7578,7 @@ pub(crate) async fn stop_take(
                         tokio::spawn(async move {
                             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                             if recording_generation_is_stale(task_generation) { return; }
-                            if should_hide_pill(&app_for_reset).await && !crate::recording::kept::has_generation(task_generation) {
+                            if !crate::recording::headless::is(task_generation) && should_hide_pill(&app_for_reset).await && !crate::recording::kept::has_generation(task_generation) {
                                 if let Err(e) =
                                     crate::commands::window::hide_pill_widget(app_for_reset.clone())
                                         .await
@@ -7651,7 +7652,7 @@ pub(crate) async fn stop_take(
                             log::debug!(
                                 "Resetting from Error to Idle state after transcription failure"
                             );
-                            if should_hide_pill(&app_for_reset).await && !crate::recording::kept::has_generation(task_generation) {
+                            if !crate::recording::headless::is(task_generation) && should_hide_pill(&app_for_reset).await && !crate::recording::kept::has_generation(task_generation) {
                                 if let Err(e) =
                                     crate::commands::window::hide_pill_widget(app_for_reset.clone())
                                         .await

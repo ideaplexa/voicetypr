@@ -2,7 +2,8 @@
 //! running app's own start, stop and transcription path, headless (see
 //! `recording::headless`). The command line decodes the file and sends the
 //! samples on the reply connection, so the app never opens a path it was given.
-//! The app answers with one line: the take's text, engine and stage timings.
+//! The app answers "send" (or a refusal) before it reads any samples, then one
+//! line with the take's text, engine and stage timings.
 //! It logs the take id and outcome kind only.
 use super::{reply_line, Reply};
 use crate::audio::file_feed::{FileFeed, FEED_RATE};
@@ -18,7 +19,8 @@ use tokio::net::TcpStream;
 
 /// The longest take the app accepts.
 pub(crate) const MAX_TAKE: Duration = Duration::from_secs(15 * 60);
-/// After the stop, how long a take may take to settle before it is cancelled.
+/// After the stop, how long a take may take to settle before it is cancelled,
+/// on top of the take's own length.
 pub(crate) const SETTLE_TIMEOUT: Duration = Duration::from_secs(120);
 const RECEIVE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_HEADER_BYTES: u64 = 4096;
@@ -246,11 +248,12 @@ async fn run(
         )
         .await;
     }
+    let audio = Duration::from_millis(request.samples * 1000 / u64::from(FEED_RATE));
     let in_time = wait_settled(
         app,
         generation,
         &mut armed.settled,
-        stop_requested + SETTLE_TIMEOUT,
+        stop_requested + SETTLE_TIMEOUT + audio,
     )
     .await;
     if !in_time {
@@ -312,6 +315,9 @@ async fn wait_settled(
             && !crate::recording::queue::waits_for_older(generation)
             && crate::recording::queue::unfinished_takes(&state) == 0
         {
+            // Ended without a queue ticket (cancelled, or the start failed):
+            // nothing else will mark it settled.
+            crate::recording::headless::settled(generation);
             return true;
         }
         if Instant::now() >= deadline {
@@ -361,5 +367,29 @@ mod tests {
             ..Default::default()
         }
         .admissible());
+        let too_long = MAX_TAKE.as_millis() as u64 + 1;
+        for bad in [
+            TakeRequest {
+                tail_ms: too_long,
+                ..request_of(1)
+            },
+            TakeRequest {
+                cancel_after_ms: Some(u64::MAX),
+                ..request_of(1)
+            },
+            TakeRequest {
+                stall_ms: Some(too_long),
+                ..request_of(1)
+            },
+        ] {
+            assert!(!bad.admissible(), "{bad:?}");
+        }
+    }
+
+    fn request_of(samples: u64) -> TakeRequest {
+        TakeRequest {
+            samples,
+            ..Default::default()
+        }
     }
 }

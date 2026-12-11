@@ -91,7 +91,7 @@ recorder's callback in place of a device, and steps 2–7 run unchanged.
 focused-app capture, voice-command keys, delivery, History, saved and kept
 audio and analytics skip a marked take at their one owner, and its text and
 stage timings return to the CLI. The app's recording state is real during the
-take (tray, state events, a hotkey answers "already recording").
+take (tray, state events; the hotkey stops it like any recording).
 `scripts/rc-check/` runs the release rows on it.
 
 ## Engines and live preview

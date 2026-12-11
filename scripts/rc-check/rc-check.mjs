@@ -92,7 +92,7 @@ function take(row, index, ids, engine, { cancelAfterMs } = {}) {
   if (engine) argv.push("--engine", engine.engine, "--model", engine.model);
   if (cancelAfterMs != null) argv.push("--cancel-after-ms", String(cancelAfterMs));
   if (args["inject-stall-ms"]) argv.push("--inject-stall-ms", args["inject-stall-ms"]);
-  const timeoutMs = (seconds(ids) + 240) * 1000;
+  const timeoutMs = (2 * seconds(ids) + 240) * 1000;
   let value = null;
   // A take refused before it started (licence still loading after launch, the
   // previous take still finishing) is asked again, for up to a minute.

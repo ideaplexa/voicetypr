@@ -267,27 +267,33 @@ pub(crate) fn release(generation: u64) -> Option<(Report, bool)> {
         take.orphaned = true;
         return Some((take.report.clone(), false));
     }
+    remember(generation);
     let take = takes.remove(&generation)?;
     drop(takes);
-    retire(generation);
+    ACTIVE.fetch_sub(1, Ordering::AcqRel);
     Some((take.report, true))
 }
 
 /// Remove the take and return what it reported.
 pub(crate) fn finish(generation: u64) -> Option<Report> {
-    let take = takes().remove(&generation)?;
-    retire(generation);
+    let mut takes = takes();
+    if !takes.contains_key(&generation) {
+        return None;
+    }
+    remember(generation);
+    let take = takes.remove(&generation)?;
+    drop(takes);
+    ACTIVE.fetch_sub(1, Ordering::AcqRel);
     Some(take.report)
 }
 
-fn retire(generation: u64) {
+/// Kept finished before the take leaves `TAKES`, so [`is`] never sees a gap.
+fn remember(generation: u64) {
     let mut finished = FINISHED.lock().unwrap_or_else(|e| e.into_inner());
     if finished.len() == FINISHED_KEPT {
         finished.pop_front();
     }
     finished.push_back(generation);
-    drop(finished);
-    ACTIVE.fetch_sub(1, Ordering::AcqRel);
 }
 
 /// `Refused(NoSource { .. })` -> `refused.no_source`: variant names only,

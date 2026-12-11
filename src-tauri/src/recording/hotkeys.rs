@@ -126,20 +126,22 @@ fn start_while_finishing(
 ) -> Option<bool> {
     use crate::outcome::{Ignored, Outcome, Scope};
     use crate::recording::queue::Press;
+    // The user's own press: never captured by a headless take that is current.
+    let scope = if crate::recording::headless::is(generation) {
+        Scope::Session
+    } else {
+        Scope::take(generation)
+    };
     match crate::recording::queue::press_while_finishing(app_state) {
         Press::Start => Some(false),
         Press::StartWhenMicFree => Some(true),
         Press::Full(unfinished) => {
             let refused = crate::recording::queue::refusal(app_state.take_limit, unfinished);
-            crate::outcome::present(app, Scope::take(generation), Outcome::Ignored(refused));
+            crate::outcome::present(app, scope, Outcome::Ignored(refused));
             None
         }
         Press::StillFinishing => {
-            crate::outcome::present(
-                app,
-                Scope::take(generation),
-                Outcome::Ignored(Ignored::StillFinishing),
-            );
+            crate::outcome::present(app, scope, Outcome::Ignored(Ignored::StillFinishing));
             None
         }
     }
