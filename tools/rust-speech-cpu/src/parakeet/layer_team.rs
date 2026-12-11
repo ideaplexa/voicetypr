@@ -152,35 +152,63 @@ pub(super) fn layer(
     positions: &[f32],
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<f32>, Error> {
+    let mut x = Aligned::overwritten(input.data.len());
+    x.as_mut().copy_from_slice(&input.data);
+    Ok(layer_in_place(model, layer, x, input.valid_frames, positions, cancelled)?.into_vec())
+}
+
+/// All encoder layers in order. The hidden state stays in a recycled aligned
+/// buffer from one layer to the next instead of being copied out to a `Vec`
+/// and back in for every layer.
+pub(super) fn layers(
+    model: &Model,
+    input: &Encoded,
+    positions: &[f32],
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Vec<f32>, Error> {
+    let mut x = Aligned::overwritten(input.data.len());
+    x.as_mut().copy_from_slice(&input.data);
+    for layer in 0..24 {
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        x = layer_in_place(model, layer, x, input.valid_frames, positions, cancelled)?;
+    }
+    Ok(x.into_vec())
+}
+
+fn layer_in_place(
+    model: &Model,
+    layer: usize,
+    mut x: Aligned,
+    valid: usize,
+    positions: &[f32],
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Aligned, Error> {
     let team = Team {
         model,
         prefix: format!("encoder.layers.{layer}"),
         fast: ops::fast::FastOps::new().ok_or(Error::UnsupportedBackend)?,
     };
-    let mut x = Aligned::overwritten(input.data.len());
-    x.as_mut().copy_from_slice(&input.data);
     team.ffn_residual("feed_forward1", "norm_feed_forward1", x.as_mut())?;
     #[cfg(target_arch = "x86_64")]
     if team.prefix != "encoder.layers.17" {
-        team.attention_residual(x.as_mut(), input.valid_frames, positions, cancelled)?;
-        team.conv_residual(x.as_mut(), input.valid_frames)?;
+        team.attention_residual(x.as_mut(), valid, positions, cancelled)?;
+        team.conv_residual(x.as_mut(), valid)?;
         team.ffn_residual("feed_forward2", "norm_feed_forward2", x.as_mut())?;
-        return Ok(team.norm("norm_out", x.as_slice())?.into_vec());
+        return team.norm("norm_out", x.as_slice());
     }
     let y = team.attention(
         &team.norm("norm_self_att", x.as_slice())?,
-        input.valid_frames,
+        valid,
         positions,
         cancelled,
     )?;
     residual(x.as_mut(), y.as_slice(), 1.0)?;
-    let y = team.conv(
-        team.norm("norm_conv", x.as_slice())?.as_slice(),
-        input.valid_frames,
-    )?;
+    let y = team.conv(team.norm("norm_conv", x.as_slice())?.as_slice(), valid)?;
     residual(x.as_mut(), y.as_slice(), 1.0)?;
     team.ffn_residual("feed_forward2", "norm_feed_forward2", x.as_mut())?;
-    Ok(team.norm("norm_out", x.as_slice())?.into_vec())
+    team.norm("norm_out", x.as_slice())
 }
 
 /// Output columns per task for f32 GEMMs that stream large weight panels: two
@@ -325,22 +353,11 @@ pub(super) fn strided_conv2d(
                 trace::task(|| {
                     let first = index * rows;
                     let last = first + dst.len() / output_row;
-                    let start = (2 * first).saturating_sub(1);
-                    let end = if last == output.time {
-                        shape.time
-                    } else {
-                        2 * last
-                    };
+                    let (start, end, local) =
+                        strided_window(first..last, output.time, shape.time, config);
                     let part = ops::Shape2d {
                         time: end - start,
                         ..shape
-                    };
-                    let local = ops::Conv2d {
-                        padding: [
-                            [usize::from(first == 0), usize::from(last == output.time)],
-                            config.padding[1],
-                        ],
-                        ..config
                     };
                     let input = &x[start * input_row..end * input_row];
                     if depthwise {
@@ -352,6 +369,197 @@ pub(super) fn strided_conv2d(
             })
     })?;
     Ok(result)
+}
+
+/// Input rows `start..end` and the padding that make a 3x3 stride-2
+/// convolution produce exactly output rows `rows` of `output_time`.
+fn strided_window(
+    rows: std::ops::Range<usize>,
+    output_time: usize,
+    input_time: usize,
+    config: ops::Conv2d,
+) -> (usize, usize, ops::Conv2d) {
+    let start = (2 * rows.start).saturating_sub(1);
+    let end = if rows.end == output_time {
+        input_time
+    } else {
+        2 * rows.end
+    };
+    let local = ops::Conv2d {
+        padding: [
+            [
+                usize::from(rows.start == 0),
+                usize::from(rows.end == output_time),
+            ],
+            config.padding[1],
+        ],
+        ..config
+    };
+    (start, end, local)
+}
+
+/// Frontend weights in graph order: the strided convolution, the two
+/// depthwise convolutions and the two pointwise convolutions.
+pub(super) struct Frontend<'a> {
+    pub(super) conv: (&'a [f32], &'a [f32]),
+    pub(super) depthwise: [(&'a [f32], &'a [f32]); 2],
+    pub(super) pointwise: [(&'a matmul::F32Weights, &'a [f32]); 2],
+}
+
+const FRONTEND_TILE: usize = 4;
+const STRIDED: ops::Conv2d = ops::Conv2d {
+    kernel: [3, 3],
+    stride: [2, 2],
+    padding: [[1, 1], [1, 1]],
+};
+
+enum Stop {
+    NonFinite,
+    Failed(Error),
+}
+
+impl From<ops::Error> for Stop {
+    fn from(error: ops::Error) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
+impl From<matmul::Error> for Stop {
+    fn from(error: matmul::Error) -> Self {
+        match error {
+            matmul::Error::NonFinite => Self::NonFinite,
+            error => Self::Failed(error.into()),
+        }
+    }
+}
+
+/// The whole subsampling stack, tiled by output frame: each task runs every
+/// stage on its own frames plus the halo rows the strided stages need, so
+/// intermediates stay in cache and there is one join. Every value is computed
+/// by the same kernel and order as the stage-by-stage path. `None` means a
+/// pointwise input was not finite; the caller then takes the stage-by-stage
+/// path, which owns that fallback.
+pub(super) fn frontend(
+    features: &[f32],
+    frames: usize,
+    weights: &Frontend,
+) -> Result<Option<(Vec<f32>, usize)>, Error> {
+    let s0 = ops::Shape2d {
+        time: frames,
+        frequency: 128,
+        channels: 1,
+    };
+    let s1 = STRIDED.output_shape(s0, 256)?;
+    let s2 = STRIDED.output_shape(s1, 256)?;
+    let s3 = STRIDED.output_shape(s2, 256)?;
+    if features.len() != s0.elements()? || s3.frequency * 256 != 4096 {
+        return Err(Error::Shape);
+    }
+    for (weight, _) in weights.pointwise {
+        matmul::fast::prepare(weight, 256, 256)?;
+    }
+    let mut flattened = ops::zeros(s3.elements()?)?;
+    let tile = s3
+        .time
+        .div_ceil(rayon::current_num_threads())
+        .clamp(1, FRONTEND_TILE);
+    let result = trace::region(Site::Frontend, || {
+        flattened
+            .par_chunks_mut(tile * 4096)
+            .enumerate()
+            .try_for_each(|(index, dst)| {
+                trace::task(|| {
+                    let first = index * tile;
+                    frontend_tile(
+                        features,
+                        [s0, s1, s2, s3],
+                        first..first + dst.len() / 4096,
+                        weights,
+                        dst,
+                    )
+                })
+            })
+    });
+    match result {
+        Ok(()) => Ok(Some((flattened, s3.time))),
+        Err(Stop::NonFinite) => Ok(None),
+        Err(Stop::Failed(error)) => Err(error),
+    }
+}
+
+fn frontend_tile(
+    features: &[f32],
+    shapes: [ops::Shape2d; 4],
+    rows: std::ops::Range<usize>,
+    weights: &Frontend,
+    dst: &mut [f32],
+) -> Result<(), Stop> {
+    let [s0, s1, s2, s3] = shapes;
+    let (a2, b2, local3) = strided_window(rows.clone(), s3.time, s2.time, STRIDED);
+    let (a1, b1, local2) = strided_window(a2..b2, s2.time, s1.time, STRIDED);
+    let (a0, b0, local1) = strided_window(a1..b1, s1.time, s0.time, STRIDED);
+    let part = |shape: ops::Shape2d, time: usize| ops::Shape2d { time, ..shape };
+
+    let mut y1 = ops::zeros((b1 - a1) * s1.frequency * 256)?;
+    let (w, b) = weights.conv;
+    ops::conv2d_subsample_into(
+        &features[a0 * 128..b0 * 128],
+        part(s0, b0 - a0),
+        w,
+        b,
+        local1,
+        &mut y1,
+    )?;
+    relu(&mut y1);
+
+    let mut y2 = ops::zeros((b2 - a2) * s2.frequency * 256)?;
+    let (w, b) = weights.depthwise[0];
+    ops::depthwise_conv2d_into(&y1, part(s1, b1 - a1), w, b, local2, &mut y2)?;
+    drop(y1);
+    let mut y3 = ops::zeros(y2.len())?;
+    let (w, b) = weights.pointwise[0];
+    let m = y2.len() / 256;
+    matmul::fast::linear(&y2, m, w, 256, 256, Some(b), &mut y3, BACKEND)?;
+    relu(&mut y3);
+
+    let frames = rows.end - rows.start;
+    let (w, b) = weights.depthwise[1];
+    ops::depthwise_conv2d_into(
+        &y3,
+        part(s2, b2 - a2),
+        w,
+        b,
+        local3,
+        &mut y2[..frames * s3.frequency * 256],
+    )?;
+    let y4 = &y2[..frames * s3.frequency * 256];
+    let (w, b) = weights.pointwise[1];
+    matmul::fast::linear(
+        y4,
+        y4.len() / 256,
+        w,
+        256,
+        256,
+        Some(b),
+        &mut y3[..y4.len()],
+        BACKEND,
+    )?;
+    let y5 = &mut y3[..y4.len()];
+    relu(y5);
+    for (t, row) in dst.chunks_exact_mut(4096).enumerate() {
+        for c in 0..256 {
+            for f in 0..16 {
+                row[c * 16 + f] = y5[(t * 16 + f) * 256 + c];
+            }
+        }
+    }
+    Ok(())
+}
+
+fn relu(values: &mut [f32]) {
+    for value in values {
+        *value = value.max(0.0);
+    }
 }
 
 pub(super) fn position_encoding(frames: usize) -> Result<Vec<f32>, Error> {
@@ -1592,6 +1800,90 @@ mod exact_team_tests {
                 .unwrap();
             assert_eq!(bits(&actual), bits(&serial));
         }
+    }
+
+    #[test]
+    fn fused_frontend_matches_stagewise_bits() {
+        if !matmul::fast::available(matmul::Backend::Avx2) {
+            return;
+        }
+        let conv = (data(9 * 256, 21), data(256, 22));
+        let depthwise = [
+            (data(9 * 256, 23), data(256, 24)),
+            (data(9 * 256, 25), data(256, 26)),
+        ];
+        let pointwise = [
+            (
+                matmul::F32Weights::new(data(256 * 256, 27)).unwrap(),
+                data(256, 28),
+            ),
+            (
+                matmul::F32Weights::new(data(256 * 256, 29)).unwrap(),
+                data(256, 30),
+            ),
+        ];
+        let weights = Frontend {
+            conv: (&conv.0, &conv.1),
+            depthwise: [
+                (&depthwise[0].0, &depthwise[0].1),
+                (&depthwise[1].0, &depthwise[1].1),
+            ],
+            pointwise: [
+                (&pointwise[0].0, &pointwise[0].1),
+                (&pointwise[1].0, &pointwise[1].1),
+            ],
+        };
+        let config = STRIDED;
+        for frames in [
+            1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 33, 41, 49, 63, 65, 129, 200,
+        ] {
+            let features = data(frames * 128, frames as u32);
+            let mut shape = ops::Shape2d {
+                time: frames,
+                frequency: 128,
+                channels: 1,
+            };
+            let mut x = ops::conv2d(&features, shape, &conv.0, Some(&conv.1), 256, config).unwrap();
+            shape = config.output_shape(shape, 256).unwrap();
+            relu(&mut x);
+            for ((w, b), (p, pb)) in depthwise.iter().zip(&pointwise) {
+                x = ops::depthwise_conv2d(&x, shape, w, Some(b), config).unwrap();
+                shape = config.output_shape(shape, 256).unwrap();
+                let rows = x.len() / 256;
+                let mut y = vec![0.0; x.len()];
+                matmul::fast::linear(&x, rows, p, 256, 256, Some(pb), &mut y, BACKEND).unwrap();
+                relu(&mut y);
+                x = y;
+            }
+            let mut expected = vec![0.0; x.len()];
+            for t in 0..shape.time {
+                for c in 0..256 {
+                    for f in 0..16 {
+                        expected[t * 4096 + c * 16 + f] = x[(t * 16 + f) * 256 + c];
+                    }
+                }
+            }
+            for threads in [2, 3, 8] {
+                let pool = Pool::new(threads).unwrap();
+                let (fused, time) = pool
+                    .install(|| frontend(&features, frames, &weights))
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(time, shape.time, "frames {frames}");
+                assert_eq!(
+                    bits(&fused),
+                    bits(&expected),
+                    "frames {frames} threads {threads}"
+                );
+            }
+        }
+        let mut features = data(40 * 128, 5);
+        features[17] = f32::INFINITY;
+        let pool = Pool::new(2).unwrap();
+        assert!(pool
+            .install(|| frontend(&features, 40, &weights))
+            .unwrap()
+            .is_none());
     }
 
     #[test]
