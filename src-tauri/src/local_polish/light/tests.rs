@@ -1,0 +1,164 @@
+use super::text::{self, Thresholds, WordProbs};
+use super::{accept, artifact, Light, Reason};
+use sha2::{Digest, Sha256};
+
+const EVERYTHING: &str = r#"{"thresholds": {
+    "NONE_STRIP": {"*": 0.0}, "COMMA": {"*": 0.0}, "PERIOD": {"*": 0.0}, "QUESTION": {"*": 0.0},
+    "EXCLAMATION": {"*": 0.0}, "COLON_OR_SEMI": {"*": 0.0},
+    "LOWER": {"*": 0.0}, "TITLE": {"*": 0.0}, "UPPER": {"*": 0.0}}}"#;
+
+const SAMPLES: &[&str] = &[
+    "send the report to anna , then call back",
+    "\"quoted words\" (and brackets) end here",
+    "- a list item\n- another item\n\nnew paragraph after it",
+    "die straße ist lang und der fluss ist breit",
+    "version 2.1 ships on 3/4 at 10:30 for $40",
+    "ΣΟΦΟΣ λογος and İstanbul ǆungla ﬁne",
+    "well... so what?! the end",
+    ", leading mark then words",
+    "email me at a.b@example.com or visit example.com/path",
+    "tab\tseparated  double  spaced words",
+];
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    fn probs(&mut self) -> WordProbs {
+        WordProbs {
+            punct: std::array::from_fn(|_| self.next()),
+            case: std::array::from_fn(|_| self.next()),
+        }
+    }
+}
+
+fn light_output(formatted: &str, tagged: String) -> String {
+    accept(formatted, tagged).unwrap_or_else(|_| formatted.to_owned())
+}
+
+#[test]
+fn local_light_never_changes_a_word() {
+    let everything = Thresholds::parse(EVERYTHING).unwrap();
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    let mut rejected = 0;
+    for formatted in SAMPLES {
+        let words = text::split_words(formatted);
+        for _ in 0..200 {
+            let probs: Vec<_> = words.iter().map(|_| Some(rng.probs())).collect();
+            let tagged = text::render(formatted, &words, &probs, &everything, "de");
+            let tagged_words_kept = text::same_words(formatted, &tagged);
+            rejected += usize::from(!tagged_words_kept);
+            let output = light_output(formatted, tagged.clone());
+            assert!(text::same_words(formatted, &output), "{formatted:?}");
+            assert_eq!(output == tagged, tagged_words_kept, "{formatted:?}");
+        }
+    }
+    assert!(
+        rejected > 0,
+        "the samples must make the tagger change a word"
+    );
+
+    for (formatted, candidate) in [
+        ("send it to anna", "send it to Anna."),
+        ("so what", "So, what?"),
+        ("one two", "one: two"),
+    ] {
+        assert_eq!(light_output(formatted, candidate.into()), candidate);
+    }
+    for (formatted, candidate) in [
+        ("send it to anna", "send to anna"),
+        ("send it to anna", "send it to anna now"),
+        ("die straße", "die STRASSE"),
+        ("version 2.1", "version 2,1."),
+        ("version 2.1", "version 21"),
+        ("first line\nsecond line", "first line, second line"),
+        ("two  spaces", "twospaces"),
+    ] {
+        assert_eq!(
+            accept(formatted, candidate.into()),
+            Err(Reason::Guard(
+                crate::ai::output_guard::OutputGuardReason::ChangedContent
+            ))
+        );
+        assert_eq!(light_output(formatted, candidate.into()), formatted);
+    }
+}
+
+#[test]
+fn local_light_renders_as_the_frozen_tagger() {
+    let thresholds = artifact::thresholds().expect("frozen thresholds verify");
+    let probs = |punct: [f32; 7], case: [f32; 4]| Some(WordProbs { punct, case });
+    let keep = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let as_is = [1.0, 0.0, 0.0, 0.0];
+    let input = "ja \"gut\" , dann haus";
+    let words = text::split_words(input);
+    assert_eq!(words.len(), 4);
+    let tagged = |language: &str, period: f32, comma: f32| {
+        text::render(
+            input,
+            &words,
+            &[
+                probs([0.0, 0.0, comma, 0.0, 0.0, 0.0, 0.0], as_is),
+                probs([0.0, 0.0, 0.0, period, 0.0, 0.0, 0.0], as_is),
+                probs(keep, as_is),
+                probs(keep, [0.0, 0.0, 0.95, 0.0]),
+            ],
+            thresholds,
+            &text::group(Some(language)),
+        )
+    };
+    assert_eq!(tagged("de", 0.62, 0.97), "ja, \"gut\". dann Haus");
+    assert_eq!(
+        tagged("de-AT", 0.62 - 4e-7, 0.97 - 4e-7),
+        "ja, \"gut\". dann Haus"
+    );
+    assert_eq!(tagged("en", 0.62 - 1e-6, 0.96), "ja \"gut\" , dann haus");
+    assert_eq!(tagged("de_DE", 0.62, 0.97), "ja, \"gut\". dann Haus");
+}
+
+#[test]
+fn local_light_artifact_pins_its_licence_and_thresholds() {
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("models/local-light");
+    for file in &artifact::FILES[2..] {
+        let bytes = std::fs::read(base.join(file.name)).unwrap();
+        assert_eq!(bytes.len() as u64, file.size, "{}", file.name);
+        assert_eq!(
+            format!("{:x}", Sha256::digest(&bytes)),
+            file.sha256,
+            "{}",
+            file.name
+        );
+    }
+    assert_eq!(
+        format!("{:x}", Sha256::digest(artifact::THRESHOLDS)),
+        artifact::THRESHOLDS_SHA256
+    );
+    assert!(artifact::thresholds().is_some());
+    assert!(
+        artifact::REVISION.len() == 40 && artifact::FILES[0].sha256.starts_with(artifact::REVISION)
+    );
+}
+
+#[tokio::test]
+async fn local_light_without_its_model_keeps_formatted_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let light = Light::new(dir.path());
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let result = light.attempt("send it to anna", Some("en"), &cancel).await;
+    if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        assert_eq!(result, Err(Reason::Missing));
+    } else {
+        assert_eq!(result, Err(Reason::Unsupported));
+    }
+    cancel.cancel();
+    assert_eq!(
+        light.attempt("send it to anna", Some("en"), &cancel).await,
+        Err(Reason::Denied)
+    );
+}

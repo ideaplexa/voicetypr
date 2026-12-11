@@ -8,6 +8,7 @@ pub mod delivery;
 pub(crate) mod labs;
 #[cfg(test)]
 mod labs_tests;
+pub(crate) mod light;
 mod server;
 #[cfg(test)]
 mod tests;

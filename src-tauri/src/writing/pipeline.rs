@@ -453,6 +453,7 @@ struct SmartFormattingRequest<'a> {
     generation: u64,
     app: AppHandle,
     text: &'a str,
+    transcription: &'a TranscriptionResult,
     transcript_language: Option<String>,
     output_language: &'a mut String,
     translation_target: Option<&'a str>,
@@ -484,49 +485,63 @@ async fn run_smart_formatting(
     .await
 }
 
+/// Local Light: format.rs as with Polish off, then punctuation and case from
+/// the local tagger. Any failure or word change keeps format.rs's text.
 async fn run_local_polish(
     request: SmartFormattingRequest<'_>,
 ) -> Result<(String, u64, AiExecutionMetadata), crate::commands::ai::AiPolishAttemptError> {
-    use crate::local_polish::labs;
+    use crate::local_polish::{labs::Reason, light};
+    let started = Instant::now();
+    let language = request.transcript_language.as_deref();
+    let formatted = format_for_transcription(
+        request.text,
+        request.transcription,
+        language,
+        FormatStageSettings {
+            paragraphs: crate::commands::settings::read_transcript_paragraphs(&request.app),
+            remove_fillers: crate::commands::settings::read_transcript_remove_fillers(&request.app),
+        },
+        &protected_terms(request.settings, language),
+    )
+    .unwrap_or_else(|| request.text.to_owned());
+    if formatted != request.text {
+        request.applied_operations.push(AppliedWritingOperation {
+            kind: WritingOperationKind::FormatTranscript,
+            detail: "Formatted transcript".to_string(),
+        });
+    }
     let cancel = crate::commands::ai_lifecycle::polish_cancellation();
-    let attempt = if let Some(labs) = request.app.try_state::<labs::Labs>() {
-        labs.attempt(&request.app, request.text, &cancel).await
-    } else {
-        labs::complete_once(request.text, &cancel, |_, _| async {
-            Err(labs::Reason::Corrupt)
-        })
-        .await
+    let attempt = match request.app.try_state::<light::Light>() {
+        Some(light) => light.attempt(&formatted, language, &cancel).await,
+        None => Err(Reason::Unsupported),
     };
-    let provider_id = "local-polish".to_string();
-    let model_id = "lfm25-350m-r3-q8".to_string();
-    let added_ms = attempt.added_ms;
-    let enhanced = attempt
-        .report(|counter| log::info!("{counter}"))
-        .map_err(|reason| crate::commands::ai::AiPolishAttemptError {
-            error: match reason {
-                labs::Reason::Guard(reason) => AiProviderError::OutputGuard(reason),
-                labs::Reason::Timeout | labs::Reason::Warming => AiProviderError::Timeout,
-                labs::Reason::Denied => AiProviderError::Canceled,
-                labs::Reason::Unsupported => AiProviderError::UnsupportedProvider,
-                _ => AiProviderError::BadResponse,
-            },
-            provider_id: provider_id.clone(),
-            model_id: model_id.clone(),
-        })?;
-    if enhanced != request.text {
+    let added_ms = started.elapsed().as_millis() as u64;
+    let outcome = attempt
+        .as_ref()
+        .map_or_else(|reason| reason.code(), |_| "ok");
+    log::info!("route=local_light outcome={outcome} added_ms={added_ms}");
+    let execution = AiExecutionMetadata {
+        provider_id: "local-light".to_string(),
+        model_id: light::MODEL.to_string(),
+    };
+    let text = match attempt {
+        Ok(text) => text,
+        Err(Reason::Denied) => {
+            return Err(crate::commands::ai::AiPolishAttemptError {
+                error: AiProviderError::Canceled,
+                provider_id: execution.provider_id,
+                model_id: execution.model_id,
+            })
+        }
+        Err(_) => formatted.clone(),
+    };
+    if text != formatted {
         request.applied_operations.push(AppliedWritingOperation {
             kind: WritingOperationKind::AiCleanup,
             detail: String::new(),
         });
     }
-    Ok((
-        enhanced,
-        added_ms,
-        AiExecutionMetadata {
-            provider_id,
-            model_id,
-        },
-    ))
+    Ok((text, added_ms, execution))
 }
 
 async fn run_configured_polish(
@@ -928,6 +943,7 @@ async fn process_transcription_with_options(
             generation,
             app,
             text: &library_result.text,
+            transcription: &transcription,
             transcript_language: transcript_language.clone(),
             output_language: &mut output_language,
             translation_target: translation_intent.target(),

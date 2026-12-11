@@ -1,0 +1,21 @@
+MODIFIED WEIGHTS - IDEAPLEXA LOCAL LIGHT TAGGER
+
+tagger.onnx is a modified derivative: the mmBERT-small encoder fine-tuned by
+IdeaPlexa with two token-classification heads (punctuation, letter case),
+exported to ONNX (fp32) with the calibrated softmax of both heads in the graph.
+It is NOT the original, unmodified model. No upstream endorsement is implied.
+
+UPSTREAM AND LICENSE
+Model: jhu-clsp/mmBERT-small
+Upstream repository: https://huggingface.co/jhu-clsp/mmBERT-small
+Upstream snapshot: abc32620dd4f6ab06f5fbe905dc25f310618e09f
+Licensor: JHU-CLSP
+License: MIT, included unchanged as LICENSE (JHU-CLSP/mmBERT LICENSE).
+tokenizer.json is the upstream snapshot's tokenizer, unchanged.
+
+DERIVATIVE
+Fine-tuned checkpoint SHA-256 (model.safetensors):
+f21df249db8bd4bd5f169123d0d9048a999cd6d3b34bc4bcba69af1c8ab38c0a
+Thresholds SHA-256 (thresholds.json, shipped in the app):
+d3465b0f8661377f3a6eb376fac6fd9e43dc93212ba1fd157f8acef9653ede78
+Softmax temperatures: punctuation 1.733565330505371, case 1.7745651006698608.

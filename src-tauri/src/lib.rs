@@ -963,6 +963,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if let Ok(labs) = local_polish::labs::Labs::new(&dir) {
                         app.manage(labs);
                     }
+                    app.manage(local_polish::light::Light::new(&dir));
                 }
             }
             app.manage(crate::pill::hit_test::PointerState::default());
@@ -1614,6 +1615,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
                     if let Some(parakeet) = app_handle.try_state::<parakeet::ParakeetManager>() {
                         parakeet.shutdown().await;
+                    }
+                    if let Some(light) = app_handle.try_state::<local_polish::light::Light>() {
+                        light.shutdown().await;
                     }
                     vad_quit.drain();
                     if let Some(remote) = app_handle
