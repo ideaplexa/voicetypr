@@ -765,9 +765,13 @@ impl ParakeetManager {
         if cancel.load(Ordering::SeqCst) {
             return Err(ParakeetError::Unavailable("Transcription cancelled".into()));
         }
-        // Already loaded: a take or reload reuses it and leaves Whisper alone.
+        // Already loaded: a take or reload reuses it and leaves Whisper alone
+        // while the memory margin is still free.
         let cold = !self.onnx.is_loaded(&directory);
-        if cold {
+        if super::onnx::resident::parakeet_load_evicts_whisper(
+            cold,
+            super::onnx::resident::available_memory(),
+        ) {
             if let Some(cache) = app
                 .try_state::<tauri::async_runtime::Mutex<crate::whisper::cache::TranscriberCache>>()
             {

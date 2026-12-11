@@ -194,7 +194,7 @@ struct GpuSidecarProcess {
     stdout: Lines<BufReader<ChildStdout>>,
     /// The model the sidecar's context holds, known after a request on it succeeded.
     #[cfg_attr(
-        not(all(target_os = "windows", target_arch = "x86_64")),
+        not(any(test, all(target_os = "windows", target_arch = "x86_64"))),
         allow(dead_code)
     )]
     model: Option<String>,
@@ -273,6 +273,21 @@ impl GpuSidecarProcess {
             .map_err(|err| format!("failed to read Vulkan sidecar response: {err}"))?
             .ok_or_else(|| "Vulkan sidecar exited before responding".to_string())?;
         parse_response(&line)
+    }
+
+    /// The context holds the request's model after a successful reply; after
+    /// a failed one, what it holds is unknown.
+    fn note_reply(&mut self, request: &SidecarRequest<'_>, response: &SidecarResponse) {
+        self.model = response.ok().then(|| request.model_path().to_string());
+    }
+
+    #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
+    fn holds(&mut self, model_path: &Path) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+            && self
+                .model
+                .as_deref()
+                .is_some_and(|model| Path::new(model) == model_path)
     }
 
     async fn kill_and_wait(&mut self) {
@@ -697,21 +712,18 @@ impl GpuSidecarClient {
         }
 
         if let Some(process) = guard.as_mut() {
-            process.model = response.ok().then(|| request.model_path().to_string());
+            process.note_reply(request, &response);
         }
         Ok(response)
     }
 
     /// Whether the running sidecar holds `model_path`; `false` while a request
-    /// is in flight or when unknown.
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    /// is in flight, once the sidecar has exited, or when unknown.
+    #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
     pub(crate) fn holds_model(&self, model_path: &Path) -> bool {
-        self.process.try_lock().is_ok_and(|process| {
-            process
-                .as_ref()
-                .and_then(|process| process.model.as_deref())
-                .is_some_and(|model| Path::new(model) == model_path)
-        })
+        self.process
+            .try_lock()
+            .is_ok_and(|mut process| process.as_mut().is_some_and(|p| p.holds(model_path)))
     }
 
     async fn record_gpu_error(&self, mode: &str, error: &str) {
@@ -1043,6 +1055,83 @@ fn dev_sidecar_cwd() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    /// A live stand-in process that waits on its stdin, for the bookkeeping only.
+    fn idle_process() -> super::GpuSidecarProcess {
+        let mut command = if cfg!(windows) {
+            let mut command = tokio::process::Command::new("cmd");
+            command.args(["/C", "pause"]);
+            command
+        } else {
+            tokio::process::Command::new("cat")
+        };
+        let mut child = command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        super::GpuSidecarProcess {
+            child,
+            stdin,
+            stdout: tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(stdout)),
+            model: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_sidecar_holds_a_model_only_after_a_successful_reply_while_alive_and_idle() {
+        use super::{SidecarRequest, SidecarResponse};
+        let model = std::path::Path::new("models/large-v3-turbo.bin");
+        let transcribe = SidecarRequest::Transcribe {
+            id: 1,
+            model_path: "models/large-v3-turbo.bin",
+            audio_path: "take.wav",
+            language: None,
+            translate: false,
+            initial_prompt: None,
+        };
+        let reply = |ok| SidecarResponse::Transcription {
+            id: 1,
+            ok,
+            backend: "vulkan".into(),
+            text: String::new(),
+            transcript_language: None,
+            segments: Vec::new(),
+            audio_duration_ms: 0,
+            processing_duration_ms: 0,
+        };
+        let client = super::GpuSidecarClient::new();
+        *client.process.lock().await = Some(idle_process());
+        assert!(!client.holds_model(model), "nothing decoded yet");
+
+        let mut process = client.process.lock().await;
+        let sidecar = process.as_mut().unwrap();
+        sidecar.note_reply(&transcribe, &reply(true));
+        assert!(!client.holds_model(model), "busy with a request");
+        drop(process);
+        assert!(client.holds_model(model));
+        assert!(!client.holds_model(std::path::Path::new("models/base.en.bin")));
+
+        let mut process = client.process.lock().await;
+        let sidecar = process.as_mut().unwrap();
+        sidecar.note_reply(&transcribe, &reply(false));
+        drop(process);
+        assert!(
+            !client.holds_model(model),
+            "a failed reply leaves it unknown"
+        );
+
+        let mut process = client.process.lock().await;
+        let sidecar = process.as_mut().unwrap();
+        sidecar.note_reply(&transcribe, &reply(true));
+        sidecar.child.start_kill().unwrap();
+        sidecar.child.wait().await.unwrap();
+        drop(process);
+        assert!(!client.holds_model(model), "the sidecar has exited");
+    }
+
     #[test]
     fn sidecar_replies_never_carry_a_path_or_transcript_into_an_error() {
         let parse = super::parse_response(r#"{"type":"private/model.bin"}"#).unwrap_err();

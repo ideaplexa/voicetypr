@@ -340,13 +340,15 @@ pub(crate) enum WhisperBackend {
 /// end of a Whisper run that left it unloaded.
 #[must_use]
 pub(crate) struct ReloadAfterWhisper {
-    app: AppHandle,
+    app: Option<AppHandle>,
     run: u64,
 }
 
 impl Drop for ReloadAfterWhisper {
     fn drop(&mut self) {
-        let app = self.app.clone();
+        let Some(app) = self.app.take() else {
+            return;
+        };
         let run = self.run;
         tauri::async_runtime::spawn(async move {
             resident::reload_in_turn(&ENGINE, &WHISPER_RUNS, run, || async {
@@ -359,11 +361,24 @@ impl Drop for ReloadAfterWhisper {
     }
 }
 
+impl ReloadAfterWhisper {
+    fn new(app: &AppHandle, run: u64) -> Self {
+        Self {
+            app: Some(app.clone()),
+            run,
+        }
+    }
+
+    /// Drops the reload without starting it.
+    fn disarm(mut self) {
+        self.app = None;
+    }
+}
+
 impl ParakeetManager {
-    /// Call at the start of every Whisper run, with `LOCAL_MODEL_GATE` held,
-    /// and again before a CPU fallback. Unloads Parakeet only when the Whisper
-    /// model is not already loaded and the two would not fit in the available
-    /// memory together; keep the returned reload until the run ends.
+    /// Call at the start of every Whisper run, with `LOCAL_MODEL_GATE` held.
+    /// Unloads Parakeet only when it and the Whisper model would not fit in the
+    /// available memory together; keep the returned reload until the run ends.
     pub(crate) async fn make_room_for_whisper(
         &self,
         app: &AppHandle,
@@ -371,6 +386,43 @@ impl ParakeetManager {
         backend: WhisperBackend,
     ) -> Option<ReloadAfterWhisper> {
         let run = WHISPER_RUNS.fetch_add(1, Ordering::SeqCst) + 1;
+        self.room_for_whisper(app, model_path, backend)
+            .await
+            .then(|| ReloadAfterWhisper::new(app, run))
+    }
+
+    /// The same check before a CPU fallback after a failed Vulkan attempt, in
+    /// the same run: it keeps the run's one reload, adds it if the fallback
+    /// had to unload Parakeet, or drops it unstarted when no reload is wanted.
+    pub(crate) async fn make_room_for_cpu_fallback(
+        &self,
+        app: &AppHandle,
+        model_path: &Path,
+        speed_mode: bool,
+        reload: &mut Option<ReloadAfterWhisper>,
+    ) {
+        let wanted = self
+            .room_for_whisper(app, model_path, WhisperBackend::Cpu { speed_mode })
+            .await;
+        match (wanted, reload.take()) {
+            (true, Some(kept)) => *reload = Some(kept),
+            (true, None) => {
+                *reload = Some(ReloadAfterWhisper::new(
+                    app,
+                    WHISPER_RUNS.load(Ordering::SeqCst),
+                ))
+            }
+            (false, Some(unwanted)) => unwanted.disarm(),
+            (false, None) => {}
+        }
+    }
+
+    async fn room_for_whisper(
+        &self,
+        app: &AppHandle,
+        model_path: &Path,
+        backend: WhisperBackend,
+    ) -> bool {
         let whisper_loaded = match backend {
             WhisperBackend::Vulkan => app
                 .try_state::<crate::whisper::gpu_sidecar::GpuSidecarClient>()
@@ -390,19 +442,13 @@ impl ParakeetManager {
             Some(manager) => manager.read().await.catalog_size(model_path),
             None => None,
         };
-        let whisper = whisper_run(whisper_loaded, backend, catalog_bytes);
-        let reload = self
-            .onnx
+        self.onnx
             .make_room_for_whisper(
-                whisper,
+                whisper_run(whisper_loaded, backend, catalog_bytes),
                 resident::available_memory(),
                 selected_parakeet(app).is_some(),
             )
-            .await;
-        reload.then(|| ReloadAfterWhisper {
-            app: app.clone(),
-            run,
-        })
+            .await
     }
 
     /// [`Self::make_room_for_whisper`] for a CPU run on a blocking thread,
@@ -427,10 +473,7 @@ impl ParakeetManager {
             resident::available_memory(),
             selected_parakeet(app).is_some(),
         );
-        reload.then(|| ReloadAfterWhisper {
-            app: app.clone(),
-            run,
-        })
+        reload.then(|| ReloadAfterWhisper::new(app, run))
     }
 
     /// Loads the selected model a Whisper run unloaded, through the plain load

@@ -1228,6 +1228,11 @@ mod tests {
         let mut alone = dictation_event();
         alone.insert_prop("parakeet_cold_load_ms", 1_840).unwrap();
         assert!(validated_dynamic_properties(&alone).is_none());
+        let mut flag_alone = dictation_event();
+        flag_alone
+            .insert_prop("parakeet_cold_load_after_whisper", true)
+            .unwrap();
+        assert!(validated_dynamic_properties(&flag_alone).is_none());
         let mut event = dictation_event();
         event.insert_prop("transcript", "private").unwrap();
         assert!(validated_dynamic_properties(&event).is_none());

@@ -174,18 +174,22 @@ impl OnnxSession {
             .await
     }
 
-    /// Unloads on purpose (a delete, an update, a switch to Whisper, exit), so
+    /// Unloads on purpose (a switch to Whisper, a superseded preload), so
     /// nothing brings the model back after a Whisper run.
     pub async fn unload(&self) {
         self.restore.forget();
         self.slot.unload().await;
     }
 
+    /// Delete, update and pilot install replace or remove the files, so
+    /// nothing brings the model back after a Whisper run either.
     pub async fn unload_if_holding(&self, directory: &Path, cancel: &AtomicBool) {
+        self.restore.forget();
         self.slot.unload_if_holding(directory, cancel).await;
     }
 
     pub async fn shutdown(&self) {
+        self.restore.forget();
         self.slot.shutdown().await;
     }
 
@@ -237,8 +241,24 @@ mod tests {
     async fn unloading_on_purpose_forgets_the_reload_after_whisper() {
         let session = super::OnnxSession::new();
         assert!(session.restore().after_run(true, true, true));
-        // unload_onnx, delete_model and an update all unload through here.
+        // unload_onnx and a switch to Whisper unload through here.
         session.unload().await;
+        assert!(!session.restore().after_run(false, true, true));
+    }
+
+    #[tokio::test]
+    async fn replacing_or_removing_the_files_forgets_the_reload_after_whisper() {
+        let session = super::OnnxSession::new();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        assert!(session.restore().after_run(true, true, true));
+        // delete_model, an update and a pilot install unload through here.
+        session
+            .unload_if_holding(std::path::Path::new("parakeet-tdt-0.6b-v3"), &cancel)
+            .await;
+        assert!(!session.restore().after_run(false, true, true));
+
+        assert!(session.restore().after_run(true, true, true));
+        session.shutdown().await;
         assert!(!session.restore().after_run(false, true, true));
     }
 

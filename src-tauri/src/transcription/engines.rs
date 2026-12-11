@@ -144,7 +144,7 @@ where
     let mode = transcription_acceleration_mode(app).await;
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    let mut _reload_parakeet = {
+    let mut reload_parakeet = {
         use crate::parakeet::manager::WhisperBackend;
         let gpu_available = app
             .state::<crate::whisper::gpu_sidecar::GpuSidecarClient>()
@@ -221,17 +221,14 @@ where
                     );
                     gpu_client.abort_active_process().await;
                     #[cfg(target_arch = "x86_64")]
-                    if let Some(reload) = app
-                        .state::<ParakeetManager>()
-                        .make_room_for_whisper(
+                    app.state::<ParakeetManager>()
+                        .make_room_for_cpu_fallback(
                             app,
                             model_path,
-                            crate::parakeet::manager::WhisperBackend::Cpu { speed_mode },
+                            speed_mode,
+                            &mut reload_parakeet,
                         )
-                        .await
-                    {
-                        _reload_parakeet = Some(reload);
-                    }
+                        .await;
                 }
             }
         } else {

@@ -50,16 +50,29 @@ impl WhisperRun {
     }
 }
 
+/// With both models already loaded, they may stay together only while the
+/// margin is still free.
+pub(crate) fn headroom_left(available_bytes: Option<u64>) -> bool {
+    available_bytes.is_some_and(|available| available >= MARGIN_BYTES)
+}
+
+/// Whether a Parakeet load must first drop the Whisper models: always when it
+/// loads a model cold, and when the model is already loaded but the margin is
+/// no longer free (or unknown).
+pub(crate) fn parakeet_load_evicts_whisper(cold: bool, available_bytes: Option<u64>) -> bool {
+    cold || !headroom_left(available_bytes)
+}
+
 /// Keeps Parakeet loaded beside a Whisper run when the run's model is already
-/// resident, or when both model sizes and the available memory are known and
-/// both models fit with the margin to spare.
+/// resident and the margin is still free, or when both model sizes and the
+/// available memory are known and both models fit with the margin to spare.
 pub(crate) fn keep_both(
     parakeet_bytes: Option<u64>,
     run: WhisperRun,
     available_bytes: Option<u64>,
 ) -> bool {
     if run == WhisperRun::Resident {
-        return true;
+        return headroom_left(available_bytes);
     }
     match (parakeet_bytes, run.added_bytes(), available_bytes) {
         (Some(parakeet), Some(whisper), Some(available)) => parakeet
@@ -322,9 +335,30 @@ mod tests {
             (
                 Some(v3),
                 Resident,
-                Some(0),
+                Some(MARGIN_BYTES),
                 true,
-                "Whisper model already loaded",
+                "Whisper loaded, margin still free",
+            ),
+            (
+                Some(v3),
+                Resident,
+                Some(MARGIN_BYTES - 1),
+                false,
+                "Whisper loaded, margin gone",
+            ),
+            (
+                Some(v3),
+                Resident,
+                None,
+                false,
+                "Whisper loaded, memory unknown",
+            ),
+            (
+                None,
+                Resident,
+                Some(MARGIN_BYTES),
+                true,
+                "Whisper loaded, size not needed",
             ),
             (
                 Some(v3),
@@ -382,6 +416,23 @@ mod tests {
             (Some(v3), cpu(large), Some(0), false, "no free memory"),
         ] {
             assert_eq!(keep_both(parakeet, run, available), keep, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_warm_parakeet_load_drops_whisper_once_the_margin_is_gone() {
+        for (cold, available, evicts, case) in [
+            (true, Some(64 * GIB), true, "cold load"),
+            (true, None, true, "cold load, memory unknown"),
+            (false, Some(MARGIN_BYTES), false, "warm, margin still free"),
+            (false, Some(MARGIN_BYTES - 1), true, "warm, margin gone"),
+            (false, None, true, "warm, memory unknown"),
+        ] {
+            assert_eq!(
+                parakeet_load_evicts_whisper(cold, available),
+                evicts,
+                "{case}"
+            );
         }
     }
 
@@ -452,6 +503,10 @@ mod tests {
             .await
         );
         assert_eq!(slot.loaded_directory().as_deref(), Some(folder.path()));
+        assert!(
+            must_unload(&slot, WhisperRun::Resident, Some(MARGIN_BYTES - 1)),
+            "co-residency ends once the margin is gone"
+        );
     }
 
     #[tokio::test]
