@@ -10,6 +10,7 @@ license-file = "../../LICENSE"
 
 [features]
 test-fixtures = []
+handoff-trace = []
 
 [dependencies]
 prost = "=0.14.3"
