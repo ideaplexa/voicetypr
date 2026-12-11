@@ -23,6 +23,15 @@ struct SidecarWarm<'a> {
 }
 
 impl WarmTarget for SidecarWarm<'_> {
+    fn selected(&self) -> bool {
+        use tauri_plugin_store::StoreExt;
+        self.app
+            .store("settings")
+            .ok()
+            .and_then(|store| store.get("current_model_engine"))
+            .is_some_and(|engine| engine.as_str() == Some("parakeet"))
+    }
+
     fn busy(&self) -> bool {
         self.manager.real_transcription_busy(self.app)
     }
@@ -44,9 +53,6 @@ impl WarmTarget for SidecarWarm<'_> {
                     if error.as_deref() == Some(NOT_LOADED) =>
                 {
                     WarmRun::NoModel
-                }
-                SlotRun::Ran(Ok(ParakeetResponse::Error { code, .. })) if code == "stream_busy" => {
-                    WarmRun::Busy
                 }
                 SlotRun::Ran(_) => WarmRun::Failed,
             }

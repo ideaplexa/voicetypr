@@ -33,12 +33,13 @@ pub(super) fn spawn(
             });
         });
     }
-    // A live-preview stream warms itself in the sidecar; a warm here would hold
-    // the engine while that stream opens. Never cancelled: dropping a sidecar
-    // request mid-flight retires the child.
+    // A live-preview stream runs the model itself (decode-ahead also warms
+    // first); a warm here would hold the engine while that stream opens. Never
+    // cancelled: dropping a sidecar request mid-flight retires the child.
     #[cfg(target_os = "macos")]
     if config.current_engine == "parakeet"
-        && !state.recording_live_preview.load(AtomicOrdering::SeqCst)
+        && !(state.recording_live_preview.load(AtomicOrdering::SeqCst)
+            && crate::parakeet::models::model_streams(&config.current_model))
     {
         let app = app.clone();
         state.pending_start.with_active(&state, generation, || {

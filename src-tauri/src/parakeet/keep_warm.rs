@@ -1,9 +1,10 @@
 //! Keeps a loaded Core ML model's compiled Neural Engine programs resident.
 //!
-//! macOS can drop a sidecar model's compiled programs while it sits idle; the
-//! next request then waits while aned recompiles the encoder (~13 s for
-//! Parakeet V2, MOI-1686). A warm at recording start and an idle heartbeat pay
-//! that compile off the take, and a take that still waits says so in the log.
+//! macOS can drop a sidecar model's compiled encoder program; the next long
+//! final then waits while aned recompiles it (~13 s for Parakeet V2, seen
+//! after idle gaps with other Neural Engine work running; MOI-1686). A warm at
+//! recording start and an idle heartbeat try to pay that compile off the take,
+//! and a take that still waits says so in the log.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::future::Future;
@@ -21,7 +22,7 @@ pub(crate) const START_WARM_AFTER: Duration = Duration::from_secs(30);
 /// How long the heartbeat backs off when a recording or request owns the engine.
 pub(crate) const BUSY_RETRY: Duration = Duration::from_secs(20);
 /// A warm, or a wait for one, at least this long paid for a program reload.
-pub(crate) const RELOAD_FLOOR_MS: u64 = 1_000;
+pub(crate) const RELOAD_FLOOR_MS: u64 = 3_000;
 /// Inference slower than the floor plus this per audio second paid for one too.
 const RELOAD_MS_PER_AUDIO_SECOND: u64 = 40;
 
@@ -55,6 +56,10 @@ impl WarmCause {
 pub(crate) type WarmFuture<'a> = Pin<Box<dyn Future<Output = WarmRun> + Send + 'a>>;
 
 pub(crate) trait WarmTarget: Send + Sync {
+    /// Dictation uses this engine; a model left loaded after a switch is not warmed.
+    fn selected(&self) -> bool {
+        true
+    }
     /// A recording or a transcription owns the engine.
     fn busy(&self) -> bool;
     /// One dummy inference through every compiled program of the loaded model.
@@ -182,8 +187,9 @@ impl KeepWarm {
     }
 
     /// Runs forever: one dummy inference after every `HEARTBEAT_INTERVAL` of
-    /// idle while a model is loaded, never while a recording or request owns
-    /// the engine. Parks without waking while no model is loaded.
+    /// idle while a selected model is loaded, never while a recording or
+    /// request owns the engine. Parks without waking while no model is loaded
+    /// or another engine is selected, until the next real model load.
     pub(crate) async fn heartbeat(&self, target: &dyn WarmTarget) {
         loop {
             let changed = self.changed.notified();
@@ -206,6 +212,10 @@ impl KeepWarm {
                     () = tokio::time::sleep_until(due) => {}
                     () = &mut changed => {}
                 }
+                continue;
+            }
+            if !target.selected() {
+                self.model_unloaded();
                 continue;
             }
             if target.busy() {

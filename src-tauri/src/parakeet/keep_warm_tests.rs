@@ -14,6 +14,7 @@ struct Engine {
     evicted: AtomicBool,
     loaded: AtomicBool,
     recording: AtomicBool,
+    selected: AtomicBool,
     busy_checks: AtomicUsize,
     warms: Mutex<Vec<bool>>,
 }
@@ -25,6 +26,7 @@ impl Engine {
             evicted: AtomicBool::new(false),
             loaded: AtomicBool::new(true),
             recording: AtomicBool::new(false),
+            selected: AtomicBool::new(true),
             busy_checks: AtomicUsize::new(0),
             warms: Mutex::new(Vec::new()),
         })
@@ -46,6 +48,10 @@ impl Engine {
 }
 
 impl WarmTarget for Engine {
+    fn selected(&self) -> bool {
+        self.selected.load(Ordering::SeqCst)
+    }
+
     fn busy(&self) -> bool {
         self.busy_checks.fetch_add(1, Ordering::SeqCst);
         self.recording.load(Ordering::SeqCst)
@@ -203,6 +209,33 @@ async fn heartbeat_stops_when_model_unloaded() {
     keep.model_loaded();
     tokio::time::sleep(HEARTBEAT_INTERVAL + Duration::from_secs(1)).await;
     assert_eq!(engine.warms().len(), 2);
+    heartbeat.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn heartbeat_parks_after_a_switch_to_another_engine() {
+    let keep = Arc::new(KeepWarm::default());
+    let engine = Engine::new();
+    keep.model_loaded();
+    engine.selected.store(false, Ordering::SeqCst);
+    let heartbeat = {
+        let (keep, engine) = (keep.clone(), engine.clone());
+        tokio::spawn(async move { keep.heartbeat(&*engine).await })
+    };
+    tokio::time::sleep(HEARTBEAT_INTERVAL + Duration::from_secs(1)).await;
+    let checks = engine.busy_checks.load(Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(4 * 3600)).await;
+    assert!(
+        engine.warms().is_empty(),
+        "warmed a model nobody dictates with"
+    );
+    assert_eq!(engine.busy_checks.load(Ordering::SeqCst), checks);
+
+    // Switching back loads the model for the next take, which resumes it.
+    engine.selected.store(true, Ordering::SeqCst);
+    keep.model_loaded();
+    tokio::time::sleep(HEARTBEAT_INTERVAL + Duration::from_secs(1)).await;
+    assert_eq!(engine.warms().len(), 1);
     heartbeat.abort();
 }
 

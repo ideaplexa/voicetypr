@@ -69,6 +69,8 @@ pub struct ParakeetTranscriptionOptions {
     pub translate: bool,
     pub custom_vocabulary: Vec<ParakeetVocabularyTerm>,
     pub cancel_flag: Option<Arc<AtomicBool>>,
+    /// Time this take already spent waiting out a keep-warm before its load.
+    pub warm_wait_ms: u64,
 }
 
 impl ParakeetTranscriptionOptions {
@@ -82,6 +84,7 @@ impl ParakeetTranscriptionOptions {
             translate,
             custom_vocabulary: Vec::new(),
             cancel_flag,
+            warm_wait_ms: 0,
         }
     }
 }
@@ -197,6 +200,17 @@ impl ParakeetManager {
             keep_warm: Default::default(),
             http: Client::new(),
         }
+    }
+
+    /// Waits out a keep-warm inference already holding the sidecar.
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    pub async fn wait_for_warm_ms(&self) -> u64 {
+        self.keep_warm.wait_for_warm().await.as_millis() as u64
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    pub async fn wait_for_warm_ms(&self) -> u64 {
+        0
     }
 
     pub fn latest_timing_snapshot(&self) -> ParakeetTimingSnapshot {
@@ -386,8 +400,7 @@ impl ParakeetManager {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         let warm = false;
 
-        let stream = self
-            .client
+        self.client
             .open_stream(
                 ParakeetStreamOpenRequest {
                     app,
@@ -404,10 +417,7 @@ impl ParakeetManager {
                 partial_callback,
             )
             .await
-            .map_err(|error| error.to_string())?;
-        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
-        self.keep_warm.used();
-        Ok(stream)
+            .map_err(|error| error.to_string())
     }
 
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
@@ -693,9 +703,7 @@ impl ParakeetManager {
                 model_version: Some(version.to_string()),
             };
 
-            let deleted = self.send_command(app, &command).await;
-            self.keep_warm.model_unloaded();
-            match deleted {
+            match self.send_command(app, &command).await {
                 Ok(ParakeetResponse::Ok { .. }) | Ok(ParakeetResponse::Status { .. }) => {
                     // Successfully deleted
                 }
@@ -1133,7 +1141,9 @@ impl ParakeetManager {
                 )));
             };
             let _active_guard = self.mark_real_transcription_active();
-            let warm_wait_ms = self.keep_warm.wait_for_warm().await.as_millis() as u64;
+            let warm_wait_ms = options
+                .warm_wait_ms
+                .saturating_add(self.keep_warm.wait_for_warm().await.as_millis() as u64);
             let inference_start = Instant::now();
             let command = Self::transcribe_command(
                 definition,
@@ -1241,8 +1251,6 @@ impl ParakeetManager {
     pub async fn shutdown(&self) {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         self.onnx.shutdown().await;
-        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
-        self.keep_warm.model_unloaded();
         self.client.shutdown().await;
     }
 

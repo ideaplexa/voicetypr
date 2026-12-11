@@ -2790,12 +2790,12 @@ struct ParakeetSidecar {
         log("───────────────────────────────────────────────────────")
     }
 
-    /// Low-level noise long enough to span several windows, so the warm runs the
-    /// same chunked, multi-worker encoder path as a long final (MOI-1686). Not
-    /// zeros: the chunker trims a pure-silence tail.
+    /// Low-level noise spanning four windows, so the warm runs the chunked
+    /// encoder path of a long final with every worker of the default pool busy
+    /// in one round (MOI-1686).
     static let tdtWarmSamples: [Float] = {
         var seed: UInt32 = 0x9E37_79B9
-        return (0..<(64 * 16_000)).map { _ in
+        return (0..<(45 * 16_000)).map { _ in
             seed = seed &* 1_664_525 &+ 1_013_904_223
             return (Float(seed >> 8) / Float(1 << 24) - 0.5) * 0.002
         }
