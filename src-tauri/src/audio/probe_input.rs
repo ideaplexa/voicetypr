@@ -104,10 +104,13 @@ impl Drop for ProbeFeed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::recorder::{AudioRecorder, CaptureInterrupt, RecordingReadiness};
+    use crate::audio::recorder::{
+        AudioRecorder, CaptureInterrupt, RecordingReadiness, STOP_POST_ROLL,
+    };
 
     /// The probe runs the recorder's real worker with no device: the WAV it
-    /// writes holds the clip, in order, then the silence after it.
+    /// writes holds the clip, in order, then the silence after it, post-roll
+    /// included.
     #[test]
     fn a_probe_take_writes_the_clip_through_the_recorder() {
         let clip: Vec<f32> = (0..PROBE_RATE as usize / 5)
@@ -137,14 +140,15 @@ mod tests {
         let clip_end = *started.get().unwrap() + Duration::from_millis(300);
         std::thread::sleep(clip_end.saturating_duration_since(Instant::now()));
         recorder
-            .stop_recording_with_post_roll(Duration::from_millis(50))
+            .stop_recording_with_post_roll(STOP_POST_ROLL)
             .unwrap();
 
         let mut reader = hound::WavReader::open(&path).unwrap();
         let spec = reader.spec();
         assert_eq!((spec.sample_rate, spec.channels), (PROBE_RATE, 1));
         let written: Vec<i16> = reader.samples::<i16>().map(Result::unwrap).collect();
-        assert!(written.len() > clip.len());
+        let post_roll = (PROBE_RATE as f64 * STOP_POST_ROLL.as_secs_f64()) as usize;
+        assert!(written.len() >= clip.len() + post_roll);
         for (sample, expected) in written.iter().zip(&clip) {
             assert!((i32::from(*sample) - (expected * 32767.0) as i32).abs() <= 1);
         }
