@@ -326,10 +326,12 @@ impl Model {
                 return Ok(output);
             }
         }
-        if self.parallel()
-            && rows > 1
-            && (self.pinned_non_affine() || name == "encoder.pre_encode.out")
-        {
+        let team_projection = if self.pinned_non_affine() {
+            rows > 1
+        } else {
+            name == "encoder.pre_encode.out"
+        };
+        if self.parallel() && team_projection {
             if let TensorData::F32(weights) = &tensor.data {
                 return layer_team::input_projection(
                     input,
