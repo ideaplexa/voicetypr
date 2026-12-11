@@ -37,7 +37,7 @@ name, so every cache Core ML keys by process name belongs to the run.
 - Each load is logged with its duration and whether it compiled or hit the
   cache; no path, id or text.
 
-Light's footprint on a Mac: ~561 MiB of model files plus one ~536 MiB entry.
+Light's footprint on a Mac: ~553 MiB of model files (536 MiB tagger, 17 MiB tokenizer) plus one ~536 MiB entry, about 1.07 GiB.
 
 ## After (`after-fix.json`)
 
