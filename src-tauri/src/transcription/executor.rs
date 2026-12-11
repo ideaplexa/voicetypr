@@ -246,6 +246,10 @@ async fn route_once(
                 if ParakeetManager::uses_pilot_admission(app, model_name) {
                     return Ok(());
                 }
+                // The Nano Metal worker serves this take; Core ML loads only on a fallback.
+                if manager.nano_metal_serves(app, model_name) {
+                    return Ok(());
+                }
                 manager.load_model_with_cancel(app, model_name, Some(cancel.clone())).await
             };
             let loaded = if cfg!(target_os = "macos")

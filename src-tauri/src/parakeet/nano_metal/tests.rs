@@ -183,12 +183,15 @@ async fn admitted_take_runs_on_the_worker_and_stays_warm() {
 async fn take_longer_than_encoder_cap_uses_coreml() {
     let f = fixture();
     let pilot = f.worker(OK);
+    assert_eq!(text(take(&pilot, &f.wav(34.9)).await), "own words");
     assert!(matches!(
         take(&pilot, &f.wav(35.5)).await,
         Attempt::Fallback(Fallback::TooLong)
     ));
-    assert!(f.pids().is_empty());
-    assert_eq!(text(take(&pilot, &f.wav(34.9)).await), "own words");
+    assert!(
+        !running(f.last_pid()),
+        "Core ML takes over: the worker stops"
+    );
 }
 
 #[tokio::test]
@@ -202,13 +205,10 @@ async fn admission_rejects_wrong_size_or_hash_and_latches_without_rehashing() {
             take(&pilot, &wav).await,
             Attempt::Fallback(Fallback::Package)
         ));
-        // Repairing the file mid-session changes nothing: the rejection is
-        // latched and the file is not hashed again.
+        // Repairing the file mid-session changes nothing: the session stays
+        // on Core ML and the file is not hashed again.
         std::fs::write(f.models().join(MODEL.name), MODEL_BYTES).unwrap();
-        assert!(matches!(
-            take(&pilot, &wav).await,
-            Attempt::Fallback(Fallback::Package)
-        ));
+        assert!(matches!(take(&pilot, &wav).await, Attempt::Off));
         assert!(f.pids().is_empty());
     }
 }
@@ -322,11 +322,8 @@ async fn worker_crash_falls_back_to_coreml() {
         Attempt::Fallback(Fallback::Lost)
     ));
     assert!(!running(f.last_pid()), "the crashed worker is reaped");
-    // Latched: later takes go straight to Core ML without a respawn.
-    assert!(matches!(
-        take(&pilot, &wav).await,
-        Attempt::Fallback(Fallback::Lost)
-    ));
+    // Later takes go straight to Core ML without a respawn.
+    assert!(matches!(take(&pilot, &wav).await, Attempt::Off));
     assert_eq!(f.pids().len(), 1);
 }
 
@@ -339,20 +336,18 @@ async fn load_failure_is_latched_for_the_session() {
         f.pins,
     );
     let wav = f.wav(1.0);
-    for _ in 0..2 {
-        assert!(matches!(
-            take(&pilot, &wav).await,
-            Attempt::Fallback(Fallback::Load)
-        ));
-    }
+    assert!(matches!(
+        take(&pilot, &wav).await,
+        Attempt::Fallback(Fallback::Load)
+    ));
+    assert!(matches!(take(&pilot, &wav).await, Attempt::Off));
     let f = fixture();
     let pilot = f.script(LOAD_FAILS, OK, "");
-    for _ in 0..2 {
-        assert!(matches!(
-            take(&pilot, &wav).await,
-            Attempt::Fallback(Fallback::Load)
-        ));
-    }
+    assert!(matches!(
+        take(&pilot, &wav).await,
+        Attempt::Fallback(Fallback::Load)
+    ));
+    assert!(matches!(take(&pilot, &wav).await, Attempt::Off));
     assert_eq!(f.pids().len(), 1, "a failed load is not retried");
 }
 
@@ -476,8 +471,9 @@ async fn a_cancel_during_load_ends_the_take_without_falling_back() {
     );
     assert!(!running(pid));
     let session = pilot.session.lock().await;
-    assert!(session.worker.is_none() && session.latched.is_none());
+    assert!(session.worker.is_none());
     drop(session);
+    assert!(pilot.serves(true, NANO), "a cancel retires nothing");
 
     let f = fixture();
     std::fs::remove_file(f.models().join(MODEL.name)).unwrap();
@@ -493,7 +489,7 @@ async fn a_cancel_during_load_ends_the_take_without_falling_back() {
 }
 
 /// A worker that stops reading stdin cannot wedge the take: the PCM write
-/// gives way to the cancel, the worker is killed and the pilot is latched.
+/// gives way to the cancel, the worker is killed and the pilot retires.
 #[tokio::test]
 async fn a_worker_that_stops_reading_is_killed_on_cancel_and_latched() {
     let f = fixture();
@@ -523,10 +519,7 @@ async fn a_worker_that_stops_reading_is_killed_on_cancel_and_latched() {
         "{attempt:?}"
     );
     assert!(!running(pid));
-    assert!(matches!(
-        take(&pilot, &wav).await,
-        Attempt::Fallback(Fallback::Lost)
-    ));
+    assert!(matches!(take(&pilot, &wav).await, Attempt::Off));
     assert_eq!(f.pids().len(), 1);
 }
 
@@ -543,11 +536,58 @@ async fn a_worker_that_dies_between_takes_is_latched() {
         .unwrap();
     // Unreaped until the pilot looks, so `running` cannot tell; give it time to die.
     tokio::time::sleep(Duration::from_millis(200)).await;
-    for _ in 0..2 {
-        assert!(matches!(
-            take(&pilot, &wav).await,
-            Attempt::Fallback(Fallback::Lost)
-        ));
-    }
+    assert!(matches!(
+        take(&pilot, &wav).await,
+        Attempt::Fallback(Fallback::Lost)
+    ));
+    assert!(matches!(take(&pilot, &wav).await, Attempt::Off));
     assert_eq!(f.pids().len(), 1, "no respawn after a lost worker");
+}
+
+/// The first fallback stops the worker before Core ML loads for that take,
+/// and the rest of the session runs on Core ML without a respawn.
+#[tokio::test]
+async fn fallback_leaves_one_model_resident() {
+    let error_before = r#"echo "{\"v\":1,\"id\":\"$id\",\"type\":\"error\",\"code\":\"decode_failed\",\"first_token\":false}""#;
+    let f = fixture();
+    let pilot = f.worker(error_before);
+    let wav = f.wav(1.0);
+    assert!(pilot.serves(true, NANO));
+    let coreml = AtomicBool::new(false);
+    let outcome = pilot
+        .take_or_load(true, NANO, &wav, Some("en"), None, || {
+            let worker_gone = !running(f.last_pid());
+            coreml.store(true, Ordering::SeqCst);
+            async move {
+                assert!(worker_gone, "the worker exits before Core ML loads");
+                Ok(())
+            }
+        })
+        .await;
+    assert!(outcome.is_none(), "this take runs on Core ML");
+    assert!(
+        coreml.load(Ordering::SeqCst),
+        "Core ML loaded for the fallback"
+    );
+    assert!(
+        !pilot.serves(true, NANO),
+        "Core ML serves the rest of the session"
+    );
+    assert!(pilot.session.lock().await.worker.is_none());
+    for _ in 0..2 {
+        let outcome = pilot
+            .take_or_load(
+                true,
+                NANO,
+                &wav,
+                Some("en"),
+                None,
+                || -> std::future::Ready<Result<(), ParakeetError>> {
+                    panic!("Core ML is already loaded; the pilot does not load it again")
+                },
+            )
+            .await;
+        assert!(outcome.is_none());
+    }
+    assert_eq!(f.pids().len(), 1, "no respawn after the fallback");
 }

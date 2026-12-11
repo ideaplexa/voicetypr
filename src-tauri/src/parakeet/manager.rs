@@ -1122,23 +1122,25 @@ impl ParakeetManager {
             let _active_guard = self.mark_real_transcription_active();
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             {
-                use tauri_plugin_store::StoreExt;
-                let enabled = app
-                    .store("settings")
-                    .ok()
-                    .is_some_and(|store| crate::commands::settings::load_own_nano_metal(&store));
                 let pilot_start = Instant::now();
-                let attempt = self
+                let pilot = self
                     .nano_metal
-                    .take(
-                        enabled,
+                    .take_or_load(
+                        Self::own_nano_metal_enabled(app),
                         model_name,
                         &audio_path,
                         options.language.as_deref(),
                         options.cancel_flag.as_deref(),
+                        || {
+                            self.load_model_with_cancel(
+                                app,
+                                model_name,
+                                options.cancel_flag.clone(),
+                            )
+                        },
                     )
                     .await;
-                if let super::nano_metal::Attempt::Done(result) = attempt {
+                if let Some(result) = pilot {
                     if matches!(result, Ok(ParakeetResponse::Transcription { .. })) {
                         self.last_inference_ms
                             .store(pilot_start.elapsed().as_millis() as u64, Ordering::Relaxed);
@@ -1236,6 +1238,35 @@ impl ParakeetManager {
                 Err(e)
             }
         }
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn own_nano_metal_enabled<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+        use tauri_plugin_store::StoreExt;
+        app.store("settings")
+            .ok()
+            .is_some_and(|store| crate::commands::settings::load_own_nano_metal(&store))
+    }
+
+    /// The Nano Metal pilot's worker serves this model: Core ML is not loaded
+    /// for it ahead of time, only on the pilot's first fallback.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) fn nano_metal_serves<R: tauri::Runtime>(
+        &self,
+        app: &tauri::AppHandle<R>,
+        model_name: &str,
+    ) -> bool {
+        self.nano_metal
+            .serves(Self::own_nano_metal_enabled(app), model_name)
+    }
+
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    pub(crate) fn nano_metal_serves<R: tauri::Runtime>(
+        &self,
+        _app: &tauri::AppHandle<R>,
+        _model_name: &str,
+    ) -> bool {
+        false
     }
 
     /// Exit teardown for the Nano Metal pilot's worker; runs beside the

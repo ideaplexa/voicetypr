@@ -1843,6 +1843,7 @@ async fn perform_startup_checks(app: tauri::AppHandle) {
                                 status.downloaded,
                             )
                             .is_some()
+                                && !parakeet::preload::coreml_preload_skipped(&app, &current_model)
                             {
                                 autoload_parakeet_model = Some(current_model.clone());
                             }

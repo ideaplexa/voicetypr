@@ -1,10 +1,12 @@
 //! Hidden, default-off macOS arm64 pilot: Cohere Transcribe 2 Nano on our own
 //! Metal runtime, run by the `cohere-worker` child, with the Core ML sidecar as
-//! the fallback. Store-owned `labs_own_nano_metal`, no UI. Any failure before
-//! the first token sends that same take to Core ML; a failure after it, or a
-//! cancel, ends the take with a typed error. Rejected files, failed loads and
-//! lost or hung workers are latched for the session. One numeric log line per
-//! pilot take.
+//! the fallback. Store-owned `labs_own_nano_metal`, no UI. While the pilot
+//! serves a model, Core ML is not loaded for it: one model is resident. Any
+//! failure before the first token stops the worker, loads Core ML and runs that
+//! same take there, and the rest of the session stays on Core ML. A failure
+//! after the first token, or a cancel, ends the take with a typed error; a lost
+//! or hung worker also retires the pilot. Log lines carry numbers and fixed
+//! words only.
 #![cfg_attr(
     not(all(target_os = "macos", target_arch = "aarch64")),
     allow(dead_code)
@@ -12,8 +14,9 @@
 
 mod worker;
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use sha2::{Digest, Sha256};
@@ -90,7 +93,7 @@ struct Pins {
     bias: Pinned,
 }
 
-/// Why a pilot take went to Core ML. Codes are fixed words for the log line.
+/// Why a pilot take went to Core ML. Never logged: the log counts fallbacks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Fallback {
     Language,
@@ -100,25 +103,6 @@ pub(crate) enum Fallback {
     Load,
     Lost,
     Refused,
-}
-
-impl Fallback {
-    fn code(self) -> &'static str {
-        match self {
-            Self::Language => "language",
-            Self::Audio => "audio",
-            Self::TooLong => "too_long",
-            Self::Package => "package",
-            Self::Load => "load",
-            Self::Lost => "worker_lost",
-            Self::Refused => "refused",
-        }
-    }
-
-    /// Package, load and lost-worker failures hold for the rest of the session.
-    fn latches(self) -> bool {
-        matches!(self, Self::Package | Self::Load | Self::Lost)
-    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -230,7 +214,6 @@ fn admit(directory: &Path, pins: Pins) -> Option<Package> {
 #[derive(Default)]
 struct Session {
     package: Option<Option<Package>>,
-    latched: Option<Fallback>,
     worker: Option<Worker>,
     spec: bool,
 }
@@ -242,6 +225,10 @@ pub(crate) struct NanoMetal {
     pins: Pins,
     session: tokio::sync::Mutex<Session>,
     exiting: AtomicBool,
+    /// Set by the first fallback (or a lost worker): Core ML for the rest of
+    /// the session, and the worker is never respawned.
+    retired: AtomicBool,
+    fallbacks: AtomicU64,
 }
 
 fn cancelled() -> ParakeetError {
@@ -279,10 +266,64 @@ impl NanoMetal {
             pins,
             session: tokio::sync::Mutex::new(Session::default()),
             exiting: AtomicBool::new(false),
+            retired: AtomicBool::new(false),
+            fallbacks: AtomicU64::new(0),
+        }
+    }
+
+    /// Whether the worker, not Core ML, serves `model` now. While it does,
+    /// Core ML is neither preloaded nor loaded ahead of a take.
+    pub(crate) fn serves(&self, enabled: bool, model: &str) -> bool {
+        enabled && MODELS.contains(&model) && !self.retired.load(Ordering::SeqCst)
+    }
+
+    /// A pilot take, or this take on Core ML. On a fallback the worker has
+    /// stopped before `load_coreml` runs, so one model is resident at a time.
+    /// `None`: not a pilot take; Core ML runs as before.
+    pub(crate) async fn take_or_load<Load>(
+        &self,
+        enabled: bool,
+        model: &str,
+        audio: &Path,
+        language: Option<&str>,
+        cancel: Option<&AtomicBool>,
+        load_coreml: impl FnOnce() -> Load,
+    ) -> Option<Result<ParakeetResponse, ParakeetError>>
+    where
+        Load: Future<Output = Result<(), ParakeetError>>,
+    {
+        match self.take(enabled, model, audio, language, cancel).await {
+            Attempt::Off => None,
+            Attempt::Done(result) => Some(result),
+            Attempt::Fallback(_) => load_coreml().await.err().map(Err),
         }
     }
 
     pub(crate) async fn take(
+        &self,
+        enabled: bool,
+        model: &str,
+        audio: &Path,
+        language: Option<&str>,
+        cancel: Option<&AtomicBool>,
+    ) -> Attempt {
+        if enabled && MODELS.contains(&model) && self.exiting.load(Ordering::SeqCst) {
+            return Attempt::Done(Err(cancelled()));
+        }
+        if !self.serves(enabled, model) {
+            return Attempt::Off;
+        }
+        let attempt = self.attempt(enabled, model, audio, language, cancel).await;
+        if matches!(attempt, Attempt::Fallback(_)) {
+            let fallbacks = self.fallbacks.fetch_add(1, Ordering::SeqCst) + 1;
+            log::info!("NANO_METAL_TAKE engine=coreml fallbacks={fallbacks}");
+            self.retired.store(true, Ordering::SeqCst);
+            self.stop_worker().await;
+        }
+        attempt
+    }
+
+    async fn attempt(
         &self,
         enabled: bool,
         model: &str,
@@ -298,7 +339,7 @@ impl NanoMetal {
             if stop() {
                 Attempt::Done(Err(cancelled()))
             } else {
-                self.fallback(reason)
+                Attempt::Fallback(reason)
             }
         };
         let language = match route(enabled, model, language) {
@@ -314,18 +355,12 @@ impl NanoMetal {
             Err(_) => return give_up(Fallback::Audio),
         };
         let mut session = self.session.lock().await;
-        if let Some(reason) = session.latched {
-            return give_up(reason);
-        }
         if stop() {
             return Attempt::Done(Err(cancelled()));
         }
         match self.prepare(&mut session, &stop).await {
             Ok(()) => {}
-            Err(Some(reason)) => {
-                session.latched = Some(reason);
-                return give_up(reason);
-            }
+            Err(Some(reason)) => return give_up(reason),
             Err(None) => return Attempt::Done(Err(cancelled())),
         }
         let Some(worker) = session.worker.as_mut() else {
@@ -350,10 +385,10 @@ impl NanoMetal {
                 }))
             }
             Err(Failure::Cancelled) => {
-                // A worker that had to be killed over a cancel hung: latched.
+                // A worker that had to be killed over a cancel hung: retired.
                 if !session.worker.as_mut().is_some_and(Worker::alive) {
                     session.worker = None;
-                    session.latched = Some(Fallback::Lost);
+                    self.retired.store(true, Ordering::SeqCst);
                 }
                 log::info!(
                     "NANO_METAL_TAKE engine=own spec={} outcome=cancelled",
@@ -368,7 +403,7 @@ impl NanoMetal {
                         if let Some(mut lost) = session.worker.take() {
                             lost.kill().await;
                         }
-                        session.latched = Some(Fallback::Lost);
+                        self.retired.store(true, Ordering::SeqCst);
                         Fallback::Lost
                     }
                     _ => Fallback::Refused,
@@ -394,9 +429,9 @@ impl NanoMetal {
                 }
             }
         };
-        // Exit teardown may have given up waiting for this take: the worker
-        // does not outlive it.
-        if self.exiting.load(Ordering::SeqCst) {
+        // Exit teardown or a retirement may have given up waiting for this
+        // take: the worker does not outlive it.
+        if self.exiting.load(Ordering::SeqCst) || self.retired.load(Ordering::SeqCst) {
             if let Some(mut worker) = session.worker.take() {
                 worker.kill().await;
             }
@@ -404,18 +439,9 @@ impl NanoMetal {
         attempt
     }
 
-    fn fallback(&self, reason: Fallback) -> Attempt {
-        log::info!(
-            "NANO_METAL_TAKE engine=coreml fallback={} latched={}",
-            reason.code(),
-            u8::from(reason.latches())
-        );
-        Attempt::Fallback(reason)
-    }
-
     /// Admits the files once and keeps one loaded worker. `Err(None)` means
     /// the take was cancelled (or the app is exiting) on the way: nothing is
-    /// latched and a half-started worker is killed.
+    /// retired and a half-started worker is killed.
     async fn prepare(
         &self,
         session: &mut Session,
@@ -435,7 +461,7 @@ impl NanoMetal {
             if worker.alive() {
                 return Ok(());
             }
-            // Died between takes (jetsam, a GPU reset): latched like any lost worker.
+            // Died between takes (jetsam, a GPU reset): lost, so the pilot retires.
             session.worker = None;
             return Err(Some(Fallback::Lost));
         }
@@ -467,6 +493,11 @@ impl NanoMetal {
     /// app's end of its stdin closes.
     pub(crate) async fn shutdown(&self) {
         self.exiting.store(true, Ordering::SeqCst);
+        self.stop_worker().await;
+    }
+
+    /// Asks the worker for `bye`, kills it if it does not go, all bounded.
+    async fn stop_worker(&self) {
         let Ok(mut session) = tokio::time::timeout(EXIT_WAIT, self.session.lock()).await else {
             return;
         };

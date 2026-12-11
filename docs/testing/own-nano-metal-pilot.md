@@ -29,32 +29,35 @@ Generic settings saves keep the stored key.
 
 ## What happens on a take
 
+While the flag is on and the selected model is one of the two Nano models,
+the worker is the only model resident: the app does not preload Core ML at
+start or on a model change, nor load it before a take.
+
 The first pilot take of a session checks every file's exact size and SHA-256
 once, starts the worker, loads the model and runs a one-second silent warm-up.
-A rejected model file, a worker that does not start or load, a worker that
-dies (during a take or between takes) and a worker killed because it hung on a
-cancel are latched until the app restarts: later takes go straight to Core ML
-without hashing or spawning again. Restart the app after repairing the files.
-A cancel that lands during the first take's checks or load ends that take,
-stops the half-loaded worker and latches nothing; the next take starts again.
 
-The Core ML model stays loaded beside the worker, as the app loads the
-selected model at start and before each take: a take that falls back runs on a
-warm Core ML model. With the flag on, both models are resident (the worker's
-peak footprint is about 1.0 GB), which the 8 GB check below has to confirm is
-acceptable.
+Any failure before the first decoded token is a fallback: the worker is asked
+to exit (and killed if it does not, within the same bounds as quit), then Core
+ML loads and runs that same take, which is slower by Core ML's cold load. The
+rest of the session stays on Core ML and the worker is not started again.
+That includes the routing fallbacks: a take over 35 s, a language outside the
+14, automatic language, or audio the worker cannot take. A worker that dies
+(during a take or between takes) or is killed because it hung on a cancel also
+ends the pilot for the session. Restart the app to try the pilot again, for
+example after repairing the files. A cancel that lands during the first take's
+checks or load ends that take, stops the half-loaded worker and ends nothing
+else; the next take starts again.
 
-Any failure before the first decoded token sends that same take to Core ML. A
-failure after the first token, a partial result or a cancel is never retried in
-the other engine; the take ends with its typed error. A cancel that the worker
-does not acknowledge within 100 ms kills the worker, as does a worker that
-stops reading its input. On quit the worker is
-stopped before analytics shut down, and it exits by itself if the app's end of
-its stdin closes.
+A failure after the first token, a partial result or a cancel is never retried
+in the other engine; the take ends with its typed error. A cancel that the
+worker does not acknowledge within 100 ms kills the worker, as does a worker
+that stops reading its input. On quit the worker is stopped before analytics
+shut down, and it exits by itself if the app's end of its stdin closes.
 
 Each pilot take writes one log line, `NANO_METAL_TAKE`, with numbers and fixed
-codes only (engine, spec, frames, tokens, passes, accepted, encode and decode
-milliseconds, fallback reason). No text, audio, path or language reaches a log.
+words only (engine, spec, frames, tokens, passes, accepted, encode and decode
+milliseconds). A fallback writes the session's fallback count and no reason.
+No text, audio, path or language reaches a log.
 
 ## What CI and hardware prove
 
