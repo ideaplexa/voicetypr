@@ -5755,6 +5755,7 @@ pub(crate) async fn stop_take(
     let capture_metrics;
     let mut mic_dropped = false;
     let mut disk_full = false;
+    let mut incomplete = false;
     let mut stop_unfinalized = false;
     let mut writer_pending = false;
     let mut stop_integrity_failure = false;
@@ -5810,6 +5811,7 @@ pub(crate) async fn stop_take(
                 writer_pending = crate::recording::storage::writer_may_be_running(&e);
                 mic_dropped = e.starts_with("Audio device error:");
                 disk_full = crate::audio::recorder::stop_error_is_disk_full(&e);
+                incomplete = crate::audio::recorder::stop_error_is_incomplete(&e);
                 log::error!("Recorder stop returned error");
                 if crate::audio::recorder::stop_error_is_integrity_failure(&e) {
                     stop_integrity_failure = true;
@@ -5863,11 +5865,15 @@ pub(crate) async fn stop_take(
             .as_ref()
             .map(|files| files.audio_path())
             .as_deref(),
+        incomplete,
         disk_full,
         stop_unfinalized,
         writer_pending,
+        delivery_aborted(
+            app_state.is_take_cancelled(task_generation),
+            task_generation,
+        ),
     );
-    stop_unfinalized = stopped.unfinalized;
     if disk_full {
         let free = app
             .path()
@@ -5876,12 +5882,7 @@ pub(crate) async fn stop_take(
             .and_then(|dir| crate::recording::storage::free_bytes(&dir));
         crate::recording::storage::report_disk_full("mid_take", free, Some(task_generation));
     }
-    if let Some(note) = stopped.note.filter(|_| {
-        !delivery_aborted(
-            app_state.is_take_cancelled(task_generation),
-            task_generation,
-        )
-    }) {
+    if let Some(note) = stopped.note {
         crate::outcome::present(
             &app,
             crate::outcome::Scope::take(task_generation),
@@ -5896,7 +5897,8 @@ pub(crate) async fn stop_take(
         return Ok(String::new());
     }
 
-    if stop_integrity_failure || stop_unfinalized {
+    // Kept for an explicit retry, never transcribed and delivered here.
+    if stop_integrity_failure || stopped.keep.is_some() {
         dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Failed;
         let path = app_state.current_recording_path.take(task_generation);
         if let Some(path) = path {
@@ -5906,7 +5908,7 @@ pub(crate) async fn stop_take(
             ) {
                 let _ = std::fs::remove_file(path);
             } else {
-                let kind = RecoveryKind::Integrity;
+                let kind = stopped.keep.unwrap_or(RecoveryKind::Integrity);
                 keep_in_order(&app, task_generation, ticket, &path, kind).await;
             }
         }

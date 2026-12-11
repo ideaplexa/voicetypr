@@ -60,6 +60,7 @@ function keptReason(clip: KeptRecording): string {
     engine_timed_out: `${clip.engine_short} ran out of time.`,
     engine_failed: `${clip.engine_short} couldn't finish it.`,
     key_rejected: `${clip.engine_short} rejected the key. Update it in Settings, then retry.`,
+    incomplete: "Recording cut short. Only the audio before that was kept.",
     cloud_failed: `${clip.engine_short} couldn't finish it.`,
     network_offline: `${clip.engine_short} couldn't finish it.`,
     model_missing: `${clip.engine_short} couldn't finish it.`,
@@ -113,7 +114,7 @@ export function homeNeeds({
     button: clip.busy ? "Retrying…" : clip.retry_ready === false ? "Finishing…" : clip.retry_failed ? "Retry again" : clip.kind === "no_speech" ? "Transcribe anyway" : "Retry",
     disabled: clip.busy || clip.retry_ready === false,
     // Null reuses the failed selection, or the current source if nothing was attempted.
-    action: { kind: "retry", id: clip.id, engine: sameModelFirst || clip.kind === "unknown" ? null : clip.alt_engine_id, ...(clip.kind === "no_speech" ? { anyway: true } : {}) },
+    action: { kind: "retry", id: clip.id, engine: sameModelFirst || clip.kind === "unknown" || clip.kind === "incomplete" ? null : clip.alt_engine_id, ...(clip.kind === "no_speech" ? { anyway: true } : {}) },
     discard: { kind: "discard", id: clip.id },
     ...(clip.retry_failed ? { discardLabel: "Delete audio" as const } : {}),
     ...(sameModelFirst && clip.alt_engine_short && clip.alt_engine_id ? { alternative: { kind: "retry" as const, id: clip.id, engine: clip.alt_engine_id } } : {}),

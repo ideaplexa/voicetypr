@@ -42,6 +42,13 @@ pub(super) fn show<R: tauri::Runtime>(app: &AppHandle<R>, scope: Scope, outcome:
                 },
             )
         }
+        Outcome::Note(Note::WriteFailed { .. }) => crate::telemetry::capture_error(
+            "recording_write_failed",
+            crate::telemetry::ErrorContext {
+                generation: Some(generation),
+                ..Default::default()
+            },
+        ),
         _ => {}
     }
     // A stale take loses its pill and tray feedback, never its dashboard message.
@@ -132,11 +139,15 @@ fn notify_when_pill_is_off<R: tauri::Runtime>(
     outcome: &Outcome,
 ) {
     let (title, body, recovery) = match outcome {
+        // A cut-short take was already announced by its disk-full or
+        // write-failed note, which says how much survived.
         Outcome::Kept(recovery)
             if recovery.retry_failed()
                 || !matches!(
                     recovery.kind(),
-                    RecoveryKind::NoSpeech | RecoveryKind::MicDroppedEmpty
+                    RecoveryKind::NoSpeech
+                        | RecoveryKind::MicDroppedEmpty
+                        | RecoveryKind::Incomplete
                 ) =>
         {
             (
@@ -180,11 +191,22 @@ fn notify_when_pill_is_off<R: tauri::Runtime>(
             "Disk full",
             match captured_ms {
                 Some(0) => "Nothing was recorded. Free up space to keep dictating.",
-                Some(_) => "Recording stopped early. Voicetypr is using the audio it got.",
-                None => "Your recording is kept. Free up space, then retry it in Voicetypr.",
+                _ => "Recording cut short. The audio before that is kept: free up space, then retry it in Voicetypr.",
             },
             None,
         ),
+        Outcome::Note(Note::WriteFailed { captured_ms }) => match captured_ms {
+            Some(0) => (
+                "Recording failed",
+                "Voicetypr couldn't save the audio. Nothing was recorded.",
+                None,
+            ),
+            _ => (
+                "Recording cut short",
+                "Voicetypr couldn't save all of the audio. The audio before that is kept: retry it in Voicetypr.",
+                None,
+            ),
+        },
         Outcome::Refused(Refusal::DiskFull) => (
             "Disk is full",
             "Free up space to dictate.",

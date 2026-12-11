@@ -298,6 +298,13 @@ fn golden() -> Vec<(Outcome, Vec<(&'static str, Value)>)> {
             )],
         ),
         (
+            Outcome::Note(Note::WriteFailed { captured_ms: None }),
+            vec![(
+                "dictation-note",
+                json!({"generation": 7, "kind": "write_failed", "captured_ms": null}),
+            )],
+        ),
+        (
             Outcome::Note(Note::PolishSkipped {
                 reason: PolishReason::Guard,
             }),

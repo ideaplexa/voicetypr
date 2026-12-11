@@ -1358,8 +1358,11 @@ fn join_stream_tap_bounded(
     }
 }
 
-/// The prefix of a stop error whose capture ran out of disk space.
+/// Prefixes of a stop error whose capture lost audio after it started: the
+/// file holds only what was written before the failure. A full disk is named
+/// apart so the user knows what to fix.
 const DISK_FULL: &str = "Recording disk full: ";
+const WRITE_FAILED: &str = "Recording write failed: ";
 
 fn disk_full(error: &std::io::Error) -> bool {
     use std::io::ErrorKind::{QuotaExceeded, StorageFull};
@@ -1381,7 +1384,8 @@ fn write_block<W: std::io::Write + std::io::Seek>(
 }
 
 /// Write the header's sizes. A failed write names the cause better than the
-/// finalize that follows it on the same full disk.
+/// finalize that follows it on the same disk. A finalize that fails may also
+/// have lost buffered samples, so it is a write failure too.
 fn finish_writer<W: std::io::Write + std::io::Seek>(
     writer: hound::WavWriter<W>,
     write_error: Option<String>,
@@ -1392,15 +1396,21 @@ fn finish_writer<W: std::io::Write + std::io::Seek>(
     }
     finalized.map_err(|e| match &e {
         hound::Error::IoError(io) if disk_full(io) => write_failure(&e),
-        _ => format!("WAV finalize failed: {e}"),
+        _ => format!("{WRITE_FAILED}WAV finalize failed: {e}"),
     })
 }
 
 fn write_failure(error: &hound::Error) -> String {
     match error {
         hound::Error::IoError(io) if disk_full(io) => format!("{DISK_FULL}{error}"),
-        _ => format!("Failed to write audio samples: {error}"),
+        _ => format!("{WRITE_FAILED}{error}"),
     }
+}
+
+/// Audio stopped reaching the disk partway through the take, for any reason:
+/// the capture is incomplete, and is never delivered as if it were whole.
+pub(crate) fn stop_error_is_incomplete(error: &str) -> bool {
+    error.starts_with(DISK_FULL) || error.starts_with(WRITE_FAILED)
 }
 
 /// The capture stopped because the disk was full: the samples written before
@@ -1429,15 +1439,20 @@ pub(crate) fn stop_error_is_integrity_failure(error: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// A disk that refuses every write once `full` is set.
+    /// A disk that refuses every write with `error` (an OS error code, or
+    /// "storage full" when `None`) while `full` is set.
     struct Disk {
         data: std::io::Cursor<Vec<u8>>,
         full: std::rc::Rc<std::cell::Cell<bool>>,
+        error: Option<i32>,
     }
     impl std::io::Write for Disk {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
             if self.full.get() {
-                return Err(std::io::ErrorKind::StorageFull.into());
+                return Err(match self.error {
+                    Some(code) => std::io::Error::from_raw_os_error(code),
+                    None => std::io::ErrorKind::StorageFull.into(),
+                });
             }
             std::io::Write::write(&mut self.data, buf)
         }
@@ -1451,10 +1466,21 @@ mod tests {
         }
     }
     fn disk_writer() -> (hound::WavWriter<Disk>, std::rc::Rc<std::cell::Cell<bool>>) {
+        disk_writer_with(None)
+    }
+    fn disk_writer_failing_with(
+        code: i32,
+    ) -> (hound::WavWriter<Disk>, std::rc::Rc<std::cell::Cell<bool>>) {
+        disk_writer_with(Some(code))
+    }
+    fn disk_writer_with(
+        error: Option<i32>,
+    ) -> (hound::WavWriter<Disk>, std::rc::Rc<std::cell::Cell<bool>>) {
         let full = std::rc::Rc::new(std::cell::Cell::new(false));
         let disk = Disk {
             data: std::io::Cursor::new(Vec::new()),
             full: full.clone(),
+            error,
         };
         let spec = hound::WavSpec {
             channels: 2,
@@ -1472,9 +1498,10 @@ mod tests {
         assert!(stop_error_is_disk_full(&error));
         assert!(!stop_error_is_unfinalized(&error));
         assert!(!stop_error_is_integrity_failure(&error));
-        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-        let other = write_failure(&hound::Error::IoError(denied));
-        assert!(other.starts_with("Failed to write audio samples:"));
+        assert!(stop_error_is_incomplete(&error));
+        let io = std::io::Error::from_raw_os_error(5); // EIO
+        let other = write_failure(&hound::Error::IoError(io));
+        assert!(stop_error_is_incomplete(&other));
         assert!(!stop_error_is_disk_full(&other));
 
         // The disk fills mid-take: the write fails with the disk-full reason,
@@ -1493,7 +1520,39 @@ mod tests {
         disk_full.set(true);
         let error = finish_writer(writer, None).unwrap_err();
         assert!(stop_error_is_disk_full(&error), "{error}");
-        assert!(!stop_error_is_unfinalized(&error));
+        assert!(stop_error_is_incomplete(&error));
+
+        // A whole take that writes and finalizes cleanly is complete.
+        let (mut writer, _) = disk_writer();
+        assert_eq!(write_block(&mut writer, &chunk), Ok(()));
+        assert_eq!(finish_writer(writer, None), Ok(()));
+    }
+
+    #[test]
+    fn a_write_error_after_good_writes_is_an_incomplete_take_whatever_finalize_does() {
+        // EIO after the first chunks: the take is incomplete even though the
+        // header then finalizes, so its prefix is never pasted as the take.
+        let (mut writer, failing) = disk_writer_failing_with(5);
+        let chunk = vec![7_i16; 960];
+        assert_eq!(write_block(&mut writer, &chunk), Ok(()));
+        assert_eq!(write_block(&mut writer, &chunk), Ok(()));
+        failing.set(true);
+        let error = write_block(&mut writer, &chunk).unwrap_err();
+        failing.set(false);
+        assert_eq!(
+            finish_writer(writer, Some(error.clone())),
+            Err(error.clone())
+        );
+        assert!(stop_error_is_incomplete(&error));
+        assert!(!stop_error_is_disk_full(&error));
+        assert!(!stop_error_is_integrity_failure(&error));
+        // EIO at finalize alone (buffered samples may be lost): incomplete.
+        let (mut writer, failing) = disk_writer_failing_with(5);
+        assert_eq!(write_block(&mut writer, &chunk), Ok(()));
+        failing.set(true);
+        let error = finish_writer(writer, None).unwrap_err();
+        assert!(stop_error_is_incomplete(&error), "{error}");
+        assert!(!stop_error_is_disk_full(&error));
     }
     use std::thread;
 

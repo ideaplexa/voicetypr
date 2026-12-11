@@ -15,7 +15,6 @@ const recoveries: RecoveryKind[]=['cloud_failed','network_offline','model_missin
 const notes: Array<[DictationNote,string]> = [
   [{generation:1,kind:'mic_dropped',captured_ms:42000},'Mic disconnected · using the 0:42 we got'],
   [{generation:1,kind:'storage_failed'},"Couldn't keep the recording"],
-  [{generation:1,kind:'disk_full',captured_ms:14_700},'Disk full · stopped at 0:14'],
   [{generation:1,kind:'mic_silent'},'Your mic sent silence — is it muted?'],
   [{generation:1,kind:'translate_failed'},'Pasted untranslated · translation failed'],
   [{generation:1,kind:'model_fallback',engine_short:'Whisper',alt_engine_short:'Parakeet'},"Using Parakeet · Whisper isn't downloaded"],
@@ -56,6 +55,14 @@ describe('complete event copy mapping',()=>{
   it('keeps a full disk that lost or kept the take on screen until it is seen',()=>{
     const lost=noteCard({generation:1,kind:'disk_full',captured_ms:0});expect(lost.title).toBe('Disk full · nothing was recorded');expect(lost.duration).toBeNull();
     const kept=noteCard({generation:1,kind:'disk_full',captured_ms:null});expect(kept.title).toBe('Disk full · recording kept');expect(kept.duration).toBeNull();
+    const cut=noteCard({generation:1,kind:'disk_full',captured_ms:14_700});expect(cut.title).toBe('Disk full · cut short at 0:14');expect(cut.duration).toBeNull();
+    const written=noteCard({generation:1,kind:'write_failed',captured_ms:14_700});expect(written.title).toBe("Couldn't save all the audio · cut short at 0:14");expect(written.duration).toBeNull();
+    const none=noteCard({generation:1,kind:'write_failed',captured_ms:0});expect(none.title).toBe("Couldn't save the audio · nothing was recorded");expect(none.duration).toBeNull();
+  });
+  it('offers Retry on a cut-short take, never a paste',()=>{
+    const c=recoveryCard({generation:1,id:'clip',kind:'incomplete',engine_short:'Parakeet',alt_engine_short:null,alt_engine_id:null,expires_in_ms:7*24*3_600_000},0);
+    expect(c.title).toBe('Recording cut short · Recording kept');
+    expect(c.actions.map(a=>a.call)).toEqual([{command:'retry_kept_dictation',id:'clip',engine:null}]);
   });
   it('keeps Preparing Parakeet up while its take waits, then drops it with the take',()=>{
     const c=noteCard({generation:7,kind:'parakeet_preparing'});

@@ -2,7 +2,7 @@
 export type RecoveryKind =
   | "cloud_failed" | "network_offline" | "model_missing" | "remote_offline"
   | "unknown" | "no_speech" | "integrity" | "mic_dropped_empty"
-  | "engine_timed_out" | "engine_failed" | "key_rejected";
+  | "engine_timed_out" | "engine_failed" | "key_rejected" | "incomplete";
 export type IslandAction =
   | "open_settings" | "recheck_license" | "open_license" | "open_models" | "open_cloud_keys"
   | "open_storage" | "open_mic_settings" | "choose_mic" | "open_accessibility" | "open_agent_note";
@@ -31,7 +31,7 @@ export type SendSkippedReason = "typed_since" | "focus_changed" | "not_watching"
 export type DictationNote = { generation: number; queued_take?: boolean } & (
   | { kind: "mic_dropped"; captured_ms: number }
   /** captured_ms: null while the kept audio is not readable yet. */
-  | { kind: "disk_full"; captured_ms: number | null }
+  | { kind: "disk_full" | "write_failed"; captured_ms: number | null }
   | { kind: "mic_silent" | "mic_silent_live" | "translate_failed" | "storage_failed" | "parakeet_preparing" | "agent_note_offer" }
   | { kind: "model_fallback"; engine_short: string; alt_engine_short: string }
   | { kind: "gpu_fallback"; engine_short: string }

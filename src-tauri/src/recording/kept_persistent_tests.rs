@@ -969,3 +969,58 @@ fn a_rejected_key_is_stored_in_a_shape_older_builds_still_read() {
     );
     store.clear();
 }
+
+#[test]
+fn a_cut_short_take_survives_restart_as_incomplete_and_retryable() {
+    use std::io::{Seek, SeekFrom, Write};
+    let data = tempfile::tempdir().unwrap();
+    let files = super::super::super::storage::CaptureFiles::create(data.path()).unwrap();
+    let source = files.audio_path();
+    let mut writer = super::super::availability_tests::writer(&source);
+    for _ in 0..1600 {
+        writer.write_sample(9_i16).unwrap();
+    }
+    writer.finalize().unwrap();
+    // The writer failed mid-take and never wrote the sizes; it is still
+    // registered as possibly running, so nothing repairs it before the quit.
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&source)
+        .unwrap();
+    file.seek(SeekFrom::Start(4)).unwrap();
+    file.write_all(&[0; 4]).unwrap();
+    file.seek(SeekFrom::Start(40)).unwrap();
+    file.write_all(&[0; 4]).unwrap();
+    drop(file);
+    let mut store = Store::default();
+    let recovery = store
+        .retain(
+            &data.path().join(DIRECTORY),
+            &source,
+            7,
+            RecoveryKind::Incomplete,
+        )
+        .unwrap();
+    assert!(!recovery.retry_ready);
+    let index = std::fs::read_dir(data.path().join(DIRECTORY))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .expect("the durable clip has an index");
+    let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(index).unwrap()).unwrap();
+    // Older builds read it as an interrupted recording and keep its audio.
+    assert_eq!(stored["recovery"]["kind"], "integrity");
+    assert_eq!(stored["incomplete"], true);
+    store.preserve_on_exit();
+    store.clear();
+    drop(files);
+    let mut restarted = Store::default();
+    restarted.load_disk(&data.path().join(DIRECTORY), now_ms());
+    assert_eq!(restarted.clips.len(), 1);
+    assert_eq!(restarted.clips[0].recovery.id, recovery.id);
+    assert_eq!(restarted.clips[0].recovery.kind, RecoveryKind::Incomplete);
+    assert!(restarted.clips[0].recovery.retry_ready);
+    let reader = hound::WavReader::open(&restarted.clips[0].path).unwrap();
+    assert_eq!(reader.duration(), 1601, "every sample written survives");
+    restarted.clear();
+}

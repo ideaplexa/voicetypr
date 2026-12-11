@@ -170,6 +170,7 @@ pub const RECOVERY: &[&str] = &[
     "engine_timed_out",
     "engine_failed",
     "key_rejected",
+    "incomplete",
     "none",
 ];
 pub const SOURCE: &[&str] = &["island", "tray", "app"];
@@ -202,6 +203,7 @@ pub fn schema(name: &str) -> Option<Schema> {
                 "mic_silent",
                 "storage_failed",
                 "disk_full",
+                "write_failed",
                 "translate_failed",
                 "model_fallback",
                 "gpu_fallback",
