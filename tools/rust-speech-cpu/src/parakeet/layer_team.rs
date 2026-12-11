@@ -187,7 +187,8 @@ fn layer_in_place(
     #[cfg(target_arch = "x86_64")]
     if team.prefix != "encoder.layers.17" {
         team.attention_residual(x.as_mut(), valid, positions, cancelled)?;
-        team.conv_residual(x.as_mut(), valid)?;
+        let y = team.conv(team.norm("norm_conv", x.as_slice())?.as_slice(), valid)?;
+        residual(x.as_mut(), y.as_slice(), 1.0)?;
         team.ffn_residual("feed_forward2", "norm_feed_forward2", x.as_mut())?;
         return team.norm("norm_out", x.as_slice());
     }
@@ -1041,16 +1042,11 @@ impl Team<'_> {
 
     fn conv(&self, input: &[f32], valid: usize) -> Result<Aligned, Error> {
         let x = self.project("conv.pointwise_conv1", input, None)?;
-        let (mixed, _) = self.glu_depthwise(&x, input.len() / WIDTH, valid)?;
+        let mixed = self.glu_depthwise(&x, input.len() / WIDTH, valid)?;
         self.project("conv.pointwise_conv2", mixed.as_slice(), None)
     }
 
-    fn glu_depthwise(
-        &self,
-        x: &[f32],
-        frames: usize,
-        valid: usize,
-    ) -> Result<(Aligned, (f32, f32)), Error> {
+    fn glu_depthwise(&self, x: &[f32], frames: usize, valid: usize) -> Result<Aligned, Error> {
         let block = row_block(frames, 4);
         let mut y = Aligned::overwritten(frames * WIDTH);
         trace::region(Site::ConvGlu, || {
@@ -1073,12 +1069,12 @@ impl Team<'_> {
         let mean = self.get("conv.batch_norm", "running_mean")?;
         let var = self.get("conv.batch_norm", "running_var")?;
         let mut mixed = Aligned::overwritten(y.len());
-        let range = trace::region(Site::ConvDepthwise, || {
+        trace::region(Site::ConvDepthwise, || {
             mixed
                 .as_mut()
                 .par_chunks_mut(block * WIDTH)
                 .enumerate()
-                .map(|(i, dst)| {
+                .try_for_each(|(i, dst)| {
                     trace::task(|| {
                         let start = i * block;
                         let end = start + dst.len() / WIDTH;
@@ -1108,15 +1104,11 @@ impl Team<'_> {
                         )?;
                         self.fast.silu_in_place(&mut z);
                         dst.copy_from_slice(&z);
-                        #[cfg(target_arch = "x86_64")]
-                        return Ok::<_, Error>(matmul::affine::shared_extrema(dst)?);
-                        #[cfg(not(target_arch = "x86_64"))]
-                        Ok::<_, Error>((0.0, 0.0))
+                        Ok::<_, Error>(())
                     })
                 })
-                .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))
         })?;
-        Ok((mixed, range))
+        Ok(mixed)
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -1273,28 +1265,6 @@ impl Team<'_> {
             context.as_slice(),
             range,
             &[(wo, Sink::Add(Shared::new(x, wo.rows())?, 1.0))],
-        )
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    fn conv_residual(&self, x: &mut [f32], valid: usize) -> Result<(), Error> {
-        let frames = x.len() / WIDTH;
-        let (normalized, range, _) = self.norm_extrema("norm_conv", x, None)?;
-        let (w1, w2) = (
-            self.packed("conv.pointwise_conv1")?,
-            self.packed("conv.pointwise_conv2")?,
-        );
-        let mut hidden = Aligned::overwritten(frames * w1.rows());
-        self.project_shared(
-            normalized.as_slice(),
-            range,
-            &[(w1, Sink::Store(Shared::new(hidden.as_mut(), w1.rows())?))],
-        )?;
-        let (mixed, range) = self.glu_depthwise(&hidden, frames, valid)?;
-        self.project_shared(
-            mixed.as_slice(),
-            range,
-            &[(w2, Sink::Add(Shared::new(x, w2.rows())?, 1.0))],
         )
     }
 }
@@ -1524,6 +1494,157 @@ mod exact_team_tests {
             let restored = Aligned::overwritten(63);
             assert_eq!(restored.as_slice().as_ptr(), original_ptr);
             assert!(restored.iter().all(|&value| value == 27.0));
+        });
+    }
+
+    #[test]
+    fn pointwise_activations_follow_reference_precision() {
+        use crate::weights::{compact::load_w7_records, Tensor, Weights};
+        use std::sync::Arc;
+        if !matmul::fast::available(BACKEND) {
+            return;
+        }
+        let w7 = |n: usize, k: usize, seed: usize| {
+            let codes: Vec<u8> = (0..n * k)
+                .map(|i| ((i * 131 + i / k * 5 + seed) % 128) as u8)
+                .collect();
+            let zero_points: Vec<u8> = (0..n).map(|i| ((i * 19 + seed) % 128) as u8).collect();
+            let scales: Vec<f32> = (0..n)
+                .map(|i| (1 + (i + seed) % 7) as f32 * 0.0007)
+                .collect();
+            (codes, zero_points, scales)
+        };
+        let dequantized = |(codes, zero_points, scales): &(Vec<u8>, Vec<u8>, Vec<f32>), k| {
+            let mut values = Vec::new();
+            for (row, code) in codes.iter().enumerate() {
+                let r = row / k;
+                values.push((i32::from(*code) - i32::from(zero_points[r])) as f32 * scales[r]);
+            }
+            values
+        };
+        let names = [
+            "encoder.layers.0.conv.pointwise_conv1",
+            "encoder.layers.0.conv.pointwise_conv2",
+        ];
+        let shapes = [(2 * WIDTH, WIDTH), (WIDTH, WIDTH)];
+        let raw = [w7(shapes[0].0, WIDTH, 3), w7(shapes[1].0, WIDTH, 11)];
+        let records: Vec<_> = (0..2)
+            .map(|i| {
+                let (n, k) = shapes[i];
+                let (codes, zero_points, scales) = &raw[i];
+                (names[i], n, k, &codes[..], &zero_points[..], &scales[..])
+            })
+            .collect();
+        let mut tensors = load_w7_records(&records).unwrap();
+        let mut expected = Vec::new();
+        for (i, name) in names.iter().enumerate() {
+            let TensorData::F32(loaded) = &tensors[&format!("{name}.weight")].data else {
+                panic!("pointwise weights must load as F32, never as U8-input affine");
+            };
+            let values = dequantized(&raw[i], WIDTH);
+            assert_eq!(bits(loaded), bits(&values));
+            expected.push(matmul::F32Weights::new(values).unwrap());
+        }
+        let f32_tensor = |shape: Vec<usize>, values: Vec<f32>| Tensor {
+            shape,
+            data: TensorData::F32(Arc::new(matmul::F32Weights::new(values).unwrap())),
+        };
+        let prefix = "encoder.layers.0.conv";
+        tensors.insert(
+            format!("{prefix}.depthwise_conv.weight"),
+            f32_tensor(vec![9, WIDTH], data(9 * WIDTH, 5)),
+        );
+        for (suffix, seed) in [("weight", 6), ("bias", 7), ("running_mean", 8)] {
+            tensors.insert(
+                format!("{prefix}.batch_norm.{suffix}"),
+                f32_tensor(vec![WIDTH], data(WIDTH, seed)),
+            );
+        }
+        tensors.insert(
+            format!("{prefix}.batch_norm.running_var"),
+            f32_tensor(
+                vec![WIDTH],
+                data(WIDTH, 9).iter().map(|v| v.abs() + 0.5).collect(),
+            ),
+        );
+        let model = Model {
+            weights: Weights::from_tensors(tensors),
+            max_samples: 0,
+            pool: Pool::new(4).unwrap(),
+            gate_memo: super::super::gate_memo::GateMemo::new(0),
+        };
+        let team = Team {
+            model: &model,
+            prefix: "encoder.layers.0".into(),
+            fast: ops::fast::FastOps::new().unwrap(),
+        };
+        let (frames, valid) = (13, 11);
+        let input: Vec<f32> = data(frames * WIDTH, 21).iter().map(|v| v * 9.0).collect();
+        model.run(|| {
+            let mut hidden = vec![0.0; frames * 2 * WIDTH];
+            matmul::fast::linear(
+                &input,
+                frames,
+                &expected[0],
+                2 * WIDTH,
+                WIDTH,
+                None,
+                &mut hidden,
+                BACKEND,
+            )
+            .unwrap();
+            let mixed = team.glu_depthwise(&hidden, frames, valid).unwrap();
+            let mut reference = vec![0.0; frames * WIDTH];
+            matmul::fast::linear(
+                mixed.as_slice(),
+                frames,
+                &expected[1],
+                WIDTH,
+                WIDTH,
+                None,
+                &mut reference,
+                BACKEND,
+            )
+            .unwrap();
+            let actual = team.conv(&input, valid).unwrap();
+            assert_eq!(bits(actual.as_slice()), bits(&reference));
+
+            let (codes, zero_points, scales) = &raw[0];
+            let affine = matmul::affine::AffineWeights::pack_range(
+                codes,
+                scales,
+                zero_points,
+                WIDTH,
+                64,
+                true,
+            )
+            .unwrap();
+            let quantized = matmul::affine::quantize_shared_chunks(
+                &input,
+                frames,
+                WIDTH,
+                AFFINE_TILE,
+                BACKEND,
+                255,
+                true,
+            )
+            .unwrap();
+            let mut u8_hidden = vec![0.0; frames * 2 * WIDTH];
+            for (x, y) in quantized
+                .iter()
+                .zip(u8_hidden.chunks_mut(AFFINE_TILE * 2 * WIDTH))
+            {
+                matmul::affine::linear_affine_widened(
+                    x,
+                    &affine,
+                    0..y.len() / (2 * WIDTH),
+                    None,
+                    y,
+                    BACKEND,
+                )
+                .unwrap();
+            }
+            assert_ne!(bits(&u8_hidden), bits(&hidden));
         });
     }
 
