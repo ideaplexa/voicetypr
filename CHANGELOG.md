@@ -1,6 +1,6 @@
 ## 2.1.1 (unreleased)
 
-* **Filler words are removed by default in English for new installs.** On a new install, Voicetypr now takes out "um", "uh" and words you repeat by accident ("we we") when you dictate in English. If you already use Voicetypr, your **Remove filler words** setting stays as it is. You can change it on the Transcription page. Other languages are unchanged.
+* **Filler words are removed by default in English for new installs.** On a new install, Voicetypr now takes out "um", "uh" and words you repeat by accident ("we we") when you dictate in English. If you already use Voicetypr, your **Remove filler words** setting stays as it is. To turn it off, switch off **Remove filler words** on the Transcription page. Other languages are unchanged.
 * **When Polish keeps your words, you still get the clean-up.** If Polish can't safely rewrite a dictation, or it fails, Voicetypr now pastes the same cleaned-up text you'd get with Polish off, instead of the transcript word for word.
 
 ## 2.1.0-beta.20 (beta)

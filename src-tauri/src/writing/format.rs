@@ -31,16 +31,111 @@ const FILLERS: &[&str] = &["um", "umm", "uh", "uhh", "erm", "er", "hmm", "mm"];
 // "you you"/"it it" (object then subject), "to to" (stranded/infinitive then
 // purpose), "of of" ("unheard of of course"), "and and" (naming conjunctions),
 // "was was", "her her", "on on" ("come on on Monday"), "had had", "that that",
-// "very very", "really really", "no no", spoken numbers ("two two", "fifty
-// fifty") and reduplications ("bye bye", "blah blah"). A comma between two
-// copies is kept: "If you can, can you help?". Prefer speech to deletion.
+// "very very", "really really", "no no", spoken numbers carry information
+// ("five five five", "double oh oh seven", "nineteen nineteen", "fifty fifty"),
+// English emphasis doubles ("so so", "too too", "much much", "many many", "far
+// far", "long long ago", "way way") and doubled answers ("yes yes", "yeah yeah",
+// "okay okay", "right right", "sure sure"), and reduplications ("bye bye",
+// "blah blah"). Deliberately not listed, so collapsed as stutters: articles
+// ("the the"), subject pronouns other than "it"/"you" ("we we", "they they"),
+// and other function words ("but but", "if if"; one copy is always kept).
+// Digits and single letters are never collapsed ("5 5", "a a a batteries",
+// "x x l", "A A meeting"), even when "a a" is an article said twice: the two
+// cannot be told apart. The pronoun "I" is the one single letter collapsed. A comma between two copies is kept:
+// "If you can, can you help?". Prefer speech to deletion.
 const DOUBLETS: &[&str] = &[
-    "is", "was", "are", "were", "has", "had", "do", "does", "did", "can", "will", "in", "on", "at",
-    "for", "with", "from", "out", "up", "off", "over", "back", "down", "you", "it", "her", "his",
-    "to", "of", "and", "that", "there", "very", "really", "well", "now", "no", "zero", "oh", "one",
-    "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
-    "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety", "hundred",
-    "thousand", "bye", "night", "knock", "chop", "ha", "ho", "la", "blah", "tut",
+    "is",
+    "was",
+    "are",
+    "were",
+    "has",
+    "had",
+    "do",
+    "does",
+    "did",
+    "can",
+    "will",
+    "in",
+    "on",
+    "at",
+    "for",
+    "with",
+    "from",
+    "out",
+    "up",
+    "off",
+    "over",
+    "back",
+    "down",
+    "you",
+    "it",
+    "her",
+    "his",
+    "to",
+    "of",
+    "and",
+    "that",
+    "there",
+    "very",
+    "really",
+    "well",
+    "now",
+    "no",
+    "zero",
+    "oh",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+    "twenty",
+    "thirty",
+    "forty",
+    "fifty",
+    "sixty",
+    "seventy",
+    "eighty",
+    "ninety",
+    "hundred",
+    "thousand",
+    "million",
+    "billion",
+    "so",
+    "too",
+    "much",
+    "many",
+    "far",
+    "long",
+    "way",
+    "yes",
+    "yeah",
+    "okay",
+    "ok",
+    "right",
+    "sure",
+    "bye",
+    "night",
+    "knock",
+    "chop",
+    "ha",
+    "ho",
+    "la",
+    "blah",
+    "tut",
 ];
 /// Words whose trailing period does not end a sentence.
 const ABBREVIATIONS: &[&str] = &[
@@ -823,6 +918,7 @@ fn push_with_repeat_check(
                 .chars()
                 .all(|c| c.is_alphabetic() || c == '\'' || c == '\u{2019}')
             && last_core.eq_ignore_ascii_case(core)
+            && (last_core.chars().count() > 1 || last_core.eq_ignore_ascii_case("i"))
             && !DOUBLETS.contains(&last_core.to_lowercase().as_str())
             && !is_protected_word(core, protected_terms)
             && !is_protected_word(last_core, protected_terms)
@@ -1559,7 +1655,7 @@ mod tests {
         for (sample, expected) in [
             ("the the", "The"),
             ("The the meeting", "The meeting"),
-            ("a a", "A"),
+            ("a a", "a a"),
             ("I I think", "I think"),
             ("I i think", "I think"),
             ("ok. The the meeting", "ok. The meeting"),
@@ -1726,7 +1822,7 @@ mod tests {
         );
         assert_eq!(
             fmt("so a a plan and and an an idea.", &fillers()),
-            "so a plan and and an idea."
+            "so a a plan and and an idea."
         );
         assert_eq!(fmt("so the the the end.", &fillers()), "so the end.");
         assert_eq!(fmt("I I think so.", &fillers()), "I think so.");
@@ -1771,7 +1867,10 @@ mod tests {
 
     #[test]
     fn case_different_repeat_at_sentence_start_is_removed() {
-        assert_eq!(fmt("So so we went home.", &fillers()), "So we went home.");
+        assert_eq!(
+            fmt("Then then we went home.", &fillers()),
+            "Then we went home."
+        );
         assert_eq!(
             fmt("ok. But but it works.", &fillers()),
             "ok. But it works."
@@ -1845,6 +1944,56 @@ mod tests {
                 ..fillers()
             };
             assert_eq!(fmt(sample, &opts), sample, "{language}");
+        }
+    }
+
+    #[test]
+    fn repeated_number_words_are_kept() {
+        for sample in [
+            "call five five five one two.",
+            "double oh oh seven.",
+            "back in nineteen nineteen.",
+            "a fifty fifty split.",
+        ] {
+            assert_eq!(fmt(sample, &fillers()), sample, "sample: {sample}");
+        }
+    }
+
+    #[test]
+    fn repeated_digits_are_kept() {
+        for sample in ["dial 5 5 5 1 2.", "room 4 4 is free."] {
+            assert_eq!(fmt(sample, &fillers()), sample, "sample: {sample}");
+        }
+    }
+
+    #[test]
+    fn repeated_single_letters_are_kept() {
+        for sample in [
+            "buy a a a batteries.",
+            "size x x l please.",
+            "dial b b c.",
+            "the A A meeting.",
+            "we need a a plan.",
+        ] {
+            assert_eq!(fmt(sample, &fillers()), sample, "sample: {sample}");
+        }
+        assert_eq!(fmt("I I think so.", &fillers()), "I think so.");
+    }
+
+    #[test]
+    fn common_emphasis_doubles_are_kept() {
+        for sample in [
+            "very very good.",
+            "no no no.",
+            "bye bye.",
+            "it was so so.",
+            "a long long time ago.",
+            "yes yes I know.",
+            "really really good.",
+            "she had had enough.",
+            "that that is odd.",
+        ] {
+            assert_eq!(fmt(sample, &fillers()), sample, "sample: {sample}");
         }
     }
 
