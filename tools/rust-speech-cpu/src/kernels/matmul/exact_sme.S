@@ -61,3 +61,6 @@ FN(vt_sme_f64_block):
 #if !defined(__APPLE__)
     .size FN(vt_sme_f64_block), .-FN(vt_sme_f64_block)
 #endif
+#if defined(__ELF__)
+    .section .note.GNU-stack,"",%progbits
+#endif

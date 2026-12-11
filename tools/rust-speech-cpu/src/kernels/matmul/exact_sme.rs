@@ -134,9 +134,16 @@ pub(crate) fn linear(
             thread_local! {
                 static SUMS: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
             }
+            sme::za_free()?;
             SUMS.with(|sums| {
                 let mut sums = sums.borrow_mut();
-                sums.resize(LANES * block * block, 0.0);
+                let len = LANES * block * block;
+                let missing = len.saturating_sub(sums.len());
+                if missing > 0 {
+                    sums.try_reserve_exact(missing)
+                        .map_err(|_| Error::Allocation)?;
+                    sums.resize(len, 0.0);
+                }
                 for nb in 0..n.div_ceil(block) {
                     let w = &panel.data[nb * LANES * lane_len..];
                     for j in 0..LANES {
