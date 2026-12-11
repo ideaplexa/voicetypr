@@ -5,6 +5,7 @@ use super::*;
 pub(super) struct MissingEngine {
     pub title: String,
     pub message: String,
+    pub reason: crate::commands::dictation_telemetry::FailureReason,
 }
 
 impl MissingEngine {
@@ -12,6 +13,15 @@ impl MissingEngine {
         Self {
             title: title.into(),
             message: message.into(),
+            reason: crate::commands::dictation_telemetry::FailureReason::EngineNotReady,
+        }
+    }
+
+    fn cloud_key(title: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            message: message.into(),
+            reason: crate::commands::dictation_telemetry::FailureReason::CloudKeyMissing,
         }
     }
 }
@@ -61,7 +71,7 @@ pub(super) async fn select_direct_engine(
             }
 
             if !crate::secure_store::secure_has(app, provider.key_name()).unwrap_or(false) {
-                return Err(MissingEngine::new(
+                return Err(MissingEngine::cloud_key(
                     format!("{} key not configured", provider.display_name()),
                     format!(
                         "Please configure your {} key in Models before recording.",
@@ -147,6 +157,10 @@ async fn select_whisper(
                 }),
             );
 
+            crate::commands::dictation_telemetry::engine_fallback(
+                task_generation,
+                crate::commands::dictation_telemetry::EngineFallback::Model,
+            );
             crate::outcome::present(
                 app,
                 crate::outcome::Scope::take(task_generation),
@@ -465,6 +479,7 @@ pub(super) fn finish_decode(
     result: &Result<TranscriptionResult, TranscriptionFailure>,
     started: Instant,
     generation: u64,
+    telemetry: &mut DictationCompletionGuard,
 ) {
     if matches!(result, Err(TranscriptionFailure::Local { message, .. })
         if message.contains("cancelled") || message.contains("Cancelled"))
@@ -478,11 +493,13 @@ pub(super) fn finish_decode(
         } else {
             None
         };
+        let class = transcription_failure_class(failure);
+        telemetry.engine_failed(&class, transcription_failure_message(failure));
         crate::telemetry::capture_transcription_failure(
             engine_kind_label(engine),
             &engine_model_label(engine),
             backend,
-            &transcription_failure_class(failure),
+            &class,
             Some(started.elapsed().as_millis() as u64),
             generation,
         );

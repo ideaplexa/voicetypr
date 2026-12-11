@@ -976,6 +976,7 @@ async fn handoff_with(
             return;
         }
     }
+    crate::commands::dictation_telemetry::kept(generation, capture.kind);
     STORE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -1019,6 +1020,7 @@ async fn handoff_with(
                 app.state::<crate::AppState>().is_take_cancelled(generation),
                 generation,
             ) {
+                crate::commands::dictation_telemetry::kept_storage_failed(generation);
                 crate::telemetry::capture_error(
                     "kept_storage_failed",
                     crate::telemetry::ErrorContext {
