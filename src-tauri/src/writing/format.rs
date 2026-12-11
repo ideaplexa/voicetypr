@@ -30,12 +30,13 @@ const FILLERS: &[&str] = &["um", "umm", "uh", "uhh", "erm", "er", "hmm", "mm"];
 // function words whose double carries nothing in English, so one copy says it
 // all. Articles ("the the", "an an"), the pronoun "I" and subject pronouns
 // ("we we", "they they", "he he", "she she"), their contractions ("I'm I'm",
-// "it's it's", "that's that's"), possessive determiners ("my my", "our our",
-// "your your", "their their"), conjunctions ("but but", "or or", "if if",
-// "because because", "when when", "where where", "while while", "though
-// though", "although although", "unless unless"), "how"/"which",
-// demonstratives ("this this", "these these", "those those"), the modals
-// "would", "could", "should", "might", "am", and "just".
+// "it's it's", "that's that's"), possessive determiners ("our our", "your
+// your", "their their"), conjunctions ("but but", "or or", "if if", "because
+// because", "when when", "where where", "though though", "although although",
+// "unless unless"), "how"/"which", demonstratives ("this this", "these these",
+// "those those"), the modals "would", "could", "should", "am", and "just".
+// Left off because a double can be meant: "my" ("My my, look at that"),
+// "might" ("Might might win"), "while" ("worth your while while it lasts").
 // Everything else is kept, because a double outside this list can carry
 // information and cannot be told from a stutter: numbers and digits ("five
 // five five", "double oh oh seven", "nineteen nineteen", "5 5"), letters ("a a
@@ -49,9 +50,9 @@ const FILLERS: &[&str] = &["um", "umm", "uh", "uhh", "erm", "er", "hmm", "mm"];
 const STUTTERS: &[&str] = &[
     "the", "an", "i", "we", "they", "he", "she", "i'm", "i've", "i'll", "i'd", "we're", "we've",
     "we'll", "they're", "they've", "they'll", "he's", "she's", "it's", "that's", "there's",
-    "you're", "you've", "you'll", "my", "our", "your", "their", "but", "or", "if", "because",
-    "when", "where", "while", "though", "although", "unless", "how", "which", "this", "these",
-    "those", "would", "could", "should", "might", "am", "just",
+    "you're", "you've", "you'll", "our", "your", "their", "but", "or", "if", "because", "when",
+    "where", "though", "although", "unless", "how", "which", "this", "these", "those", "would",
+    "could", "should", "am", "just",
 ];
 /// Words whose trailing period does not end a sentence.
 const ABBREVIATIONS: &[&str] = &[
@@ -822,7 +823,7 @@ fn push_with_repeat_check(
             && (lowercase(core)
                 || pronoun_i(core)
                 || (titlecase(core)
-                    && ["the", "a", "an", "we"].contains(&core.to_lowercase().as_str()))))
+                    && ["the", "an", "we"].contains(&core.to_lowercase().as_str()))))
             || (opens_sentence && titlecase(last_core) && lowercase(core));
         if last_lead.is_empty()
             && last_trail.is_empty()
