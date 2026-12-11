@@ -21,6 +21,7 @@ pub use weights::compact::{COMPACT_W7_BYTES, COMPACT_W7_SHA};
 #[doc(hidden)]
 pub mod test_fixtures {
     pub use crate::api::{decode_step_logits, force_backend};
+    pub use crate::weights::digest;
 }
 
 #[cfg(feature = "handoff-trace")]
