@@ -185,7 +185,7 @@ export interface AppSettings {
   transcription_mode?: TranscriptionMode;
   // Shared local formatting stage (applies with Polish off)
   transcript_paragraphs?: boolean; // default true: paragraph breaks on long takes
-  transcript_remove_fillers?: boolean; // default false: drop English um/uh and stutters
+  transcript_remove_fillers?: boolean; // default true: drop English um/uh and stutters
   // First-week cards on Home: day 0 is not started, 8 is finished (commands/first_week.rs)
   first_week?: FirstWeekProgress;
 }
