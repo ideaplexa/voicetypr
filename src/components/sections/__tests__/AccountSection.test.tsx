@@ -164,6 +164,13 @@ describe("AccountSection license verification", () => {
     expect(screen.getByText("Voicetypr couldn’t reach the license server. Check your connection and try again.")).toBeInTheDocument();
   });
 
+  it("keeps Buy now and the key field while a recheck after a failed check runs", () => {
+    mockUseLicense.mockReturnValue({ ...mockUseLicense(), status: { status: "expired" }, checkFailed: true, isLoading: true });
+    render(<AccountSection />);
+    expect(screen.getByRole("button", { name: /buy now/i })).toBeInTheDocument();
+    expect(screen.queryByText(/trial ended/i)).toBeNull();
+  });
+
   it("rechecks the licence once when the page opens", () => {
     const checkStatus = vi.fn();
     mockUseLicense.mockReturnValue({ ...mockUseLicense(), status: { status: "expired" }, checkStatus });

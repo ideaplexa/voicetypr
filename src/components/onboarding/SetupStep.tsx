@@ -76,6 +76,7 @@ export function SetupStep({
       type="button"
       role="radio"
       aria-checked={holdToTalk === hold}
+      disabled={saving}
       onClick={() => onHoldToTalkChange(hold)}
       className={cn(
         "flex min-w-0 flex-1 items-center gap-3 rounded-[14px] px-[18px] py-4 text-left",
@@ -96,7 +97,7 @@ export function SetupStep({
         <>
           <div className="flex flex-col items-center gap-3">
             <FrameKeys caps={caps} size="xl" />
-            <QuietButton className="text-sage hover:text-sage" onClick={onChangeShortcut}>
+            <QuietButton className="text-sage hover:text-sage" disabled={saving} onClick={onChangeShortcut}>
               <Pencil aria-hidden="true" className="size-3.5" />
               Change
             </QuietButton>

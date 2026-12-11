@@ -589,14 +589,14 @@ fn capitalize_tokens(
 
 // --- fillers and stutters ---------------------------------------------------
 
-fn is_filler(core: &str, trail: &str, sentence_start: bool) -> bool {
+fn is_filler(core: &str, trail: &str, sentence_start: bool, word_follows: bool) -> bool {
     if FILLERS.contains(&core) {
         return true;
     }
-    // ASR often sentence-cases a punctuated hesitation ("Um,", "Uh.").
-    // Never fold all caps (ER/UM), and keep even "Er," because it may be a name.
+    // ASR often sentence-cases a hesitation that opens a sentence ("Um,", "Uh.",
+    // "Um so"). Never fold all caps (ER/UM), and keep even "Er" because it may be a name.
     sentence_start
-        && trail.starts_with([',', '.', '!', '?'])
+        && (trail.starts_with([',', '.', '!', '?']) || (trail.is_empty() && word_follows))
         && matches!(core, "Um" | "Umm" | "Uh" | "Uhh" | "Erm" | "Hmm" | "Mm")
 }
 
@@ -675,7 +675,12 @@ fn strip_fillers(
 
         let removable_filler = has_prose_boundaries(lead, trail)
             && !has_paired_wrapper(lead, trail)
-            && is_filler(core, trail, at_sentence_start(&out, starts_sentence))
+            && is_filler(
+                core,
+                trail,
+                at_sentence_start(&out, starts_sentence),
+                next.is_some_and(|n| is_wordlike(split_token(&n.text).1)),
+            )
             && !is_protected_word(core, protected_terms)
             && !((core.eq_ignore_ascii_case("mm") || core.eq_ignore_ascii_case("um"))
                 && (out.last().is_some_and(|prev| contains_quantity(&prev.text))
@@ -1404,6 +1409,59 @@ mod tests {
             "It works. Then we ship."
         );
         assert_eq!(fmt("Um, uh, so it goes.", &fillers()), "So it goes.");
+    }
+
+    #[test]
+    fn filler_capitalised_at_take_start_is_removed() {
+        assert_eq!(
+            fmt("Um so I think it works.", &fillers()),
+            "So I think it works."
+        );
+        assert_eq!(
+            fmt("It works. Uh we ship.", &fillers()),
+            "It works. We ship."
+        );
+    }
+
+    #[test]
+    fn word_after_removed_leading_filler_is_capitalised() {
+        assert_eq!(fmt("Uh the plan works.", &fillers()), "The plan works.");
+        assert_eq!(fmt("Hmm we could try.", &fillers()), "We could try.");
+    }
+
+    #[test]
+    fn remove_fillers_off_changes_nothing() {
+        let opts = FormatOptions {
+            remove_fillers: false,
+            ..fillers()
+        };
+        for sample in [
+            "Um so I think it works.",
+            "It works. Uh we ship.",
+            "we um went.",
+        ] {
+            assert_eq!(fmt(sample, &opts), sample);
+        }
+    }
+
+    #[test]
+    fn leading_filler_lookalike_word_is_kept() {
+        for (language, sample) in [
+            ("en", "Umbrella sales rose."),
+            ("en", "Uhura called."),
+            ("en", "Erma called."),
+            ("en", "Er said no."),
+            ("en", "Mmm good."),
+            ("de", "Uhr und Zeit stimmen."),
+            ("de", "Er kommt morgen."),
+            ("nl", "Uh is geen woord."),
+        ] {
+            let opts = FormatOptions {
+                language,
+                ..fillers()
+            };
+            assert_eq!(fmt(sample, &opts), sample, "{language}: {sample}");
+        }
     }
 
     #[test]

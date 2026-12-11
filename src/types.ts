@@ -129,6 +129,7 @@ export interface AppSettings {
   labs_local_polish_enabled?: boolean | null;
   readonly labs_own_parakeet_v3?: boolean;
   readonly labs_own_nano_metal?: boolean; // hidden macOS arm64 pilot; set in the store by hand, never by a generic save
+  readonly labs_parakeet_vocabulary_bias?: boolean;
   hotkey: string;
   current_model: string;
   speech_language: string;

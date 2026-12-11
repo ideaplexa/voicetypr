@@ -59,8 +59,8 @@ pub struct ParakeetEouModelStatus {
 const EOU_MODEL_SIZE_BYTES: u64 = 250 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
-// The Windows ONNX backend reads only the cancel flag (no language hint,
-// translation or CTC vocabulary).
+// The Windows ONNX backend reads the cancel flag, the language and the
+// vocabulary (own runtime only), never `translate`.
 #[cfg_attr(all(target_os = "windows", target_arch = "x86_64"), allow(dead_code))]
 pub struct ParakeetTranscriptionOptions {
     pub language: Option<String>,
@@ -1109,7 +1109,7 @@ impl ParakeetManager {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         {
             return self
-                .transcribe_windows(app, model_name, audio_path, options.cancel_flag)
+                .transcribe_windows(app, model_name, audio_path, options)
                 .await;
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]

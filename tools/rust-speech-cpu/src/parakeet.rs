@@ -2,6 +2,8 @@ use crate::frontend::{Config as FrontendConfig, Frontend, ReferenceMode};
 use crate::kernels::{matmul, ops};
 use crate::weights::{TensorData, Weights};
 
+#[path = "parakeet/biased.rs"]
+mod biased;
 #[path = "parakeet/fast_attention.rs"]
 mod fast_attention;
 #[path = "parakeet/layer_team.rs"]
@@ -640,36 +642,45 @@ impl Model {
             let mut gates = vec![0.0; 4 * HIDDEN];
             let mut recurrent = [vec![0.0; 4 * HIDDEN], vec![0.0; 4 * HIDDEN]];
             let [r0, r1] = &mut recurrent;
-            let (input, (first, second)) = rayon::join(
-                || {
-                    self.lstm_linear(
-                        &format!("{prefix}.weight_ih_l0"),
-                        &format!("{prefix}.bias_ih_l0"),
-                        &x,
-                        &mut gates,
-                    )
-                },
-                || {
+            let (input, (first, second)) =
+                crate::handoff_trace::region(crate::handoff_trace::Site::DecoderJoin, || {
                     rayon::join(
                         || {
-                            self.lstm_linear(
-                                &format!("{prefix}.weight_hh_l0"),
-                                &format!("{prefix}.bias_hh_l0"),
-                                &state.hidden[0],
-                                r0,
-                            )
+                            crate::handoff_trace::task(|| {
+                                self.lstm_linear(
+                                    &format!("{prefix}.weight_ih_l0"),
+                                    &format!("{prefix}.bias_ih_l0"),
+                                    &x,
+                                    &mut gates,
+                                )
+                            })
                         },
                         || {
-                            self.lstm_linear(
-                                &format!("{prefix}.weight_hh_l1"),
-                                &format!("{prefix}.bias_hh_l1"),
-                                &state.hidden[1],
-                                r1,
+                            rayon::join(
+                                || {
+                                    crate::handoff_trace::task(|| {
+                                        self.lstm_linear(
+                                            &format!("{prefix}.weight_hh_l0"),
+                                            &format!("{prefix}.bias_hh_l0"),
+                                            &state.hidden[0],
+                                            r0,
+                                        )
+                                    })
+                                },
+                                || {
+                                    crate::handoff_trace::task(|| {
+                                        self.lstm_linear(
+                                            &format!("{prefix}.weight_hh_l1"),
+                                            &format!("{prefix}.bias_hh_l1"),
+                                            &state.hidden[1],
+                                            r1,
+                                        )
+                                    })
+                                },
                             )
                         },
                     )
-                },
-            );
+                });
             input?;
             first?;
             second?;
@@ -865,7 +876,7 @@ fn position_row(frames: usize, p: usize, row: &mut [f32]) {
     }
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 pub struct GreedyWalk {
     pub frame: usize,
     last_label_frame: Option<usize>,
