@@ -410,13 +410,17 @@ pub(super) fn frontend(
         matmul::fast::prepare(weight, 256, 256)?;
     }
     let mut flattened = ops::zeros(s3.elements()?)?;
+    let tile = s3
+        .time
+        .div_ceil(rayon::current_num_threads())
+        .clamp(1, FRONTEND_TILE);
     let result = trace::region(Site::Frontend, || {
         flattened
-            .par_chunks_mut(FRONTEND_TILE * 4096)
+            .par_chunks_mut(tile * 4096)
             .enumerate()
             .try_for_each(|(index, dst)| {
                 trace::task(|| {
-                    let first = index * FRONTEND_TILE;
+                    let first = index * tile;
                     frontend_tile(
                         features,
                         [s0, s1, s2, s3],
@@ -1558,7 +1562,9 @@ mod exact_team_tests {
             ],
         };
         let config = STRIDED;
-        for frames in [1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 33, 63, 65, 129, 200] {
+        for frames in [
+            1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 33, 41, 49, 63, 65, 129, 200,
+        ] {
             let features = data(frames * 128, frames as u32);
             let mut shape = ops::Shape2d {
                 time: frames,

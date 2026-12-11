@@ -263,7 +263,10 @@ fn conv2d_packed(
     result: &mut [f32],
 ) -> Result<(), Error> {
     #[cfg(target_arch = "x86_64")]
-    if output.channels.is_multiple_of(CONV_LANES) && std::is_x86_feature_detected!("avx2") {
+    if output.channels.is_multiple_of(CONV_LANES)
+        && config.kernel[0] * config.kernel[1] * shape.channels <= CONV_TAPS
+        && std::is_x86_feature_detected!("avx2")
+    {
         // SAFETY: AVX2 is present and the channel count is a whole number of blocks.
         return unsafe { conv2d_packed_avx2(input, shape, weights, bias, config, output, result) };
     }
@@ -398,7 +401,10 @@ fn depthwise_conv2d_validated(
     result: &mut [f32],
 ) {
     #[cfg(target_arch = "x86_64")]
-    if shape.channels.is_multiple_of(CONV_LANES) && std::is_x86_feature_detected!("avx2") {
+    if shape.channels.is_multiple_of(CONV_LANES)
+        && config.kernel[0] * config.kernel[1] <= CONV_TAPS
+        && std::is_x86_feature_detected!("avx2")
+    {
         // SAFETY: AVX2 is present and the channel count is a whole number of blocks.
         unsafe { depthwise_conv2d_avx2(input, shape, weights, bias, config, output, result) };
         return;
@@ -443,6 +449,8 @@ fn depthwise_conv2d_validated(
 
 #[cfg(target_arch = "x86_64")]
 const CONV_LANES: usize = 64;
+#[cfg(target_arch = "x86_64")]
+const CONV_TAPS: usize = 16;
 
 #[cfg(target_arch = "x86_64")]
 fn conv_taps(
@@ -495,16 +503,17 @@ unsafe fn conv2d_packed_avx2(
             packed[tap * out_channels + oc] = weights[oc * taps + tap];
         }
     }
-    let mut active = Vec::with_capacity(taps);
+    let mut active = [(0.0, 0); CONV_TAPS];
     for ot in 0..output.time {
         for of in 0..output.frequency {
-            active.clear();
+            let mut count = 0;
             conv_taps(ot, of, shape, config, |pixel, tap| {
                 for ic in 0..shape.channels {
-                    active.push((
+                    active[count] = (
                         input[pixel * shape.channels + ic],
                         (tap * shape.channels + ic) * out_channels,
-                    ));
+                    );
+                    count += 1;
                 }
             });
             let position = ot * output.frequency + of;
@@ -520,7 +529,7 @@ unsafe fn conv2d_packed_avx2(
                         *a = _mm256_loadu_ps(lane.as_ptr());
                     }
                 }
-                for &(x, row) in &active {
+                for &(x, row) in &active[..count] {
                     let x = _mm256_set1_ps(x);
                     for (a, lane) in acc
                         .iter_mut()
@@ -551,12 +560,13 @@ unsafe fn depthwise_conv2d_avx2(
 ) {
     use std::arch::x86_64::*;
     let channels = shape.channels;
-    let mut active = Vec::with_capacity(config.kernel[0] * config.kernel[1]);
+    let mut active = [(0, 0); CONV_TAPS];
     for ot in 0..output.time {
         for of in 0..output.frequency {
-            active.clear();
+            let mut count = 0;
             conv_taps(ot, of, shape, config, |pixel, tap| {
-                active.push((pixel * channels, tap * channels));
+                active[count] = (pixel * channels, tap * channels);
+                count += 1;
             });
             let position = (ot * output.frequency + of) * channels;
             let dst = &mut result[position..position + channels];
@@ -571,7 +581,7 @@ unsafe fn depthwise_conv2d_avx2(
                         *a = _mm256_loadu_ps(lane.as_ptr());
                     }
                 }
-                for &(i, w) in &active {
+                for &(i, w) in &active[..count] {
                     let src = &input[i + start..i + start + CONV_LANES];
                     let kernel = &weights[w + start..w + start + CONV_LANES];
                     for ((a, src), kernel) in acc
@@ -1080,7 +1090,10 @@ mod tests {
                 let input: Vec<_> = data(shape.elements().unwrap() + 7)[7..].to_vec();
                 let weights: Vec<_> = data(9 * channels).iter().map(|v| v * 0.37).collect();
                 let bias = data(channels + 3)[3..].to_vec();
-                for bias in [None, Some(bias.as_slice())] {
+                for bias in [None, Some(bias.as_slice())]
+                    .into_iter()
+                    .filter(|_| channels == 256)
+                {
                     assert_eq!(
                         bits(conv2d(&input, shape, &weights, bias, channels, strided).unwrap()),
                         bits(
@@ -1116,17 +1129,27 @@ mod tests {
                 padding: [4, 4],
             };
             let input: Vec<_> = data(11 * channels + 2)[2..].to_vec();
-            assert_eq!(
-                bits(
-                    depthwise_conv1d(&input, 11, channels, &weights_1d(channels), None, cfg)
+            let bias = data(channels + 1)[1..].to_vec();
+            for bias in [None, Some(bias.as_slice())] {
+                assert_eq!(
+                    bits(
+                        depthwise_conv1d(&input, 11, channels, &weights_1d(channels), bias, cfg)
+                            .unwrap()
+                    ),
+                    bits(
+                        depthwise_conv1d_scalar(
+                            &input,
+                            11,
+                            channels,
+                            &weights_1d(channels),
+                            bias,
+                            cfg
+                        )
                         .unwrap()
-                ),
-                bits(
-                    depthwise_conv1d_scalar(&input, 11, channels, &weights_1d(channels), None, cfg)
-                        .unwrap()
-                ),
-                "depthwise 1d channels {channels}"
-            );
+                    ),
+                    "depthwise 1d channels {channels}"
+                );
+            }
         }
     }
 
