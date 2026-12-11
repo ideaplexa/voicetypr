@@ -84,7 +84,6 @@ pub(crate) fn parse_faults(
             }
             ("capture-finalize", None) => faults.capture_finalize = true,
             ("history-write", None) => faults.history_write = true,
-            ("log-write", None) => faults.log_write = true,
             ("engine-fail", None) => faults.engine_fail = true,
             _ => return Err(format!("--fault {value}: unknown fault")),
         }

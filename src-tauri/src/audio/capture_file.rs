@@ -63,7 +63,12 @@ pub(crate) fn create(
         position: 0,
         io_error_sent: false,
     };
-    hound::WavWriter::new(BufWriter::new(file), spec).map_err(|e| e.to_string())
+    let writer = if faults.write_after_bytes.is_some() {
+        BufWriter::with_capacity(0, file)
+    } else {
+        BufWriter::new(file)
+    };
+    hound::WavWriter::new(writer, spec).map_err(|e| e.to_string())
 }
 
 impl Write for CaptureFile {
@@ -169,25 +174,34 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("take.wav");
         let faults = DiskFaults {
-            write_after_bytes: Some(48_000 * 2),
+            write_after_bytes: Some(15 * 48_000 * 2),
             io_error: true,
             ..Default::default()
         };
         let mut writer = create(&path, spec(), faults).unwrap();
         let mut errors = 0;
-        for _ in 0..20 {
-            let mut block = writer.get_i16_writer(9_600);
-            for _ in 0..9_600 {
+        for _ in 0..1501 {
+            let mut block = writer.get_i16_writer(480);
+            for _ in 0..480 {
                 block.write_sample(1i16);
             }
             if block.flush().is_err() {
                 errors += 1;
+                break;
             }
         }
         assert_eq!(errors, 1, "exactly one write fails");
         assert!(
             writer.finalize().is_ok(),
             "the header is rewritten in place"
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            44 + 15 * 48_000 * 2
+        );
+        assert_eq!(
+            hound::WavReader::open(path).unwrap().duration(),
+            15 * 48_000
         );
     }
 }

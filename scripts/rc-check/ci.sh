@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # CI: the headless RC rows (back-to-back and a take over 60 s) on a debug build
 # under its own identifier, against public LibriSpeech clips and Whisper base.en.
-# \`ci.sh faults\` runs the fault rows instead: a full disk at each point of a
+# `ci.sh faults` runs the fault rows instead: a full disk at each point of a
 # take, and on macOS the Parakeet sidecar stalling and dying (on the test
 # sidecar, fake-parakeet.py). Nothing here touches a real Voicetypr profile.
 # Prints counts and timings only.
 set -euo pipefail
-[ "${CI:-}" = true ] || { echo "ci.sh is for CI runners only (it writes the clipboard); run rc-check.mjs locally"; exit 2; }
+[ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || { echo "rc-check requires a disposable GitHub-hosted runner"; exit 2; }
 
 MODE="${1:-rows}"
 case "$MODE" in rows|faults) ;; *) echo "usage: ci.sh [rows|faults]"; exit 2 ;; esac
@@ -63,6 +63,7 @@ esac
 status=0
 if [ "$MODE" = faults ]; then
   ROWS=fault-disk
+  export VOICETYPR_RC_FAIL_LOG=1
   OUT="$WORK/faults.jsonl"
 else
   ROWS=back-to-back,long
@@ -77,31 +78,18 @@ node "$ROOT/scripts/rc-check/rc-check.mjs" --bin "$TARGET/debug/$EXE" --launch \
 # sidecar takes the real one's place beside the debug binary, and the app sees
 # Parakeet V3 as downloaded through placeholder model folders (runner only).
 if [ "$MODE" = faults ] && [ "$EXE" = voicetypr ]; then
-  SIDECAR="$TARGET/debug/parakeet-sidecar"
+  unset VOICETYPR_RC_FAIL_LOG
+  HANG=$(mktemp -d "$WORK/hang.XXXXXXXX")
+  export HOME="$HANG/home"
   MODELS="$HOME/Library/Application Support/FluidAudio/Models/parakeet-tdt-0.6b-v3"
-  [ -f "$SIDECAR" ] || { echo "rc-check: no Parakeet sidecar beside the debug build"; exit 1; }
-  # Undo only what this script did, whatever point it stops at.
-  MOVED=0
-  MADE=0
-  restore() {
-    kill "$STUB" 2>/dev/null || true
-    if [ "$MOVED" = 1 ]; then mv -f "$SIDECAR.real" "$SIDECAR"; fi
-    if [ "$MADE" = 1 ]; then rm -rf "$MODELS"; fi
-  }
-  trap restore EXIT
-  mkdir -p "$(dirname "$MODELS")"
-  # mkdir without -p fails if the folder exists: a real model is never touched.
-  mkdir "$MODELS" 2>/dev/null || { echo "rc-check: a Parakeet V3 model is already on this runner; leaving it alone"; exit 1; }
-  MADE=1
-  mkdir "$MODELS"/{Preprocessor,Encoder,Decoder,JointDecisionv3}.mlmodelc
+  mkdir -p "$MODELS"/{Preprocessor,Encoder,Decoder,JointDecisionv3}.mlmodelc
   : > "$MODELS/parakeet_vocab.json"
-  mv "$SIDECAR" "$SIDECAR.real"
-  MOVED=1
-  cp "$ROOT/scripts/rc-check/fake-parakeet.py" "$SIDECAR"
-  chmod +x "$SIDECAR"
+  cp "$TARGET/debug/$EXE" "$HANG/$EXE"
+  cp "$ROOT/scripts/rc-check/fake-parakeet.py" "$HANG/parakeet-sidecar"
+  chmod +x "$HANG/parakeet-sidecar"
   export VOICETYPR_FAKE_PARAKEET_PLAN="$WORK/fake-parakeet-plan.json"
   node "$ROOT/scripts/rc-check/seed-profile.mjs" --identifier "$ID" --engine parakeet --model parakeet-tdt-0.6b-v3
-  node "$ROOT/scripts/rc-check/rc-check.mjs" --bin "$TARGET/debug/$EXE" --launch \
+  node "$ROOT/scripts/rc-check/rc-check.mjs" --bin "$HANG/$EXE" --launch \
     --clips "$WORK/clips" --rows fault-hang \
     --bounds "$ROOT/scripts/rc-check/bounds.ci.json" --out "$OUT" || status=$?
 fi

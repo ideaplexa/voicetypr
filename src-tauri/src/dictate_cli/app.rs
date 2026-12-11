@@ -41,6 +41,12 @@ pub(super) async fn serve_request<R: RecordingRuntime>(app: &AppHandle<R>, reque
         let line = match (refusal(app), R::native(app)) {
             (Some(reply), _) => reply_line(&request.token, reply),
             (None, None) => reply_line(&request.token, Reply::Failed),
+            (None, Some(native))
+                if !cfg!(debug_assertions)
+                    || native.config().identifier != crate::recording::headless::RC_PROFILE =>
+            {
+                reply_line(&request.token, Reply::Failed)
+            }
             (None, Some(native)) => format!(
                 "{} {} {}\n",
                 request.token,
@@ -253,7 +259,7 @@ fn told_why(outcome: &Outcome) -> Option<Reply> {
             Refusal::CloudKeyRejected => Reply::CloudKeyRejected,
             Refusal::AccessibilityOff => Reply::AccessibilityOff,
             Refusal::StillFinishing => Reply::StillFinishing,
-            _ => Reply::Failed,
+            Refusal::SonioxStorageFull => Reply::Failed,
         },
         Outcome::StartFailed(StartFailure::Microphone(mic)) => match mic {
             MicFailure::PermissionDenied => Reply::MicrophoneDenied,

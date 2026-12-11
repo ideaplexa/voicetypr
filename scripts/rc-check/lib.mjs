@@ -80,10 +80,6 @@ export function evaluate(take, rules, platform) {
 }
 
 /**
- * One result line from `voicetypr dictate take --json` -> one record with counts
- * and timings only. `expect` is "text" or "cancelled".
- */
-/**
  * How a take ended, by class: text, failed (an engine failure, a kept take) or
  * ended (a refusal, a start that failed, nothing heard). A take the user sees
  * end twice (text and a kept card, say) has more than one.
@@ -91,6 +87,7 @@ export function evaluate(take, rules, platform) {
 export function finals(result) {
   const classes = new Set();
   if (typeof result.text === "string") classes.add("text");
+  if (result.ended === "cancelled") classes.add("cancelled");
   for (const kind of result.outcomes ?? []) {
     const head = kind.split(".")[0];
     if (head === "kept" || head === "transcribe_failed") classes.add("failed");
@@ -103,7 +100,11 @@ export function finals(result) {
 export function faultChecks(result, { fileMs, toleranceMs = 25 } = {}) {
   const fails = [];
   const ended = finals(result);
-  if (ended.length !== 1) fails.push({ rule: "one-terminal-outcome", value: ended });
+  const deliveries = typeof result.text === "string" ? 1 : 0;
+  if (ended.length !== 1 || (result.deliveries ?? deliveries) !== deliveries ||
+      (result.outcomes ?? []).some((k) => k.startsWith("delivered."))) {
+    fails.push({ rule: "one-terminal-outcome", value: ended });
+  }
   if (fileMs != null) {
     const kept = result.stages?.file_audio_ms;
     if (kept == null || Math.abs(kept - fileMs) > toleranceMs) {
@@ -119,43 +120,40 @@ export function faultChecks(result, { fileMs, toleranceMs = 25 } = {}) {
  */
 export const LOSS_OUTCOMES = ["note.disk_full", "note.write_failed", "refused.disk_full"];
 
-/** The silence a take plays after its clips before it stops (`dictate take --tail-ms`). */
-export const TAIL_MS = 300;
-
-/** True when the take's file physically holds every fed sample and the tail after them. */
-export function covered(result, fedMs) {
-  const file = result.stages?.file_audio_ms;
-  return file != null && file >= fedMs + TAIL_MS - 25;
+export function feedSamples(header) {
+  if (header.toString("ascii", 0, 4) !== "fLaC" || (header[4] & 127) !== 0) throw new Error("Missing FLAC STREAMINFO");
+  const info = header.readBigUInt64BE(18);
+  const count = Number(info & 0xfffffffffn);
+  if (info >> 44n !== 16000n || !count) throw new Error("Unexpected FLAC sample rate or length");
+  return count * 3;
 }
 
-/**
- * Fails for a take that lost audio: success counts only when the take's file
- * physically holds all `fedMs` the runner fed it plus the tail played after
- * them (a lower bound: a length cannot show a gap in the middle, which the
- * injected faults never make). Otherwise the stop result must name the loss,
- * and nothing (no text, no delivery) may go out for the part it kept, whatever
- * else was kept or said.
- */
-export function lossChecks(result, { fedMs }) {
-  if (covered(result, fedMs)) return [];
+export function lossChecks(result, { fedMs, fedSamples = Math.round(fedMs * 48), fragment, loss }) {
+  const { fed_samples, file_samples, matched_samples } = result.stages ?? {};
+  const complete = fedSamples > 0 && fed_samples === fedSamples && matched_samples === fedSamples && file_samples >= fedSamples;
+  if (complete && !fragment) return [];
   const file = result.stages?.file_audio_ms;
   const outcomes = result.outcomes ?? [];
   const fails = [];
-  if (typeof result.text === "string" || outcomes.some((k) => k.startsWith("delivered."))) {
+  if (fragment && (fed_samples !== fedSamples || file_samples !== fragment || matched_samples !== fragment)) {
+    fails.push({ rule: "prefix-samples", value: matched_samples ?? null, expected: fragment });
+  }
+  if (result.ended === "text" || result.deliveries > 0 || typeof result.text === "string" || outcomes.some((k) => k.startsWith("delivered."))) {
     fails.push({ rule: "prefix-delivered", value: file ?? null, expected: fedMs });
   }
-  if (!outcomes.some((k) => LOSS_OUTCOMES.includes(k))) {
+  if (outcomes.filter((k) => LOSS_OUTCOMES.includes(k)).length !== 1 || (loss && !outcomes.includes(loss))) {
     fails.push({ rule: "loss-not-stated", value: outcomes });
   }
   return fails;
 }
 
 /** Fails unless `entries` is one incomplete kept take, retry-ready, holding `fileMs`. */
-export function fragmentChecks(entries, { fileMs, toleranceMs = 25 }) {
+export function fragmentChecks(entries, { fileMs, toleranceMs = 25, generation }) {
   const shape = entries.map(({ kind, retry_ready, audio_ms, remaining_ms }) => ({ kind, retry_ready, audio_ms, remaining_ms }));
   const [k] = entries;
   const ok =
     entries.length === 1 &&
+    (generation === undefined || (generation != null && k.take === generation)) &&
     k.kind === "incomplete" &&
     k.retry_ready === true &&
     k.audio_ms != null &&

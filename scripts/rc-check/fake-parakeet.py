@@ -16,12 +16,19 @@ to stderr.
 import json
 import os
 import struct
+import subprocess
 import sys
 import time
 
 DIGITS = ["zulu", "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india"]
 loaded = None
 hot_until = 0.0
+blocked_warm = False
+
+
+def event(name):
+    with open(os.environ["VOICETYPR_FAKE_PARAKEET_PLAN"] + ".events", "a", encoding="ascii") as f:
+        f.write(name + "\n")
 
 
 def plan():
@@ -43,10 +50,15 @@ def status():
             "customVocabularySupported": False, "customVocabularyReady": False}
 
 
-def infer(p):
-    global hot_until
+def infer(p, warm=False):
+    global hot_until, blocked_warm
     started = time.monotonic()
-    if started >= hot_until:
+    if warm and p.get("block_mid") and not blocked_warm:
+        blocked_warm = True
+        event("mid-warm")
+        time.sleep(16)
+    elif started >= hot_until:
+        event("cold-warm" if warm else "cold-predict")
         time.sleep(p.get("reload_ms", 16000) / 1000)
     time.sleep(0.05)
     hot_until = time.monotonic() + p.get("drop_after_ms", 20000) / 1000
@@ -85,14 +97,22 @@ def transcribe(cmd, p):
     if loaded is None:
         return send({"type": "error", "code": "model_not_loaded", "message": "No model loaded"})
     if p.get("kill_transcribe"):
+        event("worker-exit")
         time.sleep(1)
         os._exit(1)
-    if p.get("block_transcribe_ms"):
-        time.sleep(p["block_transcribe_ms"] / 1000)
     try:
         seconds = wav_seconds(cmd["audio_path"])
     except (OSError, KeyError, ValueError, ZeroDivisionError, struct.error):
         return send({"type": "error", "code": "file_not_found", "message": "Audio file not readable"})
+    if p.get("late"):
+        event("late-started")
+        child = subprocess.Popen([sys.executable, "-I", __file__, "--late", str(seconds)],
+                                 stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        child.wait()
+        return
+    if p.get("block_transcribe_ms"):
+        event("final-block")
+        time.sleep(p["block_transcribe_ms"] / 1000)
     infer(p)
     send({"type": "transcription", "text": marker(seconds), "segments": [], "language": "en", "duration": seconds})
 
@@ -126,7 +146,7 @@ def main():
             if loaded is None:
                 send({"type": "warmed", "warmed": False, "ms": 0, "error": "no model"})
             else:
-                send({"type": "warmed", "warmed": True, "ms": infer(p), "error": None})
+                send({"type": "warmed", "warmed": True, "ms": infer(p, warm=True), "error": None})
         elif kind == "transcribe":
             transcribe(cmd, p)
         elif kind == "eou_model_status":
@@ -138,4 +158,13 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["--late"]:
+        time.sleep(16)
+        try:
+            send({"type": "transcription", "text": marker(float(sys.argv[2]))})
+            event("late-sent")
+        except BrokenPipeError:
+            event("late-disconnected")
+            os._exit(0)
+    else:
+        main()

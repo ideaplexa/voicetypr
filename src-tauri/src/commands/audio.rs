@@ -4475,7 +4475,10 @@ fn headless_history(generation: u64) -> Option<Option<Result<(), String>>> {
     }
     crate::recording::headless::faults(generation)
         .history_write
-        .then(|| Some(Err(crate::audio::capture_file::disk_full().to_string())))
+        .then(|| {
+            crate::recording::headless::stage(generation, "history_write_errors", 1);
+            Some(Err(crate::audio::capture_file::disk_full().to_string()))
+        })
 }
 
 async fn maybe_save_recording_if_current(
@@ -5102,6 +5105,7 @@ fn spawn_silence_event_listener(
 pub(crate) use crate::recording::start_source::ptt_key_released;
 #[path = "audio_cancel.rs"]
 mod cancel_cleanup;
+pub(crate) use cancel_cleanup::cancel_file_take;
 #[path = "audio_start.rs"]
 mod start_cleanup;
 #[cfg(test)]
@@ -5884,7 +5888,9 @@ pub(crate) async fn stop_take(
     let capture_files = app_state.capture_files.take(task_generation);
     if let Some(files) = &capture_files {
         files.writer_stopped(writer_pending);
-        crate::recording::headless::file_audio(task_generation, &files.audio_path());
+        if !writer_pending && crate::recording::headless::is(task_generation) {
+            crate::recording::headless::file_audio(task_generation, &files.audio_path());
+        }
     }
     let mut dictation_telemetry =
         DictationCompletionGuard::new(&app, stop_requested, capture_metrics, task_generation).await;

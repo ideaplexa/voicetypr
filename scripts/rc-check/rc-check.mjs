@@ -25,7 +25,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_ROWS, ROWS, covered, faultChecks, fragmentChecks, hangChecks, lossChecks, installedLocalEngines, parseArgs, parseEngines, platformKey, record, soakGaps, summary } from "./lib.mjs";
+import { DEFAULT_ROWS, ROWS, feedSamples, faultChecks, fragmentChecks, hangChecks, lossChecks, installedLocalEngines, parseArgs, parseEngines, platformKey, record, soakGaps, summary } from "./lib.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -123,7 +123,6 @@ function take(row, index, ids, engine, { cancelAfterMs, faults = [], persist = f
     extra: checks ? checks(result) : [],
   });
   if (faults.length > 0) line.faults = faults;
-  if (result.ok === false && result.message) line.message = result.message;
   records.push(line);
   emit(line);
   return line;
@@ -168,59 +167,62 @@ function check(row, index, name, fails) {
   emit(line);
 }
 
-/**
- * A full disk at each point of a take (MOI-1745), and a plain I/O error mid-take
- * after which the file still finalizes (both debug faults). A take counts as a
- * success only when its file holds all the audio the runner fed it (the clip
- * lengths, not what the app reports). A take that lost audio must state the
- * loss in its stop result, deliver nothing, and keep exactly the audio written
- * as an incomplete take that can still be retried 10.5 minutes later. The
- * runner cannot see a paste: delivery here is the take's own result (text or a
- * delivered outcome); the paste itself is proven by the stop/delivery tests.
- */
 async function faultDisk(row, engine) {
   const short = ["6930-75918-0002"];
   const mid = ["6930-75918-0003"];
-  // 117.4 s: every pinned clip, then 0003 and 0001 again.
-  const long = [...pins.clips.map((c) => c.id), "6930-75918-0003", "6930-75918-0001"];
-  const losses = (ids) => (r) => [...faultChecks(r), ...lossChecks(r, { fedMs: seconds(ids) * 1000 })];
+  const long = [2, 4, 5, 4, 3, 4, 5, 4, 2, 4].map((n) => `6930-75918-000${n}`);
+  const lengths = new Map(pins.clips.map(({ id }) => [id, feedSamples(readFileSync(clipFiles([id])[0]))]));
+  const coverage = (ids) => {
+    const fedSamples = ids.reduce((n, id) => n + lengths.get(id), 0);
+    return { fedSamples, fedMs: fedSamples / 48 };
+  };
+  const losses = (ids) => (r) => [...faultChecks(r), ...lossChecks(r, coverage(ids))];
   let i = 0;
   const next = () => take(row, i++, short, engine, { checks: losses(short) });
   const fragments = [];
-  const fedLong = seconds(long) * 1000;
-  // A full disk 15 s in keeps exactly 15 s. One transient I/O error 15 s in may
-  // lose nothing (later writes work): then the take must be a plain success;
-  // if the file is short, it is a stated, undelivered, kept 15 s loss.
-  const fragment = (fault, { mayRecover = false } = {}) => {
-    const before = new Set((kept() ?? []).map((k) => k.id));
-    const line = take(row, i++, long, engine, {
+  const fragment = (fault, loss) => {
+    const before = kept();
+    let generation;
+    take(row, i++, long, engine, {
       faults: [fault],
       persist: true,
-      expect: mayRecover ? ["text", "no_text"] : "no_text",
-      checks: (r) => [
-        ...(mayRecover && covered(r, fedLong) ? faultChecks(r) : faultChecks(r, { fileMs: 15_000 })),
-        ...lossChecks(r, { fedMs: fedLong }),
-      ],
+      expect: "no_text",
+      checks: (r) => {
+        generation = r.take ?? null;
+        return [
+          ...faultChecks(r, { fileMs: 15_000 }),
+          ...lossChecks(r, { ...coverage(long), fragment: 720_000, loss }),
+        ];
+      },
     });
-    if (mayRecover && line.ended === "text" && line.ok) return;
-    const added = (kept() ?? []).filter((k) => !before.has(k.id));
-    check(row, i - 1, "kept-incomplete", fragmentChecks(added, { fileMs: 15_000 }));
-    fragments.push(...added.map((k) => k.id));
+    const existing = new Set(before?.map((k) => k.id));
+    const added = before ? (kept() ?? []).filter((k) => !existing.has(k.id)) : [];
+    check(row, i - 1, "kept-incomplete", fragmentChecks(added, { fileMs: 15_000, generation }));
+    fragments.push({ id: added[0]?.id, generation });
   };
   take(row, i++, short, engine, { faults: ["capture-open"], expect: "no_text", checks: losses(short) });
   next();
-  fragment("capture-write=15000");
+  fragment("capture-write=15000", "note.disk_full");
   next();
-  fragment("capture-io=15000", { mayRecover: true });
+  fragment("capture-io=15000", "note.write_failed");
   next();
-  // Text only if the app read every fed sample back despite the failed finalize.
   take(row, i++, mid, engine, { faults: ["capture-finalize"], expect: ["text", "no_text"], checks: losses(mid) });
   next();
-  take(row, i++, short, engine, { faults: ["history-write", "log-write"], persist: true, checks: losses(short) });
+  take(row, i++, short, engine, {
+    faults: ["history-write"],
+    persist: true,
+    checks: (r) => [
+      ...losses(short)(r),
+      ...["history_write_errors", "log_write_errors"].filter((key) => !r.stages?.[key]).map((rule) => ({ rule })),
+    ],
+  });
   next();
   await sleep(Number(args["retry-wait-minutes"] ?? 10.5) * 60_000);
-  const later = (kept() ?? []).filter((k) => fragments.includes(k.id));
-  check(row, i, "kept-incomplete-later", later.length === fragments.length ? later.flatMap((k) => fragmentChecks([k], { fileMs: 15_000 })) : [{ rule: "kept-incomplete-later", value: later.length, expected: fragments.length }]);
+  const later = kept() ?? [];
+  for (const { id, generation } of fragments) {
+    const entries = later.filter((k) => id && k.id === id);
+    check(row, i, "kept-incomplete-later", fragmentChecks(entries, { fileMs: 15_000, generation }));
+  }
   next();
 }
 
@@ -235,31 +237,46 @@ async function faultDisk(row, engine) {
 async function faultHang(row, engine) {
   const planPath = process.env.VOICETYPR_FAKE_PARAKEET_PLAN;
   if (!planPath) fail("fault-hang runs on the test sidecar only (scripts/rc-check/ci.sh faults, macOS)");
+  const eventsPath = `${planPath}.events`;
+  writeFileSync(eventsPath, "");
+  const events = () => readFileSync(eventsPath, "utf8").trim().split("\n");
   const base = { reload_ms: 16_000, drop_after_ms: 20_000 };
   const plan = (extra = {}) => writeFileSync(planPath, JSON.stringify({ ...base, ...extra }));
   const own = (r) => hangChecks(r);
   const quick = (r) => hangChecks(r, { stopToTextMs: 4_000 });
   let i = 0;
+  const witnessed = (...markers) => check(row, i - 1, markers[0],
+    markers.some((m) => events().includes(m)) ? [] : [{ rule: "fault-not-observed" }]);
   plan();
   take(row, i++, ["6930-75918-0002"], engine, { scripted: true, checks: own });
+  witnessed("cold-predict", "cold-warm");
+  writeFileSync(eventsPath, "");
   await sleep(35_000);
   take(row, i++, ["6930-75918-0003"], engine, { scripted: true, checks: quick });
+  witnessed("cold-warm");
+  plan({ block_mid: true });
   take(row, i++, ["6930-75918-0001", "6930-75918-0003", "6930-75918-0004", "6930-75918-0005"], engine, { scripted: true, checks: quick });
+  witnessed("mid-warm");
   plan({ kill_transcribe: true });
   take(row, i++, ["6930-75918-0004"], engine, { scripted: true, expect: "no_text", checks: own });
+  witnessed("worker-exit");
   plan();
   take(row, i++, ["6930-75918-0009"], engine, { scripted: true, checks: own });
   plan({ block_transcribe_ms: 16_000 });
   take(row, i++, ["6930-75918-0005"], engine, { scripted: true, checks: own });
+  witnessed("final-block");
+  plan();
   take(row, i++, ["6930-75918-0009"], engine, { scripted: true, checks: own });
-  // Cancelled 4 s after the stop, while the final waits; its answer comes late.
+  plan({ late: true });
   take(row, i++, ["6930-75918-0002"], engine, {
     scripted: true,
-    cancelAfterMs: seconds(["6930-75918-0002"]) * 1000 + 4_000,
+    cancelAfterMs: 9_030,
     checks: own,
   });
+  witnessed("late-started");
   plan();
-  take(row, i++, ["6930-75918-0006"], engine, { scripted: true, checks: own });
+  take(row, i++, ["6930-75918-0001"], engine, { scripted: true, checks: own });
+  witnessed("late-sent", "late-disconnected");
 }
 
 const launched = args.launch ? await launch() : null;

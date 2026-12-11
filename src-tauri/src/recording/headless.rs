@@ -46,8 +46,6 @@ pub(crate) struct Faults {
     pub capture_finalize: bool,
     /// The History write fails.
     pub history_write: bool,
-    /// No log line is written while the take runs.
-    pub log_write: bool,
     /// The engine fails, so the audio is kept for Retry.
     pub engine_fail: bool,
 }
@@ -57,6 +55,7 @@ pub(crate) struct Faults {
 #[derive(Clone, Debug, Default, Serialize)]
 pub(crate) struct Report {
     pub text: Option<String>,
+    pub deliveries: u64,
     pub engine: Option<String>,
     pub model: Option<String>,
     /// Outcome kinds the take would have shown, in order (`refused.no_source`).
@@ -67,6 +66,7 @@ pub(crate) struct Report {
 }
 
 struct Take {
+    log_failures_at_start: u64,
     spec: Spec,
     bound: Arc<AtomicU64>,
     feed_taken: bool,
@@ -88,8 +88,8 @@ static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 /// cleanup) still treats it as headless. Generations only grow.
 static FINISHED: Mutex<VecDeque<u64>> = Mutex::new(VecDeque::new());
 const FINISHED_KEPT: usize = 256;
-/// The take whose log fault drops log lines (debug builds), or 0.
-static LOGS_FAILING: AtomicU64 = AtomicU64::new(0);
+static LOG_FAILURES: AtomicU64 = AtomicU64::new(0);
+pub(crate) const RC_PROFILE: &str = "com.ideaplexa.voicetypr.rccheck";
 /// No take was ever bound, so every check is one atomic load.
 static EVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -129,6 +129,7 @@ pub(crate) fn arm(spec: Spec) -> Option<Armed> {
     let (settled, receiver) = watch::channel(false);
     let bound = Arc::new(AtomicU64::new(0));
     *pending = Some(Take {
+        log_failures_at_start: LOG_FAILURES.load(Ordering::Relaxed),
         spec,
         bound: bound.clone(),
         feed_taken: false,
@@ -164,9 +165,6 @@ pub(crate) fn bind(generation: u64) {
     };
     take.bound.store(generation, Ordering::Release);
     EVER.store(true, Ordering::Release);
-    if cfg!(debug_assertions) && take.spec.faults.log_write {
-        LOGS_FAILING.store(generation, Ordering::Release);
-    }
     if takes().insert(generation, take).is_none() {
         ACTIVE.fetch_add(1, Ordering::AcqRel);
     }
@@ -276,15 +274,30 @@ pub(crate) fn disk_faults(
         write_after_bytes: faults
             .capture_write_after_ms
             .or(faults.capture_io_after_ms)
-            .map(|ms| ms * bytes_per_ms / 1000),
+            .map(|ms| ms.saturating_mul(bytes_per_ms) / 1000),
         io_error: faults.capture_write_after_ms.is_none() && faults.capture_io_after_ms.is_some(),
         finalize: faults.capture_finalize,
     }
 }
 
-/// Log lines are dropped while a take with the log fault runs.
-pub(crate) fn logs_failing() -> bool {
-    LOGS_FAILING.load(Ordering::Relaxed) != 0
+struct FullLog;
+
+pub(crate) fn full_log() -> tauri_plugin_log::fern::Dispatch {
+    let writer: Box<dyn std::io::Write + Send> = Box::new(FullLog);
+    tauri_plugin_log::fern::Dispatch::new()
+        .format(|out, _, _| out.finish(format_args!("rc-check")))
+        .chain(writer)
+}
+
+impl std::io::Write for FullLog {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        LOG_FAILURES.fetch_add(1, Ordering::Relaxed);
+        Err(crate::audio::capture_file::disk_full())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// History, saved and kept audio run for real for this headless take (debug
@@ -293,47 +306,25 @@ pub(crate) fn persists(generation: u64) -> bool {
     cfg!(debug_assertions) && with(generation, |take| take.spec.persist).unwrap_or(false)
 }
 
-/// The audio the take's file physically holds: the bytes after its data chunk
-/// starts, at the format's byte rate. Not the header's length, which a failed
-/// finalize leaves unwritten and a writer may count before the disk took it.
 pub(crate) fn file_audio(generation: u64, path: &std::path::Path) {
-    if with(generation, |_| ()).is_none() {
+    if !cfg!(debug_assertions) {
         return;
     }
-    if let Some(ms) = physical_audio_ms(path) {
-        stage(generation, "file_audio_ms", ms);
-    }
-}
-
-fn physical_audio_ms(path: &std::path::Path) -> Option<u64> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    let mut head = Vec::with_capacity(4096);
-    file.by_ref().take(4096).read_to_end(&mut head).ok()?;
-    if head.get(0..4)? != b"RIFF" || head.get(8..12)? != b"WAVE" {
-        return None;
-    }
-    let le32 = |at: usize| -> Option<u64> {
-        Some(u64::from(u32::from_le_bytes(
-            head.get(at..at + 4)?.try_into().ok()?,
-        )))
+    let Some(feed) = with(generation, |take| take.spec.feed.clone()) else {
+        return;
     };
-    let mut byte_rate = None;
-    let mut at = 12;
-    while at + 8 <= head.len() {
-        let size = le32(at + 4)?;
-        match head.get(at..at + 4)? {
-            b"fmt " => byte_rate = le32(at + 16),
-            b"data" => {
-                let rate = byte_rate.filter(|r| *r > 0)?;
-                return Some(len.saturating_sub(at as u64 + 8) * 1000 / rate);
-            }
-            _ => {}
-        }
-        at += 8 + usize::try_from(size + (size & 1)).ok()?;
+    if let Some((fed, written, matched)) = feed.coverage(path) {
+        with(generation, |take| {
+            let stages = &mut take.report.stages;
+            stages.insert("fed_samples", fed);
+            stages.insert("file_samples", written);
+            stages.insert("matched_samples", matched);
+            stages.insert(
+                "file_audio_ms",
+                written * 1000 / u64::from(crate::audio::file_feed::FEED_RATE),
+            );
+        });
     }
-    None
 }
 
 /// Debug builds only: a stall the command line asked for, inside the engine
@@ -347,7 +338,11 @@ pub(crate) async fn injected_stall(generation: u64) {
 
 /// The take's finished text, in place of a paste.
 pub(crate) fn deliver(generation: u64, text: &str) -> bool {
-    with(generation, |take| take.report.text = Some(text.to_owned())).is_some()
+    with(generation, |take| {
+        take.report.deliveries += 1;
+        take.report.text = Some(text.to_owned());
+    })
+    .is_some()
 }
 
 /// Record what the take would have shown, by kind only.
@@ -376,6 +371,10 @@ pub(crate) fn settled(generation: u64) {
 pub(crate) fn release(generation: u64) -> Option<(Report, bool)> {
     let mut takes = takes();
     let take = takes.get_mut(&generation)?;
+    let failures = LOG_FAILURES.load(Ordering::Relaxed) - take.log_failures_at_start;
+    if failures != 0 {
+        take.report.stages.insert("log_write_errors", failures);
+    }
     if !*take.settled.borrow() {
         take.orphaned = true;
         return Some((take.report.clone(), false));
@@ -402,7 +401,6 @@ pub(crate) fn finish(generation: u64) -> Option<Report> {
 
 /// Kept finished before the take leaves `TAKES`, so [`is`] never sees a gap.
 fn remember(generation: u64) {
-    let _ = LOGS_FAILING.compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Relaxed);
     let mut finished = FINISHED.lock().unwrap_or_else(|e| e.into_inner());
     if finished.len() == FINISHED_KEPT {
         finished.pop_front();
@@ -412,7 +410,7 @@ fn remember(generation: u64) {
 
 /// `Refused(NoSource { .. })` -> `refused.no_source`: variant names only,
 /// never a field, so no message or path reaches the report.
-fn kind(outcome: &crate::outcome::Outcome) -> String {
+pub(crate) fn kind(outcome: &crate::outcome::Outcome) -> String {
     let debug = format!("{outcome:?}");
     let names = debug.split(['"', '\'']).next().unwrap_or_default();
     names

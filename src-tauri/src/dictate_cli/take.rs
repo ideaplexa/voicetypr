@@ -170,13 +170,18 @@ async fn run(
     let state = app.state::<AppState>();
     admit(app)?;
     let feed = FileFeed::new(samples);
+    let test_profile = cfg!(debug_assertions) && app.config().identifier == headless::RC_PROFILE;
     let Some(mut armed) = headless::arm(headless::Spec {
         feed: feed.clone(),
         engine: request.engine.clone(),
         model: request.model.clone(),
         stall_ms: request.stall_ms,
-        faults: request.faults,
-        persist: request.persist,
+        faults: if test_profile {
+            request.faults
+        } else {
+            Default::default()
+        },
+        persist: test_profile && request.persist,
     }) else {
         return Err(Reply::StillFinishing);
     };
@@ -190,6 +195,16 @@ async fn run(
         .await;
     headless::disarm();
     let Some(generation) = armed.generation() else {
+        if test_profile && request.faults.capture_open {
+            let outcomes: Vec<_> = shown.iter().map(headless::kind).collect();
+            if outcomes.iter().any(|k| k == "refused.disk_full") {
+                return Ok(serde_json::json!({
+                    "ended": Ended::NoText,
+                    "outcomes": outcomes,
+                    "deliveries": 0,
+                }));
+            }
+        }
         let performed = started
             .map(|started| super::app::start_performed(started, state.get_current_state()))
             .map_err(|_| super::app::Failed::Start);
@@ -244,7 +259,7 @@ async fn run(
     };
     let stop_requested = Instant::now();
     if cancelled {
-        cancel_if_current(app, generation).await;
+        cancelled = crate::commands::audio::cancel_file_take(app.clone(), generation).await;
     } else if current() {
         let _ = crate::commands::audio::stop_recording_with_mode(
             app.clone(),
@@ -260,13 +275,14 @@ async fn run(
     // during Transcribing does.
     if let Some(at) = cancel_at.filter(|at| !cancelled && *at < deadline) {
         if !wait_settled(app, generation, &mut armed.settled, at).await {
-            cancelled = true;
-            cancel_if_current(app, generation).await;
+            cancelled = crate::commands::audio::cancel_file_take(app.clone(), generation).await;
         }
     }
     let in_time = wait_settled(app, generation, &mut armed.settled, deadline).await;
     if !in_time {
-        cancel_if_current(app, generation).await;
+        if !cancelled {
+            crate::commands::audio::cancel_file_take(app.clone(), generation).await;
+        }
         wait_settled(
             app,
             generation,
@@ -287,15 +303,6 @@ async fn run(
     };
     log::info!("dictate CLI: take {generation} ended {ended:?}");
     Ok(result(ended, generation, report, wall))
-}
-
-/// Cancel only while `generation` is still the take in progress, so a newer
-/// take (the user's own) is never cancelled for it.
-async fn cancel_if_current(app: &AppHandle, generation: u64) {
-    if crate::commands::audio::recording_generation_is_stale(generation) {
-        return;
-    }
-    let _ = crate::commands::audio::cancel_recording(app.clone()).await;
 }
 
 /// The take left the queue, or never entered it and the app is idle again.
@@ -348,6 +355,7 @@ fn result(
         "engine": report.engine,
         "model": report.model,
         "text": report.text,
+        "deliveries": report.deliveries,
         "stages": report.stages,
         "outcomes": report.outcomes,
         "preview_events": report.preview_events,

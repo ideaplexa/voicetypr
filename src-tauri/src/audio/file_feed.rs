@@ -37,6 +37,43 @@ impl FileFeed {
         self.played.load(Ordering::SeqCst)
     }
 
+    pub(crate) fn coverage(&self, path: &Path) -> Option<(u64, u64, u64)> {
+        use std::io::Read;
+        let mut file = std::fs::File::open(path).ok()?;
+        let mut header = [0u8; 44];
+        file.read_exact(&mut header).ok()?;
+        if &header[..4] != b"RIFF"
+            || &header[8..16] != b"WAVEfmt "
+            || header[20..24] != [1, 0, 1, 0]
+            || header[24..28] != FEED_RATE.to_le_bytes()
+            || header[34..36] != [16, 0]
+            || &header[36..40] != b"data"
+        {
+            return None;
+        }
+        let bytes = file.metadata().ok()?.len().checked_sub(44)?;
+        if bytes % 2 != 0 {
+            return None;
+        }
+        let samples = bytes / 2;
+        let mut buffer = [0u8; 8192];
+        let mut matched = 0;
+        for chunk in self.samples[..self.samples.len().min(samples as usize)].chunks(4096) {
+            let buf = &mut buffer[..chunk.len() * 2];
+            file.read_exact(buf).ok()?;
+            let count = chunk
+                .iter()
+                .zip(buf.chunks_exact(2))
+                .take_while(|(s, pcm)| super::recorder::f32_to_i16(**s).to_le_bytes() == **pcm)
+                .count();
+            matched += count as u64;
+            if count != chunk.len() {
+                break;
+            }
+        }
+        Some((self.samples.len() as u64, samples, matched))
+    }
+
     pub(crate) fn stream_config(&self) -> cpal::SupportedStreamConfig {
         cpal::SupportedStreamConfig::new(
             1,
@@ -187,6 +224,27 @@ impl CaptureStream {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn silence_cannot_replace_a_missing_part_of_the_feed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("take.wav");
+        let feed = FileFeed::new(vec![0.25, 0.5, 0.75]);
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: FEED_RATE,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+        for value in [0.25, 0.75, 0.0, 0.0] {
+            writer
+                .write_sample(super::super::recorder::f32_to_i16(value))
+                .unwrap();
+        }
+        writer.finalize().unwrap();
+        assert_eq!(feed.coverage(&path), Some((3, 4, 1)));
+    }
 
     #[test]
     fn pump_plays_the_file_at_real_time_pace_then_silence_until_dropped() {

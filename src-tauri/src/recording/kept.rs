@@ -668,20 +668,30 @@ pub async fn list_kept_dictations(app: AppHandle) -> Vec<KeptSummary> {
 /// audio length read from its file. Ids, kinds and numbers only.
 pub(crate) async fn cli_list(app: &AppHandle) -> serde_json::Value {
     let listed = list_kept_dictations(app.clone()).await;
-    let lengths: std::collections::HashMap<String, Option<u64>> = STORE
+    let clips: std::collections::HashMap<_, _> = STORE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clips
         .iter()
-        .map(|clip| (clip.recovery.id.clone(), wav_ms(&clip.path)))
+        .map(|clip| {
+            (
+                clip.recovery.id.clone(),
+                (clip.recovery.generation, clip.path.clone()),
+            )
+        })
         .collect();
     listed
         .into_iter()
         .map(|summary| {
-            let audio_ms = lengths.get(&summary.id).copied().flatten();
-            let mut value = serde_json::to_value(&summary).unwrap_or_default();
-            value["audio_ms"] = serde_json::json!(audio_ms);
-            value
+            let clip = clips.get(&summary.id);
+            serde_json::json!({
+                "id": summary.id,
+                "kind": summary.kind,
+                "retry_ready": summary.retry_ready,
+                "remaining_ms": summary.remaining_ms,
+                "take": clip.map(|(generation, _)| *generation),
+                "audio_ms": clip.and_then(|(_, path)| wav_ms(path)),
+            })
         })
         .collect()
 }

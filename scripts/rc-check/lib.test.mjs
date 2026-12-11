@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { evaluate, faultChecks, finals, hangChecks, installedLocalEngines, markerSeconds, lossChecks, fragmentChecks, parseEngines, record, soakGaps } from "./lib.mjs";
+import { evaluate, faultChecks, feedSamples, finals, hangChecks, installedLocalEngines, markerSeconds, lossChecks, fragmentChecks, parseEngines, record, soakGaps } from "./lib.mjs";
 
 const rules = JSON.parse(readFileSync(new URL("./bounds.json", import.meta.url), "utf8")).rules;
 const reference = "CONCORD RETURNED TO ITS PLACE AMIDST THE TENTS";
@@ -96,6 +96,8 @@ test("a take that ends twice (text and a kept card) breaks the one-outcome rule"
   assert.deepEqual(finals({ outcomes: ["transcribe_failed.transcribe_failed", "kept.recovery"] }), ["failed"]);
   assert.deepEqual(faultChecks(result({ outcomes: ["kept.integrity"] })).map((f) => f.rule), ["one-terminal-outcome"]);
   assert.deepEqual(faultChecks({ outcomes: [] }).map((f) => f.rule), ["one-terminal-outcome"]);
+  assert.deepEqual(faultChecks({ ended: "cancelled", deliveries: 0 }), []);
+  assert.deepEqual(faultChecks(result({ deliveries: 2 })).map((f) => f.rule), ["one-terminal-outcome"]);
 });
 
 test("a disk fault 15 s in must leave exactly 15 s in the file", () => {
@@ -136,12 +138,28 @@ test("truncated text with a kept take and an ordinary success fails", () => {
   assert.deepEqual(lossChecks(nearly, { fedMs: 5_030 }).map((f) => f.rule), ["prefix-delivered", "loss-not-stated"]);
   const right = { ended: "no_text", outcomes: ["note.write_failed", "kept.recovery"], stages: { audio_ms: 117_400, file_audio_ms: 15_000 } };
   assert.deepEqual(lossChecks(right, { fedMs }), []);
-  assert.deepEqual(lossChecks({ ...right, text: "x", stages: { file_audio_ms: 117_700 } }, { fedMs }), []);
+  const fed = fedMs * 48;
+  const complete = { ...truncated, outcomes: [], stages: { file_audio_ms: 117_950, fed_samples: fed, file_samples: fed + 26_400, matched_samples: fed } };
+  assert.deepEqual(lossChecks(complete, { fedMs }), []);
+  const gap = { ...complete, stages: { ...complete.stages, matched_samples: fed - 1 } };
+  assert.deepEqual(lossChecks(gap, { fedMs }).map((f) => f.rule), ["prefix-delivered", "loss-not-stated"]);
+  const fragment = { ...right, stages: { fed_samples: fed, file_samples: 720_000, matched_samples: 720_000 } };
+  const rule = { fedMs, fragment: 720_000, loss: "note.write_failed" };
+  assert.deepEqual(lossChecks(fragment, rule), []);
+  assert.deepEqual(lossChecks(complete, rule).map((f) => f.rule), ["prefix-samples", "prefix-delivered", "loss-not-stated"]);
+});
+
+test("the pinned FLAC sample count sets the 48 kHz feed length", () => {
+  const header = Buffer.alloc(42);
+  header.write("fLaC");
+  header.writeBigUInt64BE((16_000n << 44n) | 80_481n, 18);
+  assert.equal(feedSamples(header), 241_443);
 });
 
 test("the kept fragment must be one retry-ready incomplete take of the right length", () => {
   const good = { kind: "incomplete", retry_ready: true, audio_ms: 15_010, remaining_ms: 1 };
   assert.deepEqual(fragmentChecks([good], { fileMs: 15_000 }), []);
+  assert.equal(fragmentChecks([{ ...good, take: 7 }], { fileMs: 15_000, generation: 8 }).length, 1);
   for (const bad of [[], [good, good], [{ ...good, kind: "integrity" }], [{ ...good, retry_ready: false }], [{ ...good, audio_ms: 14_000 }]]) {
     assert.equal(fragmentChecks(bad, { fileMs: 15_000 }).length, 1);
   }

@@ -42,26 +42,34 @@ engine stage, to prove the bounds catch a stall. CI runs `ci.sh`.
 
 ## Fault rows (debug builds, CI)
 
-`ci.sh faults` runs them on every CI build. `fault-disk` fills the disk at the
-capture file's open, 15 s into a 117 s take, at its finalize and at the History
-write with log writes failing too, and makes one write fail with a plain I/O
-error 15 s in, after which writes and the finalize work again (`--fault`,
-`--persist`). A take counts as a success only when its file physically holds
-all the audio the runner fed plus the 300 ms tail (the clip lengths, never the
-app's own figure; a length cannot show a gap in the middle, which these faults
-never make). A take that lost audio must name the loss
-in its stop result (`note.disk_full`, `note.write_failed` or
-`refused.disk_full`), return no text and no delivered outcome, and keep exactly
-the 15 s written as one retry-ready `incomplete` take, still there 10.5 minutes
-later (`voicetypr dictate kept --json`). Each take ends once and the next take
-returns text. The runner cannot see a paste; that stays with the stop and
-delivery tests. `fault-hang` (macOS) puts
-`fake-parakeet.py` in the Parakeet sidecar's place: its first inference after a
-load or after 20 s without one waits 16 s. A take after 35 s idle and a 62 s
-take must not pay that wait after the stop; a sidecar that dies mid-final, a
-16 s final, and a 16 s final cancelled while it waits (its answer then comes
-late) must each end once, and every next take must
-get its own text. Release builds ignore `--fault` and `--persist`.
+`ci.sh faults` requires a disposable GitHub-hosted runner. `fault-disk`
+simulates ENOSPC at WAV open, 15 s into about 115 s of speech, at finalize,
+and at History save. The debug app's file log sink also returns ENOSPC. A
+separate write returns EIO after 15 s, then allows the header to finalize.
+No real volume is filled.
+
+The runner reads the sample counts from the pinned FLAC headers. The debug
+app compares the stopped WAV sample by sample against the input feed; silence
+after a gap cannot substitute for lost speech. The two write failures must
+report `note.disk_full` and `note.write_failed` respectively, no returned
+text or delivery, and exactly 720,000 matching samples. Each must leave one
+`incomplete` record for the same generation, retry-ready now and 10.5 minutes
+later (`dictate kept --json`). The open failure must report disk loss, not a
+generic microphone error. The CLI cannot observe an actual paste.
+
+Only the write failures and History test opt into `--persist`, which enables
+the disposable profile's normal retention policy, not unconditional saving.
+Successful recording copies are off. Failed takes can persist until the VM
+is discarded. The separate ordinary rows check for no History or recordings.
+Outside the debug `com.ideaplexa.voicetypr.rccheck` profile, fault injection,
+persistence and the kept-list probe are disabled.
+
+`fault-hang` (macOS) copies the debug executable beside `fake-parakeet.py`
+in a temporary home. It exercises 16 s delays after idle, during a long take
+and at the final, worker exit, and cancellation while a final is pending.
+The delayed reply targets the original pipe; a closed pipe and a stale reply
+that was sent are distinct observations. The next take must return its own
+marker exactly once. This is a protocol test, not a speech-accuracy measure.
 
 ## Output
 
