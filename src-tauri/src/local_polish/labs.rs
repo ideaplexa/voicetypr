@@ -212,10 +212,10 @@ pub(crate) async fn complete_once<F: Future<Output = Result<String, Reason>>>(
                 Err(if phase.cold.load(Ordering::SeqCst) && !phase.requesting.load(Ordering::SeqCst) { Reason::Warming } else { Reason::Timeout })
             }
             result = run(deadline, phase.clone()) => result.and_then(|text| {
-                let guarded = output_guard::check_clean_dictation(input, &text).map_err(Reason::Guard);
+                let guarded = output_guard::project_clean_dictation(input, &text).map_err(Reason::Guard);
                 if cancel.is_cancelled() { Err(Reason::Denied) }
                 else if Instant::now() >= deadline { Err(Reason::Timeout) }
-                else { guarded.map(|()| text) }
+                else { guarded.map(|projection| projection.text) }
             }),
         }
     };

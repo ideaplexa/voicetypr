@@ -1419,6 +1419,62 @@ describe("OnboardingDesktop", () => {
     expect(screen.getByRole("heading", { name: "Your shortcut" })).toBeInTheDocument();
   });
 
+  describe("nothing on the shortcut step changes while its save runs", () => {
+    const holdNext = (held: string) => {
+      let finish = () => {};
+      const base = invokeMock.getMockImplementation();
+      invokeMock.mockImplementation((command: string, ...rest: unknown[]) =>
+        command === held
+          ? new Promise((resolve) => {
+              finish = () => resolve(base?.(command, ...rest));
+            })
+          : base?.(command, ...rest),
+      );
+      return () => finish();
+    };
+
+    it("keeps the mode and Change locked until Continue's save settles", async () => {
+      const user = userEvent.setup();
+      renderOnboarding();
+      await reachSetup(user);
+      await toShortcut(user);
+      const finish = holdNext("get_shortcut_settings");
+
+      await user.click(screen.getByRole("button", { name: /^continue$/i }));
+      await waitFor(() => expect(screen.getByRole("button", { name: /^continue$/i })).toBeDisabled());
+      expect(screen.getByRole("radio", { name: /^hold to talk/i })).toBeDisabled();
+      expect(screen.getByRole("button", { name: /^Change$/ })).toBeDisabled();
+      await user.click(screen.getByRole("radio", { name: /^hold to talk/i }));
+      expect(screen.getByRole("radio", { name: /^hold to talk/i })).toHaveAttribute("aria-checked", "false");
+
+      finish();
+      await screen.findByRole("heading", { name: "Let AI tidy your words" });
+      expect(invokeMock).not.toHaveBeenCalledWith(...primaryWrite("combo", "Alt+Space", "hold"));
+    });
+
+    it("keeps the shortcut field and Hold to talk locked until Save hotkey settles", async () => {
+      const user = userEvent.setup();
+      renderOnboarding();
+      await reachSetup(user);
+      await toShortcut(user);
+      await user.click(screen.getByRole("button", { name: /^Change$/ }));
+      await user.click(screen.getByTitle("Change hotkey"));
+      fireEvent.keyDown(window, { key: "k", code: "KeyK", metaKey: true });
+      fireEvent.keyUp(window, { key: "k", code: "KeyK", metaKey: true });
+      await user.click(screen.getByTitle("Save hotkey"));
+      const finish = holdNext("set_primary_recording_shortcut");
+
+      await user.click(screen.getAllByRole("button", { name: /save hotkey/i }).slice(-1)[0]);
+      await waitFor(() => expect(invokeMock).toHaveBeenCalledWith(...primaryWrite("combo", "CommandOrControl+K", "toggle")));
+      expect(screen.getByTitle("Change hotkey")).toBeDisabled();
+      expect(screen.getByRole("switch", { name: /hold to talk/i })).toHaveAttribute("aria-disabled", "true");
+
+      finish();
+      await screen.findByRole("button", { name: /^Change$/ });
+      expect(screen.getByRole("radio", { name: /^press to start, press to stop/i })).toHaveAttribute("aria-checked", "true");
+    });
+  });
+
   it("starts the sharing choice unticked and saves it on completion", async () => {
     const user = userEvent.setup();
     renderOnboarding();

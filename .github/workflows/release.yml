@@ -56,16 +56,31 @@ jobs:
           set -euo pipefail
           sha="$GITHUB_SHA"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&status=success&per_page=100" --jq '.workflow_runs[] | select(.status == "completed" and .conclusion == "success") | .id')
+          full_ci() {
+            jobs=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?per_page=100")
+            jq -e '[.[].jobs[] | select(.status == "completed" and .conclusion == "success") | .name] as $names |
+              all(["changes", "workflow", "frontend", "native / build-macos", "native / build-windows"][]; . as $required | $names | index($required) != null)' <<< "$jobs" > /dev/null
+          }
+          runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&status=success&per_page=100" --jq '.workflow_runs[] | select(.status == "completed" and .conclusion == "success" and .event != "pull_request") | .id')
           for run in $runs; do
-            jobs=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100")
-            if jq -e '[.[].jobs[] | select(.status == "completed" and .conclusion == "success") | .name] as $names |
-              all(["changes", "workflow", "frontend", "native / build-macos", "native / build-windows"][]; . as $required | $names | index($required) != null)' <<< "$jobs" > /dev/null; then
+            if full_ci "$run"; then
               echo "Full CI run $run passed for $sha."
               exit 0
             fi
           done
-          echo "::error::No successful full CI run with all required jobs for $sha. Dispatch CI on this exact commit and wait for it to pass."
+          tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$sha" --jq '.tree.sha')
+          runs=$(for event in workflow_dispatch push; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?status=success&event=$event&per_page=100" --jq ".workflow_runs[] | select(.conclusion == \"success\" and .head_commit.tree_id == \"$tree\") | \"\\(.id) \\(.head_sha)\"" || exit 1
+          done)
+          while read -r run run_sha; do
+            [ -n "$run" ] || continue
+            [ "$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$run_sha" --jq '.tree.sha')" = "$tree" ] || continue
+            if full_ci "$run"; then
+              echo "Full CI run $run passed for $run_sha, whose tree $tree equals $sha's."
+              exit 0
+            fi
+          done <<< "$runs"
+          echo "::error::No successful full CI run with all required jobs for $sha or for a commit with its tree $tree. Dispatch CI on this exact commit and wait for it to pass."
           exit 1
 
   # ===========================================
@@ -142,7 +157,7 @@ jobs:
           )
           if [ -n "$clang_runtime" ]; then
             echo "Linking compiler-rt archive: $clang_runtime"
-            echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }--cfg voicetypr_vad_cpu_only_v1 -C link-arg=$clang_runtime" >> "$GITHUB_ENV"
+            echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }--cfg voicetypr_vad_cpu_only_v1 --cfg voicetypr_whisper_eager_v1 -C link-arg=$clang_runtime" >> "$GITHUB_ENV"
           else
             echo "No libclang_rt.osx.a in $xcode; continuing without explicit compiler-rt."
           fi
@@ -177,7 +192,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
-          prefix-key: v0-rust-cpu-vad-v1
+          prefix-key: v0-rust-whisper-eager-v1
           workspaces: src-tauri
 
       - name: Install dependencies
@@ -222,6 +237,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
         run: |
           TAURI_CONFIG_OVERRIDE=$(jq -nc --arg identity "$APPLE_SIGNING_IDENTITY" '{bundle:{macOS:{signingIdentity:$identity}}}')
+          export LOCAL_POLISH_ENTITLEMENTS="$GITHUB_WORKSPACE/sidecar/local-polish/entitlements.plist"
+          export PATH="$GITHUB_WORKSPACE/scripts/macos-codesign-shim:$PATH"
           pnpm tauri build --target aarch64-apple-darwin --bundles app,dmg --config src-tauri/tauri.macos.conf.json --config src-tauri/tauri.macos.local-polish.conf.json --config "$TAURI_CONFIG_OVERRIDE" --ci --verbose
 
       - name: Verify packaged Local Polish runtime and measure installer
@@ -229,6 +246,15 @@ jobs:
           app=src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Voicetypr.app
           node sidecar/local-polish/verify.mjs "$app/Contents/MacOS/local-polish-sidecar"
           codesign --verify --strict "$app/Contents/MacOS/local-polish-sidecar"
+          helper_sig=$(codesign -dv "$app/Contents/MacOS/local-polish-sidecar" 2>&1)
+          grep -q 'flags=0x10000(runtime)' <<< "$helper_sig" || { echo "::error::Local Polish helper lacks the hardened runtime"; exit 1; }
+          helper_ent=$(codesign -d --entitlements - --xml "$app/Contents/MacOS/local-polish-sidecar" 2>/dev/null)
+          if grep -q '<key>' <<< "$helper_ent"; then
+            echo "::error::Local Polish helper carries entitlements; it must have none"
+            exit 1
+          fi
+          app_ent=$(codesign -d --entitlements - --xml "$app/Contents/MacOS/voicetypr" 2>/dev/null)
+          grep -q 'com.apple.security.device.audio-input' <<< "$app_ent" || { echo "::error::Voicetypr lost its microphone entitlement"; exit 1; }
           cmp sidecar/local-polish/NOTICE "$app/Contents/Resources/_up_/sidecar/local-polish/NOTICE"
           node sidecar/local-polish/installer-size.mjs src-tauri/target/aarch64-apple-darwin/release/bundle/dmg
 
@@ -263,6 +289,19 @@ jobs:
             echo "::error::DMG submission failed with exit code $submit_exit"
             exit 1
           fi
+          log=""
+          for _ in 1 2 3; do
+            log=$(xcrun notarytool log "$id" --apple-id "$APPLE_ID" \
+              --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID") && break
+            log=""
+            sleep 20
+          done
+          helper_cdhash=$(codesign -dvvv src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Voicetypr.app/Contents/MacOS/local-polish-sidecar 2>&1 | sed -n 's/^CDHash=//p')
+          if ! jq -e --arg cd "$helper_cdhash" '.status == "Accepted" and ([.ticketContents[]? | select((.path | endswith("/Contents/MacOS/local-polish-sidecar")) and .cdhash == $cd)] | length > 0)' <<< "$log" > /dev/null; then
+            echo "::error::The DMG's notarization log does not list the shipped Local Polish helper (cdhash ${helper_cdhash:-unknown}) as accepted"
+            exit 1
+          fi
+          jq -r '.ticketContents[] | select(.path | endswith("/Contents/MacOS/local-polish-sidecar")) | "Notarized helper: \(.path) \(.arch) cdhash \(.cdhash)"' <<< "$log"
           xcrun stapler staple "$dmg"
           xcrun stapler validate "$dmg"
           spctl -a -t open --context context:primary-signature -v "$dmg"
@@ -334,7 +373,7 @@ jobs:
           )
           if [ -n "$clang_runtime" ]; then
             echo "Linking compiler-rt archive: $clang_runtime"
-            echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }--cfg voicetypr_vad_cpu_only_v1 -C link-arg=$clang_runtime" >> "$GITHUB_ENV"
+            echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }--cfg voicetypr_vad_cpu_only_v1 --cfg voicetypr_whisper_eager_v1 -C link-arg=$clang_runtime" >> "$GITHUB_ENV"
           else
             echo "No libclang_rt.osx.a in $xcode; continuing without explicit compiler-rt."
           fi
@@ -369,7 +408,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
-          prefix-key: v0-rust-cpu-vad-v1
+          prefix-key: v0-rust-whisper-eager-v1
           # whisper-rs-sys does not track GGML_* or CMAKE_* as Cargo rerun triggers.
           env-vars: GGML CMAKE
           workspaces: src-tauri

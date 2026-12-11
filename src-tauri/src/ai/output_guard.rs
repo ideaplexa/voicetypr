@@ -3,6 +3,32 @@ use std::collections::BTreeSet;
 
 #[path = "clean_contract.rs"]
 mod clean_contract;
+pub(crate) use clean_contract::Projection as CleanProjection;
+
+pub(crate) fn project_clean_dictation(
+    input: &str,
+    reply: &str,
+) -> Result<CleanProjection, OutputGuardReason> {
+    if input == reply {
+        return Ok(CleanProjection {
+            text: input.to_owned(),
+            kept: 0,
+            reverted: 0,
+        });
+    }
+    if reply.chars().count() > input.chars().count().saturating_mul(2).saturating_add(24) {
+        return Err(OutputGuardReason::Answered);
+    }
+    let scores = language_scores(input);
+    let language = language_of(input, &scores);
+    let projection = clean_contract::project(input, reply, language).ok_or_else(|| {
+        check_clean_dictation(input, reply)
+            .err()
+            .unwrap_or(OutputGuardReason::ChangedContent)
+    })?;
+    check_clean_dictation(input, &projection.text)?;
+    Ok(projection)
+}
 
 pub(crate) fn check_clean_dictation(input: &str, output: &str) -> Result<(), OutputGuardReason> {
     if input == output {

@@ -23,6 +23,8 @@ pub(super) struct PreviewSettings {
     pub live: bool,
     /// Whisper spans in shadow mode (hidden store flag, measurement only).
     pub spans_shadow: bool,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub eager_final: bool,
 }
 
 pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option<PreviewSettings> {
@@ -50,6 +52,9 @@ pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option
         state
             .recording_live_preview
             .store(live, AtomicOrdering::SeqCst);
+        if enabled(crate::audio::tail_shadow::STORE_FLAG) {
+            crate::audio::tail_shadow::arm(generation);
+        }
         if enabled("pause_media_during_recording") {
             MEDIA_CONTROLLER.pause_if_playing();
         } else {
@@ -62,6 +67,8 @@ pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option
             engine: live || enabled("streaming_engine_enabled"),
             live,
             spans_shadow: enabled(crate::transcription::spans_shadow::STORE_FLAG),
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            eager_final: enabled(crate::whisper::eager_final::STORE_FLAG),
         }
     })
 }
@@ -108,6 +115,10 @@ pub(super) fn construct(
                 return Err("Already recording".into());
             }
             let path = setup.path.to_str().ok_or("Invalid path encoding")?;
+            crate::audio::tail_shadow::note_microphone(
+                setup.generation,
+                setup.microphone.as_deref(),
+            );
             let config = setup.config;
             let realtime = config.current_engine == "soniox"
                 && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE
@@ -188,6 +199,26 @@ pub(super) fn construct(
                     setup.generation,
                 ),
                 _ => None,
+            };
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            let (tap, factory) = {
+                let eager = (!setup.remote_online
+                    && config.current_engine == "whisper"
+                    && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE)
+                    .then(|| {
+                        crate::whisper::eager_final::sink_factory(
+                            app,
+                            setup.preview.eager_final,
+                            config,
+                            setup.generation,
+                            setup.path,
+                        )
+                    })
+                    .flatten();
+                (
+                    tap || eager.is_some(),
+                    crate::transcription::spans_shadow::tee(factory, eager),
+                )
             };
             let cancellation = state.cancellation_for(setup.generation).as_arc();
             let interrupt = setup.interrupt.clone();

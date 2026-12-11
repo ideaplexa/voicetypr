@@ -25,12 +25,17 @@ use crate::utils::logger::*;
 #[cfg(debug_assertions)]
 use crate::utils::system_monitor;
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use super::eager_final::native as eager_native;
+
 pub struct Transcriber {
-    context: WhisperContext,
+    pub(super) context: WhisperContext,
     cpu_profile: bool,
     /// Acceleration this loaded instance serves ("cpu" | "metal"); the
     /// attempt records it when the instance is used (plan 060.1).
     backend: &'static str,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) eager_model: eager_native::ModelLease,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct WhisperTranscriptionOutput {
@@ -180,6 +185,8 @@ impl Transcriber {
                         context: ctx,
                         cpu_profile,
                         backend,
+                        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                        eager_model: eager_native::ModelLease::default(),
                     });
                 }
                 Err(gpu_err) => {
@@ -276,6 +283,8 @@ impl Transcriber {
             context: ctx,
             cpu_profile: true,
             backend: "cpu",
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            eager_model: eager_native::ModelLease::default(),
         })
     }
 
@@ -293,6 +302,11 @@ impl Transcriber {
         language: Option<&str>,
         should_cancel: impl Fn() -> bool + 'static,
     ) -> Result<Vec<crate::whisper::decode_ahead::DecodedSegment>, String> {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let _model = self.eager_model.preview();
+        if should_cancel() {
+            return Err("Transcription cancelled".into());
+        }
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
         params.set_no_context(true);
         params.set_print_special(false);
@@ -382,6 +396,8 @@ impl Transcriber {
     where
         F: Fn() -> bool + Clone + 'static,
     {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let _model = self.eager_model.final_decode();
         let transcription_start = Instant::now();
         let audio_path_str = format!("{:?}", audio_path);
 
@@ -906,10 +922,10 @@ impl Transcriber {
     }
 }
 
-struct DecodedSpan {
-    text: String,
-    start_cs: i64,
-    end_cs: i64,
+pub(super) struct DecodedSpan {
+    pub(super) text: String,
+    pub(super) start_cs: i64,
+    pub(super) end_cs: i64,
 }
 
 /// whisper.cpp can seek past the rest of a 30 s window when a decode ends early,
@@ -921,19 +937,19 @@ const GAP_GUARD_MIN_GAP_CS: i64 = 500;
 /// as loud as the clip's speech.
 const GAP_GUARD_MIN_SPEECH_FRAMES: usize = 50;
 /// Recovered segments whisper.cpp itself judges as non-speech are discarded.
-const GAP_GUARD_MAX_NO_SPEECH_PROB: f32 = 0.6;
+pub(super) const GAP_GUARD_MAX_NO_SPEECH_PROB: f32 = 0.6;
 const GAP_GUARD_FRAME_SAMPLES: usize = 320;
 const GAP_GUARD_MAX_GAPS: usize = 4;
 /// Upper bound on extra audio decoded per dictation (two Whisper windows).
 const GAP_GUARD_MAX_SAMPLES: usize = 60 * 16_000;
 
-fn cs_to_sample(cs: i64) -> usize {
+pub(super) fn cs_to_sample(cs: i64) -> usize {
     usize::try_from(cs).unwrap_or(0).saturating_mul(160)
 }
 
 /// Gaps between consecutive segments that are long enough and carry speech energy,
 /// as (insert_index, start_cs, end_cs), within the per-dictation caps.
-fn speech_gaps(segments: &[DecodedSpan], audio: &[f32]) -> Vec<(usize, i64, i64)> {
+pub(super) fn speech_gaps(segments: &[DecodedSpan], audio: &[f32]) -> Vec<(usize, i64, i64)> {
     let frame_rms: Vec<f32> = audio
         .chunks(GAP_GUARD_FRAME_SAMPLES)
         .map(|frame| (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt())
@@ -1046,7 +1062,7 @@ fn fill_speech_gaps<F: Fn() -> bool + Clone + 'static>(
 
 /// Insert a gap's re-decoded segments, with window-relative timestamps moved into
 /// the gap and kept inside it. Returns whether anything was inserted.
-fn splice_recovered(
+pub(super) fn splice_recovered(
     segments: &mut Vec<DecodedSpan>,
     index: usize,
     start_cs: i64,
@@ -1086,7 +1102,7 @@ fn apply_audio_ctx_override(audio_ctx: Option<i32>, mut set_audio_ctx: impl FnMu
     }
 }
 
-unsafe extern "C" fn whisper_abort_callback<F: Fn() -> bool>(
+pub(super) unsafe extern "C" fn whisper_abort_callback<F: Fn() -> bool>(
     user_data: *mut std::ffi::c_void,
 ) -> bool {
     // SAFETY: full_with_cancel passes a live F, not a boxed trait object's address.

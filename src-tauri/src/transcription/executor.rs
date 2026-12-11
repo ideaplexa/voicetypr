@@ -280,17 +280,11 @@ async fn route_once(
                 return Err(cancelled(source));
             }
 
-            let custom_vocabulary = if cfg!(target_os = "macos")
-                && model_name.starts_with("parakeet-tdt-") {
-                crate::writing::load_writing_settings(app)
-                    .map(|settings| crate::writing::compile_parakeet_custom_vocabulary(
-                        &settings,
-                        request.spoken_language.as_deref(),
-                    ))
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
+            let custom_vocabulary = crate::writing::load_parakeet_vocabulary(
+                app,
+                model_name,
+                request.spoken_language.as_deref(),
+            );
 
             match manager
                 .transcribe_with_custom_vocabulary(
@@ -411,6 +405,11 @@ async fn run_with_policy(
     input_path: &Path,
 ) -> Result<TranscriptionResult, TranscriptionError> {
     let source = request.source;
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if let Some(result) = crate::whisper::eager_final::finish(app, request, active, job).await {
+        return Ok(result);
+    }
 
     // Prepare the per-engine attempt input ONCE, before any retry: local engines
     // need a 16 kHz mono WAV; cloud/remote take the input path as-is.
