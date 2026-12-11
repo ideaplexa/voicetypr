@@ -134,7 +134,7 @@ pub(crate) enum Attempt {
     /// Not a pilot take: run Core ML exactly as before.
     Off,
     /// The pilot could not start this take before its first token: run Core ML.
-    Fallback(#[allow(dead_code, reason = "read by tests; the log line names it")] Fallback),
+    Fallback(#[allow(dead_code, reason = "read by tests; logs carry only a count")] Fallback),
     /// The take ran on our runtime: this is its final outcome.
     Done(Result<ParakeetResponse, ParakeetError>),
 }
@@ -318,7 +318,7 @@ impl NanoMetal {
             let fallbacks = self.fallbacks.fetch_add(1, Ordering::SeqCst) + 1;
             log::info!("NANO_METAL_TAKE engine=coreml fallbacks={fallbacks}");
             self.retired.store(true, Ordering::SeqCst);
-            self.stop_worker().await;
+            self.release().await;
         }
         attempt
     }
@@ -493,11 +493,11 @@ impl NanoMetal {
     /// app's end of its stdin closes.
     pub(crate) async fn shutdown(&self) {
         self.exiting.store(true, Ordering::SeqCst);
-        self.stop_worker().await;
+        self.release().await;
     }
 
     /// Asks the worker for `bye`, kills it if it does not go, all bounded.
-    async fn stop_worker(&self) {
+    pub(crate) async fn release(&self) {
         let Ok(mut session) = tokio::time::timeout(EXIT_WAIT, self.session.lock()).await else {
             return;
         };

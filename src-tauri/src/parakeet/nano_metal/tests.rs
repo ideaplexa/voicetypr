@@ -183,19 +183,19 @@ async fn admitted_take_runs_on_the_worker_and_stays_warm() {
 async fn take_longer_than_encoder_cap_uses_coreml() {
     let f = fixture();
     let pilot = f.worker(OK);
-    assert_eq!(text(take(&pilot, &f.wav(34.9)).await), "own words");
     assert!(matches!(
         take(&pilot, &f.wav(35.5)).await,
         Attempt::Fallback(Fallback::TooLong)
     ));
-    assert!(
-        !running(f.last_pid()),
-        "Core ML takes over: the worker stops"
-    );
+    assert!(f.pids().is_empty(), "no worker for a take over the cap");
+    assert!(matches!(take(&pilot, &f.wav(34.9)).await, Attempt::Off));
+    let f = fixture();
+    let pilot = f.worker(OK);
+    assert_eq!(text(take(&pilot, &f.wav(34.9)).await), "own words");
 }
 
 #[tokio::test]
-async fn admission_rejects_wrong_size_or_hash_and_latches_without_rehashing() {
+async fn admission_rejects_wrong_size_or_hash_and_stays_on_coreml_without_rehashing() {
     for corrupt in [&b"model fixture!"[..], &b"model fixturE"[..]] {
         let f = fixture();
         std::fs::write(f.models().join(MODEL.name), corrupt).unwrap();
@@ -328,7 +328,7 @@ async fn worker_crash_falls_back_to_coreml() {
 }
 
 #[tokio::test]
-async fn load_failure_is_latched_for_the_session() {
+async fn load_failure_keeps_the_session_on_coreml() {
     let f = fixture();
     let pilot = NanoMetal::with(
         f.models(),
@@ -491,7 +491,7 @@ async fn a_cancel_during_load_ends_the_take_without_falling_back() {
 /// A worker that stops reading stdin cannot wedge the take: the PCM write
 /// gives way to the cancel, the worker is killed and the pilot retires.
 #[tokio::test]
-async fn a_worker_that_stops_reading_is_killed_on_cancel_and_latched() {
+async fn a_worker_that_stops_reading_is_killed_on_cancel_and_retired() {
     let f = fixture();
     let pilot = Arc::new(f.script(&format!("{LOADED}; exec sleep 30"), OK, ""));
     let wav = f.wav(30.0);
@@ -524,7 +524,7 @@ async fn a_worker_that_stops_reading_is_killed_on_cancel_and_latched() {
 }
 
 #[tokio::test]
-async fn a_worker_that_dies_between_takes_is_latched() {
+async fn a_worker_that_dies_between_takes_retires_the_pilot() {
     let f = fixture();
     let pilot = f.worker(OK);
     let wav = f.wav(1.0);
@@ -590,4 +590,20 @@ async fn fallback_leaves_one_model_resident() {
         assert!(outcome.is_none());
     }
     assert_eq!(f.pids().len(), 1, "no respawn after the fallback");
+}
+
+/// Selecting another model stops the worker; it is not a fallback, so coming
+/// back to Nano starts the worker again.
+#[tokio::test]
+async fn a_model_change_stops_the_worker_without_retiring() {
+    let f = fixture();
+    let pilot = f.worker(OK);
+    let wav = f.wav(1.0);
+    assert_eq!(text(take(&pilot, &wav).await), "own words");
+    let pid = f.last_pid();
+    pilot.release().await;
+    assert!(!running(pid));
+    assert!(pilot.serves(true, NANO));
+    assert_eq!(text(take(&pilot, &wav).await), "own words");
+    assert_eq!(f.pids().len(), 2);
 }

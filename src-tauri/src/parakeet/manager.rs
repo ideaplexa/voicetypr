@@ -1122,11 +1122,21 @@ impl ParakeetManager {
             let _active_guard = self.mark_real_transcription_active();
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             {
+                let enabled = Self::own_nano_metal_enabled(app);
+                if self.nano_metal.serves(enabled, model_name) {
+                    // One model resident: a Core ML model the sidecar still holds
+                    // (a download, another model's preload) goes first. Never
+                    // spawns the sidecar or waits behind it.
+                    let _ = self
+                        .client
+                        .send_if_idle(&ParakeetCommand::UnloadModel {})
+                        .await;
+                }
                 let pilot_start = Instant::now();
                 let pilot = self
                     .nano_metal
                     .take_or_load(
-                        Self::own_nano_metal_enabled(app),
+                        enabled,
                         model_name,
                         &audio_path,
                         options.language.as_deref(),
@@ -1258,6 +1268,20 @@ impl ParakeetManager {
     ) -> bool {
         self.nano_metal
             .serves(Self::own_nano_metal_enabled(app), model_name)
+    }
+
+    /// A model change away from what the worker serves stops the worker
+    /// (bounded, as at exit), so it never sits beside another model. Coming
+    /// back starts it again; a model change is not a fallback.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) async fn release_nano_metal_unless_serving<R: tauri::Runtime>(
+        &self,
+        app: &tauri::AppHandle<R>,
+        model_name: &str,
+    ) {
+        if !self.nano_metal_serves(app, model_name) {
+            self.nano_metal.release().await;
+        }
     }
 
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]

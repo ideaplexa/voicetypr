@@ -69,6 +69,8 @@ pub(super) struct Worker {
     stdin: ChildStdin,
     lines: mpsc::Receiver<Value>,
     next: u64,
+    /// Killed by us: never reused, even if the kernel has not let it go yet.
+    killed: bool,
 }
 
 impl Worker {
@@ -112,6 +114,7 @@ impl Worker {
             stdin,
             lines,
             next: 0,
+            killed: false,
         };
         let ready = timeout(READY_TIMEOUT, worker.lines.recv())
             .await
@@ -302,10 +305,11 @@ impl Worker {
     }
 
     pub(super) fn alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+        !self.killed && matches!(self.child.try_wait(), Ok(None))
     }
 
     pub(super) async fn kill(&mut self) {
+        self.killed = true;
         let _ = self.child.start_kill();
         let _ = timeout(KILL_WAIT, self.child.wait()).await;
     }

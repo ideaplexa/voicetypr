@@ -31,14 +31,18 @@ Generic settings saves keep the stored key.
 
 While the flag is on and the selected model is one of the two Nano models,
 the worker is the only model resident: the app does not preload Core ML at
-start or on a model change, nor load it before a take.
+start or on a model change, nor load it before a take. A Core ML model the
+sidecar still holds (from a download in Settings, or another model's preload)
+is unloaded before the next pilot take. Selecting another model stops the
+worker; selecting Nano again starts it on the next take.
 
 The first pilot take of a session checks every file's exact size and SHA-256
 once, starts the worker, loads the model and runs a one-second silent warm-up.
 
 Any failure before the first decoded token is a fallback: the worker is asked
 to exit (and killed if it does not, within the same bounds as quit), then Core
-ML loads and runs that same take, which is slower by Core ML's cold load. The
+ML loads and runs that same take, which is slower by Core ML's cold load (the
+pill shows the usual "preparing" note when that load runs long). The
 rest of the session stays on Core ML and the worker is not started again.
 That includes the routing fallbacks: a take over 35 s, a language outside the
 14, automatic language, or audio the worker cannot take. A worker that dies

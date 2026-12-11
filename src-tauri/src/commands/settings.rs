@@ -1266,6 +1266,15 @@ async fn save_settings_with(
     let is_cloud_engine =
         crate::cloud_stt::CloudProvider::from_id(&settings.current_model_engine).is_some();
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if old_model != settings.current_model {
+        if let Some(parakeet) = app.try_state::<crate::parakeet::ParakeetManager>() {
+            parakeet
+                .release_nano_metal_unless_serving(&app, &settings.current_model)
+                .await;
+        }
+    }
+
     if !settings.current_model.is_empty() && old_model != settings.current_model {
         use crate::commands::model::preload_model;
         use tauri::async_runtime::RwLock as AsyncRwLock;
