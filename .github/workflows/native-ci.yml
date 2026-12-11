@@ -108,8 +108,6 @@ jobs:
         run: bash sidecar/parakeet-swift/build.sh release
 
       - name: Rust tests
-        env:
-          CARGO_LOG: cargo::core::compiler::fingerprint=info
         run: |
           set -o pipefail
           cd src-tauri && cargo test --workspace 2>&1 | tee "$RUNNER_TEMP/rust-tests.log"
@@ -126,20 +124,25 @@ jobs:
           echo "VOICETYPR_LIB_TEST_BIN=$bin" >> "$GITHUB_ENV"
           echo "voicetypr_lib test binary: $(basename "$bin")"
 
-      # Temporary (VOIC-31): names the input that reruns voicetypr's build script after
-      # "Rust tests". Cargo logs stale reasons before it compiles; stopped after 90 s.
-      - name: Probe voicetypr build-script freshness
-        continue-on-error: true
+      # A build-script input written during "Rust tests" would relink voicetypr_lib
+      # (about 20 min) in the next cargo run. Cargo logs the stale input before it
+      # compiles, so a rebuild is stopped after 90 s and reported.
+      - name: Check voicetypr stays fresh after Rust tests
         env:
           CARGO_LOG: cargo::core::compiler::fingerprint=info
         run: |
           cd src-tauri
-          perl -e 'setpgrp(0, 0); exec @ARGV' -- cargo test --workspace --lib --no-run --color never > "$RUNNER_TEMP/probe.log" 2>&1 &
+          perl -e 'setpgrp(0, 0); exec @ARGV' -- cargo test --workspace --lib --no-run --color never > "$RUNNER_TEMP/fresh.log" 2>&1 &
           pid=$!
           for _ in $(seq 90); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
           kill -TERM -- "-$pid" 2>/dev/null || true
           wait "$pid" || true
-          grep -nE 'stale|dirty|changed|Compiling|Finished' "$RUNNER_TEMP/probe.log" | head -n 80
+          if grep -q 'Compiling voicetypr ' "$RUNNER_TEMP/fresh.log"; then
+            grep -E 'stale|dirty' "$RUNNER_TEMP/fresh.log" | grep voicetypr | head -n 20
+            echo "::error::voicetypr rebuilt after Rust tests: an input of its build script changed during the build" >&2
+            exit 1
+          fi
+          grep -E 'Finished' "$RUNNER_TEMP/fresh.log" || { echo "::error::freshness check did not finish within 90 s" >&2; exit 1; }
 
       - name: Whisper eager CPU fixture parity
         env:
@@ -151,13 +154,9 @@ jobs:
         run: bash scripts/check-whisper-eager-fixture.sh
 
       - name: Clippy
-        env:
-          CARGO_LOG: cargo::core::compiler::fingerprint=info
         run: cd src-tauri && cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Build Tauri (release)
-        env:
-          CARGO_LOG: cargo::core::compiler::fingerprint=info
         run: cd src-tauri && cargo build --release
 
       - name: Bundle arm64 app and measure installer
