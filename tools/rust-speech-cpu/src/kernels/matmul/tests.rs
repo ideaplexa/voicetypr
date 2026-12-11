@@ -558,7 +558,17 @@ fn fast_column_ranges_match_full_linear_bits() {
     if !fast::available(Backend::Avx2) {
         return;
     }
-    for (m, n, k) in [(1, 33, 300), (6, 48, 256), (13, 80, 600), (7, 1024, 4096)] {
+    const GUARD: usize = 64;
+    const SENTINEL: f32 = -12345.0;
+    for (m, n, k) in [
+        (1, 33, 300),
+        (2, 17, 260),
+        (5, 16, 257),
+        (6, 48, 256),
+        (11, 49, 512),
+        (13, 80, 600),
+        (7, 1024, 4096),
+    ] {
         let a = data(m * k, 3 + m as u32);
         let w = F32Weights::new(data(n * k, 5 + n as u32)).unwrap();
         let mut full = vec![0.0; m * n];
@@ -566,8 +576,9 @@ fn fast_column_ranges_match_full_linear_bits() {
         for width in [16, 32, 48] {
             for start in (0..n).step_by(width) {
                 let cols = start..(start + width).min(n);
-                let mut out = vec![f32::NAN; m * n];
-                // SAFETY: `out` holds `m * n` values and nothing else touches it.
+                let mut buffer = vec![SENTINEL; GUARD + m * n + GUARD];
+                // SAFETY: the `m * n` output sits inside `buffer` between two
+                // guards, and nothing else touches it.
                 unsafe {
                     fast::linear_columns_in_place(
                         &a,
@@ -576,32 +587,111 @@ fn fast_column_ranges_match_full_linear_bits() {
                         n,
                         k,
                         cols.clone(),
-                        out.as_mut_ptr(),
+                        buffer.as_mut_ptr().add(GUARD),
+                        m * n,
                         Backend::Avx2,
                     )
                 }
                 .unwrap();
+                let (before, rest) = buffer.split_at(GUARD);
+                let (out, after) = rest.split_at(m * n);
+                for (side, guard) in [("before", before), ("after", after)] {
+                    for (i, value) in guard.iter().enumerate() {
+                        assert_eq!(
+                            value.to_bits(),
+                            SENTINEL.to_bits(),
+                            "m {m} n {n} k {k} cols {cols:?} wrote guard {side} {i}"
+                        );
+                    }
+                }
                 for row in 0..m {
                     for col in 0..n {
-                        let (x, y) = (full[row * n + col], out[row * n + col]);
-                        if cols.contains(&col) {
-                            assert_eq!(
-                                x.to_bits(),
-                                y.to_bits(),
-                                "m {m} n {n} k {k} cols {cols:?} row {row}"
-                            );
+                        let expected = if cols.contains(&col) {
+                            full[row * n + col]
                         } else {
-                            assert!(y.is_nan(), "m {m} n {n} k {k} cols {cols:?} wrote {col}");
-                        }
+                            SENTINEL
+                        };
+                        assert_eq!(
+                            out[row * n + col].to_bits(),
+                            expected.to_bits(),
+                            "m {m} n {n} k {k} cols {cols:?} row {row} col {col}"
+                        );
                     }
                 }
             }
         }
         let mut out = vec![0.0; m * n];
-        // SAFETY: as above.
+        // SAFETY: `out` holds `m * n` values and nothing else touches it.
         let misaligned = unsafe {
-            fast::linear_columns_in_place(&a, m, &w, n, k, 8..24, out.as_mut_ptr(), Backend::Avx2)
+            fast::linear_columns_in_place(
+                &a,
+                m,
+                &w,
+                n,
+                k,
+                8..24,
+                out.as_mut_ptr(),
+                m * n,
+                Backend::Avx2,
+            )
         };
-        assert!(misaligned.is_err());
+        assert_eq!(misaligned, Err(Error::Shape));
+        // SAFETY: as above; the call is refused before it writes.
+        let short = unsafe {
+            fast::linear_columns_in_place(
+                &a,
+                m,
+                &w,
+                n,
+                k,
+                0..16,
+                out.as_mut_ptr(),
+                m * n - 1,
+                Backend::Avx2,
+            )
+        };
+        assert_eq!(short, Err(Error::Shape));
+    }
+}
+
+#[test]
+fn finite_rejects_every_non_finite_value_at_every_position() {
+    let rejected = [
+        0x7fc0_0000_u32, // quiet NaN
+        0xffc0_0000,     // negative quiet NaN
+        0x7f80_0001,     // signalling NaN
+        0x7fa0_0000,     // NaN with a payload
+        0x7f80_0000,     // +Inf
+        0xff80_0000,     // -Inf
+    ];
+    let accepted = [
+        0x0000_0000_u32, // +0
+        0x8000_0000,     // -0
+        0x0000_0001,     // smallest subnormal
+        0x8000_0001,     // smallest negative subnormal
+        0x007f_ffff,     // largest subnormal
+        0x7f7f_ffff,     // f32::MAX
+        0xff7f_ffff,     // f32::MIN
+    ];
+    for len in (0..=520).chain([767, 768, 769, 1024, 4099]) {
+        let mut values = data(len, 7 + len as u32);
+        for (i, bits) in accepted.iter().enumerate() {
+            if let Some(value) = values.get_mut(i * 37 % len.max(1)) {
+                *value = f32::from_bits(*bits);
+            }
+        }
+        assert_eq!(finite(&values), Ok(()), "len {len}");
+        for position in 0..len {
+            let kept = values[position];
+            for bits in rejected {
+                values[position] = f32::from_bits(bits);
+                assert_eq!(
+                    finite(&values),
+                    Err(Error::NonFinite),
+                    "len {len} position {position} bits {bits:#x}"
+                );
+            }
+            values[position] = kept;
+        }
     }
 }

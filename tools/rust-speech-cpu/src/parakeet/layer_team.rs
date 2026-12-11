@@ -781,6 +781,7 @@ impl Team<'_> {
                                         k,
                                         cols,
                                         out.as_mut_ptr(),
+                                        out.rows() * out.cols(),
                                         backend,
                                     )
                                 }
@@ -1497,6 +1498,58 @@ mod exact_team_tests {
             assert_eq!(restored.as_slice().as_ptr(), original_ptr);
             assert!(restored.iter().all(|&value| value == 27.0));
         });
+    }
+
+    #[test]
+    fn f32_projection_refuses_non_finite_input_and_output() {
+        use crate::weights::{Tensor, Weights};
+        use std::sync::Arc;
+        if !matmul::fast::available(BACKEND) {
+            eprintln!(
+                "skipped: f32_projection_refuses_non_finite_input_and_output needs AVX2 and FMA"
+            );
+            return;
+        }
+        let (n, k, m) = (32, 48, 7);
+        let tensor = |values: Vec<f32>| Tensor {
+            shape: vec![n, k],
+            data: TensorData::F32(Arc::new(matmul::F32Weights::new(values).unwrap())),
+        };
+        let model = |values: Vec<f32>| Model {
+            weights: Weights::from_tensors(
+                [("encoder.layers.0.probe.weight".to_string(), tensor(values))].into(),
+            ),
+            max_samples: 0,
+            pool: Pool::new(4).unwrap(),
+            gate_memo: super::super::gate_memo::GateMemo::new(0),
+        };
+        let project = |model: &Model, input: &[f32]| {
+            let team = Team {
+                model,
+                prefix: "encoder.layers.0".into(),
+                fast: ops::fast::FastOps::new().unwrap(),
+            };
+            model.run(|| team.project("probe", input, None).map(|_| ()))
+        };
+        let ordinary = model(data(n * k, 31));
+        let input = data(m * k, 32);
+        assert_eq!(project(&ordinary, &input), Ok(()));
+        for position in [0, k - 1, m * k / 2, m * k - 1] {
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let mut input = input.clone();
+                input[position] = bad;
+                assert_eq!(
+                    project(&ordinary, &input),
+                    Err(Error::Numerical),
+                    "input {position} {bad}"
+                );
+            }
+        }
+        let overflowing = model(vec![f32::MAX / 4.0; n * k]);
+        assert_eq!(
+            project(&overflowing, &vec![8.0; m * k]),
+            Err(Error::Numerical)
+        );
     }
 
     #[test]

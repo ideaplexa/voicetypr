@@ -121,8 +121,9 @@ pub(crate) fn linear(
 /// the output for non-finite values.
 ///
 /// # Safety
-/// `c` must be valid for `m * n` values, and no other thread may access the
-/// columns `cols` of the output during the call.
+/// `c` must be valid for `len` values (any `len` other than `m * n` is
+/// refused), must not overlap `a` or the weights, and no other thread may
+/// access the columns `cols` of the output during the call.
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn linear_columns_in_place(
     a: &[f32],
@@ -132,9 +133,11 @@ pub(crate) unsafe fn linear_columns_in_place(
     k: usize,
     cols: std::ops::Range<usize>,
     c: *mut f32,
+    len: usize,
     backend: Backend,
 ) -> Result<(), Error> {
     if a.len() != area(m, k)?
+        || len != area(m, n)?
         || w.elements() != area(n, k)?
         || cols.start > cols.end
         || cols.end > n
@@ -161,23 +164,20 @@ pub(crate) unsafe fn linear_columns_in_place(
     #[cfg(target_arch = "x86_64")]
     // SAFETY: as above; `gemm_columns` writes only columns `cols` of rows `0..m`.
     unsafe {
-        gemm_columns(a, m, panel, cols, c, n, 0);
+        gemm_columns(a, m, panel, cols, c);
     }
     Ok(())
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
-/// Writes columns `cols` of rows `0..m` to the row-major output `c` with row
-/// stride `ldc`, whose first column is output column `first`.
+/// Writes columns `cols` of rows `0..m` of the row-major `m` x `n` output `c`.
 unsafe fn gemm_columns(
     a: &[f32],
     m: usize,
     w: &PackedWeights,
     cols: std::ops::Range<usize>,
     c: *mut f32,
-    ldc: usize,
-    first: usize,
 ) {
     let PackedWeights { panel, n, k } = w;
     let (n, k) = (*n, *k);
@@ -188,17 +188,16 @@ unsafe fn gemm_columns(
         for nn in cols.clone().step_by(TILE_N) {
             let width = TILE_N.min(n - nn);
             let b = panel.as_ptr().add(base + nn / TILE_N * count * TILE_N);
-            let local = nn - first;
             for mm in (0..m).step_by(TILE_M) {
                 let rows = TILE_M.min(m - mm);
                 let lhs = std::array::from_fn(|r| a.as_ptr().add((mm + r.min(rows - 1)) * k + kk));
                 let mut tail = [0.0; TILE_M * TILE_N];
                 let dst = if width == TILE_N {
-                    std::array::from_fn(|r| c.add((mm + r.min(rows - 1)) * ldc + local))
+                    std::array::from_fn(|r| c.add((mm + r.min(rows - 1)) * n + nn))
                 } else {
                     if kk != 0 {
                         for r in 0..rows {
-                            let start = (mm + r) * ldc + local;
+                            let start = (mm + r) * n + nn;
                             std::ptr::copy_nonoverlapping(
                                 c.add(start),
                                 tail.as_mut_ptr().add(r * TILE_N),
@@ -211,7 +210,7 @@ unsafe fn gemm_columns(
                 tile(lhs, b, count, dst, kk == 0);
                 if width != TILE_N {
                     for r in 0..rows {
-                        let start = (mm + r) * ldc + local;
+                        let start = (mm + r) * n + nn;
                         std::ptr::copy_nonoverlapping(
                             tail.as_ptr().add(r * TILE_N),
                             c.add(start),
