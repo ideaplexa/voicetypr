@@ -44,8 +44,9 @@ engine stage, to prove the bounds catch a stall. CI runs `ci.sh`.
 
 `ci.sh faults` runs them on every CI build. `fault-disk` fills the disk at the
 capture file's open, 15 s into a 117 s take, at its finalize and at the History
-write, with log writes failing too (`--fault`, `--persist`): each take must end
-once, keep exactly the audio written before the fault, let the next take
+write, with log writes failing too, plus a plain I/O error 15 s in after which
+the file still finalizes (`--fault`, `--persist`): no take may return partial
+text without keeping the take; each take must end once, keep exactly the audio written before the fault, let the next take
 return text, and leave a kept take that can still be retried 10.5 minutes later
 (`voicetypr dictate kept --json`). `fault-hang` (macOS) puts
 `fake-parakeet.py` in the Parakeet sidecar's place: its first inference after a

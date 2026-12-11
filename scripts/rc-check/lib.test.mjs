@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { evaluate, faultChecks, finals, hangChecks, installedLocalEngines, markerSeconds, parseEngines, record, soakGaps } from "./lib.mjs";
+import { evaluate, faultChecks, finals, hangChecks, installedLocalEngines, markerSeconds, silentPartial, parseEngines, record, soakGaps } from "./lib.mjs";
 
 const rules = JSON.parse(readFileSync(new URL("./bounds.json", import.meta.url), "utf8")).rules;
 const reference = "CONCORD RETURNED TO ITS PLACE AMIDST THE TENTS";
@@ -114,4 +114,12 @@ test("a reply that belongs to another take fails the hang row", () => {
   assert.deepEqual(hangChecks(stale).map((f) => f.rule), ["own-text"]);
   const stalled = result({ text: "Marker bravo charlie.", stages: { audio_ms: 23_320, stop_to_text_ms: 16_400 } });
   assert.deepEqual(hangChecks(stalled, { stopToTextMs: 4_000 }).map((f) => f.rule), ["stop-to-text"]);
+});
+
+test("text from a file that lost audio must come with a kept take", () => {
+  const silent = { text: "some words", outcomes: [], stages: { audio_ms: 117_400, file_audio_ms: 15_000 } };
+  assert.deepEqual(silentPartial(silent).map((f) => f.rule), ["silent-partial"]);
+  assert.deepEqual(silentPartial({ ...silent, outcomes: ["kept.integrity"] }), []);
+  assert.deepEqual(silentPartial({ ...silent, stages: { audio_ms: 117_400, file_audio_ms: 117_300 } }), []);
+  assert.deepEqual(silentPartial({ ended: "no_text", outcomes: ["kept.integrity"], stages: { audio_ms: 117_400 } }), []);
 });

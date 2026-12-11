@@ -113,6 +113,20 @@ export function faultChecks(result, { fileMs, toleranceMs = 25 } = {}) {
   return fails;
 }
 
+/**
+ * A take whose file lost audio may still return text only if it says so: text
+ * from a file that holds less than the take recorded, with no kept card beside
+ * it, is a silent partial paste.
+ */
+export function silentPartial(result, { toleranceMs = 250 } = {}) {
+  const audio = result.stages?.audio_ms;
+  const file = result.stages?.file_audio_ms;
+  if (typeof result.text !== "string" || audio == null) return [];
+  const stated = (result.outcomes ?? []).some((k) => k.startsWith("kept."));
+  if (file != null && file + toleranceMs >= audio) return [];
+  return stated ? [] : [{ rule: "silent-partial", value: file ?? null, expected: audio }];
+}
+
 const DIGITS = ["zulu", "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india"];
 
 /** The take length the test sidecar spelt into its text ("marker bravo charlie" is 23 s). */
@@ -162,7 +176,8 @@ export function record({ row, index, result, reference, expect, rules, platform,
     wer: expect === "text" && text != null && reference ? round(wer(reference, text)) : null,
   };
   const fails = [];
-  if (take.ended !== expect) fails.push({ rule: "ended", value: take.ended, expected: expect });
+  const settled = expect === "settled" ? ["text", "no_text"].includes(take.ended) : take.ended === expect;
+  if (!settled) fails.push({ rule: "ended", value: take.ended, expected: expect });
   if (expect === "cancelled" && text != null) fails.push({ rule: "cancelled-take-returned-text" });
   if (requested && result.engine && (result.engine !== requested.engine || result.model !== requested.model)) {
     fails.push({ rule: "engine", value: `${result.engine}:${result.model}`, expected: `${requested.engine}:${requested.model}` });

@@ -39,6 +39,9 @@ pub(crate) struct Faults {
     pub capture_open: bool,
     /// The disk fills after this much audio reached the capture file.
     pub capture_write_after_ms: Option<u64>,
+    /// Writes fail with a plain I/O error (not a full disk) after this much
+    /// audio, and the file still finalizes.
+    pub capture_io_after_ms: Option<u64>,
     /// The capture file cannot be finalized.
     pub capture_finalize: bool,
     /// The History write fails.
@@ -272,7 +275,9 @@ pub(crate) fn disk_faults(
         open: faults.capture_open,
         write_after_bytes: faults
             .capture_write_after_ms
+            .or(faults.capture_io_after_ms)
             .map(|ms| ms * bytes_per_ms / 1000),
+        io_error: faults.capture_write_after_ms.is_none() && faults.capture_io_after_ms.is_some(),
         finalize: faults.capture_finalize,
     }
 }

@@ -1,6 +1,7 @@
 //! The file a take's WAV is written to. It is a plain file, except for a
 //! headless take run with disk faults (debug builds only), which fails the way a
-//! full disk does: at open, after a set amount of audio, or at finalize.
+//! full disk does (at open, after a set amount of audio, or at finalize), or
+//! with a plain I/O error after a set amount of audio while finalize succeeds.
 use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -11,6 +12,8 @@ pub(crate) struct DiskFaults {
     pub open: bool,
     /// Audio bytes (after the header) that reach the file before writes fail.
     pub write_after_bytes: Option<u64>,
+    /// Those writes fail with a plain I/O error instead of a full disk.
+    pub io_error: bool,
     pub finalize: bool,
 }
 
@@ -27,6 +30,15 @@ pub(crate) fn disk_full() -> std::io::Error {
     const CODE: i32 = 112;
     #[cfg(not(windows))]
     const CODE: i32 = 28;
+    std::io::Error::from_raw_os_error(CODE)
+}
+
+/// A device I/O error: EIO, or ERROR_IO_DEVICE on Windows.
+fn io_error() -> std::io::Error {
+    #[cfg(windows)]
+    const CODE: i32 = 1117;
+    #[cfg(not(windows))]
+    const CODE: i32 = 5;
     std::io::Error::from_raw_os_error(CODE)
 }
 
@@ -58,7 +70,11 @@ impl Write for CaptureFile {
         };
         let room = (self.header + audio).saturating_sub(self.written);
         if room == 0 && !buf.is_empty() {
-            return Err(disk_full());
+            return Err(if self.faults.io_error {
+                io_error()
+            } else {
+                disk_full()
+            });
         }
         let wrote = self.file.write(&buf[..buf.len().min(room as usize)])?;
         self.written += wrote as u64;

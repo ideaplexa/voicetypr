@@ -25,7 +25,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_ROWS, ROWS, faultChecks, hangChecks, installedLocalEngines, parseArgs, parseEngines, platformKey, record, soakGaps, summary } from "./lib.mjs";
+import { DEFAULT_ROWS, ROWS, faultChecks, hangChecks, silentPartial, installedLocalEngines, parseArgs, parseEngines, platformKey, record, soakGaps, summary } from "./lib.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -169,7 +169,8 @@ function check(row, index, name, fails) {
 }
 
 /**
- * A full disk at each point of a take (MOI-1745), then the next take: one
+ * A full disk at each point of a take (MOI-1745), and a plain I/O error mid-take
+ * after which the file still finalizes, then the next take: one
  * terminal outcome, the exact audio the file kept, and a kept take that can
  * still be retried after ten minutes. Debug builds only (the faults are ignored
  * by release builds).
@@ -185,6 +186,18 @@ async function faultDisk(row, engine) {
   take(row, i++, short, engine, { faults: ["capture-open"], expect: "no_text", checks: one });
   next();
   take(row, i++, long, engine, { faults: ["capture-write=15000"], checks: (r) => faultChecks(r, { fileMs: 15_000 }) });
+  next();
+  // A plain I/O error (not a full disk) after 15 s, and the file finalizes:
+  // either the whole take's text, or a stated loss with the take kept.
+  take(row, i++, long, engine, {
+    faults: ["capture-io=15000"],
+    expect: "settled",
+    // Partial text with the take kept beside it is a stated loss, not two outcomes.
+    checks: (r) => [
+      ...faultChecks(r, { fileMs: 15_000 }).filter((f) => !(f.rule === "one-terminal-outcome" && f.value.length === 2 && f.value.includes("text") && f.value.includes("failed"))),
+      ...silentPartial(r),
+    ],
+  });
   next();
   take(row, i++, mid, engine, {
     faults: ["capture-finalize"],

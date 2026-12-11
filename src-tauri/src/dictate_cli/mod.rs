@@ -75,6 +75,12 @@ pub(crate) fn parse_faults(
                         .map_err(|_| format!("--fault {value}: not a number"))?,
                 )
             }
+            ("capture-io", Some(ms)) => {
+                faults.capture_io_after_ms = Some(
+                    ms.parse()
+                        .map_err(|_| format!("--fault {value}: not a number"))?,
+                )
+            }
             ("capture-finalize", None) => faults.capture_finalize = true,
             ("history-write", None) => faults.history_write = true,
             ("log-write", None) => faults.log_write = true,
