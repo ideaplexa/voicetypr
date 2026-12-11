@@ -1105,9 +1105,9 @@ fn paste_windows(current: &dyn Fn() -> Result<(), String>) -> Result<(), String>
 
     // SAFETY: `inputs` is a valid, correctly-sized slice of INPUT for the call.
     current()?;
-    stop_stages::mark(Mark::SendInput);
     let sent = unsafe { SendInput(&inputs, cb) } as usize;
     if sent == inputs.len() {
+        stop_stages::mark(Mark::SendInput);
         log::debug!("Windows paste injected {} events", sent);
         return Ok(());
     }
@@ -1121,6 +1121,7 @@ fn paste_windows(current: &dyn Fn() -> Result<(), String>) -> Result<(), String>
         current()?;
         let retry = unsafe { SendInput(&inputs, cb) } as usize;
         if retry == inputs.len() {
+            stop_stages::mark(Mark::SendInput);
             return Ok(());
         }
     }

@@ -34,8 +34,8 @@ const BETWEEN_TAKES: Duration = Duration::from_secs(1);
 
 /// The clips this probe may transcribe, by SHA-256 of the file: FLEURS
 /// (Google, CC-BY-4.0) en_us test, dataset revision
-/// 70bb2e84b976b7e960aa89f1c648e09c59f894dd. scripts/stop-stage-rows.ps1
-/// fetches them.
+/// 70bb2e84b976b7e960aa89f1c648e09c59f894dd. The stop-stage-rows job in
+/// native-ci.yml fetches them and checks these hashes.
 const CLIPS: [(&str, &str); 2] = [
     (
         "3f5da619b6c23ce9c2759ef51efc362969d2c88831f04784ac175158fde153a9",
@@ -103,6 +103,8 @@ fn pinned_clip(bytes: &[u8]) -> Option<&'static str> {
 
 struct Clip {
     code: &'static str,
+    /// The checked file: everything after the check reads these bytes.
+    bytes: Vec<u8>,
     samples: Vec<f32>,
     speech_end: Duration,
 }
@@ -114,10 +116,10 @@ impl Clip {
 }
 
 fn read_clip(path: &Path) -> Result<Clip, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("Could not read --wav: {}", e.kind()))?;
+    let bytes = std::fs::read(path).map_err(failed("clip read"))?;
     let code = pinned_clip(&bytes).ok_or("stop-probe only takes the pinned CI clips")?;
     let mut reader =
-        hound::WavReader::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+        hound::WavReader::new(std::io::Cursor::new(&bytes)).map_err(failed("clip read"))?;
     let spec = reader.spec();
     if spec.sample_rate != CLIP_RATE || spec.channels != 1 {
         return Err("the clip must be 16 kHz mono".into());
@@ -132,10 +134,11 @@ fn read_clip(path: &Path) -> Result<Clip, String> {
                 .collect()
         }
     }
-    .map_err(|e| e.to_string())?;
+    .map_err(failed("clip read"))?;
     let speech_end = speech_end(&samples).ok_or("the clip has no speech")?;
     Ok(Clip {
         code,
+        bytes,
         samples,
         speech_end,
     })
@@ -181,8 +184,9 @@ struct Timeline {
     written: Instant,
     landed: Instant,
     settled: Instant,
-    /// The paste returned; None where the probe does not paste.
-    delivered: Option<Instant>,
+    /// The paste posted its keys (see [`pasted`]); None where the probe does
+    /// not paste.
+    pasted: Option<bool>,
 }
 
 /// One line: milliseconds, 0/1 flags and closed codes.
@@ -243,13 +247,17 @@ impl Marks<'_> {
         self.0.iter().find(|(m, _)| *m == mark).map(|(_, at)| *at)
     }
 
-    /// The summed time from each `start` to the `end` after it.
+    /// The summed time from each `start` to the `end` after it. A `start`
+    /// with no `end` before the next `start` (a failed load the next one
+    /// replaced) counts up to that next `start`.
     fn total(&self, start: Mark, end: Mark) -> Option<f64> {
         let mut open = None;
         let mut total = None;
         for (mark, at) in self.0 {
             if *mark == start {
-                open = Some(*at);
+                if let Some(from) = open.replace(*at) {
+                    total = Some(total.unwrap_or(0.0) + ms(from, *at));
+                }
             } else if *mark == end {
                 if let Some(from) = open.take() {
                     total = Some(total.unwrap_or(0.0) + ms(from, *at));
@@ -301,9 +309,7 @@ fn take_line(t: &Timeline, marks: &[(Mark, Instant)]) -> Line {
         sendinput_settle_ms: span(first(Mark::SendInputSettleStart), first(Mark::SendInput)),
         release_to_text_ms: Some(ms(t.released, t.written)),
         release_to_sendinput_ms: span(Some(t.released), first(Mark::SendInput)),
-        pasted: t
-            .delivered
-            .map(|_| u8::from(first(Mark::SendInput).is_some())),
+        pasted: t.pasted.map(u8::from),
         ..Line::default()
     }
 }
@@ -317,16 +323,21 @@ fn cli_line(marks: &[(Mark, Instant)]) -> Line {
     }
 }
 
-fn append(out: &Path, line: &Line) -> Result<(), Box<dyn std::error::Error>> {
-    let json = serde_json::to_string(line)?;
+fn append(out: &Path, line: &Line) -> Result<(), String> {
+    let json = serde_json::to_string(line).map_err(failed("line"))?;
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(out)
-        .map_err(|e| format!("Could not open --out: {}", e.kind()))?;
-    writeln!(file, "{json}").map_err(|e| format!("Could not write --out: {}", e.kind()))?;
+        .map_err(failed("open --out"))?;
+    writeln!(file, "{json}").map_err(failed("write --out"))?;
     println!("{json}");
     Ok(())
+}
+
+/// A closed error for `stage`: the probe's errors carry no path or text.
+fn failed<E>(stage: &'static str) -> impl FnOnce(E) -> String {
+    move |_| format!("stop-probe: {stage} failed")
 }
 
 /// The take's audio files, removed when the take ends however it ends.
@@ -340,13 +351,22 @@ impl Drop for TakeFiles {
     }
 }
 
-async fn download(app: &AppHandle, engine: &str) -> Result<(), Box<dyn std::error::Error>> {
+/// A fresh path for one of the probe's own audio files.
+fn probe_file(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
+    let data = app.path().app_data_dir().map_err(failed("app data"))?;
+    let dir = crate::recording::file_jobs::cli_directory(&data).map_err(failed("audio folder"))?;
+    let path = dir.join(format!("stop-probe-{}.wav", uuid::Uuid::new_v4().simple()));
+    Ok((dir, path))
+}
+
+async fn download(app: &AppHandle, engine: &str) -> Result<(), String> {
     let model = model_for(engine);
     if engine == "parakeet" {
         let manager = app.state::<crate::parakeet::ParakeetManager>();
-        return Ok(manager
+        return manager
             .download_model(app, model, None, |_, _, _| {})
-            .await?);
+            .await
+            .map_err(failed("Parakeet download"));
     }
     let whisper =
         app.state::<tauri::async_runtime::RwLock<crate::whisper::manager::WhisperManager>>();
@@ -355,7 +375,9 @@ async fn download(app: &AppHandle, engine: &str) -> Result<(), Box<dyn std::erro
     }
     let (info, path, dir) = {
         let manager = whisper.read().await;
-        let (info, path) = manager.get_model_info(model)?;
+        let (info, path) = manager
+            .get_model_info(model)
+            .map_err(failed("Whisper catalog"))?;
         (info, path, manager.models_dir())
     };
     crate::whisper::manager::WhisperManager::download_model_file(
@@ -365,7 +387,8 @@ async fn download(app: &AppHandle, engine: &str) -> Result<(), Box<dyn std::erro
         None,
         |_, _| {},
     )
-    .await?;
+    .await
+    .map_err(failed("Whisper download"))?;
     whisper.write().await.refresh_downloaded_status();
     Ok(())
 }
@@ -382,7 +405,7 @@ pub(crate) async fn run(
     let mut distinct = engines.clone();
     distinct.sort_unstable();
     distinct.dedup();
-    if crate::writing::polish_enabled(app)? {
+    if crate::writing::polish_enabled(app).map_err(failed("settings"))? {
         return Err(
             "turn Polish off first: stop-probe must not send text to an AI provider".into(),
         );
@@ -418,27 +441,36 @@ pub(crate) async fn run(
     }
     if args.cli_decode {
         for engine in &distinct {
-            stop_stages::arm();
-            let decoded = crate::commands::audio::transcribe_audio_file_for_cli(
-                app.clone(),
-                args.wav.to_string_lossy().into_owned(),
-                model_for(engine).to_string(),
-                Some(engine.to_string()),
-                Some("en".to_string()),
-                None,
-                None,
-            )
-            .await;
-            let marks = stop_stages::disarm();
-            decoded?;
-            let mut line = cli_line(&marks);
-            line.engine = engine;
-            line.clip = clip.code;
-            line.audio_ms = Some(duration_ms(clip.duration()));
-            append(&args.out, &line)?;
+            append(&args.out, &cli_decode(app, &clip, engine).await?)?;
         }
     }
     Ok(())
+}
+
+/// The clip's decode through the CLI's file path, for the takes' ratio. It
+/// decodes a private copy of the bytes that were checked against [`CLIPS`],
+/// never the path again.
+async fn cli_decode(app: &AppHandle, clip: &Clip, engine: &'static str) -> Result<Line, String> {
+    let (_, path) = probe_file(app)?;
+    let _files = TakeFiles(vec![path.clone()]);
+    std::fs::write(&path, &clip.bytes).map_err(failed("clip copy"))?;
+    let marks = stop_stages::Armed::new();
+    crate::commands::audio::transcribe_audio_file_for_cli(
+        app.clone(),
+        path.to_string_lossy().into_owned(),
+        model_for(engine).to_string(),
+        Some(engine.to_string()),
+        Some("en".to_string()),
+        None,
+        None,
+    )
+    .await
+    .map_err(failed("CLI decode"))?;
+    let mut line = cli_line(&marks.finish());
+    line.engine = engine;
+    line.clip = clip.code;
+    line.audio_ms = Some(duration_ms(clip.duration()));
+    Ok(line)
 }
 
 /// One take: hold the key, feed the clip, release at speech end plus the gap,
@@ -450,7 +482,7 @@ async fn take(
     engine: &'static str,
     gap: Duration,
     hold: &hold::HoldKey,
-) -> Result<Line, Box<dyn std::error::Error>> {
+) -> Result<Line, String> {
     use crate::recording::queue;
     use crate::transcription::TranscriptionSource;
 
@@ -459,7 +491,8 @@ async fn take(
         model_for(engine),
         Some(engine),
     )
-    .await?;
+    .await
+    .map_err(failed("engine selection"))?;
     let job = crate::commands::audio::build_transcription_job(
         TranscriptionSource::DesktopRecording,
         active.engine_name(),
@@ -475,53 +508,66 @@ async fn take(
         crate::transcription::request::CancellationToken::new(),
         crate::recording::start_source::StartSource::HoldHotkey,
     );
-    let dir = crate::recording::file_jobs::cli_directory(&app.path().app_data_dir()?)?;
-    let path = dir.join(format!("stop-probe-{}.wav", uuid::Uuid::new_v4().simple()));
+    let (dir, path) = probe_file(app)?;
     let mut files = TakeFiles(vec![path.clone()]);
 
     let (input, started) = ProbeInput::new(device_samples.to_vec());
     let mut recorder = AudioRecorder::new();
     recorder.set_probe_input(input);
     let interrupt = CaptureInterrupt::default();
-    hold.press()?;
-    let readiness = recorder.start_recording(
-        path.to_str().ok_or("Invalid recording path")?,
-        None,
-        true,
-        generation,
-        interrupt.clone(),
-        Arc::new(|| false),
-        None,
-        Instant::now(),
-    )?;
-    if let Some(RecordingReadiness::Failed(error)) = wait_for_readiness(readiness, &interrupt).await
-    {
+    let held = hold.press()?;
+    let readiness = recorder
+        .start_recording(
+            path.to_str().ok_or("stop-probe: audio path failed")?,
+            None,
+            true,
+            generation,
+            interrupt.clone(),
+            Arc::new(|| false),
+            None,
+            Instant::now(),
+        )
+        .map_err(failed("recorder start"))?;
+    // A readiness timeout (None) fails the take as a failed start does.
+    if !matches!(
+        wait_for_readiness(readiness, &interrupt).await,
+        Some(RecordingReadiness::Ready { .. })
+    ) {
         let _ = recorder.stop_recording();
-        return Err(error.into());
+        return Err("stop-probe: recorder readiness failed".into());
     }
-    let started = *started.get().ok_or("the probe feed did not start")?;
+    let started = *started.get().ok_or("stop-probe: probe feed failed")?;
     tokio::time::sleep_until((started + clip.speech_end + gap).into()).await;
 
-    stop_stages::arm();
-    let (released, handler) = hold.release()?;
+    let marks = stop_stages::Armed::new();
+    let released = held.release();
     let stop_start = Instant::now();
+    let (released, handler) = match released {
+        Ok(times) => times,
+        Err(error) => {
+            let _ = recorder.stop_recording();
+            return Err(error);
+        }
+    };
     let ticket = queue::stopped(app, generation);
     let stopped = recorder.stop_recording_with_post_roll(STOP_POST_ROLL);
     let recorder_stopped = Instant::now();
-    stopped?;
+    stopped.map_err(failed("recorder stop"))?;
 
     let normalized = {
         let (path, dir) = (path.clone(), dir.clone());
         tokio::task::spawn_blocking(move || {
             crate::audio::normalizer::normalize_to_whisper_wav_with_metrics(&path, &dir)
         })
-        .await??
+        .await
+        .map_err(failed("normalize"))?
+        .map_err(failed("normalize"))?
     };
     files.0.push(normalized.path.clone());
     let normalized_at = Instant::now();
 
     if !queue::wait_to_transcribe(app, generation).await {
-        return Err("the take was cancelled while it queued".into());
+        return Err("stop-probe: queue failed".into());
     }
     let queued = Instant::now();
     let request = crate::commands::audio::build_desktop_transcription_request(
@@ -532,10 +578,10 @@ async fn take(
         normalized.path.clone(),
         generation,
     )
-    .map_err(|_| "could not build the transcription request")?;
+    .map_err(failed("transcription request"))?;
     let result = crate::transcription::executor::transcribe_with_app(app, request)
         .await
-        .map_err(|error| error.user_message)?;
+        .map_err(failed("engine"))?;
     let engine_done = Instant::now();
     let writing = crate::writing::process_transcription_at(
         app.clone(),
@@ -544,10 +590,10 @@ async fn take(
         queue::desktop_dictation(generation),
     )
     .await
-    .map_err(|_| "the writing pass failed")?;
+    .map_err(failed("writing"))?;
     let written = Instant::now();
     if !queue::wait_to_land(app, generation, queue::Landing::Text).await {
-        return Err("the take was cancelled while it waited to land".into());
+        return Err("stop-probe: landing failed".into());
     }
     let landed = Instant::now();
     if let Some(settle) = crate::commands::audio::focus_settle_after_hide(true) {
@@ -556,7 +602,6 @@ async fn take(
     let settled = Instant::now();
     let delivered = deliver(writing.final_text).await?;
     drop(ticket);
-    let marks = stop_stages::disarm();
     Ok(take_line(
         &Timeline {
             released,
@@ -569,30 +614,41 @@ async fn take(
             written,
             landed,
             settled,
-            delivered,
+            pasted: delivered,
         },
-        &marks,
+        &marks.finish(),
     ))
 }
 
+/// Only a posted paste counts: a paste left on the clipboard, refused or held
+/// at the key landed nothing.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn pasted(
+    outcome: &Result<crate::commands::text::PasteOutcome, crate::recording::queue::HeldReason>,
+) -> bool {
+    matches!(outcome, Ok(crate::commands::text::PasteOutcome::Pasted))
+}
+
 /// The product's clipboard paste into the focused field, then its clipboard
-/// restore, which a process about to exit must wait for.
+/// restore, which a process about to exit must wait for. Returns whether the
+/// paste posted.
 #[cfg(target_os = "windows")]
-async fn deliver(text: String) -> Result<Option<Instant>, Box<dyn std::error::Error>> {
+async fn deliver(text: String) -> Result<Option<bool>, String> {
     use crate::recording::queue::Commit;
-    let pasted = tokio::task::spawn_blocking(move || {
+    let outcome = tokio::task::spawn_blocking(move || {
         let outcome = crate::commands::text::paste_without_app(text, &|| Commit::Paste);
-        let at = Instant::now();
         crate::commands::text::wait_for_clipboard_restore();
-        outcome.map(|_| at)
+        outcome
     })
-    .await?;
-    Ok(Some(pasted?))
+    .await
+    .map_err(failed("paste"))?
+    .map_err(failed("paste"))?;
+    Ok(Some(pasted(&outcome)))
 }
 
 /// Only Windows pastes: macOS leaves a paste with no app on the clipboard.
 #[cfg(not(target_os = "windows"))]
-async fn deliver(_: String) -> Result<Option<Instant>, Box<dyn std::error::Error>> {
+async fn deliver(_: String) -> Result<Option<bool>, String> {
     Ok(None)
 }
 
@@ -608,6 +664,9 @@ mod hold {
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
         VK_F24,
     };
+
+    /// How long the hook may take to report the release before the take fails.
+    const HEARD_WITHIN: Duration = Duration::from_secs(2);
 
     pub(super) struct HoldKey {
         engine: TriggerEngine,
@@ -630,30 +689,54 @@ mod hold {
                         let _ = sender.send(Instant::now());
                     }
                 })
-                .map_err(|error| error.to_string())?;
+                .map_err(|_| "stop-probe: keyboard hook start failed".to_string())?;
             // The hook thread installs its hook after start returns.
             std::thread::sleep(Duration::from_millis(300));
             Ok(Self { engine, released })
         }
 
-        pub(super) fn press(&self) -> Result<(), String> {
-            inject(false)
-        }
-
-        /// Release the key; returns when it was injected and when the hook
-        /// reported it.
-        pub(super) fn release(&self) -> Result<(Instant, Option<Instant>), String> {
-            while self.released.try_recv().is_ok() {}
-            let released = Instant::now();
-            inject(true)?;
-            let heard = self.released.recv_timeout(Duration::from_secs(2)).ok();
-            Ok((released, heard))
+        /// Press the key. It goes up again when the returned hold drops.
+        pub(super) fn press(&self) -> Result<Held<'_>, String> {
+            inject(false)?;
+            Ok(Held {
+                key: self,
+                down: true,
+            })
         }
     }
 
     impl Drop for HoldKey {
         fn drop(&mut self) {
             self.engine.stop();
+        }
+    }
+
+    pub(super) struct Held<'a> {
+        key: &'a HoldKey,
+        down: bool,
+    }
+
+    impl Held<'_> {
+        /// Release the key: when it was injected and when the hook reported
+        /// it. A release the hook did not hear fails the take.
+        pub(super) fn release(mut self) -> Result<(Instant, Option<Instant>), String> {
+            while self.key.released.try_recv().is_ok() {}
+            let released = Instant::now();
+            inject(true)?;
+            self.down = false;
+            let heard =
+                self.key.released.recv_timeout(HEARD_WITHIN).map_err(|_| {
+                    "stop-probe: keyboard hook did not hear the release".to_string()
+                })?;
+            Ok((released, Some(heard)))
+        }
+    }
+
+    impl Drop for Held<'_> {
+        fn drop(&mut self) {
+            if self.down {
+                let _ = inject(true);
+            }
         }
     }
 
@@ -679,7 +762,7 @@ mod hold {
         if sent == 1 {
             Ok(())
         } else {
-            Err("SendInput could not inject the hold key".into())
+            Err("stop-probe: hold key injection failed".into())
         }
     }
 }
@@ -696,11 +779,15 @@ mod hold {
             Ok(Self)
         }
 
-        pub(super) fn press(&self) -> Result<(), String> {
-            Ok(())
+        pub(super) fn press(&self) -> Result<Held, String> {
+            Ok(Held)
         }
+    }
 
-        pub(super) fn release(&self) -> Result<(Instant, Option<Instant>), String> {
+    pub(super) struct Held;
+
+    impl Held {
+        pub(super) fn release(self) -> Result<(Instant, Option<Instant>), String> {
             Ok((Instant::now(), None))
         }
     }
@@ -709,6 +796,8 @@ mod hold {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::text::PasteOutcome;
+    use crate::recording::queue::HeldReason;
 
     fn at(base: Instant, ms: u64) -> Instant {
         base + Duration::from_millis(ms)
@@ -726,7 +815,7 @@ mod tests {
             written: at(base, 905),
             landed: at(base, 906),
             settled: at(base, 926),
-            delivered: Some(at(base, 1_010)),
+            pasted: Some(pasted(&Ok(PasteOutcome::Pasted))),
         }
     }
 
@@ -800,7 +889,7 @@ mod tests {
         let base = Instant::now();
         let mut times = timeline(base);
         times.handler = None;
-        times.delivered = None;
+        times.pasted = None;
         let marks = [
             (Mark::DecodeStart, at(base, 400)),
             (Mark::DecodeEnd, at(base, 480)),
@@ -815,11 +904,38 @@ mod tests {
     }
 
     #[test]
-    fn a_take_whose_paste_never_sent_keys_says_so() {
+    fn a_paste_left_on_the_clipboard_or_held_is_not_pasted() {
         let base = Instant::now();
-        let line = take_line(&timeline(base), &[]);
-        assert_eq!(line.pasted, Some(0));
-        assert_eq!(line.sendinput_settle_ms, None);
+        for outcome in [
+            Ok(PasteOutcome::LeftInClipboard),
+            Ok(PasteOutcome::NoPermission),
+            Err(HeldReason::NotInFront),
+        ] {
+            let mut times = timeline(base);
+            times.pasted = Some(pasted(&outcome));
+            // Keys sent do not make a paste that did not post count.
+            let marks = [
+                (Mark::SendInputSettleStart, at(base, 960)),
+                (Mark::SendInput, at(base, 1_010)),
+            ];
+            assert_eq!(take_line(&times, &marks).pasted, Some(0));
+        }
+        assert_eq!(take_line(&timeline(base), &[]).pasted, Some(1));
+    }
+
+    #[test]
+    fn a_failed_load_and_the_load_that_replaced_it_both_count() {
+        let base = Instant::now();
+        let marks = [
+            (Mark::ModelLoadStart, at(base, 350)),
+            (Mark::ModelLoadStart, at(base, 400)),
+            (Mark::ModelLoadEnd, at(base, 650)),
+        ];
+        let line = take_line(&timeline(base), &marks);
+        assert_eq!(
+            (line.model_load_ms, line.model_cold),
+            (Some(300.0), Some(1))
+        );
     }
 
     #[test]

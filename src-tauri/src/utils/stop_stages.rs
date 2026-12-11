@@ -36,7 +36,7 @@ pub(crate) enum Mark {
     ClipboardSettleDone,
     /// The settle before the paste keys began.
     SendInputSettleStart,
-    /// The paste keys are being injected.
+    /// Every paste key was injected (on the retry when the first try was blocked).
     SendInput,
 }
 
@@ -45,7 +45,7 @@ static MARKS: Mutex<Vec<(Mark, Instant)>> = Mutex::new(Vec::new());
 
 /// Record `mark` now, if the probe armed the marks.
 pub(crate) fn mark(mark: Mark) {
-    if ARMED.load(Ordering::Relaxed) {
+    if ARMED.load(Ordering::Acquire) {
         let at = Instant::now();
         MARKS
             .lock()
@@ -54,17 +54,29 @@ pub(crate) fn mark(mark: Mark) {
     }
 }
 
-/// Start recording marks, dropping any left from before.
-pub(crate) fn arm() {
-    MARKS
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .clear();
-    ARMED.store(true, Ordering::Relaxed);
+/// Marks are recorded while this lives, starting from none; dropping it
+/// stops recording on every path.
+pub(crate) struct Armed(());
+
+impl Armed {
+    pub(crate) fn new() -> Self {
+        MARKS
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clear();
+        ARMED.store(true, Ordering::Release);
+        Self(())
+    }
+
+    /// Stop recording and return the marks in the order they were taken.
+    pub(crate) fn finish(self) -> Vec<(Mark, Instant)> {
+        ARMED.store(false, Ordering::Release);
+        std::mem::take(&mut *MARKS.lock().unwrap_or_else(|poison| poison.into_inner()))
+    }
 }
 
-/// Stop recording and return the marks in the order they were taken.
-pub(crate) fn disarm() -> Vec<(Mark, Instant)> {
-    ARMED.store(false, Ordering::Relaxed);
-    std::mem::take(&mut *MARKS.lock().unwrap_or_else(|poison| poison.into_inner()))
+impl Drop for Armed {
+    fn drop(&mut self) {
+        ARMED.store(false, Ordering::Release);
+    }
 }
