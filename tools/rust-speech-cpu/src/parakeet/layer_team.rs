@@ -1328,7 +1328,7 @@ mod exact_team_tests {
         let backend = matmul::Backend::Avx2;
         for threads in [2, 4, 8] {
             let pool = Pool::new(threads).unwrap();
-            for (n, k) in [(2560, 640), (8198, 640), (37, 19)] {
+            for (n, k) in [(2560, 640), (8198, 640), (640, 640), (37, 19)] {
                 let x = data(k, n as u32);
                 let w = matmul::F32Weights::new(data(n * k, 5)).unwrap();
                 let bias = data(n, 13);
