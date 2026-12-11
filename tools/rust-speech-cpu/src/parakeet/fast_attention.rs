@@ -132,9 +132,15 @@ mod x86 {
             let panel_len = PANEL * valid;
             if team {
                 use rayon::prelude::*;
-                pv.par_chunks_mut(panel_len)
-                    .enumerate()
-                    .for_each(|(panel, dest)| unsafe { pack_value_panel(v, valid, panel, dest) });
+                crate::handoff_trace::region(crate::handoff_trace::Site::AttentionPackV, || {
+                    pv.par_chunks_mut(panel_len)
+                        .enumerate()
+                        .for_each(|(panel, dest)| {
+                            crate::handoff_trace::task(|| unsafe {
+                                pack_value_panel(v, valid, panel, dest)
+                            })
+                        })
+                });
             } else {
                 for (panel, dest) in pv.chunks_mut(panel_len).enumerate() {
                     pack_value_panel(v, valid, panel, dest);
@@ -356,10 +362,14 @@ mod x86 {
         let mut packed = Box::<[f32]>::new_uninit_slice(padded * WIDTH);
         if team {
             use rayon::prelude::*;
-            packed
-                .par_chunks_mut(padded * HEAD_DIM)
-                .enumerate()
-                .for_each(|(head, dest)| unsafe { pack_head(input, rows, head, dest) });
+            crate::handoff_trace::region(crate::handoff_trace::Site::AttentionPackHead, || {
+                packed
+                    .par_chunks_mut(padded * HEAD_DIM)
+                    .enumerate()
+                    .for_each(|(head, dest)| {
+                        crate::handoff_trace::task(|| unsafe { pack_head(input, rows, head, dest) })
+                    })
+            });
         } else {
             for (head, dest) in packed.chunks_mut(padded * HEAD_DIM).enumerate() {
                 pack_head(input, rows, head, dest);

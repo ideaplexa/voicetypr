@@ -492,7 +492,8 @@ impl Observation {
 
     /// Called by the attempt finalizer, after outcome/delivery, never by CPAL.
     /// Return type is deliberately unit: the summary cannot influence dictation.
-    pub fn finish(self, class: SpeechEvidenceClass) {
+    pub fn finish(self, class: SpeechEvidenceClass, tail: super::tail_shadow::Context) {
+        let tail = super::tail_shadow::inputs(self.generation, tail);
         if !prepare_watchdog() {
             return; // No native work without a ready exit watchdog.
         }
@@ -552,6 +553,9 @@ impl Observation {
         });
         let Some(file) = self.file else {
             report(Summary::skipped(self.status));
+            if let Some(tail) = tail {
+                super::tail_shadow::skip(tail, self.status);
+            }
             return;
         };
         let slot = self.slot;
@@ -566,11 +570,20 @@ impl Observation {
                 if WORKERS.stopping() {
                     return;
                 }
-                let summary = std::panic::catch_unwind(|| {
-                    silero_vad::analyze(BufReader::new(file), silero_vad::BUDGET)
-                })
+                let mut reader = BufReader::new(file);
+                let summary = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    silero_vad::analyze(&mut reader, silero_vad::BUDGET)
+                }))
                 .unwrap_or_else(|_| Summary::skipped("unavailable"));
                 report(summary);
+                // Measured after the VAD summary, so its input and runtime are unchanged.
+                if let Some(tail) = tail {
+                    if !WORKERS.stopping() {
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            super::tail_shadow::observe(tail, &mut reader, || WORKERS.stopping())
+                        }));
+                    }
+                }
             })
             .is_err()
         {
