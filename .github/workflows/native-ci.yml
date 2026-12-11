@@ -305,6 +305,11 @@ jobs:
         run: |
           & ./src-tauri/windows/assert-no-onnxruntime-import.ps1 -ExePath "$env:CARGO_TARGET_DIR/release/voicetypr.exe" -MapPath "$env:CARGO_TARGET_DIR/voicetypr.map"
 
+      - name: Assert the main-thread stack reserve (MOI-1674)
+        shell: pwsh
+        run: |
+          & ./src-tauri/windows/assert-stack-reserve.ps1 -ExePath "$env:CARGO_TARGET_DIR/release/voicetypr.exe"
+
       # The keyboard hook hears the shortcut while our own window has focus
       # (MOI-1013). Stage 3 removes the Windows DOM combo fallback once this
       # passes on every run.
@@ -313,6 +318,17 @@ jobs:
         shell: pwsh
         run: |
           & ./scripts/windows-hotkey-smoke.ps1 -ExePath "$env:CARGO_TARGET_DIR/release/voicetypr.exe"
+
+      - name: IPC stack smoke (deepest command chain on the main thread, MOI-1674)
+        timeout-minutes: 6
+        shell: pwsh
+        run: |
+          choco install gsudo --no-progress -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'gsudo install failed' }
+          $gsudo = @("$env:ProgramData\chocolatey\bin\gsudo.exe", "$env:ProgramFiles\gsudo\Current\gsudo.exe") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (-not $gsudo) { throw 'gsudo not found after install' }
+          & $gsudo --integrity Medium node scripts/windows-ipc-stack-smoke.mjs "$env:CARGO_TARGET_DIR/release/voicetypr.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'IPC stack smoke failed' }
 
       - name: Check CLI on Ivy Bridge (no AVX2, Intel SDE)
         uses: ./.github/actions/ivy-bridge-smoke
