@@ -74,7 +74,8 @@ describe('O1 review integration contracts', () => {
     expect(rust('recording/kept')).toContain('_retry_trace_lease = crate::observability::pin(generation)');
   });
   it('threads captured generations through stages and the Polish pipeline', () => {
-    const audio = rust('commands/audio');
+    const audio = ['audio', 'audio_stop', 'audio_lan', 'audio_upload']
+      .map(file => rust(`commands/${file}`)).join('\n');
     const guards = section(audio, 'struct DecodeJourneyGuard', '#[cfg(test)]');
     expect(guards).not.toMatch(/product_analytics::capture\(/);
     expect(guards.match(/self\.generation/g)).toHaveLength(2);

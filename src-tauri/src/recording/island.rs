@@ -467,6 +467,9 @@ mod tests {
     fn dictation_paths_never_focus_the_dashboard() {
         for source in [
             include_str!("../commands/audio.rs"),
+            include_str!("../commands/audio_stop.rs"),
+            include_str!("../commands/audio_lan.rs"),
+            include_str!("../commands/audio_upload.rs"),
             include_str!("delivery.rs"),
             include_str!("../cloud_stt/soniox.rs"),
         ] {
