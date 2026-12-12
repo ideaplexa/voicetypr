@@ -1,10 +1,22 @@
 //! Last-mile conversion of in-memory invocation options to argv-free content.
 //! Never add dynamic input to the environment. The owning directory must stay
 //! alive until the child exits (including a prepared Claude spare).
-use super::*;
+use super::catalog_refresh::apply_claude_effort_env;
+use super::output::{extract_process_error, parse_cli_output};
+use super::policy::{AgentCliSpec, InputMode, OutputParser, SystemPromptPolicy};
+use super::process::{
+    apply_no_window, map_process_failure, run_isolated_command_until, MAX_CAPTURE_BYTES,
+};
+use super::{cold_spawn_timeout, early_result, opencode_acp, private_input, resolved_path};
+use crate::ai::error::{AiProviderError, MappedAiProviderError};
+use crate::ai::providers::PROVIDER_CLAUDE_CODE;
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::Duration;
 use std::time::SystemTime;
+use tempfile::TempDir;
+use tokio::process::Command;
 
 const DIRECTORY_PREFIX: &str = "voicetypr-agent-";
 const STALE_AFTER: Duration = Duration::from_secs(15 * 60);
@@ -223,6 +235,10 @@ pub(super) fn assert_no_canaries(command: &Command) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::policy::{
+        cold_argv_for_model_with_options, ClaudeCapabilities, CLAUDE_CODE_SPEC, CODEX_SPEC,
+        OMP_SPEC, PI_SPEC,
+    };
     use super::*;
 
     #[test]

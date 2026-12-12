@@ -1,5 +1,14 @@
 //! Catalog-refresh selection guards and Claude aliases.
-use super::*;
+use super::models::{
+    find_pi_response, humanize_cli_model_id, named_cli_default, parse_pi_models,
+    strip_reasoning_suffix, AgentCliModel, PI_STATE_RESPONSE_ID,
+};
+use super::output::extract_json_payload;
+use super::policy::AgentCliSpec;
+use crate::ai::error::{AiProviderError, MappedAiProviderError};
+use crate::ai::providers::PROVIDER_CLAUDE_CODE;
+use serde_json::Value;
+use tokio::process::Command;
 
 pub(super) fn apply_claude_effort_env(command: &mut Command, spec: &AgentCliSpec, argv: &[String]) {
     if spec.provider_id == PROVIDER_CLAUDE_CODE {
@@ -130,7 +139,20 @@ pub(super) fn parse_omp_default_model(
 
 #[cfg(test)]
 mod tests {
+    use super::super::policy::{
+        cold_argv_for_model, cold_argv_for_model_with_reasoning, ClaudeCapabilities,
+        CLAUDE_CODE_SPEC,
+    };
+    #[cfg(unix)]
+    use super::super::{
+        invalidate_polish_capabilities, model_cache, models::MODEL_DISCOVERY_PERMIT,
+        policy::OMP_SPEC,
+    };
     use super::*;
+    #[cfg(unix)]
+    use crate::ai::providers::PROVIDER_OMP;
+    #[cfg(unix)]
+    use tempfile::TempDir;
 
     #[test]
     fn claude_effort_overrides_inherited_env_without_changing_other_agents() {

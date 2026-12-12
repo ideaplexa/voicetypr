@@ -1,7 +1,17 @@
 //! Session catalog for pi/omp. No TTL: Refresh, binary changes and model/auth
 //! failures are the only invalidations. The caller holds MODEL_DISCOVERY_PERMIT.
-use super::*;
+use super::catalog_refresh::{parse_omp_default_model, parse_pi_default_model};
+use super::models::{
+    parse_omp_models, parse_pi_models, run_model_list_command, run_pi_model_listing, AgentCliModel,
+    OMP_DEFAULT_MODEL_ARGV, OMP_MODEL_LIST_ARGV,
+};
+use super::policy::AgentCliSpec;
+use crate::ai::error::{AiProviderError, MappedAiProviderError};
+use crate::ai::providers::{PROVIDER_OMP, PROVIDER_PI};
 use parking_lot::Mutex;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::SystemTime;
 
 #[derive(PartialEq, Eq)]
@@ -120,8 +130,13 @@ pub(super) fn is_model_or_auth_failure(error: &MappedAiProviderError) -> bool {
 
 #[cfg(all(test, unix))]
 mod tests {
+    use super::super::{
+        invalidate_polish_capabilities, models::MODEL_DISCOVERY_PERMIT, policy::PI_SPEC,
+    };
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+    use tempfile::TempDir;
 
     fn pi_binary(dir: &TempDir, wait: bool) -> PathBuf {
         let binary = dir.path().join("pi");

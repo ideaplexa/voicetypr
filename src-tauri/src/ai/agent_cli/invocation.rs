@@ -1,5 +1,20 @@
 //! Request orchestration, including one-shot warm consumption and cold fallback.
-use super::*;
+use super::catalog_refresh::{resolve_discovered_selection, CHOOSE_LATEST_MODEL};
+use super::hot_spare::CLAUDE_SPARE;
+use super::policy::{
+    cold_argv_for_model_with_options, compatible_spec, compose_cli_input, is_variant_unavailable,
+    model_variant_rejected_before, rejected_model_variants, spec_for, strip_model_variant,
+    ReasoningPolicy, SystemPromptPolicy,
+};
+use super::private_input::cold_spawn_and_collect;
+use super::{
+    discover_capabilities_for_polish, invalidate_hot_spare, list_models, model_cache,
+    resolve_binary,
+};
+use crate::ai::contract::AiPolishRequest;
+use crate::ai::error::{AiProviderError, MappedAiProviderError};
+use crate::ai::providers::{PROVIDER_CLAUDE_CODE, PROVIDER_OMP, PROVIDER_PI};
+use std::time::{Duration, Instant};
 
 /// Each invocation consumes a fresh child; a Claude spare is never reused.
 #[derive(Clone, Default)]

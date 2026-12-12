@@ -3,7 +3,8 @@
 //! Claude Code prints its JSON result and then spends about half a second
 //! shutting down (measured on 2.1.322: result at 2.08 s, exit at 2.60 s).
 //! Polish has no use for that tail, so the cold path returns at the result.
-use super::*;
+use super::output::parse_claude_json;
+use super::policy::OutputParser;
 
 /// The completeness check for a parser, or `None` to wait for exit as before.
 pub(super) fn complete_for(output: OutputParser) -> Option<fn(&[u8]) -> bool> {
@@ -21,7 +22,7 @@ fn claude_result_complete(stdout: &[u8]) -> bool {
     parse_claude_json(stdout).is_ok()
 }
 
-/// [`drain_bounded`], plus one signal when `complete` first accepts the
+/// [`super::process::drain_bounded`], plus one signal when `complete` first accepts the
 /// retained bytes. It keeps draining to EOF so the child never blocks on a
 /// full pipe; a truncated capture is never reported as complete.
 pub(super) async fn drain_bounded_signalling<R>(
