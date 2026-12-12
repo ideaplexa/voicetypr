@@ -431,13 +431,6 @@ pub fn normalize_final_text_language(value: Option<&str>, transcription_task: &s
     }
 }
 
-/// Log a message from the frontend to the backend logs
-#[tauri::command]
-#[allow(dead_code)]
-pub async fn frontend_log(message: String) {
-    log::info!("[FRONTEND] {}", message);
-}
-
 pub(crate) fn resolve_pill_indicator_mode(
     stored_mode: Option<String>,
     legacy_show_pill: Option<bool>,

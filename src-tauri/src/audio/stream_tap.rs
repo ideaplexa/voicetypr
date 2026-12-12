@@ -39,6 +39,41 @@ pub trait StreamTapSink: Send {
 pub type StreamTapSinkFactory =
     Arc<dyn Fn(u32, u16) -> Option<Box<dyn StreamTapSink>> + Send + Sync>;
 
+/// Both sinks get every frame; the first one's final text is the tap's result.
+pub fn tee(
+    first: Option<StreamTapSinkFactory>,
+    second: Option<StreamTapSinkFactory>,
+) -> Option<StreamTapSinkFactory> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(Arc::new(move |sample_rate, channels| {
+            match (first(sample_rate, channels), second(sample_rate, channels)) {
+                (Some(a), Some(b)) => Some(Box::new(TeeSink(a, b)) as Box<dyn StreamTapSink>),
+                (a, b) => a.or(b),
+            }
+        })),
+        (first, second) => first.or(second),
+    }
+}
+
+struct TeeSink(Box<dyn StreamTapSink>, Box<dyn StreamTapSink>);
+
+impl StreamTapSink for TeeSink {
+    fn send_frame(&mut self, samples: &[i16]) {
+        self.0.send_frame(samples);
+        self.1.send_frame(samples);
+    }
+
+    fn finalize(&mut self, dropped_frames: u64) -> Option<String> {
+        let _ = self.1.finalize(dropped_frames);
+        self.0.finalize(dropped_frames)
+    }
+
+    fn cancel(&mut self) {
+        self.0.cancel();
+        self.1.cancel();
+    }
+}
+
 fn cancel_sink(sink: &mut Option<Box<dyn StreamTapSink>>) {
     if let Some(sink) = sink.as_mut() {
         sink.cancel();
@@ -723,6 +758,80 @@ mod tests {
         assert!(!summary.cancelled);
         assert_eq!(cancelled.load(Ordering::SeqCst), 1);
         assert_eq!(finalized.load(Ordering::SeqCst), 0);
+    }
+
+    #[derive(Clone, Default)]
+    struct TeeProbe {
+        frames: Arc<AtomicUsize>,
+        samples: Arc<AtomicUsize>,
+        finalized: Arc<AtomicUsize>,
+        cancelled: Arc<AtomicUsize>,
+    }
+
+    struct TeeProbeSink {
+        probe: TeeProbe,
+        final_text: Option<String>,
+    }
+
+    impl StreamTapSink for TeeProbeSink {
+        fn send_frame(&mut self, samples: &[i16]) {
+            self.probe.frames.fetch_add(1, Ordering::SeqCst);
+            self.probe
+                .samples
+                .fetch_add(samples.len(), Ordering::SeqCst);
+        }
+
+        fn finalize(&mut self, _dropped_frames: u64) -> Option<String> {
+            self.probe.finalized.fetch_add(1, Ordering::SeqCst);
+            self.final_text.clone()
+        }
+
+        fn cancel(&mut self) {
+            self.probe.cancelled.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn tee_probe_factory(final_text: Option<&'static str>) -> (StreamTapSinkFactory, TeeProbe) {
+        let probe = TeeProbe::default();
+        let probe_in_factory = probe.clone();
+        (
+            Arc::new(move |_, _| {
+                Some(Box::new(TeeProbeSink {
+                    probe: probe_in_factory.clone(),
+                    final_text: final_text.map(str::to_string),
+                }) as Box<dyn StreamTapSink>)
+            }),
+            probe,
+        )
+    }
+
+    #[test]
+    fn tee_fans_frames_out_and_returns_first_final_text() {
+        let (first_factory, first) = tee_probe_factory(Some("first"));
+        let (second_factory, second) = tee_probe_factory(Some("second"));
+        let factory = tee(Some(first_factory), Some(second_factory)).unwrap();
+        let mut sink = factory(16_000, 1).unwrap();
+
+        sink.send_frame(&[1, 2, 3]);
+        assert_eq!(sink.finalize(2).as_deref(), Some("first"));
+        sink.cancel();
+
+        for probe in [first, second] {
+            assert_eq!(probe.frames.load(Ordering::SeqCst), 1);
+            assert_eq!(probe.samples.load(Ordering::SeqCst), 3);
+            assert_eq!(probe.finalized.load(Ordering::SeqCst), 1);
+            assert_eq!(probe.cancelled.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn tee_returns_whichever_factory_exists() {
+        let (first_factory, _) = tee_probe_factory(None);
+        let (second_factory, _) = tee_probe_factory(None);
+
+        assert!(tee(None, None).is_none());
+        assert!(tee(Some(first_factory), None).is_some());
+        assert!(tee(None, Some(second_factory)).is_some());
     }
 
     #[test]

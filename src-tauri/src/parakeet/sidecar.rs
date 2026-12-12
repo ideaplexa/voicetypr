@@ -771,32 +771,6 @@ impl ParakeetClient {
         .await
     }
 
-    /// Shadow work: runs `command` only when the sidecar is already running and
-    /// its slot is free this instant. It never waits behind another request or a
-    /// live stream and never spawns a child (a child that dies is replaced by the
-    /// next ordinary request). `Ok(None)` when it did not run.
-    #[cfg(target_os = "macos")]
-    pub async fn send_if_idle(
-        &self,
-        command: &ParakeetCommand,
-    ) -> Result<Option<ParakeetResponse>, ParakeetError> {
-        let Ok(guard) = self.inner.clone().try_write_owned() else {
-            return Ok(None);
-        };
-        if guard.is_none() {
-            return Ok(None);
-        }
-        self.run_holding(
-            guard,
-            command,
-            None,
-            |_, _| {},
-            || async { Err(ParakeetError::Terminated) },
-        )
-        .await
-        .map(Some)
-    }
-
     /// Background work such as a keep-warm inference: waits at most `wait`
     /// for the slot and never spawns a child.
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]

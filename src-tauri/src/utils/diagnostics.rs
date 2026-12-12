@@ -1,6 +1,6 @@
 /// Unified diagnostics module for Voicetypr
 ///
-/// This module consolidates system monitoring, network diagnostics, and operational logging
+/// This module consolidates system monitoring and operational logging
 /// into a cohesive interface that provides comprehensive debugging capabilities while
 /// maintaining high performance and thread safety.
 use crate::utils::logger::*;
@@ -16,9 +16,6 @@ static SYSTEM: Lazy<Mutex<System>> = Lazy::new(|| {
     system.refresh_all();
     Mutex::new(system)
 });
-
-// REMOVED: NetworkError enum - duplicate definition exists in network_diagnostics.rs
-// Use crate::utils::network_diagnostics::NetworkError instead
 
 // REMOVED: OperationTracker - replaced with direct logging calls
 // Using explicit log_start/log_complete/log_failed provides better control
@@ -112,9 +109,6 @@ pub mod system {
         );
     }
 }
-
-// Network diagnostics moved to network_diagnostics.rs module
-// Import from there when needed: use crate::utils::network_diagnostics::*;
 
 /// Convenience functions for common operations
 pub mod operations {
