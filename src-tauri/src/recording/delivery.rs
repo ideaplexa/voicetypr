@@ -84,6 +84,12 @@ pub(crate) async fn deliver_dictation(
         Landing::AsBefore(held)
     };
     let held = match landing {
+        Landing::AsBefore(None) if auto_paste => {
+            if let Some(_cursor) = return_to_field::cursor_for_paste(true).await {
+                return paste(app, &state, generation, text, polished, history).await;
+            }
+            Some(HeldReason::NotInFront)
+        }
         Landing::AsBefore(held) => held,
         Landing::Discarded => return Delivery::Discarded,
         Landing::Written { ms } => return written(app, generation, text, polished, ms),
@@ -106,8 +112,6 @@ pub(crate) async fn deliver_dictation(
             crate::outcome::Outcome::Held(crate::outcome::Held { reason }),
         );
         Delivery::Held
-    } else if auto_paste {
-        paste(app, &state, generation, text, polished, history).await
     } else {
         copy(app, &state, generation, text, polished).await
     }

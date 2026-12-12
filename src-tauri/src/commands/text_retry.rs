@@ -1,6 +1,9 @@
 use super::*;
 use crate::insertion::menu_tracking;
-use std::sync::{atomic::AtomicU8, Arc};
+use std::sync::{
+    atomic::{AtomicU8, Ordering},
+    Arc,
+};
 
 const OPEN: u8 = 0;
 const CANCELLED: u8 = 1;

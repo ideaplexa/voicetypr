@@ -29,8 +29,7 @@ use enigo::{
 use crate::insertion::send::{self, SendRequest};
 use crate::recording::queue::{Commit, HeldReason};
 
-// Global flag to prevent concurrent text insertions
-static IS_INSERTING: AtomicBool = AtomicBool::new(false);
+static INSERTION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Ensure prose ending in sentence punctuation has exactly one trailing space.
 ///
@@ -135,7 +134,8 @@ const NO_PERMISSION: &str = "No accessibility permission - text copied to clipbo
 fn posted(result: Result<Inserted, PasteError>) -> Result<bool, String> {
     match result {
         Ok(Inserted::Posted) => Ok(true),
-        Ok(Inserted::Copied | Inserted::Held(_)) => Ok(false),
+        Ok(Inserted::Copied) => Ok(false),
+        Ok(Inserted::Held(_)) => Err("Focus changed; choose where to paste and try again".into()),
         Ok(Inserted::NoPermission) => Err(NO_PERMISSION.to_string()),
         Err(error) => Err(error.to_string()),
     }
@@ -242,20 +242,15 @@ async fn insert_text_with_generation(
     retry: Option<RetryPaste>,
     history: Option<HistoryLease>,
 ) -> Insertion {
-    // Check if already inserting text
-    if IS_INSERTING.swap(true, Ordering::SeqCst) {
-        log::warn!("Text insertion already in progress, skipping duplicate request");
-        return Insertion {
-            result: Err(PasteError::Busy),
-            may_have_posted: false,
-        };
-    }
-
-    // Ensure we reset the flag on exit
-    let guard = std::sync::Arc::new(InsertionGuard {
-        history,
-        posted: AtomicBool::new(false),
-    });
+    let guard = match InsertionGuard::acquire(generation, history).await {
+        Ok(guard) => std::sync::Arc::new(guard),
+        Err(error) => {
+            return Insertion {
+                result: Err(error),
+                may_have_posted: false,
+            };
+        }
+    };
     let state_app = app.clone();
     let result = insert_guarded(
         app,
@@ -384,7 +379,20 @@ async fn insert_guarded(
             })
             .ok_or_else(|| "Dictation discarded".to_string())?
         } else {
-            commit(&|| Commit::Paste)
+            let same_window = || {
+                guard.manual_window.is_some()
+                    && guard.manual_window == crate::insertion::voice_keys::frontmost()
+            };
+            if !same_window() {
+                return Ok(Err(HeldReason::NotInFront));
+            }
+            commit(&|| {
+                if same_window() {
+                    Commit::Paste
+                } else {
+                    Commit::Hold(HeldReason::NotInFront)
+                }
+            })
         }
     })
     .await
@@ -1203,15 +1211,51 @@ fn try_paste_with_applescript(current: &dyn Fn() -> Result<(), String>) -> Resul
     }
 }
 
-// Guard to ensure IS_INSERTING is reset even if the function returns early
+// Shared with the blocking worker: aborting the waiter must not free its slot.
 struct InsertionGuard {
     posted: AtomicBool,
     history: Option<HistoryLease>,
+    manual_window: Option<crate::insertion::voice_keys::Focus>,
+    _slot: tokio::sync::MutexGuard<'static, ()>,
+    _cursor: Option<crate::insertion::return_to_field::Cursor>,
 }
 
-impl Drop for InsertionGuard {
-    fn drop(&mut self) {
-        IS_INSERTING.store(false, Ordering::SeqCst);
+impl InsertionGuard {
+    async fn acquire(
+        generation: Option<u64>,
+        history: Option<HistoryLease>,
+    ) -> Result<Self, PasteError> {
+        let manual_window = if generation.is_none() {
+            Some(crate::insertion::voice_keys::frontmost().ok_or(PasteError::Failed)?)
+        } else {
+            None
+        };
+        // Live queue delivery already owns the cursor, including Returned.
+        let cursor = if generation.is_some_and(crate::recording::queue::is_alive) {
+            None
+        } else {
+            Some(
+                crate::insertion::return_to_field::cursor_for_window(false, manual_window.clone())
+                    .await
+                    .ok_or(PasteError::Busy)?,
+            )
+        };
+        Ok(Self {
+            history,
+            posted: AtomicBool::new(false),
+            manual_window,
+            _slot: INSERTION.try_lock().map_err(|_| PasteError::Busy)?,
+            _cursor: cursor,
+        })
+    }
+}
+
+pub(crate) async fn insertion_idle(wait: bool) -> bool {
+    if wait {
+        drop(INSERTION.lock().await);
+        true
+    } else {
+        INSERTION.try_lock().is_ok()
     }
 }
 

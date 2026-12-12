@@ -849,6 +849,10 @@ pub(crate) fn field(generation: u64) -> Option<Arc<Field>> {
     with_record(generation, |r| r.destination.field.clone()).flatten()
 }
 
+pub(crate) fn captured_window(generation: u64) -> Option<Focus> {
+    with_record(generation, |r| r.destination.focus.clone()).flatten()
+}
+
 /// The last check before an older take's text is written straight into its
 /// field: the same as a paste's, without the window check, since no focus moves.
 pub(crate) fn commit_written(generation: u64) -> bool {

@@ -1,5 +1,5 @@
 //! An older take in a burst goes back to the field it started in (MOI-1284).
-//! The newest take keeps today's delivery and never comes here.
+//! The newest take keeps today's destination, but not while a return owns focus.
 //!
 //! Order: the field is still focused, so it pastes as today; else (macOS) the
 //! text is written straight into the field, confirmed by the field's own
@@ -10,10 +10,12 @@
 //! goes to a window off the Space or virtual desktop in front: such a field
 //! is written (macOS) or held.
 //!
-//! Only an element reference is kept, in memory: never its text, its title or
-//! its app's name, and nothing about it is logged.
+//! Only element references and window IDs are kept, in memory: never text,
+//! titles or app names, and nothing about them is logged.
+use crate::insertion::voice_keys::{frontmost, Focus};
 use crate::recording::queue::{HeldReason, Verdict};
 use crate::{AppState, RecordingState};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
@@ -267,6 +269,9 @@ fn capture_within<W>(
 ) -> (Option<Field>, Option<W>) {
     // A return cannot begin until both are read.
     after_returns_within(at_most, || {
+        if !capture_allowed(observe_borrowed) {
+            return (None, None);
+        }
         let field = platform::focused().map(|(element, secure)| Field { element, secure });
         (field, window())
     })
@@ -277,13 +282,15 @@ fn capture_within<W>(
 /// cannot begin while it reads. None while a return is in progress.
 pub(crate) fn unless_returning<T>(read: impl FnOnce() -> T) -> Option<T> {
     let returns = RETURNS.lock().unwrap_or_else(|e| e.into_inner());
-    (*returns == 0).then(read)
+    (*returns == 0 && !UNCONFIRMED.load(Ordering::Acquire)).then(read)
 }
 
 /// `read` once focus has been given back from any return in progress; None
 /// if a return outlasts the wait.
 pub(crate) fn after_returns<T>(read: impl FnOnce() -> T) -> Option<T> {
-    after_returns_within(CAPTURE_WAIT, read)
+    after_returns_within(CAPTURE_WAIT, || {
+        (!UNCONFIRMED.load(Ordering::Acquire)).then(read)
+    })?
 }
 
 fn after_returns_within<T>(at_most: Duration, read: impl FnOnce() -> T) -> Option<T> {
@@ -311,7 +318,114 @@ fn read_after_return_wait<T>(
 /// A return in progress until the value is dropped.
 #[cfg(test)]
 pub(crate) fn return_in_progress() -> impl Send {
-    Gate::close()
+    Gate::close(CURSOR.try_lock().unwrap())
+}
+
+pub(crate) struct Borrowed {
+    field: Option<Arc<Field>>,
+    window: Option<Focus>,
+}
+
+static UNCONFIRMED: AtomicBool = AtomicBool::new(false);
+
+fn capture_allowed(observe: impl FnOnce(Option<&Field>) -> (Option<bool>, Option<Focus>)) -> bool {
+    if !UNCONFIRMED.load(Ordering::Acquire) {
+        return true;
+    }
+    let Ok(mut cursor) = CURSOR.try_lock() else {
+        return false;
+    };
+    let Some(borrowed) = cursor.as_ref() else {
+        return true;
+    };
+    let observation = observe(borrowed.field.as_deref());
+    confirm_departure(&mut cursor, observation)
+}
+
+fn observe_borrowed(field: Option<&Field>) -> (Option<bool>, Option<Focus>) {
+    let focused = field.and_then(|field| platform::is_focused(&field.element));
+    let front = focused.is_none().then(frontmost).flatten();
+    (focused, front)
+}
+
+fn confirm_departure(cursor: &mut Cursor, (focused, front): (Option<bool>, Option<Focus>)) -> bool {
+    if let Some(borrowed) = cursor.as_mut() {
+        if !left_borrowed_field(focused, &mut borrowed.window, front) {
+            return false;
+        }
+        **cursor = None;
+        UNCONFIRMED.store(false, Ordering::Release);
+    }
+    true
+}
+
+fn left_borrowed_field(
+    focused: Option<bool>,
+    window: &mut Option<Focus>,
+    front: Option<Focus>,
+) -> bool {
+    if let Some(focused) = focused {
+        return !focused;
+    }
+    // A destroyed element can stay unreadable forever. A different front
+    // window also proves that focus moved since the failed restore.
+    let Some(now) = front else {
+        return false;
+    };
+    window.get_or_insert_with(|| now.clone()) != &now
+}
+
+pub(crate) type Cursor = tokio::sync::MutexGuard<'static, Option<Borrowed>>;
+static CURSOR: tokio::sync::Mutex<Option<Borrowed>> = tokio::sync::Mutex::const_new(None);
+
+/// Keep a return from moving focus until the paste finishes. Explicit commands
+/// are for right here, not wherever focus happens to be after a wait.
+pub(crate) async fn cursor_for_paste(wait: bool) -> Option<Cursor> {
+    cursor_for_window(wait, None).await
+}
+
+// A manual paste must validate the original request window, not a transient
+// window seen by the worker while the caller waits for the focus read.
+fn validated_observation(
+    wait: bool,
+    requested: Option<Focus>,
+    front: impl Fn() -> Option<Focus>,
+    observe: impl FnOnce() -> (Option<bool>, Option<Focus>),
+) -> Option<(Option<bool>, Option<Focus>)> {
+    if !wait && (requested.is_none() || requested != front()) {
+        return None;
+    }
+    let now = observe();
+    (wait || ((now.1.is_none() || now.1 == requested) && requested == front())).then_some(now)
+}
+
+pub(crate) async fn cursor_for_window(wait: bool, window: Option<Focus>) -> Option<Cursor> {
+    tokio::time::timeout(CAPTURE_WAIT, async {
+        let mut cursor = if wait {
+            CURSOR.lock().await
+        } else {
+            CURSOR.try_lock().ok()?
+        };
+        if !crate::commands::text::insertion_idle(wait).await {
+            return None;
+        }
+        if let Some(borrowed) = cursor.as_ref() {
+            let field = borrowed.field.clone();
+            let requested = window.or_else(|| (!wait).then(frontmost).flatten());
+            let observation = blocking(move || {
+                validated_observation(wait, requested, frontmost, || {
+                    observe_borrowed(field.as_deref())
+                })
+            })
+            .await??;
+            if !confirm_departure(&mut cursor, observation) {
+                return None;
+            }
+        }
+        Some(cursor)
+    })
+    .await
+    .ok()?
 }
 
 /// Decide, and if needed return to, an older take's field. `held` is the
@@ -451,10 +565,13 @@ async fn return_to(take: Arc<dyn Take>, field: Arc<Field>, text: &str, may_move:
             Gap::Discarded => return Landing::Discarded,
             Gap::None => return held,
         };
+        let Some(cursor) = cursor_for_paste(true).await else {
+            return held;
+        };
         let attempt = blocking({
             let take = take.clone();
             let field = field.clone();
-            move || attempt_return(&*take, field, keys)
+            move || attempt_return(&*take, field, keys, cursor)
         })
         .await;
         match attempt {
@@ -480,8 +597,8 @@ enum Attempt {
 /// One return, start to finish, with every check made again right before
 /// focus moves. Runs to completion even if the take's task is aborted: the
 /// give-back then runs on its own.
-fn attempt_return(take: &dyn Take, field: Arc<Field>, keys: u64) -> Attempt {
-    let gate = Gate::close();
+fn attempt_return(take: &dyn Take, field: Arc<Field>, keys: u64, cursor: Cursor) -> Attempt {
+    let mut gate = Gate::close(cursor);
     match field.now() {
         FieldNow::Elsewhere => {}
         FieldNow::Focused => return Attempt::AlreadyThere,
@@ -497,17 +614,24 @@ fn attempt_return(take: &dyn Take, field: Arc<Field>, keys: u64) -> Attempt {
     if take.mic_busy() || !take.keys_watched() || keytrigger::text_key_downs() != keys {
         return Attempt::Retry;
     }
-    let back = Back {
+    *gate.cursor = Some(Borrowed {
+        field: None,
+        window: None,
+    });
+    let mut back = Back {
         gate,
         field,
         before,
         keys,
     };
     if let Some(via) = platform::focus(&back.field.element) {
+        if let Some(borrowed) = back.gate.cursor.as_mut() {
+            borrowed.window = frontmost();
+        }
         Attempt::Returned(GiveBack(Some(back), via))
     } else {
         // Undo any raise at once, before the user could act on it.
-        back.run(false);
+        back.run(false, false);
         Attempt::Failed
     }
 }
@@ -525,12 +649,44 @@ struct Back {
 }
 
 impl Back {
-    fn run(self, moved: bool) {
-        let on_field = moved && self.field.now() == FieldNow::Focused;
-        if gives_back(self.keys, keytrigger::text_key_downs(), moved, on_field) {
-            if let Some(before) = &self.before {
-                let _ = platform::focus(before);
+    fn run(self, moved: bool, posted: bool) {
+        let now = moved.then(|| self.field.now());
+        self.finish_at(now, posted);
+    }
+
+    fn finish_at(mut self, now: Option<FieldNow>, posted: bool) {
+        let moved = now.is_some();
+        if !moved && !self.field.has_focus() {
+            if self.before.as_ref().and_then(platform::is_focused) == Some(true) {
+                *self.gate.cursor = None;
+            } else if let Some(borrowed) = self.gate.cursor.as_mut() {
+                borrowed.window = frontmost();
             }
+            return;
+        }
+        let on_field = now == Some(FieldNow::Focused);
+        let keys = keytrigger::text_key_downs();
+        let changed_window = matches!(now, Some(FieldNow::Elsewhere | FieldNow::OffSpace))
+            && self
+                .gate
+                .cursor
+                .as_ref()
+                .and_then(|borrowed| borrowed.window.as_ref())
+                .zip(frontmost().as_ref())
+                .is_some_and(|(raised, now)| raised != now);
+        if changed_window
+            || (posted && on_field && self.keys != keys)
+            || (gives_back(self.keys, keys, moved, on_field)
+                && self.before.as_ref().and_then(platform::focus).is_some())
+        {
+            *self.gate.cursor = None;
+        } else if let Some(borrowed) = self.gate.cursor.as_mut() {
+            // A partial raise may focus a sibling, not our intended field.
+            // Trust a field change only from a confirmed starting point.
+            if on_field && self.field.has_focus() {
+                borrowed.field = Some(self.field);
+            }
+            borrowed.window = frontmost();
         }
         drop(self.gate);
     }
@@ -540,7 +696,8 @@ impl GiveBack {
     /// After the paste; `posted`: its keys were sent and may still be queued.
     pub(crate) async fn finish(mut self, posted: bool) {
         if let Some(back) = self.0.take() {
-            blocking(move || after_paste(posted, std::thread::sleep, || back.run(true))).await;
+            blocking(move || after_paste(posted, std::thread::sleep, || back.run(true, posted)))
+                .await;
         }
     }
 }
@@ -556,7 +713,29 @@ fn after_paste(posted: bool, wait: impl FnOnce(Duration), give_back: impl FnOnce
 impl Drop for GiveBack {
     fn drop(&mut self) {
         if let Some(back) = self.0.take() {
-            tauri::async_runtime::spawn_blocking(move || back.run(true));
+            let deadline = tokio::time::Instant::now() + CAPTURE_WAIT;
+            tauri::async_runtime::spawn(async move {
+                let _ = tokio::time::timeout_at(deadline, async move {
+                    crate::commands::text::insertion_idle(true).await;
+                    tokio::time::sleep(PASTE_LANDS).await;
+                    let field = back.field.clone();
+                    let permit = Arc::new(Mutex::new(Some(back)));
+                    let pending = Arc::downgrade(&permit);
+                    blocking(move || {
+                        let now = field.now();
+                        let Some(permit) = pending.upgrade() else {
+                            return;
+                        };
+                        let back = permit.lock().unwrap_or_else(|e| e.into_inner()).take();
+                        if let Some(back) = back.filter(|_| tokio::time::Instant::now() < deadline)
+                        {
+                            back.finish_at(Some(now), false);
+                        }
+                    })
+                    .await;
+                })
+                .await;
+            });
         }
     }
 }
@@ -652,21 +831,24 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
 
 /// Closed while focus is away from the user. A new take's capture waits for
 /// it, and a return waits for a capture already reading.
-struct Gate;
+struct Gate {
+    cursor: Cursor,
+}
 
 static RETURNS: Mutex<usize> = Mutex::new(0);
 static OPENED: Condvar = Condvar::new();
 
 impl Gate {
-    fn close() -> Self {
+    fn close(cursor: Cursor) -> Self {
         *RETURNS.lock().unwrap_or_else(|e| e.into_inner()) += 1;
-        Self
+        Self { cursor }
     }
 }
 
 impl Drop for Gate {
     fn drop(&mut self) {
         let mut returns = RETURNS.lock().unwrap_or_else(|e| e.into_inner());
+        UNCONFIRMED.store(self.cursor.is_some(), Ordering::Release);
         *returns = returns.saturating_sub(1);
         OPENED.notify_all();
     }

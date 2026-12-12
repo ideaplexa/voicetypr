@@ -24,7 +24,7 @@ pub(super) struct PendingClipboardRestore {
 
 /// Serializes the insertion (capture -> set -> paste -> record) sequence against
 /// the deferred restore, and carries the pending restore between them. A single
-/// global lock is correct here because `IS_INSERTING` already prevents
+/// global lock is correct here because `INSERTION` already prevents
 /// concurrent insertions; only the background restore contends.
 pub(super) static CLIPBOARD_GUARD: Mutex<Option<PendingClipboardRestore>> = Mutex::new(None);
 

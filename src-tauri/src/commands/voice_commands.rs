@@ -51,11 +51,15 @@ pub(crate) async fn run(
         );
         return Err(Failure::NoPermission);
     }
+    let cursor = crate::insertion::return_to_field::cursor_for_paste(false).await;
     let watching = app.state::<crate::AppState>().trigger_engine.is_running();
     let worker_app = app.clone();
     let result = tokio::task::spawn_blocking(move || {
+        let _cursor = cursor.ok_or(CommandError::Skipped(
+            crate::insertion::voice_keys::SkipReason::FocusChanged,
+        ))?;
         let app = worker_app;
-        let current = || {
+        let permitted = || {
             if super::audio::delivery_aborted(
                 app.state::<crate::AppState>()
                     .cancellation_for(generation)
@@ -70,12 +74,40 @@ pub(crate) async fn run(
             }
             Ok(())
         };
-        current().map_err(CommandError::Failed)?;
-        crate::insertion::menu_tracking::dispatch_if_ready(
+        permitted().map_err(CommandError::Failed)?;
+        let send_field = (command == VoiceCommand::Send)
+            .then(|| crate::recording::queue::field(generation))
+            .flatten();
+        let send_window = (command == VoiceCommand::Send && send_field.is_none())
+            .then(|| crate::recording::queue::captured_window(generation))
+            .flatten();
+        let lost_focus = std::cell::Cell::new(false);
+        let current = || {
+            if command == VoiceCommand::Send
+                && !send_field.as_ref().map_or_else(
+                    || {
+                        send_window.is_some()
+                            && send_window == crate::insertion::voice_keys::frontmost()
+                    },
+                    |field| field.has_focus(),
+                )
+            {
+                lost_focus.set(true);
+                return Err("Focus changed".to_string());
+            }
+            permitted()
+        };
+        let result = crate::insertion::menu_tracking::dispatch_if_ready(
             || crate::insertion::menu_tracking::paste_ready(Some(&app)),
             || crate::insertion::voice_keys::perform(command, watching, &current),
         )
-        .unwrap_or_else(|| Err(CommandError::Failed("A menu owns the keyboard".to_string())))
+        .unwrap_or_else(|| Err(CommandError::Failed("A menu owns the keyboard".to_string())));
+        if lost_focus.get() {
+            return Err(CommandError::Skipped(
+                crate::insertion::voice_keys::SkipReason::FocusChanged,
+            ));
+        }
+        result
     })
     .await
     .unwrap_or_else(|e| Err(CommandError::Failed(e.to_string())));
@@ -86,7 +118,13 @@ pub(crate) async fn run(
             crate::outcome::present(
                 app,
                 crate::outcome::Scope::take(generation),
-                crate::outcome::Outcome::Note(island::Note::CommandSkipped { reason }),
+                crate::outcome::Outcome::Note(if command == VoiceCommand::Send {
+                    island::Note::SendSkipped {
+                        reason: crate::insertion::send::SendSkipped::FocusChanged,
+                    }
+                } else {
+                    island::Note::CommandSkipped { reason }
+                }),
             );
             Err(Failure::Skipped)
         }
