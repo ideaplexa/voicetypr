@@ -114,6 +114,8 @@ whisper-rs = { version = "0.16.0" }
 # CPU and integrity checks. No static/download-binaries/DirectML features.
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "load-dynamic", "api-28"] }
 parakeet-rs = { version = "=0.3.8", default-features = false, features = ["cpu", "load-dynamic", "api-28"] }
+# Local Light tagger tokenizer; already built here for parakeet-rs, same features.
+tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
 rust-speech-cpu = { path = "../tools/rust-speech-cpu" }
 
 [target.'cfg(all(target_os = "windows", target_arch = "x86_64"))'.dev-dependencies]

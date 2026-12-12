@@ -193,7 +193,7 @@ pub struct Settings {
     #[serde(default = "default_true")]
     pub transcript_paragraphs: bool,
     // Shared local formatting stage: drop English fillers (um, uh) and obvious stutters.
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub transcript_remove_fillers: bool,
     // Direct-install updater channel: "stable" | "beta"
     #[serde(default = "default_update_channel")]
@@ -252,7 +252,7 @@ impl Default for Settings {
             whisper_speed_mode: DEFAULT_WHISPER_SPEED_MODE,
             transcription_mode: TRANSCRIPTION_MODE_REGULAR.to_string(),
             transcript_paragraphs: true,
-            transcript_remove_fillers: false,
+            transcript_remove_fillers: true,
             update_channel: default_update_channel(),
             first_week: FirstWeekProgress::default(),
         }
@@ -350,13 +350,20 @@ pub(crate) fn read_transcript_paragraphs(app: &AppHandle) -> bool {
         .unwrap_or(true)
 }
 
-/// Defaults to off when never saved (old stores).
 pub(crate) fn read_transcript_remove_fillers(app: &AppHandle) -> bool {
     app.store("settings")
-        .ok()
-        .and_then(|store| store.get("transcript_remove_fillers"))
+        .map(|store| transcript_remove_fillers(&store))
+        .unwrap_or(true)
+}
+
+/// On when never saved; a saved value, including false, is kept.
+pub(crate) fn transcript_remove_fillers<R: tauri::Runtime>(
+    store: &tauri_plugin_store::Store<R>,
+) -> bool {
+    store
+        .get("transcript_remove_fillers")
         .and_then(|value| value.as_bool())
-        .unwrap_or(false)
+        .unwrap_or(true)
 }
 
 pub(crate) fn read_whisper_speed_mode(app: &AppHandle) -> bool {
