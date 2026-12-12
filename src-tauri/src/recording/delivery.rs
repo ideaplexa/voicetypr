@@ -261,10 +261,17 @@ pub(crate) fn present_failure(app: &AppHandle, generation: u64, delivery: Delive
     let state = app.state::<AppState>();
     // A discarded take wants no text, so it is not told it got none.
     if delivery_aborted(state.is_take_cancelled(generation), generation) {
+        if delivery == Delivery::Held {
+            crate::recording::queue::recovery::dismiss_hidden(generation);
+        }
         return;
     }
-    if delivery == Delivery::Held && !saved {
-        crate::recording::queue::recovery::offer(app, generation);
+    if delivery == Delivery::Held {
+        if saved {
+            crate::recording::queue::recovery::dismiss_hidden(generation);
+        } else {
+            crate::recording::queue::recovery::offer(app, generation);
+        }
     }
     if let Some(failed) = failure_after_history(delivery, saved) {
         crate::outcome::present(

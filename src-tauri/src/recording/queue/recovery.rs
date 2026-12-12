@@ -20,6 +20,21 @@ pub(crate) fn suppressed(generation: u64) {
     }
 }
 
+/// Drop a suppressed (pill=never) held entry once it no longer needs tray
+/// recovery (e.g. saved to History or discarded), leaving visible cards and
+/// active tray recovery entries untouched.
+pub(crate) fn dismiss_hidden(generation: u64) -> bool {
+    let mut entries = held();
+    if entries
+        .get(&generation)
+        .is_some_and(|entry| entry.recovery == Route::Hidden)
+    {
+        entries.remove(&generation);
+        return true;
+    }
+    false
+}
+
 pub(crate) fn offer(app: &AppHandle, generation: u64) {
     if expose(generation) {
         crate::menu::runtime::refresh(app);
@@ -234,5 +249,41 @@ mod tests {
         assert!(seal(second));
         assert!(finish_copy(second, true));
         assert!(!held().contains_key(&second));
+    }
+
+    #[test]
+    fn dismiss_hidden_drops_only_suppressed_entries_and_preserves_cards_and_tray_recovery() {
+        let hidden = u64::MAX - 510;
+        let card = hidden + 1;
+        let ready = hidden + 2;
+        for (generation, recovery) in [
+            (hidden, Route::Hidden),
+            (card, Route::Card),
+            (ready, Route::Ready),
+        ] {
+            held().insert(
+                generation,
+                HeldText {
+                    text: format!("text-{generation}"),
+                    app_name: String::new(),
+                    icon_key: None,
+                    recovery,
+                },
+            );
+        }
+        assert!(dismiss_hidden(hidden));
+        assert!(!held().contains_key(&hidden));
+        assert!(!dismiss_hidden(hidden));
+
+        assert!(!dismiss_hidden(card));
+        assert!(held().contains_key(&card));
+
+        assert!(!dismiss_hidden(ready));
+        assert!(held().contains_key(&ready));
+
+        // Cleanup test entries.
+        let mut entries = held();
+        entries.remove(&card);
+        entries.remove(&ready);
     }
 }

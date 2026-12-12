@@ -7529,6 +7529,9 @@ async fn stop_take_with_action(
                     // row (or reference a recording) for the cancelled/stale
                     // dictation. Revoke any saved audio too.
                     if !delivery.history_eligible(&app_state, task_generation) {
+                        if delivery == crate::recording::delivery::Delivery::Held {
+                            crate::recording::queue::recovery::dismiss_hidden(task_generation);
+                        }
                         let revoked = saved_copy.revoke_unlinked_post();
                         log::info!(
                             "Delivery discarded before history save (cancelled/stale gen={})",
@@ -7571,10 +7574,15 @@ async fn stop_take_with_action(
                                 },
                             );
                         }
-                        None => log::info!(
-                            "Skipped history save for stale/cancelled generation {}",
-                            task_generation
-                        ),
+                        None => {
+                            if delivery == crate::recording::delivery::Delivery::Held {
+                                crate::recording::queue::recovery::dismiss_hidden(task_generation);
+                            }
+                            log::info!(
+                                "Skipped history save for stale/cancelled generation {}",
+                                task_generation
+                            );
+                        }
                     }
 
                     // 6. Transition to idle state

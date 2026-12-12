@@ -358,7 +358,9 @@ fn an_unconfirmed_give_back_needs_evidence_that_focus_left() {
     assert!(!left_borrowed_field(None, &mut window, first()));
     assert!(!left_borrowed_field(Some(true), &mut window, second()));
     assert!(left_borrowed_field(None, &mut window, second()));
-    assert!(left_borrowed_field(Some(false), &mut window, None));
+    // An element read without a validated front window fails closed.
+    assert!(!left_borrowed_field(Some(false), &mut window, None));
+    assert!(left_borrowed_field(Some(false), &mut window, first()));
 }
 
 #[test]
@@ -370,6 +372,24 @@ fn validation_at_b_cannot_clear_an_ambiguous_request_at_c_even_if_c_returns() {
     assert!(validated_observation(false, c(), b, || (None, b())).is_none());
     // Even matching bookends cannot justify a different window in the middle.
     assert!(validated_observation(false, c(), c, || (None, b())).is_none());
+    // Readable borrowed field returning Some(false) while transiently at B (or
+    // with no bound front window) must fail closed on both immediate and waiting paths.
+    assert!(validated_observation(false, c(), c, || (Some(false), None)).is_none());
+    assert!(validated_observation(false, c(), c, || (Some(false), b())).is_none());
+    assert!(validated_observation(true, None, c, || (Some(false), None)).is_none());
+    assert!(validated_observation(true, None, c, || (Some(false), b())).is_none());
+    // Waiting path also fails closed if the window shifts after observe or is unreadable.
+    let mut seq = [c(), b()].into_iter();
+    assert!(
+        validated_observation(true, None, || seq.next().flatten(), || (Some(false), c())).is_none()
+    );
+    assert!(validated_observation(true, None, || None, || (Some(false), b())).is_none());
+    // Same-window departure (another field in C) with stable C bookends succeeds.
+    let (focused, front) = validated_observation(false, c(), c, || (Some(false), c())).unwrap();
+    assert!(left_borrowed_field(focused, &mut borrowed, front));
+    let (focused, front) = validated_observation(true, None, b, || (Some(false), b())).unwrap();
+    assert!(left_borrowed_field(focused, &mut borrowed, front));
+    // Unreadable element at C still keeps borrowed C unconfirmed.
     let (focused, front) = validated_observation(false, c(), c, || (None, c())).unwrap();
     assert!(!left_borrowed_field(focused, &mut borrowed, front));
     // A fresh explicit request at B can confirm departure.
@@ -392,6 +412,7 @@ fn a_partial_raise_cannot_seed_a_later_takes_destination() {
         (None, window())
     }));
     assert!(!capture_allowed(|_| (None, None)));
+    assert!(!capture_allowed(|_| (Some(false), None)));
     assert!(capture_allowed(|_| (None, Some(Focus::new(1, "2")))));
     let _paste = CURSOR.try_lock().unwrap();
     assert!(capture_allowed(|_| panic!(

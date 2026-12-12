@@ -343,8 +343,11 @@ fn capture_allowed(observe: impl FnOnce(Option<&Field>) -> (Option<bool>, Option
 }
 
 fn observe_borrowed(field: Option<&Field>) -> (Option<bool>, Option<Focus>) {
+    let before = frontmost();
     let focused = field.and_then(|field| platform::is_focused(&field.element));
-    let front = focused.is_none().then(frontmost).flatten();
+    let after = frontmost();
+    // Bind any element observation to a stable front window across the read.
+    let front = before.filter(|window| after.as_ref() == Some(window));
     (focused, front)
 }
 
@@ -364,14 +367,16 @@ fn left_borrowed_field(
     window: &mut Option<Focus>,
     front: Option<Focus>,
 ) -> bool {
+    // Any departure proof — including an element read — must be bound to a
+    // validated front window; fail closed when the front window is unknown.
+    let Some(now) = front else {
+        return false;
+    };
     if let Some(focused) = focused {
         return !focused;
     }
     // A destroyed element can stay unreadable forever. A different front
     // window also proves that focus moved since the failed restore.
-    let Some(now) = front else {
-        return false;
-    };
     window.get_or_insert_with(|| now.clone()) != &now
 }
 
@@ -384,19 +389,26 @@ pub(crate) async fn cursor_for_paste(wait: bool) -> Option<Cursor> {
     cursor_for_window(wait, None).await
 }
 
-// A manual paste must validate the original request window, not a transient
-// window seen by the worker while the caller waits for the focus read.
+// Both manual and waiting pastes must bind the borrowed-field observation to a
+// single stable front window across the read, failing closed on any transient
+// switch (e.g. C -> B -> C) or unreadable window.
 fn validated_observation(
     wait: bool,
     requested: Option<Focus>,
-    front: impl Fn() -> Option<Focus>,
+    mut front: impl FnMut() -> Option<Focus>,
     observe: impl FnOnce() -> (Option<bool>, Option<Focus>),
 ) -> Option<(Option<bool>, Option<Focus>)> {
-    if !wait && (requested.is_none() || requested != front()) {
+    let before = front()?;
+    let anchor = if wait {
+        requested.unwrap_or_else(|| before.clone())
+    } else {
+        requested?
+    };
+    if before != anchor {
         return None;
     }
     let now = observe();
-    (wait || ((now.1.is_none() || now.1 == requested) && requested == front())).then_some(now)
+    (now.1.as_ref() == Some(&anchor) && front().as_ref() == Some(&anchor)).then_some(now)
 }
 
 pub(crate) async fn cursor_for_window(wait: bool, window: Option<Focus>) -> Option<Cursor> {
