@@ -4,7 +4,6 @@ use crate::audio::{
     stream_tap::{StreamTapSink, StreamTapSinkFactory},
     vad_shadow,
 };
-use crate::commands::audio::{compile_whisper_initial_prompt, RecordingConfig};
 use crate::recording::{queue::with_record, take};
 use crate::transcription::{
     engine_priority::{EngineUse, ENGINE},
@@ -23,7 +22,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_store::StoreExt;
 use tokio::sync::{oneshot, Mutex as AsyncMutex, RwLock as AsyncRwLock};
 
@@ -53,7 +52,6 @@ enum Reason {
     Timeout,
     Native,
     Mismatch,
-    NoEarly,
 }
 
 #[derive(PartialEq, Eq)]
@@ -128,14 +126,16 @@ fn language(lang: Option<&str>) -> &'static str {
     super::languages::validate_language(lang.filter(|lang| *lang != "auto"))
 }
 
-pub(crate) fn sink_factory(
-    app: &AppHandle,
+pub(crate) fn sink_factory<R: Runtime>(
+    app: &AppHandle<R>,
     flag: bool,
-    config: &RecordingConfig,
+    model: &str,
+    speech_language: &str,
     generation: u64,
     raw: &Path,
+    compile_prompt: impl FnOnce(Option<&str>) -> Option<String>,
 ) -> Option<StreamTapSinkFactory> {
-    if !eligible(flag, &config.current_model)
+    if !eligible(flag, model)
         || !crate::recording::queue::desktop_dictation(generation)
         || with_record(generation, |r| {
             r.eager_final = Some(Take::default());
@@ -146,9 +146,9 @@ pub(crate) fn sink_factory(
     }
     let app = app.clone();
     let raw = raw.to_owned();
-    let spoken = Some(config.speech_language.trim()).filter(|s| !s.is_empty());
+    let spoken = Some(speech_language.trim()).filter(|s| !s.is_empty());
     let language = language(spoken);
-    let prompt = compile_whisper_initial_prompt(&app, spoken).unwrap_or_default();
+    let prompt = compile_prompt(spoken).unwrap_or_default();
     if prompt.contains('\0') {
         return None;
     }
@@ -162,8 +162,8 @@ fn supported_capture(rate: u32, channels: u16) -> bool {
     channels == 1 && matches!(rate, 16_000 | 44_100 | MAX_CAPTURE_RATE)
 }
 
-fn attach(
-    app: &AppHandle,
+fn attach<R: Runtime>(
+    app: &AppHandle<R>,
     generation: u64,
     raw: &Path,
     rate: u32,
@@ -187,9 +187,6 @@ fn attach(
     let speed = crate::commands::settings::read_whisper_speed_mode(app);
     let cache = app.state::<AsyncMutex<TranscriberCache>>();
     let model = cache.try_lock().ok()?.get_loaded(&path, speed)?;
-    if model.backend() != "metal" {
-        return None;
-    }
     let worker = Worker {
         cancellation: app.state::<AppState>().cancellation_for(generation),
         generation,
@@ -198,15 +195,22 @@ fn attach(
         language,
         prompt: prompt.to_owned(),
         model: Arc::downgrade(&model),
+        gpu: true,
     };
-    drop(model);
-    let (sink, pending) = worker.start()?;
     let key = Key {
         model: path,
         speed,
         language,
         prompt: prompt.to_owned(),
     };
+    start_on_metal(generation, worker, &model, key)
+}
+
+fn start_on_metal(generation: u64, worker: Worker, model: &Transcriber, key: Key) -> Option<Sink> {
+    if model.backend() != "metal" {
+        return None;
+    }
+    let (sink, pending) = worker.start()?;
     with_record(generation, |r| {
         let t = r.eager_final.as_mut()?;
         t.key = Some(key);
@@ -273,6 +277,7 @@ struct Worker {
     language: &'static str,
     prompt: String,
     model: Weak<Transcriber>,
+    gpu: bool,
 }
 
 impl Worker {
@@ -393,7 +398,7 @@ impl Worker {
             &mut source,
             &cancelled,
             &prompt,
-            true,
+            self.gpu,
         );
         let mut pieces = native::segments(&state, false);
         if turn.is_none() {
@@ -431,7 +436,7 @@ impl Worker {
             &mut pieces,
             &cancelled,
             &prompt,
-            true,
+            self.gpu,
         )
         .map_err(|_| Reason::Native)?;
         if pieces.is_empty() || cancelled() {
@@ -651,10 +656,11 @@ async fn settle(
         return Err(Reason::Cancelled);
     }
     if pending.stop.admitted.load(Ordering::Relaxed) == 0 {
-        return match pending.result.as_mut().map(oneshot::Receiver::try_recv) {
-            Some(Ok(Err(reason))) => Err(reason),
-            _ => Err(Reason::NoEarly),
-        };
+        let reported = pending.result.as_mut().and_then(|r| r.try_recv().ok());
+        return Err(match reported {
+            Some(Err(reason)) => reason,
+            _ => Reason::Short,
+        });
     }
     let result = wait_with_budget(pending, budget).await;
     if cancelled() {
@@ -664,8 +670,8 @@ async fn settle(
     }
 }
 
-pub(crate) async fn finish(
-    app: &AppHandle,
+pub(crate) async fn finish<R: Runtime>(
+    app: &AppHandle<R>,
     request: &TranscriptionRequest,
     active: &ActiveEngineSelection,
     job: &TranscriptionJob,

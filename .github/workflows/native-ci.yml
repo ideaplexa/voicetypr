@@ -102,8 +102,58 @@ jobs:
       - name: Build and verify pinned Local Polish sidecar
         uses: ./.github/actions/local-polish
 
+      # Before any cargo run: build.rs then finds the sidecar unchanged, so later
+      # cargo steps do not rebuild voicetypr_lib (tauri-build watches its mtime).
+      - name: Build Parakeet sidecar
+        run: bash sidecar/parakeet-swift/build.sh release
+
       - name: Rust tests
-        run: cd src-tauri && cargo test --workspace
+        run: |
+          set -o pipefail
+          cd src-tauri && cargo test --workspace 2>&1 | tee "$RUNNER_TEMP/rust-tests.log"
+
+      # The fixture step runs this exact binary; a renamed lib or a missing run fails here.
+      - name: Record voicetypr_lib test binary
+        run: |
+          bins=$(perl -ne 's/\e\[[0-9;]*m//g; print "$1\n" if m{^\s*Running unittests src/lib\.rs \((\S*voicetypr_lib-[0-9a-f]{16})\)\s*$}' "$RUNNER_TEMP/rust-tests.log" | sort -u)
+          case "$bins" in /*) bin=$bins ;; *) bin=$PWD/src-tauri/$bins ;; esac
+          if [ -z "$bins" ] || [ "$(printf '%s\n' "$bins" | wc -l)" -ne 1 ] || [ ! -x "$bin" ]; then
+            echo "::error::Rust tests did not run exactly one voicetypr_lib unit-test binary (found: ${bins:-none})" >&2
+            exit 1
+          fi
+          echo "VOICETYPR_LIB_TEST_BIN=$bin" >> "$GITHUB_ENV"
+          echo "voicetypr_lib test binary: $(basename "$bin")"
+
+      # A build-script input written during a build reruns voicetypr's build script and
+      # relinks voicetypr_lib (about 20 min) in every later cargo run of that profile.
+      # Cargo logs stale units before it compiles; the run is stopped at that point.
+      # A first build's own OUT_DIR assets (tauri-codegen writes them inside
+      # generate_context!) leave only the lib stale once, so only the build script fails this.
+      - name: Check voicetypr's build script stays fresh after Rust tests
+        env:
+          CARGO_LOG: cargo::core::compiler::fingerprint=info
+        run: |
+          cd src-tauri
+          log="$RUNNER_TEMP/fresh.log"
+          perl -e 'setpgrp(0, 0); exec @ARGV' -- cargo test --workspace --lib --no-run --color never > "$log" 2>&1 &
+          pid=$!
+          for _ in $(seq 90); do
+            kill -0 "$pid" 2>/dev/null || break
+            grep -q 'Compiling voicetypr ' "$log" && break
+            sleep 1
+          done
+          kill -TERM -- "-$pid" 2>/dev/null || true
+          wait "$pid" || true
+          grep -E 'package_id=voicetypr .*(stale|dirty)' "$log" | head -n 20 || true
+          if grep -Eq 'fingerprint dirty for voicetypr .*RunCustomBuild' "$log"; then
+            echo "::error::voicetypr's build script would rerun after Rust tests: one of its inputs changed during the build" >&2
+            exit 1
+          fi
+          if ! grep -Eq 'Finished|Compiling voicetypr ' "$log"; then
+            tail -n 20 "$log" >&2
+            echo "::error::freshness check got no cargo result within 90 s" >&2
+            exit 1
+          fi
 
       - name: Whisper eager CPU fixture parity
         env:

@@ -1175,6 +1175,21 @@ fn convert_multichannel_to_mono(audio: &[f32], channels: usize) -> Result<Vec<f3
     Ok(mono_audio)
 }
 
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+impl Transcriber {
+    pub(crate) fn cpu_for_test(model_path: &Path) -> Self {
+        let mut params = WhisperContextParameters::default();
+        params.use_gpu(false);
+        Self {
+            context: WhisperContext::new_with_params(model_path, params)
+                .expect("CPU Whisper model"),
+            cpu_profile: true,
+            backend: "cpu",
+            eager_model: eager_native::ModelLease::default(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
