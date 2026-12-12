@@ -1,5 +1,7 @@
 use std::borrow::Cow;
 
+pub mod guard;
+
 #[cfg(test)]
 mod french_spacing_fixtures;
 

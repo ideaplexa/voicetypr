@@ -1,6 +1,6 @@
 use super::{equivalent, marks_at_tokens, tokenized, Mark, Token, TokenKind, RULES, UNKNOWN};
 
-pub(crate) struct Projection {
+pub struct Projection {
     pub text: String,
     pub kept: usize,
     pub reverted: usize,

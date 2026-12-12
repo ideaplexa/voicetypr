@@ -8211,6 +8211,10 @@ dependencies = [
 [[package]]
 name = "transcript-text"
 version = "0.1.0"
+dependencies = [
+ "regex",
+ "unicode-normalization",
+]
 
 [[package]]
 name = "transpose"
