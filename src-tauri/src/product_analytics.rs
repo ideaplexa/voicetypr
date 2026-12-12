@@ -173,6 +173,31 @@ impl DictationPaste {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryOutcome {
+    Pasted,
+    Copied,
+    Held,
+    Discarded,
+    Cancelled,
+    Failed,
+    NotAttempted,
+}
+
+impl DeliveryOutcome {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pasted => "pasted",
+            Self::Copied => "copied",
+            Self::Held => "held",
+            Self::Discarded => "discarded",
+            Self::Cancelled => "cancelled",
+            Self::Failed => "failed",
+            Self::NotAttempted => "not_attempted",
+        }
+    }
+}
+
 /// Only typed, content-free facts may cross into the event builder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DictationFacts {
@@ -184,6 +209,10 @@ pub struct DictationFacts {
     pub recording_ms: u64,
     pub start_to_first_audio_ms: Option<u64>,
     pub stop_to_text_ms: u64,
+    pub text_to_landing_ms: Option<u64>,
+    pub landing_to_posted_ms: Option<u64>,
+    pub stop_to_posted_ms: Option<u64>,
+    pub delivery_outcome: DeliveryOutcome,
     pub post_roll_speech_detected: bool,
     pub post_roll_interrupted: bool,
     pub words: usize,
@@ -202,6 +231,10 @@ pub fn build_dictation_completed(facts: DictationFacts) -> ProductEvent {
         recording_ms: ((facts.recording_ms.min(600_000) + 5) / 10 * 10).min(600_000),
         start_to_first_audio_ms: facts.start_to_first_audio_ms.map(|ms| ms.min(10_000)),
         stop_to_text_ms: facts.stop_to_text_ms.min(600_000),
+        text_to_landing_ms: facts.text_to_landing_ms.map(|ms| ms.min(600_000)),
+        landing_to_posted_ms: facts.landing_to_posted_ms.map(|ms| ms.min(600_000)),
+        stop_to_posted_ms: facts.stop_to_posted_ms.map(|ms| ms.min(600_000)),
+        delivery_outcome: facts.delivery_outcome,
         post_roll_speech_detected: facts.post_roll_speech_detected,
         post_roll_interrupted: facts.post_roll_interrupted,
         words_bucket: words_bucket(facts.words),
@@ -323,6 +356,10 @@ pub enum ProductEvent {
         recording_ms: u64,
         start_to_first_audio_ms: Option<u64>,
         stop_to_text_ms: u64,
+        text_to_landing_ms: Option<u64>,
+        landing_to_posted_ms: Option<u64>,
+        stop_to_posted_ms: Option<u64>,
+        delivery_outcome: DeliveryOutcome,
         post_roll_speech_detected: bool,
         post_roll_interrupted: bool,
         words_bucket: &'static str,
@@ -631,6 +668,10 @@ fn insert_event_properties(event: &mut Event, product_event: ProductEvent) {
             recording_ms,
             start_to_first_audio_ms,
             stop_to_text_ms,
+            text_to_landing_ms,
+            landing_to_posted_ms,
+            stop_to_posted_ms,
+            delivery_outcome,
             post_roll_speech_detected,
             post_roll_interrupted,
             words_bucket,
@@ -648,6 +689,16 @@ fn insert_event_properties(event: &mut Event, product_event: ProductEvent) {
                 let _ = event.insert_prop("start_to_first_audio_ms", value);
             }
             let _ = event.insert_prop("stop_to_text_ms", stop_to_text_ms);
+            if let Some(value) = text_to_landing_ms {
+                let _ = event.insert_prop("text_to_landing_ms", value);
+            }
+            if let Some(value) = landing_to_posted_ms {
+                let _ = event.insert_prop("landing_to_posted_ms", value);
+            }
+            if let Some(value) = stop_to_posted_ms {
+                let _ = event.insert_prop("stop_to_posted_ms", value);
+            }
+            let _ = event.insert_prop("delivery_outcome", delivery_outcome.as_str());
             let _ = event.insert_prop("post_roll_speech_detected", post_roll_speech_detected);
             let _ = event.insert_prop("post_roll_interrupted", post_roll_interrupted);
             let _ = event.insert_prop("words_bucket", words_bucket);
@@ -850,6 +901,10 @@ fn validated_dynamic_properties(event: &Event) -> Option<Vec<(&'static str, Valu
                 "recording_ms",
                 "start_to_first_audio_ms",
                 "stop_to_text_ms",
+                "text_to_landing_ms",
+                "landing_to_posted_ms",
+                "stop_to_posted_ms",
+                "delivery_outcome",
                 "post_roll_speech_detected",
                 "post_roll_interrupted",
                 "words_bucket",
@@ -878,6 +933,7 @@ fn validated_dynamic_properties(event: &Event) -> Option<Vec<(&'static str, Valu
             let words_bucket = string("words_bucket")?;
             let polish = string("polish")?;
             let paste = string("paste")?;
+            let delivery_outcome = string("delivery_outcome")?;
             let app_category = string("app_category")?;
             let engine_kind = match engine {
                 "whisper" => EngineKind::Whisper,
@@ -904,6 +960,18 @@ fn validated_dynamic_properties(event: &Event) -> Option<Vec<(&'static str, Valu
                 )
                 || !allowed(paste, &["succeeded", "failed", "skipped"])
                 || !allowed(
+                    delivery_outcome,
+                    &[
+                        "pasted",
+                        "copied",
+                        "held",
+                        "discarded",
+                        "cancelled",
+                        "failed",
+                        "not_attempted",
+                    ],
+                )
+                || !allowed(
                     app_category,
                     &[
                         "ai_apps", "chat", "email", "docs", "code", "terminal", "social", "notes",
@@ -922,6 +990,24 @@ fn validated_dynamic_properties(event: &Event) -> Option<Vec<(&'static str, Valu
                 return None;
             }
             let stop_to_text_ms = integer("stop_to_text_ms", 600_000)?;
+            let optional_ms = |key: &str| -> Option<Option<u64>> {
+                if properties.contains_key(key) {
+                    integer(key, 600_000).map(Some)
+                } else {
+                    Some(None)
+                }
+            };
+            let text_to_landing_ms = optional_ms("text_to_landing_ms")?;
+            let landing_to_posted_ms = optional_ms("landing_to_posted_ms")?;
+            let stop_to_posted_ms = optional_ms("stop_to_posted_ms")?;
+            if matches!(stop_to_posted_ms, Some(posted) if posted < stop_to_text_ms)
+                || (landing_to_posted_ms.is_some()
+                    && (text_to_landing_ms.is_none() || stop_to_posted_ms.is_none()))
+                || (stop_to_posted_ms.is_some()
+                    && (text_to_landing_ms.is_none() || landing_to_posted_ms.is_none()))
+            {
+                return None;
+            }
             let speech_detected = boolean("post_roll_speech_detected")?;
             let interrupted = boolean("post_roll_interrupted")?;
             let mut safe = vec![
@@ -937,8 +1023,21 @@ fn validated_dynamic_properties(event: &Event) -> Option<Vec<(&'static str, Valu
                 ("words_bucket", Value::String(words_bucket.to_string())),
                 ("polish", Value::String(polish.to_string())),
                 ("paste", Value::String(paste.to_string())),
+                (
+                    "delivery_outcome",
+                    Value::String(delivery_outcome.to_string()),
+                ),
                 ("app_category", Value::String(app_category.to_string())),
             ];
+            for (key, value) in [
+                ("text_to_landing_ms", text_to_landing_ms),
+                ("landing_to_posted_ms", landing_to_posted_ms),
+                ("stop_to_posted_ms", stop_to_posted_ms),
+            ] {
+                if let Some(value) = value {
+                    safe.push((key, Value::from(value)));
+                }
+            }
             if properties.contains_key("start_to_first_audio_ms") {
                 safe.push((
                     "start_to_first_audio_ms",
@@ -1023,6 +1122,10 @@ mod tests {
             recording_ms: 1_234,
             start_to_first_audio_ms: Some(120),
             stop_to_text_ms: 830,
+            text_to_landing_ms: Some(40),
+            landing_to_posted_ms: Some(95),
+            stop_to_posted_ms: Some(965),
+            delivery_outcome: DeliveryOutcome::Pasted,
             post_roll_speech_detected: false,
             post_roll_interrupted: false,
             words: 12,
@@ -1048,7 +1151,9 @@ mod tests {
             keys,
             [
                 "app_category",
+                "delivery_outcome",
                 "engine",
+                "landing_to_posted_ms",
                 "live_preview",
                 "model",
                 "outcome",
@@ -1058,23 +1163,44 @@ mod tests {
                 "post_roll_speech_detected",
                 "recording_ms",
                 "start_to_first_audio_ms",
+                "stop_to_posted_ms",
                 "stop_to_text_ms",
+                "text_to_landing_ms",
                 "transport",
                 "words_bucket",
             ]
         );
         assert_eq!(event.properties()["recording_ms"], Value::from(1_230));
         assert_eq!(event.properties()["words_bucket"], Value::from("6_20"));
+        assert_eq!(
+            event.properties()["delivery_outcome"],
+            Value::from("pasted")
+        );
         assert!(validated_dynamic_properties(&event).is_some());
         let mut no_first_audio = dictation_facts();
         no_first_audio.start_to_first_audio_ms = None;
         no_first_audio.recording_ms = u64::MAX;
         no_first_audio.stop_to_text_ms = u64::MAX;
+        no_first_audio.text_to_landing_ms = Some(u64::MAX);
+        no_first_audio.landing_to_posted_ms = Some(u64::MAX);
+        no_first_audio.stop_to_posted_ms = Some(u64::MAX);
         let mut event = Event::new("dictation_completed".to_string(), "install-id".to_string());
         insert_event_properties(&mut event, build_dictation_completed(no_first_audio));
         assert!(!event.properties().contains_key("start_to_first_audio_ms"));
         assert_eq!(event.properties()["recording_ms"], Value::from(600_000));
         assert_eq!(event.properties()["stop_to_text_ms"], Value::from(600_000));
+        assert_eq!(
+            event.properties()["text_to_landing_ms"],
+            Value::from(600_000)
+        );
+        assert_eq!(
+            event.properties()["landing_to_posted_ms"],
+            Value::from(600_000)
+        );
+        assert_eq!(
+            event.properties()["stop_to_posted_ms"],
+            Value::from(600_000)
+        );
     }
 
     #[test]
@@ -1117,6 +1243,64 @@ mod tests {
 
     #[test]
     #[serial_test::serial(analytics_runtime)]
+    fn dictation_completed_payload_has_no_private_content_fields() {
+        const FORBIDDEN_KEYS: &[&str] = &[
+            "transcript",
+            "text",
+            "raw_text",
+            "final_text",
+            "audio",
+            "audio_path",
+            "clipboard",
+            "clipboard_content",
+            "app_name",
+            "bundle_id",
+            "window_title",
+            "file_path",
+            "path",
+            "key",
+            "api_key",
+            "prompt",
+        ];
+        let event = dictation_event();
+        for forbidden in FORBIDDEN_KEYS.iter().copied() {
+            assert!(
+                !event.properties().contains_key(forbidden),
+                "payload contains forbidden key {forbidden}"
+            );
+        }
+        let serialized = serde_json::to_value(event.properties()).unwrap();
+        for key in serialized.as_object().unwrap().keys() {
+            assert!(
+                !FORBIDDEN_KEYS.contains(&key.as_str()),
+                "serialized payload contains forbidden key {key}"
+            );
+        }
+        for delivery_outcome in [
+            DeliveryOutcome::Pasted,
+            DeliveryOutcome::Copied,
+            DeliveryOutcome::Held,
+            DeliveryOutcome::Discarded,
+            DeliveryOutcome::Cancelled,
+            DeliveryOutcome::Failed,
+            DeliveryOutcome::NotAttempted,
+        ] {
+            let mut facts = dictation_facts();
+            facts.delivery_outcome = delivery_outcome;
+            facts.model = "/Users/private/secret-model".to_string();
+            let mut event = Event::new("dictation_completed".to_string(), "install-id".to_string());
+            insert_event_properties(&mut event, build_dictation_completed(facts));
+            assert_eq!(event.properties()["model"], Value::from("other"));
+            assert_eq!(
+                event.properties()["delivery_outcome"],
+                Value::from(delivery_outcome.as_str())
+            );
+            assert!(validated_dynamic_properties(&event).is_some());
+        }
+    }
+
+    #[test]
+    #[serial_test::serial(analytics_runtime)]
     fn dictation_completed_validator_drops_bad_values_and_extra_keys() {
         for (key, wrong_type) in [
             ("outcome", serde_json::json!(true)),
@@ -1132,6 +1316,7 @@ mod tests {
             ("words_bucket", serde_json::json!(true)),
             ("polish", serde_json::json!(true)),
             ("paste", serde_json::json!(true)),
+            ("delivery_outcome", serde_json::json!(true)),
             ("app_category", serde_json::json!(true)),
         ] {
             let mut missing = dictation_event();
@@ -1162,11 +1347,15 @@ mod tests {
             ("recording_ms", serde_json::json!(600_001)),
             ("start_to_first_audio_ms", serde_json::json!(10_001)),
             ("stop_to_text_ms", serde_json::json!(600_001)),
+            ("text_to_landing_ms", serde_json::json!(600_001)),
+            ("landing_to_posted_ms", serde_json::json!(600_001)),
+            ("stop_to_posted_ms", serde_json::json!(600_001)),
             ("post_roll_speech_detected", serde_json::json!(1)),
             ("post_roll_interrupted", serde_json::json!(1)),
             ("words_bucket", serde_json::json!("private")),
             ("polish", serde_json::json!("private")),
             ("paste", serde_json::json!("private")),
+            ("delivery_outcome", serde_json::json!("private")),
             ("app_category", serde_json::json!("private")),
         ];
         for (key, value) in bad_values {
@@ -1183,6 +1372,9 @@ mod tests {
             ("recording_ms", serde_json::json!(11)),
             ("start_to_first_audio_ms", serde_json::json!(-1)),
             ("stop_to_text_ms", serde_json::json!(1.5)),
+            ("text_to_landing_ms", serde_json::json!(1.5)),
+            ("landing_to_posted_ms", serde_json::json!(-1)),
+            ("stop_to_posted_ms", serde_json::json!(1.5)),
         ] {
             let mut event = dictation_event();
             event.insert_prop(key, value).unwrap();
@@ -1191,6 +1383,34 @@ mod tests {
                 "accepted {key}"
             );
         }
+        let mut event = dictation_event();
+        for key in [
+            "text_to_landing_ms",
+            "landing_to_posted_ms",
+            "stop_to_posted_ms",
+        ] {
+            event.remove_prop(key);
+        }
+        assert!(validated_dynamic_properties(&event).is_some());
+        let mut event = dictation_event();
+        event.remove_prop("landing_to_posted_ms");
+        event.remove_prop("stop_to_posted_ms");
+        assert!(validated_dynamic_properties(&event).is_some());
+        for key in [
+            "text_to_landing_ms",
+            "landing_to_posted_ms",
+            "stop_to_posted_ms",
+        ] {
+            let mut event = dictation_event();
+            event.remove_prop(key);
+            assert!(
+                validated_dynamic_properties(&event).is_none(),
+                "accepted incomplete posted-stage chain without {key}"
+            );
+        }
+        let mut event = dictation_event();
+        event.insert_prop("stop_to_posted_ms", 829).unwrap();
+        assert!(validated_dynamic_properties(&event).is_none());
         let mut event = dictation_event();
         event.insert_prop("transcript", "private").unwrap();
         assert!(validated_dynamic_properties(&event).is_none());

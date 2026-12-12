@@ -106,7 +106,7 @@ Events belonging to a take include dictation_id when a trace exists.
 | recording.stopped | duration_bucket, dictation_id | Capture stops | Funnel/drop-off |
 | transcription.stage_finished | stage, outcome, duration_bucket, engine?, dictation_id | Decode/formatting/delivery terminates | Identify the failing stage |
 | polish.finished | outcome, attempted, preset, provider, model, dictation_id | Polish terminates | Formatting adoption/fallback |
-| dictation_completed | outcome, engine, model, transport, live_preview, recording_ms, first-audio and stop-to-text latency, post-roll booleans, words_bucket, polish, paste, app_category; start_source, mode, start_card_shown, island_start_details, language, polish_skip_used, polish_guard_reason, polish_keep_words, polish_style, recovery_kind, recovery_resolution, focus_safe; dictation_id | Exactly once for a stopped/cancelled desktop take, including early failures | End-to-end outcome and latency |
+| dictation_completed | outcome, engine, model, transport, live_preview, recording_ms, first-audio and stop-to-text latency, optional text-to-landing / landing-to-posted / stop-to-posted latency, delivery_outcome, post-roll booleans, words_bucket, polish, paste, app_category; start_source, mode, start_card_shown, island_start_details, language, polish_skip_used, polish_guard_reason, polish_keep_words, polish_style, recovery_kind, recovery_resolution, focus_safe; dictation_id | Exactly once for a stopped/cancelled desktop take, including early failures | End-to-end outcome and latency |
 | dictation_blocked | kind, dictation_id? | Native start/delivery blocker presented | Know why the user could not proceed |
 | island_action | action, source (island/tray), dictation_id? | An island action is attempted or a shared tray action succeeds | Actions taken to recover or dictate |
 | island_state | state, dictation_id? | Note, notice, too-short, Escape hint or recovery is presented | Understand new visible states without content |
@@ -171,6 +171,8 @@ remain separate from the content-free Diagnostics block.
 |---|---|
 | Dictation funnel | recording.started → recording.stopped → dictation_completed, matched by dictation_id; completion outcome breakdown |
 | Stop-to-text | p50/p95 stop_to_text_ms, outcome=delivered; engine and app_version breakdown |
+| Stop-to-posted | p50/p95 stop_to_posted_ms plus text_to_landing_ms and landing_to_posted_ms medians, delivery_outcome=pasted; engine, transport and app_category breakdown |
+| Delivery outcomes | completion count/share by delivery_outcome; app_category breakdown |
 | Failure rate | failed completions / all completions; join typed error/recovery kind by dictation_id |
 | Blocked rate | dictation_blocked by kind / (starts + blocked attempts); treat delivery blockers separately from start blockers |
 | Recovery resolution | recovery_resolved count/share by kind and resolution; alternative engine breakdown |

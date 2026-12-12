@@ -7411,6 +7411,7 @@ async fn stop_take_with_action(
                         update_recording_state_for(&app_for_process, Some(TakeId::new(task_generation)), RecordingState::Idle, None);
                         return;
                     }
+                    dictation_telemetry.landing_permitted();
                     // Now handle text insertion or clipboard copy based on auto_paste_transcription.
                     // Missing setting keys default inside get_settings; actual settings-read failures fail closed
                     // to avoid surprising paste into the wrong app.
@@ -7491,9 +7492,10 @@ async fn stop_take_with_action(
 
                     let polished = writing_metadata.as_ref().is_some_and(|m| m.get("original_text").is_some());
                     saved_copy.history = (cfg!(target_os = "windows") && auto_paste).then(Default::default);
-                    let delivery = crate::recording::delivery::deliver_dictation(&app_for_process, task_generation, &final_text, polished, held, auto_paste, saved_copy.history.clone()).await;
+                    let delivery = crate::recording::delivery::deliver_dictation(&app_for_process, task_generation, &final_text, polished, held, auto_paste, saved_copy.history.clone(), Some(&mut dictation_telemetry)).await;
                     use crate::product_analytics::DictationPaste;
                     use crate::recording::delivery::Delivery;
+                    dictation_telemetry.facts.delivery_outcome = delivery.analytics_outcome();
                     let (delivered, paste, timing) = match delivery {
                         Delivery::Discarded => {
                             dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Cancelled;
