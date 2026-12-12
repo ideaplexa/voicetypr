@@ -1,6 +1,6 @@
 //! Deepgram realtime STT over WebSocket — plan 044.
 //!
-//! A synchronous [`DeepgramStreamHandle`] bridged to an async `wss` task via a
+//! A synchronous [`StreamHandle`] bridged to an async `wss` task via a
 //! bounded mpsc channel. `send_chunk` never waits for the socket; overflow
 //! invalidates the stream so REST transcribes the complete recording instead.
 //! The task connects with a `Token` auth header on the WS upgrade request
@@ -16,36 +16,22 @@
 //! close is an incomplete stream → `Err(Network)` so REST fallback owns the result
 //! (Soniox Codex 043b lesson + Codex 044 findings).
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::StreamExt;
 use reqwest::header::{HeaderValue, AUTHORIZATION};
-use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::Message;
 
+use super::ws_audio::{drive, Frame};
+use super::ws_session::{self, AudioQueue, StreamHandle};
 use crate::cloud_stt::common::SttError;
 use crate::cloud_stt::deepgram::{is_nova3, keeps_filler_words};
 use crate::cloud_stt::deepgram_rt::{DeepgramRtFolder, DeepgramRtPartial, DeepgramRtResponse};
-use crate::cloud_stt::ws_audio::{send_audio, Control};
 
 /// Deepgram realtime WebSocket endpoint — SAME origin as the REST API
 /// (`api.deepgram.com`), so warm-up already covers it.
 const RT_ENDPOINT: &str = "wss://api.deepgram.com/v1/listen";
-/// Hard cap on draining remaining Results after a `CloseStream`; on expiry the
-/// caller falls back to REST-on-WAV (the WS final is authoritative on success).
-const FINALIZE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Deepgram drops idle sockets after ~10-12s; keepalive well under that.
 const KEEPALIVE_EVERY: Duration = Duration::from_secs(5);
-/// Ten seconds absorbs brief network hiccups without retaining a long recording.
-const AUDIO_BUFFER_SECONDS: usize = 10;
-/// Slot count only: the tap delivers one chunk per audio callback (about 10 ms),
-/// so this must hold more than `AUDIO_BUFFER_SECONDS` of chunks. The sample
-/// budget above is the real memory bound.
-const AUDIO_QUEUE_CAPACITY: usize = 2048;
-
 /// Connection parameters. `api_key` is written only into the WS upgrade header and
 /// is never logged.
 pub(crate) struct DeepgramStreamConfig {
@@ -58,110 +44,25 @@ pub(crate) struct DeepgramStreamConfig {
     pub keyterms: Vec<String>,
 }
 
-/// Sync handle over the async WS task. Mirrors `SonioxStreamHandle`.
-pub(crate) struct DeepgramStreamHandle {
-    tx: mpsc::Sender<Control>,
-    queued_samples: Arc<AtomicUsize>,
-    max_samples: usize,
-    failed: AtomicBool,
-    task: tauri::async_runtime::JoinHandle<()>,
-    final_rx: Mutex<Option<oneshot::Receiver<Result<String, SttError>>>>,
-}
-
-impl DeepgramStreamHandle {
-    /// Enqueue a PCM chunk. Non-blocking: never waits on the socket.
-    pub(crate) fn send_chunk(&self, samples: &[i16]) -> Result<(), SttError> {
-        // Report the first failure only; finalize still rejects the entire stream.
-        if self.failed.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        if self
-            .queued_samples
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |queued| {
-                queued
-                    .checked_add(samples.len())
-                    .filter(|&total| total <= self.max_samples)
-            })
-            .is_err()
-        {
-            self.failed.store(true, Ordering::Relaxed);
-            self.task.abort();
-            return Err(SttError::Network);
-        }
-        if self.tx.try_send(Control::Chunk(samples.to_vec())).is_err() {
-            self.queued_samples
-                .fetch_sub(samples.len(), Ordering::Relaxed);
-            self.failed.store(true, Ordering::Relaxed);
-            self.task.abort();
-            return Err(SttError::Network);
-        }
-        Ok(())
-    }
-
-    /// Request end-of-stream and await the final committed text, bounded by
-    /// [`FINALIZE_TIMEOUT`]. On timeout/transport error returns `Err` so the caller
-    /// falls back to REST-on-WAV.
-    pub(crate) async fn finalize(&self) -> Result<String, SttError> {
-        if self.failed.load(Ordering::Relaxed) {
-            return Err(SttError::Network);
-        }
-        let Some(rx) = self.final_rx.lock().await.take() else {
-            return Err(SttError::BadResponse);
-        };
-        let result = tokio::time::timeout(FINALIZE_TIMEOUT, async {
-            self.tx
-                .send(Control::Finalize)
-                .await
-                .map_err(|_| SttError::Network)?;
-            rx.await.map_err(|_| SttError::Network)?
-        })
-        .await;
-        match result {
-            Ok(result) => result,
-            Err(_) => {
-                self.task.abort();
-                Err(SttError::Timeout)
-            }
-        }
-    }
-
-    pub(crate) fn cancel(&self) {
-        self.task.abort();
-    }
-}
-
-impl Drop for DeepgramStreamHandle {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
-/// Spawn the WS task and return the handle immediately. The connect happens inside
-/// the task; chunks produced before it completes are bounded, and enqueue never
-/// blocks the caller (recorder start).
-pub(crate) fn open<F>(config: DeepgramStreamConfig, on_partial: F) -> DeepgramStreamHandle
-where
-    F: Fn(DeepgramRtPartial) + Send + 'static,
-{
-    let max_samples = config.sample_rate as usize * config.channels as usize * AUDIO_BUFFER_SECONDS;
-    let queued_samples = Arc::new(AtomicUsize::new(0));
-    let (tx, rx) = mpsc::channel(AUDIO_QUEUE_CAPACITY);
-    let (final_tx, final_rx) = oneshot::channel();
-    let task = tauri::async_runtime::spawn(run_task(
-        config,
-        rx,
-        final_tx,
-        on_partial,
-        queued_samples.clone(),
-    ));
-    DeepgramStreamHandle {
-        tx,
-        queued_samples,
-        max_samples,
-        failed: AtomicBool::new(false),
-        task,
-        final_rx: Mutex::new(Some(final_rx)),
-    }
+/// Connect on the worker; recording can enqueue bounded audio immediately.
+pub(crate) fn open(
+    config: DeepgramStreamConfig,
+    on_partial: impl Fn(DeepgramRtPartial) + Send + 'static,
+) -> StreamHandle {
+    ws_session::spawn(config.sample_rate, config.channels, |audio| async move {
+        let url = build_listen_url(&config)?;
+        // Auth belongs only on the upgrade request. Never log the request or key.
+        let mut request = url
+            .as_str()
+            .into_client_request()
+            .map_err(|_| SttError::Network)?;
+        let mut auth = HeaderValue::from_str(&format!("Token {}", config.api_key))
+            .map_err(|_| SttError::Auth)?;
+        auth.set_sensitive(true);
+        request.headers_mut().insert(AUTHORIZATION, auth);
+        let stream = ws_session::connect(request, "Deepgram").await?;
+        run_connected(stream, audio, on_partial).await
+    })
 }
 
 /// Build the WS upgrade URL with all streaming query params. The API key is NOT in
@@ -207,171 +108,50 @@ fn close_is_complete(finalizing: bool, saw_final_metadata: bool) -> bool {
     finalizing && saw_final_metadata
 }
 
-/// Resolve the oneshot exactly once.
-fn finish(
-    slot: &mut Option<oneshot::Sender<Result<String, SttError>>>,
-    result: Result<String, SttError>,
-) {
-    if let Some(tx) = slot.take() {
-        let _ = tx.send(result);
-    }
-}
-
-async fn run_task<F>(
-    config: DeepgramStreamConfig,
-    control_rx: mpsc::Receiver<Control>,
-    final_tx: oneshot::Sender<Result<String, SttError>>,
-    on_partial: F,
-    queued_samples: Arc<AtomicUsize>,
-) where
-    F: Fn(DeepgramRtPartial) + Send + 'static,
-{
-    let mut final_slot = Some(final_tx);
-
-    let url = match build_listen_url(&config) {
-        Ok(url) => url,
-        Err(error) => {
-            log::warn!("Deepgram RT URL build failed: {error:?}");
-            finish(&mut final_slot, Err(error));
-            return;
-        }
-    };
-
-    // Auth: `Token <key>` header on the WS upgrade request — same AuthScheme as
-    // the REST path, but as a WS handshake header (as with Soniox).
-    // Marked sensitive so no tracing/interceptor can leak it; NEVER logged.
-    let mut request = match url.as_str().into_client_request() {
-        Ok(request) => request,
-        Err(error) => {
-            log::warn!("Deepgram RT request build failed: {error}");
-            finish(&mut final_slot, Err(SttError::Network));
-            return;
-        }
-    };
-    match HeaderValue::from_str(&format!("Token {}", config.api_key)) {
-        Ok(mut value) => {
-            value.set_sensitive(true);
-            request.headers_mut().insert(AUTHORIZATION, value);
-        }
-        Err(error) => {
-            log::warn!("Deepgram RT auth header build failed: {error}");
-            finish(&mut final_slot, Err(SttError::Auth));
-            return;
-        }
-    }
-
-    let connector = match crate::tls::websocket_connector() {
-        Ok(connector) => connector,
-        Err(_) => {
-            log::warn!("provider=Deepgram status=unknown code=tls_configuration");
-            finish(&mut final_slot, Err(SttError::Network));
-            return;
-        }
-    };
-    let stream = match tokio_tungstenite::connect_async_tls_with_config(
-        request,
-        None,
-        false,
-        Some(connector),
-    )
-    .await
-    {
-        Ok((stream, _response)) => stream,
-        Err(_error) => {
-            log::warn!("provider=Deepgram status=unknown code=network");
-            finish(&mut final_slot, Err(SttError::Network));
-            return;
-        }
-    };
-    run_connected(stream, control_rx, final_slot, on_partial, queued_samples).await;
-}
-
 pub(super) async fn run_connected<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     stream: tokio_tungstenite::WebSocketStream<S>,
-    control_rx: mpsc::Receiver<Control>,
-    mut final_slot: Option<oneshot::Sender<Result<String, SttError>>>,
+    audio: AudioQueue,
     on_partial: impl Fn(DeepgramRtPartial),
-    queued_samples: Arc<AtomicUsize>,
-) {
-    let (write, mut read) = stream.split();
+) -> Result<String, SttError> {
     let mut folder = DeepgramRtFolder::new();
     let mut last_committed = String::new();
     let mut last_tentative = String::new();
-    let mut finalizing = false;
-    // Completion requires BOTH a successfully-sent CloseStream AND the server's
-    // post-CloseStream Metadata summary (Deepgram's documented shutdown: flush
-    // remaining Results → Metadata → close). Anything less is an incomplete
-    // stream and must NOT become the authoritative pasted text (Codex 044
-    // finding: a failed CloseStream write, or an abnormal close after it, would
-    // otherwise return a truncated prefix as Ok).
     let mut saw_final_metadata = false;
-    let sender = send_audio(
-        write,
-        control_rx,
-        &queued_samples,
+    drive(
+        stream,
+        audio,
         KEEPALIVE_EVERY,
         r#"{"type":"KeepAlive"}"#,
         r#"{"type":"CloseStream"}"#,
-    );
-    tokio::pin!(sender);
-    loop {
-        tokio::select! {
-            biased;
-            incoming = read.next() => match incoming {
-                Some(Ok(Message::Text(text))) => {
-                    let Ok(response) = serde_json::from_str::<DeepgramRtResponse>(text.as_str()) else {
-                        finish(&mut final_slot, Err(SttError::BadResponse));
-                        return;
-                    };
-                    // Only Results mutate state; call on_partial only when committed
-                    // or tentative actually changed (skip Metadata noise).
-                    if response.r#type == "Results" {
-                        let partial = folder.ingest(&response);
-                        if partial.committed != last_committed || partial.tentative != last_tentative {
-                            last_committed = partial.committed.clone();
-                            last_tentative = partial.tentative.clone();
-                            on_partial(partial);
-                        }
-                    } else if finalizing && response.r#type == "Metadata" {
-                        // The post-CloseStream summary: the server has flushed every
-                        // remaining Result. The stream is now provably complete.
-                        saw_final_metadata = true;
-                    }
+        move |frame, finalizing| {
+            let Frame::Text(text) = frame else {
+                if close_is_complete(finalizing, saw_final_metadata) {
+                    return Ok(Some(folder.committed().to_string()));
                 }
-                Some(Ok(Message::Close(_))) | None => {
-                    if close_is_complete(finalizing, saw_final_metadata) {
-                        finish(&mut final_slot, Ok(folder.committed().to_string()));
-                    } else {
-                        // Close before CloseStream, or after it but WITHOUT the
-                        // flush-complete Metadata (server error/policy close mid-
-                        // drain): committed may be a truncated prefix. Err(Network)
-                        // so REST-on-WAV owns the authoritative result.
-                        log::warn!(
-                            "Deepgram RT socket closed without a completed shutdown \
-                             (finalizing={finalizing}, metadata={saw_final_metadata}); \
-                             treating stream as incomplete"
-                        );
-                        finish(&mut final_slot, Err(SttError::Network));
-                    }
-                    return;
+                log::warn!(
+                    "Deepgram RT socket closed without a completed shutdown \
+                 (finalizing={finalizing}, metadata={saw_final_metadata}); \
+                 treating stream as incomplete"
+                );
+                return Err(SttError::Network);
+            };
+            let response: DeepgramRtResponse =
+                serde_json::from_str(text).map_err(|_| SttError::BadResponse)?;
+            if response.r#type == "Results" {
+                let partial = folder.ingest(&response);
+                if partial.committed != last_committed || partial.tentative != last_tentative {
+                    last_committed = partial.committed.clone();
+                    last_tentative = partial.tentative.clone();
+                    on_partial(partial);
                 }
-                // Ping/Pong/Binary/Frame from the server: ignore.
-                Some(Ok(_)) => {}
-                Some(Err(_error)) => {
-                    log::warn!("provider=Deepgram status=unknown code=network");
-                    finish(&mut final_slot, Err(SttError::Network));
-                    return;
-                }
-            },
-            sent = &mut sender, if !finalizing => {
-                if let Err(error) = sent {
-                    finish(&mut final_slot, Err(error));
-                    return;
-                }
-                finalizing = true;
+            } else if finalizing && response.r#type == "Metadata" {
+                // Only a post-CloseStream summary proves every Result was flushed.
+                saw_final_metadata = true;
             }
-        }
-    }
+            Ok(None)
+        },
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -489,16 +269,6 @@ mod tests {
 
         // API key is NOT in the URL.
         assert!(!url.as_str().contains("&api_key"));
-    }
-
-    #[test]
-    fn finish_resolves_exactly_once() {
-        let (tx, mut rx) = oneshot::channel::<Result<String, SttError>>();
-        let mut slot = Some(tx);
-        finish(&mut slot, Ok("done".to_string()));
-        // Second call is a no-op (slot already taken) — must not panic.
-        finish(&mut slot, Ok("again".to_string()));
-        assert_eq!(rx.try_recv().unwrap().unwrap(), "done");
     }
 
     #[test]

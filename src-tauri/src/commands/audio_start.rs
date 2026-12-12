@@ -158,15 +158,7 @@ pub(super) fn construct(
                     setup.preview.live,
                     setup.generation,
                 ),
-                "soniox" => build_soniox_stream_sink_factory(
-                    app,
-                    config,
-                    tap,
-                    engine,
-                    setup.preview.live,
-                    setup.generation,
-                ),
-                "deepgram" => build_deepgram_stream_sink_factory(
+                "soniox" | "deepgram" => cloud_ws::factory(
                     app,
                     config,
                     tap,
