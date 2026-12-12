@@ -529,11 +529,8 @@ impl SettingsPatch {
             set(&mut changes, "sharing_port", port);
         }
 
-        let recording_migration_pending = context.migrate_legacy_keys
-            && store
-                .get(super::recording_settings::MIGRATED)
-                .and_then(|value| value.as_bool())
-                != Some(true);
+        let recording_migration_pending =
+            context.migrate_legacy_keys && super::recording_settings::needs_migration(store);
         if self.save_recordings.is_some()
             || self.save_failed_recordings.is_some()
             || recording_migration_pending
@@ -956,3 +953,7 @@ mod tests {
         assert!(operation(&changes, "writing_settings").is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "settings_save_tests.rs"]
+mod save_tests;

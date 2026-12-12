@@ -1,5 +1,5 @@
 use crate::audio::device_watcher::try_start_device_watcher_if_ready;
-use crate::commands::first_week::{load_first_week, FirstWeekProgress};
+use crate::commands::first_week::FirstWeekProgress;
 use crate::commands::remote::{resolve_shareable_model_config, save_remote_settings};
 use crate::commands::shortcuts;
 use crate::commands::updater::{UpdateChannel, UPDATE_CHANNEL_EXPLICIT_KEY};
@@ -14,6 +14,8 @@ use tauri::async_runtime::Mutex as AsyncMutex;
 /// Generation counter for tray menu updates to prevent race conditions.
 /// Each update increments this and checks if it's still current before applying.
 static TRAY_MENU_GENERATION: AtomicU64 = AtomicU64::new(0);
+// An off action invalidates even queued enables that already saw false.
+static BUILTIN_POLISH_OFF_EPOCH: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SETTINGS_SAVE_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -503,245 +505,8 @@ pub async fn get_settings(app: AppHandle) -> Result<Settings, String> {
         .lock()
         .await;
     let store = app.store("settings").map_err(|e| e.to_string())?;
-    let legacy_speech_language = store
-        .get("language")
-        .and_then(|v| v.as_str().map(|s| s.to_string()))
-        .unwrap_or_else(|| Settings::default().speech_language.clone());
-    let legacy_translate_to_english = store
-        .get("translate_to_english")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let speech_language = store
-        .get("speech_language")
-        .and_then(|v| v.as_str().map(|s| s.to_string()))
-        .unwrap_or(legacy_speech_language);
-    let stored_transcription_task = store
-        .get("transcription_task")
-        .and_then(|v| v.as_str().map(|s| s.to_string()));
-    let transcription_task = normalize_transcription_task(
-        stored_transcription_task.as_deref(),
-        legacy_translate_to_english,
-    );
-    let stored_final_text_language = store
-        .get("final_text_language")
-        .and_then(|v| v.as_str().map(|s| s.to_string()));
-    let final_text_language =
-        normalize_final_text_language(stored_final_text_language.as_deref(), &transcription_task);
-    let stored_update_channel = store
-        .get("update_channel")
-        .and_then(|value| value.as_str().map(str::to_owned));
-    let stored_update_channel_explicit = store
-        .get(UPDATE_CHANNEL_EXPLICIT_KEY)
-        .and_then(|value| value.as_bool())
-        .unwrap_or(false);
-
-    let settings = Settings {
-        polish_keep_words: crate::ai::keep_words::enabled(
-            store.get("polish_keep_words").as_ref(),
-            false,
-        ),
-        polish_context_enabled: settings_store::load_polish_context(&store),
-        builtin_polish_enabled: store
-            .get(crate::ai::builtin::SETTING_KEY)
-            .and_then(|value| value.as_bool()),
-        labs_local_polish_enabled: store
-            .get(crate::local_polish::labs::FLAG)
-            .and_then(|value| value.as_bool()),
-        labs_own_parakeet_v3: load_own_parakeet_v3(&store),
-        hotkey: store
-            .get("hotkey")
-            .and_then(|v| v.as_str().map(|s| s.to_string()))
-            .unwrap_or_else(|| Settings::default().hotkey),
-        current_model: store
-            .get("current_model")
-            .and_then(|v| v.as_str().map(|s| s.to_string()))
-            .unwrap_or_else(|| Settings::default().current_model),
-        current_model_engine: store
-            .get("current_model_engine")
-            .and_then(|v| v.as_str().map(|s| s.to_string()))
-            .unwrap_or_else(|| Settings::default().current_model_engine.clone()),
-        spoken_languages: settings_store::spoken_languages(&store, &speech_language),
-        speech_language,
-        transcription_task,
-        final_text_language,
-        theme: store
-            .get("theme")
-            .and_then(|v| v.as_str().map(|s| s.to_string()))
-            .unwrap_or_else(|| Settings::default().theme),
-        settings_mode: normalize_settings_mode(
-            store
-                .get("settings_mode")
-                .and_then(|v| v.as_str().map(str::to_owned))
-                .as_deref(),
-        ),
-        transcription_cleanup_days: store
-            .get("transcription_cleanup_days")
-            .and_then(|v| v.as_u64().map(|n| n as u32)),
-        pill_position: store.get("pill_position").and_then(|v| {
-            if let Some(arr) = v.as_array() {
-                if arr.len() == 2 {
-                    let x = arr[0].as_f64()?;
-                    let y = arr[1].as_f64()?;
-                    Some((x, y))
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        }),
-        launch_at_startup: store
-            .get("launch_at_startup")
-            .and_then(|v| v.as_bool())
-            .unwrap_or_else(|| Settings::default().launch_at_startup),
-        onboarding_completed: store
-            .get("onboarding_completed")
-            .and_then(|v| v.as_bool())
-            .unwrap_or_else(|| Settings::default().onboarding_completed),
-        check_updates_automatically: store
-            .get("check_updates_automatically")
-            .and_then(|v| v.as_bool())
-            .unwrap_or_else(|| Settings::default().check_updates_automatically),
-        selected_microphone: store
-            .get("selected_microphone")
-            .and_then(|v| v.as_str().map(|s| s.to_string())),
-        starting_polish_style: crate::ai::starting_style::normalize(
-            store
-                .get(crate::ai::starting_style::KEY)
-                .as_ref()
-                .and_then(|v| v.as_str()),
-        ),
-        recording_mode: store
-            .get("recording_mode")
-            .and_then(|v| v.as_str().map(|s| s.to_string()))
-            .unwrap_or_else(|| Settings::default().recording_mode),
-        use_different_ptt_key: store
-            .get("use_different_ptt_key")
-            .and_then(|v| v.as_bool())
-            .unwrap_or_else(|| Settings::default().use_different_ptt_key),
-        ptt_hotkey: store
-            .get("ptt_hotkey")
-            .and_then(|v| v.as_str().map(|s| s.to_string())),
-        keep_transcription_in_clipboard: store
-            .get("keep_transcription_in_clipboard")
-            .and_then(|v| v.as_bool())
-            .unwrap_or_else(|| Settings::default().keep_transcription_in_clipboard),
-        play_sound_on_recording: store
-            .get("play_sound_on_recording")
-            .and_then(|v| v.as_bool())
-            .unwrap_or_else(|| Settings::default().play_sound_on_recording),
-        play_sound_on_transcription_complete: resolve_transcription_complete_sound(
-            store
-                .get("play_sound_on_transcription_complete")
-                .and_then(|v| v.as_bool()),
-            store
-                .get("play_sound_on_recording_end")
-                .and_then(|v| v.as_bool()),
-        ),
-        play_sound_on_paste_success: store
-            .get("play_sound_on_paste_success")
-            .and_then(|v| v.as_bool())
-            .unwrap_or_else(|| Settings::default().play_sound_on_paste_success),
-        // Migration: check for new pill_indicator_mode first, then fall back to old show_pill_indicator
-        pill_indicator_mode: resolve_pill_indicator_mode(
-            store
-                .get("pill_indicator_mode")
-                .and_then(|v| v.as_str().map(|s| s.to_string())),
-            store.get("show_pill_indicator").and_then(|v| v.as_bool()),
-            Settings::default().pill_indicator_mode,
-        ),
-        telemetry_enabled: crate::telemetry::migrated_consent(Some(&json!({
-            "telemetry_enabled":store.get("telemetry_enabled"),
-            "analytics_enabled":store.get("analytics_enabled"),
-            "crash_reporting_enabled":store.get("crash_reporting_enabled"),
-        }))),
-        island_live_words: store
-            .get("island_live_words")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true),
-        island_start_details: normalize_island_start_details(
-            store
-                .get("island_start_details")
-                .as_ref()
-                .and_then(|v| v.as_str())
-                .unwrap_or("changed"),
-        )
-        .to_owned(),
-        pill_indicator_style: resolve_pill_indicator_style(
-            store
-                .get("pill_indicator_style")
-                .and_then(|v| v.as_str().map(str::to_owned)),
-        ),
-        pill_indicator_position: store
-            .get("pill_indicator_position")
-            .and_then(|v| v.as_str().map(|s| s.to_string()))
-            .unwrap_or_else(|| Settings::default().pill_indicator_position),
-        pill_indicator_offset: store
-            .get("pill_indicator_offset")
-            .and_then(|v| v.as_u64())
-            .map(|v| v.clamp(MIN_INDICATOR_OFFSET as u64, MAX_INDICATOR_OFFSET as u64) as u32)
-            .unwrap_or_else(|| Settings::default().pill_indicator_offset),
-        pause_media_during_recording: store
-            .get("pause_media_during_recording")
-            .and_then(|v| v.as_bool())
-            .unwrap_or_else(|| Settings::default().pause_media_during_recording),
-        allow_cli_dictation: store
-            .get("allow_cli_dictation")
-            .and_then(|v| v.as_bool())
-            .unwrap_or_else(|| Settings::default().allow_cli_dictation),
-        auto_paste_transcription: store
-            .get("auto_paste_transcription")
-            .and_then(|v| v.as_bool())
-            .unwrap_or_else(|| Settings::default().auto_paste_transcription),
-        sharing_port: store
-            .get("sharing_port")
-            .and_then(|v| v.as_u64().map(|n| n as u16))
-            .or(Settings::default().sharing_port),
-        sharing_password: None,
-        save_recordings: store
-            .get("save_recordings")
-            .and_then(|v| v.as_bool())
-            .unwrap_or_else(|| Settings::default().save_recordings),
-        save_failed_recordings: recording_settings::load(&store),
-        recording_retention_days: recording_retention_days_from_store(&store),
-        transcription_acceleration: normalize_stored_transcription_acceleration(
-            store
-                .get("transcription_acceleration")
-                .and_then(|v| v.as_str().map(|s| s.to_string()))
-                .as_deref(),
-        ),
-        whisper_speed_mode: store
-            .get("whisper_speed_mode")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(DEFAULT_WHISPER_SPEED_MODE),
-        transcription_mode: normalize_transcription_mode(
-            store
-                .get("transcription_mode")
-                .and_then(|v| v.as_str().map(|s| s.to_string()))
-                .as_deref(),
-        ),
-        transcript_paragraphs: store
-            .get("transcript_paragraphs")
-            .and_then(|v| v.as_bool())
-            .unwrap_or_else(|| Settings::default().transcript_paragraphs),
-        transcript_remove_fillers: store
-            .get("transcript_remove_fillers")
-            .and_then(|v| v.as_bool())
-            .unwrap_or_else(|| Settings::default().transcript_remove_fillers),
-        update_channel: UpdateChannel::from_preference(
-            stored_update_channel.as_deref(),
-            stored_update_channel_explicit,
-        )
-        .as_str()
-        .to_string(),
-        first_week: load_first_week(&store),
-    };
-    // The user's choice as saved, even when the current source cannot honour
-    // it: menu::languages::resolve says so instead of rewriting it.
-    let mut settings = settings;
-    settings.speech_language = validate_language(Some(&settings.speech_language)).to_string();
-
-    Ok(settings)
+    recording_settings::load(&store);
+    Ok(settings_store::snapshot(&app, &store))
 }
 
 async fn sync_running_sharing_server_to_model(
@@ -858,13 +623,14 @@ pub(crate) async fn when_local_selection_is(
     Ok(work())
 }
 
-async fn save_settings_with(
-    app: AppHandle,
+async fn save_settings_with<R: super::recording_runtime::RecordingRuntime>(
+    app: AppHandle<R>,
     mut settings: Settings,
     update_channel_explicit: Option<bool>,
     changed_keys: Option<Vec<String>>,
     guarded: Option<GuardedModelChange>,
 ) -> Result<bool, String> {
+    let polish_epoch = BUILTIN_POLISH_OFF_EPOCH.load(Ordering::Acquire);
     let mut patch = if guarded.is_some() {
         settings_patch::SettingsPatch::default()
     } else {
@@ -875,17 +641,15 @@ async fn save_settings_with(
     // that owns the Polish key may do this; an older snapshot containing false
     // is not an off write. Under the lock a save stages in, so it never lands
     // between that save's check and write below.
-    if guarded.is_none() && patch.builtin_polish_enabled == Some(Some(false)) {
-        if let Ok(store) = app.store("settings") {
-            crate::trigger::policy::with_recording_keys_lock(|| {
-                store.set(crate::ai::builtin::SETTING_KEY, json!(false));
-            });
-        }
+    let store = app.store("settings").map_err(|e| e.to_string())?;
+    let builtin_polish_at_start = store.get(crate::ai::builtin::SETTING_KEY);
+    if patch.builtin_polish_enabled == Some(Some(false)) {
+        crate::trigger::policy::with_recording_keys_lock(|| {
+            BUILTIN_POLISH_OFF_EPOCH.fetch_add(1, Ordering::AcqRel);
+            store.set(crate::ai::builtin::SETTING_KEY, json!(false));
+        });
     }
     let _save_guard = SETTINGS_SAVE_LOCK.lock().await;
-    let store = app.store("settings").map_err(|e| e.to_string())?;
-    // Polish switched off by a later action while this save waits stays off.
-    let builtin_polish_at_start = store.get(crate::ai::builtin::SETTING_KEY);
     // Only the action that changed the Polish switch writes it, so a save
     // made from an older copy never switches Polish back on.
     let polish_changed = changed_keys
@@ -895,7 +659,12 @@ async fn save_settings_with(
         .any(|key| key == "builtin_polish_enabled");
     // Partial saves start from what is stored now, not from unrelated fields in
     // the whole-object compatibility payload. Only the typed patch is overlaid.
-    let fresh = get_settings(app.clone()).await?;
+    let fresh = {
+        let _consent = crate::commands::telemetry::CONSENT_MUTATION_LOCK
+            .lock()
+            .await;
+        settings_store::snapshot(&app, &store)
+    };
 
     let stored_selection = || {
         let defaults = Settings::default();
@@ -999,20 +768,17 @@ async fn save_settings_with(
     // The sharing settings live in another file, saved first so a failure
     // there leaves every setting as it was.
     let mut remote_port_change = None;
-    if let Some(remote_state) = app.try_state::<AsyncMutex<RemoteSettings>>() {
+    let persist_remote = |remote: &RemoteSettings| {
+        save_remote_settings(R::native(&app).ok_or(SETTINGS_NOT_SAVED)?, remote)
+    };
+    if let (Some(port), Some(remote_state)) = (
+        patch.sharing_port.flatten(),
+        app.try_state::<AsyncMutex<RemoteSettings>>(),
+    ) {
         let mut remote_settings = remote_state.lock().await;
         let previous = remote_settings.server_config.port;
-        if let Some(port) = settings.sharing_port.filter(|_| {
-            remote_settings.route_store == crate::remote::settings::RouteStore::Ready
-                || changed_keys
-                    .as_deref()
-                    .unwrap_or_default()
-                    .iter()
-                    .any(|key| key == "sharing_port")
-        }) {
-            remote_settings.server_config.port = port;
-        }
-        if save_remote_settings(&app, &remote_settings).is_err() {
+        remote_settings.server_config.port = port;
+        if persist_remote(&remote_settings).is_err() {
             remote_settings.server_config.port = previous;
             log::warn!("Settings: the sharing settings could not be written; nothing changed");
             return Err(SETTINGS_NOT_SAVED.to_string());
@@ -1044,7 +810,9 @@ async fn save_settings_with(
             |store| {
                 let context = settings_patch::PatchWriteContext {
                     builtin_polish_at_start,
-                    builtin_polish_changed: polish_changed,
+                    // Checked under the same writer lock as the immediate off.
+                    builtin_polish_changed: polish_changed
+                        && polish_epoch == BUILTIN_POLISH_OFF_EPOCH.load(Ordering::Acquire),
                     stored_update_channel,
                     stored_update_channel_explicit,
                     update_channel_explicit,
@@ -1074,7 +842,7 @@ async fn save_settings_with(
             let mut remote_settings = remote_state.lock().await;
             if written != previous && remote_settings.server_config.port == written {
                 remote_settings.server_config.port = previous;
-                if save_remote_settings(&app, &remote_settings).is_err() {
+                if persist_remote(&remote_settings).is_err() {
                     log::warn!("Sharing port could not be put back after a failed settings save");
                 }
             }
@@ -1090,6 +858,9 @@ async fn save_settings_with(
         }
     }
     crate::commands::audio::invalidate_recording_config_cache(&app).await;
+    let Some(app) = R::native(&app).cloned() else {
+        return Ok(true);
+    };
     crate::local_polish::labs::sync_admission(&app);
     // The save is committed: a switch it made is remembered for Undo, any other
     // model change makes the last one stale, and a new language alone voids it too.
