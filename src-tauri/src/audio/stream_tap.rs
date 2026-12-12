@@ -25,6 +25,13 @@ pub struct StreamTapRt {
     dropped: Arc<AtomicU64>,
 }
 
+/// Preview completion is separate from the text returned by realtime providers.
+/// Dropping the task detaches it; the tap worker never waits for a sidecar decode.
+pub enum StreamTapFinal {
+    Text(String),
+    Parakeet(tauri::async_runtime::JoinHandle<crate::parakeet::sidecar::ParakeetStreamFinalReport>),
+}
+
 pub trait StreamTapSink: Send {
     fn send_frame(&mut self, samples: &[i16]);
     /// `dropped_frames` is the tap's RT-side drop count for this recording (pool
@@ -32,14 +39,14 @@ pub trait StreamTapSink: Send {
     /// final text is result-AUTHORITATIVE (Soniox, plan 043b) must treat any drop
     /// as authority-invalidating — the stream saw incomplete audio, so the
     /// complete-WAV fallback path owns the pasted result.
-    fn finalize(&mut self, dropped_frames: u64) -> Option<String>;
+    fn finalize(&mut self, dropped_frames: u64) -> Option<StreamTapFinal>;
     fn cancel(&mut self);
 }
 
 pub type StreamTapSinkFactory =
     Arc<dyn Fn(u32, u16) -> Option<Box<dyn StreamTapSink>> + Send + Sync>;
 
-/// Both sinks get every frame; the first one's final text is the tap's result.
+/// Both sinks get every frame; the first sink supplies the tap's final result.
 pub fn tee(
     first: Option<StreamTapSinkFactory>,
     second: Option<StreamTapSinkFactory>,
@@ -63,7 +70,7 @@ impl StreamTapSink for TeeSink {
         self.1.send_frame(samples);
     }
 
-    fn finalize(&mut self, dropped_frames: u64) -> Option<String> {
+    fn finalize(&mut self, dropped_frames: u64) -> Option<StreamTapFinal> {
         let _ = self.1.finalize(dropped_frames);
         self.0.finalize(dropped_frames)
     }
@@ -82,7 +89,13 @@ fn cancel_sink(sink: &mut Option<Box<dyn StreamTapSink>>) {
 
 fn finalize_sink(sink: &mut Option<Box<dyn StreamTapSink>>, dropped_frames: u64) {
     if let Some(sink) = sink.as_mut() {
-        let _ = sink.finalize(dropped_frames);
+        match sink.finalize(dropped_frames) {
+            // Cloud authority travels over the provider's own result channel.
+            Some(StreamTapFinal::Text(text)) => drop(text),
+            // Preview only until paired speech evaluation permits authority.
+            Some(StreamTapFinal::Parakeet(report)) => drop(report),
+            None => {}
+        }
     }
 }
 
@@ -515,9 +528,9 @@ mod tests {
     impl StreamTapSink for CountingSink {
         fn send_frame(&mut self, _samples: &[i16]) {}
 
-        fn finalize(&mut self, _dropped_frames: u64) -> Option<String> {
+        fn finalize(&mut self, _dropped_frames: u64) -> Option<StreamTapFinal> {
             self.finalized.fetch_add(1, Ordering::SeqCst);
-            Some(String::new())
+            Some(StreamTapFinal::Text(String::new()))
         }
 
         fn cancel(&mut self) {
@@ -762,6 +775,7 @@ mod tests {
 
     #[derive(Clone, Default)]
     struct TeeProbe {
+        dropped: Arc<AtomicU64>,
         frames: Arc<AtomicUsize>,
         samples: Arc<AtomicUsize>,
         finalized: Arc<AtomicUsize>,
@@ -781,9 +795,10 @@ mod tests {
                 .fetch_add(samples.len(), Ordering::SeqCst);
         }
 
-        fn finalize(&mut self, _dropped_frames: u64) -> Option<String> {
+        fn finalize(&mut self, dropped_frames: u64) -> Option<StreamTapFinal> {
+            self.probe.dropped.store(dropped_frames, Ordering::SeqCst);
             self.probe.finalized.fetch_add(1, Ordering::SeqCst);
-            self.final_text.clone()
+            self.final_text.clone().map(StreamTapFinal::Text)
         }
 
         fn cancel(&mut self) {
@@ -813,10 +828,11 @@ mod tests {
         let mut sink = factory(16_000, 1).unwrap();
 
         sink.send_frame(&[1, 2, 3]);
-        assert_eq!(sink.finalize(2).as_deref(), Some("first"));
+        assert!(matches!(sink.finalize(2), Some(StreamTapFinal::Text(text)) if text == "first"));
         sink.cancel();
 
         for probe in [first, second] {
+            assert_eq!(probe.dropped.load(Ordering::SeqCst), 2);
             assert_eq!(probe.frames.load(Ordering::SeqCst), 1);
             assert_eq!(probe.samples.load(Ordering::SeqCst), 3);
             assert_eq!(probe.finalized.load(Ordering::SeqCst), 1);

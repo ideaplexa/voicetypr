@@ -19,6 +19,10 @@ use tokio::sync::OwnedRwLockWriteGuard;
 
 use crate::utils::logger::log_performance;
 
+mod coverage;
+pub use coverage::ParakeetStreamFinalReport;
+use coverage::{StreamCoverage, StreamEnd};
+
 const STREAM_INACTIVITY_TIMEOUT: Duration = Duration::from_secs(30);
 const STREAM_FINALIZE_TIMEOUT: Duration = Duration::from_secs(30);
 const STREAM_OPEN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -43,12 +47,14 @@ type StreamWarmAck = tokio::sync::oneshot::Sender<Option<u64>>;
 pub(super) type StreamActive = Arc<dyn Fn() -> bool + Send + Sync>;
 
 pub struct ParakeetStreamHandle {
+    coverage: StreamCoverage,
     chunk_tx: tokio::sync::mpsc::Sender<Vec<i16>>,
     terminal_tx: tokio::sync::mpsc::Sender<StreamTerminalControl>,
     warm_tx: tokio::sync::mpsc::Sender<StreamWarmAck>,
     stream_finalizing: Arc<AtomicBool>,
-    final_rx:
-        tokio::sync::Mutex<Option<tokio::sync::oneshot::Receiver<Result<String, ParakeetError>>>>,
+    final_rx: tokio::sync::Mutex<
+        Option<tokio::sync::oneshot::Receiver<Result<StreamEnd, ParakeetError>>>,
+    >,
 }
 
 #[cfg_attr(target_os = "windows", allow(dead_code))]
@@ -94,25 +100,34 @@ pub struct ParakeetStreamOpenRequest {
 }
 
 impl ParakeetStreamHandle {
-    fn try_send_preview_chunk(
-        chunk_tx: &tokio::sync::mpsc::Sender<Vec<i16>>,
-        stream_finalizing: &AtomicBool,
-        samples: &[i16],
-    ) -> Result<(), ParakeetError> {
-        if stream_finalizing.load(Ordering::SeqCst) {
-            return Err(ParakeetError::Terminated);
-        }
-        match chunk_tx.try_send(samples.to_vec()) {
-            Ok(()) => Ok(()),
-            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => Ok(()),
-            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
-                Err(ParakeetError::Terminated)
-            }
-        }
-    }
-
     pub fn send_chunk(&self, samples: &[i16]) -> Result<(), ParakeetError> {
-        Self::try_send_preview_chunk(&self.chunk_tx, &self.stream_finalizing, samples)
+        use tokio::sync::mpsc::error::TrySendError;
+
+        let count = samples.len() as u64;
+        let terminated = if self.stream_finalizing.load(Ordering::SeqCst) {
+            true
+        } else {
+            match self.chunk_tx.try_send(samples.to_vec()) {
+                Ok(()) => {
+                    self.coverage
+                        .accepted_samples
+                        .fetch_add(count, Ordering::Relaxed);
+                    return Ok(());
+                }
+                Err(TrySendError::Full(_)) => false,
+                Err(TrySendError::Closed(_)) => true,
+            }
+        };
+        self.coverage.dropped_chunks.fetch_add(1, Ordering::Relaxed);
+        self.coverage
+            .dropped_samples
+            .fetch_add(count, Ordering::Relaxed);
+        if terminated {
+            Err(ParakeetError::Terminated)
+        } else {
+            // Preview remains usable; the final report invalidates coverage.
+            Ok(())
+        }
     }
 
     /// Asks the sidecar for one keep-warm between this stream's live decodes.
@@ -125,6 +140,10 @@ impl ParakeetStreamHandle {
     }
 
     pub async fn finalize(&self) -> Result<String, ParakeetError> {
+        self.finish().await.map(|end| end.text)
+    }
+
+    async fn finish(&self) -> Result<StreamEnd, ParakeetError> {
         let Some(rx) = self.final_rx.lock().await.take() else {
             return Err(ParakeetError::SidecarError {
                 code: "stream_already_finalized".to_string(),
@@ -1010,8 +1029,8 @@ impl ParakeetClient {
             tokio::sync::mpsc::channel(STREAM_TERMINAL_CONTROL_CHANNEL_CAPACITY);
         let (warm_tx, mut warm_rx) =
             tokio::sync::mpsc::channel::<StreamWarmAck>(STREAM_TERMINAL_CONTROL_CHANNEL_CAPACITY);
-        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<Result<(), ParakeetError>>();
-        let (final_tx, final_rx) = tokio::sync::oneshot::channel::<Result<String, ParakeetError>>();
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let (final_tx, final_rx) = tokio::sync::oneshot::channel();
         let open_aborted = Arc::new(AtomicBool::new(false));
         let stream_finalizing = Arc::new(AtomicBool::new(false));
         let task_finalizing = stream_finalizing.clone();
@@ -1073,9 +1092,9 @@ impl ParakeetClient {
                 tokio::select! {
                     response = sidecar.next_protocol_response() => {
                         match response {
-                            Ok(ParakeetResponse::StreamStarted {}) => {
+                            Ok(ParakeetResponse::StreamStarted { language_applied }) => {
                                 if let Some(tx) = ready_tx.take() {
-                                    let _ = tx.send(Ok(()));
+                                    let _ = tx.send(Ok(language_applied));
                                 }
                                 break;
                             }
@@ -1239,9 +1258,12 @@ impl ParakeetClient {
                                     let _ = ack.send(ran.then_some(ms));
                                 }
                             }
-                            Ok(Some(ParakeetResponse::StreamFinal { text })) => {
+                            Ok(Some(ParakeetResponse::StreamFinal { text, final_drained })) => {
                                 if let Some(tx) = final_tx.take() {
-                                    let _ = tx.send(Ok(text));
+                                    let _ = tx.send(Ok(StreamEnd {
+                                        text,
+                                        final_drained: !accept_preview_chunks && final_drained,
+                                    }));
                                 }
                                 break;
                             }
@@ -1298,8 +1320,12 @@ impl ParakeetClient {
                 })
             }
             Ok(ready) => match ready {
-                Ok(Ok(())) => {
+                Ok(Ok(language_applied)) => {
                     let handle = ParakeetStreamHandle {
+                        coverage: StreamCoverage {
+                            language_applied,
+                            ..Default::default()
+                        },
                         chunk_tx,
                         terminal_tx,
                         warm_tx,
@@ -1357,7 +1383,7 @@ mod tests {
     use super::{
         dispatch_cancellable, drain_buffered_preview_chunks, extract_json_payload,
         finalize_terminal_command_sequence, is_benign_coreml_shape_probe, parse_response_line,
-        request_with_timeout, ParakeetStreamHandle, StreamTerminalControl,
+        request_with_timeout, ParakeetStreamHandle, StreamEnd, StreamTerminalControl,
     };
     use crate::parakeet::error::ParakeetError;
 
@@ -1725,6 +1751,7 @@ mod tests {
         let (chunk_tx, _chunk_rx) = tokio::sync::mpsc::channel(4);
         let (terminal_tx, mut terminal_rx) = tokio::sync::mpsc::channel(8);
         let handle = ParakeetStreamHandle {
+            coverage: Default::default(),
             warm_tx: tokio::sync::mpsc::channel(1).0,
             chunk_tx,
             terminal_tx,
@@ -1745,6 +1772,7 @@ mod tests {
         let (chunk_tx, mut chunk_rx) = tokio::sync::mpsc::channel(4);
         let (terminal_tx, _terminal_rx) = tokio::sync::mpsc::channel(8);
         let handle = ParakeetStreamHandle {
+            coverage: Default::default(),
             warm_tx: tokio::sync::mpsc::channel(1).0,
             chunk_tx,
             terminal_tx,
@@ -1781,6 +1809,7 @@ mod tests {
         let (terminal_tx, _terminal_rx) = tokio::sync::mpsc::channel(8);
         let stream_finalizing = Arc::new(AtomicBool::new(true));
         let handle = ParakeetStreamHandle {
+            coverage: Default::default(),
             warm_tx: tokio::sync::mpsc::channel(1).0,
             chunk_tx,
             terminal_tx,
@@ -1798,6 +1827,7 @@ mod tests {
         drop(chunk_rx);
         let (terminal_tx, _terminal_rx) = tokio::sync::mpsc::channel(8);
         let handle = ParakeetStreamHandle {
+            coverage: Default::default(),
             warm_tx: tokio::sync::mpsc::channel(1).0,
             chunk_tx,
             terminal_tx,
@@ -1809,25 +1839,36 @@ mod tests {
         assert!(matches!(err, ParakeetError::Terminated));
     }
 
-    #[test]
-    fn send_chunk_drops_preview_when_bounded_queue_full() {
+    #[tokio::test]
+    async fn full_queue_counts_drops_without_waiting_and_invalidates_coverage() {
+        let (final_tx, final_rx) = tokio::sync::oneshot::channel();
         let (chunk_tx, mut chunk_rx) = tokio::sync::mpsc::channel(1);
         let (terminal_tx, _terminal_rx) = tokio::sync::mpsc::channel(8);
         let handle = ParakeetStreamHandle {
+            coverage: Default::default(),
             warm_tx: tokio::sync::mpsc::channel(1).0,
             chunk_tx,
             terminal_tx,
             stream_finalizing: test_stream_finalizing(),
-            final_rx: tokio::sync::Mutex::new(None),
+            final_rx: tokio::sync::Mutex::new(Some(final_rx)),
         };
 
         handle.send_chunk(&[1]).expect("first chunk queued");
-        handle
-            .send_chunk(&[2])
-            .expect("overflow drops without error");
+        handle.send_chunk(&[2, 3]).expect("first overflow");
+        handle.send_chunk(&[4, 5, 6]).expect("second overflow");
 
         assert_eq!(chunk_rx.try_recv().unwrap(), vec![1]);
         assert!(chunk_rx.try_recv().is_err());
+        let _ = final_tx.send(Ok(StreamEnd {
+            text: "partial coverage".into(),
+            final_drained: true,
+        }));
+        let report = handle.finalize_report(0).await;
+        assert_eq!(report.accepted_samples, 1);
+        assert_eq!(report.dropped_chunks, 2);
+        assert_eq!(report.dropped_samples, 5);
+        assert!(report.final_drained);
+        assert!(!report.has_complete_coverage());
     }
 
     #[tokio::test]
@@ -1835,6 +1876,7 @@ mod tests {
         let (chunk_tx, _chunk_rx) = tokio::sync::mpsc::channel(1);
         let (terminal_tx, mut terminal_rx) = tokio::sync::mpsc::channel(8);
         let handle = ParakeetStreamHandle {
+            coverage: Default::default(),
             warm_tx: tokio::sync::mpsc::channel(1).0,
             chunk_tx,
             terminal_tx,
@@ -1855,8 +1897,9 @@ mod tests {
     async fn terminal_finalize_not_blocked_by_full_chunk_queue() {
         let (chunk_tx, _chunk_rx) = tokio::sync::mpsc::channel(1);
         let (terminal_tx, mut terminal_rx) = tokio::sync::mpsc::channel(8);
-        let (final_tx, final_rx) = tokio::sync::oneshot::channel::<Result<String, ParakeetError>>();
+        let (final_tx, final_rx) = tokio::sync::oneshot::channel();
         let handle = ParakeetStreamHandle {
+            coverage: Default::default(),
             warm_tx: tokio::sync::mpsc::channel(1).0,
             chunk_tx,
             terminal_tx,
@@ -1866,21 +1909,30 @@ mod tests {
 
         handle.send_chunk(&[1]).expect("fill preview queue");
 
-        let finalize_task = tokio::spawn(async move { handle.finalize().await });
+        let finalize_task = tokio::spawn(async move { handle.finalize_report(1).await });
         assert_eq!(
             terminal_rx.recv().await,
             Some(StreamTerminalControl::Finalize)
         );
-        let _ = final_tx.send(Ok("final".to_string()));
-        assert_eq!(finalize_task.await.unwrap().unwrap(), "final");
+        let _ = final_tx.send(Ok(StreamEnd {
+            text: "final".into(),
+            final_drained: true,
+        }));
+        let report = finalize_task.await.unwrap();
+        assert_eq!(report.final_text.as_deref(), Some("final"));
+        assert!(report.final_drained);
+        assert_eq!(report.accepted_samples, 1);
+        assert_eq!(report.dropped_frames, 1);
+        assert!(!report.has_complete_coverage());
     }
 
     #[tokio::test]
     async fn finalize_consumes_final_rx_once() {
         let (chunk_tx, _) = tokio::sync::mpsc::channel(4);
         let (terminal_tx, mut terminal_rx) = tokio::sync::mpsc::channel(8);
-        let (final_tx, final_rx) = tokio::sync::oneshot::channel::<Result<String, ParakeetError>>();
+        let (final_tx, final_rx) = tokio::sync::oneshot::channel();
         let handle = Arc::new(ParakeetStreamHandle {
+            coverage: Default::default(),
             warm_tx: tokio::sync::mpsc::channel(1).0,
             chunk_tx,
             terminal_tx,
@@ -1894,7 +1946,10 @@ mod tests {
 
         let worker = handle.clone();
         let finalize_task = tokio::spawn(async move { worker.finalize().await });
-        let _ = final_tx.send(Ok("once".to_string()));
+        let _ = final_tx.send(Ok(StreamEnd {
+            text: "once".into(),
+            final_drained: true,
+        }));
         assert_eq!(finalize_task.await.unwrap().unwrap(), "once");
         let _ = drain_terminal.await;
 

@@ -304,7 +304,7 @@ fn eager_preview_serializes_gpu_and_never_owns_pill() {
         finalised: false,
     };
     sink.send_frame(&[1, 2, 3]);
-    assert_eq!(sink.finalize(0), None);
+    assert!(sink.finalize(0).is_none());
 }
 
 #[test]

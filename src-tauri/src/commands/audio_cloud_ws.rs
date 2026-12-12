@@ -1,7 +1,7 @@
 //! Shared cloud stream tap. The provider owns protocol completion; this layer
 //! owns preview ordering and whether a recording may use the result instead of REST.
 use super::{emit_stream_event, route, RecordingConfig, TRANSCRIPTION_TASK_TRANSCRIBE};
-use crate::audio::stream_tap::{StreamTapSink, StreamTapSinkFactory};
+use crate::audio::stream_tap::{StreamTapFinal, StreamTapSink, StreamTapSinkFactory};
 use crate::cloud_stt::{common::SttError, deepgram_ws, soniox_ws, ws_session, CloudProvider};
 use crate::transcription::stream::{StreamSessionGate, TranscriptionStreamEvent};
 use once_cell::sync::Lazy;
@@ -187,12 +187,13 @@ impl StreamTapSink for CloudStreamSink {
         }
     }
 
-    fn finalize(&mut self, dropped_frames: u64) -> Option<String> {
+    fn finalize(&mut self, dropped_frames: u64) -> Option<StreamTapFinal> {
         let result = tauri::async_runtime::block_on(self.handle.finalize());
         self.outcome
             .finalize_result(result, dropped_frames, |event| {
                 emit_stream_event(&self.app, &self.gate, event);
             })
+            .map(StreamTapFinal::Text)
     }
 
     fn cancel(&mut self) {

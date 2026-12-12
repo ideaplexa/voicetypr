@@ -247,6 +247,7 @@ struct ProgressResponse: Encodable {
 
 struct StreamStartedResponse: Encodable {
     let type: String = "stream_started"
+    var languageApplied: String?
 }
 
 struct StreamPartialResponse: Encodable {
@@ -266,6 +267,7 @@ struct StreamPartialResponse: Encodable {
 struct StreamFinalResponse: Encodable {
     let type: String = "stream_final"
     let text: String
+    let finalDrained: Bool
 }
 
 struct StreamCancelledResponse: Encodable {
@@ -793,6 +795,12 @@ struct DecodeAheadPlanner {
     private var lastAttemptWindowStart = -1
     private var lastAttemptInputEnd = -1
     private(set) var didDropPreviewAudio = false
+    private var decodeFailedOrSkipped = false
+    private(set) var finalDrained = false
+
+    mutating func markSkippedChunk() {
+        decodeFailedOrSkipped = true
+    }
     private var tentative = ""
     private var committedWords: [Word] = []
     private var lastSuccessfulWords: [Word] = []
@@ -855,6 +863,7 @@ struct DecodeAheadPlanner {
     }
 
     mutating func decodeFailed(window: Window, atInputEnd inputEnd: Int) {
+        decodeFailedOrSkipped = true
         recordAttempt(window, inputEnd: inputEnd)
         if window.endAbs - window.startAbs >= Self.maxWindow {
             boundedCapSlide(window.endAbs)
@@ -885,6 +894,9 @@ struct DecodeAheadPlanner {
             if window.endAbs - window.startAbs >= Self.maxWindow { boundedCapSlide(window.endAbs) }
             return Update(grewCommitted: false, committed: committed, tentative: tentative)
         }
+        // A blank, failed or exhausted final can reuse the last hypothesis.
+        // Keep that preview behavior, but never certify it as a complete decode.
+        if final { finalDrained = !didDropPreviewAudio && !decodeFailedOrSkipped }
         let before = committed
         if !modelReturnedTimings || tokens.isEmpty {
             let fallback = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1267,8 +1279,11 @@ actor DecodeAheadAsrSession {
         language.flatMap(Language.init(rawValue:))
     }
 
+    var finalDrained: Bool { planner.finalDrained }
+
     func ingestSamples(_ buffer: AVAudioPCMBuffer) async {
         guard let resampled = try? converter.resampleBuffer(buffer), !resampled.isEmpty else {
+            planner.markSkippedChunk()
             log("⚠️ decode_ahead: failed to resample audio chunk; skipping")
             return
         }
@@ -1712,6 +1727,17 @@ enum DecodeAheadV2Harness {
         check("decode_ahead_language_hint_forwarding", DecodeAheadAsrSession.languageHint(for: "de")?.rawValue == "de"
             && DecodeAheadAsrSession.languageHint(for: nil) == nil)
 
+        check("fallback_is_not_a_clean_drain", !blankFinal.finalDrained)
+        var clean = DecodeAheadPlanner()
+        _ = pass(&clean, endSeconds: 5.0, words: [one], final: true)
+        check("successful_final_drained", clean.finalDrained)
+        var skipped = DecodeAheadPlanner()
+        skipped.markSkippedChunk()
+        _ = pass(&skipped, endSeconds: 5.0, words: [one], final: true)
+        check("skipped_chunk_invalidates_drain", !skipped.finalDrained)
+
+        let automaticHint = await ParakeetSidecar.nemotronLanguageHint(nil)
+        check("nemotron_missing_hint_defaults_to_auto", automaticHint == "auto")
         let norwegianHint = await ParakeetSidecar.nemotronLanguageHint("no")
         check("nemotron_norwegian_uses_bokmal_prompt", norwegianHint == "nb-NO")
         let detectedNorwegian = await ParakeetSidecar.voiceTyprLanguageCode("nb-NO")
@@ -3248,7 +3274,8 @@ struct ParakeetSidecar {
                     encoder: encoder
                 )
                 activeStreamSession = activeSession
-                sendResponse(StreamStartedResponse(), encoder: encoder)
+                let applied = DecodeAheadAsrSession.languageHint(for: language)?.rawValue
+                sendResponse(StreamStartedResponse(languageApplied: applied), encoder: encoder)
 
             case "unified_english":
                 guard let manager = unifiedManager else {
@@ -3268,7 +3295,7 @@ struct ParakeetSidecar {
                     channels: channels,
                     encoder: encoder
                 )
-                sendResponse(StreamStartedResponse(), encoder: encoder)
+                sendResponse(StreamStartedResponse(languageApplied: "en"), encoder: encoder)
 
             case "nemotron_multilingual":
                 guard let manager = nemotronMultilingualManager else {
@@ -3276,9 +3303,8 @@ struct ParakeetSidecar {
                     return
                 }
                 await manager.reset()
-                // Streaming preview auto-detects language; the authoritative batch
-                // final still receives the user's selected language hint.
-                await manager.setLanguage("auto")
+                let hint = nemotronLanguageHint(command["language"] as? String)
+                await manager.setLanguage(hint)
                 await manager.setPartialCallback { transcript in
                     sendResponse(
                         StreamPartialResponse(text: transcript, isConfirmed: false, confidence: 0.0),
@@ -3291,7 +3317,7 @@ struct ParakeetSidecar {
                     channels: channels,
                     encoder: encoder
                 )
-                sendResponse(StreamStartedResponse(), encoder: encoder)
+                sendResponse(StreamStartedResponse(languageApplied: hint), encoder: encoder)
 
             default:
                 sendError("invalid_stream_engine", message: "Unsupported stream engine", encoder: encoder)
@@ -3375,6 +3401,7 @@ struct ParakeetSidecar {
             session.finalizationTask = Task { @MainActor in
                 defer { session.finalizationTask = nil }
                 let finalText = await session.finalizeDecodeAhead(decodeSession)
+                let drained = await decodeSession.finalDrained
                 guard ActiveStreamSession.shouldSendFinal(
                     isCurrent: activeStreamSession === session,
                     wasCancelled: session.finalizationCancelled,
@@ -3382,7 +3409,7 @@ struct ParakeetSidecar {
                 ) else { return }
                 activeStreamSession = nil
                 session.forwarder?.cancel()
-                sendResponse(StreamFinalResponse(text: finalText), encoder: encoder)
+                sendResponse(StreamFinalResponse(text: finalText, finalDrained: drained), encoder: encoder)
             }
             return
         }
@@ -3413,7 +3440,7 @@ struct ParakeetSidecar {
                 finalText = try await manager.finish()
             }
             session.forwarder?.cancel()
-            sendResponse(StreamFinalResponse(text: finalText), encoder: encoder)
+            sendResponse(StreamFinalResponse(text: finalText, finalDrained: true), encoder: encoder)
         } catch {
             session.forwarder?.cancel()
             sendError("stream_finalize_failed", message: "Failed to finalize stream: \(error.localizedDescription)", encoder: encoder)

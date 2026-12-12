@@ -17,7 +17,7 @@ use crate::audio::silence_detector::SilenceDetectorEvent;
 use crate::audio::speech_evidence::{
     classify_speech_evidence, SpeechEvidenceAttempt, SpeechEvidenceOutcome,
 };
-use crate::audio::stream_tap::{StreamTapSink, StreamTapSinkFactory};
+use crate::audio::stream_tap::{StreamTapFinal, StreamTapSink, StreamTapSinkFactory};
 use crate::commands::dictation_telemetry::{
     dictation_engine_from_id, dictation_transport, DictationCompletionGuard,
 };
@@ -128,14 +128,11 @@ impl StreamTapSink for ParakeetPreviewStreamSink {
     // stream events once recording has ended, so the stop does not wait for the
     // preview final. The final still completes (a cancel would kill the sidecar),
     // overlapping normalize; the batch decode queues behind it for the sidecar.
-    fn finalize(&mut self, _dropped_frames: u64) -> Option<String> {
+    fn finalize(&mut self, dropped_frames: u64) -> Option<StreamTapFinal> {
         let handle = self.handle.clone();
-        tauri::async_runtime::spawn(async move {
-            if let Err(error) = handle.finalize().await {
-                log::warn!("Parakeet stream finalization failed: {}", error);
-            }
-        });
-        None
+        Some(StreamTapFinal::Parakeet(tauri::async_runtime::spawn(
+            async move { handle.finalize_report(dropped_frames).await },
+        )))
     }
 
     fn cancel(&mut self) {
@@ -257,7 +254,7 @@ fn build_parakeet_stream_sink_factory(
                     crate::parakeet::manager::ParakeetStreamRequest {
                         app: app_for_stream.clone(),
                         model_name: &model_name_for_stream,
-                        language: if matches!(stream_engine, ParakeetStreamEngine::DecodeAhead) {
+                        language: if stream_engine.accepts_language_hint() {
                             language_for_stream
                         } else {
                             None
@@ -385,7 +382,7 @@ impl StreamTapSink for WhisperPreviewStreamSink {
     // Preview only, as for Parakeet: the stop never waits for a preview decode in
     // flight. Cancelling aborts it at its next graph boundary, which frees the GPU
     // for the batch decode sooner.
-    fn finalize(&mut self, _dropped_frames: u64) -> Option<String> {
+    fn finalize(&mut self, _dropped_frames: u64) -> Option<StreamTapFinal> {
         self.handle.cancel();
         None
     }

@@ -27,6 +27,40 @@ fn start_command() -> ParakeetCommand {
 }
 
 #[tokio::test]
+async fn preview_report_requires_a_confirmed_drain_and_uses_the_applied_hint() {
+    for (reply, drained) in [
+        (
+            r#"{"type":"stream_final","text":"done","finalDrained":true}"#,
+            true,
+        ),
+        (
+            r#"{"type":"stream_final","text":"fallback","finalDrained":false}"#,
+            false,
+        ),
+        (r#"{"type":"stream_final","text":"legacy"}"#, false),
+    ] {
+        let client = ParakeetClient::new("unused");
+        let script = format!(
+            r#"read -r line
+            echo '{{"type":"stream_started","languageApplied":"nb-NO"}}'
+            read -r line; case "$line" in *audio_chunk*) ;; *) exit 1;; esac
+            read -r line; case "$line" in *finalize_stream*) echo '{reply}';; *) exit 1;; esac"#
+        );
+        let stream = client
+            .open_stream_with(start_command(), None, |_| {}, async move { child(&script) })
+            .await
+            .unwrap();
+        stream.send_chunk(&[1, 2, 3]).unwrap();
+        let report = stream.finalize_report(0).await;
+        assert_eq!(report.language_applied.as_deref(), Some("nb-NO"));
+        assert_eq!(report.accepted_samples, 3);
+        assert_eq!(report.final_text.as_deref(), drained.then_some("done"));
+        assert_eq!(report.final_drained, drained);
+        assert_eq!(report.has_complete_coverage(), drained);
+    }
+}
+
+#[tokio::test]
 async fn stopped_warm_cannot_resume_a_queued_or_partial_write() {
     use tokio::io::AsyncReadExt;
     for partial in [false, true] {

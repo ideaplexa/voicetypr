@@ -1,7 +1,7 @@
 use crate::audio::{
     normalizer::{read_pre_gain_pcm, whisper_gain},
     resampler::StreamingResampler,
-    stream_tap::{StreamTapSink, StreamTapSinkFactory},
+    stream_tap::{StreamTapFinal, StreamTapSink, StreamTapSinkFactory},
     vad_shadow,
 };
 use crate::commands::audio::{compile_whisper_initial_prompt, RecordingConfig};
@@ -243,7 +243,7 @@ impl StreamTapSink for Sink {
         }
     }
 
-    fn finalize(&mut self, dropped: u64) -> Option<String> {
+    fn finalize(&mut self, dropped: u64) -> Option<StreamTapFinal> {
         self.finalised = true;
         if dropped != 0 {
             self.signals.dropped.store(true, Ordering::Release);
