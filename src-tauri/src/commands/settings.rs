@@ -3,10 +3,9 @@ use crate::commands::first_week::{load_first_week, FirstWeekProgress};
 use crate::commands::remote::{resolve_shareable_model_config, save_remote_settings};
 use crate::commands::shortcuts;
 use crate::commands::updater::{UpdateChannel, UPDATE_CHANNEL_EXPLICIT_KEY};
-use crate::menu::should_include_remote_connection_in_tray;
 use crate::parakeet::ParakeetManager;
 use crate::remote::lifecycle::RemoteServerManager;
-use crate::remote::settings::{ConnectionStatus, RemoteSettings};
+use crate::remote::settings::RemoteSettings;
 use crate::whisper::languages::{validate_language, SUPPORTED_LANGUAGES};
 use crate::whisper::manager::WhisperManager;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1516,165 +1515,21 @@ pub async fn get_supported_languages() -> Result<Vec<LanguageInfo>, String> {
 
 #[tauri::command]
 pub async fn set_model_from_tray(app: AppHandle, model_name: String) -> Result<(), String> {
-    // Check if this is a remote server selection
-    if let Some(connection_id) = model_name.strip_prefix("remote_") {
-        log::info!("Setting active remote server from tray: {}", connection_id);
-
-        {
-            let remote_state = app.state::<AsyncMutex<RemoteSettings>>();
-            let settings = remote_state.lock().await;
-            let connection = settings
-                .get_connection(connection_id)
-                .ok_or_else(|| format!("Connection '{}' not found", connection_id))?;
-
-            if !should_include_remote_connection_in_tray(&connection.status) {
-                return Err("Cannot select this Voicetypr instance as a remote server".to_string());
-            }
-        }
-
-        let refreshed_connection =
-            crate::commands::remote::refresh_saved_connection_status(&app, connection_id).await?;
-        if matches!(
-            refreshed_connection.status,
-            ConnectionStatus::SelfConnection
-        ) {
-            return Err("Cannot use this Voicetypr instance as its own remote server".to_string());
-        }
-
-        // Stop network sharing if enabled (can't share while using remote)
-        // and remember that it was active for auto-restore later
-        let server_manager = app.try_state::<AsyncMutex<RemoteServerManager>>();
-        let selection_manager = if let Some(server_manager) = &server_manager {
-            let mut manager = server_manager.lock().await;
-            if manager.get_status().enabled {
-                log::info!("🔧 [TRAY] Stopping network sharing - selecting remote server (will remember for auto-restore)");
-                manager.stop().await;
-
-                // Set flag to remember sharing was active
-                let remote_state = app.state::<AsyncMutex<RemoteSettings>>();
-                let mut settings = remote_state.lock().await;
-                settings.sharing_was_active = true;
-                save_remote_settings(&app, &settings)?;
-                log::info!("🔧 [TRAY] Network sharing stopped, sharing_was_active flag set");
-            }
-            Some(manager)
-        } else {
-            None
-        };
-
-        // Set the remote server as active
-        let remote_state = app.state::<AsyncMutex<RemoteSettings>>();
-        {
-            let mut settings = remote_state.lock().await;
-            settings.set_active_connection(Some(connection_id.to_string()))?;
-            save_remote_settings(&app, &settings)?;
-            crate::commands::engine_switch::forget(&app);
-        }
-        drop(selection_manager);
-        crate::commands::audio::invalidate_recording_config_cache(&app).await;
-
-        // Update the tray menu to reflect the new selection
-        update_tray_menu(app.clone()).await?;
-
-        // Emit event to update UI
-        if let Err(e) = app.emit(
-            "model-changed",
-            json!({
-                "model": model_name,
-                "engine": "remote"
-            }),
-        ) {
-            log::warn!("Failed to emit model-changed event: {}", e);
-        }
-
-        if let Err(e) = app.emit("sharing-status-changed", json!({ "refresh": true })) {
-            log::warn!("Failed to emit sharing-status-changed event: {}", e);
-        }
-
+    use crate::commands::remote::selection::{select, Selection};
+    let target = match model_name.strip_prefix("remote_") {
+        Some(id) => Selection::TrayPeer(id),
+        None => Selection::TrayModel(&model_name),
+    };
+    select(
+        &app,
+        &app.state::<AsyncMutex<RemoteSettings>>(),
+        app.try_state::<AsyncMutex<RemoteServerManager>>()
+            .as_deref(),
+        target,
+    )
+    .await?;
+    if matches!(target, Selection::TrayPeer(_)) {
         return Ok(());
-    }
-
-    // Clear any active remote server when selecting a local model
-    // and restore sharing if it was previously active
-    let should_restore_sharing;
-    let restore_port: u16;
-    let restore_password: Option<String>;
-    {
-        let remote_state = app.state::<AsyncMutex<RemoteSettings>>();
-        let mut settings = remote_state.lock().await;
-        should_restore_sharing = settings.sharing_was_active;
-        restore_port = settings.server_config.port;
-        restore_password = settings.server_config.password.clone();
-
-        if settings.active_connection_id.is_some() {
-            log::info!("Clearing active remote server - switching to local model");
-            settings.set_active_connection(None)?;
-        }
-
-        save_remote_settings(&app, &settings)?;
-    }
-    crate::commands::audio::invalidate_recording_config_cache(&app).await;
-
-    if let Err(e) = app.emit("sharing-status-changed", json!({ "refresh": true })) {
-        log::warn!("Failed to emit sharing-status-changed event: {}", e);
-    }
-
-    if should_restore_sharing {
-        if let Some(server_manager) = app.try_state::<AsyncMutex<RemoteServerManager>>() {
-            let server_name = hostname::get()
-                .ok()
-                .and_then(|h| h.into_string().ok())
-                .unwrap_or_else(|| "Voicetypr Server".to_string());
-
-            log::info!(
-                "🔧 [TRAY] Auto-restoring network sharing on port {} with model {}",
-                restore_port,
-                model_name
-            );
-
-            let engine = if let Some(p) = crate::cloud_stt::CloudProvider::from_id(&model_name) {
-                p.id().to_string()
-            } else {
-                let whisper_state = app.state::<tauri::async_runtime::RwLock<WhisperManager>>();
-                let guard = whisper_state.read().await;
-                if guard.get_models_status().contains_key(&model_name) {
-                    "whisper".to_string()
-                } else {
-                    "parakeet".to_string()
-                }
-            };
-
-            if let Ok((model_path, engine)) =
-                resolve_shareable_model_config(&app, &model_name, &engine).await
-            {
-                let mut manager = server_manager.lock().await;
-                if let Err(e) = manager
-                    .start(
-                        restore_port,
-                        restore_password,
-                        server_name,
-                        model_path,
-                        model_name.clone(),
-                        engine,
-                        Some(app.clone()),
-                    )
-                    .await
-                {
-                    log::warn!("🔧 [TRAY] Failed to auto-restore sharing: {}", e);
-                } else {
-                    {
-                        let remote_state = app.state::<AsyncMutex<RemoteSettings>>();
-                        let mut settings = remote_state.lock().await;
-                        settings.sharing_was_active = false;
-                        save_remote_settings(&app, &settings)?;
-                    }
-                    let _ = app.emit("sharing-status-changed", json!({ "refresh": true }));
-                    log::info!("🔧 [TRAY] Network sharing auto-restored successfully");
-                }
-            } else {
-                log::warn!("🔧 [TRAY] Skipping auto-restore of network sharing: selected model '{}' is not shareable", model_name);
-            }
-        }
     }
 
     // Get current settings

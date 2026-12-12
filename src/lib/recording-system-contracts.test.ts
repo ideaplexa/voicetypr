@@ -116,19 +116,15 @@ describe("recording system ownership contracts", () => {
 
   it("invalidates normalized config on command select/deselect/removal and tray source changes", () => {
     const remote = read("commands/remote.rs");
-    for (const [start, end] of [
-      ["pub async fn remove_remote_server", "fn apply_server_update"],
-      ["pub async fn set_active_remote_server", "pub async fn get_active_remote_server"],
-    ]) {
-      expect(section(remote, start, end)).toContain(
-        "invalidate_recording_config_cache(&app).await",
-      );
-    }
-    const tray = section(
-      read("commands/settings.rs"),
-      "pub async fn set_model_from_tray",
-      "pub async fn set_audio_device",
-    );
-    expect(tray.match(/invalidate_recording_config_cache\(&app\)\.await/g)).toHaveLength(2);
+    expect(section(remote, "pub async fn remove_remote_server", "fn apply_server_update"))
+      .toContain("invalidate_recording_config_cache(&app).await");
+    expect(section(remote, "pub async fn set_active_remote_server", "pub async fn get_active_remote_server"))
+      .toContain("selection::select(");
+    const tray = section(read("commands/settings.rs"), "pub async fn set_model_from_tray", "pub async fn set_audio_device");
+    expect(tray).toContain("Selection::TrayPeer(id)");
+    expect(tray).toContain("Selection::TrayModel(&model_name)");
+    expect(tray).toContain("select(");
+    const selection = section(read("commands/remote_selection.rs"), "async fn select(", "async fn publish_command(");
+    expect(selection).toContain("invalidate_recording_config_cache(app).await");
   });
 });
