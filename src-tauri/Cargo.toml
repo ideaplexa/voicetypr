@@ -6,7 +6,7 @@ authors = ["moinulmoin"]
 edition = "2021"
 
 [workspace]
-members = [".", "crates/keytrigger", "crates/transcript-text", "crates/vulkan-device-select"]
+members = [".", "crates/keytrigger", "crates/transcript-text", "crates/voicetypr-speech", "crates/vulkan-device-select"]
 exclude = ["vendor"]
 resolver = "2"
 
