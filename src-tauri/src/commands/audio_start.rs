@@ -78,7 +78,7 @@ pub(super) struct CaptureSetup<'a> {
     pub preview: &'a PreviewSettings,
     pub path: &'a Path,
     pub microphone: Option<String>,
-    pub remote_online: bool,
+    pub route: route::TakeRoute,
     pub generation: u64,
     pub interrupt: &'a CaptureInterrupt,
     pub permit: StartPermit,
@@ -105,6 +105,9 @@ pub(super) fn construct(
                 setup.interrupt.interrupt();
                 return Ok(None);
             }
+            if !setup.route.admits(app, &setup.config.current_engine) {
+                return Err(route::SOURCE_CHANGED.into());
+            }
             let recorder_state = app.state::<RecorderState>();
             let mut recorder = recorder_state
                 .inner()
@@ -120,9 +123,19 @@ pub(super) fn construct(
                 setup.microphone.as_deref(),
             );
             let config = setup.config;
+            let direct = setup.route.direct();
+            crate::recording::origin::Origin::capture(&setup.route, &config.current_engine)
+                .bind(setup.generation);
+            state.capture_route.begin(setup.generation);
+            state.capture_route.replace(
+                setup.generation,
+                setup
+                    .route
+                    .at_capture(&config.current_engine, &config.current_model),
+            );
             let realtime = config.current_engine == "soniox"
                 && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE
-                && !setup.remote_online;
+                && direct;
             let supported = crate::transcription::stream::EngineStreamCapabilities::for_engine(
                 ProviderEngine::from_engine_str(&config.current_engine)
                     .unwrap_or(ProviderEngine::Remote),
@@ -133,7 +146,7 @@ pub(super) fn construct(
             // engine transcribing. Whisper rides on the preview's tap; Parakeet on
             // macOS gets a tap of its own when preview is off.
             let eligible = setup.preview.spans_shadow
-                && !setup.remote_online
+                && direct
                 && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE;
             let parakeet_shadow = eligible
                 && config.current_engine == "parakeet"
@@ -143,7 +156,7 @@ pub(super) fn construct(
             let spans_shadow = eligible && tap;
             let engine = (setup.preview.engine || realtime) && supported;
             let factory = match config.current_engine.as_str() {
-                "soniox" | "deepgram" if setup.remote_online => None,
+                "soniox" | "deepgram" if !direct => None,
                 "parakeet" => crate::transcription::spans_shadow::tee(
                     build_parakeet_stream_sink_factory(
                         app,
@@ -202,7 +215,7 @@ pub(super) fn construct(
             };
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             let (tap, factory) = {
-                let eager = (!setup.remote_online
+                let eager = (direct
                     && config.current_engine == "whisper"
                     && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE)
                     .then(|| {
@@ -356,8 +369,8 @@ pub(super) fn fail_start<R: RecordingRuntime>(
             let interrupted = !state.capture_interrupts.is_active(generation)
                 || state.is_take_cancelled(generation);
             let cleanup = stop_owned(app, files, generation);
-            if let Err(stop_error) = &cleanup {
-                log::warn!("Recorder cleanup after start failure: {stop_error}");
+            if cleanup.is_err() {
+                log::warn!("Recorder cleanup after start failure returned an error");
             }
             if interrupted {
                 return match cleanup {
@@ -368,6 +381,28 @@ pub(super) fn fail_start<R: RecordingRuntime>(
                     Err(stop_error) => Err(cleanup_failed(app, generation, stop_error)),
                 };
             }
+            if crate::audio::recorder::stop_error_is_disk_full(&error)
+                || cleanup
+                    .as_ref()
+                    .is_err_and(|err| crate::audio::recorder::stop_error_is_disk_full(err))
+            {
+                let free = app
+                    .path()
+                    .app_data_dir()
+                    .ok()
+                    .and_then(|dir| crate::recording::storage::free_bytes(&dir));
+                crate::recording::storage::report_disk_full("start", free, Some(generation));
+                let told = crate::outcome::fail(
+                    app,
+                    crate::outcome::Scope::take(generation),
+                    crate::outcome::Outcome::Refused(crate::outcome::Refusal::DiskFull),
+                    "Not enough disk space to record",
+                );
+                crate::update_recording_state(app, RecordingState::Idle, None);
+                return Err(told);
+            }
+            let microphone_error =
+                microphone_error && !crate::audio::recorder::stop_error_is_incomplete(&error);
             // Headless runtimes have no microphone settings to point at.
             let failure = match R::native(app) {
                 Some(_) if microphone_error => crate::outcome::StartFailure::Microphone(

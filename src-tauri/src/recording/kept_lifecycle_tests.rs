@@ -5,11 +5,17 @@ use crate::{commands::audio::RecorderState, AppState, RecordingState};
 use std::sync::{mpsc, Arc};
 use tauri::{test::MockRuntime, Listener};
 
+#[path = "kept_delivery_tests.rs"]
+mod delivery_tests;
+pub(super) use delivery_tests::DeliveryIo;
+
 pub(super) struct Work {
     pub(super) started: tokio::sync::Notify,
     pub(super) finish: tokio::sync::Notify,
     pub(super) result: Mutex<Option<Result<(), String>>>,
     pub(super) selection: RetrySelection,
+    /// The audio each decoding attempt was handed.
+    pub(super) handed: Mutex<Vec<Vec<u8>>>,
 }
 
 pub(super) struct Pause {
@@ -65,6 +71,9 @@ fn publish_start(app: &AppHandle<MockRuntime>) -> u64 {
         .0
 }
 
+#[path = "kept_incomplete_tests.rs"]
+mod incomplete_tests;
+
 fn child(name: &str) -> bool {
     const CHILD: &str = "VOICETYPR_RETRY_LIFECYCLE_CHILD";
     if std::env::var_os(CHILD).is_some() {
@@ -89,6 +98,31 @@ fn child(name: &str) -> bool {
     false
 }
 
+fn mock_app(root: &Path) -> tauri::App<MockRuntime> {
+    let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+    context.config_mut().identifier = root.to_str().unwrap().into();
+    let app = tauri::test::mock_builder()
+        .plugin(tauri_plugin_store::Builder::default().build())
+        .manage(AppState::new())
+        .manage(RecorderState(Mutex::new(
+            crate::audio::recorder::AudioRecorder::new(),
+        )))
+        .manage(Work {
+            started: Default::default(),
+            finish: Default::default(),
+            result: Mutex::new(Some(Ok(()))),
+            selection: RetrySelection {
+                model: "small.en".into(),
+                engine: Some("whisper".into()),
+            },
+            handed: Default::default(),
+        })
+        .build(context)
+        .unwrap();
+    assert_eq!(app.path().app_data_dir().unwrap(), root);
+    app
+}
+
 struct Fixture {
     app: tauri::App<MockRuntime>,
     id: String,
@@ -103,26 +137,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
-        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
-        context.config_mut().identifier = root.path().to_str().unwrap().into();
-        let app = tauri::test::mock_builder()
-            .plugin(tauri_plugin_store::Builder::default().build())
-            .manage(AppState::new())
-            .manage(RecorderState(Mutex::new(
-                crate::audio::recorder::AudioRecorder::new(),
-            )))
-            .manage(Work {
-                started: Default::default(),
-                finish: Default::default(),
-                result: Mutex::new(Some(Ok(()))),
-                selection: RetrySelection {
-                    model: "small.en".into(),
-                    engine: Some("whisper".into()),
-                },
-            })
-            .build(context)
-            .unwrap();
-        assert_eq!(app.path().app_data_dir().unwrap(), root.path());
+        let app = mock_app(root.path());
         let source = root.path().join("capture.wav");
         super::availability_tests::writer(&source)
             .finalize()
@@ -190,6 +205,56 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         STORE.lock().unwrap().clear();
     }
+}
+
+#[test]
+fn a_refused_cloud_destination_retries_only_the_restored_provider_after_restart() {
+    use crate::commands::settings::Settings;
+    use crate::recording::origin::Origin;
+
+    if !child("a_refused_cloud_destination_retries_only_the_restored_provider_after_restart") {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let generation = audio::begin_recording_generation();
+    let origin = Origin::Cloud("soniox".into());
+    origin.clone().bind(generation);
+    let capture = changed_cloud_destination(&Origin::for_take(generation)).unwrap();
+    assert!(changed_cloud_destination(&Origin::Peer([7; 32])).is_none());
+    assert!(changed_cloud_destination(&Origin::Local).is_none());
+    assert!(changed_cloud_destination(&Origin::Unknown).is_none());
+    let source = root.path().join("capture.wav");
+    super::availability_tests::writer(&source)
+        .finalize()
+        .unwrap();
+    let dir = root.path().join(persistent::DIRECTORY);
+    let mut store = Store::default();
+    let kept = store
+        .retain_attempt(&dir, &source, generation, capture, None, None)
+        .unwrap();
+    assert!(kept.source_changed && !kept.retry_failed);
+    assert_eq!(kept.kind, RecoveryKind::CloudFailed);
+    assert_eq!(kept.engine_short, "Soniox");
+    assert!(kept.alt_engine_id.is_none());
+    store.restart_from_disk(&dir);
+    let clip = &store.clips[0];
+    assert_eq!(clip.recovery.id, kept.id);
+    assert!(clip.origin == origin && clip.recovery.source_changed);
+    assert!(clip.retry_selection.is_none());
+    let allowed = |provider: &str, remote| {
+        let settings = Settings {
+            current_model: provider.into(),
+            current_model_engine: provider.into(),
+            ..Default::default()
+        };
+        RetrySelection::resolve(&settings, clip.recovery.kind, None, None, &[], remote)
+            .is_ok_and(|selected| clip.origin.allows_retry(selected.engine.as_deref(), false))
+    };
+    assert!(!allowed("soniox", true));
+    assert!(!allowed("deepgram", false));
+    assert!(!allowed("whisper", false));
+    assert!(allowed("soniox", false));
+    store.clear();
 }
 
 async fn cancel_case(escape: bool) {
@@ -593,4 +658,486 @@ fn a_failure_whose_recording_was_kept_shows_only_the_kept_card() {
             serde_json::json!({ "kind": "transcription_failed" })
         )]
     );
+}
+
+#[test]
+fn failed_retry_preserves_the_incomplete_warning_across_restart() {
+    if !child("failed_retry_preserves_the_incomplete_warning_across_restart") {
+        return;
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let app = mock_app(root.path());
+            let source = root.path().join("cut-short.wav");
+            super::availability_tests::writer(&source)
+                .finalize()
+                .unwrap();
+            let dir = root.path().join(persistent::DIRECTORY);
+            let kept = STORE
+                .lock()
+                .unwrap()
+                .retain_attempt(
+                    &dir,
+                    &source,
+                    audio::current_recording_generation(),
+                    RecoveryKind::Incomplete,
+                    None,
+                    Some(incomplete::PartialAudio {
+                        captured_ms: Some(1),
+                        disk_full: true,
+                    }),
+                )
+                .unwrap();
+            let work = app.state::<Work>();
+            *work.result.lock().unwrap() = Some(Err("decode failed".into()));
+            work.finish.notify_one();
+            assert!(
+                retry_kept_dictation(app.handle().clone(), kept.id.clone(), None)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(work.handed.lock().unwrap().len(), 1);
+            let mut store = STORE.lock().unwrap();
+            store.restart_from_disk(&dir);
+            let recovery = &store.clips[0].recovery;
+            assert_eq!(recovery.id, kept.id);
+            assert_eq!(recovery.kind, RecoveryKind::Incomplete);
+            assert!(recovery.partial.unwrap().disk_full);
+            assert!(recovery.retry_failed && recovery.retry_ready);
+            store.clear();
+        });
+}
+
+#[test]
+fn retrying_an_incomplete_take_transcribes_its_surviving_audio_once() {
+    if !child("retrying_an_incomplete_take_transcribes_its_surviving_audio_once") {
+        return;
+    }
+    use std::io::{Seek, SeekFrom, Write};
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let app = mock_app(root.path());
+            let app = app.handle();
+            let files = super::super::storage::CaptureFiles::create(root.path()).unwrap();
+            let source = files.audio_path();
+            let spec = hound::WavSpec {
+                channels: 1,
+                sample_rate: 16_000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            };
+            let mut writer = hound::WavWriter::create(&source, spec).unwrap();
+            for sample in 0..2_400_i16 {
+                writer.write_sample(sample).unwrap();
+            }
+            writer.finalize().unwrap();
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&source)
+                .unwrap();
+            file.seek(SeekFrom::Start(40)).unwrap();
+            file.write_all(&[0; 4]).unwrap();
+            drop(file);
+            files.writer_stopped(false);
+            assert_eq!(hound::WavReader::open(&source).unwrap().duration(), 0);
+            let stopped = judge_stopped_capture(Some(&source), true, false, true, false, false);
+            assert_eq!(stopped.keep, Some(RecoveryKind::Incomplete));
+            assert!(matches!(
+                stopped.note,
+                Some(crate::outcome::Note::WriteFailed {
+                    captured_ms: Some(150)
+                })
+            ));
+            let dir = root.path().join(persistent::DIRECTORY);
+            let id = STORE
+                .lock()
+                .unwrap()
+                .retain(
+                    &dir,
+                    &source,
+                    audio::current_recording_generation(),
+                    stopped.keep.unwrap(),
+                )
+                .unwrap()
+                .id;
+            drop(files);
+            let path = {
+                let mut store = STORE.lock().unwrap();
+                store.restart_from_disk(&dir);
+                assert_eq!(store.clips.len(), 1);
+                let clip = &store.clips[0];
+                assert_eq!(clip.recovery.id, id);
+                assert_eq!(clip.recovery.kind, RecoveryKind::Incomplete);
+                assert!(clip.recovery.retry_ready);
+                clip.path.clone()
+            };
+            let index = path.with_extension("json");
+            let kept = std::fs::read(&path).unwrap();
+            assert!(index.exists());
+
+            let work = app.state::<Work>();
+            assert!(work.handed.lock().unwrap().is_empty());
+            work.finish.notify_one();
+            assert_eq!(
+                retry_kept_dictation(app.clone(), id.clone(), None).await,
+                Ok(())
+            );
+            let handed = std::mem::take(&mut *work.handed.lock().unwrap());
+            assert_eq!(handed.len(), 1, "decoded once");
+            assert_eq!(handed[0], kept);
+            let mut audio = hound::WavReader::new(std::io::Cursor::new(&handed[0])).unwrap();
+            assert_eq!(audio.duration(), 2_400);
+            assert!(audio.samples::<i16>().map(Result::unwrap).eq(0..2_400_i16));
+            // Resolved: nothing is left to deliver a second time.
+            assert!(!path.exists() && !index.exists());
+            assert!(STORE.lock().unwrap().clips.is_empty());
+            assert_eq!(
+                app.state::<AppState>().get_current_state(),
+                RecordingState::Idle
+            );
+            assert!(retry_kept_dictation(app.clone(), id.clone(), None)
+                .await
+                .is_err());
+            assert!(work.handed.lock().unwrap().is_empty());
+            STORE.lock().unwrap().clear();
+        });
+}
+
+#[tokio::test]
+async fn early_peer_change_keeps_retry_bound_to_the_original_computer() {
+    use crate::recording::origin::Origin;
+    use crate::remote::settings::{ConnectionStatus, RemoteSettings};
+    use tauri::async_runtime::Mutex as AsyncMutex;
+
+    if !child("early_peer_change_keeps_retry_bound_to_the_original_computer") {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let app = mock_app(root.path());
+    let mut settings = RemoteSettings::default();
+    let a = settings.add_connection("a.invalid".into(), 1234, None, None, None);
+    let b = settings.add_connection("b.invalid".into(), 1234, None, None, None);
+    for (server, peer) in [(&a, [1; 32]), (&b, [2; 32])] {
+        settings.update_connection_status(&server.id, ConnectionStatus::Online, None, None);
+        settings.observed_peers.insert(server.id.clone(), peer);
+    }
+    settings.set_active_connection(Some(a.id.clone())).unwrap();
+    app.manage(AsyncMutex::new(settings));
+    let route = audio::route::TakeRoute::capture(app.handle());
+    let origin = Origin::capture(&route, "soniox");
+    let generation = audio::begin_recording_generation();
+    origin.clone().bind(generation);
+    let state = app.state::<AsyncMutex<RemoteSettings>>();
+    let capture = {
+        let mut settings = state.lock().await;
+        let classify = |settings: &RemoteSettings| {
+            changed_destination(&origin, same_peer_failure(Some(&route), settings))
+        };
+        for status in [ConnectionStatus::Offline, ConnectionStatus::AuthFailed] {
+            settings.update_connection_status(&a.id, status, None, None);
+            settings.observed_peers.insert(a.id.clone(), [1; 32]);
+            assert!(classify(&settings).is_none());
+            settings.observed_peers.remove(&a.id);
+            assert!(classify(&settings).is_none());
+            settings.observed_peers.insert(a.id.clone(), [3; 32]);
+            assert!(classify(&settings).unwrap().source_changed);
+            settings.observed_peers.remove(&a.id);
+        }
+        settings.update_connection_status(&a.id, ConnectionStatus::Online, None, None);
+        assert!(classify(&settings).unwrap().source_changed);
+        settings.observed_peers.insert(a.id.clone(), [3; 32]);
+        assert!(classify(&settings).unwrap().source_changed);
+        settings.observed_peers.insert(a.id.clone(), [1; 32]);
+        settings.set_active_connection(None).unwrap();
+        assert!(classify(&settings).unwrap().source_changed);
+        settings.set_active_connection(Some(b.id.clone())).unwrap();
+        classify(&settings).unwrap()
+    };
+    assert!(capture.source_changed);
+    assert_eq!(capture.kind, RecoveryKind::RemoteOffline);
+    let source = root.path().join("capture.wav");
+    super::availability_tests::writer(&source)
+        .finalize()
+        .unwrap();
+    let dir = root.path().join(persistent::DIRECTORY);
+    let mut store = Store::default();
+    let kept = store
+        .retain_attempt(&dir, &source, generation, capture, None, None)
+        .unwrap();
+    store.restart_from_disk(&dir);
+    let clip = &store.clips[0];
+    assert!(clip.origin == origin && clip.recovery.source_changed);
+    assert_eq!(clip.recovery.id, kept.id);
+    assert!(!clip.recovery.retry_failed && clip.retry_selection.is_none());
+    assert_eq!(alternative_for(clip, &[], None), None);
+    let local = ("small.en".to_owned(), "whisper".to_owned());
+    assert_eq!(
+        alternative_for(clip, std::slice::from_ref(&local), Some("small.en")),
+        Some(local)
+    );
+    assert!(clip.origin.check_selected_peer(app.handle()).await.is_err());
+    state
+        .lock()
+        .await
+        .set_active_connection(Some(a.id))
+        .unwrap();
+    clip.origin.check_selected_peer(app.handle()).await.unwrap();
+    store.clear();
+}
+
+#[tokio::test]
+async fn first_peer_veto_keeps_the_original_source_after_restart() {
+    use crate::commands::audio::TranscriptionFailure;
+    use crate::recording::{island::capture_recovery_for_failure, origin::Origin};
+    use crate::remote::client::{RemoteClientError, RemoteEndpoint};
+    use crate::remote::settings::{ConnectionStatus, RemoteSettings};
+    use crate::transcription::engines::ActiveEngineSelection;
+    use tauri::async_runtime::Mutex as AsyncMutex;
+
+    if !child("first_peer_veto_keeps_the_original_source_after_restart") {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let app = mock_app(root.path());
+    let mut settings = RemoteSettings::default();
+    let peer = settings.add_connection("fixture.invalid".into(), 1234, None, None, None);
+    settings
+        .set_active_connection(Some(peer.id.clone()))
+        .unwrap();
+    settings.update_connection_status(&peer.id, ConnectionStatus::Online, None, None);
+    settings.observed_peers.insert(peer.id.clone(), [7; 32]);
+    app.manage(AsyncMutex::new(settings));
+    let origin = Origin::Peer([7; 32]);
+    let selected = ActiveEngineSelection::Remote {
+        server_id: peer.id.clone(),
+        server_name: String::new(),
+        host: peer.host.clone(),
+        port: peer.port,
+        password: None,
+    };
+    let check = || origin.check_peer(app.handle(), &peer.id, &peer.host, peer.port);
+    check().await.unwrap();
+    app.state::<AsyncMutex<RemoteSettings>>()
+        .lock()
+        .await
+        .observed_peers
+        .insert(peer.id.clone(), [8; 32]);
+    let refusal = TranscriptionFailure::Local {
+        code: None,
+        message: check().await.unwrap_err(),
+    };
+    let classify = |failure| capture_recovery_for_failure(failure, &selected).unwrap();
+    let capture = classify(&refusal);
+    assert_eq!(capture.kind, RecoveryKind::RemoteOffline);
+    assert!(capture.source_changed);
+    let transport = TranscriptionFailure::Remote(RemoteClientError::ConnectFailed {
+        endpoint: RemoteEndpoint::Transcribe,
+        detail: crate::recording::origin::REFUSED.into(),
+    });
+    assert!(!classify(&transport).source_changed);
+    assert!(
+        !classify(&TranscriptionFailure::Local {
+            code: None,
+            message: "read failed".into()
+        })
+        .source_changed
+    );
+    let generation = audio::begin_recording_generation();
+    origin.clone().bind(generation);
+    let source = root.path().join("capture.wav");
+    super::availability_tests::writer(&source)
+        .finalize()
+        .unwrap();
+    let dir = root.path().join(persistent::DIRECTORY);
+    let mut store = Store::default();
+    let kept = store
+        .retain_attempt(&dir, &source, generation, capture, None, None)
+        .unwrap();
+    let index = dir.join(format!("{}.json", kept.id));
+    let read =
+        || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&index).unwrap()).unwrap();
+    let before = read();
+    assert_eq!(before["recovery"]["source_changed"], true);
+    assert!(!before["recovery"].to_string().contains(&peer.host));
+    store.restart_from_disk(&dir);
+    let clip = &store.clips[0];
+    assert_eq!(clip.recovery.id, kept.id);
+    assert!(clip.origin == origin && clip.recovery.source_changed);
+    assert!(!clip.recovery.retry_failed && clip.retry_selection.is_none());
+    assert_eq!(clip.recovery.engine_short, "Your other computer");
+    let after = read();
+    assert_eq!(before["expires_at_ms"], after["expires_at_ms"]);
+    assert_eq!(before["origin"], after["origin"]);
+    let local = ("small.en".to_owned(), "whisper".to_owned());
+    assert_eq!(
+        alternative_for(clip, std::slice::from_ref(&local), Some("small.en")),
+        Some(local)
+    );
+    store.clear();
+}
+
+#[test]
+fn source_refusal_survives_refresh_without_replacing_the_route_or_the_take() {
+    if !child("source_refusal_survives_refresh_without_replacing_the_route_or_the_take") {
+        return;
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let fixture = Fixture::new();
+            let app = fixture.app.handle();
+            let work = app.state::<Work>();
+            let retry = |engine| retry_kept_dictation(app.clone(), fixture.id.clone(), engine);
+            let origin = crate::recording::origin::Origin::Peer([7; 32]);
+            {
+                let mut store = STORE.lock().unwrap();
+                let clip = &mut store.clips[0];
+                clip.origin = origin.clone();
+                clip.retry_selection = Some(RetrySelection {
+                    model: String::new(),
+                    engine: None,
+                });
+                store.persist(&fixture.id);
+            }
+            let before: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&fixture.index).unwrap()).unwrap();
+            *work.result.lock().unwrap() = Some(Err(crate::recording::origin::REFUSED.into()));
+            work.finish.notify_one();
+            assert_eq!(
+                retry(None).await,
+                Err(crate::recording::origin::REFUSED.into())
+            );
+            let after: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&fixture.index).unwrap()).unwrap();
+            assert_eq!(before["expires_at_ms"], after["expires_at_ms"]);
+            assert_eq!(before["selection"], after["selection"]);
+            assert_eq!(after["recovery"]["source_changed"], true);
+            assert!(after["recovery"].get("origin").is_none());
+            assert!(after["recovery"].get("retry_failed").is_none());
+            assert_eq!(fixture.wav, std::fs::read(&fixture.path).unwrap());
+            {
+                let mut store = STORE.lock().unwrap();
+                store.restart_from_disk(fixture.index.parent().unwrap());
+                let clip = &store.clips[0];
+                assert_eq!(clip.recovery.id, fixture.id);
+                assert!(clip.origin == origin && clip.recovery.source_changed);
+                assert!(!clip.recovery.retry_failed);
+                let local = vec![("small.en".to_owned(), "whisper".to_owned())];
+                assert_eq!(alternative_for(clip, &local, None), Some(local[0].clone()));
+                let selection = RetrySelection::resolve(
+                    &Default::default(),
+                    clip.recovery.kind,
+                    clip.retry_selection.as_ref(),
+                    Some("small.en"),
+                    &local,
+                    false,
+                )
+                .unwrap();
+                assert!(clip.origin.allows_retry(selection.engine.as_deref(), true));
+            }
+            *work.result.lock().unwrap() = Some(Err("decode failed".into()));
+            work.finish.notify_one();
+            assert_eq!(
+                retry(Some("small.en".into())).await,
+                Err("Retry failed; recording remains available until expiry".into())
+            );
+            {
+                let store = STORE.lock().unwrap();
+                let clip = &store.clips[0];
+                assert!(clip.recovery.retry_failed && !clip.recovery.source_changed);
+                assert_eq!(clip.recovery.id, fixture.id);
+            }
+            *work.result.lock().unwrap() = Some(Ok(()));
+            work.finish.notify_one();
+            assert_eq!(retry(Some("small.en".into())).await, Ok(()));
+            assert!(!fixture.path.exists());
+        });
+}
+
+#[test]
+fn a_late_cloud_veto_preserves_the_pinned_retry() {
+    if !child("a_late_cloud_veto_preserves_the_pinned_retry") {
+        return;
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            use crate::cloud_stt::CloudProvider::Soniox;
+            use crate::remote::settings::{ConnectionStatus, RemoteSettings};
+            use tauri::async_runtime::Mutex as AsyncMutex;
+
+            let fixture = Fixture::new();
+            let app = fixture.app.handle();
+            let work = app.state::<Work>();
+            app.manage(AsyncMutex::new(RemoteSettings::default()));
+            let settings = app.store("settings").unwrap();
+            let check = || audio::route::check_file_cloud(app, Some("soniox"), Soniox);
+            let state = app.state::<AsyncMutex<RemoteSettings>>();
+            settings.set("current_model_engine", "soniox");
+            state.lock().await.direct_provider = audio::route::stored_provider(app);
+            assert!(check().await.is_ok());
+            {
+                let mut store = STORE.lock().unwrap();
+                store.clips[0].origin = crate::recording::origin::Origin::Cloud("soniox".into());
+                store.persist(&fixture.id);
+            }
+            let entry = || {
+                serde_json::from_slice::<serde_json::Value>(&std::fs::read(&fixture.index).unwrap())
+                    .unwrap()
+            };
+            let before = entry();
+            for lan in [false, true] {
+                if lan {
+                    settings.set("current_model_engine", "soniox");
+                    let mut remote = state.lock().await;
+                    let server =
+                        remote.add_connection("fixture.invalid".into(), 1234, None, None, None);
+                    remote.update_connection_status(
+                        &server.id,
+                        ConnectionStatus::Online,
+                        None,
+                        None,
+                    );
+                    remote.set_active_connection(Some(server.id)).unwrap();
+                } else {
+                    settings.set("current_model_engine", "deepgram");
+                }
+                state.lock().await.direct_provider = audio::route::stored_provider(app);
+                let refusal = check().await.unwrap_err();
+                *work.result.lock().unwrap() = Some(Err(refusal));
+                work.finish.notify_one();
+                assert_eq!(
+                    retry_kept_dictation(app.clone(), fixture.id.clone(), None).await,
+                    Err(crate::recording::origin::REFUSED.into())
+                );
+                let after = entry();
+                for field in ["origin", "selection", "expires_at_ms"] {
+                    assert_eq!(before[field], after[field]);
+                }
+                assert_eq!(after["recovery"]["id"], fixture.id);
+                assert_eq!(after["recovery"]["source_changed"], true);
+                assert!(after["recovery"].get("retry_failed").is_none());
+                assert!(!after["recovery"].to_string().contains("fixture.invalid"));
+            }
+            *work.result.lock().unwrap() = Some(Ok(()));
+            work.finish.notify_one();
+            assert_eq!(
+                retry_kept_dictation(app.clone(), fixture.id.clone(), Some("small.en".into()))
+                    .await,
+                Ok(())
+            );
+            assert!(!fixture.path.exists());
+        });
 }

@@ -384,9 +384,13 @@ impl<R: Runtime> StoreInner<R> {
 
     /// Saves the store to disk at the store's `path`.
     pub fn save(&self) -> crate::Result<()> {
+        self.save_cache(&self.cache)
+    }
+
+    fn save_cache(&self, cache: &HashMap<String, JsonValue>) -> crate::Result<()> {
         fs::create_dir_all(self.path.parent().expect("invalid store path"))?;
 
-        let bytes = (self.serialize_fn)(&self.cache).map_err(crate::Error::Serialize)?;
+        let bytes = (self.serialize_fn)(cache).map_err(crate::Error::Serialize)?;
         write_atomic(&self.path, &bytes)?;
 
         Ok(())
@@ -635,6 +639,21 @@ impl<R: Runtime> Store<R> {
         self.store.lock().unwrap().load_ignore_defaults()
     }
 
+    pub fn save_changes(&self, changes: Vec<(&str, Option<JsonValue>)>) -> crate::Result<()> {
+        let mut store = self.store.lock().unwrap();
+        let mut next = store.cache.clone();
+        for (key, value) in &changes {
+            if let Some(value) = value {
+                next.insert((*key).to_owned(), value.clone());
+            } else {
+                next.remove(*key);
+            }
+        }
+        store.save_cache(&next)?;
+        store.cache = next;
+        Ok(())
+    }
+
     /// Saves the store to disk at the store's `path`.
     pub fn save(&self) -> crate::Result<()> {
         if let Some(sender) = self.auto_save_debounce_sender.lock().unwrap().take() {
@@ -694,7 +713,8 @@ impl<R: Runtime> Store<R> {
 
     fn apply_pending_auto_save(&self) {
         // Cancel and save if auto save is pending
-        if let Some(sender) = self.auto_save_debounce_sender.lock().unwrap().take() {
+        let pending = self.auto_save_debounce_sender.lock().unwrap().take();
+        if let Some(sender) = pending {
             let _ = sender.send(AutoSaveMessage::Cancel);
             let _ = self.save();
         };

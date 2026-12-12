@@ -46,6 +46,12 @@ impl UnifiedRecordingState {
         Ok(())
     }
 
+    pub(crate) fn idle_for_update(&self) -> bool {
+        self.inner.try_lock().is_ok_and(|state| {
+            matches!(state.current, RecordingState::Idle | RecordingState::Error)
+        })
+    }
+
     /// Get current state
     pub fn current(&self) -> RecordingState {
         match self.inner.lock() {

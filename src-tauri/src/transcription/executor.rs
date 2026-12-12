@@ -241,6 +241,9 @@ async fn route_once(
             let manager = app.state::<ParakeetManager>();
             let cancel = request.cancellation.as_arc();
 
+            // A keep-warm in flight holds the sidecar; wait it out before the load
+            // so the take's log separates that reload from load and inference.
+            let warm_wait_ms = manager.wait_for_warm_ms(Some(&*cancel)).await;
             let load = async {
                 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
                 if ParakeetManager::uses_pilot_admission(app, model_name) {
@@ -302,6 +305,7 @@ async fn route_once(
                         translate,
                         custom_vocabulary,
                         cancel_flag: Some(cancel),
+                        warm_wait_ms,
                     },
                 )
                 .await
@@ -361,10 +365,32 @@ async fn route_once(
                     ))
                 }
             };
-            let outcome = execute_cloud_attempt(*provider, model_name,
+            if let QueueWait::Take(generation) = request.queue_wait {
+                let origin = crate::recording::origin::Origin::for_take(generation);
+                if !origin.allows_retry(Some(provider.id()), false) {
+                    return Err(TranscriptionError::new(TranscriptionErrorCode::EngineUnavailable, source, crate::recording::origin::REFUSED));
+                }
+            }
+            if matches!(request.queue_wait, QueueWait::Take(_) | QueueWait::FileDialog) {
+                crate::commands::audio::route::check_file_cloud(app, Some(provider.id()), *provider)
+                    .await
+                    .map_err(|reason| TranscriptionError::new(TranscriptionErrorCode::EngineUnavailable, source, reason))?;
+                if request.cancellation.is_cancelled() {
+                    return Err(cancelled(source));
+                }
+            }
+            let attempt = execute_cloud_attempt(*provider, model_name,
                 || provider.selected_model(app).id,
                 |model| provider.transcribe_typed(app, &key, model, input_path, language),
-            ).await;
+            );
+            let outcome = if matches!(request.queue_wait, QueueWait::Take(_) | QueueWait::FileDialog) {
+                crate::commands::audio::route::guard_submissions(app, *provider, &request.cancellation, attempt).await
+            } else {
+                attempt.await
+            };
+            if request.cancellation.is_cancelled() {
+                return Err(cancelled(source));
+            }
             match outcome {
                 Ok(transcript) => Ok(cloud_transcription_result(job, transcript)),
                 Err(e) => Err(from_stt_error(&e, source)),

@@ -32,6 +32,8 @@ pub(super) struct DiskClip {
 
 #[derive(Serialize, Deserialize)]
 struct Entry {
+    #[serde(default)]
+    origin: crate::recording::origin::Origin,
     version: u8,
     expires_at_ms: u64,
     recovery: Recovery,
@@ -52,11 +54,17 @@ struct Entry {
     /// this field, so a downgrade keeps the clip, its selection and expiry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     newer_kind: Option<RecoveryKind>,
+    /// A cut-short take (`RecoveryKind::Incomplete`), which builds that read
+    /// `newer_kind` cannot parse either. `recovery.kind` then holds
+    /// Integrity, and a flag every build can read or ignore marks it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    incomplete: bool,
 }
 
 impl Entry {
     fn new(
         expires_at_ms: u64,
+        origin: crate::recording::origin::Origin,
         recovery: Recovery,
         selection: Option<RetrySelection>,
         capture_id: Option<String>,
@@ -69,14 +77,20 @@ impl Entry {
         .then(|| std::mem::replace(&mut recovery.kind, RecoveryKind::Integrity));
         let newer_kind = (recovery.kind == RecoveryKind::KeyRejected)
             .then(|| std::mem::replace(&mut recovery.kind, RecoveryKind::CloudFailed));
+        let incomplete = recovery.kind == RecoveryKind::Incomplete;
+        if incomplete {
+            recovery.kind = RecoveryKind::Integrity;
+        }
         Self {
             version: 1,
+            origin,
             expires_at_ms,
             recovery,
             selection,
             capture_id,
             engine_failure,
             newer_kind,
+            incomplete,
         }
     }
 
@@ -84,6 +98,9 @@ impl Entry {
         let mut entry = serde_json::from_slice::<Self>(bytes).ok()?;
         if let Some(kind) = entry.engine_failure.take().or(entry.newer_kind.take()) {
             entry.recovery.kind = kind;
+        }
+        if std::mem::take(&mut entry.incomplete) {
+            entry.recovery.kind = RecoveryKind::Incomplete;
         }
         Some(entry)
     }
@@ -125,6 +142,13 @@ impl DiskClip {
         }
     }
 
+    pub(super) fn record_dispatch(&self, clip: &Clip) -> std::io::Result<()> {
+        if clip.path != clip.target && capture_id(clip, self.index.parent().unwrap()).is_none() {
+            return Err(std::io::ErrorKind::NotFound.into());
+        }
+        self.write_deadline(clip, self.expires_at_ms)
+    }
+
     pub(super) fn retire(&self, clip: &Clip) -> std::io::Result<()> {
         // Commit deletion intent before unlinking. A crash or sharing violation
         // must not turn deliberately retired audio into a recovered orphan.
@@ -161,6 +185,7 @@ impl DiskClip {
         }
         let entry = Entry::new(
             expires_at_ms,
+            clip.origin.clone(),
             clip.recovery.clone(),
             clip.retry_selection.clone(),
             capture_id(clip, self.index.parent().unwrap()),
@@ -175,16 +200,20 @@ impl DiskClip {
 }
 
 impl Store {
-    pub(super) fn persist(&self, id: &str) {
-        let Some(clip) = self.clips.iter().find(|c| c.recovery.id == id) else {
+    pub(super) fn persist(&mut self, id: &str) {
+        let Some(clip) = self.clips.iter_mut().find(|c| c.recovery.id == id) else {
             return;
         };
         if let Some(disk) = &clip.disk {
             // Pending writers keep an opaque capture reference until promotion.
-            if (clip.path == clip.target
-                || capture_id(clip, disk.index.parent().unwrap()).is_some())
-                && disk.write(clip).is_err()
+            if clip.path != clip.target && capture_id(clip, disk.index.parent().unwrap()).is_none()
             {
+                return;
+            }
+            let failed = disk.write(clip).is_err();
+            if clip.recovery.kind == RecoveryKind::Incomplete {
+                clip.recovery.unsaved = failed;
+            } else if failed {
                 log::warn!("Could not persist failed recording recovery");
                 if let Some(app) = &self.app {
                     crate::outcome::present(
@@ -219,7 +248,9 @@ impl Store {
                 break;
             }
             if let Some(clip) = self.clips.iter_mut().find(|c| c.recovery.id == id) {
-                clip.recovery.retry_ready = finalized_wav(&clip.path);
+                clip.recovery.retry_ready = finalized_wav(&clip.path)
+                    && (clip.recovery.kind != RecoveryKind::Incomplete
+                        || retryable_audio(&clip.path, clip.recovery.kind));
             }
             self.promote(&id);
         }
@@ -338,6 +369,10 @@ impl Store {
                         let target = path.with_extension("wav");
                         if durable::recover_interrupted_capture(&wav, &target).is_ok() {
                             wav = target;
+                        } else {
+                            // A full disk has no room for the copy: the old
+                            // process's writer is gone, so repair it in place.
+                            let _ = durable::repair_in_place(&wav);
                         }
                     }
                     // A transient open/read failure is not corrupt metadata.
@@ -354,7 +389,9 @@ impl Store {
             // Restored takes belong to no live capture. Idle Cancel must not discard them.
             item.recovery.generation = u64::MAX;
             item.recovery.expires_in_ms = item.expires_at_ms - now;
-            item.recovery.retry_ready = finalized_wav(&wav);
+            item.recovery.retry_ready = finalized_wav(&wav)
+                && (item.recovery.kind != RecoveryKind::Incomplete
+                    || retryable_audio(&wav, item.recovery.kind));
             if let Some(selection) = &item.selection {
                 item.recovery.engine_short = selection.short_name();
             }
@@ -391,9 +428,13 @@ impl Store {
             }
         }
         entries.sort_by_key(|(item, _, _)| item.expires_at_ms);
-        for (item, index, path) in entries {
+        for (mut item, index, path) in entries {
+            item.recovery.delivery_issue =
+                item.recovery.delivery_issue.map(DeliveryIssue::restored);
             let expires = Instant::now() + Duration::from_millis(item.expires_at_ms - now);
             let clip = Clip {
+                origin: item.origin,
+                source: std::sync::Arc::new(Mutex::new(Source::Restored)),
                 _capture_files: None,
                 trace: None,
                 _trace_lease: None,
@@ -408,6 +449,7 @@ impl Store {
                 announced: false,
                 terminal: Default::default(),
                 retry_generation: None,
+                last_failed_retry: None,
                 disk: Some(DiskClip {
                     index,
                     expires_at_ms: item.expires_at_ms,
@@ -444,12 +486,14 @@ fn recover_orphan(path: &Path, id: &str, now: u64) -> Option<Entry> {
         return None;
     }
     Some(Entry {
+        origin: Default::default(),
         version: 1,
         expires_at_ms,
         selection: None,
         capture_id: None,
         engine_failure: None,
         newer_kind: None,
+        incomplete: false,
         recovery: Recovery {
             generation: u64::MAX,
             id: id.into(),
@@ -460,6 +504,10 @@ fn recover_orphan(path: &Path, id: &str, now: u64) -> Option<Entry> {
             expires_in_ms: expires_at_ms - now,
             retry_ready: true,
             retry_failed: false,
+            partial: None,
+            unsaved: false,
+            delivery_issue: None,
+            source_changed: false,
         },
     })
 }
@@ -471,6 +519,18 @@ pub(super) fn initialize(app: &AppHandle) {
     let mut store = STORE.lock().unwrap_or_else(|e| e.into_inner());
     store.app.get_or_insert_with(|| app.clone());
     store.load_disk(&data.join(DIRECTORY), now_ms());
+    for clip in &store.clips {
+        if clip.recovery.kind == RecoveryKind::Incomplete
+            && (clip.recovery.unsaved
+                || !clip.recovery.retry_ready
+                || clip
+                    .recovery
+                    .partial
+                    .is_some_and(|p| p.captured_ms.is_none()))
+        {
+            incomplete::watch(app.clone(), clip.recovery.clone());
+        }
+    }
 }
 
 pub(super) fn expire() {
@@ -491,7 +551,11 @@ pub(crate) struct WaitingAudio {
 
 impl WaitingAudio {
     /// `audio` must be inside the app's own captures; the entry names only a new id.
-    pub(crate) fn index(data: &Path, audio: &Path) -> Option<Self> {
+    pub(crate) fn index(
+        data: &Path,
+        audio: &Path,
+        origin: crate::recording::origin::Origin,
+    ) -> Option<Self> {
         let dir = data.join(DIRECTORY);
         if !audio.starts_with(data.join("captures")) {
             return None;
@@ -512,6 +576,7 @@ impl WaitingAudio {
         };
         let entry = Entry::new(
             disk.expires_at_ms,
+            origin,
             Recovery {
                 generation: u64::MAX,
                 id: id.clone(),
@@ -522,6 +587,10 @@ impl WaitingAudio {
                 expires_in_ms: TTL_MS,
                 retry_ready: true,
                 retry_failed: false,
+                partial: None,
+                unsaved: false,
+                delivery_issue: None,
+                source_changed: false,
             },
             None,
             None,

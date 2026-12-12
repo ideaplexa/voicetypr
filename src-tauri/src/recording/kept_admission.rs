@@ -26,6 +26,7 @@ pub(super) fn admit<R: RecordingRuntime>(
                     }
                 })?
             };
+            super::super::queue::claim_retry(&state, lease.generation, lease.receipt.clone());
             if let Some(context) = context {
                 state.set_recording_app_context(context);
             }

@@ -49,6 +49,10 @@ pub(crate) struct StartRequest<'a> {
 }
 
 impl StartRequests {
+    pub(crate) fn idle_for_update(&self) -> bool {
+        self.0.try_lock().is_ok_and(|request| request.is_none())
+    }
+
     pub(crate) fn claim(
         &self,
         state: &AppState,
@@ -56,7 +60,8 @@ impl StartRequests {
         permit: StartPermit,
     ) -> Option<StartRequest<'_>> {
         let mut requests = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if requests.is_some()
+        if !state.update_handoff.allows_start()
+            || requests.is_some()
             || !permit.is_current_state(state)
             || matches!(
                 state.get_current_state(),
@@ -153,6 +158,9 @@ impl StartRequests {
         }
         let generation = audio::current_recording_generation();
         let phase = state.get_current_state();
+        if !super::queue::latch_cancel(state, generation) {
+            return (generation, true, phase);
+        }
         state.cancel_capture(generation);
         let pending_only =
             pending.is_some() && matches!(phase, RecordingState::Idle | RecordingState::Error);
@@ -171,10 +179,12 @@ impl StartRequests {
     ) -> Result<T, String> {
         let mut requests = self.0.lock().unwrap_or_else(|e| e.into_inner());
         // A take still finishing after the newest was cancelled lands first.
-        if !matches!(
-            state.get_current_state(),
-            RecordingState::Idle | RecordingState::Error
-        ) || crate::recording::queue::older_unfinished(state)
+        if !state.update_handoff.allows_start()
+            || !matches!(
+                state.get_current_state(),
+                RecordingState::Idle | RecordingState::Error
+            )
+            || crate::recording::queue::older_unfinished(state)
         {
             return Err("Dictation is busy".into());
         }
@@ -235,6 +245,18 @@ impl StartRequests {
         Some(work())
     }
 
+    pub(crate) fn with_latest_action<T>(
+        &self,
+        generation: u64,
+        work: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let requests = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if requests.is_some() || audio::recording_generation_is_stale(generation) {
+            return None;
+        }
+        Some(work())
+    }
+
     pub(crate) fn with_current<T>(&self, generation: u64, work: impl FnOnce() -> T) -> Option<T> {
         let _requests = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if audio::recording_generation_is_stale(generation) {
@@ -286,10 +308,11 @@ impl StartRequest<'_> {
         self,
         app: &AppHandle<R>,
     ) -> Result<Option<(u64, CaptureInterrupt)>, crate::outcome::Told> {
-        self.commit(|| {
+        let published = self.commit(|| {
             let state = app.state::<AppState>();
             let source = self.pending.source;
-            if !self.pending.permit.is_current_state(&state)
+            if !state.update_handoff.allows_start()
+                || !self.pending.permit.is_current_state(&state)
                 || ptt_key_released(&state, source)
                 || super::onboarding_try::active()
                 || matches!(
@@ -375,10 +398,12 @@ impl StartRequest<'_> {
                     "Cannot start recording in current state",
                 ));
             }
-            crate::audio::mic_test::stop_all();
             Ok(Some((generation, interrupt)))
-        })
-        .unwrap_or(Ok(None))
+        });
+        if matches!(published, Some(Ok(Some(_)))) {
+            crate::audio::mic_test::stop_all();
+        }
+        published.unwrap_or(Ok(None))
     }
 }
 

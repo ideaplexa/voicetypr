@@ -1,7 +1,5 @@
 use super::pending_start::{ResolvedStop, StopTarget};
-use crate::commands::audio::{
-    queue_stop_during_start, start_recording_with_permit, stop_recording, RecorderState,
-};
+use crate::commands::audio::{queue_stop_during_start, start_recording_with_permit, RecorderState};
 use crate::commands::shortcuts::{
     self, hold_shortcut_transition, pressed_shortcut_should_run, CustomHoldTransition,
     ShortcutAction, ShortcutTrigger,
@@ -35,6 +33,14 @@ fn handle_toggle_mode_from(
         log::info!("Toggle: Ignoring duplicate key press while hotkey is held");
         return;
     }
+    handle_toggle_press(app, app_state, source);
+}
+
+fn handle_toggle_press(
+    app: &tauri::AppHandle,
+    app_state: &AppState,
+    source: Option<crate::recording::start_source::StartSource>,
+) {
     // Claim the press before the First try sees it, so a press the in-window
     // route already took never reaches the try a second time.
     let claim = claim_toggle_window(app_state, PressRoute::Hook);
@@ -75,33 +81,10 @@ fn handle_toggle_mode_from(
     match current_state {
         RecordingState::Idle | RecordingState::Error => spawn_toggle_start(app, source, false),
         RecordingState::Starting | RecordingState::Recording
-            if hotkey_stop_needs_dispatch(
-                current_state,
-                &app_state.pending_stop_requested,
-                generation,
-                || app_state.get_current_state(),
-            ) =>
+            if request_hotkey_stop(app_state, current_state, generation) =>
         {
             log::info!("Toggle: Stopping recording via hotkey");
-            let app_handle = app.clone();
-            tauri::async_runtime::spawn(async move {
-                let recorder_state = app_handle.state::<RecorderState>();
-                let stopped = if is_send(source) {
-                    crate::commands::audio::stop_recording_to_send(
-                        app_handle.clone(),
-                        recorder_state,
-                        None,
-                    )
-                    .await
-                } else {
-                    stop_recording(app_handle.clone(), recorder_state).await
-                };
-                match stopped {
-                    Ok(_) => log::info!("Toggle: Recording stopped successfully"),
-                    // A stop fails only after Stopping, where its take is settled with an outcome.
-                    Err(e) => log::error!("Toggle: Error stopping recording: {}", e),
-                }
-            });
+            spawn_hotkey_stop(app, generation, source);
         }
         RecordingState::Starting => {
             log::info!("Toggle: stop requested while starting; will stop after start completes");
@@ -154,24 +137,26 @@ fn spawn_toggle_start(
     log::info!("Toggle: Starting recording via hotkey");
     let app_handle = app.clone();
     let permit = super::secure_input::StartPermit::capture(app);
-    let deferred = after_mic.then(|| super::deferred_start::defer(app));
+    let route = crate::commands::audio::route::TakeRoute::capture(app);
+    let deferred = super::deferred_start::defer(app);
     tauri::async_runtime::spawn(async move {
-        let handover = match deferred {
-            Some(id) => {
-                let freed = mic_freed(&app_handle);
-                match super::deferred_start::wait_for_mic(&app_handle, id, freed).await {
-                    Some((handover, true)) => Some(handover),
-                    _ => return,
-                }
-            }
-            None => None,
+        let freed = async { !after_mic || mic_freed(&app_handle).await };
+        let Some((handover, true)) =
+            super::deferred_start::wait_for_mic(&app_handle, deferred, freed).await
+        else {
+            return;
         };
         if !permit.is_current(&app_handle) {
             return;
         }
         let recorder_state = app_handle.state::<RecorderState>();
-        let start = start_recording_with_permit(app_handle.clone(), recorder_state, source, permit);
-        match super::deferred_start::start(handover.as_ref(), start).await {
+        let start = start_recording_with_permit(
+            app_handle.clone(),
+            recorder_state,
+            source,
+            (permit, route),
+        );
+        match super::deferred_start::start(Some(&handover), start).await {
             Ok(_) => log::info!("Toggle: Recording started successfully"),
             Err(e) => {
                 log::error!("Toggle: Error starting recording: {}", e);
@@ -284,16 +269,29 @@ fn stop_window_take(
     if generation != target {
         return;
     }
-    if !hotkey_stop_needs_dispatch(state, &app_state.pending_stop_requested, generation, || {
-        app_state.get_current_state()
-    }) {
+    if !request_hotkey_stop(&app_state, state, generation) {
         if state == RecordingState::Starting {
             note_queued_stop(source, generation);
         }
         return;
     }
+    spawn_hotkey_stop(app, generation, source);
+}
+
+fn still_recording(app_state: &AppState, generation: u64) -> bool {
+    app_state.pending_start.current_take(app_state) == (generation, RecordingState::Recording)
+}
+
+fn spawn_hotkey_stop(
+    app: &tauri::AppHandle,
+    generation: u64,
+    source: Option<crate::recording::start_source::StartSource>,
+) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        if !still_recording(&app.state::<AppState>(), generation) {
+            return;
+        }
         let recorder_state = app.state::<RecorderState>();
         let stopped = if is_send(source) {
             crate::commands::audio::stop_recording_to_send(
@@ -312,7 +310,7 @@ fn stop_window_take(
             .await
         };
         if let Err(e) = stopped {
-            log::error!("Toggle: Error stopping recording: {}", e);
+            log::error!("Hotkey: Error stopping recording: {}", e);
         }
     });
 }
@@ -369,6 +367,16 @@ fn claim_toggle_at(
 
 fn claim_toggle_press(toggle_key_held: &AtomicBool) -> bool {
     !toggle_key_held.swap(true, Ordering::SeqCst)
+}
+
+fn request_hotkey_stop(app_state: &AppState, state: RecordingState, generation: u64) -> bool {
+    app_state.note_stop_intent(generation, state);
+    if state == RecordingState::Starting {
+        crate::context_capture::stop(generation);
+    }
+    hotkey_stop_needs_dispatch(state, &app_state.pending_stop_requested, generation, || {
+        app_state.get_current_state()
+    })
 }
 
 fn hotkey_stop_needs_dispatch(
@@ -567,6 +575,10 @@ fn hold_press_admitted(app_state: &AppState, epoch: Option<u64>) -> bool {
 
 /// Stop take `generation` with no post-roll. Yields if a newer take is current.
 pub(crate) fn stop_take_without_post_roll(app: &tauri::AppHandle, generation: u64) {
+    let state = app.state::<AppState>();
+    if state.get_current_state() == RecordingState::Recording {
+        state.note_stop_intent(generation, RecordingState::Recording);
+    }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let recorder_state = app.state::<RecorderState>();
@@ -611,6 +623,33 @@ fn ptt_route(app_state: &AppState, try_in_front: bool, event_state: KeyPhase) ->
     }
 }
 
+fn released_hold_take(app_state: &AppState) -> Option<(u64, RecordingState)> {
+    let owned = {
+        let _holds = app_state
+            .active_custom_hold_bindings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !app_state.ptt_key_held.swap(false, Ordering::SeqCst) {
+            return None;
+        }
+        let take = app_state
+            .hold_take
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if take.is_none() {
+            app_state.hold_epoch.fetch_add(1, Ordering::SeqCst);
+        }
+        take
+    };
+    if app_state.pending_start.cancel_released_hold(app_state) {
+        return None;
+    }
+    let owned = owned?;
+    let current = app_state.pending_start.current_take(app_state);
+    (current.0 == owned).then_some(current)
+}
+
 /// Handle push-to-talk mode recording (hold to record, release to stop)
 fn handle_ptt_mode(
     app: &tauri::AppHandle,
@@ -631,18 +670,27 @@ fn handle_ptt_mode(
         PttRoute::Dropped => return,
         PttRoute::Recorder => {}
     }
-    if app_state.pointer_recording.load(Ordering::SeqCst)
+    if event_state == KeyPhase::Pressed
+        && app_state.pointer_recording.load(Ordering::SeqCst)
         && matches!(
             current_state,
             RecordingState::Starting | RecordingState::Recording
         )
     {
-        handle_toggle_mode(app, app_state, event_state);
+        if !app_state.toggle_key_held.load(Ordering::SeqCst) {
+            handle_toggle_press(app, app_state, None);
+        }
         return;
     }
     match event_state {
         KeyPhase::Pressed => {
             log::info!("PTT: Key pressed");
+            if matches!(
+                current_state,
+                RecordingState::Starting | RecordingState::Recording
+            ) {
+                return;
+            }
             if !hold_press_admitted(app_state, admitted_at) {
                 log::info!("PTT: press ignored, its binding was retired");
                 return;
@@ -661,6 +709,7 @@ fn handle_ptt_mode(
                 log::info!("PTT: Starting recording");
                 let app_handle = app.clone();
                 let permit = super::secure_input::StartPermit::capture(app).for_hold(admitted_at);
+                let route = crate::commands::audio::route::TakeRoute::capture(app);
                 tauri::async_runtime::spawn(async move {
                     if after_mic && !mic_freed(&app_handle).await {
                         return;
@@ -673,7 +722,7 @@ fn handle_ptt_mode(
                         app_handle.clone(),
                         recorder_state,
                         Some(crate::recording::start_source::StartSource::HoldHotkey),
-                        permit,
+                        (permit, route),
                     )
                     .await
                     {
@@ -696,41 +745,15 @@ fn handle_ptt_mode(
         KeyPhase::Released => {
             log::info!("PTT: Key released");
 
-            // Debounce: swap returns previous value, skip if already false (duplicate release)
-            // This prevents race conditions when multiple release events fire rapidly
-            if !app_state.ptt_key_held.swap(false, Ordering::SeqCst) {
-                log::debug!("PTT: Ignoring duplicate key release");
+            let Some((generation, current_state)) = released_hold_take(app_state) else {
                 return;
-            }
-            app_state
-                .hold_take
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take();
-
-            if app_state.pending_start.cancel_released_hold(app_state) {
-                return;
-            }
-            let (generation, current_state) = app_state.pending_start.current_take(app_state);
+            };
             match current_state {
                 RecordingState::Starting | RecordingState::Recording
-                    if hotkey_stop_needs_dispatch(
-                        current_state,
-                        &app_state.pending_stop_requested,
-                        generation,
-                        || app_state.get_current_state(),
-                    ) =>
+                    if request_hotkey_stop(app_state, current_state, generation) =>
                 {
                     log::info!("PTT: Stopping recording");
-                    let app_handle = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let recorder_state = app_handle.state::<RecorderState>();
-                        match stop_recording(app_handle.clone(), recorder_state).await {
-                            Ok(_) => log::info!("PTT: Recording stopped successfully"),
-                            // A stop fails only after Stopping, where its take is settled.
-                            Err(e) => log::error!("PTT: Error stopping recording: {}", e),
-                        }
-                    });
+                    spawn_hotkey_stop(app, generation, None);
                 }
                 RecordingState::Starting => {
                     log::info!("PTT: Key released while Starting; stop queued after start");
@@ -764,6 +787,40 @@ fn should_dispatch_custom_pressed_binding(
             action,
             ShortcutAction::ToggleRecording | ShortcutAction::DictateAndSend
         ) && event_state == KeyPhase::Released)
+}
+
+fn invalidate_unpublished_hold(app_state: &AppState) {
+    let _holds = app_state
+        .active_custom_hold_bindings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if app_state
+        .hold_take
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_none()
+        && app_state.ptt_key_held.swap(false, Ordering::SeqCst)
+    {
+        app_state.hold_epoch.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+fn shortcut_cancel_target(app_state: &AppState) -> Option<crate::recording::take::TakeId> {
+    use crate::recording::take::TakeId;
+    let pending = &app_state.pending_start;
+    let (generation, phase) = pending.current_take(app_state);
+    if matches!(phase, RecordingState::Starting | RecordingState::Recording) {
+        return Some(TakeId::new(generation));
+    }
+    let deferred = pending.deferred().cancel();
+    if still_finishing(phase) {
+        return (!deferred).then_some(TakeId::new(generation));
+    }
+    invalidate_unpublished_hold(app_state);
+    match pending.resolve_stop(&pending.stop_target(app_state)?) {
+        ResolvedStop::Take(generation) => Some(TakeId::new(generation)),
+        ResolvedStop::Cancelled | ResolvedStop::Gone => None,
+    }
 }
 
 /// Dispatch a shortcut action by (id, action, trigger) through the native engine.
@@ -817,11 +874,15 @@ pub(crate) fn dispatch_action(
         }
         ShortcutAction::CancelRecording => {
             if event_state == KeyPhase::Pressed {
+                let Some(take) = shortcut_cancel_target(app_state) else {
+                    return;
+                };
+                if !crate::recording::queue::latch_cancel(app_state, take.generation()) {
+                    return;
+                }
                 let app_handle = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    if let Err(error) =
-                        crate::commands::audio::cancel_recording(app_handle.clone()).await
-                    {
+                    if let Err(error) = take.cancel(app_handle.clone()).await {
                         log::error!("Shortcut cancel_recording failed: {}", error);
                         action_failed(&app_handle, crate::outcome::ActionFailed::Cancel);
                     }
@@ -1135,6 +1196,83 @@ mod tests {
         ] {
             assert!(!super::still_finishing(state));
         }
+    }
+
+    #[test]
+    fn delayed_stop_yields_while_a_replacement_validates_and_after_it_begins() {
+        use crate::recording::{secure_input::StartPermit, start_source::StartSource};
+        let _lifecycle = crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let state = crate::AppState::new();
+        let a = crate::commands::audio::begin_recording_generation();
+        let validating = state
+            .pending_start
+            .claim(
+                &state,
+                StartSource::Pointer,
+                StartPermit::capture_state(&state),
+            )
+            .unwrap();
+        assert!(!super::still_recording(&state, a));
+        assert!(state.pending_start.cancel());
+        drop(validating);
+        let b = crate::commands::audio::begin_recording_generation();
+        state
+            .transition_recording_state(RecordingState::Starting)
+            .unwrap();
+        state
+            .transition_recording_state(RecordingState::Recording)
+            .unwrap();
+        assert!(!super::still_recording(&state, a));
+        assert!(super::still_recording(&state, b));
+    }
+
+    #[test]
+    fn optional_warm_sees_the_stop_after_consume_or_reclaim_before_dispatch() {
+        let state = crate::AppState::new();
+        assert!(!state.stop_intended(0));
+        assert!(!super::request_hotkey_stop(&state, RecordingState::Idle, 6));
+        assert!(!state.stop_intended(6));
+        state
+            .transition_recording_state(RecordingState::Starting)
+            .unwrap();
+        assert!(!super::request_hotkey_stop(
+            &state,
+            RecordingState::Starting,
+            7
+        ));
+        let first = state.pending_stop_requested.lock().unwrap().unwrap();
+        assert!(!super::request_hotkey_stop(
+            &state,
+            RecordingState::Starting,
+            7
+        ));
+        assert_eq!(
+            state.pending_stop_requested.lock().unwrap().take(),
+            Some(first)
+        );
+        assert!(state.stop_intended(7));
+        assert!(!state.stop_intended(8));
+
+        state
+            .transition_recording_state(RecordingState::Recording)
+            .unwrap();
+        assert!(super::request_hotkey_stop(
+            &state,
+            RecordingState::Starting,
+            8
+        ));
+        assert!(state.pending_stop_requested.lock().unwrap().is_none());
+        assert!(state.stop_intended(8));
+        assert!(super::request_hotkey_stop(
+            &state,
+            RecordingState::Recording,
+            9
+        ));
+        state.note_stop_intent(7, RecordingState::Recording);
+        assert!(state.stop_intended(9));
+        assert!(!state.stop_intended(10));
     }
 
     #[test]

@@ -37,6 +37,13 @@ describe("useFirstDictation Esc Esc", () => {
     });
   });
 
+  it("returns the shortcut's native press identity when starting the try", async () => {
+    renderHook(() => useFirstDictation(true, false, vi.fn()));
+    await act(async () => {});
+    await act(async () => handlers.get("onboarding-try-key")?.({ payload: 17 }));
+    expect(mockInvoke).toHaveBeenCalledWith("start_onboarding_try", { press: 17 });
+  });
+
   it("throws the try away on a second Esc and shows no result", async () => {
     const { hook, onResult } = await startTry();
     expect(hook.result.current.listening).toBe(true);

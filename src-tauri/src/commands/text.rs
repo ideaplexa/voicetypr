@@ -11,6 +11,9 @@ use tauri_plugin_store::StoreExt;
 mod legacy;
 #[cfg(not(target_os = "macos"))]
 use legacy::*;
+#[path = "text_retry.rs"]
+mod retry;
+pub(crate) use retry::RetryPaste;
 
 // rdev keyboard simulation (Linux paste only; macOS uses core-graphics, Windows uses Win32 SendInput).
 #[cfg(target_os = "linux")]
@@ -148,7 +151,9 @@ pub(crate) async fn paste_outside_take(
     app: tauri::AppHandle,
     text: String,
 ) -> Result<Inserted, PasteError> {
-    insert_text_with_generation(app, text, None, false, SendRequest::Never).await
+    insert_text_with_generation(app, text, None, false, SendRequest::Never, None, None)
+        .await
+        .result
 }
 
 /// What became of a dictation's text at the insertion itself.
@@ -172,6 +177,14 @@ pub(crate) async fn insert_text_posted(
     posted(paste_outside_take(app, text).await)
 }
 
+pub(crate) type HistoryLease =
+    std::sync::Arc<std::sync::OnceLock<crate::commands::updater::UpdateBlocker>>;
+
+pub(crate) struct Insertion {
+    pub result: Result<Inserted, PasteError>,
+    pub may_have_posted: bool,
+}
+
 /// Paste a take's text. Every `Ok` outcome but `Held` was presented as its
 /// paste card; a held take is the caller's to hold and present.
 pub(crate) async fn insert_dictation_text(
@@ -180,16 +193,44 @@ pub(crate) async fn insert_dictation_text(
     generation: u64,
     polished: bool,
     send_request: SendRequest,
-) -> Result<Inserted, PasteError> {
-    let result =
-        insert_text_with_generation(app.clone(), text, Some(generation), polished, send_request)
-            .await;
-    if result.is_err() {
+    history: Option<HistoryLease>,
+) -> Insertion {
+    let insertion = insert_text_with_generation(
+        app.clone(),
+        text,
+        Some(generation),
+        polished,
+        send_request,
+        None,
+        history,
+    )
+    .await;
+    if insertion.result.is_err() {
         // A permission outcome already owns its 2.5 s timeout. Other errors
         // have no terminal feedback; release the window immediately.
         super::pill_feedback::hide_after_failed_delivery(&app, generation);
     }
-    result
+    insertion
+}
+
+pub(crate) async fn insert_retry_text(
+    app: tauri::AppHandle,
+    text: String,
+    generation: u64,
+    polished: bool,
+    receipt: RetryPaste,
+) -> Result<Inserted, PasteError> {
+    insert_text_with_generation(
+        app,
+        text,
+        Some(generation),
+        polished,
+        SendRequest::Never,
+        Some(receipt),
+        None,
+    )
+    .await
+    .result
 }
 
 async fn insert_text_with_generation(
@@ -198,21 +239,43 @@ async fn insert_text_with_generation(
     generation: Option<u64>,
     polished: bool,
     send_request: SendRequest,
-) -> Result<Inserted, PasteError> {
+    retry: Option<RetryPaste>,
+    history: Option<HistoryLease>,
+) -> Insertion {
     // Check if already inserting text
     if IS_INSERTING.swap(true, Ordering::SeqCst) {
         log::warn!("Text insertion already in progress, skipping duplicate request");
-        return Err(PasteError::Busy);
+        return Insertion {
+            result: Err(PasteError::Busy),
+            may_have_posted: false,
+        };
     }
 
     // Ensure we reset the flag on exit
-    let _guard = InsertionGuard;
+    let guard = std::sync::Arc::new(InsertionGuard {
+        history,
+        posted: AtomicBool::new(false),
+    });
     let state_app = app.clone();
-    insert_unguarded(app, text, generation, polished, send_request)
-        .await
-        .map_err(|error| {
-            log::error!("Failed to insert text: {error}");
-            let discarded = generation.is_some_and(|generation| {
+    let result = insert_guarded(
+        app,
+        text,
+        generation,
+        polished,
+        send_request,
+        retry.clone(),
+        guard.clone(),
+    )
+    .await;
+    let may_have_posted = guard.posted.load(Ordering::Acquire)
+        || retry.as_ref().is_some_and(RetryPaste::may_have_posted);
+    let result = result.map_err(|error| {
+        log::error!("Failed to insert text: {error}");
+        if may_have_posted {
+            return PasteError::Failed;
+        }
+        let discarded = retry.as_ref().is_some_and(RetryPaste::cancelled)
+            || generation.is_some_and(|generation| {
                 crate::commands::audio::delivery_aborted(
                     state_app
                         .state::<crate::AppState>()
@@ -220,21 +283,38 @@ async fn insert_text_with_generation(
                     generation,
                 )
             });
-            if discarded {
-                PasteError::Discarded
-            } else {
-                PasteError::Failed
-            }
-        })
+        if discarded {
+            PasteError::Discarded
+        } else {
+            PasteError::Failed
+        }
+    });
+    Insertion {
+        result,
+        may_have_posted,
+    }
 }
 
-async fn insert_unguarded(
+async fn insert_guarded(
     app: tauri::AppHandle,
     text: String,
     generation: Option<u64>,
     polished: bool,
     send_request: SendRequest,
+    retry: Option<RetryPaste>,
+    guard: std::sync::Arc<InsertionGuard>,
 ) -> Result<Inserted, String> {
+    let delivery = app
+        .state::<crate::AppState>()
+        .update_handoff
+        .admit_clipboard()?;
+    let retry_window = if retry.is_some() {
+        tokio::task::spawn_blocking(crate::insertion::voice_keys::frontmost)
+            .await
+            .map_err(|_| "Retry window unavailable".to_string())?
+    } else {
+        None
+    };
     // Check accessibility permission
     #[cfg(target_os = "macos")]
     let has_accessibility_permission = {
@@ -260,19 +340,35 @@ async fn insert_unguarded(
     let outcome_app = app.clone();
     let outcome_app_for_commit = app.clone();
     let outcome = tokio::task::spawn_blocking(move || {
+        let delivery = std::cell::Cell::new(Some(delivery));
+        let mark_posted = || {
+            if let Some(history) = &guard.history {
+                if let Some(lease) = delivery.take() {
+                    let _ = history.set(lease);
+                }
+            }
+            guard.posted.store(true, Ordering::Release);
+        };
         // Apply trailing sentence space only at the insertion boundary,
         // so stored transcription history remains clean.
         let insertable_text = ensure_trailing_sentence_space(&text);
         // Always use clipboard method for reliability and to prevent duplicate insertion
         // This function handles both copying to clipboard and pasting at cursor
         let commit = |boundary: &dyn Fn() -> Commit| {
+            let same_window = || {
+                retry_window.is_some() && retry_window == crate::insertion::voice_keys::frontmost()
+            };
+            let target = retry.as_ref().map(|receipt| retry::Target {
+                receipt,
+                same_window: &same_window,
+            });
             insert_via_clipboard(
                 insertable_text,
                 has_accessibility_permission,
                 Some(app),
                 keep_transcription_in_clipboard,
                 generation,
-                send_request,
+                (send_request, target, &mark_posted),
                 boundary,
             )
         };
@@ -332,7 +428,9 @@ pub(crate) async fn copy_dictation_text_to_clipboard(
     text: String,
     generation: u64,
 ) -> Result<(), String> {
+    let delivery = app.state::<crate::AppState>().update_handoff.admit_work()?;
     tokio::task::spawn_blocking(move || {
+        let _delivery = delivery;
         #[cfg(not(target_os = "macos"))]
         let mut guard = CLIPBOARD_GUARD.lock().unwrap_or_else(|e| e.into_inner());
         let state = app.state::<crate::AppState>();
@@ -362,11 +460,69 @@ pub(crate) async fn copy_dictation_text_to_clipboard(
 /// Minimal clipboard seam so insertion sequencing is unit-testable.
 trait ClipboardOps {
     #[cfg(any(not(target_os = "macos"), test))]
+    fn sequence(&self) -> Option<u32> {
+        None
+    }
+    #[cfg(any(not(target_os = "macos"), test))]
+    fn replace_if_unchanged(
+        &mut self,
+        expected: Option<u32>,
+        text: Option<&str>,
+    ) -> Result<(), String> {
+        if self.sequence() != expected {
+            return Err("Clipboard changed before write".into());
+        }
+        match text {
+            Some(text) => self.set_text(text),
+            None => self.clear(),
+        }
+    }
+    #[cfg(any(not(target_os = "macos"), test))]
+    fn clear(&mut self) -> Result<(), String>;
+    #[cfg(any(not(target_os = "macos"), test))]
     fn get_text(&mut self) -> Result<String, String>;
     fn set_text(&mut self, text: &str) -> Result<(), String>;
 }
 
 impl ClipboardOps for Clipboard {
+    #[cfg(target_os = "windows")]
+    fn replace_if_unchanged(
+        &mut self,
+        expected: Option<u32>,
+        text: Option<&str>,
+    ) -> Result<(), String> {
+        let check = || {
+            if expected.is_some_and(|id| id != 0 && legacy::sequence() == id) {
+                Ok(())
+            } else {
+                Err("Clipboard changed before write".to_string())
+            }
+        };
+        match text {
+            Some(text) => {
+                let writer = self.set();
+                check()?;
+                writer.text(text)
+            }
+            None => {
+                let clear = self.clear_with();
+                check()?;
+                clear.default()
+            }
+        }
+        .map_err(|_| "Clipboard write failed".into())
+    }
+
+    #[cfg(any(not(target_os = "macos"), test))]
+    fn clear(&mut self) -> Result<(), String> {
+        Clipboard::clear(self).map_err(|e| e.to_string())
+    }
+
+    #[cfg(target_os = "windows")]
+    fn sequence(&self) -> Option<u32> {
+        Some(legacy::sequence())
+    }
+
     #[cfg(any(not(target_os = "macos"), test))]
     fn get_text(&mut self) -> Result<String, String> {
         Clipboard::get_text(self).map_err(|e| e.to_string())
@@ -498,6 +654,8 @@ fn run_clipboard_insertion(
     text: &str,
     current: &dyn Fn() -> Result<(), String>,
 ) -> Result<PasteOutcome, String> {
+    let before = clipboard.sequence();
+    let original = clipboard.get_text().ok();
     run_committed_insertion(
         clipboard,
         &mut || Ok(paste()),
@@ -505,7 +663,12 @@ fn run_clipboard_insertion(
         text,
         current,
         &|| Commit::Paste,
-        None,
+        ClipboardWrite {
+            before,
+            original: original.as_deref(),
+            sequence: &std::cell::Cell::new(None),
+            may_have_posted: &std::cell::Cell::new(false),
+        },
     )
     .map(|delivered| delivered.unwrap_or(PasteOutcome::LeftInClipboard))
 }
@@ -525,6 +688,38 @@ fn commit_at_boundary(
     }
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
+struct ClipboardWrite<'a> {
+    before: Option<u32>,
+    original: Option<&'a str>,
+    sequence: &'a std::cell::Cell<Option<u32>>,
+    may_have_posted: &'a std::cell::Cell<bool>,
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn restore_if_owned(
+    clipboard: &mut dyn ClipboardOps,
+    text: &str,
+    sequence: Option<u32>,
+    original: Option<&str>,
+) -> bool {
+    for _ in 0..2 {
+        if sequence == Some(0) || clipboard.sequence() != sequence {
+            return false;
+        }
+        let Ok(now) = clipboard.get_text() else {
+            continue;
+        };
+        if now != text || clipboard.sequence() != sequence {
+            return false;
+        }
+        if clipboard.replace_if_unchanged(sequence, original).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
 /// Set the clipboard to `text`, let it settle, commit at the paste boundary,
 /// then paste. A take held there, or by the paste's own last check before the
 /// key, posts nothing and gets `original` back on the clipboard while it
@@ -537,34 +732,48 @@ fn run_committed_insertion(
     text: &str,
     current: &dyn Fn() -> Result<(), String>,
     commit: &dyn Fn() -> Commit,
-    original: Option<&str>,
+    write: ClipboardWrite<'_>,
 ) -> Result<Result<PasteOutcome, HeldReason>, String> {
-    write_clipboard_if_current(clipboard, text, current)?;
+    current()?;
+    clipboard.replace_if_unchanged(write.before, Some(text))?;
+    write.sequence.set(clipboard.sequence());
 
     log::info!("Set clipboard content ({} chars)", text.chars().count());
 
     sleep(CLIPBOARD_SETTLE_DELAY);
 
-    if let Ok(clipboard_check) = clipboard.get_text() {
-        log::info!(
-            "Clipboard content verified ({} chars)",
-            clipboard_check.chars().count()
-        );
-    }
-
-    let held = match commit_at_boundary(current, commit)? {
-        Some(reason) => reason,
-        None => match paste() {
-            Ok(outcome) => return Ok(Ok(outcome)),
-            Err(reason) => reason,
-        },
-    };
-    if let Some(original) = original {
-        if clipboard.get_text().is_ok_and(|now| now == text) {
-            let _ = clipboard.set_text(original);
+    let result = (|| {
+        if !clipboard.get_text().is_ok_and(|now| now == text)
+            || write.sequence.get() == Some(0)
+            || clipboard.sequence() != write.sequence.get()
+        {
+            return Err("Clipboard changed before paste".into());
         }
+        let held = commit_at_boundary(current, commit)?;
+        let result = held.map_or_else(paste, Err);
+        if matches!(
+            result,
+            Ok(PasteOutcome::LeftInClipboard | PasteOutcome::NoPermission)
+        ) {
+            if write.may_have_posted.get() {
+                return Err("Paste delivery uncertain".into());
+            }
+            current()?;
+        }
+        Ok(result)
+    })();
+    if !matches!(result, Ok(Ok(_))) && !write.may_have_posted.get() {
+        restore_if_owned(clipboard, text, write.sequence.get(), write.original);
     }
-    Ok(Err(held))
+    result
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn drain_clipboard_for_exit(started: std::time::Instant) {
+    let deadline = started + CLIPBOARD_RESTORE_DELAY + Duration::from_millis(250);
+    if !crate::commands::updater::UpdateBlocker::drain_clipboard_until(deadline) {
+        log::warn!("Clipboard work did not finish within the quit budget");
+    }
 }
 
 /// Block until the clipboard restore of the last paste has run, for a process
@@ -582,7 +791,15 @@ pub(crate) fn paste_without_app(
     text: String,
     commit: &dyn Fn() -> Commit,
 ) -> Result<Result<PasteOutcome, HeldReason>, String> {
-    insert_via_clipboard(text, true, None, false, None, SendRequest::Never, commit)
+    insert_via_clipboard(
+        text,
+        true,
+        None,
+        false,
+        None,
+        (SendRequest::Never, None, &|| {}),
+        commit,
+    )
 }
 
 fn insert_via_clipboard(
@@ -591,11 +808,17 @@ fn insert_via_clipboard(
     app_handle: Option<tauri::AppHandle>,
     keep_transcription_in_clipboard: bool,
     dictation_generation: Option<u64>,
-    send_request: SendRequest,
+    (send_request, retry, mark_posted): (SendRequest, Option<retry::Target<'_>>, &dyn Fn()),
     commit: &dyn Fn() -> Commit,
 ) -> Result<Result<PasteOutcome, HeldReason>, String> {
     let check_app = app_handle.clone();
     let current = || {
+        if retry
+            .as_ref()
+            .is_some_and(|target| target.receipt.cancelled())
+        {
+            return Err("Dictation discarded".to_string());
+        }
         if let (Some(app), Some(generation)) = (&check_app, dictation_generation) {
             if crate::commands::audio::delivery_aborted(
                 app.state::<crate::AppState>()
@@ -616,13 +839,11 @@ fn insert_via_clipboard(
     } else {
         text
     };
-    // This function handles both copying text to clipboard AND pasting it at cursor
-    // Initialize clipboard
-    #[cfg(not(target_os = "macos"))]
-    let clipboard =
-        Clipboard::new().map_err(|e| format!("Failed to initialize clipboard: {}", e))?;
-
     // Set when the last check right before the paste key holds the take.
+    #[cfg(not(target_os = "macos"))]
+    let owner = std::cell::Cell::new(None);
+    #[cfg(not(target_os = "macos"))]
+    let may_have_posted = std::cell::Cell::new(false);
     let held_at_key = std::cell::Cell::new(None);
     let post = || {
         // A registered hotkey never authorizes injection into a protected field.
@@ -642,7 +863,19 @@ fn insert_via_clipboard(
                     Err("Held at the paste".to_string())
                 }
                 Commit::Cancelled | Commit::Rejudge => Err("Dictation discarded".to_string()),
-                Commit::Paste => Ok(()),
+                Commit::Paste => {
+                    #[cfg(target_os = "windows")]
+                    {
+                        current()?;
+                        if !owner
+                            .get()
+                            .is_some_and(|id| id != 0 && id == legacy::sequence())
+                        {
+                            return Err("Clipboard changed before paste".to_string());
+                        }
+                    }
+                    Ok(())
+                }
             }
         };
         // Check if we have accessibility permissions before attempting to paste
@@ -653,15 +886,28 @@ fn insert_via_clipboard(
             return PasteOutcome::NoPermission;
         }
 
+        use crate::insertion::menu_tracking::PasteBlock;
+        let probes = std::cell::Cell::new(0u8);
+        let blocked = std::cell::Cell::new(None::<PasteBlock>);
         crate::insertion::menu_tracking::dispatch_if_ready(
             || {
-                !keytrigger::backend::secure_input_enabled()
-                    && crate::insertion::menu_tracking::paste_ready(app_handle.as_ref())
+                probes.set(probes.get().saturating_add(1));
+                let block = if keytrigger::backend::secure_input_enabled() {
+                    Some(PasteBlock::SecureInput)
+                } else {
+                    crate::insertion::menu_tracking::paste_block(app_handle.as_ref())
+                };
+                blocked.set(block);
+                block.is_none()
             },
             || match try_paste_with_rdev(&paste_current) {
-                Ok(_) => {
-                    log::info!("Paste shortcut posted");
-                    PasteOutcome::Pasted
+                Ok(outcome) => {
+                    #[cfg(not(target_os = "macos"))]
+                    may_have_posted.set(true);
+                    if cfg!(target_os = "windows") {
+                        mark_posted();
+                    }
+                    outcome
                 }
                 Err(e) => {
                     log::warn!("rdev paste failed: {}, trying AppleScript fallback", e);
@@ -699,7 +945,15 @@ fn insert_via_clipboard(
             },
         )
         .unwrap_or_else(|| {
-            log::info!("Paste deferred: native menu or focus unavailable; text kept on clipboard");
+            log::info!(
+                "Paste deferred: reason={} probe={} text kept on clipboard",
+                blocked.get().map_or("unknown", PasteBlock::as_str),
+                if probes.get() > 1 {
+                    "after_post"
+                } else {
+                    "before_post"
+                }
+            );
             PasteOutcome::LeftInClipboard
         })
     };
@@ -726,39 +980,57 @@ fn insert_via_clipboard(
         _ => false,
     };
 
-    #[cfg(target_os = "macos")]
-    let outcome = {
-        current()?;
-        let transaction =
-            crate::writing::clipboard_transaction::begin(&text, keep_transcription_in_clipboard)?;
-        thread::sleep(CLIPBOARD_SETTLE_DELAY);
-        let result = commit_at_boundary(&current, commit).and_then(|held| match held {
-            Some(reason) => Ok(Err(reason)),
-            None => match paste() {
-                Ok(outcome) => current().map(|()| Ok(outcome)),
-                Err(reason) => Ok(Err(reason)),
-            },
-        });
-        match result {
-            // Nothing was pasted: the user's clipboard comes back now.
-            Ok(Err(_)) => crate::writing::clipboard_transaction::abandon(transaction),
-            _ => crate::writing::clipboard_transaction::finish(
-                transaction,
-                matches!(result, Ok(Ok(PasteOutcome::Pasted))),
-            ),
+    let outcome = if let Some(target) = &retry {
+        target.receipt.insert(
+            &text,
+            app_handle.as_ref().filter(|_| has_accessibility_permission),
+            target.same_window,
+            keep_transcription_in_clipboard,
+            &current,
+            commit,
+        )?
+    } else {
+        #[cfg(target_os = "macos")]
+        {
+            current()?;
+            let transaction = crate::writing::clipboard_transaction::begin(
+                &text,
+                keep_transcription_in_clipboard,
+            )?;
+            thread::sleep(CLIPBOARD_SETTLE_DELAY);
+            let result = commit_at_boundary(&current, commit).and_then(|held| match held {
+                Some(reason) => Ok(Err(reason)),
+                None => match paste() {
+                    Ok(outcome) => current().map(|()| Ok(outcome)),
+                    Err(reason) => Ok(Err(reason)),
+                },
+            });
+            match result {
+                // Nothing was pasted: the user's clipboard comes back now.
+                Ok(Err(_)) => crate::writing::clipboard_transaction::abandon(transaction),
+                _ => crate::writing::clipboard_transaction::finish(
+                    transaction,
+                    matches!(result, Ok(Ok(PasteOutcome::Pasted))),
+                ),
+            }
+            result?
         }
-        result?
-    };
 
-    #[cfg(not(target_os = "macos"))]
-    let outcome = legacy::insert(
-        clipboard,
-        &mut paste,
-        text,
-        keep_transcription_in_clipboard,
-        current,
-        commit,
-    )?;
+        #[cfg(not(target_os = "macos"))]
+        {
+            let clipboard =
+                Clipboard::new().map_err(|e| format!("Failed to initialize clipboard: {}", e))?;
+            legacy::insert(
+                clipboard,
+                &mut paste,
+                text,
+                keep_transcription_in_clipboard,
+                current,
+                commit,
+                (&owner, &may_have_posted),
+            )?
+        }
+    };
     let outcome = match outcome {
         Ok(outcome) => outcome,
         Err(reason) => return Ok(Err(reason)),
@@ -932,7 +1204,10 @@ fn try_paste_with_applescript(current: &dyn Fn() -> Result<(), String>) -> Resul
 }
 
 // Guard to ensure IS_INSERTING is reset even if the function returns early
-struct InsertionGuard;
+struct InsertionGuard {
+    posted: AtomicBool,
+    history: Option<HistoryLease>,
+}
 
 impl Drop for InsertionGuard {
     fn drop(&mut self) {
@@ -957,7 +1232,7 @@ fn send_key_event(event_type: &EventType) -> Result<(), SimulateError> {
 }
 
 // rdev implementation for more reliable paste
-fn try_paste_with_rdev(current: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
+fn try_paste_with_rdev(current: &dyn Fn() -> Result<(), String>) -> Result<PasteOutcome, String> {
     let paste_start = std::time::Instant::now();
     log::info!("=== PASTE CHAIN START ===");
     log::debug!("Platform: {}", std::env::consts::OS);
@@ -975,17 +1250,19 @@ fn try_paste_with_rdev(current: &dyn Fn() -> Result<(), String>) -> Result<(), S
     let result = {
         #[cfg(target_os = "macos")]
         {
-            paste_mac(current)
+            paste_mac(current, None).map(|()| PasteOutcome::Pasted)
         }
 
         #[cfg(target_os = "windows")]
         {
-            paste_windows(current)
+            paste_windows(current, None)
         }
 
         #[cfg(target_os = "linux")]
         {
-            paste_linux(current).map_err(|e| format!("Failed to paste on Linux: {:?}", e))
+            paste_linux(current)
+                .map(|()| PasteOutcome::Pasted)
+                .map_err(|e| format!("Failed to paste on Linux: {:?}", e))
         }
 
         #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
@@ -996,12 +1273,13 @@ fn try_paste_with_rdev(current: &dyn Fn() -> Result<(), String>) -> Result<(), S
 
     let paste_duration = paste_start.elapsed();
     match &result {
-        Ok(_) => {
+        Ok(PasteOutcome::Pasted) => {
             log::info!(
                 "=== PASTE SHORTCUT SENT in {}ms ===",
                 paste_duration.as_millis()
             );
         }
+        Ok(_) => log::warn!("Paste shortcut only partially posted"),
         Err(e) => {
             log::warn!(
                 "=== PASTE FAILED in {}ms: {} ===",
@@ -1015,7 +1293,10 @@ fn try_paste_with_rdev(current: &dyn Fn() -> Result<(), String>) -> Result<(), S
 }
 
 #[cfg(target_os = "macos")]
-fn paste_mac(current: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
+fn paste_mac(
+    current: &dyn Fn() -> Result<(), String>,
+    receipt: Option<&RetryPaste>,
+) -> Result<(), String> {
     use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation};
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
@@ -1038,14 +1319,17 @@ fn paste_mac(current: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
     let key_down = CGEvent::new_keyboard_event(source.clone(), VK_V, true)
         .map_err(|_| "Failed to create Cmd+V key-down event".to_string())?;
     key_down.set_flags(cmd);
-    current()?;
-    key_down.post(CGEventTapLocation::HID);
-
-    thread::sleep(Duration::from_millis(15));
-
     let key_up = CGEvent::new_keyboard_event(source, VK_V, false)
         .map_err(|_| "Failed to create Cmd+V key-up event".to_string())?;
     key_up.set_flags(cmd);
+    current()?;
+    key_down.post(CGEventTapLocation::HID);
+    if let Some(receipt) = receipt {
+        receipt.posted();
+    }
+
+    thread::sleep(Duration::from_millis(15));
+
     key_up.post(CGEventTapLocation::HID);
 
     log::debug!("macOS paste simulation completed (core-graphics)");
@@ -1053,7 +1337,10 @@ fn paste_mac(current: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
-fn paste_windows(current: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
+fn paste_windows(
+    current: &dyn Fn() -> Result<(), String>,
+    receipt: Option<&RetryPaste>,
+) -> Result<PasteOutcome, String> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
         VIRTUAL_KEY, VK_CONTROL, VK_V,
@@ -1098,22 +1385,40 @@ fn paste_windows(current: &dyn Fn() -> Result<(), String>) -> Result<(), String>
 
     // SAFETY: `inputs` is a valid, correctly-sized slice of INPUT for the call.
     current()?;
-    let sent = unsafe { SendInput(&inputs, cb) } as usize;
+    let mut sent = unsafe { SendInput(&inputs, cb) } as usize;
     if sent == inputs.len() {
         log::debug!("Windows paste injected {} events", sent);
-        return Ok(());
+        return Ok(PasteOutcome::Pasted);
     }
 
     // SendInput reports the count actually inserted; 0 means fully blocked (e.g. another
     // thread's BlockInput / UIPI) so nothing happened and a retry is safe. A partial
     // inject (1..=3) is NOT retried, to avoid a double paste.
     if sent == 0 {
+        if let Some(receipt) = receipt {
+            receipt.rearm()?;
+        }
         log::warn!("Windows paste blocked (0 events); retrying once");
         thread::sleep(Duration::from_millis(50));
         current()?;
-        let retry = unsafe { SendInput(&inputs, cb) } as usize;
-        if retry == inputs.len() {
-            return Ok(());
+        sent = unsafe { SendInput(&inputs, cb) } as usize;
+        if sent == inputs.len() {
+            return Ok(PasteOutcome::Pasted);
+        }
+    }
+    if sent > 0 {
+        let releases = if sent == 2 {
+            &inputs[2..]
+        } else {
+            &inputs[3..]
+        };
+        unsafe { SendInput(releases, cb) };
+    }
+    if sent >= 2 {
+        if let Some(receipt) = receipt {
+            receipt.posted();
+        } else {
+            return Ok(PasteOutcome::LeftInClipboard);
         }
     }
 
@@ -1160,6 +1465,7 @@ mod clipboard_insertion {
         current: String,
         history: Vec<String>,
         events: Rc<RefCell<Vec<String>>>,
+        sequence: Rc<std::cell::Cell<u32>>,
     }
 
     impl MockClipboard {
@@ -1168,11 +1474,20 @@ mod clipboard_insertion {
                 current: current.to_string(),
                 history: Vec::new(),
                 events,
+                sequence: Rc::new(std::cell::Cell::new(1)),
             }
         }
     }
 
     impl ClipboardOps for MockClipboard {
+        fn clear(&mut self) -> Result<(), String> {
+            self.set_text("")
+        }
+
+        fn sequence(&self) -> Option<u32> {
+            Some(self.sequence.get())
+        }
+
         fn get_text(&mut self) -> Result<String, String> {
             self.events.borrow_mut().push("get".to_string());
             Ok(self.current.clone())
@@ -1180,6 +1495,7 @@ mod clipboard_insertion {
 
         fn set_text(&mut self, text: &str) -> Result<(), String> {
             self.events.borrow_mut().push(format!("set:{text}"));
+            self.sequence.set(self.sequence.get() + 1);
             self.current = text.to_string();
             self.history.push(self.current.clone());
             Ok(())
@@ -1268,8 +1584,69 @@ mod clipboard_insertion {
             &current
         )
         .is_err());
+        assert_eq!(clipboard.history, ["transcription", "previous"]);
+        assert_eq!(clipboard.current, "previous");
+    }
+    #[test]
+    fn a_new_copy_even_of_the_same_text_during_settle_prevents_dispatch_and_restore() {
+        let mut clipboard = MockClipboard::new("previous", Rc::default());
+        let sequence = clipboard.sequence.clone();
+        let result = run_committed_insertion(
+            &mut clipboard,
+            &mut || panic!("another writer owns the clipboard"),
+            &mut |_| sequence.set(sequence.get() + 1),
+            "transcription",
+            &|| Ok(()),
+            &|| Commit::Paste,
+            ClipboardWrite {
+                before: Some(1),
+                original: Some("previous"),
+                sequence: &std::cell::Cell::new(None),
+                may_have_posted: &std::cell::Cell::new(false),
+            },
+        );
+        assert!(result.is_err());
         assert_eq!(clipboard.history, ["transcription"]);
     }
+
+    #[test]
+    fn cancellation_after_a_post_and_failed_menu_probe_never_restores_immediately() {
+        let mut clipboard = MockClipboard::new("previous", Rc::default());
+        let posted = std::cell::Cell::new(false);
+        let mut probes = [true, false].into_iter();
+        let result = run_committed_insertion(
+            &mut clipboard,
+            &mut || {
+                Ok(crate::insertion::menu_tracking::dispatch_if_ready(
+                    || probes.next().unwrap(),
+                    || {
+                        posted.set(true);
+                        PasteOutcome::Pasted
+                    },
+                )
+                .unwrap_or(PasteOutcome::LeftInClipboard))
+            },
+            &mut |_| {},
+            "transcription",
+            &|| {
+                if posted.get() {
+                    Err("discarded".into())
+                } else {
+                    Ok(())
+                }
+            },
+            &|| Commit::Paste,
+            ClipboardWrite {
+                before: Some(1),
+                original: Some("previous"),
+                sequence: &std::cell::Cell::new(None),
+                may_have_posted: &posted,
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(clipboard.history, ["transcription"]);
+    }
+
     #[test]
     fn a_window_change_during_the_settle_holds_the_take_and_gives_the_clipboard_back() {
         let events = Rc::new(RefCell::new(Vec::new()));
@@ -1291,7 +1668,12 @@ mod clipboard_insertion {
             "transcription",
             &|| Ok(()),
             &commit,
-            Some("previous"),
+            ClipboardWrite {
+                before: Some(1),
+                original: Some("previous"),
+                sequence: &std::cell::Cell::new(None),
+                may_have_posted: &std::cell::Cell::new(false),
+            },
         );
         assert_eq!(delivered, Ok(Err(HeldReason::NotInFront)));
         assert_eq!(clipboard.current, "previous");
@@ -1310,7 +1692,12 @@ mod clipboard_insertion {
             "transcription",
             &|| Ok(()),
             &|| Commit::Paste,
-            Some("previous"),
+            ClipboardWrite {
+                before: Some(1),
+                original: Some("previous"),
+                sequence: &std::cell::Cell::new(None),
+                may_have_posted: &std::cell::Cell::new(false),
+            },
         );
         assert_eq!(delivered, Ok(Err(HeldReason::WindowClosed)));
         assert_eq!(clipboard.current, "previous");
@@ -1339,10 +1726,16 @@ mod clipboard_insertion {
             "transcription",
             &|| Ok(()),
             &commit,
-            Some("previous"),
+            ClipboardWrite {
+                before: Some(1),
+                original: Some("previous"),
+                sequence: &std::cell::Cell::new(None),
+                may_have_posted: &std::cell::Cell::new(false),
+            },
         )
         .is_err());
         assert!(!committed.get(), "the paste committed before the settle");
+        assert_eq!(clipboard.current, "previous");
     }
 
     // --- run_clipboard_insertion tests (set -> settle -> paste; no restore here) ---

@@ -83,6 +83,9 @@ pub enum Refusal {
     },
     CloudKeyRejected,
     SonioxStorageFull,
+    /// Too little free space to keep a take; see
+    /// [`crate::recording::storage::start_refusal`].
+    DiskFull,
     AccessibilityOff,
     /// The last take is still transcribing and the pill is off, so nothing on
     /// screen says so. Presented from [`Ignored::StillFinishing`] in that mode.
@@ -148,10 +151,17 @@ pub enum Delivered {
         polished: bool,
     },
     /// The clipboard copy itself failed; \`in_history\` once History has the text.
-    CopyFailed { in_history: bool },
+    CopyFailed {
+        in_history: bool,
+    },
     /// The text was not pasted for a reason other than Accessibility;
     /// `in_history` once History has the text.
-    PasteFailed { in_history: bool },
+    PasteFailed {
+        in_history: bool,
+    },
+    PasteUncertain {
+        in_history: bool,
+    },
 }
 
 /// Why a take's text waits on a Paste here card instead of being pasted.

@@ -101,8 +101,8 @@ describe('P5 quick settings',()=>{
   it.each(['toggle','push_to_talk'])('the next island click stops a pointer take in %s mode',async recording_mode=>{
     const h=pillHarness({recording_mode});cleanup=()=>h.destroy();await h.settle(0);
     h.emit('pill-pointer',{inside:true});await h.settle(120);fireEvent.click(h.get('.pill-rest-dot'));await h.settle(0);
-    h.emit('recording-started');await h.settle(500);fireEvent.click(h.get('.listening-row'));await h.settle(0);
-    expect(h.invoke).toHaveBeenCalledWith('stop_recording');
+    h.emit('recording-state-changed',{state:'recording',generation:7});h.emit('recording-started');await h.settle(500);fireEvent.click(h.get('.listening-row'));await h.settle(0);
+    expect(h.invoke).toHaveBeenCalledWith('stop_recording',{generation:7});
     expect(h.invoke.mock.calls.filter(([cmd])=>cmd==='toggle_recording')).toHaveLength(1);
     expect(h.invoke.mock.calls.some(([cmd])=>cmd==='start_recording')).toBe(false);
   });

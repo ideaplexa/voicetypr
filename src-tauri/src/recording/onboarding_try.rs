@@ -5,8 +5,10 @@
 //! `license::access::try_allowance`. A try belongs to the armed First try
 //! step: disarming, reloading, hiding or leaving the window ends it, and its
 //! text is returned only if it still belongs when the engine answers.
-use crate::audio::recorder::{AudioRecorder, RecordingReadiness};
+use crate::audio::recorder::{AudioRecorder, CaptureInterrupt, RecordingReadiness};
+use crate::commands::audio::route::{DesktopFile, TakeRoute};
 use crate::license::access::{self, TRY_WINDOW};
+use crate::transcription::request::CancellationToken;
 use crate::{AppState, RecordingState};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -24,6 +26,9 @@ const GONE: &str = "That try ended. Try again.";
 const DIRECTORY: &str = "onboarding-try";
 
 static SLOT: Mutex<Option<Session>> = Mutex::new(None);
+static SUBMISSION: Mutex<Option<(u64, u64, CancellationToken)>> = Mutex::new(None);
+static SHORTCUT: Mutex<Option<(u32, TakeRoute)>> = Mutex::new(None);
+static NEXT_PRESS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 /// The First try step is on screen, so the user's shortcut talks to it.
 static ARMED: AtomicBool = AtomicBool::new(false);
 /// Whether the setup window is in front, kept from window events so the
@@ -41,6 +46,8 @@ enum CaptureState {
 type Capture = Arc<Mutex<CaptureState>>;
 
 struct Session {
+    cancellation: CancellationToken,
+    destination: Option<TakeRoute>,
     id: u64,
     epoch: u64,
     /// The try was counted, so its text may exist.
@@ -48,11 +55,17 @@ struct Session {
     /// The engine is transcribing it; no other try starts meanwhile.
     decoding: bool,
     capture: Capture,
+    interrupt: CaptureInterrupt,
     path: PathBuf,
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
+        self.cancellation.cancel();
+        SUBMISSION
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take_if(|(id, _, _)| *id == self.id);
         end_capture(&self.capture).ok();
         let _ = std::fs::remove_file(&self.path);
     }
@@ -102,12 +115,21 @@ fn current(session: &Session, id: u64) -> bool {
 }
 
 /// Claims a counted, current try for decoding; it stays in the slot.
-fn claim_for_decoding(slot: &mut Option<Session>, id: u64) -> Option<(Capture, PathBuf, u64)> {
+fn claim_for_decoding(
+    slot: &mut Option<Session>,
+    id: u64,
+) -> Option<(Capture, PathBuf, u64, TakeRoute, CancellationToken)> {
     let session = slot
         .as_mut()
         .filter(|session| current(session, id) && session.charged && !session.decoding)?;
     session.decoding = true;
-    Some((session.capture.clone(), session.path.clone(), session.epoch))
+    Some((
+        session.capture.clone(),
+        session.path.clone(),
+        session.epoch,
+        session.destination.take()?,
+        session.cancellation.clone(),
+    ))
 }
 
 fn parse_id(id: &str) -> Option<u64> {
@@ -121,20 +143,16 @@ fn may_reply(app: &AppHandle, epoch: u64) -> bool {
 
 /// Takes the session only for the try that started it.
 fn take_owned(slot: &mut Option<Session>, id: u64) -> Option<Session> {
-    if slot.as_ref().is_some_and(|session| session.id == id) {
-        slot.take()
-    } else {
-        None
-    }
+    let session = slot.take_if(|session| session.id == id)?;
+    session.cancellation.cancel();
+    session.interrupt.interrupt();
+    Some(session)
 }
 
 /// Drops every try that began before `epoch`.
 fn take_stale(slot: &mut Option<Session>, epoch: u64) -> Option<Session> {
-    if slot.as_ref().is_some_and(|session| session.epoch < epoch) {
-        slot.take()
-    } else {
-        None
-    }
+    let id = slot.as_ref().filter(|session| session.epoch < epoch)?.id;
+    take_owned(slot, id)
 }
 
 /// While a try runs, the dictation recorder does not start.
@@ -142,19 +160,27 @@ pub(crate) fn active() -> bool {
     lock().is_some()
 }
 
+pub(crate) fn idle_for_update() -> bool {
+    SLOT.try_lock().is_ok_and(|slot| slot.is_none())
+}
+
 /// Ends every try started so far, at once for its text and off this thread
 /// for its microphone and file.
 pub(crate) fn cancel() {
     let epoch = EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
+    revoke_submission(|_, started| started < epoch);
     tauri::async_runtime::spawn_blocking(move || {
         let stale = take_stale(&mut lock(), epoch);
         drop(stale);
     });
 }
 
-/// On quit the try's file goes at once; its recorder ends with the process.
 pub(crate) fn forget_on_exit() {
+    EPOCH.fetch_add(1, Ordering::SeqCst);
+    revoke_submission(|_, _| true);
     if let Some(session) = lock().as_ref() {
+        session.cancellation.cancel();
+        session.interrupt.interrupt();
         let _ = std::fs::remove_file(&session.path);
     }
 }
@@ -213,7 +239,14 @@ pub(crate) fn claim_hotkey(app: &AppHandle, phase: keytrigger::KeyPhase) -> bool
         return false;
     }
     let pressed = matches!(phase, keytrigger::KeyPhase::Pressed);
-    let _ = app.emit_to("main", "onboarding-try-key", pressed);
+    if pressed {
+        let id = NEXT_PRESS.fetch_add(1, Ordering::Relaxed);
+        let route = TakeRoute::capture(app);
+        *SHORTCUT.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, route));
+        let _ = app.emit_to("main", "onboarding-try-key", id);
+    } else {
+        let _ = app.emit_to("main", "onboarding-try-key", false);
+    }
     true
 }
 
@@ -226,6 +259,7 @@ pub fn arm_onboarding_try(window: WebviewWindow, armed: bool) {
     if armed {
         FOCUSED.store(window.is_focused().unwrap_or(false), Ordering::SeqCst);
     } else {
+        SHORTCUT.lock().unwrap_or_else(|e| e.into_inner()).take();
         cancel();
     }
 }
@@ -264,35 +298,56 @@ fn admit(
     id: u64,
     epoch: u64,
     device: Option<String>,
+    destination: TakeRoute,
 ) -> Result<tokio::sync::oneshot::Receiver<RecordingReadiness>, String> {
+    crate::audio::mic_test::stop_all();
     let mut slot = lock();
-    let state = app.state::<AppState>().get_current_state();
-    if slot.is_some() || !matches!(state, RecordingState::Idle | RecordingState::Error) {
+    let state = app.state::<AppState>();
+    if slot.is_some()
+        || !state.update_handoff.allows_start()
+        || !matches!(
+            state.get_current_state(),
+            RecordingState::Idle | RecordingState::Error
+        )
+    {
         return Err("Dictation is busy. Try again in a moment.".to_string());
     }
     if epoch != EPOCH.load(Ordering::SeqCst) {
         return Err(TRY_WINDOW.to_string());
     }
-    crate::audio::mic_test::stop_all();
     let path = try_path(app, id)?;
+    let current = TakeRoute::capture(app);
+    let valid = match &destination {
+        TakeRoute::CapturedDirect { engine, .. } => current.direct() && current.admits(app, engine),
+        _ => current == destination,
+    };
+    if !valid {
+        return Err(super::origin::REFUSED.into());
+    }
     let mut recorder = AudioRecorder::new();
+    let interrupt = CaptureInterrupt::default();
     let ready = recorder.start_recording(
         path.to_str()
             .ok_or_else(|| "Could not prepare the try".to_string())?,
         device,
         false,
         id,
-        Default::default(),
+        interrupt.clone(),
         Arc::new(|| false),
         None,
         Instant::now(),
     )?;
+    let cancellation = CancellationToken::new();
+    *SUBMISSION.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, epoch, cancellation.clone()));
     *slot = Some(Session {
+        cancellation,
+        destination: Some(destination),
         id,
         epoch,
         charged: false,
         decoding: false,
         capture: Arc::new(Mutex::new(CaptureState::Recording(recorder))),
+        interrupt,
         path,
     });
     Ok(ready)
@@ -317,7 +372,17 @@ fn charge(
     Ok(left)
 }
 
+fn revoke_submission(matches: impl FnOnce(u64, u64) -> bool) {
+    let submission = SUBMISSION.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((id, epoch, token)) = submission.as_ref() {
+        if matches(*id, *epoch) {
+            token.cancel();
+        }
+    }
+}
+
 fn discard(id: u64) {
+    revoke_submission(|active, _| active == id);
     tauri::async_runtime::spawn_blocking(move || {
         let owned = take_owned(&mut lock(), id);
         drop(owned);
@@ -348,7 +413,7 @@ fn watch(app: AppHandle, id: u64) {
                     .as_ref()
                     .is_some_and(|session| session.id == id && !session.decoding)
                 {
-                    slot.take()
+                    take_owned(&mut slot, id)
                 } else {
                     None
                 }
@@ -362,7 +427,20 @@ fn watch(app: AppHandle, id: u64) {
 pub async fn start_onboarding_try(
     app: AppHandle,
     window: WebviewWindow,
+    press: Option<u32>,
 ) -> Result<TryStarted, String> {
+    let route = match press {
+        Some(id) => {
+            SHORTCUT
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take_if(|(key, _)| *key == id)
+                .ok_or(GONE)?
+                .1
+        }
+        None => TakeRoute::capture(&app),
+    };
+    let _starting = app.state::<AppState>().update_handoff.admit_work()?;
     let epoch = EPOCH.load(Ordering::SeqCst);
     if !window_allows(&app, &window) {
         return Err(TRY_WINDOW.to_string());
@@ -372,14 +450,19 @@ pub async fn start_onboarding_try(
     if allowance == access::TryAllowance::UsedUp {
         return Err(access::TRY_USED_UP.to_string());
     }
-    let device = crate::commands::settings::get_settings(app.clone())
-        .await?
-        .selected_microphone;
+    let settings = crate::commands::settings::get_settings(app.clone()).await?;
+    if route != TakeRoute::capture(&app) || !route.accepts_engine(&settings.current_model_engine) {
+        return Err(super::origin::REFUSED.into());
+    }
+    let destination = route.at_capture(&settings.current_model_engine, &settings.current_model);
+    let device = settings.selected_microphone;
     let id = uuid::Uuid::new_v4().as_u64_pair().0;
     let admitted = app.clone();
-    let ready = tauri::async_runtime::spawn_blocking(move || admit(&admitted, id, epoch, device))
-        .await
-        .map_err(|_| "Could not start the try".to_string())??;
+    let ready = tauri::async_runtime::spawn_blocking(move || {
+        admit(&admitted, id, epoch, device, destination)
+    })
+    .await
+    .map_err(|_| "Could not start the try".to_string())??;
     watch(app.clone(), id);
     if !matches!(
         tokio::time::timeout(READY_TIMEOUT, ready).await,
@@ -410,11 +493,12 @@ pub async fn stop_onboarding_try(
     window: WebviewWindow,
     id: String,
 ) -> Result<TryText, String> {
+    let _finishing = app.state::<AppState>().update_handoff.admit_work()?;
     if window.label() != "main" {
         return Err(TRY_WINDOW.to_string());
     }
     let id = parse_id(&id).ok_or_else(|| GONE.to_string())?;
-    let (capture, path, epoch) =
+    let (capture, path, epoch, destination, cancellation) =
         tauri::async_runtime::spawn_blocking(move || claim_for_decoding(&mut lock(), id))
             .await
             .ok()
@@ -425,7 +509,9 @@ pub async fn stop_onboarding_try(
         .await
         .unwrap_or_else(|_| Err(GONE.to_string()));
     let result = match finished {
-        Ok(()) if may_reply(&app, epoch) => transcribe(&app, &path).await,
+        Ok(()) if may_reply(&app, epoch) => {
+            transcribe(&app, &path, destination, cancellation).await
+        }
         Ok(()) => Err(GONE.to_string()),
         Err(error) => Err(error),
     };
@@ -442,26 +528,30 @@ pub async fn stop_onboarding_try(
     Ok(TryText { heard, cleaned })
 }
 
-async fn transcribe(app: &AppHandle, path: &Path) -> Result<String, String> {
-    let settings = crate::commands::settings::get_settings(app.clone()).await?;
-    let remote = app
-        .state::<tauri::async_runtime::Mutex<crate::remote::settings::RemoteSettings>>()
-        .lock()
-        .await
-        .get_active_connection()
-        .is_some();
+async fn transcribe(
+    app: &AppHandle,
+    path: &Path,
+    destination: TakeRoute,
+    cancellation: CancellationToken,
+) -> Result<String, String> {
+    let (model, engine, peer) = match destination {
+        TakeRoute::CapturedDirect { engine, model } => (model, Some(engine), None),
+        TakeRoute::Remote {
+            peer: Some(peer), ..
+        } => (String::new(), None, Some(super::origin::Origin::Peer(peer))),
+        _ => return Err(super::origin::REFUSED.into()),
+    };
     let (result, _) = crate::commands::audio::transcribe_upload_audio(
         app,
         &path.to_string_lossy(),
-        settings.current_model,
-        // No hint lets a chosen computer on the network do the work.
-        (!remote).then_some(settings.current_model_engine),
+        model,
+        engine,
         None,
         None,
         None,
         None,
         false,
-        None,
+        Some(&DesktopFile::first_try(peer, cancellation)),
     )
     .await
     .map_err(|_| "Voicetypr could not transcribe that. Try again.".to_string())?;
@@ -474,11 +564,14 @@ mod tests {
 
     fn session(id: u64, epoch: u64, path: PathBuf) -> Session {
         Session {
+            cancellation: CancellationToken::new(),
+            destination: Some(TakeRoute::Direct),
             id,
             epoch,
             charged: true,
             decoding: false,
             capture: Arc::new(Mutex::new(CaptureState::Finished)),
+            interrupt: CaptureInterrupt::default(),
             path,
         }
     }
@@ -496,6 +589,20 @@ mod tests {
         );
         assert!(take_owned(&mut slot, 6).is_none());
         assert_eq!(take_owned(&mut slot, 7).map(|s| s.id), Some(7));
+    }
+
+    #[test]
+    fn retiring_the_try_stops_a_claimed_decode_from_submitting_audio() {
+        let dir = tempfile::tempdir().unwrap();
+        let epoch = EPOCH.load(Ordering::SeqCst);
+        let mut slot = Some(session(8, epoch, dir.path().join("try-8.wav")));
+        let (_, _, _, _, cancellation) = claim_for_decoding(&mut slot, 8).unwrap();
+        *SUBMISSION.lock().unwrap() = Some((8, epoch, cancellation.clone()));
+        let _contended = lock();
+        revoke_submission(|id, _| id == 9);
+        assert!(!cancellation.is_cancelled());
+        revoke_submission(|id, _| id == 8);
+        assert!(cancellation.is_cancelled());
     }
 
     #[test]
@@ -520,6 +627,18 @@ mod tests {
             "a try started after the cancel stays"
         );
         assert!(take_stale(&mut slot, 5).is_some());
+    }
+
+    #[test]
+    fn a_cancelled_try_is_interrupted_before_its_cleanup_worker_drops_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut slot = Some(session(1, 4, dir.path().join("try-1.wav")));
+        let signal = slot.as_ref().unwrap().interrupt.clone();
+        assert!(take_owned(&mut slot, 2).is_none());
+        assert!(!signal.is_interrupted());
+        let retired = take_stale(&mut slot, 5).unwrap();
+        assert!(signal.is_interrupted());
+        drop(retired);
     }
 
     #[test]

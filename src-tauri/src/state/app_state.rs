@@ -41,9 +41,12 @@ pub struct QueuedPillEvent {
 pub struct AppState {
     pub recording_state: UnifiedRecordingState,
     pub(crate) pending_start: crate::recording::pending_start::StartRequests,
+    pub(crate) update_handoff: Arc<crate::commands::updater::Handoff>,
     pub(crate) current_recording_path: super::capture_slot::CaptureSlot<PathBuf>,
     pub(crate) capture_files:
         super::capture_slot::CaptureSlot<crate::recording::storage::CaptureFiles>,
+    pub(crate) capture_route:
+        super::capture_slot::CaptureSlot<crate::commands::audio::route::TakeRoute>,
     /// Who owns the takes this state starts, in the dictation queue.
     pub(crate) take_owner: u64,
     /// How many takes may be unfinished before a start is refused.
@@ -65,6 +68,7 @@ pub struct AppState {
     pub engine_bindings: Arc<Mutex<Vec<crate::trigger::EngineBinding>>>,
     take_cancellation: Mutex<(u64, CancellationToken)>,
     pub stop_in_flight: Arc<std::sync::atomic::AtomicU64>,
+    stop_intent: std::sync::atomic::AtomicU64,
     /// A stop queued during Starting: the take it targets and when it was pressed.
     pub pending_stop_requested: Arc<Mutex<Option<(u64, Instant)>>>,
     pub(crate) capture_interrupts: crate::recording::secure_input::CaptureInterrupts,
@@ -73,6 +77,7 @@ pub struct AppState {
     pub esc_armed_take: Arc<std::sync::atomic::AtomicU64>,
     pub esc_timeout_handle: Arc<Mutex<Option<tauri::async_runtime::JoinHandle<()>>>>,
     pub window_manager: Arc<Mutex<Option<WindowManager>>>,
+    pub(crate) config_revision: std::sync::atomic::AtomicU64,
     pub recording_config_cache:
         Arc<tokio::sync::RwLock<Option<crate::commands::audio::RecordingConfig>>>,
     pub license_cache: Arc<tokio::sync::RwLock<crate::commands::license::RuntimeLicenseCache>>,
@@ -94,8 +99,10 @@ impl AppState {
         Self {
             recording_state: UnifiedRecordingState::new(),
             pending_start: Default::default(),
+            update_handoff: Default::default(),
             current_recording_path: Default::default(),
             capture_files: Default::default(),
+            capture_route: Default::default(),
             take_owner: crate::recording::queue::next_owner(),
             take_limit: crate::recording::queue::configured_limit(),
             recording_mode: Arc::new(Mutex::new(RecordingMode::Toggle)),
@@ -111,12 +118,14 @@ impl AppState {
             engine_bindings: Arc::new(Mutex::new(Vec::new())),
             take_cancellation: Mutex::new((0, CancellationToken::new())),
             stop_in_flight: crate::commands::audio::StopInFlightGuard::flag(),
+            stop_intent: Default::default(),
             pending_stop_requested: Arc::new(Mutex::new(None)),
             capture_interrupts: Default::default(),
             esc_pressed_once: Arc::new(AtomicBool::new(false)),
             esc_armed_take: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             esc_timeout_handle: Arc::new(Mutex::new(None)),
             window_manager: Arc::new(Mutex::new(None)),
+            config_revision: Default::default(),
             recording_config_cache: Arc::new(tokio::sync::RwLock::new(None)),
             license_cache: Arc::new(tokio::sync::RwLock::new(Default::default())),
             license_validation_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -132,6 +141,19 @@ impl AppState {
     pub(crate) fn with_take_limit(mut self, limit: usize) -> Self {
         self.take_limit = limit;
         self
+    }
+
+    pub(crate) fn stop_intended(&self, generation: u64) -> bool {
+        generation != 0 && self.stop_intent.load(std::sync::atomic::Ordering::Acquire) == generation
+    }
+
+    pub(crate) fn note_stop_intent(&self, generation: u64, phase: RecordingState) {
+        if matches!(phase, RecordingState::Starting | RecordingState::Recording)
+            && !self.stop_intended(generation)
+        {
+            self.stop_intent
+                .fetch_max(generation, std::sync::atomic::Ordering::Release);
+        }
     }
 
     pub fn set_window_manager(&self, manager: WindowManager) {
@@ -182,6 +204,14 @@ impl AppState {
 
     pub fn get_current_state(&self) -> RecordingState {
         self.recording_state.current()
+    }
+
+    pub(crate) fn close_dictation_for_exit(&self) {
+        self.update_handoff.close_for_exit();
+        self.pending_start.deferred().cancel();
+        self.pending_start.cancel();
+        self.request_cancellation();
+        self.capture_interrupts.interrupt_for_exit();
     }
 
     fn take_cancellation(&self) -> std::sync::MutexGuard<'_, (u64, CancellationToken)> {

@@ -91,8 +91,7 @@ fn start(app: tauri::AppHandle, device_name: Option<String>) -> Result<String, S
             let host = cpal::default_host();
             let device = match &device_name {
                 Some(name) => crate::audio::recorder::find_input_device(&host, name)
-                    .map_err(|_| "Could not find the microphone".to_string())?
-                    .or_else(|| host.default_input_device()),
+                    .map_err(|_| "Could not find the microphone".to_string())?,
                 None => host.default_input_device(),
             }
             .ok_or_else(|| "No microphone available".to_string())?;

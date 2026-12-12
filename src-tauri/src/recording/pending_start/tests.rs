@@ -16,6 +16,50 @@ fn claim(state: &AppState) -> Option<StartRequest<'_>> {
         StartPermit::capture_state(state),
     )
 }
+
+#[test]
+fn quit_retires_validation_and_keeps_every_later_start_out() {
+    let state = AppState::new();
+    let validating = claim(&state).unwrap();
+    state.close_dictation_for_exit();
+    assert!(validating.pending.cancellation.is_cancelled());
+    assert!(validating
+        .commit(|| panic!("published after quit"))
+        .is_none());
+    assert!(claim(&state).is_none());
+    assert!(state.pending_start.admit_retry(&state, || Ok(())).is_err());
+}
+
+#[test]
+fn quit_interrupts_a_published_take_including_its_stop_tail() {
+    use crate::recording::secure_input::post_roll;
+    use std::time::Duration;
+    for live in [
+        RecordingState::Starting,
+        RecordingState::Recording,
+        RecordingState::Stopping,
+    ] {
+        let state = AppState::new();
+        let signal = state.capture_interrupts.begin(7);
+        for phase in [
+            RecordingState::Starting,
+            RecordingState::Recording,
+            RecordingState::Stopping,
+        ] {
+            state.transition_recording_state(phase).unwrap();
+            if phase == live {
+                break;
+            }
+        }
+        state.close_dictation_for_exit();
+        assert!(signal.is_interrupted());
+        assert!(state.is_cancellation_requested());
+        assert_eq!(
+            post_roll(&state, 7, Duration::from_millis(300)),
+            Duration::ZERO
+        );
+    }
+}
 fn ready() -> RuntimeLicenseCache {
     RuntimeLicenseCache::Ready(CachedLicense::new(LicenseStatus {
         status: LicenseState::Licensed,

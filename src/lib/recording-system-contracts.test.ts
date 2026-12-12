@@ -16,6 +16,8 @@ describe("recording system ownership contracts", () => {
     const steps = [
       "audio::vad_shadow::set_exit_cleanup(",
       "audio::vad_shadow::begin_shutdown()",
+      "close_dictation_for_exit()",
+      "recording::onboarding_try::forget_on_exit()",
       "cache.lock().await.clear()",
       "parakeet.shutdown().await",
       "vad_quit.drain()",
@@ -24,6 +26,7 @@ describe("recording system ownership contracts", () => {
       "recording::kept::cleanup()",
       "ai_lifecycle::cancel_recording()",
       "product_analytics::shutdown()",
+      "drain_clipboard_for_exit(clipboard_exit_started)",
       "vad_quit.finish_restart(app_handle)",
       "vad_quit.finish()",
     ];
@@ -38,6 +41,8 @@ describe("recording system ownership contracts", () => {
     );
     expect(read("parakeet/manager.rs")).toContain("self.onnx.shutdown().await");
     expect(lib).toContain(".run_return(");
+    expect(section(lib, "tauri::WindowEvent::CloseRequested", ".build(app_context)")).not.toContain("close_dictation_for_exit");
+    expect(section(lib, "tauri::WindowEvent::CloseRequested", ".build(app_context)")).not.toContain("drain_clipboard_for_exit");
     expect(lib.indexOf("audio::vad_shadow::finish_event_loop(exit_code)")).toBeGreaterThan(
       lib.indexOf("tauri::RunEvent::Exit =>"),
     );

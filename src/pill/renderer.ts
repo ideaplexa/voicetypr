@@ -432,6 +432,9 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     perf?.begin();
   };
   const start = (generation?: number) => {
+    if (machine.recording && machine.activeTakeGeneration === undefined && generation !== undefined && generation === machine.generation) {
+      machine.activeTakeGeneration = generation;
+    }
     if (machine.pending && (generation === undefined || machine.activeTakeGeneration === undefined || generation === machine.activeTakeGeneration)) {
       // Recording began. Clock and bars go live from here; a context that already arrived keeps its start card.
       if (!machine.start(performance.now(), generation)) return;
@@ -598,10 +601,6 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     if (cancelPending) return; cancelPending = true; sync();
     void deps.actions.cancel().catch(() => { if (!destroyed) { cancelPending = false; sync(); } });
   };
-  dom.get<HTMLButtonElement>('.stop').onclick = () => {
-    if (stopPending) return; stopPending = true; sync();
-    void deps.actions.stop().catch(() => { if (!destroyed) { stopPending = false; sync(); } });
-  };
   dom.get<HTMLButtonElement>('.note-dismiss').onclick = rest;
   dom.get<HTMLButtonElement>('.privacy-settings').onclick = () => { void deps.actions.openPrivacySettings?.().catch(() => {}); };
   dom.get<HTMLButtonElement>('.original').onclick = () => {
@@ -612,16 +611,38 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
   };
   dom.get<HTMLButtonElement>('.skip').onclick = () => { void deps.actions.skip?.(); };
   dom.get<HTMLButtonElement>('.dismiss').onclick = () => { rest(); if (mode === 'when_recording') void deps.actions.dismiss(); };
+  const displayedTake = () => machine.recording ? machine.activeTakeGeneration : null;
+  const presses = new Map<string, { id?: number; take: ReturnType<typeof displayedTake> }>();
+  dom.surface.onpointerdown = e => {
+    if (e.button === 0) presses.set(e.pointerType || 'mouse', { id: e.pointerId, take: displayedTake() });
+  };
+  dom.surface.onpointercancel = e => {
+    const key = e.pointerType || 'mouse';
+    if (presses.get(key)?.id === e.pointerId) presses.delete(key);
+  };
+  dom.get<HTMLButtonElement>('.stop').onkeydown = e => {
+    if (e.key !== ' ' && e.key !== 'Enter') return;
+    if (e.repeat) e.preventDefault();
+    else presses.set('keyboard', { take: displayedTake() });
+  };
   dom.surface.onclick = e => {
+    const generation = displayedTake();
+    const key = e.pointerType || (e.detail === 0 && presses.has('keyboard') ? 'keyboard' : 'mouse');
+    const press = presses.get(key);
+    if (e.pointerType && press?.id !== e.pointerId) return;
+    presses.delete(key);
     const target = e.target as HTMLElement;
-    if (pick || target.closest('.chip')) return;
+    if (destroyed || (press && press.take !== generation) || pick || target.closest('.chip')) return;
+    const button = target.closest('button');
     if (machine.recording) {
-      if (!target.closest('button') && !stopPending) {
-        stopPending = true; sync();
-        void deps.actions.stop().catch(() => { if (!destroyed) { stopPending = false; sync(); } });
-      }
+      if ((button && !button.matches('.stop')) || stopPending || !generation) return;
+      stopPending = true; sync();
+      void deps.actions.stop(generation).catch(() => {
+        if (!destroyed && displayedTake() === generation) { stopPending = false; sync(); }
+      });
       return;
     }
+    if (button?.matches('.stop')) return;
     if (machine.state !== 'rest' && machine.state !== 'peek') return;
     const now = performance.now();
     if (now - entered < 120 || now - lastToggleAt < TOGGLE_DEBOUNCE_MS) return;
@@ -636,7 +657,10 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
   };
   const motionChanged = () => { reduced = media.matches; sync(); };
   // Prevent webview mouse focus without changing the native non-activating panel.
-  const preventPointerFocus = (e: MouseEvent) => { if ((e.target as HTMLElement).closest('.ctl button')) e.preventDefault(); };
+  const preventPointerFocus = (e: MouseEvent) => {
+    if (e.button === 0 && !presses.has('mouse')) presses.set('mouse', { take: displayedTake() });
+    if ((e.target as HTMLElement).closest('.ctl button')) e.preventDefault();
+  };
   dom.surface.addEventListener('mousedown', preventPointerFocus);
   if (!deps.staticPreview) media.addEventListener('change', motionChanged);
   applyPillGeometry(dom.root, geometry); contextText(); sync();
@@ -677,8 +701,8 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
       if (!value.id || !(value.expires_in_ms > 0)) return;
       const latest = Math.max(machine.takeGeneration,machine.latestRecordingGeneration);
       // An older take the queue listed owns its no-speech card; only a stale take's is dropped.
-      if ((value.kind === 'mic_dropped_empty' || value.kind === 'no_speech' && !value.retry_failed) && value.generation < latest && !takes.knows(value.generation) && !value.queued_take) return;
-      if (value.retry_failed) stack.remove("retry-error");
+      if ((value.kind === 'mic_dropped_empty' || value.kind === 'no_speech' && !value.retry_failed && !value.source_changed && !value.delivery_issue) && value.generation < latest && !takes.knows(value.generation) && !value.queued_take) return;
+      if (value.retry_failed || value.source_changed || value.delivery_issue) stack.remove("retry-error");
       const card = recoveryCard(value,performance.now());
       // A newer take already started, so starting one can't answer this take's card.
       this.feedback(value.generation < latest ? {...card,micStatus:undefined} : card,value.generation >= latest);

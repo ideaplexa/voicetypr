@@ -22,6 +22,8 @@ pub const CODES: &[&str] = &[
     "cloud_stt_failed",
     "polish_provider_failed",
     "audio_device_failed",
+    "recording_disk_full",
+    "recording_write_failed",
     "transcription_failed",
     "paste_failed",
     "history_save_failed",
@@ -526,44 +528,64 @@ pub fn install_coded_panic_hook() {
     }));
 }
 
+fn consent_install_id<R: tauri::Runtime>(store: &tauri_plugin_store::Store<R>) -> Option<String> {
+    store
+        .get(crate::product_analytics::KEY_ANALYTICS_INSTALL_ID)
+        .or_else(|| store.get(KEY_TELEMETRY_INSTALL_ID))
+        .and_then(|v| v.as_str().and_then(|s| uuid::Uuid::parse_str(s).ok()))
+        .filter(|id| id.get_version_num() == 4)
+        .map(|id| id.to_string())
+}
+
+fn consent_changes(
+    enabled: bool,
+    id: Option<&str>,
+    acknowledge: bool,
+) -> Vec<(&'static str, Option<Value>)> {
+    let mut changes = vec![
+        (KEY_TELEMETRY_ENABLED, Some(json!(enabled))),
+        (crate::product_analytics::KEY_ANALYTICS_ENABLED, None),
+        (crate::product_analytics::KEY_ANALYTICS_INSTALL_ID, None),
+        ("crash_reporting_enabled", None),
+        (KEY_TELEMETRY_INSTALL_ID, id.map(|id| json!(id))),
+    ];
+    if acknowledge {
+        changes.push((
+            crate::product_analytics::KEY_PRIVACY_CONSENT_VERSION,
+            Some(json!(crate::product_analytics::PRIVACY_CONSENT_VERSION)),
+        ));
+    }
+    changes
+}
+
+pub(crate) fn save_opt_in<R: tauri::Runtime>(
+    store: &tauri_plugin_store::Store<R>,
+) -> tauri_plugin_store::Result<String> {
+    let id = consent_install_id(store).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    store.save_changes(consent_changes(true, Some(&id), true))?;
+    Ok(id)
+}
+
 /// Shared by generic settings migration and the dedicated consent command.
 /// Generic saves preserve consent and never acknowledge on the user's behalf.
 pub fn save_consent_values<R: tauri::Runtime>(
     store: &tauri_plugin_store::Store<R>,
     enabled: bool,
     acknowledge: bool,
-) -> Option<String> {
-    let existing = store
-        .get(crate::product_analytics::KEY_ANALYTICS_INSTALL_ID)
-        .or_else(|| store.get(KEY_TELEMETRY_INSTALL_ID))
-        .and_then(|v| v.as_str().and_then(|s| uuid::Uuid::parse_str(s).ok()))
-        .filter(|id| id.get_version_num() == 4)
-        .map(|id| id.to_string());
+) {
     let id = if enabled {
-        existing.or_else(|| acknowledge.then(|| uuid::Uuid::new_v4().to_string()))
+        consent_install_id(store).or_else(|| acknowledge.then(|| uuid::Uuid::new_v4().to_string()))
     } else {
         None
     };
-    store.set(KEY_TELEMETRY_ENABLED, json!(enabled));
-    if acknowledge {
-        store.set(
-            crate::product_analytics::KEY_PRIVACY_CONSENT_VERSION,
-            json!(crate::product_analytics::PRIVACY_CONSENT_VERSION),
-        );
+    for (key, value) in consent_changes(enabled, id.as_deref(), acknowledge) {
+        match value {
+            Some(value) => store.set(key, value),
+            None => {
+                store.delete(key);
+            }
+        }
     }
-    for key in [
-        crate::product_analytics::KEY_ANALYTICS_ENABLED,
-        crate::product_analytics::KEY_ANALYTICS_INSTALL_ID,
-        "crash_reporting_enabled",
-    ] {
-        store.delete(key);
-    }
-    if let Some(id) = &id {
-        store.set(KEY_TELEMETRY_INSTALL_ID, json!(id));
-    } else {
-        store.delete(KEY_TELEMETRY_INSTALL_ID);
-    }
-    id
 }
 #[cfg(test)]
 mod migration_tests {

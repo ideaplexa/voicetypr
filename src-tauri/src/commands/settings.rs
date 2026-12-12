@@ -57,6 +57,9 @@ where
 #[path = "settings_store.rs"]
 mod settings_store;
 pub(crate) use settings_store::load_own_parakeet_v3;
+#[path = "settings_quick.rs"]
+mod settings_quick;
+pub(crate) use settings_quick::{save_quick_setting, QuickSetting};
 
 #[cfg(test)]
 pub(crate) async fn persist_generic_settings<R: tauri::Runtime>(
@@ -79,7 +82,7 @@ pub(crate) async fn persist_generic_settings<R: tauri::Runtime>(
 
 /// Stages what every generic save migrates. Run under
 /// `CONSENT_MUTATION_LOCK`.
-fn stage_generic_migrations<R: tauri::Runtime>(store: &tauri_plugin_store::Store<R>) {
+pub(crate) fn stage_generic_migrations<R: tauri::Runtime>(store: &tauri_plugin_store::Store<R>) {
     // Consent belongs to its dedicated command. Generic saves migrate stored
     // choices rather than overwriting them from a potentially stale form.
     let consent = crate::telemetry::migrated_consent(Some(&json!({
@@ -552,12 +555,7 @@ pub async fn get_settings(app: AppHandle) -> Result<Settings, String> {
             .get("current_model_engine")
             .and_then(|v| v.as_str().map(|s| s.to_string()))
             .unwrap_or_else(|| Settings::default().current_model_engine.clone()),
-        spoken_languages: store
-            .get("spoken_languages")
-            .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
-            .filter(|spoken| !spoken.is_empty())
-            .map(|spoken| normalize_spoken_languages(spoken, &speech_language))
-            .unwrap_or_default(),
+        spoken_languages: settings_quick::spoken_languages(&store, &speech_language),
         speech_language,
         transcription_task,
         final_text_language,
@@ -933,9 +931,7 @@ async fn save_settings_with(
                 settings.current_model.clone_from(&old_model);
                 settings.current_model_engine.clone_from(&old_engine);
             }
-            if !keys.iter().any(|key| key == "speech_language") {
-                settings.speech_language.clone_from(&old_speech_language);
-            }
+            settings_quick::preserve_unchanged(&store, &mut settings, keys, &old_speech_language);
         }
     }
 
@@ -1003,7 +999,14 @@ async fn save_settings_with(
     if let Some(remote_state) = app.try_state::<AsyncMutex<RemoteSettings>>() {
         let mut remote_settings = remote_state.lock().await;
         let previous = remote_settings.server_config.port;
-        if let Some(port) = settings.sharing_port {
+        if let Some(port) = settings.sharing_port.filter(|_| {
+            remote_settings.route_store == crate::remote::settings::RouteStore::Ready
+                || changed_keys
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|key| key == "sharing_port")
+        }) {
             remote_settings.server_config.port = port;
         }
         if save_remote_settings(&app, &remote_settings).is_err() {
@@ -1216,6 +1219,9 @@ async fn save_settings_with(
         .flatten();
     drop(consent_guard);
     if !matches!(committed, Some(Ok(_))) {
+        if committed.is_some() {
+            crate::commands::audio::invalidate_recording_config_cache(&app).await;
+        }
         // Put back the port this save wrote, unless a later change replaced it.
         if let (Some((previous, written)), Some(remote_state)) = (
             remote_port_change,
@@ -1232,7 +1238,14 @@ async fn save_settings_with(
         // None: the guarded change no longer holds, so nothing was saved.
         return committed.map_or(Ok(false), |result| result.map(|_| false));
     }
-    crate::commands::ai_lifecycle::invalidate();
+    if let Some(remote) = app.try_state::<AsyncMutex<RemoteSettings>>() {
+        let mut remote = remote.lock().await;
+        remote.direct_provider = crate::commands::audio::route::stored_provider(&app);
+        if let Some(keys) = changed_keys.as_deref() {
+            remote.confirm_model_choice(keys, &settings.current_model);
+        }
+    }
+    crate::commands::audio::invalidate_recording_config_cache(&app).await;
     crate::local_polish::labs::sync_admission(&app);
     // The save is committed: a switch it made is remembered for Undo, any other
     // model change makes the last one stale, and a new language alone voids it too.
@@ -1252,8 +1265,6 @@ async fn save_settings_with(
         );
     }
 
-    // This command reloads on save failure and rebuilds bindings after save; keep one explicit invalidation.
-    crate::commands::audio::invalidate_recording_config_cache(&app).await;
     crate::menu::runtime::refresh(&app);
 
     // Preload new model and update tray menu if model changed
@@ -1539,12 +1550,11 @@ pub async fn set_model_from_tray(app: AppHandle, model_name: String) -> Result<(
 
         // Stop network sharing if enabled (can't share while using remote)
         // and remember that it was active for auto-restore later
-        if let Some(server_manager) = app.try_state::<AsyncMutex<RemoteServerManager>>() {
-            let manager = server_manager.lock().await;
+        let server_manager = app.try_state::<AsyncMutex<RemoteServerManager>>();
+        let selection_manager = if let Some(server_manager) = &server_manager {
+            let mut manager = server_manager.lock().await;
             if manager.get_status().enabled {
-                drop(manager); // Release lock before calling stop
                 log::info!("🔧 [TRAY] Stopping network sharing - selecting remote server (will remember for auto-restore)");
-                let mut manager = server_manager.lock().await;
                 manager.stop().await;
 
                 // Set flag to remember sharing was active
@@ -1554,7 +1564,10 @@ pub async fn set_model_from_tray(app: AppHandle, model_name: String) -> Result<(
                 save_remote_settings(&app, &settings)?;
                 log::info!("🔧 [TRAY] Network sharing stopped, sharing_was_active flag set");
             }
-        }
+            Some(manager)
+        } else {
+            None
+        };
 
         // Set the remote server as active
         let remote_state = app.state::<AsyncMutex<RemoteSettings>>();
@@ -1564,6 +1577,7 @@ pub async fn set_model_from_tray(app: AppHandle, model_name: String) -> Result<(
             save_remote_settings(&app, &settings)?;
             crate::commands::engine_switch::forget(&app);
         }
+        drop(selection_manager);
         crate::commands::audio::invalidate_recording_config_cache(&app).await;
 
         // Update the tray menu to reflect the new selection
@@ -1706,7 +1720,13 @@ pub async fn set_model_from_tray(app: AppHandle, model_name: String) -> Result<(
     settings.current_model = model_name.clone();
     settings.current_model_engine = engine.clone();
     // Save settings (this will also preload the model)
-    save_settings(app.clone(), settings, None, None).await?;
+    save_settings(
+        app.clone(),
+        settings,
+        None,
+        Some(vec!["current_model".into(), "current_model_engine".into()]),
+    )
+    .await?;
 
     // Keep a running sharing server truthful after the selected model changes
     sync_running_sharing_server_to_model(&app, &model_name, &engine).await?;
@@ -1832,9 +1852,7 @@ pub async fn update_tray_menu_with_generation(
 pub async fn set_audio_device(app: AppHandle, device_name: Option<String>) -> Result<(), String> {
     log::info!("Changing audio device");
 
-    // Get current settings
-    let mut settings = get_settings(app.clone()).await?;
-    if settings.selected_microphone == device_name {
+    if get_settings(app.clone()).await?.selected_microphone == device_name {
         return Ok(());
     }
 
@@ -1860,11 +1878,7 @@ pub async fn set_audio_device(app: AppHandle, device_name: Option<String>) -> Re
         );
     }
 
-    // Update the selected microphone
-    settings.selected_microphone = device_name.clone();
-
-    // Save the updated settings
-    save_settings(app.clone(), settings, None, None).await?;
+    save_quick_setting(&app, QuickSetting::Microphone(device_name)).await?;
 
     // Update tray menu to reflect the change
     update_tray_menu(app.clone()).await?;

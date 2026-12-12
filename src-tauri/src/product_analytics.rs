@@ -543,8 +543,16 @@ pub(crate) fn capture_with_trace(
     if let Some(id) = trace_id.or_else(|| crate::observability::trace_id(dictation_generation)) {
         let _ = posthog_event.insert_prop("dictation_id", id);
     }
+    #[cfg(test)]
+    if mock_sink::active() {
+        mock_sink::enqueue(posthog_event);
+        return;
+    }
     posthog_rs::capture(posthog_event);
 }
+
+#[cfg(test)]
+pub(crate) mod mock_sink;
 
 #[cfg(test)]
 thread_local! {
@@ -1364,6 +1372,8 @@ mod tests {
         let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
         assert_eq!(body["batch"].as_array().unwrap().len(), 1);
     }
+
+    mod failed_consent;
 
     static CONSENT_TEST_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 

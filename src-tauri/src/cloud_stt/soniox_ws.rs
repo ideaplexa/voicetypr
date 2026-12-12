@@ -25,6 +25,7 @@ use crate::cloud_stt::common::SttError;
 use crate::cloud_stt::soniox_rt::{
     rt_error_to_stt, SonioxRtFolder, SonioxRtPartial, SonioxRtResponse,
 };
+use crate::cloud_stt::ws_audio::{send_audio, Control};
 
 /// Soniox realtime WebSocket endpoint — a DIFFERENT origin than the REST API
 /// (`api.soniox.com`), so warm-up must target this host separately.
@@ -42,11 +43,6 @@ const AUDIO_BUFFER_SECONDS: usize = 10;
 /// so this must hold more than `AUDIO_BUFFER_SECONDS` of chunks. The sample
 /// budget above is the real memory bound.
 const AUDIO_QUEUE_CAPACITY: usize = 2048;
-
-enum Control {
-    Chunk(Vec<i16>),
-    Finalize,
-}
 
 /// Connection parameters. `api_key` is written only into the WS upgrade header and
 /// is never logged.
@@ -214,7 +210,7 @@ fn finish(
 
 async fn run_task<F>(
     config: SonioxStreamConfig,
-    mut control_rx: mpsc::Receiver<Control>,
+    control_rx: mpsc::Receiver<Control>,
     final_tx: oneshot::Sender<Result<String, SttError>>,
     on_partial: F,
     queued_samples: Arc<AtomicUsize>,
@@ -238,7 +234,7 @@ async fn run_task<F>(
             return;
         }
     };
-    let stream = match tokio_tungstenite::connect_async_tls_with_config(
+    let mut stream = match tokio_tungstenite::connect_async_tls_with_config(
         request,
         None,
         false,
@@ -253,10 +249,8 @@ async fn run_task<F>(
             return;
         }
     };
-    let (mut write, mut read) = stream.split();
-
     // Config frame contains no credential.
-    if write
+    if stream
         .send(Message::text(build_config_frame(&config)))
         .await
         .is_err()
@@ -265,47 +259,44 @@ async fn run_task<F>(
         return;
     }
 
+    run_connected(stream, control_rx, final_slot, on_partial, queued_samples).await;
+}
+
+pub(super) async fn run_connected<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    stream: tokio_tungstenite::WebSocketStream<S>,
+    control_rx: mpsc::Receiver<Control>,
+    mut final_slot: Option<oneshot::Sender<Result<String, SttError>>>,
+    on_partial: impl Fn(SonioxRtPartial),
+    queued_samples: Arc<AtomicUsize>,
+) {
+    let (write, mut read) = stream.split();
     let mut folder = SonioxRtFolder::new();
     let mut finalizing = false;
-    let mut keepalive = tokio::time::interval(KEEPALIVE_EVERY);
-    keepalive.tick().await; // drop the immediate first tick
-
+    let sender = send_audio(
+        write,
+        control_rx,
+        &queued_samples,
+        KEEPALIVE_EVERY,
+        r#"{"type":"keepalive"}"#,
+        "",
+    );
+    tokio::pin!(sender);
     loop {
         tokio::select! {
-            control = control_rx.recv() => match control {
-                Some(Control::Chunk(samples)) => {
-                    let sent = write
-                        .send(Message::binary(crate::cloud_stt::common::samples_to_le_bytes(&samples)))
-                        .await;
-                    queued_samples.fetch_sub(samples.len(), Ordering::Relaxed);
-                    if sent.is_err() {
-                        finish(&mut final_slot, Err(SttError::Network));
-                        return;
-                    }
-                }
-                Some(Control::Finalize) => {
-                    finalizing = true;
-                    // Soniox ends the stream on an EMPTY TEXT message (an empty
-                    // binary frame is ignored); it then flushes pending finals and
-                    // sends `finished:true`.
-                    let _ = write.send(Message::text("")).await;
-                }
-                None => {
-                    // Cancelled: the result must never read as a completed transcript
-                    // (authority would paste a truncated prefix), so resolve Err even
-                    // though no caller normally awaits it after cancel.
-                    let _ = write.send(Message::Close(None)).await;
-                    finish(&mut final_slot, Err(SttError::Network));
-                    return;
-                }
-            },
+            biased;
             incoming = read.next() => match incoming {
                 Some(Ok(Message::Text(text))) => {
-                    let response: SonioxRtResponse =
-                        serde_json::from_str(text.as_str()).unwrap_or_default();
+                    let Ok(response) = serde_json::from_str::<SonioxRtResponse>(text.as_str()) else {
+                        finish(&mut final_slot, Err(SttError::BadResponse));
+                        return;
+                    };
                     if let Some(code) = response.error_code {
                         log::warn!("Soniox RT in-band error {code}");
                         finish(&mut final_slot, Err(rt_error_to_stt(code)));
+                        return;
+                    }
+                    if response.finished && !finalizing {
+                        finish(&mut final_slot, Err(SttError::Network));
                         return;
                     }
                     if !response.tokens.is_empty() {
@@ -336,8 +327,12 @@ async fn run_task<F>(
                     return;
                 }
             },
-            _ = keepalive.tick(), if !finalizing => {
-                let _ = write.send(Message::text("{\"type\":\"keepalive\"}")).await;
+            sent = &mut sender, if !finalizing => {
+                if let Err(error) = sent {
+                    finish(&mut final_slot, Err(error));
+                    return;
+                }
+                finalizing = true;
             }
         }
     }

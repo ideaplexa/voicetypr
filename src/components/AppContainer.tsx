@@ -5,6 +5,7 @@ import { AppErrorBoundary } from "@/components/ErrorBoundary";
 import { AppShell } from "@/components/AppShell";
 import { resolveScreen, type ScreenId, type SettingsPane } from "@/components/navigation";
 import { OnboardingDesktop } from "@/components/onboarding/OnboardingDesktop";
+import { LoadingState } from "@/components/onboarding/OnboardingChrome";
 import { UpdateAnnouncementDialog } from "@/components/UpdateAnnouncementDialog";
 import { PrivacyConsentDialog } from "@/components/PrivacyConsentDialog";
 import { useReadiness } from "@/contexts/ReadinessContext";
@@ -52,7 +53,7 @@ export function AppContainer() {
   const openSettingsPane = useCallback((pane: SettingsPane) => {
     setNavigation((current) => ({ ...current, settingsPane: pane }));
   }, []);
-  const { settings, refreshSettings } = useSettings();
+  const { settings, refreshSettings, isLoading: loadingSettings } = useSettings();
   const { checkAccessibilityPermission, checkMicrophonePermission } = useReadiness();
   const { status: licenseStatus, checkFailed, startTrial, activateLicense, checkStatus, openPurchasePage } = useLicense();
   // Why the app opened License is said there once; leaving the page or gaining access ends it.
@@ -77,12 +78,11 @@ export function AppContainer() {
   // Finishing onboarding while the engine still downloads opens the app; the
   // download carries on and Home shows what is still needed.
   const [finishedOnboarding, setFinishedOnboarding] = useState(false);
-  // Set when finishing setup could not be saved and the user opened the app anyway.
-  const [openedWithoutFinishing, setOpenedWithoutFinishing] = useState(false);
+  const [openedWithoutFinishing, setOpenedWithoutFinishing] = useState<"loader" | "setup" | null>(null);
   if (openedWithoutFinishing && settings?.onboarding_completed === true) {
-    setOpenedWithoutFinishing(false);
+    setOpenedWithoutFinishing(null);
   }
-  useEffect(() => onContinueSetup(() => setOpenedWithoutFinishing(false)), []);
+  useEffect(() => onContinueSetup(() => setOpenedWithoutFinishing(null)), []);
   // Finished setup and a ready engine are separate: once setup is finished or
   // left for later, a missing model never forces it back; Home says what's missing.
   const showOnboarding = Boolean(
@@ -119,6 +119,15 @@ export function AppContainer() {
     hasCompletedOnboardingRef.current = false;
   };
 
+  const openAnyway = (from: "loader" | "setup") => {
+    setOpenedWithoutFinishing(from);
+    setFinishedOnboarding(true);
+  };
+
+  if (loadingSettings && !settings && !openedWithoutFinishing) {
+    return <LoadingState label="Loading…" onOpenAnyway={() => openAnyway("loader")} />;
+  }
+
   // Onboarding View
   if (showOnboarding) {
     return (
@@ -132,10 +141,7 @@ export function AppContainer() {
             refreshSettings();
             void modelAvailability.checkModels();
           }}
-          onOpenAnyway={() => {
-            setOpenedWithoutFinishing(true);
-            setFinishedOnboarding(true);
-          }}
+          onOpenAnyway={() => openAnyway("setup")}
           licenseStatus={licenseStatus}
           licenseCheckFailed={checkFailed}
           onStartTrial={(name, email) => startTrial(name, email, { quiet: true })}
@@ -162,7 +168,7 @@ export function AppContainer() {
         sourceFilter={sourceFilter}
         onSourceFilterChange={setSourceFilter}
       />
-      <PrivacyConsentDialog />
+      {(settings?.onboarding_completed === true || openedWithoutFinishing === "setup") && <PrivacyConsentDialog />}
       <UpdateAnnouncementDialog
         version={justUpdatedVersion}
         onClose={() => setJustUpdatedVersion(null)}

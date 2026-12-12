@@ -1,7 +1,12 @@
 //! Existing Windows/Linux restoration policy (macOS uses receipt transactions).
 use super::*;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+
+#[cfg(target_os = "windows")]
+pub(super) fn sequence() -> u32 {
+    unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() }
+}
 
 /// In-flight clipboard restoration state, guarded by [`CLIPBOARD_GUARD`].
 ///
@@ -12,6 +17,7 @@ pub(super) struct PendingClipboardRestore {
     /// Monotonic id of the insertion that scheduled this restore; the restore
     /// only acts on its own generation, so a newer insertion cancels it.
     pub(super) generation: u64,
+    pub(super) sequence: Option<u32>,
     pub(super) transcript: String,
     pub(super) original: String,
 }
@@ -35,15 +41,15 @@ static RESTORE_THREAD: Mutex<Option<thread::JoinHandle<()>>> = Mutex::new(None);
 /// dictation, carry that dictation's original forward (so back-to-back
 /// dictations restore the user's real clipboard, never an intermediate
 /// transcript). Returns `None` when there is nothing safe to restore (a
-/// non-text or unreadable clipboard).
+/// non-text or unreadable clipboard without a matching OS token).
 pub(super) fn resolve_original_to_restore(
     pending: &Option<PendingClipboardRestore>,
     current_clipboard: Option<&str>,
 ) -> Option<String> {
-    let current = current_clipboard?;
-    match pending {
-        Some(p) if p.transcript == current => Some(p.original.clone()),
-        _ => Some(current.to_string()),
+    match (pending, current_clipboard) {
+        (Some(p), Some(current)) if p.transcript == current => Some(p.original.clone()),
+        (Some(p), None) if p.sequence.is_some_and(|id| id != 0) => Some(p.original.clone()),
+        (_, current) => current.map(str::to_owned),
     }
 }
 
@@ -58,10 +64,7 @@ pub(super) enum DeferredRestore {
     Skip,
 }
 
-/// Decide what the deferred restore timer for `generation` should do. A timer
-/// always resolves its OWN generation's entry (restore-then-clear, or
-/// clear-only), so a skipped restore never leaves a stale entry that a later
-/// identical clipboard value could misclassify.
+/// Decide what the deferred restore timer for `generation` should do.
 pub(super) fn deferred_restore_action(
     pending: &Option<PendingClipboardRestore>,
     current_clipboard: Option<&str>,
@@ -82,55 +85,57 @@ pub(super) fn deferred_restore_action(
     }
 }
 
-/// Spawn the background, lock-serialized clipboard restore. After the settle
-/// delay it restores the user's original clipboard iff our transcript is still
-/// present, then clears the pending state. Fails closed on any clipboard error,
-/// so it never clobbers a user copy or a newer dictation's transcript.
+fn restore_pending(
+    pending: &mut Option<PendingClipboardRestore>,
+    generation: u64,
+    mut clipboard: Option<impl ClipboardOps>,
+) {
+    let Some(entry) = pending.as_ref().filter(|p| p.generation == generation) else {
+        return;
+    };
+    if let Some(clipboard) = clipboard.as_mut() {
+        for _ in 0..2 {
+            let current = clipboard.get_text().ok();
+            let action = deferred_restore_action(pending, current.as_deref(), generation);
+            if clipboard.sequence() != entry.sequence {
+                *pending = None;
+                return;
+            }
+            match action {
+                DeferredRestore::Restore(original) => {
+                    if clipboard
+                        .replace_if_unchanged(entry.sequence, Some(&original))
+                        .is_err()
+                    {
+                        continue;
+                    }
+                }
+                DeferredRestore::ClearPending if current.is_none() => continue,
+                DeferredRestore::ClearPending => {}
+                DeferredRestore::Skip => return,
+            }
+            *pending = None;
+            return;
+        }
+    }
+    if entry.sequence.is_none() {
+        *pending = None;
+    }
+}
+
 pub(super) fn spawn_deferred_clipboard_restore(generation: u64) {
+    let restore = crate::commands::updater::UpdateBlocker::begin_clipboard();
     let spawned = thread::Builder::new()
         .name("clipboard-restore".into())
         .spawn(move || {
+            let _restore = restore;
             thread::sleep(CLIPBOARD_RESTORE_DELAY);
 
             let mut pending = CLIPBOARD_GUARD
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
 
-            // If the clipboard cannot be opened or read, treat current as unknown
-            // (None). For our own entry that maps to `ClearPending` below, so we
-            // still clear it and never leave a stale entry behind.
-            let mut clipboard = match Clipboard::new() {
-                Ok(c) => Some(c),
-                Err(e) => {
-                    log::debug!("clipboard-restore: failed to open clipboard: {}", e);
-                    None
-                }
-            };
-            let current = clipboard.as_mut().and_then(|c| c.get_text().ok());
-
-            match deferred_restore_action(&pending, current.as_deref(), generation) {
-                DeferredRestore::Restore(original) => {
-                    if let Some(clipboard) = clipboard.as_mut() {
-                        match clipboard.set_text(&original) {
-                            Ok(()) => {
-                                log::debug!("clipboard-restore: restored original clipboard text")
-                            }
-                            Err(e) => log::debug!("clipboard-restore: set_text error: {}", e),
-                        }
-                    }
-                    // Resolve our own entry either way so it never lingers.
-                    *pending = None;
-                }
-                DeferredRestore::ClearPending => {
-                    *pending = None;
-                    log::debug!(
-                        "clipboard-restore: clipboard unavailable or changed, cleared stale pending"
-                    )
-                }
-                DeferredRestore::Skip => {
-                    log::debug!("clipboard-restore: superseded by a newer insertion, skipping")
-                }
-            }
+            restore_pending(&mut pending, generation, Clipboard::new().ok());
         });
     match spawned {
         Ok(handle) => {
@@ -140,6 +145,128 @@ pub(super) fn spawn_deferred_clipboard_restore(generation: u64) {
         }
         Err(e) => log::debug!("Failed to spawn clipboard-restore thread: {}", e),
     }
+}
+
+#[cfg(target_os = "windows")]
+fn retry_sequence() -> Option<u32> {
+    let value = sequence();
+    (value != 0).then_some(value)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn retry_sequence() -> Option<u32> {
+    None
+}
+
+fn empty_clipboard() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::{
+            Foundation::{GetLastError, SetLastError, ERROR_SUCCESS},
+            System::DataExchange::CountClipboardFormats,
+        };
+        unsafe {
+            SetLastError(ERROR_SUCCESS);
+            CountClipboardFormats() == 0 && GetLastError() == ERROR_SUCCESS
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    false
+}
+
+fn replace(
+    clipboard: &mut Clipboard,
+    expected: Option<u32>,
+    text: &str,
+    current: &dyn Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    let writer = clipboard.set();
+    current()?;
+    if expected.is_some() && retry_sequence() != expected {
+        return Err("Clipboard changed before write".into());
+    }
+    writer
+        .text(text)
+        .map_err(|_| "Clipboard write failed".into())
+}
+
+pub(super) fn insert_retry(
+    text: &str,
+    keep: bool,
+    current: &dyn Fn() -> Result<(), String>,
+    receipt: &RetryPaste,
+    dispatch: impl FnOnce(
+        &dyn Fn() -> bool,
+        &dyn Fn() -> bool,
+    ) -> Result<Result<PasteOutcome, HeldReason>, String>,
+) -> Result<Result<PasteOutcome, HeldReason>, String> {
+    let mut pending = CLIPBOARD_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    let mut clipboard = Clipboard::new().map_err(|_| "Clipboard unavailable")?;
+    let before = retry_sequence().ok_or("Clipboard ownership unavailable")?;
+    let previous = match clipboard.get_text() {
+        Ok(text) => Some(text),
+        Err(_) if empty_clipboard() => None,
+        Err(_) => return Err("Clipboard snapshot unavailable".into()),
+    };
+    if pending
+        .as_ref()
+        .and_then(|p| p.sequence)
+        .is_some_and(|seq| seq != before)
+    {
+        *pending = None;
+    }
+    let original = resolve_original_to_restore(&pending, previous.as_deref());
+    replace(&mut clipboard, Some(before), text, current)?;
+    *pending = None;
+    let owned = retry_sequence()
+        .filter(|seq| *seq != before)
+        .ok_or("Clipboard ownership unavailable")?;
+    let clipboard = std::cell::RefCell::new(clipboard);
+    let owns = || {
+        retry_sequence() == Some(owned)
+            && clipboard
+                .borrow_mut()
+                .get_text()
+                .is_ok_and(|value| value == text)
+            && retry_sequence() == Some(owned)
+    };
+    let result = dispatch(&owns, &|| retry_sequence() == Some(owned));
+    if receipt.may_have_posted() {
+        if let Some(original) = original.filter(|_| !keep) {
+            let generation = CLIPBOARD_GENERATION
+                .fetch_add(1, Ordering::SeqCst)
+                .wrapping_add(1);
+            *pending = Some(PendingClipboardRestore {
+                generation,
+                transcript: text.into(),
+                original,
+                sequence: Some(owned),
+            });
+            drop(pending);
+            spawn_deferred_clipboard_restore(generation);
+        }
+    } else if !matches!(result, Ok(Ok(_))) {
+        for _ in 0..2 {
+            if retry_sequence() != Some(owned) {
+                break;
+            }
+            if !owns() {
+                continue;
+            }
+            let mut clipboard = clipboard.borrow_mut();
+            if let Some(original) = &original {
+                if replace(&mut clipboard, Some(owned), original, &|| Ok(())).is_ok() {
+                    break;
+                }
+            } else {
+                let clear = clipboard.clear_with();
+                if retry_sequence() != Some(owned) || clear.default().is_ok() {
+                    break;
+                }
+            }
+        }
+    }
+    result
 }
 
 /// Block until the latest scheduled restore has run. Exiting before it would
@@ -162,6 +289,7 @@ pub(super) fn insert(
     keep_transcription_in_clipboard: bool,
     current: impl Fn() -> Result<(), String>,
     commit: &dyn Fn() -> Commit,
+    (owner, may_have_posted): (&std::cell::Cell<Option<u32>>, &std::cell::Cell<bool>),
 ) -> Result<Result<PasteOutcome, HeldReason>, String> {
     let mut sleep = thread::sleep;
 
@@ -180,69 +308,63 @@ pub(super) fn insert(
     // Decide which ORIGINAL we must eventually restore, carrying it forward when
     // the clipboard still holds a transcript from a prior, not-yet-restored
     // dictation (so rapid dictations restore the user's real clipboard).
-    let original_to_restore = if keep_transcription_in_clipboard {
-        None
-    } else {
-        let current = clipboard.get_text().ok();
-        resolve_original_to_restore(&guard, current.as_deref())
-    };
+    let before = clipboard.sequence();
+    if guard.as_ref().is_some_and(|p| p.sequence != before) {
+        *guard = None;
+    }
+    let previous = clipboard.get_text().or_else(|_| clipboard.get_text()).ok();
+    let original_to_restore = resolve_original_to_restore(&guard, previous.as_deref());
 
-    let outcome = match run_committed_insertion(
+    if before == Some(0) || clipboard.sequence() != before {
+        return Err("Clipboard changed before delivery; try again".into());
+    }
+    let result = run_committed_insertion(
         &mut clipboard,
         &mut paste,
         &mut sleep,
         &text,
         &current,
         commit,
-        original_to_restore.as_deref(),
-    )? {
-        Ok(outcome) => outcome,
-        Err(reason) => {
-            // Nothing was pasted and the original is back: no restore is pending.
-            *guard = None;
-            return Ok(Err(reason));
-        }
-    };
-
-    current()?;
-    log::debug!("clipboard insertion outcome: {:?}", outcome);
-
-    // Every outcome supersedes any prior pending restore: we either record our
-    // own (Pasted) or clear it (no-restore outcomes), so a stale restore from a
-    // previous dictation can never fire over what we just placed or left.
-    // The caller emits its existing paste-dispatch feedback below.
-    let schedule_restore = match outcome {
-        PasteOutcome::Pasted => match original_to_restore {
-            Some(original) => {
-                *guard = Some(PendingClipboardRestore {
-                    generation,
-                    transcript: text.clone(),
-                    original,
-                });
-                true
-            }
-            None => {
-                *guard = None;
-                false
-            }
+        ClipboardWrite {
+            before,
+            original: original_to_restore.as_deref(),
+            sequence: owner,
+            may_have_posted,
         },
-        // Paste failed but the transcript stays on the clipboard for manual
-        // paste; schedule no restore AND invalidate any stale prior restore so
-        // it cannot remove the transcript we just left.
-        PasteOutcome::LeftInClipboard => {
-            *guard = None;
-            false
-        }
-        PasteOutcome::NoPermission => {
-            *guard = None;
-            false
-        }
-    };
+    );
+    if result.is_err() && owner.get().is_none() {
+        return result;
+    }
+    if matches!(
+        result,
+        Ok(Ok(
+            PasteOutcome::LeftInClipboard | PasteOutcome::NoPermission
+        ))
+    ) && clipboard.sequence() != owner.get()
+    {
+        *guard = None;
+        return Err("Clipboard changed before paste".into());
+    }
+    let pasted = matches!(result, Ok(Ok(PasteOutcome::Pasted)))
+        || (!matches!(result, Ok(Ok(_))) && may_have_posted.get());
+    let rollback_failed = !may_have_posted.get()
+        && !matches!(result, Ok(Ok(_)))
+        && owner.get().is_some_and(|id| id != 0)
+        && clipboard.sequence() == owner.get();
+    *guard = original_to_restore
+        .filter(|_| (pasted && !keep_transcription_in_clipboard) || rollback_failed)
+        .map(|original| PendingClipboardRestore {
+            generation,
+            sequence: owner.get(),
+            transcript: text,
+            original,
+        });
+    let schedule_restore = pasted && guard.is_some();
     drop(guard);
     if schedule_restore {
         spawn_deferred_clipboard_restore(generation);
     }
-    Ok(Ok(outcome))
+    result
 }
 
 #[cfg(test)]
@@ -250,6 +372,52 @@ pub(super) fn insert(
 #[cfg(not(target_os = "macos"))]
 mod legacy_restore_tests {
     use super::*;
+
+    #[test]
+    fn failed_restore_carries_the_original_only_while_the_write_is_still_owned() {
+        struct LockedClipboard {
+            sequence: u32,
+            copied: bool,
+        }
+        impl ClipboardOps for LockedClipboard {
+            fn sequence(&self) -> Option<u32> {
+                Some(self.sequence)
+            }
+            fn get_text(&mut self) -> Result<String, String> {
+                Ok("same".into())
+            }
+            fn set_text(&mut self, _: &str) -> Result<(), String> {
+                assert_eq!(self.sequence, 1, "retried over a newer copy");
+                if self.copied {
+                    self.sequence += 1;
+                }
+                Err("locked".into())
+            }
+            fn clear(&mut self) -> Result<(), String> {
+                panic!("never clear the clipboard on a failed restore")
+            }
+        }
+        for copied in [true, false] {
+            let mut pending = Some(PendingClipboardRestore {
+                generation: 3,
+                sequence: Some(1),
+                transcript: "same".into(),
+                original: "original".into(),
+            });
+            restore_pending(
+                &mut pending,
+                3,
+                Some(LockedClipboard {
+                    sequence: 1,
+                    copied,
+                }),
+            );
+            assert_eq!(
+                resolve_original_to_restore(&pending, Some("same")).as_deref(),
+                Some(if copied { "same" } else { "original" })
+            );
+        }
+    }
 
     /// The return-probe exits right after this wait: it must not return while
     /// the paste's restore is still due, or the exit cancels the restore.
@@ -261,6 +429,7 @@ mod legacy_restore_tests {
         *CLIPBOARD_GUARD
             .lock()
             .unwrap_or_else(|poison| poison.into_inner()) = Some(PendingClipboardRestore {
+            sequence: None,
             generation,
             transcript: "VT-TEST-transcript".into(),
             original: "VT-TEST-original".into(),
@@ -285,6 +454,7 @@ mod legacy_restore_tests {
     #[test]
     fn resolve_carries_original_when_clipboard_holds_prior_transcript() {
         let pending = Some(PendingClipboardRestore {
+            sequence: None,
             generation: 1,
             transcript: "prior transcript".into(),
             original: "real original".into(),
@@ -299,6 +469,7 @@ mod legacy_restore_tests {
     #[test]
     fn resolve_uses_user_copy_when_clipboard_changed() {
         let pending = Some(PendingClipboardRestore {
+            sequence: None,
             generation: 1,
             transcript: "prior transcript".into(),
             original: "real original".into(),
@@ -311,8 +482,23 @@ mod legacy_restore_tests {
     }
 
     #[test]
+    fn a_transient_read_failure_preserves_an_original_with_a_matching_os_token() {
+        let pending = Some(PendingClipboardRestore {
+            generation: 1,
+            sequence: Some(7),
+            transcript: "prior".into(),
+            original: "original".into(),
+        });
+        assert_eq!(
+            resolve_original_to_restore(&pending, None).as_deref(),
+            Some("original")
+        );
+    }
+
+    #[test]
     fn resolve_skips_for_non_text_clipboard() {
         let pending = Some(PendingClipboardRestore {
+            sequence: None,
             generation: 1,
             transcript: "prior".into(),
             original: "orig".into(),
@@ -325,6 +511,7 @@ mod legacy_restore_tests {
     #[test]
     fn deferred_restores_when_transcript_still_present() {
         let pending = Some(PendingClipboardRestore {
+            sequence: None,
             generation: 7,
             transcript: "transcript".into(),
             original: "original".into(),
@@ -338,6 +525,7 @@ mod legacy_restore_tests {
     #[test]
     fn deferred_clears_own_entry_when_user_copied_something_else() {
         let pending = Some(PendingClipboardRestore {
+            sequence: None,
             generation: 7,
             transcript: "transcript".into(),
             original: "original".into(),
@@ -360,6 +548,7 @@ mod legacy_restore_tests {
     #[test]
     fn deferred_clears_own_entry_for_non_text_clipboard() {
         let pending = Some(PendingClipboardRestore {
+            sequence: None,
             generation: 7,
             transcript: "transcript".into(),
             original: "original".into(),
@@ -375,6 +564,7 @@ mod legacy_restore_tests {
     #[test]
     fn deferred_skips_when_generation_superseded() {
         let pending = Some(PendingClipboardRestore {
+            sequence: None,
             generation: 8, // newer insertion now owns the pending state
             transcript: "transcript".into(),
             original: "original".into(),
@@ -393,6 +583,7 @@ mod legacy_restore_tests {
         // Dictation A: clipboard holds the user's ORIGINAL.
         let original_a = resolve_original_to_restore(&None, Some("ORIGINAL")).unwrap();
         let pending_a = PendingClipboardRestore {
+            sequence: None,
             generation: 1,
             transcript: "A_text".into(),
             original: original_a,
@@ -400,6 +591,7 @@ mod legacy_restore_tests {
         // Dictation B starts before A's restore fires; clipboard now holds A_text.
         let original_b = resolve_original_to_restore(&Some(pending_a), Some("A_text")).unwrap();
         let pending_b = PendingClipboardRestore {
+            sequence: None,
             generation: 2,
             transcript: "B_text".into(),
             original: original_b,
@@ -416,6 +608,7 @@ mod legacy_restore_tests {
         // Same transcript twice — the case the epoch-only guard got wrong.
         let original_a = resolve_original_to_restore(&None, Some("ORIGINAL")).unwrap();
         let pending_a = PendingClipboardRestore {
+            sequence: None,
             generation: 1,
             transcript: "SAME".into(),
             original: original_a,
@@ -424,6 +617,7 @@ mod legacy_restore_tests {
         let original_b = resolve_original_to_restore(&Some(pending_a), Some("SAME")).unwrap();
         assert_eq!(original_b, "ORIGINAL");
         let pending_b = PendingClipboardRestore {
+            sequence: None,
             generation: 2,
             transcript: "SAME".into(),
             original: original_b,

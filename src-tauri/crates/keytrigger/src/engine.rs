@@ -23,6 +23,7 @@ use crate::types::{
 /// share one channel so they are processed in order.
 pub enum Msg {
     Raw(RawKeyEvent),
+    MissedUp(KeySpec),
     Fallback(TriggerEvent, u64),
     Control(Control),
 }
@@ -330,6 +331,7 @@ pub struct EngineCallbacks {
     /// synthesizes `Released` for every active trigger, so the host can end
     /// what was held without taking those releases for the user's key-ups.
     pub on_key_ups_lost: Box<dyn Fn() + Send>,
+    pub on_key_up_lost: Box<dyn Fn(&str) + Send>,
 }
 
 impl Default for EngineCallbacks {
@@ -338,6 +340,7 @@ impl Default for EngineCallbacks {
             on_secure_input: Box::new(|_| {}),
             on_source_exited: Box::new(|_, _| {}),
             on_key_ups_lost: Box::new(|| {}),
+            on_key_up_lost: Box::new(|_| {}),
         }
     }
 }
@@ -654,6 +657,7 @@ impl TriggerEngine {
             on_secure_input,
             on_source_exited,
             on_key_ups_lost,
+            on_key_up_lost,
         } = callbacks;
 
         let (tx, rx) = mpsc::channel::<Msg>();
@@ -702,6 +706,18 @@ impl TriggerEngine {
                         Msg::Raw(ev) => {
                             if gate.accepts_raw() {
                                 matcher.handle(ev, Instant::now(), &mut filtered);
+                            }
+                        }
+                        Msg::MissedUp(key) => {
+                            if gate.accepts_raw() {
+                                matcher.missed_up(key, &mut |event| {
+                                    if event.phase == KeyPhase::Released
+                                        && passes_hold(held, &mut taken, &event)
+                                    {
+                                        on_key_up_lost(&event.id);
+                                        emit(event);
+                                    }
+                                });
                             }
                         }
                         // A registered-hotkey press while held is dropped before
@@ -1312,6 +1328,69 @@ mod tests {
             SourceExit::Reinstall
         );
         assert_eq!(exit_reason(None), SourceExit::Unexpected);
+    }
+
+    #[test]
+    fn one_missed_modifier_up_ends_only_the_combo_before_its_release() {
+        let engine = TriggerEngine::new();
+        let key = KeySpec::Named(NamedKey::Space);
+        engine.set_bindings(vec![
+            (
+                "combo".into(),
+                Trigger::ComboExact {
+                    mods: ModSet::empty().with(Modifier::Control),
+                    key,
+                },
+            ),
+            (
+                "space".into(),
+                Trigger::Chord {
+                    mods: ModSet::empty(),
+                    key,
+                },
+            ),
+        ]);
+        let ctrl = || raw(NamedKey::ControlLeft, Some(Side::Left), true);
+        let (tx, rx) = mpsc::channel();
+        let events = tx.clone();
+        let (done, wait) = mpsc::channel();
+        let script = vec![
+            ctrl(),
+            raw(NamedKey::Space, None, true),
+            Msg::MissedUp(KeySpec::Named(NamedKey::ControlLeft)),
+            ctrl(),
+            raw(NamedKey::Space, None, false),
+            Msg::Control(Control::Fence(done)),
+        ];
+        let source = MockSource::new(
+            script
+                .into_iter()
+                .map(|msg| (msg, Duration::ZERO))
+                .collect(),
+        );
+        engine
+            .start_for_test(
+                Arc::new(source),
+                move |event| events.send((event.id, Some(event.phase))).unwrap(),
+                EngineCallbacks {
+                    on_key_up_lost: Box::new(move |id| tx.send((id.to_owned(), None)).unwrap()),
+                    ..EngineCallbacks::default()
+                },
+            )
+            .result
+            .unwrap();
+        wait.recv_timeout(Duration::from_secs(2)).unwrap();
+        engine.stop();
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            vec![
+                ("combo".into(), Some(KeyPhase::Pressed)),
+                ("space".into(), Some(KeyPhase::Pressed)),
+                ("combo".into(), None),
+                ("combo".into(), Some(KeyPhase::Released)),
+                ("space".into(), Some(KeyPhase::Released)),
+            ]
+        );
     }
 
     #[test]

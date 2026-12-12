@@ -78,7 +78,7 @@ export function createRecordingPill(root: HTMLElement, deps: RecordingPillDeps =
         if (name) action(name);
         return route;
       },
-      stop: () => { action('stop'); return call('stop_recording'); },
+      stop: generation => { action('stop'); return call('stop_recording', { generation }); },
       cancel: () => { action('cancel'); return call('cancel_recording'); }, dismiss: () => call('hide_pill_widget'),
       original: () => { action('copy'); return call('copy_last_original'); },
       card: c => {
@@ -117,11 +117,24 @@ export function createRecordingPill(root: HTMLElement, deps: RecordingPillDeps =
       else if (value.renderer_epoch === feedbackEpoch) handler(value);
     });
   };
+  let startupPreview: Extract<TranscriptionStreamEvent, { type: 'partial' }> | undefined;
   const syncStream = () => {
-    if (!streamEnabled) { streamUnlisten?.(); streamUnlisten = undefined; return; }
+    if (!streamEnabled) { startupPreview = undefined; streamUnlisten?.(); streamUnlisten = undefined; return; }
     if (streamPending || streamUnlisten) return;
     streamPending = true;
-    void on<TranscriptionStreamEvent>(TRANSCRIPTION_STREAM_EVENT, ({ payload }) => { if (!destroyed && streamEnabled) island.stream(payload); }).then(stop => {
+    void on<TranscriptionStreamEvent>(TRANSCRIPTION_STREAM_EVENT, ({ payload }) => {
+      if (destroyed || !streamEnabled) return;
+      if (finishHydration && !island.machine.recording) {
+        if (payload.type === 'partial' && (!startupPreview || payload.session_id > startupPreview.session_id ||
+            (payload.session_id === startupPreview.session_id && payload.revision > startupPreview.revision))) {
+          startupPreview = payload;
+        } else if (payload.type !== 'started' && payload.type !== 'partial') {
+          island.machine.lastSession = Math.max(island.machine.lastSession, payload.session_id);
+        }
+        return;
+      }
+      island.stream(payload);
+    }).then(stop => {
       streamPending = false;
       if (destroyed || !streamEnabled) stop(); else streamUnlisten = stop;
     }).catch(() => { streamPending = false; });
@@ -178,6 +191,9 @@ export function createRecordingPill(root: HTMLElement, deps: RecordingPillDeps =
   const recordingState = (payload: RecordingStatePayload) => {
     // Starting shows the island at once (mic still opening); Recording makes it live.
     if (payload.generation !== undefined && !island.observeRecordingGeneration(payload.generation)) return false;
+    if (payload.generation !== undefined && payload.state !== 'starting' && payload.state !== 'recording') {
+      island.machine.lastSession = Math.max(island.machine.lastSession, payload.generation);
+    }
     if (payload.state === 'starting') island.starting(payload.generation);
     else if (payload.state === 'recording') island.start(payload.generation);
     else if (payload.state === 'stopping' || payload.state === 'transcribing') {
@@ -187,12 +203,14 @@ export function createRecordingPill(root: HTMLElement, deps: RecordingPillDeps =
       if (payload.state === 'error' && !island.feedbackActive && !island.machine.pending) island.flash('error', 'Recording failed');
       else if (!['error', 'too_short', 'nospeech'].includes(island.machine.state)) island.rest();
     }
+    if (startupPreview && startupPreview.session_id === payload.generation) island.stream(startupPreview);
     return true;
   };
   const hydrateRecordingState = () => call<RecordingStatePayload>('get_current_recording_state').then(state => {
     // Only the startup request, while its release gate is still open, may set state.
     if (!destroyed && finishHydration && !recordingStateKnown) {
-      if (state?.state && recordingState(state)) knownRecordingState();
+      if (island.machine.recording && state?.state !== 'recording') knownRecordingState();
+      else if (state?.state && recordingState(state)) knownRecordingState();
       else finishHydration(true);
     }
   }).catch(() => finishHydration?.(true));
@@ -202,7 +220,10 @@ export function createRecordingPill(root: HTMLElement, deps: RecordingPillDeps =
   subscribe<DictationContext>('dictation-context', value => island.context(value));
   subscribe<PillAudioLevel>('audio-level', value => island.level(value));
   subscribe<RecordingStatePayload>('recording-state-changed', value => { if (recordingState(value)) recordingEvent(); });
-  subscribe('recording-started', () => { island.start(); recordingEvent(); });
+  subscribe('recording-started', () => {
+    island.start();
+    if (island.machine.activeTakeGeneration !== undefined) recordingEvent();
+  });
   subscribe<{ generation?: number } | null>('transcription-started', value => {
     // Sent after the take's tagged state, so it can land after a newer take published; drop it then.
     if (typeof value?.generation === 'number' && value.generation < Math.max(island.machine.takeGeneration, island.machine.latestRecordingGeneration)) return;
@@ -220,7 +241,10 @@ export function createRecordingPill(root: HTMLElement, deps: RecordingPillDeps =
     island.withdrawNote(value);
   });
   subscribeFeedback<EscapeHint>('escape-hint', value => { if(island.machine.observeGeneration(value.generation)) island.escapeHint(); });
-  subscribeFeedback<IslandNotice>('island-notice', value => island.notice(value));
+  subscribeFeedback<IslandNotice>('island-notice', value => {
+    if (value.generation !== undefined && value.generation < Math.max(island.machine.takeGeneration, island.machine.latestRecordingGeneration)) return;
+    island.notice(value);
+  });
   subscribeFeedback<{id:string}>('kept-dictation-expired', value => island.expired(value.id));
   subscribeFeedback<{kind: IslandNotice['kind']}>('island-notice-clear', value => island.clearNotice(value.kind));
   subscribeFeedback<PasteOutcomePayload>('paste-outcome', value => island.outcome(value));
@@ -242,6 +266,7 @@ export function createRecordingPill(root: HTMLElement, deps: RecordingPillDeps =
     const hydrated = new Promise<void>(resolve => {
       finishHydration = (retry = false) => {
         finishHydration = undefined;
+        startupPreview = undefined;
         if (retry) retryTimer = setTimer(retryHeldWarning, 500);
         resolve();
       };

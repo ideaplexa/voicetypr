@@ -415,6 +415,27 @@ fn a_take_that_began_delivering_can_still_be_cancelled() {
     );
 }
 
+#[test]
+fn update_waits_for_older_delivery_even_when_the_newest_take_left_the_mic_idle() {
+    let app = app(MAX_LIMIT);
+    let state = app.state::<AppState>();
+    let (older, ticket) = stopped_take(&app);
+    begin_recording_generation();
+    assert_eq!(state.get_current_state(), RecordingState::Idle);
+    assert!(!idle_for_update(&state));
+    for phase in [
+        Phase::Transcribing,
+        Phase::Polishing,
+        Phase::Ready,
+        Phase::Delivering,
+    ] {
+        assert!(queue().set_phase(older, phase));
+        assert!(!idle_for_update(&state));
+    }
+    drop(ticket);
+    assert_eq!(queue().unfinished(state.take_owner), 0);
+}
+
 /// Review #18: a kept retry never lands ahead of an older take still finishing.
 #[test]
 fn a_kept_retry_waits_while_an_older_take_still_finishes() {
@@ -511,6 +532,18 @@ fn a_cancel_before_the_paste_commits_wins_and_after_it_is_refused() {
     queue.takes.insert(2, record(Phase::Delivering, 9));
     assert_eq!(queue.commit(2, false, Verdict::Paste, 2), Commit::Paste);
     assert!(queue.cancel(9, 2).is_none(), "the paste is being posted");
+}
+
+#[test]
+fn only_a_current_unqueued_take_may_commit_without_a_record() {
+    let mut queue = Queue::default();
+    assert_eq!(queue.commit(2, true, Verdict::Paste, 2), Commit::Paste);
+    for judged_newest in [true, false] {
+        assert_eq!(
+            queue.commit(1, judged_newest, Verdict::Paste, 2),
+            Commit::Cancelled
+        );
+    }
 }
 
 /// Review #2: the window is judged at the paste itself, and again when a newer

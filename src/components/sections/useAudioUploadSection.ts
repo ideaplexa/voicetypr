@@ -9,17 +9,19 @@ import { getModelDisplayName } from "@/lib/model-display";
 import { isCloudEngine } from "@/lib/cloudProviders";
 import { useUploadStore } from "@/state/upload";
 import { createLogger } from "@/lib/logger";
+import { readFilePeer, useFilePeer } from "./useFilePeer";
 
 const log = createLogger("audio-upload");
 
 export function useAudioUploadSection() {
   const [copied, setCopied] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
-  const [activeRemoteServer, setActiveRemoteServer] = useState<string | null>(null);
+  const activePeer = useFilePeer();
   const { settings } = useSettings();
-  const { selectedModelAvailable, remoteAvailable } = useModelAvailabilityContext();
+  const { selectedModelAvailable, remoteAvailable, remoteSelected } = useModelAvailabilityContext();
   const {
     selectedFile,
+    jobId,
     status,
     resultText,
     error: storeError,
@@ -39,9 +41,13 @@ export function useAudioUploadSection() {
   const isProcessing = status === "processing";
   const effectiveFileName = selectedFile?.name || null;
   const hasEffectiveSelection = !!selectedFile;
+  const isCurrentSelection = () => {
+    const current = useUploadStore.getState();
+    return current.selectedFile === selectedFile && current.jobId === jobId;
+  };
 
   const resolveHistoryModelName = async (remoteServerIdOverride?: string | null) => {
-    const effectiveRemoteId = remoteServerIdOverride ?? activeRemoteServer;
+    const effectiveRemoteId = remoteServerIdOverride ?? activePeer?.id;
     if (!effectiveRemoteId) {
       return isCloudEngine(settings?.current_model_engine ?? "whisper")
         ? getModelDisplayName(settings?.current_model) || ""
@@ -75,29 +81,7 @@ export function useAudioUploadSection() {
     }
   };
 
-  useEffect(() => {
-    const loadActiveRemoteServer = async () => {
-      try {
-        const activeId = await invoke<string | null>("get_active_remote_server");
-        setActiveRemoteServer(activeId);
-      } catch (error) {
-        log.error("Failed to get active remote server:", error);
-        setActiveRemoteServer(null);
-      }
-    };
-
-    loadActiveRemoteServer();
-
-    const unlistenModelChanged = listen("model-changed", loadActiveRemoteServer);
-    const unlistenSharingChanged = listen("sharing-status-changed", loadActiveRemoteServer);
-
-    return () => {
-      unlistenModelChanged.then((fn) => fn());
-      unlistenSharingChanged.then((fn) => fn());
-    };
-  }, []);
-
-  const activeSourceLabel = activeRemoteServer
+  const activeSourceLabel = activePeer
     ? "Remote Voicetypr"
     : isCloudEngine(settings?.current_model_engine ?? "whisper")
       ? getModelDisplayName(settings?.current_model) || "No source selected"
@@ -130,16 +114,32 @@ export function useAudioUploadSection() {
       return;
     }
 
-    const [latestActiveRemoteServer, latestAvailability] = await Promise.all([
-      invoke<string | null>("get_active_remote_server").catch(() => activeRemoteServer),
-      invoke<{ remote_available?: boolean } | null>("get_recognition_availability_snapshot").catch(
+    const [latestPeer, latestAvailability, needsChoice] = await Promise.all([
+      readFilePeer(),
+      invoke<{ remote_available?: boolean; remote_selected?: boolean } | null>("get_recognition_availability_snapshot").catch(
         () => null,
       ),
+      invoke<boolean>("source_choice_required").catch(() => true),
     ]);
-    const effectiveRemoteSelected = !!latestActiveRemoteServer;
+    if (!isCurrentSelection()) return;
+    if (needsChoice) {
+      toast.error("Couldn’t read network settings. Choose a model in Transcription before continuing.");
+      return;
+    }
+    if (
+      activePeer === undefined ||
+      latestPeer === undefined ||
+      activePeer?.id !== latestPeer?.id ||
+      activePeer?.binding !== latestPeer?.binding ||
+      ((remoteSelected || latestAvailability?.remote_selected) && !latestPeer)
+    ) {
+      toast.error("The transcription source changed. Check Transcription and try again.");
+      return;
+    }
+    const effectiveRemoteSelected = !!latestPeer;
     const effectiveRemoteAvailable = latestAvailability?.remote_available ?? remoteAvailable;
 
-    if (effectiveRemoteSelected && !effectiveRemoteAvailable) {
+    if (effectiveRemoteSelected && (!effectiveRemoteAvailable || !latestPeer.binding)) {
       toast.error("Selected remote unavailable. Reconnect or choose another source.");
       return;
     }
@@ -164,15 +164,23 @@ export function useAudioUploadSection() {
       return;
     }
 
+    const historyModelName = await resolveHistoryModelName(latestPeer?.id);
+    if (!isCurrentSelection()) return;
+
     const result = await start(
       settings?.current_model || "",
       effectiveRemoteSelected ? null : settings?.current_model_engine || "whisper",
-      await resolveHistoryModelName(latestActiveRemoteServer),
+      historyModelName,
+      latestPeer?.binding ?? undefined,
     );
 
     try {
       if (result?.outcome === "error") {
         toast.error(result.message);
+      } else if (result?.outcome === "unsaved") {
+        toast.warning("Couldn’t save to History", {
+          description: "Copy or save the result in the Transcribe a file dialog.",
+        });
       } else if (result?.outcome === "success") {
         toast.success("Transcription completed and saved to history!");
       }
@@ -188,10 +196,14 @@ export function useAudioUploadSection() {
     if (resultText) {
       try {
         await navigator.clipboard.writeText(resultText);
+        if (!isCurrentSelection()) return;
         setCopied(true);
         toast.success("Copied to clipboard");
-        setTimeout(() => setCopied(false), 2000);
+        setTimeout(() => {
+          if (isCurrentSelection()) setCopied(false);
+        }, 2000);
       } catch (error) {
+        if (!isCurrentSelection()) return;
         log.error("Failed to copy:", error);
         toast.error("Failed to copy to clipboard");
       }
@@ -227,7 +239,11 @@ export function useAudioUploadSection() {
 
   useEffect(() => {
     const handleFileDrop = (filePath: string) => {
-      if (useUploadStore.getState().status === "processing") return;
+      const current = useUploadStore.getState();
+      if (current.status === "done" && current.error) {
+        toast.info("Choose Transcribe Another File when you’re ready to replace this transcript.");
+        return;
+      }
 
       const supportedExtensions = ["wav", "mp3", "m4a", "flac", "ogg", "mp4", "webm"];
       const fileExtension = filePath.split(".").pop()?.toLowerCase();
@@ -238,6 +254,7 @@ export function useAudioUploadSection() {
       }
 
       select(filePath);
+      setCopied(false);
     };
 
     const unlisten = listen("tauri://drag-drop", (event) => {

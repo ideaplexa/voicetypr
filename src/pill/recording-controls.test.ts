@@ -23,7 +23,7 @@ it('keeps Stop visible without hover and reserves the same listening width on ho
   expect(h.get('.cancel').style.opacity).toBe('');
   expect(h.get('.pill-content').style.width).toBe(width);
   h.get<HTMLButtonElement>('.stop').click();
-  expect(h.invoke).toHaveBeenCalledWith('stop_recording');
+  expect(h.invoke).toHaveBeenCalledWith('stop_recording', { generation: 1 });
   expect(h.invoke).not.toHaveBeenCalledWith('cancel_recording');
   expect(h.get<HTMLButtonElement>('.stop').disabled).toBe(true);
 });
@@ -33,14 +33,116 @@ it('keeps Cancel separate from Stop without triggering the capsule stop action',
   h.emit('pill-pointer', { inside: true });
   h.get<HTMLButtonElement>('.cancel').click();
   expect(h.invoke).toHaveBeenCalledWith('cancel_recording');
-  expect(h.invoke).not.toHaveBeenCalledWith('stop_recording');
+  expect(h.invoke.mock.calls.filter(([cmd]) => cmd === 'stop_recording')).toHaveLength(0);
 });
 
 it('preserves the existing next-capsule-click stop action during recording', async () => {
   await ready();
   h.get('.pill-surface').click();
-  expect(h.invoke).toHaveBeenCalledWith('stop_recording');
+  expect(h.invoke).toHaveBeenCalledWith('stop_recording', { generation: 1 });
   expect(h.invoke).not.toHaveBeenCalledWith('cancel_recording');
+});
+
+it.each(['.stop', '.listening-row'])('does not retarget a press on %s across a new take', async selector => {
+  await ready();
+  const target = h.get(selector);
+  target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+  h.emit('recording-state-changed', { state: 'recording', generation: 2 });
+  target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+  target.click();
+  expect(h.invoke.mock.calls.filter(([cmd]) => cmd === 'stop_recording')).toHaveLength(0);
+  expect(h.get<HTMLButtonElement>('.stop').disabled).toBe(false);
+  target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+  target.click();
+  expect(h.invoke).toHaveBeenCalledWith('stop_recording', { generation: 2 });
+});
+
+it('does not turn a released Stop into a new toggle after the take ends', async () => {
+  await ready();
+  const surface = h.get('.pill-surface');
+  surface.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+  h.emit('recording-state-changed', { state: 'idle', generation: 1 });
+  await h.settle();
+  surface.click();
+  expect(h.invoke.mock.calls.filter(([cmd]) => cmd === 'toggle_recording')).toHaveLength(0);
+});
+
+it('keeps the original mouse press across an interrupted touch on a newer take', async () => {
+  await ready();
+  const stop = h.get('.stop');
+  const mouse = { bubbles: true, pointerType: 'mouse', pointerId: 1 };
+  const touch = { bubbles: true, pointerType: 'touch', pointerId: 2 };
+  stop.dispatchEvent(new PointerEvent('pointerdown', mouse));
+  h.emit('recording-state-changed', { state: 'recording', generation: 2 });
+  stop.dispatchEvent(new PointerEvent('pointerdown', touch));
+  stop.dispatchEvent(new PointerEvent('pointercancel', touch));
+  stop.dispatchEvent(new PointerEvent('click', mouse));
+  expect(h.invoke.mock.calls.filter(([cmd]) => cmd === 'stop_recording')).toHaveLength(0);
+});
+
+it('suppresses repeated keyboard activation without blocking a fresh Enter', async () => {
+  await ready();
+  const stop = h.get('.stop');
+  const enter = (repeat: boolean) => {
+    if (stop.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat, cancelable: true }))) stop.click();
+  };
+  enter(false);
+  h.emit('recording-state-changed', { state: 'recording', generation: 2 });
+  enter(true);
+  expect(h.invoke.mock.calls.filter(([cmd]) => cmd === 'stop_recording')).toHaveLength(1);
+  enter(false);
+  expect(h.invoke).toHaveBeenCalledWith('stop_recording', { generation: 2 });
+});
+
+it('hydrates a cold untagged cue without arming a press made before the snapshot', async () => {
+  h = pillHarness();
+  let hydrate!: () => void;
+  h.invoke.mockImplementation(async cmd => cmd === 'get_current_recording_state'
+    ? new Promise(resolve => { hydrate = () => resolve({ state: 'recording', generation: 8 }); }) : null);
+  await h.settle(0);
+  h.emit('recording-started');
+  const stop = h.get('.stop');
+  stop.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+  hydrate(); await h.settle(0);
+  stop.click();
+  expect(h.invoke.mock.calls.filter(([cmd]) => cmd === 'stop_recording')).toHaveLength(0);
+  stop.click();
+  expect(h.invoke).toHaveBeenCalledWith('stop_recording', { generation: 8 });
+});
+
+it('does not use context as a missing take ID, but accepts a later tagged state', async () => {
+  h = pillHarness(); await h.settle(0);
+  h.context({ generation: 7 });
+  h.emit('recording-started');
+  h.get('.stop').click();
+  expect(h.invoke.mock.calls.filter(([cmd]) => cmd === 'stop_recording')).toHaveLength(0);
+  h.emit('recording-state-changed', { state: 'recording', generation: 7 });
+  h.get('.stop').click();
+  expect(h.invoke).toHaveBeenCalledWith('stop_recording', { generation: 7 });
+});
+
+it('binds a Starting capsule stop to its published generation, before context arrives', async () => {
+  h = pillHarness(); await h.settle(0);
+  h.emit('recording-state-changed', { state: 'starting', generation: 9 });
+  h.get('.pill-surface').click();
+  expect(h.invoke).toHaveBeenCalledWith('stop_recording', { generation: 9 });
+});
+
+it('keeps a rejected delayed IPC for A from unlocking a stop in flight for B', async () => {
+  await ready();
+  let reject!: () => void;
+  const delayed = new Promise<never>((_, fail) => { reject = () => fail(new Error('late failure')); });
+  h.invoke.mockImplementation(cmd => cmd === 'stop_recording' ? delayed : Promise.resolve(null));
+  h.get('.stop').click();
+  expect(h.invoke).toHaveBeenCalledWith('stop_recording', { generation: 1 });
+  h.invoke.mockImplementation(async () => null);
+  h.emit('recording-state-changed', { state: 'recording', generation: 2 });
+  h.get('.stop').click();
+  reject(); await h.settle(0);
+  h.get('.pill-surface').click();
+  expect(h.invoke.mock.calls.filter(([cmd]) => cmd === 'stop_recording')).toEqual([
+    ['stop_recording', { generation: 1 }], ['stop_recording', { generation: 2 }],
+  ]);
 });
 
 it('prevents mouse focus on Stop while retaining its keyboard button semantics', async () => {

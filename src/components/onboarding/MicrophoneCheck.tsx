@@ -1,40 +1,138 @@
 import { recordEvent } from "@/lib/observability";
 import { MicrophoneSelection } from "@/components/MicrophoneSelection";
+import { QuietButton } from "@/components/onboarding/Frame";
 import { LevelBars } from "@/components/onboarding/LevelBars";
 import { useSettings } from "@/contexts/SettingsContext";
+import { useTauriEvent } from "@/hooks/useTauriEvent";
+import { isWindows } from "@/lib/platform";
+import type { QuickOptions } from "@/pill/quick-settings";
+import type { AppSettings } from "@/types";
 import { invoke } from "@tauri-apps/api/core";
 import { CircleCheck } from "lucide-react";
-import { toast } from "sonner";
+import { useEffect, useState } from "react";
 import { useMicrophoneTest } from "@/components/onboarding/useMicrophoneTest";
 
+async function readInputs() {
+  const { mic } = await invoke<QuickOptions>("island_quick_options");
+  const prefix = "microphone_";
+  const named = mic.options.filter(({ id }) => id.startsWith(prefix) && id !== "microphone_default");
+  const devices = [...new Set(named.filter((item) => !item.disabled).map(({ id }) => id.slice(prefix.length)).filter(Boolean))];
+  return {
+    devices,
+    defaultLabel: mic.options.find(({ id }) => id === "microphone_default")?.label.replace(/^System default/i, "Default"),
+  };
+}
+
+type SaveState = { status: "saving" } | { status: "failed"; deviceName?: string } | null;
+
 /** 05 on Windows: the live level, whether we hear you, and the microphone to use. */
-export function MicrophoneCheck() {
-  const { settings, refreshSettings } = useSettings();
-  const { level, status, visible } = useMicrophoneTest(settings?.selected_microphone || undefined);
+export function MicrophoneCheck({ allowed = true, onOpenSettings }: { allowed?: boolean; onOpenSettings?: () => void }) {
+  const { settings, error, refreshSettings } = useSettings();
+  const [retrying, setRetrying] = useState(false);
+  const [saveState, setSaveState] = useState<SaveState>(null);
+  if (!allowed) return null;
+  if (!settings) {
+    if (!error || retrying) return <p role="status">Loading microphone settings…</p>;
+    return (
+      <div role="alert" className="flex items-center gap-2 text-sm">
+        Couldn’t load microphone settings.
+        <QuietButton onClick={() => {
+          setRetrying(true);
+          void refreshSettings().finally(() => setRetrying(false));
+        }}>Retry</QuietButton>
+      </div>
+    );
+  }
+  return <LiveCheck selected={settings.selected_microphone || undefined} onOpenSettings={onOpenSettings}
+    saveState={saveState} setSaveState={setSaveState} />;
+}
+
+function LiveCheck({ selected, onOpenSettings, saveState, setSaveState }: {
+  selected?: string;
+  onOpenSettings?: () => void;
+  saveState: SaveState;
+  setSaveState: (state: SaveState) => void;
+}) {
+  const { refreshSettings, inSaveQueue, adoptSaved } = useSettings();
+  const [inputs, setInputs] = useState<{ attempt: number; selected?: string; choices: Awaited<ReturnType<typeof readInputs>> | null }>();
+  const choicesFor = (attempt: number) => inputs?.attempt === attempt && inputs.selected === selected ? inputs.choices : undefined;
+  const { level, status, visible, enabled, attempt, retry } = useMicrophoneTest(selected,
+    (run) => !isWindows || !selected || choicesFor(run)?.devices.includes(selected) === true,
+  );
+  const saving = saveState?.status === "saving";
+  const failed = saveState?.status === "failed" ? saveState : null;
+  useTauriEvent("audio-devices-updated", () => {
+    if (visible && isWindows) retry();
+  });
+  useEffect(() => {
+    if (!visible || !isWindows) return;
+    let cancelled = false;
+    void readInputs().catch(() => null).then((choices) => {
+      if (!cancelled) setInputs({ attempt, selected, choices });
+    });
+    return () => { cancelled = true; };
+  }, [attempt, visible, selected]);
+  const choices = choicesFor(attempt);
+  const disconnected = choices && !enabled;
+  const problem = status === "error" || status === "quiet" || status === "paused";
+
+  const choose = async (deviceName: string | undefined) => {
+    if (saving) return;
+    if (deviceName === selected) {
+      setSaveState(null);
+      return retry();
+    }
+    const save = async () => {
+      const name = deviceName ?? null;
+      try {
+        await invoke("set_audio_device", { deviceName: name });
+      } catch (error) {
+        const saved = await invoke<AppSettings>("get_settings");
+        if ((saved.selected_microphone ?? null) !== name) throw error;
+      }
+      adoptSaved?.({ selected_microphone: name });
+    };
+    setSaveState({ status: "saving" });
+    try {
+      await (inSaveQueue ? inSaveQueue(save) : save());
+      if (!adoptSaved) await refreshSettings();
+      recordEvent({ name: "quick_setting_changed", properties: { setting: "mic", source: "app" } });
+      setSaveState(null);
+    } catch {
+      setSaveState({ status: "failed", deviceName });
+    }
+  };
+
   return (
     <div className="flex flex-col items-center gap-[22px] self-stretch rounded-2xl border border-border bg-card p-7">
-      <LevelBars level={level} size="lg" />
-      <p role="status" className="flex items-center gap-2 text-base font-semibold text-foreground">
+      {enabled && <LevelBars level={level} size="lg" />}
+      {enabled ? <p role="status" className="flex items-center gap-2 text-base font-semibold text-foreground">
         {status === "heard" && visible ? <CircleCheck aria-hidden="true" className="size-[18px] text-sage" /> : null}
         {!visible || status === "paused" ? "Microphone test paused." : status === "opening" ? "Opening microphone…"
           : status === "heard" ? "We can hear you"
-          : status === "quiet" ? "No input yet — try another microphone"
-          : status === "error" ? "Could not open this microphone — try another microphone"
+          : status === "quiet" ? "No input yet. Check that your microphone isn’t muted."
+          : status === "error" ? "Could not open this microphone."
           : "Say a few words."}
-      </p>
+      </p> : choices === undefined && visible ? <p role="status">Checking…</p> : null}
       <MicrophoneSelection
-        value={settings?.selected_microphone || undefined}
+        value={selected}
+        choices={isWindows ? choices ?? { devices: [] } : undefined}
+        disabled={saving || !visible || (isWindows && choices === undefined)}
         className="h-11 w-full rounded-[10px] px-3.5 text-[15px]"
-        onValueChange={async (deviceName) => {
-          try {
-            await invoke("set_audio_device", { deviceName: deviceName || null });
-            recordEvent({ name: "quick_setting_changed", properties: { setting: "mic", source: "app" } });
-            await refreshSettings();
-          } catch {
-            toast.error("Failed to change microphone");
-          }
-        }}
+        onValueChange={choose}
       />
+      {visible && isWindows && (
+        <div className="flex flex-wrap items-center justify-center gap-2 text-sm text-muted-foreground">
+          {failed ? <span role="alert">Couldn’t save the microphone.</span>
+            : choices === null ? <span role="alert">Couldn’t load microphones.</span>
+            : disconnected ? <span>The saved microphone isn’t connected.</span>
+            : choices?.devices.length === 0 ? <span>Only the system default is listed.</span> : null}
+          <QuietButton disabled={saving} onClick={() => failed ? void choose(failed.deviceName) : retry()}>
+            {failed || disconnected || !choices?.devices.length || problem ? "Retry" : "Refresh microphones"}
+          </QuietButton>
+          {enabled && status === "error" && onOpenSettings ? <QuietButton onClick={onOpenSettings}>Open microphone settings</QuietButton> : null}
+        </div>
+      )}
     </div>
   );
 }

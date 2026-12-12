@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 export type UploadStatus = "idle" | "processing" | "done" | "error" | "cancelled";
 export type UploadResult =
   | { outcome: "success"; text: string }
+  | { outcome: "unsaved"; text: string }
   | { outcome: "blank" }
   | { outcome: "cancelled" }
   | { outcome: "error"; message: string };
@@ -47,6 +48,7 @@ type UploadState = {
     modelName: string,
     modelEngine: string | null,
     historyModelName?: string,
+    peerBinding?: string,
   ) => Promise<UploadResult | null>;
   cancel: () => Promise<void>;
   reset: () => void;
@@ -66,11 +68,13 @@ export const useUploadStore = create<UploadState>((set, get) => ({
   diarized: false,
 
   select: (path: string) => {
-    if (get().status === "processing") return;
+    const { status, error } = get();
+    if (status === "processing" || (status === "done" && error)) return;
 
     const name = path.split(/[\\/]/).pop() || "audio file";
     set({
       selectedFile: { path, name },
+      status: "idle",
       resultText: null,
       error: null,
       speakerSegments: [],
@@ -79,13 +83,9 @@ export const useUploadStore = create<UploadState>((set, get) => ({
     });
   },
 
-  clearSelection: () => {
-    if (get().status === "processing") return;
+  clearSelection: () => get().reset(),
 
-    set({ selectedFile: null, speakerSegments: [], diarizationError: null, diarized: false });
-  },
-
-  start: async (modelName: string, modelEngine: string | null, historyModelName?: string) => {
+  start: async (modelName, modelEngine, historyModelName, peerBinding) => {
     const { selectedFile, status } = get();
     if (!selectedFile) return null;
     if (status === "processing") return null;
@@ -117,6 +117,7 @@ export const useUploadStore = create<UploadState>((set, get) => ({
         filePath: selectedFile.path,
         modelName,
         modelEngine,
+        ...(peerBinding ? { peerBinding } : {}),
         jobId,
       }).finally(() => {
         stopListening?.();
@@ -149,20 +150,27 @@ export const useUploadStore = create<UploadState>((set, get) => ({
       const cancelledBeforeSave = cancelled();
       if (cancelledBeforeSave) return cancelledBeforeSave;
       set({ committing: true });
-      await invoke("save_transcription", {
-        text: res.text,
-        model: historyModelName || modelName,
-        metadata: res.metadata ?? undefined,
-      });
+      let historyError: string | null = null;
+      try {
+        await invoke("save_transcription", {
+          text: res.text,
+          model: historyModelName || modelName,
+          metadata: res.metadata ?? undefined,
+        });
+      } catch {
+        historyError =
+          "Couldn’t save to History. Copy the text or save it to a file before continuing.";
+      }
       set({
         status: "done",
         committing: false,
+        error: historyError,
         resultText: res.text,
         speakerSegments,
         diarizationError,
         diarized: res.words != null,
       });
-      return { outcome: "success", text: res.text };
+      return { outcome: historyError ? "unsaved" : "success", text: res.text };
     } catch (e: any) {
       const cancelledResult = cancelled();
       if (cancelledResult) return cancelledResult;

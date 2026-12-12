@@ -525,8 +525,8 @@ pub struct AudioRecorder {
 mod control;
 pub(crate) use control::wait_for_readiness;
 use control::{
-    claim_capture, report_first_callback, report_start_failure, stop_after_post_roll,
-    teardown_stream, wait_for_previous_capture, ReadinessReporter, RecorderCommand,
+    claim_capture, report_first_callback, stop_after_post_roll, teardown_stream,
+    wait_for_previous_capture, ReadinessReporter, RecorderCommand,
 };
 pub use control::{CaptureInterrupt, RecordingReadiness};
 
@@ -634,7 +634,9 @@ impl AudioRecorder {
         let (audio_level_tx, audio_level_rx) = mpsc::sync_channel::<f64>(8);
         let (silence_event_tx, silence_event_rx) = mpsc::sync_channel::<SilenceDetectorEvent>(8);
         let (capture_released, previous_capture) = claim_capture();
+        let capture_worker = crate::commands::updater::UpdateBlocker::begin();
         let thread_handle = spawn_worker(move |early_result| -> Result<String, String> {
+            let _capture_worker = capture_worker;
             let _capture_released = capture_released;
             wait_for_previous_capture(previous_capture);
             let mut readiness_reporter = ReadinessReporter { tx: Some(ready_tx) };
@@ -710,7 +712,9 @@ impl AudioRecorder {
             if capture_interrupt.is_interrupted() {
                 return Ok("Recording interrupted".to_string());
             }
-            let writer = hound::WavWriter::create(&output_path, spec).map_err(|e| e.to_string())?;
+            let writer = hound::WavWriter::create(&output_path, spec)
+                .map_err(|error| readiness_reporter.wav_open_failed(error))?;
+            capture_interrupt.wav_opened();
 
             let (writer_tx, writer_rx) = mpsc::sync_channel::<WriterMsg>(WRITER_QUEUE_CAPACITY);
             // Bounded so returning a buffer is alloc-free (fixed ring buffer; no
@@ -753,8 +757,13 @@ impl AudioRecorder {
             // worker always exit and finalize the WAV.
             let finalize_flag = Arc::new(AtomicBool::new(false));
             let writer_finalize_flag = finalize_flag.clone();
+            let writer_worker = crate::commands::updater::UpdateBlocker::begin();
+            let writer_guard = crate::recording::storage::CaptureFiles::attach_writer(&output_path);
             let writer_handle = spawn_worker(move |_| -> Result<(), String> {
+                let _writer_worker = writer_worker;
+                let _writer_guard = writer_guard;
                 let mut writer = writer;
+                let _stop_on_panic = control::StopOnWriterPanic(&stop_tx_for_size);
                 let mut write_error = None::<String>;
 
                 loop {
@@ -779,17 +788,16 @@ impl AudioRecorder {
                     // `SampleWriter16::flush` panics only if fewer than
                     // `samples.len()` samples were written; we write exactly
                     // that many, so it cannot panic here.
-                    {
-                        let mut sample_writer = writer.get_i16_writer(samples.len() as u32);
-                        for &sample in &samples {
-                            sample_writer.write_sample(sample);
-                        }
-                        if let Err(e) = sample_writer.flush() {
-                            write_error = Some(format!("Failed to write audio samples: {}", e));
-                        }
+                    if let Err(error) = write_block(&mut writer, &samples) {
+                        write_error = Some(error);
                     }
 
+                    // Nothing more can be kept: end the take now, not when the
+                    // user stops talking into a file that no longer grows.
                     if write_error.is_some() {
+                        let _ = stop_tx_for_size.send(RecorderCommand::Stop {
+                            post_roll: Duration::ZERO,
+                        });
                         break;
                     }
 
@@ -805,9 +813,7 @@ impl AudioRecorder {
                     let _ = recycle_tx.send(samples);
                 }
 
-                writer
-                    .finalize()
-                    .map_err(|e| format!("WAV finalize failed: {e}"))?;
+                finish_writer(writer, write_error)?;
 
                 let dropped = writer_dropped.load(Ordering::SeqCst);
                 if dropped > 0 {
@@ -818,10 +824,6 @@ impl AudioRecorder {
                     return Err(format!(
                         "Recording integrity failure: dropped {dropped} audio chunks before WAV finalization"
                     ));
-                }
-
-                if let Some(error) = write_error {
-                    return Err(error);
                 }
 
                 Ok(())
@@ -1072,10 +1074,7 @@ impl AudioRecorder {
                 }
                 match stop_rx.recv_timeout(Duration::from_millis(2)) {
                     Ok(reason) => {
-                        report_start_failure(
-                            &mut readiness_reporter.tx,
-                            "Recording stopped before first audio callback",
-                        );
+                        readiness_reporter.stopped_before_ready(&first_callback, started_at);
                         break Some(reason);
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -1256,6 +1255,14 @@ impl AudioRecorder {
         }
     }
 
+    pub(crate) fn idle_for_update(&self) -> bool {
+        self.recording_handle.try_lock().is_ok_and(|guard| {
+            guard
+                .as_ref()
+                .is_none_or(|handle| handle.thread_handle.is_finished())
+        })
+    }
+
     /// Whether the capture thread has returned (or never started).
     pub fn capture_thread_finished(&self) -> bool {
         self.recording_handle
@@ -1365,6 +1372,70 @@ fn join_stream_tap_bounded(
     }
 }
 
+/// Prefixes of a stop error whose capture lost audio after it started: the
+/// file holds only what was written before the failure. A full disk is named
+/// apart so the user knows what to fix.
+const DISK_FULL: &str = "Recording disk full: ";
+const WRITE_FAILED: &str = "Recording write failed: ";
+
+fn disk_full(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+    // ENOSPC and EDQUOT; Windows ERROR_HANDLE_DISK_FULL and ERROR_DISK_FULL.
+    matches!(error.kind(), StorageFull | QuotaExceeded)
+        || (cfg!(windows) && matches!(error.raw_os_error(), Some(39 | 112)))
+}
+
+/// One chunk through hound's block writer; see the writer worker.
+fn write_block<W: std::io::Write + std::io::Seek>(
+    writer: &mut hound::WavWriter<W>,
+    samples: &[i16],
+) -> Result<(), String> {
+    let mut sample_writer = writer.get_i16_writer(samples.len() as u32);
+    for &sample in samples {
+        sample_writer.write_sample(sample);
+    }
+    sample_writer.flush().map_err(|e| write_failure(&e))
+}
+
+/// Write the header's sizes. A failed write names the cause better than the
+/// finalize that follows it on the same disk. A finalize that fails may also
+/// have lost buffered samples, so it is a write failure too.
+fn finish_writer<W: std::io::Write + std::io::Seek>(
+    writer: hound::WavWriter<W>,
+    write_error: Option<String>,
+) -> Result<(), String> {
+    let finalized = writer.finalize();
+    if let Some(error) = write_error {
+        return Err(error);
+    }
+    finalized.map_err(|e| match &e {
+        hound::Error::IoError(io) if disk_full(io) => write_failure(&e),
+        _ => format!("{WRITE_FAILED}WAV finalize failed: {e}"),
+    })
+}
+
+fn write_failure(error: &hound::Error) -> String {
+    match error {
+        hound::Error::IoError(io) if disk_full(io) => format!("{DISK_FULL}{error}"),
+        _ => format!("{WRITE_FAILED}{error}"),
+    }
+}
+
+/// Audio stopped reaching the disk partway through the take, for any reason:
+/// the capture is incomplete, and is never delivered as if it were whole.
+pub(crate) fn stop_error_is_incomplete(error: &str) -> bool {
+    error.starts_with(DISK_FULL)
+        || error.starts_with(WRITE_FAILED)
+        || error.contains("thread panicked")
+        || error.contains("within timeout")
+}
+
+/// The capture stopped because the disk was full: the samples written before
+/// that are on disk, and the take ended there.
+pub(crate) fn stop_error_is_disk_full(error: &str) -> bool {
+    error.starts_with(DISK_FULL)
+}
+
 /// Classifies an error returned by [`AudioRecorder::stop_recording`]. Returns true when the
 /// recording worker did NOT finish, or the WAV writer could not finalize the file, so the
 /// capture must not be transcribed. A worker that finishes with an error (e.g. a CPAL device
@@ -1384,6 +1455,252 @@ pub(crate) fn stop_error_is_integrity_failure(error: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A disk that refuses every write with `error` (an OS error code, or
+    /// "storage full" when `None`) while `full` is set.
+    struct Disk {
+        data: std::io::Cursor<Vec<u8>>,
+        full: std::rc::Rc<std::cell::Cell<bool>>,
+        error: Option<i32>,
+    }
+    impl std::io::Write for Disk {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.full.get() {
+                return Err(match self.error {
+                    Some(code) => std::io::Error::from_raw_os_error(code),
+                    None => std::io::ErrorKind::StorageFull.into(),
+                });
+            }
+            std::io::Write::write(&mut self.data, buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl std::io::Seek for Disk {
+        fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+            std::io::Seek::seek(&mut self.data, pos)
+        }
+    }
+    fn disk_writer() -> (hound::WavWriter<Disk>, std::rc::Rc<std::cell::Cell<bool>>) {
+        disk_writer_with(None)
+    }
+    fn disk_writer_failing_with(
+        code: i32,
+    ) -> (hound::WavWriter<Disk>, std::rc::Rc<std::cell::Cell<bool>>) {
+        disk_writer_with(Some(code))
+    }
+    fn disk_writer_with(
+        error: Option<i32>,
+    ) -> (hound::WavWriter<Disk>, std::rc::Rc<std::cell::Cell<bool>>) {
+        let full = std::rc::Rc::new(std::cell::Cell::new(false));
+        let disk = Disk {
+            data: std::io::Cursor::new(Vec::new()),
+            full: full.clone(),
+            error,
+        };
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        (hound::WavWriter::new(disk, spec).unwrap(), full)
+    }
+
+    #[test]
+    fn a_full_disk_write_is_a_disk_full_stop_with_audio_on_disk() {
+        let full = std::io::Error::from_raw_os_error(if cfg!(windows) { 112 } else { 28 });
+        let error = write_failure(&hound::Error::IoError(full));
+        assert!(stop_error_is_disk_full(&error));
+        assert!(!stop_error_is_unfinalized(&error));
+        assert!(!stop_error_is_integrity_failure(&error));
+        assert!(stop_error_is_incomplete(&error));
+        let io = std::io::Error::from_raw_os_error(5); // EIO
+        let other = write_failure(&hound::Error::IoError(io));
+        assert!(stop_error_is_incomplete(&other));
+        assert!(!stop_error_is_disk_full(&other));
+
+        // The disk fills mid-take: the write fails with the disk-full reason,
+        // and that reason survives the finalize that fails after it.
+        let (mut writer, disk_full) = disk_writer();
+        let chunk = vec![7_i16; 960];
+        assert_eq!(write_block(&mut writer, &chunk), Ok(()));
+        disk_full.set(true);
+        let error = write_block(&mut writer, &chunk).unwrap_err();
+        assert!(stop_error_is_disk_full(&error));
+        assert_eq!(finish_writer(writer, Some(error.clone())), Err(error));
+
+        // A disk that fills between the last write and the header's sizes.
+        let (mut writer, disk_full) = disk_writer();
+        assert_eq!(write_block(&mut writer, &chunk), Ok(()));
+        disk_full.set(true);
+        let error = finish_writer(writer, None).unwrap_err();
+        assert!(stop_error_is_disk_full(&error), "{error}");
+        assert!(stop_error_is_incomplete(&error));
+
+        // A whole take that writes and finalizes cleanly is complete.
+        let (mut writer, _) = disk_writer();
+        assert_eq!(write_block(&mut writer, &chunk), Ok(()));
+        assert_eq!(finish_writer(writer, None), Ok(()));
+    }
+
+    #[test]
+    fn a_write_error_after_good_writes_is_an_incomplete_take_whatever_finalize_does() {
+        // EIO after the first chunks: the take is incomplete even though the
+        // header then finalizes, so its prefix is never pasted as the take.
+        let (mut writer, failing) = disk_writer_failing_with(5);
+        let chunk = vec![7_i16; 960];
+        assert_eq!(write_block(&mut writer, &chunk), Ok(()));
+        assert_eq!(write_block(&mut writer, &chunk), Ok(()));
+        failing.set(true);
+        let error = write_block(&mut writer, &chunk).unwrap_err();
+        failing.set(false);
+        assert_eq!(
+            finish_writer(writer, Some(error.clone())),
+            Err(error.clone())
+        );
+        assert!(stop_error_is_incomplete(&error));
+        assert!(!stop_error_is_disk_full(&error));
+        assert!(!stop_error_is_integrity_failure(&error));
+        // EIO at finalize alone (buffered samples may be lost): incomplete.
+        let (mut writer, failing) = disk_writer_failing_with(5);
+        assert_eq!(write_block(&mut writer, &chunk), Ok(()));
+        failing.set(true);
+        let error = finish_writer(writer, None).unwrap_err();
+        assert!(stop_error_is_incomplete(&error), "{error}");
+        assert!(!stop_error_is_disk_full(&error));
+    }
+    /// A capture file on a real (temp) disk whose writes fail with an OS
+    /// error code while `failing` holds one.
+    struct FailingFile {
+        file: std::fs::File,
+        failing: std::rc::Rc<std::cell::Cell<Option<i32>>>,
+    }
+    impl std::io::Write for FailingFile {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            match self.failing.get() {
+                Some(code) => Err(std::io::Error::from_raw_os_error(code)),
+                None => std::io::Write::write(&mut self.file, buf),
+            }
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            std::io::Write::flush(&mut self.file)
+        }
+    }
+    impl std::io::Seek for FailingFile {
+        fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+            std::io::Seek::seek(&mut self.file, pos)
+        }
+    }
+
+    /// One second of good chunks through the writer worker's own write and
+    /// finish steps, then, with `code`, a chunk the disk refuses and a header
+    /// written unless `finalize_fails`. Returns what the worker returns.
+    fn take_on_disk(
+        path: &std::path::Path,
+        code: Option<i32>,
+        finalize_fails: bool,
+    ) -> Result<(), String> {
+        let failing = std::rc::Rc::new(std::cell::Cell::new(None));
+        let file = FailingFile {
+            file: std::fs::File::create(path).unwrap(),
+            failing: failing.clone(),
+        };
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::new(file, spec).unwrap();
+        let chunk = vec![7_i16; 960];
+        for _ in 0..100 {
+            assert_eq!(write_block(&mut writer, &chunk), Ok(()));
+        }
+        let mut write_error = None;
+        if let Some(code) = code {
+            failing.set(Some(code));
+            write_error = Some(write_block(&mut writer, &chunk).unwrap_err());
+            if !finalize_fails {
+                failing.set(None);
+            }
+        }
+        finish_writer(writer, write_error)
+    }
+
+    /// A take cut short after a second of good audio is kept once, with one
+    /// note, as exactly the frames that reached the disk; never transcribed.
+    fn assert_cut_short_take_is_kept(code: i32, finalize_fails: bool, note: &str) {
+        let data = tempfile::tempdir().unwrap();
+        let files = crate::recording::storage::CaptureFiles::create(data.path()).unwrap();
+        let path = files.audio_path();
+        let error = take_on_disk(&path, Some(code), finalize_fails).unwrap_err();
+        files.writer_stopped(false);
+        assert!(stop_error_is_incomplete(&error), "{error}");
+        let stopped = crate::recording::kept::judge_stopped_capture(
+            Some(&path),
+            stop_error_is_incomplete(&error),
+            stop_error_is_disk_full(&error),
+            stop_error_is_unfinalized(&error),
+            crate::recording::storage::writer_may_be_running(&error),
+            false,
+        );
+        assert!(stopped.ends_before_delivery());
+        assert!(!stopped.lost);
+        assert_eq!(
+            stopped.keep,
+            Some(crate::recording::island::RecoveryKind::Incomplete)
+        );
+        assert_eq!(
+            serde_json::to_value(&stopped.note).unwrap(),
+            serde_json::json!({"kind": note, "captured_ms": 1000})
+        );
+        let mut kept = hound::WavReader::open(&path).unwrap();
+        assert_eq!(kept.duration(), 48_000);
+        assert!(kept.samples::<i16>().all(|sample| sample.unwrap() == 7));
+    }
+
+    #[test]
+    fn an_eio_after_good_writes_with_a_clean_finalize_is_kept_never_delivered() {
+        assert_cut_short_take_is_kept(5, false, "write_failed");
+    }
+
+    #[test]
+    fn a_full_disk_after_good_writes_is_kept_never_delivered() {
+        assert_cut_short_take_is_kept(if cfg!(windows) { 112 } else { 28 }, true, "disk_full");
+    }
+
+    #[test]
+    fn the_take_after_an_incomplete_stop_records_and_delivers_whole() {
+        let data = tempfile::tempdir().unwrap();
+        let mut recorder = AudioRecorder::new();
+        let mut take = |code: Option<i32>| {
+            let files = crate::recording::storage::CaptureFiles::create(data.path()).unwrap();
+            let path = files.audio_path();
+            assert!(!recorder.is_recording());
+            let (stop_tx, _stop_rx) = mpsc::channel::<RecorderCommand>();
+            let worker_path = path.clone();
+            let thread_handle = spawn_worker(move |_| {
+                take_on_disk(&worker_path, code, false)?;
+                Ok::<String, String>("Recording stopped".to_string())
+            });
+            *recorder.recording_handle.lock().unwrap() = Some(RecordingHandle {
+                stop_tx,
+                thread_handle,
+            });
+            let result = recorder.stop_recording();
+            files.writer_stopped(false);
+            assert!(!recorder.is_recording());
+            (result, path, files)
+        };
+        let (first, _, _first_files) = take(Some(5));
+        assert!(stop_error_is_incomplete(&first.unwrap_err()));
+        let (next, path, _next_files) = take(None);
+        assert_eq!(next, Ok("Recording stopped".to_string()));
+        assert_eq!(hound::WavReader::open(&path).unwrap().duration(), 48_000);
+    }
+
     use std::thread;
 
     #[test]
@@ -1406,11 +1723,59 @@ mod tests {
     fn forced_start_error_reports_failed_once() {
         let (tx, rx) = oneshot::channel();
         let mut reporter = ReadinessReporter { tx: Some(tx) };
-        report_start_failure(&mut reporter.tx, "device failed");
+        control::report_start_failure(&mut reporter.tx, "device failed");
         drop(reporter);
         assert!(
             matches!(rx.blocking_recv(), Ok(RecordingReadiness::Failed(error)) if error == "device failed")
         );
+    }
+
+    #[test]
+    fn first_callback_racing_writer_stop_does_not_report_a_microphone_failure() {
+        let first = AtomicBool::new(false);
+        let (tx, rx) = oneshot::channel();
+        let mut reporter = ReadinessReporter { tx: Some(tx) };
+        let started = Instant::now();
+        assert!(report_first_callback(&first, &mut reporter.tx, started).is_none());
+        first.store(true, Ordering::SeqCst);
+        reporter.stopped_before_ready(&first, started);
+        drop(reporter);
+        assert!(matches!(
+            rx.blocking_recv(),
+            Ok(RecordingReadiness::Ready { .. })
+        ));
+    }
+
+    #[test]
+    fn a_writer_panic_drives_stop_without_another_user_press() {
+        let (stop, rx) = mpsc::channel();
+        let data = tempfile::tempdir().unwrap();
+        let files = crate::recording::storage::CaptureFiles::create(data.path()).unwrap();
+        let path = files.audio_path();
+        let output = path.clone();
+        let handle = spawn_worker(move |_| -> Result<(), String> {
+            let _writer_guard = crate::recording::storage::CaptureFiles::attach_writer(&output);
+            let mut writer = hound::WavWriter::create(
+                &output,
+                hound::WavSpec {
+                    channels: 1,
+                    sample_rate: 16_000,
+                    bits_per_sample: 16,
+                    sample_format: hound::SampleFormat::Int,
+                },
+            )
+            .unwrap();
+            let _stop_on_panic = control::StopOnWriterPanic(&stop);
+            write_block(&mut writer, &[1; 1600]).unwrap();
+            panic!("injected writer panic");
+        });
+        let error = join_writer_bounded(handle, Duration::from_secs(2)).unwrap_err();
+        assert!(stop_error_is_incomplete(&error));
+        assert!(
+            matches!(rx.try_recv(), Ok(RecorderCommand::Stop { post_roll }) if post_roll.is_zero())
+        );
+        assert!(!files.writer_pending());
+        assert_eq!(hound::WavReader::open(path).unwrap().duration(), 1600);
     }
 
     #[test]
@@ -1473,6 +1838,7 @@ mod tests {
         ));
         assert!(stop_error_is_unfinalized("Recording thread panicked"));
         assert!(stop_error_is_unfinalized("Writer thread panicked"));
+        assert!(stop_error_is_incomplete("Writer thread panicked"));
         assert!(stop_error_is_unfinalized(
             "WAV finalize failed: failed to seek"
         ));

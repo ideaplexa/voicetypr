@@ -1,7 +1,7 @@
 import { MicrophoneCheck } from "@/components/onboarding/MicrophoneCheck";
 import type { PermissionState } from "@/components/onboarding/onboardingTypes";
 import { PermissionsStep } from "@/components/onboarding/PermissionsStep";
-import { FrameHeading, FrameKeys, PrimaryButton, QuietButton, Radio } from "@/components/onboarding/Frame";
+import { FrameHeading, FrameKeys, PrimaryButton, QuietButton, Radio, SecondaryButton } from "@/components/onboarding/Frame";
 import { isMacOS } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { Pencil } from "lucide-react";
@@ -42,10 +42,19 @@ export function SetupStep({
   saving: boolean;
 }) {
   if (part === "permissions" && !isMacOS) {
+    const status = permissions.microphone.status;
+    const request = () => void onRequest("microphone");
     return (
       <section className="flex w-[520px] flex-col items-center gap-[30px]">
-        <FrameHeading title="Can Voicetypr hear you?" line="Say a few words. This check saves nothing." />
-        <MicrophoneCheck />
+        <FrameHeading title="Can Voicetypr hear you?" line={status === "granted"
+          ? "Say a few words. This check saves nothing."
+          : "Voicetypr needs microphone access to check the sound level."} />
+        <MicrophoneCheck allowed={status === "granted"} onOpenSettings={request} />
+        {status !== "granted" && (
+          <SecondaryButton disabled={status === "checking" || isRequestingPermission === "microphone"} onClick={request}>
+            {status === "checking" ? "Checking…" : status === "not_determined" ? "Allow microphone" : "Open microphone settings"}
+          </SecondaryButton>
+        )}
         <PrimaryButton disabled={nextDisabled || saving} onClick={onNext}>Continue</PrimaryButton>
       </section>
     );

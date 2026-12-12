@@ -302,13 +302,13 @@ use commands::{
     },
     remote::{
         add_remote_server, check_remote_server_status, discover_remote_servers,
-        get_active_remote_server, get_firewall_status, get_local_ips, get_local_machine_id,
-        get_remote_transcription_control, get_sharing_status, list_remote_servers,
-        open_firewall_settings, refresh_active_remote_server_status, refresh_remote_servers,
-        remove_remote_server, set_active_remote_server, start_sharing, stop_sharing,
-        test_remote_connection, test_remote_server, transcribe_remote,
-        update_remote_model_control_enabled, update_remote_server,
-        update_remote_transcription_control,
+        get_active_remote_server, get_file_peer, get_firewall_status, get_local_ips,
+        get_local_machine_id, get_remote_transcription_control, get_sharing_status,
+        list_remote_servers, open_firewall_settings, refresh_active_remote_server_status,
+        refresh_remote_servers, remove_remote_server, set_active_remote_server,
+        source_choice_required, start_sharing, stop_sharing, test_remote_connection,
+        test_remote_server, transcribe_remote, update_remote_model_control_enabled,
+        update_remote_server, update_remote_transcription_control,
     },
     reset::reset_app_data,
     settings::*,
@@ -321,7 +321,7 @@ use commands::{
     },
     system_info::get_system_specs,
     text::*,
-    updater::{check_for_app_update, install_app_update},
+    updater::{check_for_app_update, install_app_update, restart_after_update},
     usage_stats::get_usage_stats,
     utils::{export_transcriptions, get_application_icon, save_transcript_file},
     window::*,
@@ -1310,7 +1310,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             menu::quick::island_quick_options,
             menu::quick::island_quick_set,
             start_recording,
-            stop_recording,
+            crate::pill::stop_recording_from_window,
             commands::recording_toggle::toggle_recording,
             commands::recording_toggle::in_app_escape,
             trigger::capture_hold::set_hotkey_capture,
@@ -1469,6 +1469,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             get_distribution_info,
             check_for_app_update,
             install_app_update,
+            restart_after_update,
             get_system_specs,
             // CLI launcher (voicetypr on PATH)
             install_cli_tool,
@@ -1507,6 +1508,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             set_active_remote_server,
             commands::place::apply_dictation_place,
             get_active_remote_server,
+            get_file_peer,
+            source_choice_required,
             transcribe_remote,
             refresh_remote_servers,
             check_remote_server_status,
@@ -1589,7 +1592,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             // emptied: the local dictation cache (managed `TranscriberCache`), and the
             // strong-host remote server's cache, dropped by stopping/joining its tasks.
             tauri::RunEvent::Exit => {
-                recording::onboarding_try::forget_on_exit();
                 let env = app_handle.env();
                 audio::vad_shadow::set_exit_cleanup(audio::vad_shadow::ExitCleanup {
                     #[cfg(target_os = "macos")]
@@ -1599,6 +1601,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     relaunch: Box::new(move || audio::vad_shadow::launch_replacement(&env)),
                 });
                 let mut vad_quit = audio::vad_shadow::begin_shutdown();
+                app_handle.state::<AppState>().close_dictation_for_exit();
+                #[cfg(target_os = "windows")]
+                let clipboard_exit_started = Instant::now();
+                recording::onboarding_try::forget_on_exit();
                 let local_polish = app_handle.try_state::<local_polish::labs::Labs>();
                 if let Some(local_polish) = &local_polish { local_polish.close(); }
                 // No hook restart during teardown. Lock-free; the engine itself
@@ -1629,6 +1635,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 recording::kept::cleanup();
                 crate::commands::ai_lifecycle::cancel_recording();
                 product_analytics::shutdown();
+                #[cfg(target_os = "windows")]
+                commands::text::drain_clipboard_for_exit(clipboard_exit_started);
                 vad_quit.finish_restart(app_handle);
                 vad_quit.finish();
             }

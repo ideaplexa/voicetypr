@@ -2,7 +2,7 @@
 use crate::commands::recording_runtime::RecordingRuntime;
 use crate::{
     ai::prompts::{EnhancementOptions, EnhancementPreset},
-    commands::settings::{get_settings, save_settings, Settings},
+    commands::settings::{get_settings, save_quick_setting, QuickSetting, Settings},
 };
 use tauri::{AppHandle, Emitter};
 pub fn style_label(preset: EnhancementPreset) -> &'static str {
@@ -64,10 +64,11 @@ fn retry_arguments(
     Ok((id.into(), Some(engine)))
 }
 pub fn handle(app: &AppHandle, id: &str) {
+    let route = (id == "dictate").then(|| crate::commands::audio::route::TakeRoute::capture(app));
     let app = app.clone();
     let id = id.to_owned();
     tauri::async_runtime::spawn(async move {
-        if run(app.clone(), &id).await.is_err() {
+        if run_bound(app.clone(), &id, "tray", route).await.is_err() {
             // Keep error payloads content-free, including clipboard/plugin errors.
             let _ = app.emit(
                 "tray-action-error",
@@ -76,6 +77,7 @@ pub fn handle(app: &AppHandle, id: &str) {
         }
     });
 }
+#[cfg(test)]
 pub(crate) async fn run<R: RecordingRuntime>(app: AppHandle<R>, id: &str) -> Result<(), String> {
     run_from(app, id, "tray").await
 }
@@ -84,10 +86,20 @@ pub(crate) async fn run_from<R: RecordingRuntime>(
     id: &str,
     source: &str,
 ) -> Result<(), String> {
-    let (result, toggle_route) = if id == "dictate" {
-        match crate::recording::toggle::toggle_recording(
+    let route = (id == "dictate").then(|| crate::commands::audio::route::TakeRoute::capture(&app));
+    run_bound(app, id, source, route).await
+}
+async fn run_bound<R: RecordingRuntime>(
+    app: AppHandle<R>,
+    id: &str,
+    source: &str,
+    route: Option<crate::commands::audio::route::TakeRoute>,
+) -> Result<(), String> {
+    let (result, toggle_route) = if let Some(route) = route {
+        match crate::recording::toggle::toggle_with_route(
             app,
             crate::recording::start_source::StartSource::Tray,
+            route,
         )
         .await
         {
@@ -219,7 +231,7 @@ async fn run_inner(app: AppHandle, id: &str, source: &str) -> Result<(), String>
     let mut settings = get_settings(app.clone()).await?;
     if apply_quick_setting(&mut settings, id) {
         crate::commands::engine_switch::clear_pending_language(&app);
-        save_settings(app, settings, None, None).await?;
+        save_quick_setting(&app, QuickSetting::Language(settings.speech_language)).await?;
     }
     Ok(())
 }

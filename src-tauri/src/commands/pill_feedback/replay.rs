@@ -103,6 +103,9 @@ pub(super) fn revalidate(
                     // An older take still in the queue keeps its own events, and a
                     // held take its Paste here card.
                     && !crate::recording::queue::speaks_for(queued_generation)
+                    && !(event == "dictation-note" && payload["queued_take"] == true
+                        && matches!(payload["kind"].as_str(), Some("disk_full" | "write_failed"))
+                        && payload["captured_ms"] == 0)
                     && !(event == "dictation-held"
                         && crate::recording::queue::held_app(queued_generation).is_some())
                 })

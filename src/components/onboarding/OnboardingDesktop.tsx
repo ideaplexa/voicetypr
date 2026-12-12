@@ -18,7 +18,7 @@ import { TOUR, TourStep } from "@/components/onboarding/TourStep";
 import { TrialFooter, TrialStep } from "@/components/onboarding/TrialStep";
 import { TryStep } from "@/components/onboarding/TryStep";
 import { UseStep } from "@/components/onboarding/UseStep";
-import type { FirstDictation } from "@/components/onboarding/useFirstDictation";
+import { useTryAllowance, type FirstDictation } from "@/components/onboarding/useFirstDictation";
 import { VoiceSourceStep } from "@/components/onboarding/VoiceSourceStep";
 import { formatBareModifierLabel, type OnboardingDesktopProps, type Step } from "@/components/onboarding/onboardingTypes";
 import { useOnboardingDesktop } from "@/components/onboarding/useOnboardingDesktop";
@@ -57,6 +57,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   const [busy, setBusy] = useState(false);
   const [editingShortcut, setEditingShortcut] = useState(false);
   const [firstTry, setFirstTry] = useState<FirstDictation | null>(null);
+  const tries = useTryAllowance();
   // The shortcut proven in setup, as written on its keys; changing the shortcut unproves it.
   const [shortcutProof, setShortcutProof] = useState<{ shortcut: string; by: "try" | "press" } | null>(null);
   const [tourIndex, setTourIndex] = useState(0);
@@ -121,19 +122,20 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     setEnteringKey(true);
   };
 
-  const downloading = preparation.name ? local.models[preparation.name] : undefined;
-  const progress = preparation.name ? local.downloadProgress[preparation.name] : undefined;
-  const downloadError = preparation.name ? local.downloadErrors[preparation.name] : undefined;
-  const verifying = !downloadError && !!preparation.name && local.verifyingModels.has(preparation.name);
+  const modelName = local.localReady ? local.currentModel : preparation.name;
+  const model = modelName ? local.models[modelName] : undefined;
+  const progress = modelName ? local.downloadProgress[modelName] : undefined;
+  const downloadError = modelName ? local.downloadErrors[modelName] : undefined;
+  const verifying = !downloadError && !!modelName && local.verifyingModels.has(modelName);
   const downloadStarted = progress !== undefined || !!downloadError || verifying;
   // The chip follows a download that is running, checked, stopped or done; the first try's own card replaces it there.
   const chipShown = local.localReady ? true : downloadStarted && currentStep !== "try";
-  const chip = sourceType === "local" && downloading && CHIP_STEPS.includes(currentStep) && chipShown ? (
+  const chip = sourceType === "local" && model && CHIP_STEPS.includes(currentStep) && chipShown ? (
     local.localReady ? (
-      <FrameChip icon={<CircleCheck aria-hidden="true" className="size-[13px] text-sage" />}>{downloading.display_name} is ready</FrameChip>
+      <FrameChip icon={<CircleCheck aria-hidden="true" className="size-[13px] text-sage" />}>{model.display_name} is ready</FrameChip>
     ) : (
       <FrameChip icon={<Download aria-hidden="true" className="size-[13px] text-sage" />}>
-        {downloading.display_name} · {downloadError ? "download stopped" : verifying ? "checking" : `${Math.round(progress ?? 0)}%`}
+        {model.display_name} · {downloadError ? "download stopped" : verifying ? "checking" : `${Math.round(progress ?? 0)}%`}
       </FrameChip>
     )
   ) : null;
@@ -316,13 +318,14 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
         // A try the user already made stays theirs: Buy shows their own words.
         frame.body = (
           <TryStep
+            tries={tries}
             caps={caps}
             holdToTalk={holdToTalk}
             engineReady={sourceReady}
-            download={sourceType === "local" && downloading && !local.localReady && downloadStarted ? {
-              model: downloading.display_name,
+            download={sourceType === "local" && model && !local.localReady && downloadStarted ? {
+              model: model.display_name,
               progress,
-              size: downloading.size,
+              size: model.size,
               error: downloadError,
               verifying,
               onRetry: () => { if (preparation.name) local.onDownload(preparation.name); },
@@ -350,7 +353,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             shortcut={shortcutLabel}
             shortcutProof={shortcutProof?.shortcut === shortcutInForce ? shortcutProof.by : null}
             onShortcutPressed={() => setShortcutProof({ shortcut: shortcutInForce, by: "press" })}
-            onTryAgain={() => goTo("try")}
+            onTryAgain={tries.canStart ? () => goTo("try") : undefined}
             onNext={() => goTo("fork")}
           />
         ) : null;
@@ -506,4 +509,3 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     </>
   );
 };
-

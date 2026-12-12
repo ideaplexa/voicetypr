@@ -23,7 +23,7 @@ export function ResultStep({
   /** How this shortcut, as it is now, reached Voicetypr in setup: it started a try, or a press here. */
   shortcutProof: "try" | "press" | null;
   onShortcutPressed: () => void;
-  onTryAgain: () => void;
+  onTryAgain?: () => void;
   onNext: () => void;
 }) {
   // A press says only that a recording shortcut reached Voicetypr, so its line never names keys.
@@ -64,10 +64,12 @@ export function ResultStep({
       )}
       <p role="status" aria-live="polite" className="text-center text-[14.5px] text-muted-foreground">{shortcutLine}</p>
       <div className="flex items-center gap-3.5">
-        <QuietButton onClick={onTryAgain}>
-          <RotateCcw aria-hidden="true" className="size-[15px]" />
-          Try again
-        </QuietButton>
+        {onTryAgain ? (
+          <QuietButton onClick={onTryAgain}>
+            <RotateCcw aria-hidden="true" className="size-[15px]" />
+            Try again
+          </QuietButton>
+        ) : null}
         <PrimaryButton onClick={onNext}>Continue</PrimaryButton>
       </div>
     </section>

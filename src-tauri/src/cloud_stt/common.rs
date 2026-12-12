@@ -2,6 +2,24 @@
 
 use std::path::Path;
 
+tokio::task_local! {
+    static CAN_SUBMIT: Box<dyn Fn() -> bool + Send + Sync>;
+}
+
+pub(crate) async fn guard_submissions<T>(
+    check: impl Fn() -> bool + Send + Sync + 'static,
+    attempt: impl std::future::Future<Output = T>,
+) -> T {
+    CAN_SUBMIT.scope(Box::new(check), attempt).await
+}
+
+pub(super) fn check_submission() -> Result<(), SttError> {
+    if matches!(CAN_SUBMIT.try_with(|check| check()), Ok(false)) {
+        return Err(SttError::SourceChanged);
+    }
+    Ok(())
+}
+
 /// Authorization header scheme for a provider's REST API.
 #[derive(Clone, Copy)]
 pub(super) enum AuthScheme {
@@ -29,6 +47,7 @@ pub(crate) enum SttError {
     Timeout,
     Network,
     Server,
+    SourceChanged,
     BadResponse,
 }
 
@@ -51,6 +70,7 @@ impl SttError {
             Self::Network => format!("Network error reaching {}", provider_name),
             Self::Server => format!("{} service error. Try again shortly.", provider_name),
             Self::BadResponse => format!("{}: unexpected response", provider_name),
+            Self::SourceChanged => crate::recording::origin::REFUSED.into(),
         }
     }
 }
@@ -280,6 +300,7 @@ fn http_failure_log(label: &str, status: u16, error: &SttError) -> String {
         SttError::Network => "network",
         SttError::Server => "unavailable",
         SttError::BadResponse => "invalid_response",
+        SttError::SourceChanged => "source_changed",
     };
     format!("provider={provider} status={status} code={code}")
 }
@@ -431,6 +452,7 @@ pub(super) async fn openai_compatible_transcribe(
                 form = form.text("prompt", prompt);
             }
 
+            check_submission()?;
             let resp = client
                 .post(&url)
                 .bearer_auth(key)

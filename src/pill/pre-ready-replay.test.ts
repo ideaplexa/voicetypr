@@ -61,3 +61,15 @@ it('does not acquire frontend ownership for a clear-only replay', async () => {
   expect(h.get('.pill-surface').hidden).toBe(true);
   expect(h.invoke.mock.calls.filter(([command]) => command === 'pill_feedback_visible')).toEqual([]);
 });
+
+it.each(['silence_stopped', 'silence_discarded'])('rejects an already-sent %s from an older take', async kind => {
+  h = pillHarness(); await h.settle(0);
+  state('recording');
+  h.emit('island-notice', { kind, generation: 6 });
+  h.emit('island-notice', { kind, generation: 6 });
+  state('idle'); await h.settle(500);
+  expect(h.get(`[data-key="notice:${kind}"]`)).toBeNull();
+  h.emit('island-notice', { kind, generation: 7 });
+  await h.settle(500);
+  expect(h.get(`[data-key="notice:${kind}"]`)).not.toBeNull();
+});

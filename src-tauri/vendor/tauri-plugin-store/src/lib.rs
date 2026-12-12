@@ -450,14 +450,17 @@ impl Builder {
             .on_event(|app_handle, event| {
                 if let RunEvent::Exit = event {
                     let collection = app_handle.state::<StoreState>();
-                    let stores = collection.stores.read().unwrap();
-                    for rid in stores.values() {
-                        if let Ok(store) = app_handle.resources_table().get::<Store<R>>(*rid) {
-                            if let Err(err) = store.save() {
-                                tracing::error!(
-                                    "failed to save a store on exit with error {err:?}"
-                                );
-                            }
+                    let stores = {
+                        let registry = collection.stores.read().unwrap();
+                        let resources = app_handle.resources_table();
+                        registry
+                            .values()
+                            .filter_map(|rid| resources.get::<Store<R>>(*rid).ok())
+                            .collect::<Vec<_>>()
+                    };
+                    for store in stores {
+                        if let Err(err) = store.save() {
+                            tracing::error!("failed to save a store on exit with error {err:?}");
                         }
                     }
                 }

@@ -95,6 +95,10 @@ impl Drop for Deletion {
             return;
         }
         clip.retire_after_retry = true;
+        if clip.retired_incomplete() {
+            owner.retire_ui_id(&clip.recovery.id);
+            super::incomplete::retry_retirement(clip.recovery.id.clone());
+        }
         clip.busy = false;
         clip.retry_generation = None;
         clip.terminal = Default::default();

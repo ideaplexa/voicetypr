@@ -27,12 +27,16 @@ fn start_result(started: bool) -> ToggleRoute {
 /// (for example waiting for the license) is Idle, and a second start would only
 /// be rejected by the pending claim, leaving the first one to open the mic.
 pub(crate) fn route(state: &AppState) -> ToggleRoute {
+    route_with_take(state).0
+}
+
+fn route_with_take(state: &AppState) -> (ToggleRoute, u64) {
     // Commit and cancellation are serialized; a request that already
     // published Starting is no longer pending and takes the ordinary stop.
-    if state.pending_start.deferred().cancel() || state.pending_start.cancel() {
-        return ToggleRoute::CancelledPendingStart;
-    }
-    match state.get_current_state() {
+    let cancelled = state.pending_start.deferred().cancel() || state.pending_start.cancel();
+    let (generation, phase) = state.pending_start.current_take(state);
+    let route = match phase {
+        _ if cancelled => ToggleRoute::CancelledPendingStart,
         RecordingState::Idle | RecordingState::Error => ToggleRoute::Start,
         RecordingState::Starting | RecordingState::Recording => ToggleRoute::Stop,
         // A take that is finishing leaves room for the next one while the
@@ -47,14 +51,30 @@ pub(crate) fn route(state: &AppState) -> ToggleRoute {
                 }
             }
         }
-    }
+    };
+    (route, generation)
+}
+
+fn stop_phase(state: &AppState, generation: u64) -> Option<RecordingState> {
+    let (current, phase) = state.pending_start.current_take(state);
+    (current == generation && matches!(phase, RecordingState::Starting | RecordingState::Recording))
+        .then_some(phase)
 }
 
 pub(crate) async fn toggle_recording<R: RecordingRuntime>(
     app: AppHandle<R>,
     source: StartSource,
 ) -> Result<ToggleRoute, String> {
-    let route = route(&app.state::<AppState>());
+    let destination = crate::commands::audio::route::TakeRoute::capture(&app);
+    toggle_with_route(app, source, destination).await
+}
+
+pub(crate) async fn toggle_with_route<R: RecordingRuntime>(
+    app: AppHandle<R>,
+    source: StartSource,
+    destination: crate::commands::audio::route::TakeRoute,
+) -> Result<ToggleRoute, String> {
+    let (route, generation) = route_with_take(&app.state::<AppState>());
     match route {
         ToggleRoute::Start => {
             // The mic is still stopping: the start waits, and the next press takes it back.
@@ -76,20 +96,30 @@ pub(crate) async fn toggle_recording<R: RecordingRuntime>(
                     Some((waited, true)) => handover = Some(waited),
                 }
             }
-            let start = crate::commands::audio::start_recording(
+            let start = crate::commands::audio::start_recording_with_permit(
                 app.clone(),
                 app.state::<crate::commands::audio::RecorderState>(),
                 Some(source),
+                (super::secure_input::StartPermit::capture(&app), destination),
             );
             let started = super::deferred_start::start(handover.as_ref(), start).await?;
             return Ok(start_result(started));
         }
-        // stop_recording queues the stop while Starting and owns StopInFlightGuard.
         ToggleRoute::Stop => {
             let app = R::native(&app).ok_or("Native capture unavailable")?;
-            crate::commands::audio::stop_recording(
+            let recorder = app.state::<crate::commands::audio::RecorderState>();
+            let Some(phase) = stop_phase(&app.state::<AppState>(), generation) else {
+                return Ok(ToggleRoute::NoChange);
+            };
+            crate::commands::audio::stop_take(
                 app.clone(),
-                app.state::<crate::commands::audio::RecorderState>(),
+                recorder,
+                crate::audio::recorder::STOP_POST_ROLL,
+                std::time::Instant::now(),
+                None,
+                phase,
+                generation,
+                false,
             )
             .await?;
         }

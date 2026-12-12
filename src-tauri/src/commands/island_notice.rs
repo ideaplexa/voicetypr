@@ -14,6 +14,8 @@ pub enum NoticeKind {
     RecordingFailed,
     CopyFailed,
     PasteFailed,
+    PasteUncertainHistory,
+    PasteUncertainUnsaved,
     TextLost,
     TranscriptionFailed,
     HistoryRetry,

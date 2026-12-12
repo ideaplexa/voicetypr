@@ -62,6 +62,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const settingsRef = useRef<AppSettings | null>(null);
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
   const revision = useRef(0);
+  const latestRead = useRef(0);
   const keyRevisions = useRef<Partial<Record<keyof AppSettings, number>>>({});
 
   const savesSettled = useCallback(async () => {
@@ -88,11 +89,12 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const loadSettings = useCallback(async () => {
+    const read = ++latestRead.current;
     try {
       await savesSettled();
       const loadRevision = revision.current;
       const appSettings = await invoke<AppSettings>("get_settings");
-      if (loadRevision !== revision.current) return;
+      if (read !== latestRead.current || loadRevision !== revision.current) return;
       // Refreshes keep the previous object (and every consumer's render) when
       // nothing changed; `isLoading` only ever covers the first load.
       if (!settingsEqual(settingsRef.current, appSettings)) {
@@ -101,11 +103,12 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       }
       setError((current) => (current === null ? current : null));
     } catch (err) {
+      if (read !== latestRead.current) return;
       const error = err instanceof Error ? err : new Error("Failed to load settings");
       setError(error);
       log.error("[SettingsContext] Failed to load settings:", error);
     } finally {
-      setIsLoading((current) => (current ? false : current));
+      if (read === latestRead.current) setIsLoading(false);
     }
   }, []);
 

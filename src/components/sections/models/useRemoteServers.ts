@@ -2,17 +2,22 @@ import { SavedConnection } from "@/components/RemoteServerCard";
 import { getErrorMessage } from "@/utils/error";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { createLogger } from "@/lib/logger";
 import type { DiscoveredRemoteServer } from "./types";
 
 const log = createLogger("models");
 
+function sameConnection(a: SavedConnection, b: SavedConnection) {
+  return a.id === b.id && a.host === b.host && a.port === b.port && a.created_at === b.created_at;
+}
+
 export interface RemoteServersManager {
   remoteServers: SavedConnection[];
   activeRemoteServer: string | null;
   activeRemoteServerLoaded: boolean;
+  sourceChoiceRequired: boolean;
   addServerModalOpen: boolean;
   setAddServerModalOpen: (open: boolean) => void;
   editingServer: SavedConnection | null;
@@ -39,6 +44,13 @@ export function useRemoteServers(): RemoteServersManager {
   const [remoteServers, setRemoteServers] = useState<SavedConnection[]>([]);
   const [activeRemoteServer, setActiveRemoteServer] = useState<string | null>(null);
   const [activeRemoteServerLoaded, setActiveRemoteServerLoaded] = useState(false);
+  const [sourceChoiceRequired, setSourceChoiceRequired] = useState(false);
+  const activeRead = useRef(0);
+  const listRead = useRef<{
+    removed: SavedConnection[];
+    checked: Map<string, SavedConnection>;
+  } | null>(null);
+  const statusRead = useRef(0);
   const [addServerModalOpen, setAddServerModalOpen] = useState(false);
   const [editingServer, setEditingServer] = useState<SavedConnection | null>(null);
   const [isRefreshingServers, setIsRefreshingServers] = useState(false);
@@ -47,23 +59,25 @@ export function useRemoteServers(): RemoteServersManager {
     useState<DiscoveredRemoteServer | null>(null);
   const [isDiscoveringServers, setIsDiscoveringServers] = useState(false);
 
-  // Quick list fetch (no status checks) - for immediate display
-  const fetchRemoteServers = useCallback(async () => {
+  const loadServers = useCallback(async (checkStatus: boolean) => {
+    const read = { removed: [] as SavedConnection[], checked: new Map<string, SavedConnection>() };
+    listRead.current = read;
+    const checks = checkStatus ? ++statusRead.current : null;
+    if (checkStatus) setIsRefreshingServers(true);
     try {
-      const servers = await invoke<SavedConnection[]>("list_remote_servers");
-      setRemoteServers(servers);
-    } catch (error) {
-      log.error("Failed to fetch remote servers:", error);
-    }
-  }, []);
-
-  // Full refresh with status checks - check each server in parallel for immediate UI updates
-  const refreshRemoteServers = useCallback(async () => {
-    setIsRefreshingServers(true);
-    try {
-      // First get the list of servers
-      const servers = await invoke<SavedConnection[]>("list_remote_servers");
-      setRemoteServers(servers);
+      const snapshot = await invoke<SavedConnection[]>("list_remote_servers");
+      if (read !== listRead.current) return;
+      const servers = snapshot.filter((row) => !read.removed.some((old) => sameConnection(row, old)));
+      listRead.current = null;
+      setRemoteServers(
+        servers.map((row) => {
+          const checked = read.checked.get(row.id);
+          if (!checked || !sameConnection(checked, row)) return row;
+          if ((checked.last_checked ?? 0) <= (row.last_checked ?? 0)) return row;
+          return { ...row, status: checked.status, model: checked.model, last_checked: checked.last_checked };
+        }),
+      );
+      if (!checkStatus) return;
 
       // Check each server in parallel - update UI as each responds
       const checkPromises = servers.map(async (server) => {
@@ -71,20 +85,16 @@ export function useRemoteServers(): RemoteServersManager {
           const updated = await invoke<SavedConnection>("check_remote_server_status", {
             serverId: server.id,
           });
-          // Update this specific server in state immediately
-          setRemoteServers((prev) => {
-            const index = prev.findIndex((s) => s.id === updated.id);
-            if (index >= 0) {
-              const newList = [...prev];
-              newList[index] = updated;
-              return newList;
+          if (checks !== statusRead.current || !sameConnection(server, updated)) return;
+          listRead.current?.checked.set(updated.id, updated);
+          setRemoteServers((prev) => prev.map((row) => {
+            if (!sameConnection(row, server) || (row.last_checked ?? 0) > (updated.last_checked ?? 0)) {
+              return row;
             }
-            return prev;
-          });
-          return updated;
+            return { ...updated, name: row.name, has_password: row.has_password };
+          }));
         } catch (error) {
           log.error(`Failed to check server ${server.id}:`, error);
-          return server; // Keep existing data on error
         }
       });
 
@@ -93,9 +103,13 @@ export function useRemoteServers(): RemoteServersManager {
     } catch (error) {
       log.error("Failed to refresh remote servers:", error);
     } finally {
-      setIsRefreshingServers(false);
+      if (read === listRead.current) listRead.current = null;
+      if (checks === statusRead.current) setIsRefreshingServers(false);
     }
   }, []);
+
+  const fetchRemoteServers = useCallback(() => loadServers(false), [loadServers]);
+  const refreshRemoteServers = useCallback(() => loadServers(true), [loadServers]);
 
   const discoverRemoteServers = useCallback(
     async (notifyEmpty = false) => {
@@ -122,11 +136,19 @@ export function useRemoteServers(): RemoteServersManager {
   );
 
   const fetchActiveRemoteServer = useCallback(async () => {
+    const read = ++activeRead.current;
     try {
-      const activeId = await invoke<string | null>("get_active_remote_server");
+      const [activeId, required] = await Promise.all([
+        invoke<string | null>("get_active_remote_server"),
+        invoke<boolean>("source_choice_required"),
+      ]);
+      if (read !== activeRead.current) return;
+      setSourceChoiceRequired(required);
       setActiveRemoteServer(activeId);
       setActiveRemoteServerLoaded(true);
     } catch (error) {
+      if (read !== activeRead.current) return;
+      setSourceChoiceRequired(true);
       log.error("Failed to fetch active remote server:", error);
     }
   }, []);
@@ -171,7 +193,7 @@ export function useRemoteServers(): RemoteServersManager {
 
       try {
         await invoke("set_active_remote_server", { serverId });
-        setActiveRemoteServer(serverId);
+        await fetchActiveRemoteServer();
         toast.success("Remote Voicetypr selected");
       } catch (error) {
         const message = getErrorMessage(error, "Failed to select remote Voicetypr");
@@ -179,38 +201,48 @@ export function useRemoteServers(): RemoteServersManager {
         toast.error(message);
       }
     },
-    [activeRemoteServer],
+    [activeRemoteServer, fetchActiveRemoteServer],
   );
 
   const handleDeselectRemoteServer = useCallback(async () => {
     try {
       await invoke("set_active_remote_server", { serverId: null });
-      setActiveRemoteServer(null);
+      await fetchActiveRemoteServer();
       toast.success("Remote Voicetypr deselected");
     } catch (error) {
       const message = getErrorMessage(error, "Failed to stop routing to remote Voicetypr");
       log.error("Failed to clear active remote server:", error);
       toast.error(message);
     }
-  }, []);
+  }, [fetchActiveRemoteServer]);
 
   const handleRemoveRemoteServer = useCallback(
     async (serverId: string) => {
       try {
-        if (activeRemoteServer === serverId) {
-          await invoke("set_active_remote_server", { serverId: null });
-          setActiveRemoteServer(null);
+        const server = remoteServers.find((row) => row.id === serverId);
+        if (!server) throw new Error("This saved connection changed.");
+        const { id, host, port, created_at } = server;
+        const outcome = await invoke<"removed" | "sharing_state_unsaved">("remove_remote_server", {
+          target: { id, host, port, created_at },
+        });
+        listRead.current?.removed.push(server);
+        setRemoteServers((prev) => prev.filter((row) => !sameConnection(row, server)));
+        if (outcome === "sharing_state_unsaved") {
+          toast.warning(
+            "Remote Voicetypr removed. Sharing restarted, but its status couldn’t be saved. Check Settings → Network sharing.",
+          );
+          await fetchRemoteServers();
+        } else {
+          toast.success("Remote Voicetypr removed");
         }
-
-        await invoke("remove_remote_server", { serverId });
-        setRemoteServers((prev) => prev.filter((s) => s.id !== serverId));
-        toast.success("Remote Voicetypr removed");
-      } catch (error) {
-        log.error("Failed to remove remote server:", error);
+      } catch {
         toast.error("Failed to remove remote Voicetypr");
+        await fetchRemoteServers();
+      } finally {
+        await fetchActiveRemoteServer();
       }
     },
-    [activeRemoteServer],
+    [remoteServers, fetchActiveRemoteServer, fetchRemoteServers],
   );
 
   const handleServerAdded = useCallback(
@@ -277,16 +309,17 @@ export function useRemoteServers(): RemoteServersManager {
   const clearActiveRemote = useCallback(async () => {
     try {
       await invoke("set_active_remote_server", { serverId: null });
-      setActiveRemoteServer(null);
+      await fetchActiveRemoteServer();
     } catch (error) {
       log.error("Failed to clear active remote:", error);
     }
-  }, []);
+  }, [fetchActiveRemoteServer]);
 
   return {
     remoteServers,
     activeRemoteServer,
     activeRemoteServerLoaded,
+    sourceChoiceRequired,
     addServerModalOpen,
     setAddServerModalOpen,
     editingServer,

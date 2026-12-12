@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 const ESCAPE_AGAIN_MS = 2000;
+const RECHECK_TIMEOUT_MS = 5000;
 
 export type DictationPhase = "idle" | "starting" | "listening" | "transcribing";
 
@@ -22,6 +23,36 @@ export interface FirstDictation {
 /** Whether this device may try dictation before a trial or license. */
 export type TryAllowance = { kind: "access" } | { kind: "tries"; left: number } | { kind: "usedUp" };
 
+type TryStatus = TryAllowance | { kind: "pending" } | null;
+
+function canStart(status: TryStatus) {
+  return status?.kind !== "usedUp" && status?.kind !== "pending";
+}
+
+async function recheckAfterRejectedStart() {
+  let timer: number | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = window.setTimeout(() => resolve(null), RECHECK_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([invoke<TryAllowance>("get_onboarding_try"), timeout]);
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export function useTryAllowance() {
+  const [allowance, setAllowance] = useState<TryStatus>(null);
+  const current = useRef(allowance);
+  const keepAllowance = useCallback((next: TryStatus) => {
+    current.current = next;
+    setAllowance(next);
+  }, []);
+  return { allowance, current, keepAllowance, canStart: canStart(allowance) };
+}
+
 export function readFirstDictation(heard: string, cleaned: string | null | undefined, via: TryVia): FirstDictation {
   const typed = cleaned?.trim() || heard;
   return { heard, typed, polished: Boolean(cleaned?.trim()), words: typed.split(/\s+/).filter(Boolean).length, via };
@@ -31,18 +62,19 @@ export function readFirstDictation(heard: string, cleaned: string | null | undef
  * The First try: recorded and transcribed for this window alone, never pasted
  * or saved. The user's shortcut reaches it while the step is on screen.
  */
-export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult: (result: FirstDictation) => void) {
+export function useFirstDictation(
+  active: boolean,
+  holdToTalk: boolean,
+  onResult: (result: FirstDictation) => void,
+  setupTries?: ReturnType<typeof useTryAllowance>,
+) {
   const [phase, setPhase] = useState<DictationPhase>("idle");
-  const [allowance, setAllowance] = useState<TryAllowance | null>(null);
+  const localTries = useTryAllowance();
+  const { allowance, current: latestAllowance, keepAllowance } = setupTries ?? localTries;
   /** Why the last try gave no text, shown on the step until the next one starts. */
   const [problem, setProblem] = useState<string | null>(null);
-  const usedUp = useRef(false);
-  const keepAllowance = useCallback((allowed: TryAllowance | null) => {
-    usedUp.current = allowed?.kind === "usedUp";
-    setAllowance(allowed);
-  }, []);
   // `epoch` changes on blur and unmount, so a late reply from an ended try is ignored.
-  const session = useRef({ id: null as string | null, stopQueued: false, cancelQueued: false, phase: "idle" as DictationPhase, epoch: 0, attempt: 0, armed: false, via: "click" as TryVia });
+  const session = useRef({ id: null as string | null, stopQueued: false, phase: "idle" as DictationPhase, epoch: 0, attempt: 0, armed: false, via: "click" as TryVia });
   const onResultRef = useRef(onResult);
   useEffect(() => {
     onResultRef.current = onResult;
@@ -55,7 +87,6 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
     session.current.epoch++;
     session.current.id = null;
     session.current.stopQueued = false;
-    session.current.cancelQueued = false;
     move("idle");
   }, [move]);
 
@@ -81,49 +112,55 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
     }
   }, [move]);
 
-  const start = useCallback(async (via: TryVia) => {
-    if (!session.current.armed || session.current.phase !== "idle" || usedUp.current) return;
+  const start = useCallback(async (via: TryVia, press?: number) => {
+    const previous = latestAllowance.current;
+    if (!session.current.armed || session.current.phase !== "idle" || !canStart(previous)) return;
     const { epoch } = session.current;
     session.current.via = via;
     session.current.stopQueued = false;
-    session.current.cancelQueued = false;
     const attempt = ++session.current.attempt;
     setProblem(null);
     move("starting");
+    keepAllowance({ kind: "pending" });
+    let started: { id: string; left: number | null };
     try {
-      const started = await invoke<{ id: string; left: number | null }>("start_onboarding_try");
-      // A try this window no longer wants is thrown away, not left recording.
-      if (epoch !== session.current.epoch || session.current.cancelQueued) {
-        if (epoch === session.current.epoch) end();
-        void invoke("cancel_onboarding_try", { id: started.id }).catch(() => undefined);
-        return;
-      }
-      session.current.id = started.id;
-      keepAllowance(started.left === null ? { kind: "access" } : { kind: "tries", left: started.left });
-      move("listening");
-      if (session.current.stopQueued) await stop();
+      started = await invoke("start_onboarding_try", press === undefined ? undefined : { press });
     } catch (error) {
+      const interrupted = epoch !== session.current.epoch;
+      if (!interrupted) move("idle");
+      const allowed = interrupted && previous ? previous : await recheckAfterRejectedStart();
+      keepAllowance(allowed ?? previous);
       if (epoch !== session.current.epoch || attempt !== session.current.attempt) return;
-      move("idle");
-      const allowed = await invoke<TryAllowance>("get_onboarding_try").catch(() => null);
-      if (epoch !== session.current.epoch || attempt !== session.current.attempt) return;
-      keepAllowance(allowed);
       if (allowed?.kind !== "usedUp") setProblem(typeof error === "string" ? error : "Could not start dictation. Try again.");
+      return;
     }
-  }, [move, stop, keepAllowance, end]);
+    keepAllowance(started.left === null ? { kind: "access" }
+      : started.left === 0 ? { kind: "usedUp" } : { kind: "tries", left: started.left });
+    // A try this window no longer wants is thrown away, not left recording.
+    if (epoch !== session.current.epoch) {
+      void invoke("cancel_onboarding_try", { id: started.id }).catch(() => undefined);
+      return;
+    }
+    session.current.id = started.id;
+    move("listening");
+    if (session.current.stopQueued) await stop();
+  }, [move, stop, keepAllowance, latestAllowance]);
 
   useEffect(() => {
     if (!active) return;
     let disposed = false;
     session.current.armed = true;
-    void invoke<TryAllowance>("get_onboarding_try")
-      .then((allowed) => { if (!disposed) keepAllowance(allowed); })
-      .catch(() => undefined);
+    const { attempt } = session.current;
+    if (latestAllowance.current?.kind !== "pending") {
+      void invoke<TryAllowance>("get_onboarding_try")
+        .then((allowed) => { if (!disposed && attempt === session.current.attempt) keepAllowance(allowed); })
+        .catch(() => undefined);
+    }
     const subscriptions = [
-      listen<boolean>("onboarding-try-key", ({ payload: pressed }) => {
+      listen<boolean | number>("onboarding-try-key", ({ payload: pressed }) => {
         if (disposed) return;
         const current = session.current.phase;
-        if (pressed && current === "idle") void start("shortcut");
+        if (pressed && current === "idle") void start("shortcut", typeof pressed === "number" ? pressed : undefined);
         // A second press also ends a hold.
         else if (pressed) void stop();
         else if (!pressed && holdToTalk) void stop();
@@ -153,13 +190,9 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
         return;
       }
       lastEscape = { at: 0, attempt: -1 };
-      if (session.current.phase === "starting") {
-        session.current.cancelQueued = true;
-        return;
-      }
-      const { id } = session.current;
+      const { id, phase } = session.current;
       end();
-      void invoke("cancel_onboarding_try", { id }).catch(() => undefined);
+      if (phase !== "starting") void invoke("cancel_onboarding_try", { id }).catch(() => undefined);
     };
     window.addEventListener("blur", blur);
     window.addEventListener("keydown", escape, true);
@@ -176,7 +209,7 @@ export function useFirstDictation(active: boolean, holdToTalk: boolean, onResult
       release();
       for (const subscription of subscriptions) void subscription.then((unlisten) => unlisten()).catch(() => undefined);
     };
-  }, [active, holdToTalk, start, stop, end]);
+  }, [active, holdToTalk, start, stop, end, keepAllowance, latestAllowance]);
 
   const listening = phase === "listening" || phase === "starting";
   const working = phase === "transcribing";
@@ -235,7 +268,7 @@ export function useShortcutPress(onPress: () => void): "arming" | "ready" | "fai
   useEffect(() => {
     let disposed = false;
     const { armed, release } = holdShortcut();
-    const subscription = listen<boolean>("onboarding-try-key", ({ payload: pressed }) => {
+    const subscription = listen<boolean | number>("onboarding-try-key", ({ payload: pressed }) => {
       if (!disposed && pressed) onPressRef.current();
     });
     void Promise.all([armed, subscription])

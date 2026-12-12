@@ -313,6 +313,13 @@ impl ActiveEngineSelection {
             ActiveEngineSelection::Remote { server_name, .. } => server_name,
         }
     }
+
+    pub(crate) fn failed_history_model(&self) -> &str {
+        match self {
+            Self::Remote { .. } => "Remote",
+            _ => self.model_name(),
+        }
+    }
 }
 
 fn should_use_active_remote(engine_hint: Option<&str>) -> bool {
@@ -597,6 +604,37 @@ mod tests {
         assert_eq!(selections[1].route(), "local");
         assert_eq!(selections[2].route(), "cloud");
         assert_eq!(selections[3].route(), "remote");
+    }
+
+    #[test]
+    fn failed_history_model_omits_peer_details() {
+        for label in ["Example computer", "192.0.2.55:41357", "peer.invalid:41357"] {
+            let remote = ActiveEngineSelection::Remote {
+                server_id: "fixture".into(),
+                server_name: label.into(),
+                host: "peer.invalid".into(),
+                port: 41357,
+                password: None,
+            };
+            assert_eq!(remote.model_name(), label);
+            assert_eq!(remote.route(), "remote");
+            assert_eq!(remote.failed_history_model(), "Remote");
+        }
+        for selection in [
+            ActiveEngineSelection::Whisper {
+                model_name: "base.en".into(),
+                model_path: std::path::PathBuf::new(),
+            },
+            ActiveEngineSelection::Parakeet {
+                model_name: "parakeet-tdt-0.6b-v3".into(),
+            },
+            ActiveEngineSelection::Cloud {
+                provider: crate::cloud_stt::CloudProvider::Openai,
+                model_name: "gpt-transcribe".into(),
+            },
+        ] {
+            assert_eq!(selection.failed_history_model(), selection.model_name());
+        }
     }
 
     #[test]

@@ -33,17 +33,12 @@ pub fn on_engine_event(app: &AppHandle, ev: TriggerEvent) {
     };
 
     if ev.id == "escape-cancel" {
-        let app_handle = app.clone();
-        tauri::async_runtime::spawn(async move {
-            let app_state = app_handle.state::<AppState>();
-            crate::recording::escape_handler::handle_escape_key_press(
-                &app_state,
-                &app_handle,
-                ev.phase,
-                crate::recording::escape_handler::EscapeSource::Hook,
-            )
-            .await;
-        });
+        crate::recording::escape_handler::dispatch_escape(
+            &app_state,
+            app,
+            ev.phase,
+            crate::recording::escape_handler::EscapeSource::Hook,
+        );
         return;
     }
 

@@ -1,5 +1,5 @@
 //! The pill's actions on one take: cancel a row, paste or close a held take.
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 /// A row's ×: cancels that take only. The newest take takes the ordinary cancel.
 #[tauri::command]
@@ -18,6 +18,7 @@ pub async fn cancel_dictation_take(app: AppHandle, generation: u64) -> Result<()
 /// ordinary insertion path. Kept, with its card, unless the paste was posted.
 #[tauri::command]
 pub async fn paste_held_dictation(app: AppHandle, generation: u64) -> Result<(), String> {
+    let _delivery = app.state::<crate::AppState>().update_handoff.admit_work()?;
     let Some(held) = super::take_held_entry(generation) else {
         return Err("Nothing to paste".into());
     };

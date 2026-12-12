@@ -1,4 +1,3 @@
-import { relaunch } from "@tauri-apps/plugin-process";
 import { message } from "@tauri-apps/plugin-dialog";
 import {
   sendNotification,
@@ -65,6 +64,7 @@ export class UpdateService {
   private updateCheckTimer: number | null = null;
   private isSessionActive = false;
   private pendingRelaunch = false;
+  private restarting = false;
   private pendingUpdateVersion: string | null = null;
   private distributionInfo: DistributionInfo | null = null;
   private distributionInfoPromise: Promise<DistributionInfo> | null = null;
@@ -191,31 +191,24 @@ export class UpdateService {
    * Perform relaunch with backend verification and error handling
    */
   private async performRelaunch(): Promise<void> {
-    if (await this.usesStoreUpdates()) {
-      return;
-    }
-
-    // Final safety check: verify with backend that no session is active
+    if (await this.usesStoreUpdates() || this.restarting) return;
+    this.restarting = true;
     try {
       const currentState = await invoke<{ state: string }>("get_current_recording_state");
       const isActive = currentState.state !== "idle" && currentState.state !== "error";
       if (isActive) {
         log.debug("Backend still in active session, deferring relaunch");
         this.pendingRelaunch = true;
+        this.restarting = false;
         return;
       }
+      this.pendingRelaunch = false;
+      if (this.pendingUpdateVersion) {
+        localStorage.setItem(JUST_UPDATED_KEY, this.pendingUpdateVersion);
+      }
+      await invoke("restart_after_update");
     } catch (error) {
-      log.error("Failed to check recording state, proceeding with relaunch:", error);
-    }
-
-    // Store the version we're updating to so the next launch can show it
-    if (this.pendingUpdateVersion) {
-      localStorage.setItem(JUST_UPDATED_KEY, this.pendingUpdateVersion);
-    }
-
-    try {
-      await relaunch();
-    } catch (error) {
+      this.restarting = false;
       log.error("Relaunch failed:", error);
       toast.error("Update installed. Please restart the app manually.", {
         duration: 10000,

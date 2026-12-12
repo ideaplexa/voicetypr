@@ -53,6 +53,12 @@ impl CaptureInterrupts {
             false
         }
     }
+
+    pub(crate) fn interrupt_for_exit(&self) {
+        if let Some((_, signal)) = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            signal.interrupt();
+        }
+    }
 }
 
 /// A start validating across a hotkey-route change must not open the mic later.

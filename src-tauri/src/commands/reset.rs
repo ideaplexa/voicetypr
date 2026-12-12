@@ -4,6 +4,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_store::StoreExt;
 
 use crate::recording::storage::AudioResetPlan;
+use crate::remote::settings::RemoteSettings;
 use crate::utils::reset_directory;
 
 fn preflight_reset(
@@ -125,6 +126,24 @@ impl ResetResult {
     }
 }
 
+async fn commit_settings_reset(
+    remote: Option<&tauri::async_runtime::Mutex<RemoteSettings>>,
+    clear_and_save: impl FnOnce() -> bool,
+) -> bool {
+    let _settings = crate::commands::settings::SETTINGS_SAVE_LOCK.lock().await;
+    let mut remote = match remote {
+        Some(remote) => Some(remote.lock().await),
+        None => None,
+    };
+    crate::trigger::policy::with_recording_keys_lock(|| {
+        let saved = clear_and_save();
+        if let Some(remote) = remote.as_mut() {
+            remote.direct_provider = None;
+        }
+        saved
+    })
+}
+
 #[tauri::command]
 pub async fn reset_app_data(app: AppHandle) -> Result<ResetResult, String> {
     log::info!("Starting app data reset");
@@ -215,22 +234,26 @@ pub async fn reset_app_data(app: AppHandle) -> Result<ResetResult, String> {
     ] {
         match app.store(name) {
             Ok(store) => {
-                let speed_mode_migrated = (name == "settings")
-                    .then(|| {
-                        store.get(crate::commands::settings::WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED)
+                let saved = if name == "settings" {
+                    let remote = app.try_state::<tauri::async_runtime::Mutex<RemoteSettings>>();
+                    commit_settings_reset(remote.as_deref(), || {
+                        let key = crate::commands::settings::WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED;
+                        let marker = store.get(key);
+                        store.clear();
+                        if let Some(marker) = marker {
+                            store.set(key, marker);
+                        }
+                        store.save().is_ok()
                     })
-                    .flatten();
-                store.clear();
-                if let Some(marker) = speed_mode_migrated {
-                    store.set(
-                        crate::commands::settings::WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED,
-                        marker,
-                    );
-                }
-                if name == "transcriptions" {
-                    crate::commands::history_index::note_reset(&app);
-                }
-                if store.save().is_ok() {
+                    .await
+                } else {
+                    store.clear();
+                    if name == "transcriptions" {
+                        crate::commands::history_index::note_reset(&app);
+                    }
+                    store.save().is_ok()
+                };
+                if saved {
                     cleared_items.push(item.to_string());
                 } else {
                     errors.push(format!("Failed to save cleared {item}"));
@@ -239,6 +262,8 @@ pub async fn reset_app_data(app: AppHandle) -> Result<ResetResult, String> {
             Err(_) => errors.push(format!("Failed to open {item}")),
         }
     }
+
+    crate::commands::audio::invalidate_recording_config_cache(&app).await;
 
     // FluidAudio's shared model caches are NOT Voicetypr-owned: the sidecar
     // uses Library/Application Support/FluidAudio/Models and Caches/FluidAudio
@@ -330,6 +355,34 @@ pub async fn reset_app_data(app: AppHandle) -> Result<ResetResult, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn reset_cannot_clear_settings_inside_a_shortcut_rollback() {
+        use crate::cloud_stt::CloudProvider;
+        use std::sync::mpsc;
+
+        let remote = tauri::async_runtime::Mutex::new(RemoteSettings {
+            direct_provider: Some(CloudProvider::Deepgram),
+            ..Default::default()
+        });
+        let (ready, entered) = mpsc::channel();
+        let (cleared, observed) = mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            crate::trigger::policy::with_recording_keys_lock(|| {
+                ready.send(()).unwrap();
+                observed.recv_timeout(Duration::from_millis(100))
+            })
+        });
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        let saved = commit_settings_reset(Some(&remote), || {
+            let _ = cleared.send(());
+            true
+        })
+        .await;
+        assert!(saved);
+        assert_eq!(writer.join().unwrap(), Err(mpsc::RecvTimeoutError::Timeout));
+        assert_eq!(remote.try_lock().unwrap().direct_provider, None);
+    }
 
     #[test]
     fn reset_succeeds_with_permission_cleanup_warnings() {

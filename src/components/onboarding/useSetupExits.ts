@@ -2,7 +2,6 @@ import type { ScreenId } from "@/components/navigation";
 import type { OnboardingDesktopProps, Step } from "@/components/onboarding/onboardingTypes";
 import { SETUP_STEPS, leaveSetupForLater } from "@/components/onboarding/setupSteps";
 import type { useOnboardingDesktop } from "@/components/onboarding/useOnboardingDesktop";
-import { useSettings } from "@/contexts/SettingsContext";
 import { createLogger } from "@/lib/logger";
 import { isMacOS } from "@/lib/platform";
 import { useState } from "react";
@@ -21,7 +20,6 @@ export function useSetupExits(
   flow: ReturnType<typeof useOnboardingDesktop>,
   { previewStep, onCompletionStart, onCompletionError, onComplete, onOpenAnyway }: Pick<OnboardingDesktopProps, "previewStep" | "onCompletionStart" | "onCompletionError" | "onComplete" | "onOpenAnyway">,
 ) {
-  const { updateSettings } = useSettings();
   const [note, setNote] = useState<{ kind: SkipNote; on: Step } | null>(null);
   const [leaving, setLeaving] = useState(false);
   const { currentStep, local, preparation } = flow;
@@ -70,7 +68,7 @@ export function useSetupExits(
     if (!previewStep) leaveSetupForLater(currentStep);
     onCompletionStart?.(open);
     try {
-      await updateSettings({ onboarding_completed: true }, { publishAfterSave: true });
+      await flow.saveCompletion();
       onComplete(open);
     } catch {
       onCompletionError?.();

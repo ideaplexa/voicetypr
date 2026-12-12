@@ -1424,6 +1424,7 @@ async fn attempt_typed_once(
                 .map_err(|_| common::SttError::BadResponse)?;
             let form = Form::new().part("file", file_part);
 
+            common::check_submission()?;
             let resp = client
                 .post(&upload_url)
                 .bearer_auth(key)
@@ -1491,6 +1492,7 @@ async fn create_transcription(
     let mut payload = payload.clone();
     payload["client_reference_id"] = serde_json::json!(*CREATE_REFERENCE);
     for attempt in 0..2 {
+        common::check_submission()?;
         preserve_ambiguous_upload(key, file_id);
         let response = client
             .post(format!("{}/transcriptions", base_url()))
@@ -1767,6 +1769,7 @@ async fn attempt_diarized_once(
                 .mime_str("audio/wav")
                 .map_err(|_| common::SttError::BadResponse)?;
             let form = Form::new().part("file", file_part);
+            common::check_submission()?;
             let resp = client
                 .post(&upload_url)
                 .bearer_auth(key)

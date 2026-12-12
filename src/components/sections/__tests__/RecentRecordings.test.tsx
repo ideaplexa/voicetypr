@@ -1,5 +1,6 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RecentRecordings } from "../RecentRecordings";
 import type { TranscriptionHistory } from "@/types";
@@ -86,6 +87,33 @@ describe("RecentRecordings re-transcription", () => {
     });
   });
 
+  it.each(["unidentified", "unreadable", "replaced", "removed"])("does not fall back to saved cloud on an %s peer", async (reason) => {
+    const user = userEvent.setup();
+    mockSettings.current_model = "soniox";
+    mockSettings.current_model_engine = "soniox";
+    let first = true;
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "check_recording_exists") return true;
+      if (cmd === "get_file_peer") {
+        if (first) {
+          first = false;
+          return { id: "peer-a", binding: "11".repeat(32) };
+        }
+        if (reason === "removed") return null;
+        if (reason === "replaced") return { id: "peer-a", binding: "22".repeat(32) };
+        if (reason === "unreadable") throw new Error("Not ready");
+        return { id: "peer-a", binding: null };
+      }
+      return null;
+    });
+    render(<RecentRecordings history={[historyItem]} onHistoryUpdate={vi.fn()} />);
+    await user.click(await screen.findByTitle("Re-transcribe with current source"));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/choose a ready transcription source/i)));
+    expect(invokeMock).not.toHaveBeenCalledWith("save_retranscription", expect.anything());
+    expect(invokeMock).not.toHaveBeenCalledWith("transcribe_remote", expect.anything());
+    expect(invokeMock).not.toHaveBeenCalledWith("transcribe_audio_file", expect.anything());
+  });
+
   it("uses the active remote server when re-transcribing", async () => {
     const user = userEvent.setup();
 
@@ -93,8 +121,8 @@ describe("RecentRecordings re-transcription", () => {
       switch (cmd) {
         case "check_recording_exists":
           return true;
-        case "get_active_remote_server":
-          return "online-server";
+        case "get_file_peer":
+          return { id: "online-server", binding: "11".repeat(32) };
         case "list_remote_servers":
           return [
             {
@@ -131,6 +159,7 @@ describe("RecentRecordings re-transcription", () => {
       });
       expect(invokeMock).toHaveBeenCalledWith("transcribe_remote", {
         serverId: "online-server",
+        peerBinding: "11".repeat(32),
         audioPath: "/recordings/sample.wav",
       });
       expect(invokeMock).toHaveBeenCalledWith("update_transcription", {

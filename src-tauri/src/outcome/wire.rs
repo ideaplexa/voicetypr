@@ -32,10 +32,28 @@ pub(super) fn show<R: tauri::Runtime>(app: &AppHandle<R>, scope: Scope, outcome:
                 ..Default::default()
             },
         ),
+        // Sent from memory: a full disk may have stopped the log writer too.
+        Outcome::Note(Note::DiskFull { .. }) | Outcome::Refused(Refusal::DiskFull) => {
+            crate::telemetry::capture_error(
+                "recording_disk_full",
+                crate::telemetry::ErrorContext {
+                    generation: Some(generation),
+                    ..Default::default()
+                },
+            )
+        }
+        Outcome::Note(Note::WriteFailed { .. }) => crate::telemetry::capture_error(
+            "recording_write_failed",
+            crate::telemetry::ErrorContext {
+                generation: Some(generation),
+                ..Default::default()
+            },
+        ),
         _ => {}
     }
     // A stale take loses its pill and tray feedback, never its dashboard message.
     let stale = (blocked.is_some() || matches!(outcome, Outcome::Note(_)))
+        && !confirmed_capture_loss(&outcome)
         && take.is_some_and(crate::recording::take::abandoned);
     if !stale {
         show_fresh(app, scope, generation, blocked, &outcome);
@@ -112,7 +130,19 @@ pub(super) fn already_shown(
 /// The last kept recording a notification was sent for, with whether it was a
 /// failed retry: a kept card is republished when its audio finishes or a
 /// cancel restores it, and that is not a new failure.
-static NOTIFIED: Mutex<Option<(String, bool)>> = Mutex::new(None);
+static NOTIFIED: Mutex<Option<(String, u64)>> = Mutex::new(None);
+
+pub(super) fn cut_short_body(captured_ms: Option<u64>, retry: &str) -> String {
+    match captured_ms {
+        Some(ms) if ms < 1000 => format!("Less than a second of audio survived. {retry}"),
+        Some(ms) => format!(
+            "{}:{:02} of audio survived. {retry}",
+            ms / 60_000,
+            ms / 1000 % 60
+        ),
+        None => format!("Recording cut short. {retry}"),
+    }
+}
 
 /// With the pill turned off nothing on screen would say a take failed, so the
 /// failure becomes a system notification instead, once per failure.
@@ -121,18 +151,59 @@ fn notify_when_pill_is_off<R: tauri::Runtime>(
     generation: u64,
     outcome: &Outcome,
 ) {
+    let cut_short;
     let (title, body, recovery) = match outcome {
+        Outcome::Kept(recovery) if recovery.source_changed => (
+            "Original source unavailable",
+            "Reconnect it or choose an on-device model in Home.",
+            Some((recovery.id().to_owned(), recovery.generation())),
+        ),
+        Outcome::Kept(recovery) if recovery.delivery_issue().is_some() => {
+            use crate::recording::kept::DeliveryIssue;
+            let (title, body) = match recovery.delivery_issue() {
+                Some(DeliveryIssue::CheckSave | DeliveryIssue::TranscribeForHistory) => (
+                    "Check before pasting again",
+                    "History couldn't be saved. Open Home to save without pasting again.",
+                ),
+                Some(DeliveryIssue::Check) => ("Check before pasting again", "Review the text in History."),
+                Some(DeliveryIssue::Save) => ("Couldn't save to History", "Retry in Home to save without pasting again."),
+                Some(DeliveryIssue::Settings) => ("Couldn't read settings", "Open Home in Voicetypr to try again."),
+                _ => ("Couldn't deliver the text", "Open Home in Voicetypr to try again."),
+            };
+            (title, body, Some((recovery.id().to_owned(), recovery.generation())))
+        }
+        Outcome::Kept(recovery) if recovery.kind() == RecoveryKind::Incomplete => {
+            let disk_full = recovery.partial.is_some_and(|p| p.disk_full);
+            let title = if recovery.retry_failed() {
+                "Retry failed · Recording incomplete"
+            } else if disk_full {
+                "Disk full · Recording incomplete"
+            } else {
+                "Recording incomplete"
+            };
+            let action = if recovery.unsaved {
+                "Only part may be available. It may not survive quitting. Check Home before you quit."
+            } else if disk_full {
+                "Free up space, then retry from Home."
+            } else {
+                "Retry the available audio from Home."
+            };
+            cut_short = cut_short_body(recovery.partial.and_then(|p| p.captured_ms), action);
+            (title, cut_short.as_str(), Some((recovery.id().to_owned(), recovery.generation())))
+        }
         Outcome::Kept(recovery)
             if recovery.retry_failed()
                 || !matches!(
                     recovery.kind(),
-                    RecoveryKind::NoSpeech | RecoveryKind::MicDroppedEmpty
+                    RecoveryKind::NoSpeech
+                        | RecoveryKind::MicDroppedEmpty
+                        | RecoveryKind::Incomplete
                 ) =>
         {
             (
                 "Transcription failed",
                 "Your recording is kept. Open Voicetypr to retry it.",
-                Some((recovery.id().to_owned(), recovery.retry_failed())),
+                Some((recovery.id().to_owned(), recovery.generation())),
             )
         }
         Outcome::TranscribeFailed(TranscribeFailed {
@@ -153,6 +224,15 @@ fn notify_when_pill_is_off<R: tauri::Runtime>(
             "Copy your transcription from History in Voicetypr.",
             None,
         ),
+        Outcome::Delivered(Delivered::PasteUncertain { in_history }) => (
+            "Check the field before pasting again",
+            if *in_history {
+                "If the text is missing, copy it from History in Voicetypr."
+            } else {
+                "Not saved to History. If the text is missing, dictate again."
+            },
+            None,
+        ),
         Outcome::Delivered(Delivered::PasteFailed { in_history: true }) => (
             "Couldn't paste",
             "Copy your transcription from History in Voicetypr.",
@@ -164,6 +244,38 @@ fn notify_when_pill_is_off<R: tauri::Runtime>(
         ) => (
             "Your words were not saved",
             "Voicetypr could not paste, copy or save them. Please dictate again.",
+            None,
+        ),
+        Outcome::Note(Note::DiskFull { captured_ms }) => (
+            "Disk full",
+            match captured_ms {
+                Some(0) => "Nothing was recorded. Free up space to keep dictating.",
+                _ => {
+                    cut_short = cut_short_body(*captured_ms, "Free up space, then retry the audio in Voicetypr.");
+                    cut_short.as_str()
+                }
+            },
+            None,
+        ),
+        Outcome::Note(Note::WriteFailed { captured_ms }) => match captured_ms {
+            Some(0) => (
+                "Recording failed",
+                "Voicetypr couldn't save the audio. Nothing was recorded.",
+                None,
+            ),
+            _ => {
+                cut_short = cut_short_body(*captured_ms, "Retry the audio in Voicetypr.");
+                ("Couldn't save all the audio", cut_short.as_str(), None)
+            }
+        },
+        Outcome::Note(Note::StorageFailed) => (
+            "Couldn't save the recording",
+            "Check Home for a retry before you quit. If it's not there, please dictate again.",
+            None,
+        ),
+        Outcome::Refused(Refusal::DiskFull) => (
+            "Disk is full",
+            "Free up space to dictate.",
             None,
         ),
         Outcome::Refused(Refusal::CloudKeyRejected) => (
@@ -231,6 +343,19 @@ fn notify_when_pill_is_off<R: tauri::Runtime>(
     }
 }
 
+fn confirmed_capture_loss(outcome: &Outcome) -> bool {
+    matches!(
+        outcome,
+        Outcome::Note(
+            Note::DiskFull {
+                captured_ms: Some(0)
+            } | Note::WriteFailed {
+                captured_ms: Some(0)
+            }
+        )
+    )
+}
+
 fn show_fresh<R: tauri::Runtime>(
     app: &AppHandle<R>,
     scope: Scope,
@@ -276,7 +401,16 @@ fn show_fresh<R: tauri::Runtime>(
     if let Some((_, payload)) = &paste {
         let _ = app.emit_to("main", "paste-outcome", payload.clone());
     }
-    for (event, payload) in pill_events(scope, outcome) {
+    for (event, mut payload) in pill_events(scope, outcome) {
+        if confirmed_capture_loss(outcome) {
+            payload["queued_take"] = true.into();
+        }
+        if matches!(
+            outcome,
+            Outcome::TakeEnded(TakeEnded::SilenceStopped | TakeEnded::SilenceDiscarded)
+        ) {
+            payload["generation"] = generation.into();
+        }
         pill_feedback::send(app, event, payload);
     }
     if let (Some((name, _)), Some(take)) = (paste, take) {
@@ -368,6 +502,9 @@ fn blocked_kind(outcome: &Outcome) -> Option<(BlockedKind, IslandAction)> {
             Refusal::SonioxStorageFull => {
                 (BlockedKind::SonioxStorageFull, IslandAction::OpenStorage)
             }
+            // Space is freed outside Voicetypr: the pill notice has no button;
+            // the tray's item opens Settings.
+            Refusal::DiskFull => (BlockedKind::DiskFull, IslandAction::OpenSettings),
             Refusal::AccessibilityOff => (
                 BlockedKind::AccessibilityOff,
                 IslandAction::OpenAccessibility,
@@ -408,6 +545,12 @@ fn notice_kind(outcome: &Outcome) -> Option<NoticeKind> {
         }) => NoticeKind::TranscriptionFailed,
         Outcome::Delivered(Delivered::CopyFailed { in_history: true }) => NoticeKind::CopyFailed,
         Outcome::Delivered(Delivered::PasteFailed { in_history: true }) => NoticeKind::PasteFailed,
+        Outcome::Delivered(Delivered::PasteUncertain { in_history: true }) => {
+            NoticeKind::PasteUncertainHistory
+        }
+        Outcome::Delivered(Delivered::PasteUncertain { in_history: false }) => {
+            NoticeKind::PasteUncertainUnsaved
+        }
         Outcome::Delivered(
             Delivered::CopyFailed { in_history: false }
             | Delivered::PasteFailed { in_history: false },
@@ -432,6 +575,11 @@ fn notice_kind(outcome: &Outcome) -> Option<NoticeKind> {
 
 fn island_state(outcome: &Outcome) -> Option<Value> {
     if let Some(kind) = notice_kind(outcome) {
+        let kind = match kind {
+            NoticeKind::PasteUncertainHistory => NoticeKind::PasteFailed,
+            NoticeKind::PasteUncertainUnsaved => NoticeKind::TextLost,
+            other => other,
+        };
         return Some(serde_json::to_value(kind).unwrap());
     }
     match outcome {
@@ -535,6 +683,7 @@ fn dashboard_event(outcome: &Outcome) -> Option<(&'static str, Value)> {
         Refusal::LicenseLoading
         | Refusal::CloudKeyRejected
         | Refusal::SonioxStorageFull
+        | Refusal::DiskFull
         | Refusal::AccessibilityOff
         | Refusal::StillFinishing => return None,
     })

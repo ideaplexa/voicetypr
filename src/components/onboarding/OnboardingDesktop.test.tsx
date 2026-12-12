@@ -223,6 +223,8 @@ const nativeAnswer = (command: string, args?: unknown): Promise<unknown> => {
       return Promise.resolve("this-mac");
     case "get_current_audio_device":
       return Promise.resolve("MacBook Pro Microphone");
+    case "island_quick_options":
+      return Promise.resolve({ mic: { options: [{ id: "microphone_default", label: "System default", disabled: false, checked: true }] } });
     case "get_effective_primary_shortcut":
       return Promise.resolve({ binding: null, hotkey: settingsState.hotkey || null, mode: "toggle" });
     case "validate_stt_key":

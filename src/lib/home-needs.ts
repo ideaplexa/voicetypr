@@ -1,7 +1,8 @@
 import type { ScreenId, SettingsPane } from "@/components/navigation";
 import type { SourceFilter } from "@/components/sections/models/types";
 import type { HomeStatus } from "@/lib/home-readiness";
-import type { RecoveryKind } from "@/types/island-events";
+import { deliveryFeedback } from "@/lib/kept-delivery";
+import type { DeliveryIssue, DictationRecovery, RecoveryKind } from "@/types/island-events";
 import type { LanguageNotice } from "@/lib/language-status";
 import type { ShortcutNotice } from "@/lib/shortcut-status";
 import type { SpeechModelEngine } from "@/types";
@@ -16,6 +17,10 @@ export interface KeptRecording {
   busy: boolean;
   retry_ready?: boolean;
   retry_failed?: boolean;
+  source_changed?: boolean;
+  partial?: DictationRecovery["partial"];
+  unsaved?: boolean;
+  delivery_issue?: DeliveryIssue | null;
   kind?: RecoveryKind;
 }
 
@@ -53,13 +58,19 @@ function minutesLeft(ms: number): string {
 
 /** Why a kept recording is on Home, decided by its kind alone; how long it stays is a separate clause. */
 function keptReason(clip: KeptRecording): string {
-  if (clip.retry_failed) return "Recording kept.";
+  if (clip.kind === "incomplete" && clip.partial) {
+    const ms = clip.partial.captured_ms;
+    const duration = ms === null ? "" : ms < 1000 ? " Less than a second survived." : ` ${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")} of audio survived.`;
+    return `${clip.partial.disk_full ? "Disk full. " : ""}Recording incomplete.${duration}`;
+  }
+  if (clip.retry_failed && clip.kind !== "incomplete" && clip.kind !== "unknown") return "Recording kept.";
   const reasons: Record<RecoveryKind, string> = {
     no_speech: "No speech heard.",
-    unknown: "Recovered after an interrupted save.",
+    unknown: "Recovered after an interrupted save. Audio may be incomplete.",
     engine_timed_out: `${clip.engine_short} ran out of time.`,
     engine_failed: `${clip.engine_short} couldn't finish it.`,
     key_rejected: `${clip.engine_short} rejected the key. Update it in Settings, then retry.`,
+    incomplete: "Recording cut short. Only the audio before that was kept.",
     cloud_failed: `${clip.engine_short} couldn't finish it.`,
     network_offline: `${clip.engine_short} couldn't finish it.`,
     model_missing: `${clip.engine_short} couldn't finish it.`,
@@ -71,6 +82,7 @@ function keptReason(clip: KeptRecording): string {
 }
 
 function keptFor(clip: KeptRecording): string {
+  if (clip.unsaved) return "Only part may be available. It may not survive quitting.";
   return clip.kind === "no_speech" && clip.remaining_ms <= 30_000 ? "Audio kept temporarily for 30 seconds." : `Audio kept for ${minutesLeft(clip.remaining_ms)}.`;
 }
 
@@ -104,6 +116,30 @@ export function homeNeeds({
 }): NeedRow[] {
   const rows: NeedRow[] = kept.map((clip) => {
     // A timed-out or failed engine retries on the same model first; another model is the alternative.
+    if (clip.source_changed) {
+      const capture = clip.kind === "incomplete" || clip.kind === "unknown" ? keptReason(clip) + " " : "";
+      const history = clip.delivery_issue === "transcribe_for_history";
+      return {
+        id: `kept:${clip.id}`, icon: "retry", title: "Original source unavailable",
+        description: `Reconnect it or choose an on-device model. ${history ? "Transcribe again for History only. " : ""}${capture}${keptFor(clip)}`,
+        button: clip.busy ? "Retrying…" : history ? "Transcribe again" : "Retry",
+        disabled: clip.busy || clip.retry_ready === false,
+        action: { kind: "retry", id: clip.id, engine: null },
+        discard: { kind: "discard", id: clip.id }, discardLabel: "Delete audio",
+        ...(clip.alt_engine_short && clip.alt_engine_id ? { alternative: { kind: "retry" as const, id: clip.id, engine: clip.alt_engine_id } } : {}),
+      };
+    }
+    if (clip.delivery_issue) {
+      const [title, description, label] = deliveryFeedback[clip.delivery_issue];
+      return {
+        id: `kept:${clip.id}`, icon: "retry", title,
+        description: `${description}. ${clip.kind === "incomplete" || clip.kind === "unknown" ? keptReason(clip) + " " : ""}${keptFor(clip)}`,
+        button: clip.busy ? "Retrying…" : label,
+        disabled: clip.busy || clip.retry_ready === false,
+        action: clip.delivery_issue === "check" ? { kind: "screen", screen: "history" } : { kind: "retry", id: clip.id, engine: null },
+        discard: { kind: "discard", id: clip.id }, discardLabel: "Delete audio",
+      };
+    }
     const sameModelFirst = clip.retry_failed || clip.kind === "engine_timed_out" || clip.kind === "engine_failed";
     return {
     id: `kept:${clip.id}`,
@@ -113,7 +149,7 @@ export function homeNeeds({
     button: clip.busy ? "Retrying…" : clip.retry_ready === false ? "Finishing…" : clip.retry_failed ? "Retry again" : clip.kind === "no_speech" ? "Transcribe anyway" : "Retry",
     disabled: clip.busy || clip.retry_ready === false,
     // Null reuses the failed selection, or the current source if nothing was attempted.
-    action: { kind: "retry", id: clip.id, engine: sameModelFirst || clip.kind === "unknown" ? null : clip.alt_engine_id, ...(clip.kind === "no_speech" ? { anyway: true } : {}) },
+    action: { kind: "retry", id: clip.id, engine: sameModelFirst || clip.kind === "unknown" || clip.kind === "incomplete" ? null : clip.alt_engine_id, ...(clip.kind === "no_speech" ? { anyway: true } : {}) },
     discard: { kind: "discard", id: clip.id },
     ...(clip.retry_failed ? { discardLabel: "Delete audio" as const } : {}),
     ...(sameModelFirst && clip.alt_engine_short && clip.alt_engine_id ? { alternative: { kind: "retry" as const, id: clip.id, engine: clip.alt_engine_id } } : {}),

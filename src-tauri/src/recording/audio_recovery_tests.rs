@@ -62,6 +62,31 @@ fn failures_map_to_content_free_recovery_kinds() {
     );
 }
 #[test]
+fn sidecar_death_mid_take_falls_back_or_keeps_take() {
+    use crate::recording::island::{recovery_for_failure, RecoveryKind};
+    let parakeet = super::ActiveEngineSelection::Parakeet {
+        model_name: "parakeet-tdt-0.6b-v3".into(),
+    };
+    let died = crate::parakeet::error::ParakeetError::Terminated;
+    // The sidecar can die while the model loads or while it transcribes.
+    for raw in [
+        format!("Parakeet model load failed: {died}"),
+        format!("Parakeet transcription failed: {died}"),
+    ] {
+        let failure = super::desktop_failure_from_transcription_error(
+            crate::transcription::error::from_local_engine_string(
+                &raw,
+                crate::transcription::TranscriptionSource::DesktopRecording,
+            ),
+        );
+        assert_eq!(
+            recovery_for_failure(&failure, &parakeet),
+            Some(RecoveryKind::EngineFailed),
+            "a dead sidecar keeps the take for a retry on the same model"
+        );
+    }
+}
+#[test]
 fn a_local_engine_timeout_or_failure_is_kept_for_a_retry_on_the_same_model() {
     use crate::recording::island::{recovery_for_failure, RecoveryKind};
     let timeout = super::desktop_failure_from_transcription_error(

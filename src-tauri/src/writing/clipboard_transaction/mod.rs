@@ -3,5 +3,5 @@
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{abandon, begin, finish, verify_slow_reader};
+pub(crate) use macos::{abandon, begin, begin_retry, finish, owns, verify_slow_reader};
 pub(crate) mod cli;
