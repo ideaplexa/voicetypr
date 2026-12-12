@@ -13,7 +13,7 @@ use crate::transcription::stream::EngineStreamCapabilities;
 use crate::utils::onboarding_logger;
 #[cfg(debug_assertions)]
 use crate::utils::system_monitor;
-use crate::whisper::manager::{ModelInfo, WhisperManager};
+use crate::whisper::manager::{ActiveDownloads, ModelInfo, WhisperManager};
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,7 +24,7 @@ use tauri::async_runtime::{Mutex as AsyncMutex, RwLock};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_store::StoreExt;
 
-type ActiveDownloadsState<'a> = State<'a, Arc<StdMutex<HashMap<String, Arc<AtomicBool>>>>>;
+type ActiveDownloadsState<'a> = State<'a, Arc<ActiveDownloads>>;
 
 pub(crate) fn is_model_operation_active(app: &AppHandle, model: &str) -> bool {
     app.try_state::<Arc<StdMutex<HashMap<String, Arc<AtomicBool>>>>>()
@@ -396,7 +396,7 @@ pub async fn download_model(
                     &model_info,
                     &output_path,
                     &models_dir,
-                    Some(cancel_flag.clone()),
+                    Some(active_downloads.inner().as_ref()),
                     move |downloaded, total| {
                         let _ = progress_tx_clone.send((downloaded, total, None));
                     },

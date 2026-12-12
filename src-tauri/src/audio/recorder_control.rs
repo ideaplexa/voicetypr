@@ -20,6 +20,7 @@ struct InterruptState {
     interrupted: AtomicBool,
     stop_tx: Mutex<Option<mpsc::Sender<RecorderCommand>>>,
     wake: Notify,
+    wav_opened: Notify,
 }
 
 impl CaptureInterrupt {
@@ -44,6 +45,10 @@ impl CaptureInterrupt {
                 post_roll: Duration::ZERO,
             });
         }
+    }
+
+    pub(super) fn wav_opened(&self) {
+        self.0.wav_opened.notify_one();
     }
 
     pub(super) fn attach(&self, tx: mpsc::Sender<RecorderCommand>) {
@@ -89,13 +94,15 @@ pub(crate) async fn wait_for_readiness(
         _ = interrupt.wait() => Some(RecordingReadiness::Failed(
             "Recording interrupted before microphone readiness".to_string(),
         )),
-        result = tokio::time::timeout(Duration::from_secs(2), readiness) => match result {
-            Ok(Ok(readiness)) => Some(readiness),
-            Ok(Err(_)) => Some(RecordingReadiness::Failed(
-                "Recorder stopped before reporting microphone readiness".to_string(),
-            )),
-            Err(_) => None,
-        },
+        result = readiness => Some(result.unwrap_or_else(|_| RecordingReadiness::Failed(
+            "Recorder stopped before reporting microphone readiness".to_string(),
+        ))),
+        opened = async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            tokio::time::timeout(Duration::from_secs(2), interrupt.0.wav_opened.notified()).await
+        } => opened.err().map(|_| RecordingReadiness::Failed(
+            format!("{}capture file did not open in time", super::WRITE_FAILED)
+        )),
     }
 }
 
@@ -107,6 +114,52 @@ pub enum RecordingReadiness {
 
 pub(super) struct ReadinessReporter {
     pub(super) tx: Option<oneshot::Sender<RecordingReadiness>>,
+}
+
+impl ReadinessReporter {
+    pub(super) fn stopped_before_ready(
+        &mut self,
+        first_callback: &AtomicBool,
+        started_at: Instant,
+    ) {
+        if report_first_callback(first_callback, &mut self.tx, started_at).is_none() {
+            report_start_failure(
+                &mut self.tx,
+                "Recording stopped before first audio callback",
+            );
+        }
+    }
+
+    pub(super) fn wav_open_failed(&mut self, error: hound::Error) -> String {
+        let reason = match error {
+            hound::Error::IoError(io) if super::disk_full(&io) => {
+                format!("{}could not create the recording", super::DISK_FULL)
+            }
+            _ => format!("{}could not create the recording", super::WRITE_FAILED),
+        };
+        report_start_failure(&mut self.tx, &reason);
+        reason
+    }
+}
+
+#[cfg(test)]
+impl super::AudioRecorder {
+    pub(crate) fn inject_wav_open_failure(
+        &mut self,
+        error: std::io::Error,
+    ) -> oneshot::Receiver<RecordingReadiness> {
+        let (tx, rx) = oneshot::channel();
+        let (stop_tx, _stop_rx) = mpsc::channel();
+        let thread_handle = super::spawn_worker(move |_| {
+            let mut reporter = ReadinessReporter { tx: Some(tx) };
+            Err(reporter.wav_open_failed(hound::Error::IoError(error)))
+        });
+        *self.recording_handle.lock().unwrap() = Some(super::RecordingHandle {
+            stop_tx,
+            thread_handle,
+        });
+        rx
+    }
 }
 
 impl Drop for ReadinessReporter {
@@ -142,6 +195,18 @@ pub(super) fn report_start_failure(
 #[derive(Debug)]
 pub(super) enum RecorderCommand {
     Stop { post_roll: Duration },
+}
+
+pub(super) struct StopOnWriterPanic<'a>(pub(super) &'a mpsc::Sender<RecorderCommand>);
+
+impl Drop for StopOnWriterPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = self.0.send(RecorderCommand::Stop {
+                post_roll: Duration::ZERO,
+            });
+        }
+    }
 }
 
 pub(super) fn stop_after_post_roll(
@@ -308,6 +373,29 @@ mod tests {
         interrupt.interrupt();
         release_tx.send(()).unwrap();
         worker.join().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_microphone_may_continue_only_after_the_capture_file_opens() {
+        let opened = CaptureInterrupt::default();
+        opened.wav_opened();
+        let (_waiting_for_audio, first) = oneshot::channel();
+        let pending = CaptureInterrupt::default();
+        let (failure, second) = oneshot::channel();
+        let report = async move {
+            tokio::time::sleep(Duration::from_millis(2100)).await;
+            let mut reporter = ReadinessReporter { tx: Some(failure) };
+            let io = std::io::Error::from_raw_os_error(if cfg!(windows) { 112 } else { 28 });
+            reporter.wav_open_failed(hound::Error::IoError(io))
+        };
+        let (slow, failed, reason) = tokio::join!(
+            wait_for_readiness(first, &opened),
+            wait_for_readiness(second, &pending),
+            report
+        );
+        assert!(slow.is_none());
+        assert!(super::super::stop_error_is_disk_full(&reason));
+        assert!(matches!(failed, Some(RecordingReadiness::Failed(error)) if error == reason));
     }
 
     #[tokio::test(start_paused = true)]

@@ -76,6 +76,7 @@ pub(super) async fn transcribe_at(
                 .text("model", model)
                 .text("language", lang);
 
+            common::check_submission()?;
             let resp = client
                 .post(&url)
                 .bearer_auth(key)

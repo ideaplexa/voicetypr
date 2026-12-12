@@ -1,9 +1,12 @@
 use serde::Serialize;
-use tauri::{AppHandle, Url};
+use tauri::{AppHandle, Manager, Url};
 use tauri_plugin_store::StoreExt;
 use tauri_plugin_updater::{Updater, UpdaterExt};
 
 use crate::{commands::distribution, release_channel};
+mod handoff;
+use handoff::{Action, Reservation};
+pub(crate) use handoff::{Handoff, UpdateBlocker};
 
 pub const STABLE_UPDATE_ENDPOINT: &str =
     "https://github.com/ideaplexa/voicetypr/releases/latest/download/latest.json";
@@ -141,6 +144,31 @@ pub async fn check_for_app_update(app: AppHandle) -> Result<Option<AppUpdateInfo
     }))
 }
 
+fn idle_for_update(state: &crate::AppState) -> bool {
+    state.pending_start.idle_for_update()
+        && state.recording_state.idle_for_update()
+        && !super::audio::StopInFlightGuard::is_held(&state.stop_in_flight)
+        && crate::recording::queue::idle_for_update(state)
+        && crate::recording::onboarding_try::idle_for_update()
+}
+
+async fn reserve_when_idle(app: &AppHandle, action: Action) -> Result<Reservation, String> {
+    let state = app
+        .try_state::<crate::AppState>()
+        .ok_or("Dictation state unavailable")?;
+    let recorder = app
+        .try_state::<super::audio::RecorderState>()
+        .ok_or("Microphone state unavailable")?;
+    loop {
+        if let Some(reservation) = state.update_handoff.reserve(action, || {
+            idle_for_update(&state) && recorder.0.try_lock().is_ok_and(|mic| mic.idle_for_update())
+        })? {
+            return Ok(reservation);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}
+
 #[tauri::command]
 pub async fn install_app_update(app: AppHandle, expected_version: String) -> Result<(), String> {
     if distribution::is_store_install() {
@@ -166,11 +194,28 @@ pub async fn install_app_update(app: AppHandle, expected_version: String) -> Res
         ));
     }
 
-    update
-        .download_and_install(|_, _| {}, || {})
+    let bytes = update
+        .download(|_, _| {}, || {})
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    drop(_operation);
+    let reservation = reserve_when_idle(&app, Action::Install).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        reservation.install(|| update.install(bytes).map_err(|error| error.to_string()))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
+
+#[tauri::command]
+pub async fn restart_after_update(app: AppHandle) -> Result<(), String> {
+    reserve_when_idle(&app, Action::Restart)
+        .await?
+        .restart(|| app.request_restart())
+}
+
+#[cfg(test)]
+mod admission_tests;
 
 #[cfg(test)]
 mod tests {

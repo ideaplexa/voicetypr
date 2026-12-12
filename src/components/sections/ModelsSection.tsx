@@ -53,6 +53,7 @@ export function ModelsSection({
   const { refreshSettings } = useSettings();
   const selectedModel = models.find(([name]) => name === currentModel)?.[1];
   const remotes = useRemoteServers();
+  const activeModel = remotes.sourceChoiceRequired ? undefined : currentModel;
   const language = useSpokenLanguage(selectedModel?.supported_languages ?? undefined);
   const languageStatus = useLanguageStatus();
   const engineSwitch = useEngineSwitch();
@@ -268,6 +269,7 @@ export function ModelsSection({
   async function select(name: string) {
     try {
       await onSelect(name);
+      if (remotes.sourceChoiceRequired) await remotes.fetchActiveRemoteServer();
       setUndoProblem(null);
       setSelectProblem((problem) => (problem?.load && problem.model === name ? problem : null));
     } catch (error) {
@@ -309,12 +311,13 @@ export function ModelsSection({
           />
         </section>
         <p className="text-sm font-medium text-foreground" role="status">
-          {currentLoad === "loading"
-            ? `Loading ${activeSourceName}…`
-            : currentLoad === "failed"
-              ? `Not loaded: ${activeSourceName}`
-              : `In use: ${activeSourceName}`}{" "}
-          · {activeSourceFamily}
+          {remotes.sourceChoiceRequired
+            ? "Couldn’t read network settings. Choose a model for this session."
+            : `${currentLoad === "loading"
+              ? `Loading ${activeSourceName}…`
+              : currentLoad === "failed"
+                ? `Not loaded: ${activeSourceName}`
+                : `In use: ${activeSourceName}`} · ${activeSourceFamily}`}
         </p>
         {problem ? (
           <Alert data-testid="model-select-problem">
@@ -333,8 +336,8 @@ export function ModelsSection({
             <ChoiceCard
               key={source.value}
               {...source}
-              tag={source.value === trackedSource ? "In use" : source.tag}
-              active={source.value === trackedSource}
+              tag={!remotes.sourceChoiceRequired && source.value === trackedSource ? "In use" : source.tag}
+              active={!remotes.sourceChoiceRequired && source.value === trackedSource}
               selected={sourceFilter === source.value}
               onSelect={() => setSourceFilter(source.value)}
             />
@@ -352,7 +355,7 @@ export function ModelsSection({
           >
             <RadioGroup
               aria-label="Local models"
-              value={trackedSource === "local" ? (currentModel ?? "") : ""}
+              value={trackedSource === "local" ? (activeModel ?? "") : ""}
               onValueChange={selectModel}
             >
               <LocalModelsList
@@ -366,7 +369,7 @@ export function ModelsSection({
                 onCancelDownload={onCancelDownload}
                 onRepair={onRepair}
                 onSelect={onSelect}
-                currentModel={currentModel}
+                currentModel={activeModel}
                 loadingModel={loadingModel}
                 failedModel={modelLoading.failed}
                 activeRemoteServer={remotes.activeRemoteServer}
@@ -391,7 +394,7 @@ export function ModelsSection({
             <RadioGroup
               className="divide-y divide-border"
               aria-label="Cloud providers"
-              value={trackedSource === "cloud" ? (currentModel ?? "") : ""}
+              value={trackedSource === "cloud" ? (activeModel ?? "") : ""}
               onValueChange={selectModel}
             >
               {providers.map(([name, model]) => (
@@ -399,7 +402,7 @@ export function ModelsSection({
                   key={name}
                   name={name}
                   model={model}
-                  currentModel={currentModel}
+                  currentModel={activeModel}
                   activeRemoteServer={remotes.activeRemoteServer}
                   onSelect={onSelect}
                   clearActiveRemote={remotes.clearActiveRemote}

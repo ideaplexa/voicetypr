@@ -7,6 +7,7 @@ pub(crate) mod hotkeys;
 pub(crate) mod island;
 pub(crate) mod kept;
 pub(crate) mod onboarding_try;
+pub(crate) mod origin;
 pub(crate) mod pending_start;
 pub(crate) mod queue;
 pub(crate) mod secure_input;

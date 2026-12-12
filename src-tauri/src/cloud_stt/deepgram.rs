@@ -155,6 +155,7 @@ pub(super) async fn transcribe_at(
         let params = params.clone();
         let endpoint = endpoint.clone();
         async move {
+            common::check_submission()?;
             let resp = client
                 .post(&endpoint)
                 .query(&params)
@@ -224,6 +225,7 @@ pub(super) async fn transcribe_at_diarized(
         let params = params.clone();
         let endpoint = endpoint.clone();
         async move {
+            common::check_submission()?;
             let resp = client
                 .post(&endpoint)
                 .query(&params)
@@ -308,6 +310,32 @@ mod tests {
         let mut file = NamedTempFile::new().unwrap();
         file.write_all(b"wav").unwrap();
         file
+    }
+
+    #[tokio::test]
+    async fn changing_source_after_a_transient_response_prevents_a_second_audio_submission() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(503))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let audio = audio_file();
+        let allowed = std::sync::atomic::AtomicBool::new(true);
+        let result = common::guard_submissions(
+            move || allowed.swap(false, std::sync::atomic::Ordering::SeqCst),
+            transcribe_at(
+                &server.uri(),
+                "fixture",
+                "nova-3",
+                audio.path(),
+                None,
+                &[],
+                false,
+            ),
+        )
+        .await;
+        assert!(matches!(result, Err(common::SttError::SourceChanged)));
     }
 
     #[tokio::test]

@@ -472,6 +472,91 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn interrupted_whisper_body_is_not_selectable_after_restart_and_retries_cleanly() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        const SIZE: usize = 10 * 1024 * 1024;
+        let root = TempDir::new().unwrap();
+        let dir = root.path().to_path_buf();
+        let output = dir.join("base.en.bin");
+        let previous = dir.join("large-v3.bin");
+        std::fs::write(&previous, [1; 2048]).unwrap();
+        let restart = || {
+            let mut manager = WhisperManager::new_for_test(dir.clone());
+            manager
+                .get_models_status_mut()
+                .get_mut("base.en")
+                .unwrap()
+                .size = SIZE as u64;
+            manager.refresh_downloaded_status();
+            manager
+        };
+        let (mut model, _) = restart().get_model_info("base.en").unwrap();
+        let body = vec![42u8; model.size as usize];
+        model.sha256 = format!("{:x}", Sha256::digest(&body));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        model.url = format!("http://{}/model", listener.local_addr().unwrap());
+        let sent = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert!(socket.read(&mut [0; 4096]).await.unwrap() > 0);
+            let header =
+                format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{SIZE:x}\r\n");
+            socket.write_all(header.as_bytes()).await.unwrap();
+            socket.write_all(&vec![0; SIZE]).await.unwrap();
+            socket.write_all(b"\r\n").await.unwrap();
+            socket.shutdown().await.unwrap();
+        });
+        let result = WhisperManager::download_model_file(&model, &output, &dir, None, |_, _| {
+            assert!(
+                !output.exists(),
+                "unverified bytes visible to other readers"
+            );
+        })
+        .await;
+        sent.await.unwrap();
+        assert!(result.is_err());
+        assert!(restart().get_model_path("base.en").is_none());
+        assert_eq!(restart().get_model_path("large-v3"), Some(previous));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
+            .mount(&server)
+            .await;
+        model.url = server.uri();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let active = Arc::new(Mutex::new(HashMap::new()));
+        register_active_download(&active, &model.name, cancel.clone()).unwrap();
+        let cancelled = WhisperManager::download_model_file(
+            &model,
+            &output,
+            &dir,
+            Some(&active),
+            |n, total| {
+                if n == total {
+                    active.lock().unwrap()[&model.name].store(true, Ordering::Relaxed);
+                }
+            },
+        )
+        .await;
+        clear_active_download(&active, &model.name);
+        assert!(cancelled.unwrap_err().contains("cancelled"));
+        assert!(restart().get_model_path("base.en").is_none());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+        std::fs::write(output.with_extension("bin.partial"), b"abandoned").unwrap();
+        WhisperManager::download_model_file(&model, &output, &dir, None, |_, _| {
+            assert!(!output.exists());
+        })
+        .await
+        .unwrap();
+        assert_eq!(restart().get_model_path("base.en"), Some(output));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    }
+
+    #[tokio::test]
     async fn test_download_model_file_verifies_exact_size_existing_file() {
         let temp_dir = TempDir::new().unwrap();
         let models_dir = temp_dir.path().join("models");

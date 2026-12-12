@@ -19,7 +19,13 @@ export function TelemetrySection({ bare = false }: { bare?: boolean } = {}) {
       const result = await invoke<Status>("set_telemetry_consent", { enabled });
       setStatus(result);
       toast.success(result.enabled ? "Anonymous sharing turned on." : "Anonymous sharing turned off.");
-    } catch { toast.error("Could not save privacy settings."); }
+    } catch {
+      const current = await invoke<Status>("get_telemetry_status").catch(() => null);
+      if (current) setStatus(current);
+      toast.error(!enabled && current?.enabled === false
+        ? "Sharing is off for this session. Could not save that choice for next time."
+        : "Could not save privacy settings.");
+    }
     finally { setPending(false); }
   };
   const row = <SettingsPaneRow title="Share anonymous crash reports and usage numbers" description={bare ? <>Never your words, audio or app content. <WhatsShared /></> : TELEMETRY_COPY} control={

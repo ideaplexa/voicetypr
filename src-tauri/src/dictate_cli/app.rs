@@ -1,6 +1,7 @@
 //! The running app's side of `voicetypr dictate`: the same toggle route as the
 //! tray and the in-app shortcut, the same licence gate inside `start_recording`.
 use super::{accepted_line, parse_forwarded, reply_line, DictateAction, Forwarded, Reply, Request};
+use crate::commands::audio::route::TakeRoute;
 use crate::commands::recording_runtime::RecordingRuntime;
 use crate::outcome::{Ignored, MicFailure, Outcome, Refusal, StartFailure};
 use crate::recording::{start_source::StartSource, toggle::ToggleRoute};
@@ -25,19 +26,25 @@ pub(crate) fn handle_second_instance<R: RecordingRuntime>(
         }
         Forwarded::Dictate(request) => request,
     };
+    let route = TakeRoute::capture(app);
     let app = app.clone();
-    tauri::async_runtime::spawn(async move { serve_request(&app, request).await });
+    tauri::async_runtime::spawn(async move { serve_bound(&app, request, route).await });
     true
 }
 
+#[cfg(test)]
 pub(super) async fn serve_request<R: RecordingRuntime>(app: &AppHandle<R>, request: Request) {
+    serve_bound(app, request, TakeRoute::capture(app)).await
+}
+
+async fn serve_bound<R: RecordingRuntime>(app: &AppHandle<R>, request: Request, route: TakeRoute) {
     // Connect before acting: a CLI that already gave up has closed its port,
     // and its request must not start or stop anything now.
     let Some(mut stream) = accept_request(request.port, &request.token).await else {
         log::info!("dictate CLI: requester gone; nothing done");
         return;
     };
-    let reply = run(app, request.action).await;
+    let reply = run_bound(app, request.action, route).await;
     log::info!(
         "dictate CLI: {} -> {}",
         request.action.as_str(),
@@ -82,7 +89,16 @@ pub(crate) enum Failed {
     Stop,
 }
 
+#[cfg(test)]
 pub(crate) async fn run<R: RecordingRuntime>(app: &AppHandle<R>, action: DictateAction) -> Reply {
+    run_bound(app, action, TakeRoute::capture(app)).await
+}
+
+async fn run_bound<R: RecordingRuntime>(
+    app: &AppHandle<R>,
+    action: DictateAction,
+    route: TakeRoute,
+) -> Reply {
     // The single-instance listener starts before setup has managed the state.
     if app.try_state::<AppState>().is_none()
         || app
@@ -97,7 +113,7 @@ pub(crate) async fn run<R: RecordingRuntime>(app: &AppHandle<R>, action: Dictate
         return Reply::CliDictationOff;
     }
     // A failed start has told the user why; a failed stop is settled by its take.
-    let (performed, shown) = crate::outcome::capture(perform(app, action)).await;
+    let (performed, shown) = crate::outcome::capture(perform(app, action, route)).await;
     reply_for(performed, &shown)
 }
 
@@ -113,6 +129,7 @@ fn cli_dictation_allowed<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
 async fn perform<R: RecordingRuntime>(
     app: &AppHandle<R>,
     action: DictateAction,
+    destination: TakeRoute,
 ) -> Result<Performed, Failed> {
     let state = app.state::<AppState>();
     let route = match action {
@@ -132,10 +149,14 @@ async fn perform<R: RecordingRuntime>(
     };
     match route {
         ToggleRoute::Start => {
-            let started = crate::commands::audio::start_recording(
+            let started = crate::commands::audio::start_recording_with_permit(
                 app.clone(),
                 app.state::<crate::commands::audio::RecorderState>(),
                 Some(StartSource::Cli),
+                (
+                    crate::recording::secure_input::StartPermit::capture(app),
+                    destination,
+                ),
             )
             .await
             .map_err(|_| Failed::Start)?;
@@ -217,7 +238,7 @@ fn told_why(outcome: &Outcome) -> Option<Reply> {
             Refusal::CloudKeyRejected => Reply::CloudKeyRejected,
             Refusal::AccessibilityOff => Reply::AccessibilityOff,
             Refusal::StillFinishing => Reply::StillFinishing,
-            Refusal::SonioxStorageFull => Reply::Failed,
+            Refusal::SonioxStorageFull | Refusal::DiskFull => Reply::Failed,
         },
         Outcome::StartFailed(StartFailure::Microphone(mic)) => match mic {
             MicFailure::PermissionDenied => Reply::MicrophoneDenied,

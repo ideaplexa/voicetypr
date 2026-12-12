@@ -2,7 +2,7 @@ import { Button } from "@/components/settings/SettingsButton";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { CheckCircle2, HardDrive, Server, Star, Zap } from "lucide-react";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 /** The soft sage band that opens a step, as in the approved first-run design. */
 export function Band({ children }: { children: ReactNode }) {
@@ -137,11 +137,17 @@ export function ModelLegend() {
   );
 }
 
-export function LoadingState({ label }: { label: string }) {
+export function LoadingState({ label, onOpenAnyway }: { label: string; onOpenAnyway: () => void }) {
+  const [stalled, setStalled] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setStalled(true), 5000);
+    return () => window.clearTimeout(timer);
+  }, []);
   return (
     <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
       <Spinner />
       {label}
+      {stalled ? <Button variant="outline" onClick={onOpenAnyway}>Open Voicetypr anyway</Button> : null}
     </div>
   );
 }

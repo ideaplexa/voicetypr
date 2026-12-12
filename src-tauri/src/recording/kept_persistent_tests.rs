@@ -4,6 +4,80 @@ impl Store {
     fn preserve_on_exit(&mut self) {
         self.preserve_on_exit_until(Instant::now() + blocking::EXIT_BUDGET);
     }
+
+    pub(in crate::recording::kept) fn restart_from_disk(&mut self, dir: &Path) {
+        self.preserve_on_exit();
+        self.clear();
+        *self = Self::default();
+        self.load_disk(dir, now_ms());
+    }
+}
+
+#[test]
+fn waiting_take_preserves_origin_and_a_legacy_entry_cannot_grant_egress() {
+    use crate::recording::origin::Origin;
+    use crate::recording::storage::CaptureFiles;
+
+    let root = tempfile::tempdir().unwrap();
+    let files = CaptureFiles::create(root.path()).unwrap();
+    let source = files.audio_path();
+    super::super::availability_tests::writer(&source)
+        .finalize()
+        .unwrap();
+    files.writer_stopped(false);
+    let origin = Origin::Peer([31; 32]);
+    let indexed = WaitingAudio::index(root.path(), &source, origin.clone()).unwrap();
+    let bytes = std::fs::read(&indexed.index).unwrap();
+    assert!(Entry::read(&bytes).unwrap().origin == origin);
+    let mut old: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    old.as_object_mut().unwrap().remove("origin");
+    let restored = Entry::read(&serde_json::to_vec(&old).unwrap()).unwrap();
+    assert!(!restored.origin.allows_retry(Some("soniox"), false));
+    assert!(!restored.origin.allows_retry(None, false));
+    assert!(restored.origin.allows_retry(Some("whisper"), true));
+}
+
+#[test]
+fn failed_index_keeps_the_only_audio_and_recovers_when_space_returns() {
+    use super::super::super::storage::CaptureFiles;
+    for recover in [false, true] {
+        let data = tempfile::tempdir().unwrap();
+        let files = CaptureFiles::create(data.path()).unwrap();
+        let source = files.audio_path();
+        super::super::availability_tests::writer(&source)
+            .finalize()
+            .unwrap();
+        files.writer_stopped(false);
+        let dir = data.path().join(DIRECTORY);
+        std::fs::write(&dir, b"unavailable").unwrap();
+        let mut store = Store::default();
+        let kept = store
+            .retain(&dir, &source, 7, RecoveryKind::Incomplete)
+            .unwrap();
+        assert!(kept.retry_ready && kept.unsaved);
+        assert!(source.exists());
+        assert!(store.refresh_incomplete(&kept.id).unwrap().unsaved);
+        if recover {
+            std::fs::remove_file(&dir).unwrap();
+            let repaired = store.refresh_incomplete(&kept.id).unwrap();
+            assert!(!repaired.unsaved);
+            assert!(dir.join(format!("{}.json", kept.id)).is_file());
+        }
+        store.preserve_on_exit();
+        store.clear();
+        drop(files);
+        if recover {
+            store.load_disk(&dir, now_ms());
+            assert_eq!(store.clips.len(), 1);
+            assert_eq!(store.clips[0].recovery.kind, RecoveryKind::Incomplete);
+            assert!(store.clips[0].recovery.retry_ready);
+            assert!(store.discard(&kept.id));
+            assert!(store.refresh_incomplete(&kept.id).is_none());
+        } else {
+            assert!(source.exists());
+            assert!(store.refresh_incomplete(&kept.id).is_none());
+        }
+    }
 }
 
 #[test]
@@ -900,6 +974,59 @@ fn an_engine_failure_is_stored_in_a_shape_older_builds_still_read() {
 }
 
 #[test]
+fn first_cloud_veto_persists_the_reason_without_marking_a_failed_retry() {
+    use crate::commands::audio::{route::CLOUD_CHANGED, TranscriptionFailure};
+    use crate::recording::island::capture_recovery_for_failure;
+    use crate::transcription::engines::ActiveEngineSelection;
+    use crate::transcription::error::TranscriptionErrorCode::{EngineFailed, EngineUnavailable};
+
+    let cloud = ActiveEngineSelection::Cloud {
+        provider: crate::cloud_stt::CloudProvider::Soniox,
+        model_name: "soniox".into(),
+    };
+    for (code, message, changed) in [
+        (EngineUnavailable, CLOUD_CHANGED, true),
+        (EngineUnavailable, crate::recording::origin::REFUSED, true),
+        (EngineFailed, CLOUD_CHANGED, false),
+        (EngineFailed, "recognition failed", false),
+    ] {
+        let failure = TranscriptionFailure::Local {
+            code: Some(code),
+            message: message.into(),
+        };
+        let capture = capture_recovery_for_failure(&failure, &cloud).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let source = data.path().join("take.wav");
+        super::super::availability_tests::writer(&source)
+            .finalize()
+            .unwrap();
+        let dir = data.path().join(DIRECTORY);
+        let mut store = Store::default();
+        let kept = store
+            .retain_attempt(&dir, &source, 7, capture, None, None)
+            .unwrap();
+        assert_eq!(kept.kind, RecoveryKind::CloudFailed);
+        assert_eq!(kept.source_changed, changed);
+        assert!(!kept.retry_failed);
+        assert_eq!(store.clips[0].last_failed_retry, None);
+        let index = dir.join(format!("{}.json", kept.id));
+        let entry = Entry::read(&std::fs::read(index).unwrap()).unwrap();
+        assert_eq!(entry.recovery.id, kept.id);
+        assert_eq!(entry.recovery.source_changed, changed);
+        assert!(entry.selection.is_none());
+        store.restart_from_disk(&dir);
+        let live = store.live_recoveries(Instant::now());
+        assert_eq!(live[0]["id"], kept.id);
+        assert_eq!(live[0].get("source_changed").is_some(), changed);
+        assert_eq!(
+            store.clips[0].disk.as_ref().unwrap().expires_at_ms,
+            entry.expires_at_ms
+        );
+        store.clear();
+    }
+}
+
+#[test]
 fn a_failed_engine_take_is_pinned_in_its_first_persisted_entry() {
     let data = tempfile::tempdir().unwrap();
     let source = data.path().join("take.wav");
@@ -919,6 +1046,7 @@ fn a_failed_engine_take_is_pinned_in_its_first_persisted_entry() {
             7,
             RecoveryKind::EngineTimedOut,
             Some(attempted),
+            None,
         )
         .unwrap();
     assert_eq!(
@@ -968,4 +1096,59 @@ fn a_rejected_key_is_stored_in_a_shape_older_builds_still_read() {
         RecoveryKind::KeyRejected
     );
     store.clear();
+}
+
+#[test]
+fn a_cut_short_take_survives_restart_as_incomplete_and_retryable() {
+    use std::io::{Seek, SeekFrom, Write};
+    let data = tempfile::tempdir().unwrap();
+    let files = super::super::super::storage::CaptureFiles::create(data.path()).unwrap();
+    let source = files.audio_path();
+    let mut writer = super::super::availability_tests::writer(&source);
+    for _ in 0..1600 {
+        writer.write_sample(9_i16).unwrap();
+    }
+    writer.finalize().unwrap();
+    // The writer failed mid-take and never wrote the sizes; it is still
+    // registered as possibly running, so nothing repairs it before the quit.
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&source)
+        .unwrap();
+    file.seek(SeekFrom::Start(4)).unwrap();
+    file.write_all(&[0; 4]).unwrap();
+    file.seek(SeekFrom::Start(40)).unwrap();
+    file.write_all(&[0; 4]).unwrap();
+    drop(file);
+    let mut store = Store::default();
+    let recovery = store
+        .retain(
+            &data.path().join(DIRECTORY),
+            &source,
+            7,
+            RecoveryKind::Incomplete,
+        )
+        .unwrap();
+    assert!(!recovery.retry_ready);
+    let index = std::fs::read_dir(data.path().join(DIRECTORY))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .expect("the durable clip has an index");
+    let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(index).unwrap()).unwrap();
+    // Older builds read it as an interrupted recording and keep its audio.
+    assert_eq!(stored["recovery"]["kind"], "integrity");
+    assert_eq!(stored["incomplete"], true);
+    store.preserve_on_exit();
+    store.clear();
+    drop(files);
+    let mut restarted = Store::default();
+    restarted.load_disk(&data.path().join(DIRECTORY), now_ms());
+    assert_eq!(restarted.clips.len(), 1);
+    assert_eq!(restarted.clips[0].recovery.id, recovery.id);
+    assert_eq!(restarted.clips[0].recovery.kind, RecoveryKind::Incomplete);
+    assert!(restarted.clips[0].recovery.retry_ready);
+    let reader = hound::WavReader::open(&restarted.clips[0].path).unwrap();
+    assert_eq!(reader.duration(), 1601, "every sample written survives");
+    restarted.clear();
 }

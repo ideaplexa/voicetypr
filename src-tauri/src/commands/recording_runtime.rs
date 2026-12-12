@@ -15,7 +15,23 @@ impl RecordingRuntime for tauri::Wry {
     }
 
     async fn validate(app: &AppHandle<Self>) -> Result<(), crate::outcome::Told> {
-        super::audio::validate_recording_requirements(app).await
+        super::audio::validate_recording_requirements(app).await?;
+        // A take needs room on the disk its capture is written to.
+        use tauri::Manager;
+        let free = app
+            .path()
+            .app_data_dir()
+            .ok()
+            .and_then(|dir| crate::recording::storage::free_bytes(&dir));
+        let Some(refusal) = crate::recording::storage::start_refusal(free) else {
+            return Ok(());
+        };
+        crate::recording::storage::report_disk_full("start", free, None);
+        Err(crate::outcome::fail_now(
+            app,
+            crate::outcome::Outcome::Refused(refusal),
+            "Not enough disk space to record",
+        ))
     }
 }
 

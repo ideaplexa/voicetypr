@@ -45,7 +45,10 @@ fn cancel_phase<R: RecordingRuntime>(app: &AppHandle<R>) {
 
 pub(super) fn cancelled<R: RecordingRuntime>(app: &AppHandle<R>, generation: Option<u64>) {
     if let Some(generation) = generation {
-        with_current(app, generation, |_| cancel_phase(app));
+        with_current(app, generation, |_| {
+            super::super::queue::cancel_retry_dispatch(generation);
+            cancel_phase(app);
+        });
     }
 }
 

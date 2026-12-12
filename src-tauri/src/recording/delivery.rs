@@ -1,7 +1,7 @@
 //! How a finished take's text reaches the user: held for Paste here, pasted at
 //! the cursor, or copied to the clipboard.
 use crate::commands::audio::{delivery_aborted, persist_if_current};
-use crate::commands::text::{Inserted, PasteError};
+use crate::commands::text::{HistoryLease, Inserted, PasteError};
 use crate::outcome::Delivered;
 use crate::recording::queue::HeldReason;
 use crate::AppState;
@@ -15,7 +15,7 @@ use tauri::{AppHandle, Manager};
 pub(crate) enum Delivery {
     /// A cancel or a newer take won before the text was committed.
     Discarded,
-    /// The text waits on a Paste here card.
+    /// The text waits in memory for an explicit action.
     Held,
     /// Auto-paste ran: `posted` is false when the text was left on the clipboard.
     Pasted {
@@ -29,6 +29,9 @@ pub(crate) enum Delivery {
     PasteFailed {
         ms: u64,
     },
+    PasteUncertain {
+        ms: u64,
+    },
     /// Auto-paste is off and the text was copied.
     Copied {
         ms: u64,
@@ -36,6 +39,28 @@ pub(crate) enum Delivery {
     CopyFailed {
         ms: u64,
     },
+}
+
+impl Delivery {
+    fn may_have_posted(self) -> bool {
+        matches!(
+            self,
+            Self::Pasted { posted: true, .. } | Self::PasteUncertain { .. }
+        )
+    }
+
+    pub(crate) fn history_eligible(self, state: &AppState, generation: u64) -> bool {
+        if self == Self::Discarded {
+            return false;
+        }
+        if !delivery_aborted(state.is_take_cancelled(generation), generation) {
+            return true;
+        }
+        cfg!(target_os = "windows")
+            && self.may_have_posted()
+            && state.update_handoff.is_exiting()
+            && crate::recording::queue::owns_alive(state, generation)
+    }
 }
 
 /// Deliver `text` for `generation`. `held` is the hold decided before the
@@ -47,6 +72,7 @@ pub(crate) async fn deliver_dictation(
     polished: bool,
     held: Option<HeldReason>,
     auto_paste: bool,
+    history: Option<HistoryLease>,
 ) -> Delivery {
     use crate::insertion::return_to_field::{self, Landing};
     let state = app.state::<AppState>();
@@ -58,14 +84,18 @@ pub(crate) async fn deliver_dictation(
         Landing::AsBefore(held)
     };
     let held = match landing {
+        Landing::AsBefore(None) if auto_paste => {
+            if let Some(_cursor) = return_to_field::cursor_for_paste(true).await {
+                return paste(app, &state, generation, text, polished, history).await;
+            }
+            Some(HeldReason::NotInFront)
+        }
         Landing::AsBefore(held) => held,
         Landing::Discarded => return Delivery::Discarded,
         Landing::Written { ms } => return written(app, generation, text, polished, ms),
         Landing::Returned(give_back) => {
-            let delivery = paste(app, &state, generation, text, polished).await;
-            give_back
-                .finish(matches!(delivery, Delivery::Pasted { posted: true, .. }))
-                .await;
+            let delivery = paste(app, &state, generation, text, polished, history).await;
+            give_back.finish(delivery.may_have_posted()).await;
             return delivery;
         }
     };
@@ -82,8 +112,6 @@ pub(crate) async fn deliver_dictation(
             crate::outcome::Outcome::Held(crate::outcome::Held { reason }),
         );
         Delivery::Held
-    } else if auto_paste {
-        paste(app, &state, generation, text, polished).await
     } else {
         copy(app, &state, generation, text, polished).await
     }
@@ -95,6 +123,7 @@ async fn paste(
     generation: u64,
     text: &str,
     polished: bool,
+    history: Option<HistoryLease>,
 ) -> Delivery {
     let agent_note = crate::insertion::agent_note::for_take(generation);
     let in_note_app = crate::insertion::agent_note::in_app(&agent_note);
@@ -108,14 +137,15 @@ async fn paste(
             generation,
             polished,
             crate::insertion::send::for_take(generation),
+            history,
         )
     }) else {
         log::info!("Skipped text insertion for stale/cancelled generation {generation}");
         return Delivery::Discarded;
     };
     let started = Instant::now();
-    let result = insert.await;
-    match result {
+    let insertion = insert.await;
+    match insertion.result {
         Ok(Inserted::Held(reason)) => {
             crate::recording::queue::hold_at_paste(app, generation, text.to_owned(), reason);
             Delivery::Held
@@ -153,6 +183,9 @@ async fn paste(
                 ms: elapsed_ms(started),
             }
         }
+        Err(PasteError::Failed) if insertion.may_have_posted => Delivery::PasteUncertain {
+            ms: elapsed_ms(started),
+        },
         Err(PasteError::Discarded) => Delivery::Discarded,
         Err(PasteError::Busy | PasteError::Failed) => Delivery::PasteFailed {
             ms: elapsed_ms(started),
@@ -222,13 +255,23 @@ async fn copy(
     }
 }
 
-/// Present a failed delivery that only History can still recover, once the
-/// History save has answered: `saved` is whether it holds the text.
+/// Present recovery once History answers, including a held take whose
+/// card was suppressed and whose text could not be saved.
 pub(crate) fn present_failure(app: &AppHandle, generation: u64, delivery: Delivery, saved: bool) {
     let state = app.state::<AppState>();
     // A discarded take wants no text, so it is not told it got none.
     if delivery_aborted(state.is_take_cancelled(generation), generation) {
+        if delivery == Delivery::Held {
+            crate::recording::queue::recovery::dismiss_hidden(generation);
+        }
         return;
+    }
+    if delivery == Delivery::Held {
+        if saved {
+            crate::recording::queue::recovery::dismiss_hidden(generation);
+        } else {
+            crate::recording::queue::recovery::offer(app, generation);
+        }
     }
     if let Some(failed) = failure_after_history(delivery, saved) {
         crate::outcome::present(
@@ -243,6 +286,7 @@ pub(crate) fn present_failure(app: &AppHandle, generation: u64, delivery: Delive
 fn failure_after_history(delivery: Delivery, saved: bool) -> Option<Delivered> {
     match delivery {
         Delivery::PasteFailed { .. } => Some(Delivered::PasteFailed { in_history: saved }),
+        Delivery::PasteUncertain { .. } => Some(Delivered::PasteUncertain { in_history: saved }),
         Delivery::CopyFailed { .. } => Some(Delivered::CopyFailed { in_history: saved }),
         _ => None,
     }
@@ -276,6 +320,29 @@ mod tests {
             failure_after_history(copy_failed, false),
             Some(Delivered::CopyFailed { in_history: false })
         );
+    }
+
+    #[test]
+    fn a_possible_post_needs_landing_time_and_a_check_before_repeating() {
+        let uncertain = Delivery::PasteUncertain { ms: 0 };
+        assert!(uncertain.may_have_posted());
+        assert!(Delivery::Pasted {
+            posted: true,
+            ms: 0
+        }
+        .may_have_posted());
+        assert!(!Delivery::Pasted {
+            posted: false,
+            ms: 0
+        }
+        .may_have_posted());
+        assert!(!Delivery::PasteFailed { ms: 0 }.may_have_posted());
+        for in_history in [false, true] {
+            assert_eq!(
+                failure_after_history(uncertain, in_history),
+                Some(Delivered::PasteUncertain { in_history })
+            );
+        }
     }
 
     #[test]

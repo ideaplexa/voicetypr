@@ -11,6 +11,14 @@ pub struct Trace {
     pub id: String,
     pub properties: Vec<(&'static str, Value)>,
 }
+impl Trace {
+    pub(crate) fn consent_epoch(&self) -> Option<u64> {
+        self.properties
+            .iter()
+            .find(|(key, _)| *key == "_take_epoch")
+            .and_then(|(_, value)| value.as_u64())
+    }
+}
 #[derive(Default)]
 struct TraceRegistry {
     ring: VecDeque<Trace>,
@@ -62,12 +70,16 @@ pub fn pin(generation: u64) -> Option<TraceLease> {
     }
 }
 pub fn begin(generation: u64) {
+    let epoch = crate::product_analytics::consent_epoch();
     push_trace(
         &mut TRACES.lock().ring,
         Trace {
             generation,
             id: uuid::Uuid::new_v4().to_string(),
-            properties: vec![],
+            properties: epoch
+                .map(|value| ("_take_epoch", Value::from(value)))
+                .into_iter()
+                .collect(),
         },
     );
 }
@@ -132,6 +144,7 @@ pub const BLOCKED: &[&str] = &[
     "cloud_key_missing",
     "cloud_key_rejected",
     "soniox_storage_full",
+    "disk_full",
     "mic_permission_denied",
     "mic_missing",
     "mic_busy",
@@ -169,9 +182,11 @@ pub const RECOVERY: &[&str] = &[
     "engine_timed_out",
     "engine_failed",
     "key_rejected",
+    "incomplete",
     "none",
 ];
 pub const SOURCE: &[&str] = &["island", "tray", "app"];
+pub const FREE_DISK: &[&str] = &["under_16mb", "16_32mb", "32_67mb", "over_67mb", "unknown"];
 pub const ENGINE: &[&str] = &["whisper", "parakeet", "cloud", "remote", "none"];
 pub const SETTINGS: &[&str] = &[
     "polish",
@@ -199,6 +214,8 @@ pub fn schema(name: &str) -> Option<Schema> {
                 "mic_dropped",
                 "mic_silent",
                 "storage_failed",
+                "disk_full",
+                "write_failed",
                 "translate_failed",
                 "model_fallback",
                 "gpu_fallback",
@@ -233,6 +250,7 @@ pub fn schema(name: &str) -> Option<Schema> {
             ],
         )],
         "dictation_blocked" => &[("kind", BLOCKED)],
+        "disk_full" => &[("stage", &["start", "mid_take"]), ("free_disk", FREE_DISK)],
         "island_action" => &[("action", ACTIONS), ("source", &["island", "tray"])],
         "recovery_resolved" => &[
             ("kind", RECOVERY),
@@ -516,6 +534,7 @@ mod tests {
             "app_updated",
             "island_state",
             "dictation_blocked",
+            "disk_full",
             "island_action",
             "recovery_resolved",
             "quick_setting_changed",

@@ -470,12 +470,7 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
                                 true
                             }
                             KeyDown::MissedUp => {
-                                let _ = state.tx.send(Msg::Raw(RawKeyEvent {
-                                    key,
-                                    side,
-                                    down: false,
-                                    is_repeat: false,
-                                }));
+                                let _ = state.tx.send(Msg::MissedUp(key));
                                 false
                             }
                         }

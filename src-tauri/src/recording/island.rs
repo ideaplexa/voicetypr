@@ -22,6 +22,9 @@ pub enum RecoveryKind {
     EngineFailed,
     /// The cloud provider rejected the API key; fixing the key lets it retry.
     KeyRejected,
+    /// Audio stopped reaching the disk partway through the take: only what
+    /// was written before is kept, and only an explicit retry transcribes it.
+    Incomplete,
 }
 impl RecoveryKind {
     pub fn ttl_ms(self) -> u64 {
@@ -48,6 +51,7 @@ pub enum BlockedKind {
     CloudKeyMissing,
     CloudKeyRejected,
     SonioxStorageFull,
+    DiskFull,
     MicPermissionDenied,
     MicMissing,
     MicBusy,
@@ -95,6 +99,17 @@ pub enum Note {
     MicSilent,
     MicSilentLive,
     StorageFailed,
+    /// The disk filled mid-take and the take stopped there. `captured_ms` is
+    /// how much of it is readable (0: nothing reached the disk); `None` when
+    /// its audio is kept for a retry but could not be read yet.
+    DiskFull {
+        captured_ms: Option<u64>,
+    },
+    /// Writing the audio failed for another reason mid-take; the same
+    /// `captured_ms` as [`Note::DiskFull`].
+    WriteFailed {
+        captured_ms: Option<u64>,
+    },
     TranslateFailed,
     ModelFallback {
         engine_short: String,
@@ -261,10 +276,33 @@ pub fn polish_was_guarded(result: &crate::writing::WritingResult) -> bool {
                 .any(|op| op.kind == crate::writing::WritingOperationKind::FinalGuard))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct CaptureRecovery {
+    pub(crate) kind: RecoveryKind,
+    pub(crate) source_changed: bool,
+}
+
+impl From<RecoveryKind> for CaptureRecovery {
+    fn from(kind: RecoveryKind) -> Self {
+        Self {
+            kind,
+            source_changed: false,
+        }
+    }
+}
+
+#[cfg(test)]
 pub fn recovery_for_failure(
     failure: &TranscriptionFailure,
     selection: &ActiveEngineSelection,
 ) -> Option<RecoveryKind> {
+    capture_recovery_for_failure(failure, selection).map(|recovery| recovery.kind)
+}
+
+pub(crate) fn capture_recovery_for_failure(
+    failure: &TranscriptionFailure,
+    selection: &ActiveEngineSelection,
+) -> Option<CaptureRecovery> {
     if matches!(
         failure,
         TranscriptionFailure::Local {
@@ -276,14 +314,39 @@ pub fn recovery_for_failure(
     }
     if let TranscriptionFailure::Local { message, .. } = failure {
         if message.contains("too short") {
-            return Some(RecoveryKind::NoSpeech);
+            return Some(RecoveryKind::NoSpeech.into());
         }
     }
     if !failure.is_retryable_failure() {
         return None;
     }
-    Some(match failure {
+    let kind = match failure {
         TranscriptionFailure::Remote(_) => RecoveryKind::RemoteOffline,
+        TranscriptionFailure::Local {
+            code: None,
+            message,
+        } if matches!(selection, ActiveEngineSelection::Remote { .. })
+            && message == super::origin::REFUSED =>
+        {
+            return Some(CaptureRecovery {
+                kind: RecoveryKind::RemoteOffline,
+                source_changed: true,
+            });
+        }
+        TranscriptionFailure::Local {
+            code: Some(TranscriptionErrorCode::EngineUnavailable),
+            message,
+        } if matches!(selection, ActiveEngineSelection::Cloud { .. })
+            && matches!(
+                message.as_str(),
+                super::origin::REFUSED | crate::commands::audio::route::CLOUD_CHANGED
+            ) =>
+        {
+            return Some(CaptureRecovery {
+                kind: RecoveryKind::CloudFailed,
+                source_changed: true,
+            });
+        }
         TranscriptionFailure::Local {
             code: Some(TranscriptionErrorCode::TransportFailed),
             ..
@@ -306,7 +369,8 @@ pub fn recovery_for_failure(
             ..
         } => RecoveryKind::EngineTimedOut,
         _ => RecoveryKind::EngineFailed,
-    })
+    };
+    Some(kind.into())
 }
 
 pub async fn validate_recording_license(app: &AppHandle) -> Result<(), crate::outcome::Told> {
@@ -381,13 +445,14 @@ mod tests {
             EngineTimedOut,
             EngineFailed,
             KeyRejected,
+            Incomplete,
         ];
         for kind in all {
             // A new kind fails to compile here until it is listed above.
             match kind {
                 Unknown | CloudFailed | NetworkOffline | ModelMissing | RemoteOffline
                 | NoSpeech | Integrity | MicDroppedEmpty | EngineTimedOut | EngineFailed
-                | KeyRejected => {}
+                | KeyRejected | Incomplete => {}
             }
             let value = serde_json::to_value(kind).unwrap();
             assert!(

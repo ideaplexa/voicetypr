@@ -246,3 +246,35 @@ fn blocked_store_lock_cannot_extend_the_exit_wait() {
     drop(held);
     finished.recv_timeout(Duration::from_secs(5)).unwrap();
 }
+
+#[test]
+fn a_failed_busy_delete_keeps_the_in_flight_history_publication() {
+    let data = tempfile::tempdir().unwrap();
+    let (store, id, _) = retained(data.path());
+    let register = || {
+        let (cancel, cancelled) = tokio::sync::watch::channel(false);
+        RetryRegistration {
+            generation: 1,
+            cancel,
+            cancelled,
+        }
+    };
+    let lease = store.lock().unwrap().lease(&id, false, register).unwrap();
+    let mut source = lease.source.lock().unwrap();
+    let deletion = begin(store, &id);
+    assert!(!deletion.finish(false));
+    assert_eq!(
+        store
+            .lock()
+            .unwrap()
+            .lease(&id, false, register)
+            .err()
+            .as_deref(),
+        Some("Recording is already being retried")
+    );
+    *source = Source::Saved("row".into());
+    drop(source);
+    drop(lease);
+    let retry = store.lock().unwrap().lease(&id, false, register).unwrap();
+    assert!(matches!(&*retry.source.lock().unwrap(), Source::Saved(key) if key == "row"));
+}

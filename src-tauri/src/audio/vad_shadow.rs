@@ -463,8 +463,7 @@ pub struct Observation {
     slot: Option<Slot>,
     status: &'static str,
     generation: u64,
-    epoch: Option<u64>,
-    trace_id: Option<String>,
+    correlation: Option<(u64, String)>,
     gate_skipped: bool,
 }
 
@@ -485,8 +484,8 @@ impl Observation {
             status,
             generation,
             gate_skipped,
-            epoch: crate::product_analytics::consent_epoch(),
-            trace_id: crate::observability::trace_id(generation),
+            correlation: crate::observability::snapshot(generation)
+                .and_then(|trace| Some((trace.consent_epoch()?, trace.id))),
         }
     }
 
@@ -501,8 +500,7 @@ impl Observation {
             return;
         };
         let generation = self.generation;
-        let trace_id = self.trace_id;
-        let epoch = self.epoch;
+        let correlation = self.correlation;
         let gate_skipped = self.gate_skipped;
         let report = std::sync::Arc::new(move |summary: Summary| {
             if WORKERS.stopping() {
@@ -538,17 +536,17 @@ impl Observation {
                     "gate_skipped": gate_skipped, "agreement": agreement,
                 })
             );
-            if epoch.is_none() {
+            let Some((epoch, trace_id)) = &correlation else {
                 return;
-            }
+            };
             crate::product_analytics::capture_with_trace(
                 crate::product_analytics::ProductEvent::Observability {
                     name: "vad_shadow",
                     properties,
                 },
                 generation,
-                epoch,
-                trace_id.clone(),
+                Some(*epoch),
+                Some(trace_id.clone()),
             );
         });
         let Some(file) = self.file else {
@@ -595,6 +593,9 @@ impl Observation {
         }
     }
 }
+
+#[cfg(test)]
+mod consent_tests;
 
 #[cfg(test)]
 mod tests {

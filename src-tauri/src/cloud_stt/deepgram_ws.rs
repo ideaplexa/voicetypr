@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::StreamExt;
 use reqwest::header::{HeaderValue, AUTHORIZATION};
 use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -29,6 +29,7 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::cloud_stt::common::SttError;
 use crate::cloud_stt::deepgram::{is_nova3, keeps_filler_words};
 use crate::cloud_stt::deepgram_rt::{DeepgramRtFolder, DeepgramRtPartial, DeepgramRtResponse};
+use crate::cloud_stt::ws_audio::{send_audio, Control};
 
 /// Deepgram realtime WebSocket endpoint — SAME origin as the REST API
 /// (`api.deepgram.com`), so warm-up already covers it.
@@ -44,11 +45,6 @@ const AUDIO_BUFFER_SECONDS: usize = 10;
 /// so this must hold more than `AUDIO_BUFFER_SECONDS` of chunks. The sample
 /// budget above is the real memory bound.
 const AUDIO_QUEUE_CAPACITY: usize = 2048;
-
-enum Control {
-    Chunk(Vec<i16>),
-    Finalize,
-}
 
 /// Connection parameters. `api_key` is written only into the WS upgrade header and
 /// is never logged.
@@ -223,7 +219,7 @@ fn finish(
 
 async fn run_task<F>(
     config: DeepgramStreamConfig,
-    mut control_rx: mpsc::Receiver<Control>,
+    control_rx: mpsc::Receiver<Control>,
     final_tx: oneshot::Sender<Result<String, SttError>>,
     on_partial: F,
     queued_samples: Arc<AtomicUsize>,
@@ -287,8 +283,17 @@ async fn run_task<F>(
             return;
         }
     };
-    let (mut write, mut read) = stream.split();
+    run_connected(stream, control_rx, final_slot, on_partial, queued_samples).await;
+}
 
+pub(super) async fn run_connected<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    stream: tokio_tungstenite::WebSocketStream<S>,
+    control_rx: mpsc::Receiver<Control>,
+    mut final_slot: Option<oneshot::Sender<Result<String, SttError>>>,
+    on_partial: impl Fn(DeepgramRtPartial),
+    queued_samples: Arc<AtomicUsize>,
+) {
+    let (write, mut read) = stream.split();
     let mut folder = DeepgramRtFolder::new();
     let mut last_committed = String::new();
     let mut last_tentative = String::new();
@@ -300,50 +305,24 @@ async fn run_task<F>(
     // finding: a failed CloseStream write, or an abnormal close after it, would
     // otherwise return a truncated prefix as Ok).
     let mut saw_final_metadata = false;
-    let mut keepalive = tokio::time::interval(KEEPALIVE_EVERY);
-    keepalive.tick().await; // drop the immediate first tick
-
+    let sender = send_audio(
+        write,
+        control_rx,
+        &queued_samples,
+        KEEPALIVE_EVERY,
+        r#"{"type":"KeepAlive"}"#,
+        r#"{"type":"CloseStream"}"#,
+    );
+    tokio::pin!(sender);
     loop {
         tokio::select! {
-            control = control_rx.recv() => match control {
-                Some(Control::Chunk(samples)) => {
-                    let sent = write
-                        .send(Message::binary(crate::cloud_stt::common::samples_to_le_bytes(&samples)))
-                        .await;
-                    queued_samples.fetch_sub(samples.len(), Ordering::Relaxed);
-                    if sent.is_err() {
-                        finish(&mut final_slot, Err(SttError::Network));
-                        return;
-                    }
-                }
-                Some(Control::Finalize) => {
-                    finalizing = true;
-                    // CloseStream tells Deepgram end-of-audio; it flushes remaining
-                    // Results, sends Metadata, then closes cleanly. A FAILED send
-                    // means the server never learned we finished — any later close
-                    // would be for a truncated stream, so bail to REST immediately.
-                    if write
-                        .send(Message::text("{\"type\":\"CloseStream\"}"))
-                        .await
-                        .is_err()
-                    {
-                        log::warn!("Deepgram RT CloseStream send failed; treating stream as incomplete");
-                        finish(&mut final_slot, Err(SttError::Network));
-                        return;
-                    }
-                }
-                None => {
-                    // Cancelled: the result must never read as a completed transcript
-                    // (authority would paste a truncated prefix), so resolve Err.
-                    let _ = write.send(Message::Close(None)).await;
-                    finish(&mut final_slot, Err(SttError::Network));
-                    return;
-                }
-            },
+            biased;
             incoming = read.next() => match incoming {
                 Some(Ok(Message::Text(text))) => {
-                    let response: DeepgramRtResponse =
-                        serde_json::from_str(text.as_str()).unwrap_or_default();
+                    let Ok(response) = serde_json::from_str::<DeepgramRtResponse>(text.as_str()) else {
+                        finish(&mut final_slot, Err(SttError::BadResponse));
+                        return;
+                    };
                     // Only Results mutate state; call on_partial only when committed
                     // or tentative actually changed (skip Metadata noise).
                     if response.r#type == "Results" {
@@ -384,8 +363,12 @@ async fn run_task<F>(
                     return;
                 }
             },
-            _ = keepalive.tick(), if !finalizing => {
-                let _ = write.send(Message::text("{\"type\":\"KeepAlive\"}")).await;
+            sent = &mut sender, if !finalizing => {
+                if let Err(error) = sent {
+                    finish(&mut final_slot, Err(error));
+                    return;
+                }
+                finalizing = true;
             }
         }
     }

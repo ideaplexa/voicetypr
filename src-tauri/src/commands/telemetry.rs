@@ -1,9 +1,14 @@
 //! One persisted consent for PostHog analytics and coded errors.
 use crate::{product_analytics, telemetry};
 use serde::Serialize;
-use tauri::AppHandle;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::{AppHandle, Manager};
 use tauri_plugin_store::StoreExt;
 pub(crate) static CONSENT_MUTATION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[derive(Default)]
+struct PendingOptOut(AtomicBool);
+
 #[derive(Serialize)]
 pub struct TelemetryStatus {
     pub enabled: bool,
@@ -16,32 +21,46 @@ pub struct TelemetryConsentResult {
     pub restart_required: bool,
 }
 #[tauri::command]
-pub async fn get_telemetry_status(app: AppHandle) -> Result<TelemetryStatus, String> {
+pub async fn get_telemetry_status<R: tauri::Runtime>(
+    app: AppHandle<R>,
+) -> Result<TelemetryStatus, String> {
     let _guard = CONSENT_MUTATION_LOCK.lock().await;
     let consent = product_analytics::read_consent(&app.config().identifier);
+    let pending = app
+        .try_state::<PendingOptOut>()
+        .is_some_and(|state| state.0.load(Ordering::Relaxed));
     Ok(TelemetryStatus {
-        enabled: consent.enabled,
+        enabled: consent.enabled && !pending,
         available: telemetry::is_available(),
-        consent_required: consent.consent_required,
+        consent_required: consent.consent_required || (pending && consent.enabled),
     })
 }
 #[tauri::command]
-pub async fn set_telemetry_consent(
-    app: AppHandle,
+pub async fn set_telemetry_consent<R: tauri::Runtime>(
+    app: AppHandle<R>,
     enabled: bool,
 ) -> Result<TelemetryConsentResult, String> {
     let _guard = CONSENT_MUTATION_LOCK.lock().await;
+    app.manage(PendingOptOut::default());
+    let pending = app.state::<PendingOptOut>();
     if !enabled {
+        pending.0.store(true, Ordering::Relaxed);
         telemetry::disable_and_drop_queued();
     }
     let store = app
         .store("settings")
         .map_err(|_| "Consent storage unavailable")?;
-    let id = telemetry::save_consent_values(&store, enabled, true);
-    store.save().map_err(|_| "Consent save failed")?;
-    if let Some(id) = id {
-        product_analytics::enable(id);
-    }
+    crate::trigger::policy::with_recording_keys_lock(|| {
+        if enabled {
+            let id = telemetry::save_opt_in(&store).map_err(|_| "Consent save failed")?;
+            product_analytics::enable(id);
+        } else {
+            telemetry::save_consent_values(&store, false, true);
+            store.save().map_err(|_| "Consent save failed")?;
+        }
+        Ok::<_, String>(())
+    })?;
+    pending.0.store(false, Ordering::Relaxed);
     Ok(TelemetryConsentResult {
         enabled,
         restart_required: false,

@@ -17,6 +17,7 @@ struct Pending {
     change_count: isize,
     original: Option<Arc<Snapshot>>,
     dispatched: Option<Instant>,
+    rollback_attempts: u8,
 }
 
 #[derive(Default)]
@@ -52,6 +53,15 @@ fn snapshot(board: &NSPasteboard) -> Option<Snapshot> {
 }
 
 fn restore(board: &NSPasteboard, original: &Snapshot, owned: isize) -> bool {
+    restore_owned(board, original, owned, 1)
+}
+
+fn restore_owned(
+    board: &NSPasteboard,
+    original: &Snapshot,
+    mut owned: isize,
+    attempts: u8,
+) -> bool {
     // Prepare objects before the final OS ownership check. NSPasteboard has no
     // compare-and-swap operation; keep the check/write gap as small as possible.
     let mut items = Vec::with_capacity(original.len());
@@ -69,19 +79,35 @@ fn restore(board: &NSPasteboard, original: &Snapshot, owned: isize) -> bool {
         .map(|item| ProtocolObject::<dyn NSPasteboardWriting>::from_ref(&**item))
         .collect();
     let objects = NSArray::from_slice(&objects);
-    if board.changeCount() != owned {
-        return false;
+    for _ in 0..attempts {
+        if board.changeCount() != owned {
+            return false;
+        }
+        owned = board.clearContents();
+        // Also fail closed if another writer won immediately after clearContents.
+        if board.changeCount() != owned {
+            return false;
+        }
+        if original.is_empty() || board.writeObjects(&objects) {
+            return true;
+        }
     }
-    let cleared = board.clearContents();
-    // Also fail closed if another writer won immediately after clearContents.
-    if board.changeCount() != cleared {
-        return false;
-    }
-    original.is_empty() || board.writeObjects(&objects)
+    false
 }
 
 impl Transactions {
     fn begin(&mut self, board: &NSPasteboard, text: &str, keep: bool) -> Result<u64, String> {
+        self.begin_if_current(board, text, keep, None, || true)
+    }
+
+    fn begin_if_current(
+        &mut self,
+        board: &NSPasteboard,
+        text: &str,
+        keep: bool,
+        retry: Option<&dyn Fn() -> Result<(), String>>,
+        seal: impl FnOnce() -> bool,
+    ) -> Result<u64, String> {
         let before = board.changeCount();
         let original = if keep {
             None
@@ -103,11 +129,23 @@ impl Transactions {
         }
         // Snapshotting may invoke another app's slow provider. Never overwrite
         // a new copy that arrived during that operation.
+        if let Some(current) = retry {
+            current()?;
+            if original.is_none() {
+                return Err("Clipboard snapshot unavailable".into());
+            }
+        }
         if board.changeCount() != before {
             return Err("Clipboard changed before delivery; try again".into());
         }
+        // A held take can still be discarded during native preparation.
+        // Seal only after the writer is ready and before changing ownership.
+        if !seal() {
+            return Err("Copy cancelled".into());
+        }
         self.generation = self.generation.wrapping_add(1);
         self.pending = None;
+        let rollback_attempts = if retry.is_some() { 2 } else { 1 };
         let owned = board.clearContents();
         if board.changeCount() != owned
             || !board.writeObjects(&NSArray::from_slice(&[ProtocolObject::<
@@ -115,6 +153,9 @@ impl Transactions {
             >::from_ref(&*item)]))
             || board.changeCount() != owned
         {
+            if let Some(original) = &original {
+                restore_owned(board, original, owned, rollback_attempts);
+            }
             return Err("Clipboard copy failed or ownership changed".into());
         }
         self.pending = Some(Pending {
@@ -122,6 +163,7 @@ impl Transactions {
             change_count: owned,
             original,
             dispatched: None,
+            rollback_attempts,
         });
         Ok(self.generation)
     }
@@ -146,10 +188,14 @@ impl Transactions {
         let Some(pending) = self.pending.take_if(|p| p.generation == generation) else {
             return false;
         };
-        pending
-            .original
-            .as_ref()
-            .is_some_and(|original| restore(board, original, pending.change_count))
+        pending.original.as_ref().is_some_and(|original| {
+            restore_owned(
+                board,
+                original,
+                pending.change_count,
+                pending.rollback_attempts,
+            )
+        })
     }
 
     fn poll(&mut self, board: &NSPasteboard, generation: u64, now: Instant) -> &'static str {
@@ -188,6 +234,59 @@ pub(crate) fn begin(text: &str, keep: bool) -> Result<u64, String> {
     })
 }
 
+pub(crate) fn begin_retry(
+    text: &str,
+    current: &dyn Fn() -> Result<(), String>,
+) -> Result<u64, String> {
+    objc2::rc::autoreleasepool(|_| {
+        TRANSACTIONS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .begin_if_current(
+                &NSPasteboard::generalPasteboard(),
+                text,
+                false,
+                Some(current),
+                || true,
+            )
+    })
+}
+
+pub(crate) fn owns(generation: u64) -> bool {
+    objc2::rc::autoreleasepool(|_| {
+        TRANSACTIONS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pending
+            .as_ref()
+            .is_some_and(|p| {
+                p.generation == generation
+                    && p.change_count == NSPasteboard::generalPasteboard().changeCount()
+            })
+    })
+}
+
+pub(crate) fn try_copy_held(text: &str, seal: impl FnOnce() -> bool) -> bool {
+    objc2::rc::autoreleasepool(|_| {
+        let Ok(mut transactions) = TRANSACTIONS.try_lock() else {
+            return false;
+        };
+        if transactions
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.dispatched.is_some() && p.original.is_some())
+        {
+            return false;
+        }
+        let board = NSPasteboard::generalPasteboard();
+        let Ok(generation) = transactions.begin_if_current(&board, text, true, None, seal) else {
+            return false;
+        };
+        transactions.finish(generation, false);
+        true
+    })
+}
+
 pub(crate) fn finish(generation: u64, pasted: bool) {
     if !TRANSACTIONS
         .lock()
@@ -197,9 +296,11 @@ pub(crate) fn finish(generation: u64, pasted: bool) {
         return;
     }
     // Failure to spawn leaves eager transcript data, not an immediate restore.
+    let restore = crate::commands::updater::UpdateBlocker::begin();
     let _ = thread::Builder::new()
         .name("clipboard-restore".into())
         .spawn(move || {
+            let _restore = restore;
             thread::sleep(RESTORE_DELAY);
             objc2::rc::autoreleasepool(|_| {
                 TRANSACTIONS.lock().unwrap_or_else(|e| e.into_inner()).poll(

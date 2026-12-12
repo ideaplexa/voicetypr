@@ -5,7 +5,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         Arc, Mutex, Weak,
     },
     time::{Duration, SystemTime},
@@ -27,8 +27,21 @@ pub(super) fn capture_audio_path(app_data: &Path, id: &str) -> PathBuf {
 pub(crate) struct CaptureFiles(Arc<CaptureDirectory>);
 struct CaptureDirectory {
     path: PathBuf,
-    writer_pending: AtomicBool,
+    writer: AtomicU8,
     preserve_on_exit: AtomicBool,
+}
+
+const PENDING: u8 = 0;
+const STOPPED: u8 = 1;
+const ATTACHED: u8 = 2;
+const EXITED: u8 = 3;
+
+pub(crate) struct WriterGuard(CaptureFiles);
+
+impl Drop for WriterGuard {
+    fn drop(&mut self) {
+        self.0 .0.writer.store(EXITED, Ordering::Release);
+    }
 }
 
 impl CaptureFiles {
@@ -42,7 +55,7 @@ impl CaptureFiles {
         std::fs::create_dir_all(&path).map_err(|_| "Capture storage unavailable")?;
         let files = Self(Arc::new(CaptureDirectory {
             path: path.clone(),
-            writer_pending: AtomicBool::new(true),
+            writer: AtomicU8::new(PENDING),
             preserve_on_exit: AtomicBool::new(false),
         }));
         active.insert(path, Arc::downgrade(&files.0));
@@ -52,7 +65,23 @@ impl CaptureFiles {
         self.0.path.join(CAPTURE_AUDIO_FILE)
     }
     pub fn writer_stopped(&self, pending: bool) {
-        self.0.writer_pending.store(pending, Ordering::Release);
+        let _ = self
+            .0
+            .writer
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                (state < ATTACHED).then_some(if pending { PENDING } else { STOPPED })
+            });
+    }
+    pub(crate) fn attach_writer(path: &Path) -> Option<WriterGuard> {
+        let files = Self::for_path(path)?;
+        files.0.writer.store(ATTACHED, Ordering::Release);
+        Some(WriterGuard(files))
+    }
+    pub(super) fn writer_attached(&self) -> bool {
+        self.0.writer.load(Ordering::Acquire) == ATTACHED
+    }
+    pub(crate) fn writer_pending(&self) -> bool {
+        matches!(self.0.writer.load(Ordering::Acquire), PENDING | ATTACHED)
     }
     pub(super) fn preserve_on_exit(&self) {
         self.0.preserve_on_exit.store(true, Ordering::Release);
@@ -67,6 +96,86 @@ impl CaptureFiles {
     }
 }
 
+/// What a second of dictation can cost the disk at most: the capture at the
+/// widest format the recorder commonly writes (48 kHz stereo PCM16) plus the
+/// 16 kHz mono copy a local engine reads, deleted after the take.
+const WORST_CASE_BYTES_PER_SECOND: u64 = 48_000 * 2 * 2 + 16_000 * 2;
+/// A start needs room for this much speech. A longer take on a disk that fills
+/// stops where it is and keeps what was written.
+const START_ROOM_SECONDS: u64 = 5 * 60;
+pub(crate) const START_FREE_BYTES: u64 = WORST_CASE_BYTES_PER_SECOND * START_ROOM_SECONDS;
+
+/// Refuse a start that has no room to keep its take. Free space that cannot be
+/// read never blocks dictation.
+pub(crate) fn start_refusal(free_bytes: Option<u64>) -> Option<crate::outcome::Refusal> {
+    free_bytes
+        .is_some_and(|free| free < START_FREE_BYTES)
+        .then_some(crate::outcome::Refusal::DiskFull)
+}
+
+/// Free space as a closed telemetry bucket; never the number itself.
+pub(crate) fn free_disk_bucket(free_bytes: Option<u64>) -> &'static str {
+    match free_bytes {
+        None => "unknown",
+        Some(bytes) if bytes < 16_000_000 => "under_16mb",
+        Some(bytes) if bytes < 32_000_000 => "16_32mb",
+        Some(bytes) if bytes < START_FREE_BYTES => "32_67mb",
+        Some(_) => "over_67mb",
+    }
+}
+
+/// Count a full disk at `stage` ("start" or "mid_take") with the free space
+/// left. Sent from memory: the log writer may be failing on the same disk.
+pub(crate) fn report_disk_full(
+    stage: &'static str,
+    free_bytes: Option<u64>,
+    generation: Option<u64>,
+) {
+    crate::observability::emit(
+        "disk_full",
+        vec![
+            ("stage", stage.into()),
+            ("free_disk", free_disk_bucket(free_bytes).into()),
+        ],
+        generation,
+    );
+}
+
+/// Bytes the current user may still write on the volume holding `dir`.
+#[cfg(unix)]
+pub(crate) fn free_bytes(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `path` is NUL-terminated and `stat` is written before it is read.
+    if unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: statvfs returned 0, so it filled `stat`.
+    let stat = unsafe { stat.assume_init() };
+    #[allow(clippy::unnecessary_cast)] // The field widths differ per platform.
+    Some((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+}
+
+/// Bytes the current user may still write on the volume holding `dir`.
+#[cfg(windows)]
+pub(crate) fn free_bytes(dir: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut free = 0u64;
+    // SAFETY: `wide` is NUL-terminated and outlives the call.
+    unsafe {
+        windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+            windows::core::PCWSTR(wide.as_ptr()),
+            Some(&mut free),
+            None,
+            None,
+        )
+    }
+    .ok()?;
+    Some(free)
+}
+
 pub fn writer_may_be_running(error: &str) -> bool {
     error.contains("within timeout")
         || error.contains("Recording thread panicked")
@@ -79,7 +188,7 @@ impl Drop for CaptureDirectory {
             return; // Recovery's private index now owns this capture, not cleanup.
         }
         let path = self.path.clone();
-        let pending = self.writer_pending.load(Ordering::Acquire);
+        let pending = self.writer.load(Ordering::Acquire) == PENDING;
         // Aborted async tasks still release their take. A timed-out writer must
         // finish its RIFF header before deletion; after a crash the startup sweep
         // can remove the abandoned directory without guessing about liveness.
@@ -115,7 +224,7 @@ impl Drop for CaptureDirectory {
 
 pub fn remove_finished_audio(path: &Path) {
     if CaptureFiles::for_path(path).is_some_and(|files| {
-        files.0.writer_pending.load(Ordering::Acquire) && !super::kept::finalized_wav(path)
+        files.writer_attached() || files.writer_pending() && !super::kept::finalized_wav(path)
     }) {
         return; // The capture owner's deferred finalizer will remove it.
     }

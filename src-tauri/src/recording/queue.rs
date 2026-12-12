@@ -32,7 +32,7 @@ use crate::insertion::return_to_field::Field;
 use crate::insertion::voice_keys::Focus;
 use crate::menu::languages::LanguageResolution;
 use crate::recording::take::TakeId;
-use crate::transcription::request::CancellationToken;
+use crate::transcription::request::{CancelCause, CancellationToken};
 use crate::writing::ContextHint;
 use crate::{AppState, RecordingState};
 
@@ -109,6 +109,7 @@ pub(crate) struct Destination {
 /// One take's own state. Nothing here is shared with another take.
 #[derive(Default)]
 pub(crate) struct Record {
+    pub(crate) origin: super::origin::Origin,
     owner: u64,
     phase: Phase,
     cancelled: bool,
@@ -129,6 +130,7 @@ pub(crate) struct Record {
     waiting: Option<crate::recording::kept::WaitingAudio>,
     /// Its paste passed the last check and is being posted: too late to cancel.
     committed: bool,
+    retry_receipt: Option<crate::commands::text::RetryPaste>,
 }
 
 impl Record {
@@ -190,6 +192,7 @@ impl Queue {
             Some(record)
                 if record.owner == owner
                     && record.phase == Phase::Recording
+                    && record.retry_receipt.is_none()
                     && !record.cancelled =>
             {
                 record.phase = Phase::Waiting;
@@ -333,11 +336,10 @@ impl Queue {
     /// A take can be cancelled until its paste is committed, Delivering included:
     /// the × the user saw before the phase changed still works.
     fn cancel(&mut self, owner: u64, generation: u64) -> Option<Cancelled> {
-        let record = self.takes.get_mut(&generation).filter(|r| {
-            r.owner == owner
-                && r.alive()
-                && (r.phase < Phase::Delivering || (r.phase == Phase::Delivering && !r.committed))
-        })?;
+        let record = self
+            .takes
+            .get_mut(&generation)
+            .filter(|r| r.owner == owner && r.alive() && !r.committed)?;
         record.cancelled = true;
         Some(Cancelled {
             token: record.cancellation.clone(),
@@ -357,9 +359,19 @@ impl Queue {
         current: u64,
     ) -> Commit {
         let Some(record) = self.takes.get(&generation) else {
-            return verdict.into();
+            return if generation == current {
+                verdict.into()
+            } else {
+                Commit::Cancelled
+            };
         };
-        if record.cancelled {
+        if record.cancelled
+            || record
+                .cancellation
+                .as_ref()
+                .and_then(CancellationToken::cause)
+                == Some(CancelCause::UserDiscard)
+        {
             return Commit::Cancelled;
         }
         // A newer take began, claimed or not, or its generation is already out.
@@ -458,6 +470,27 @@ pub(crate) fn claim(
     queue().claim(generation, state.take_owner, cancellation, source);
 }
 
+pub(crate) fn claim_retry(
+    state: &AppState,
+    generation: u64,
+    receipt: crate::commands::text::RetryPaste,
+) {
+    let token = state.cancellation_for(generation);
+    with_record(generation, |record| {
+        record.owner = state.take_owner;
+        record.cancellation = Some(token);
+        record.retry_receipt = Some(receipt);
+    });
+}
+
+pub(crate) fn cancel_retry_dispatch(generation: u64) {
+    with_record(generation, |record| {
+        if let Some(receipt) = &record.retry_receipt {
+            receipt.cancel_before_dispatch();
+        }
+    });
+}
+
 pub(crate) fn desktop_dictation(generation: u64) -> bool {
     with_record(generation, |record| record.start_source)
         .flatten()
@@ -488,6 +521,28 @@ pub(crate) fn cancellation(state: &AppState, generation: u64) -> Option<Cancella
         .get(&generation)
         .filter(|r| r.owner == state.take_owner)
         .and_then(|r| r.cancellation.clone())
+}
+
+pub(crate) fn latch_cancel(state: &AppState, generation: u64) -> bool {
+    let queue = queue();
+    let Some(record) = queue
+        .takes
+        .get(&generation)
+        .filter(|r| r.owner == state.take_owner)
+    else {
+        return true;
+    };
+    if let Some(receipt) = &record.retry_receipt {
+        if !receipt.cancel_before_dispatch() {
+            return false;
+        }
+    } else if record.committed {
+        return false;
+    }
+    if let Some(token) = &record.cancellation {
+        token.cancel();
+    }
+    true
 }
 
 /// A take in the order that this app state owns.
@@ -696,7 +751,11 @@ async fn index_audio<R: RecordingRuntime>(
         return;
     }
     let indexed = tauri::async_runtime::spawn_blocking(move || {
-        crate::recording::kept::WaitingAudio::index(&data, &audio)
+        crate::recording::kept::WaitingAudio::index(
+            &data,
+            &audio,
+            super::origin::Origin::for_take(generation),
+        )
     })
     .await
     .ok()
@@ -790,6 +849,10 @@ pub(crate) fn field(generation: u64) -> Option<Arc<Field>> {
     with_record(generation, |r| r.destination.field.clone()).flatten()
 }
 
+pub(crate) fn captured_window(generation: u64) -> Option<Focus> {
+    with_record(generation, |r| r.destination.focus.clone()).flatten()
+}
+
 /// The last check before an older take's text is written straight into its
 /// field: the same as a paste's, without the window check, since no focus moves.
 pub(crate) fn commit_written(generation: u64) -> bool {
@@ -863,7 +926,7 @@ pub(crate) fn commit_delivery(generation: u64) -> Commit {
             let Some((started, field)) = with_record(generation, |r| {
                 (r.destination.focus.clone(), r.destination.field.clone())
             }) else {
-                return Commit::Paste; // Not a queued take: it pastes as it always did.
+                return Commit::Cancelled;
             };
             let window = verdict(
                 false,
@@ -1079,6 +1142,7 @@ pub(crate) struct HeldText {
     text: String,
     app_name: String,
     icon_key: Option<String>,
+    recovery: recovery::Route,
 }
 
 static HELD: Mutex<BTreeMap<u64, HeldText>> = Mutex::new(BTreeMap::new());
@@ -1087,7 +1151,7 @@ fn held() -> MutexGuard<'static, BTreeMap<u64, HeldText>> {
     HELD.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Keep a take's text in memory for its Paste here card.
+/// Keep a take's text in memory for its card or session-only tray recovery.
 pub(crate) fn hold(app: &AppHandle, generation: u64, text: String) {
     let destination = with_record(generation, |r| r.destination.clone()).unwrap_or_default();
     let icon_key = destination.icon_key.or_else(|| {
@@ -1102,6 +1166,7 @@ pub(crate) fn hold(app: &AppHandle, generation: u64, text: String) {
             text,
             app_name: destination.app_name.unwrap_or_default(),
             icon_key,
+            recovery: recovery::Route::Card,
         },
     );
     log::info!("take {generation} held");
@@ -1119,7 +1184,11 @@ pub(crate) fn take_held(generation: u64) -> Option<String> {
 }
 
 fn take_held_entry(generation: u64) -> Option<HeldText> {
-    held().remove(&generation)
+    let mut entries = held();
+    if entries.get(&generation)?.recovery != recovery::Route::Card {
+        return None;
+    }
+    entries.remove(&generation)
 }
 
 fn restore_held(generation: u64, entry: HeldText) {
@@ -1134,6 +1203,7 @@ pub(crate) fn test_hold(generation: u64) {
             text: String::new(),
             app_name: "App".into(),
             icon_key: None,
+            recovery: recovery::Route::Card,
         },
     );
 }
@@ -1297,6 +1367,13 @@ fn escape_target_at(
     }
 }
 
+pub(crate) fn idle_for_update(state: &AppState) -> bool {
+    TAKES
+        .queue
+        .try_lock()
+        .is_ok_and(|queue| queue.unfinished(state.take_owner) == 0)
+}
+
 /// True while takes this app owns are still finishing.
 #[cfg(test)]
 pub(crate) fn has_unfinished(state: &AppState) -> bool {
@@ -1344,6 +1421,7 @@ pub(crate) fn test_take() -> TakeId {
 }
 
 pub(crate) mod commands;
+pub(crate) mod recovery;
 
 #[cfg(test)]
 mod tests;

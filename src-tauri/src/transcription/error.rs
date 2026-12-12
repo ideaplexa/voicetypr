@@ -97,6 +97,13 @@ pub(crate) fn from_stt_error(err: &SttError, source: TranscriptionSource) -> Tra
     use SttError as E;
 
     let code = match err {
+        E::SourceChanged => {
+            return TranscriptionError::new(
+                TranscriptionErrorCode::EngineUnavailable,
+                source,
+                crate::recording::origin::REFUSED,
+            )
+        }
         E::Auth => TranscriptionErrorCode::Unauthorized,
         E::ModelUnavailable => TranscriptionErrorCode::ModelUnavailable,
         E::RateLimited | E::Network => TranscriptionErrorCode::TransportFailed,

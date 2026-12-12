@@ -15,6 +15,7 @@ mod groq;
 mod openai;
 mod soniox;
 mod soniox_tokens;
+mod ws_audio;
 // Realtime (WebSocket) streaming path — reachable from the recorder tap factory
 // in commands::audio (plan 043).
 pub(crate) mod deepgram_rt;

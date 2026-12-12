@@ -503,6 +503,7 @@ pub async fn auto_select_model_if_needed(
     availability: &RecognitionAvailabilitySnapshot,
 ) -> Result<(), String> {
     let store = app.store("settings").map_err(|e| e.to_string())?;
+    let initial_engine = store.get("current_model_engine");
     let current_model = store
         .get("current_model")
         .and_then(|v| v.as_str().map(|s| s.to_string()))
@@ -547,23 +548,47 @@ pub async fn auto_select_model_if_needed(
     }
 
     if selection.is_none() && availability.cloud_selected && availability.cloud_ready {
-        let engine = store
-            .get("current_model_engine")
-            .and_then(|v| v.as_str().map(|s| s.to_string()))
-            .unwrap_or_else(|| "whisper".to_string());
-        selection = Some((engine.clone(), engine));
+        if let Some(engine) = initial_engine.as_ref().and_then(|v| v.as_str()) {
+            if crate::cloud_stt::CloudProvider::from_id(engine).is_some() {
+                selection = Some((engine.into(), engine.into()));
+            }
+        }
     }
 
     let Some((engine, model)) = selection else {
         return Ok(());
     };
 
-    store.set("current_model", serde_json::Value::String(model.clone()));
-    store.set(
-        "current_model_engine",
-        serde_json::Value::String(engine.clone()),
-    );
-    store.save().map_err(|e| e.to_string())?;
+    let remote = app.state::<AsyncMutex<RemoteSettings>>();
+    let mut remote = remote.lock().await;
+    let selected = crate::trigger::policy::with_recording_keys_lock(|| {
+        if store.get("current_model_engine") != initial_engine
+            || store
+                .get("current_model")
+                .is_some_and(|m| m.as_str().is_some_and(|id| !id.is_empty()))
+        {
+            return Ok::<_, String>(false);
+        }
+        store
+            .save_changes(vec![
+                (
+                    "current_model",
+                    Some(serde_json::Value::String(model.clone())),
+                ),
+                (
+                    "current_model_engine",
+                    Some(serde_json::Value::String(engine.clone())),
+                ),
+            ])
+            .map_err(|e| e.to_string())?;
+        remote.direct_provider = crate::cloud_stt::CloudProvider::from_id(&engine);
+        Ok(true)
+    })?;
+    if !selected {
+        return Ok(());
+    }
+    drop(remote);
+    crate::commands::audio::invalidate_recording_config_cache(app).await;
     if let Err(e) = app.emit("settings-changed", ()) {
         log::warn!(
             "Failed to emit settings-changed after auto-selection: {}",

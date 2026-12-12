@@ -375,6 +375,11 @@ pub(super) async fn snapshot(
         blocked,
         kept,
         kept_busy,
+        unsaved: if include_history {
+            crate::recording::queue::recovery::unsaved()
+        } else {
+            Vec::new()
+        },
         shortcut,
         polish: polish.into(),
         engines,

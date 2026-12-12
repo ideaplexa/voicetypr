@@ -88,3 +88,32 @@ fn a_toggle_takes_back_a_start_waiting_for_the_mic() {
         "the mic never opens for it"
     );
 }
+
+#[test]
+fn stop_decision_names_the_take_that_was_recording() {
+    let _lifecycle = crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let state = AppState::new();
+    let a = crate::commands::audio::begin_recording_generation();
+    state
+        .transition_recording_state(RecordingState::Starting)
+        .unwrap();
+    let (route_a, owner) = route_with_take(&state);
+    assert_eq!(route_a, ToggleRoute::Stop);
+    assert_eq!(stop_phase(&state, owner), Some(RecordingState::Starting));
+    state
+        .transition_recording_state(RecordingState::Idle)
+        .unwrap();
+    let b = crate::commands::audio::begin_recording_generation();
+    state
+        .transition_recording_state(RecordingState::Starting)
+        .unwrap();
+    state
+        .transition_recording_state(RecordingState::Recording)
+        .unwrap();
+    assert_eq!(owner, a);
+    assert_eq!(stop_phase(&state, owner), None);
+    assert_eq!(stop_phase(&state, b), Some(RecordingState::Recording));
+    assert_eq!(route_with_take(&state), (ToggleRoute::Stop, b));
+}

@@ -252,7 +252,7 @@ pub(crate) fn perform(
         if command == VoiceCommand::DeleteThat {
             recheck(watching)?;
         }
-        press(key, modifier)?;
+        press(key, modifier, current)?;
     }
     Ok(())
 }
@@ -287,7 +287,11 @@ fn wait_for_modifiers_released(current: &dyn Fn() -> Result<(), String>) -> Resu
 }
 
 #[cfg(target_os = "macos")]
-fn press(key: Key, modifier: Modifier) -> Result<(), String> {
+fn press(
+    key: Key,
+    modifier: Modifier,
+    current: &dyn Fn() -> Result<(), String>,
+) -> Result<(), String> {
     use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation};
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
@@ -311,8 +315,10 @@ fn press(key: Key, modifier: Modifier) -> Result<(), String> {
     let up = CGEvent::new_keyboard_event(source, code, false)
         .map_err(|_| "Failed to create key event".to_string())?;
     // Both events exist before the key goes down, so a key-up always follows.
+    down.set_flags(flags);
+    up.set_flags(flags);
+    current()?;
     for event in [down, up] {
-        event.set_flags(flags);
         event.post(CGEventTapLocation::HID);
         thread::sleep(Duration::from_millis(3));
     }
@@ -320,7 +326,11 @@ fn press(key: Key, modifier: Modifier) -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
-fn press(key: Key, modifier: Modifier) -> Result<(), String> {
+fn press(
+    key: Key,
+    modifier: Modifier,
+    current: &dyn Fn() -> Result<(), String>,
+) -> Result<(), String> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
         VIRTUAL_KEY, VK_A, VK_CONTROL, VK_RETURN, VK_SHIFT, VK_Z,
@@ -363,6 +373,7 @@ fn press(key: Key, modifier: Modifier) -> Result<(), String> {
     inputs.push(input(vk, true));
     inputs.extend(held.map(|held| input(held, true)));
     let size = std::mem::size_of::<INPUT>() as i32;
+    current()?;
     // SAFETY: the slice is valid INPUT and the size matches its type.
     let sent = unsafe { SendInput(&inputs, size) } as usize;
     if sent != inputs.len() {
@@ -381,7 +392,11 @@ fn press(key: Key, modifier: Modifier) -> Result<(), String> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn press(_key: Key, _modifier: Modifier) -> Result<(), String> {
+fn press(
+    _key: Key,
+    _modifier: Modifier,
+    _current: &dyn Fn() -> Result<(), String>,
+) -> Result<(), String> {
     Err("Voice commands are not supported on this platform".to_string())
 }
 

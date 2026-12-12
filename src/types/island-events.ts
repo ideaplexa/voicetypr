@@ -2,13 +2,14 @@
 export type RecoveryKind =
   | "cloud_failed" | "network_offline" | "model_missing" | "remote_offline"
   | "unknown" | "no_speech" | "integrity" | "mic_dropped_empty"
-  | "engine_timed_out" | "engine_failed" | "key_rejected";
+  | "engine_timed_out" | "engine_failed" | "key_rejected" | "incomplete";
+export type DeliveryIssue = "busy" | "target" | "paste" | "copy" | "unsaved" | "save" | "check" | "check_save" | "transcribe_for_history" | "settings" | "storage";
 export type IslandAction =
   | "open_settings" | "recheck_license" | "open_license" | "open_models" | "open_cloud_keys"
   | "open_storage" | "open_mic_settings" | "choose_mic" | "open_accessibility" | "open_agent_note";
 export type BlockedKind =
   | "license_check_failed" | "license_verify_required" | "trial_ended" | "trial_not_started" | "no_engine"
-  | "cloud_key_missing" | "cloud_key_rejected" | "soniox_storage_full"
+  | "cloud_key_missing" | "cloud_key_rejected" | "soniox_storage_full" | "disk_full"
   | "mic_permission_denied" | "mic_missing" | "mic_busy" | "accessibility_off" | "starting_up";
 export interface DictationRecovery {
   generation: number;
@@ -21,6 +22,10 @@ export interface DictationRecovery {
   /** False while the retained WAV is still finalizing. Older producers omit it. */
   retry_ready?: boolean;
   retry_failed?: boolean;
+  source_changed?: boolean;
+  partial?: { captured_ms: number | null; disk_full: boolean } | null;
+  unsaved?: boolean;
+  delivery_issue?: DeliveryIssue | null;
   /** An older take the queue held: the card is that take's own, whatever the renderer last saw. */
   queued_take?: boolean;
 }
@@ -30,6 +35,8 @@ export type CommandSkippedReason = "nothing_to_delete" | "typed_since" | "focus_
 export type SendSkippedReason = "typed_since" | "focus_changed" | "not_watching" | "key_failed" | "terminal" | "unknown_app";
 export type DictationNote = { generation: number; queued_take?: boolean } & (
   | { kind: "mic_dropped"; captured_ms: number }
+  /** captured_ms: null while the kept audio is not readable yet. */
+  | { kind: "disk_full" | "write_failed"; captured_ms: number | null }
   | { kind: "mic_silent" | "mic_silent_live" | "translate_failed" | "storage_failed" | "parakeet_preparing" | "agent_note_offer" }
   | { kind: "model_fallback"; engine_short: string; alt_engine_short: string }
   | { kind: "gpu_fallback"; engine_short: string }
@@ -55,8 +62,10 @@ export interface IslandProblemEvents {
 /** Main-window navigation handoff for P3; emitted only after a button action. */
 export type IslandNavigateAction = "open_models" | "open_cloud_keys" | "choose_mic" | "open_agent_note";
 export interface IslandNotice {
+  generation?: number;
   kind: 'finishing' | 'polish_on' | 'polish_off' | 'polish_setup' | 'shortcuts_retired'
     | 'long_silence' | 'silence_stopped' | 'silence_discarded' | 'recording_failed'
+    | 'paste_uncertain_history' | 'paste_uncertain_unsaved'
     | 'copy_failed' | 'paste_failed' | 'text_lost' | 'transcription_failed' | 'history_retry'
     | 'shortcut_throttled' | 'no_speech' | 'secure_input'
     | 'nothing_in_history' | 'copy_last_failed' | 'paste_last_failed' | 'paste_last_copied' | 'cancel_failed'

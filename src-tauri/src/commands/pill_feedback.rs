@@ -282,6 +282,11 @@ pub(crate) fn send<R: tauri::Runtime>(
 ) {
     use tauri::Emitter;
     if app.try_state::<crate::AppState>().is_some() && pill_mode(app) == "never" {
+        if event == "dictation-held" {
+            if let Some(generation) = payload["generation"].as_u64() {
+                crate::recording::queue::recovery::suppressed(generation);
+            }
+        }
         return;
     }
     let produces_ui = replay::produces_ui(event);
@@ -296,13 +301,41 @@ pub(crate) fn send<R: tauri::Runtime>(
         let _ = app.emit_to("pill", event, payload);
         return;
     }
-    let start = {
+    let silence = match (event, payload["kind"].as_str()) {
+        ("island-notice", Some(kind @ ("silence_stopped" | "silence_discarded"))) => payload
+            ["generation"]
+            .as_u64()
+            .map(|g| (g, kind == "silence_stopped")),
+        _ => None,
+    };
+    let enqueue = || {
         let mut outbox = OUTBOX.lock().unwrap();
         if produces_ui {
             FEEDBACK_OWNED.store(true, Ordering::SeqCst);
         }
         outbox.enqueue(event, payload);
         outbox.resume()
+    };
+    let start = if let Some((generation, stopped)) = silence {
+        let state = app.state::<crate::AppState>();
+        let Some(start) = state
+            .pending_start
+            .with_latest_action(generation, || {
+                if stopped
+                    && (state.get_current_state() != crate::RecordingState::Stopping
+                        || state.is_cancellation_requested())
+                {
+                    return None;
+                }
+                Some(enqueue())
+            })
+            .flatten()
+        else {
+            return;
+        };
+        start
+    } else {
+        enqueue()
     };
     dispatch(app, start);
     if produces_ui {

@@ -271,6 +271,91 @@ async fn every_way_a_take_ends_takes_it_out_of_the_queue() {
     assert!(!has_unfinished(&state));
 }
 
+#[test]
+fn only_user_discard_blocks_a_ready_result_at_the_commit_boundary() {
+    let mut q = Queue::default();
+    let token = CancellationToken::new();
+    let mut take = record(Phase::Delivering, 1);
+    take.cancellation = Some(token.clone());
+    q.takes.insert(7, take);
+    token.time_out();
+    assert_eq!(q.commit(7, true, Verdict::Paste, 7), Commit::Paste);
+    let mut take = record(Phase::Delivering, 1);
+    take.cancellation = Some(token.clone());
+    q.takes.insert(8, take);
+    token.cancel();
+    assert_eq!(q.commit(8, true, Verdict::Paste, 8), Commit::Cancelled);
+    assert!(!q.takes[&8].committed);
+}
+
+#[tokio::test]
+async fn row_cancel_does_not_consume_an_unrelated_start_in_validation() {
+    const CHILD: &str = "VOICETYPR_QUEUE_ROW_CANCEL_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "recording::queue::tests::row_cancel_does_not_consume_an_unrelated_start_in_validation", "--nocapture"])
+            .env(CHILD, "1").output().unwrap();
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("running 1 test"),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    use crate::commands::audio::RecorderState;
+    use crate::recording::{secure_input::StartPermit, start_source::StartSource};
+    let app = app(MAX_LIMIT);
+    app.manage(RecorderState(std::sync::Mutex::new(
+        crate::audio::recorder::AudioRecorder::new(),
+    )));
+    let app = app.handle();
+    let state = app.state::<AppState>();
+    let claim = || {
+        state
+            .pending_start
+            .claim(
+                &state,
+                StartSource::Hotkey,
+                StartPermit::capture_state(&state),
+            )
+            .unwrap()
+    };
+    let processing = || {
+        let generation = claim().publish(app).unwrap().unwrap().0;
+        state
+            .transition_recording_state(RecordingState::Recording)
+            .unwrap();
+        state
+            .transition_recording_state(RecordingState::Stopping)
+            .unwrap();
+        let ticket = stopped(app, generation).unwrap();
+        state
+            .transition_recording_state(RecordingState::Transcribing)
+            .unwrap();
+        (generation, ticket)
+    };
+    let (older, _older_ticket) = processing();
+    let (a, ticket) = processing();
+    let b = claim();
+    commands::cancel_dictation_take(app.clone(), a)
+        .await
+        .unwrap();
+    assert!(state.is_take_cancelled(a));
+    assert_eq!(commit_delivery(a), Commit::Cancelled);
+    assert!(!commit_written(a));
+    assert!(!state.is_take_cancelled(older));
+    assert!(is_alive(older));
+    drop(ticket);
+    let next = b.publish(app).unwrap().expect("A must not cancel B").0;
+    commands::cancel_dictation_take(app.clone(), a)
+        .await
+        .unwrap();
+    assert!(!state.is_take_cancelled(next));
+    assert_eq!(state.get_current_state(), RecordingState::Starting);
+    assert!(is_alive(older) && !state.is_take_cancelled(older));
+}
+
 #[tokio::test]
 async fn an_older_takes_cancellation_is_never_a_newer_takes() {
     let app = app(MAX_LIMIT);
@@ -349,6 +434,7 @@ fn a_held_take_keeps_its_text_until_it_is_pasted_or_closed() {
             text: "first".into(),
             app_name: "Notes".into(),
             icon_key: None,
+            recovery: recovery::Route::Card,
         },
     );
     held().insert(
@@ -357,6 +443,7 @@ fn a_held_take_keeps_its_text_until_it_is_pasted_or_closed() {
             text: "second".into(),
             app_name: "Mail".into(),
             icon_key: None,
+            recovery: recovery::Route::Card,
         },
     );
     assert_eq!(
@@ -413,6 +500,27 @@ fn a_take_that_began_delivering_can_still_be_cancelled() {
         queue.cancel(9, 1).is_some(),
         "the × still works until the paste itself"
     );
+}
+
+#[test]
+fn update_waits_for_older_delivery_even_when_the_newest_take_left_the_mic_idle() {
+    let app = app(MAX_LIMIT);
+    let state = app.state::<AppState>();
+    let (older, ticket) = stopped_take(&app);
+    begin_recording_generation();
+    assert_eq!(state.get_current_state(), RecordingState::Idle);
+    assert!(!idle_for_update(&state));
+    for phase in [
+        Phase::Transcribing,
+        Phase::Polishing,
+        Phase::Ready,
+        Phase::Delivering,
+    ] {
+        assert!(queue().set_phase(older, phase));
+        assert!(!idle_for_update(&state));
+    }
+    drop(ticket);
+    assert_eq!(queue().unfinished(state.take_owner), 0);
 }
 
 /// Review #18: a kept retry never lands ahead of an older take still finishing.
@@ -511,6 +619,18 @@ fn a_cancel_before_the_paste_commits_wins_and_after_it_is_refused() {
     queue.takes.insert(2, record(Phase::Delivering, 9));
     assert_eq!(queue.commit(2, false, Verdict::Paste, 2), Commit::Paste);
     assert!(queue.cancel(9, 2).is_none(), "the paste is being posted");
+}
+
+#[test]
+fn only_a_current_unqueued_take_may_commit_without_a_record() {
+    let mut queue = Queue::default();
+    assert_eq!(queue.commit(2, true, Verdict::Paste, 2), Commit::Paste);
+    for judged_newest in [true, false] {
+        assert_eq!(
+            queue.commit(1, judged_newest, Verdict::Paste, 2),
+            Commit::Cancelled
+        );
+    }
 }
 
 /// Review #2: the window is judged at the paste itself, and again when a newer

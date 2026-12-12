@@ -17,7 +17,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, IsIconic, IsWindow, SetForegroundWindow,
+    GetAncestor, GetForegroundWindow, IsIconic, IsWindow, SetForegroundWindow, GA_ROOT,
 };
 
 /// UIA's own IPC limit for each call to another app (a hung app).
@@ -107,6 +107,52 @@ pub(super) fn is_focused(element: &Element) -> Option<bool> {
             .as_bool();
         Some(same && GetForegroundWindow().0 as isize == element.window)
     }
+}
+
+pub(super) fn observe_element(element: &Element) -> Option<super::ElementFocus> {
+    let _apartment = Apartment::enter()?;
+    let automation = automation()?;
+    // SAFETY: UIA calls inside an MTA apartment; GetAncestor/GetForegroundWindow only read.
+    unsafe {
+        let focused = automation.GetFocusedElement().ok()?;
+        let same = automation
+            .CompareElements(&element.element, &focused)
+            .ok()?
+            .as_bool();
+        if same {
+            return Some(if GetForegroundWindow().0 as isize == element.window {
+                super::ElementFocus::SameField
+            } else {
+                super::ElementFocus::DifferentWindow
+            });
+        }
+        let focused_window = root_window_of(automation, &focused)?;
+        Some(if focused_window == element.window {
+            super::ElementFocus::OtherFieldInSameWindow
+        } else {
+            super::ElementFocus::DifferentWindow
+        })
+    }
+}
+
+unsafe fn root_window_of(
+    automation: &IUIAutomation2,
+    focused: &IUIAutomationElement,
+) -> Option<isize> {
+    let mut current = focused.clone();
+    let walker = automation.ControlViewWalker().ok();
+    for _ in 0..64 {
+        if let Ok(hwnd) = current.CurrentNativeWindowHandle() {
+            if !hwnd.0.is_null() {
+                let root = GetAncestor(hwnd, GA_ROOT);
+                let resolved = if !root.0.is_null() { root } else { hwnd };
+                return Some(resolved.0 as isize);
+            }
+        }
+        let walker = walker.as_ref()?;
+        current = walker.GetParentElement(&current).ok()?;
+    }
+    None
 }
 
 pub(super) fn state(element: &Element) -> FieldNow {

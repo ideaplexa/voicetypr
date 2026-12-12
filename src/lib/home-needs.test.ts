@@ -60,10 +60,20 @@ describe("homeNeeds", () => {
     expect(row.description).toBe("Soniox rejected the key. Update it in Settings, then retry. Audio kept for 10 more minutes.");
     expect(row.button).toBe("Retry");
   });
+  it("says a cut-short recording kept only its start, and retries it on the current model", () => {
+    const [row] = homeNeeds({ ...none, kept: [{ id: "a", engine_short: "Parakeet", alt_engine_short: "Whisper", alt_engine_id: "base", remaining_ms: 7 * 24 * 3_600_000, busy: false, kind: "incomplete" }] });
+    expect(row.description).toBe("Recording cut short. Only the audio before that was kept. Audio kept for 7 more days.");
+    expect(row).toMatchObject({ button: "Retry", action: { kind: "retry", id: "a", engine: null } });
+  });
   it("disables Retry while a retry is running", () => {
     const [row] = homeNeeds({ ...none, kept: [{ id: "a", engine_short: "X", alt_engine_short: null, alt_engine_id: null, remaining_ms: 1000, busy: true }] });
     expect(row.disabled).toBe(true);
     expect(row.discard).toEqual({ kind: "discard", id: "a" });
+  });
+  it("does not promise days of storage for an incomplete take whose index failed", () => {
+    const [row] = homeNeeds({ ...none, kept: [{ id: "a", engine_short: "Whisper", alt_engine_short: null, alt_engine_id: null, remaining_ms: 604_800_000, busy: false, kind: "incomplete", partial: { captured_ms: 14_700, disk_full: true }, unsaved: true, retry_failed: true }] });
+    expect(row.description).toBe("Disk full. Recording incomplete. 0:14 of audio survived. Only part may be available. It may not survive quitting.");
+    expect(row.button).toBe("Retry again");
   });
   it("keeps Discard available while audio is finalizing, but not Retry", () => {
     const [row] = homeNeeds({ ...none, kept: [{ id: "a", engine_short: "Parakeet", alt_engine_short: "Parakeet", alt_engine_id: "v3", remaining_ms: 1000, busy: false, retry_ready: false }] });

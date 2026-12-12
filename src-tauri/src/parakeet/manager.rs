@@ -28,6 +28,8 @@ use super::sidecar::{
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 use crate::utils::logger::log_performance;
 
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+mod warm;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 mod windows;
 
@@ -67,6 +69,8 @@ pub struct ParakeetTranscriptionOptions {
     pub translate: bool,
     pub custom_vocabulary: Vec<ParakeetVocabularyTerm>,
     pub cancel_flag: Option<Arc<AtomicBool>>,
+    /// Time this take already spent waiting out a keep-warm before its load.
+    pub warm_wait_ms: u64,
 }
 
 impl ParakeetTranscriptionOptions {
@@ -80,6 +84,7 @@ impl ParakeetTranscriptionOptions {
             translate,
             custom_vocabulary: Vec::new(),
             cancel_flag,
+            warm_wait_ms: 0,
         }
     }
 }
@@ -100,6 +105,8 @@ pub struct ParakeetManager {
     last_warmup_ms: AtomicU64,
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     real_transcription_active: AtomicBool,
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    keep_warm: super::keep_warm::KeepWarm,
     #[allow(dead_code)]
     http: Client,
 }
@@ -153,12 +160,32 @@ fn fluid_audio_model_dir(home: &Path, definition: &ParakeetModelDefinition) -> P
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 fn model_files_complete(model_dir: &Path, definition: &ParakeetModelDefinition) -> bool {
-    definition.files.iter().all(|file| {
-        model_dir.join(file.filename).exists()
-            || file
-                .alternate
-                .is_some_and(|alternate| model_dir.join(alternate).exists())
-    })
+    let complete = |name: &str| {
+        let path = model_dir.join(name);
+        let needs_metadata = match definition.kind {
+            ParakeetModelKind::CohereTranscribe2Nano8bit
+            | ParakeetModelKind::CohereTranscribe2NanoFull => true,
+            ParakeetModelKind::TdtUltra => name == "Preprocessor.mlmodelc",
+            _ => return path.exists(),
+        };
+        let nonempty = |path: &Path| path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0);
+        if !name.ends_with(".mlmodelc") {
+            return nonempty(&path);
+        }
+        [
+            "analytics/coremldata.bin",
+            "coremldata.bin",
+            "model.mil",
+            "weights/weight.bin",
+        ]
+        .iter()
+        .all(|asset| nonempty(&path.join(asset)))
+            && (!needs_metadata || nonempty(&path.join("metadata.json")))
+    };
+    definition
+        .files
+        .iter()
+        .all(|file| complete(file.filename) || file.alternate.is_some_and(complete))
 }
 
 pub struct ParakeetStreamRequest<'a> {
@@ -189,8 +216,24 @@ impl ParakeetManager {
             last_warmup_ms: AtomicU64::new(0),
             #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
             real_transcription_active: AtomicBool::new(false),
+            #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+            keep_warm: Default::default(),
             http: Client::new(),
         }
+    }
+
+    /// Waits out a keep-warm inference already holding the sidecar, with the
+    /// request's engine clock paused, until `cancel` is set.
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    pub async fn wait_for_warm_ms(&self, cancel: Option<&AtomicBool>) -> u64 {
+        crate::transcription::engine_clock::queue(self.keep_warm.wait_for_warm(cancel))
+            .await
+            .as_millis() as u64
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    pub async fn wait_for_warm_ms(&self, _cancel: Option<&AtomicBool>) -> u64 {
+        0
     }
 
     pub fn latest_timing_snapshot(&self) -> ParakeetTimingSnapshot {
@@ -358,6 +401,16 @@ impl ParakeetManager {
         request: ParakeetStreamRequest<'_>,
         partial_callback: impl FnMut(ParakeetStreamPartial) + Send + 'static,
     ) -> Result<ParakeetStreamHandle, String> {
+        self.open_stream_for_take(request, None, partial_callback)
+            .await
+    }
+
+    pub(crate) async fn open_stream_for_take(
+        &self,
+        request: ParakeetStreamRequest<'_>,
+        generation: Option<u64>,
+        partial_callback: impl FnMut(ParakeetStreamPartial) + Send + 'static,
+    ) -> Result<ParakeetStreamHandle, String> {
         let ParakeetStreamRequest {
             app,
             model_name,
@@ -374,8 +427,24 @@ impl ParakeetManager {
         if !self.is_model_downloaded(definition) {
             return Err(format!("Parakeet model is not downloaded: {model_name}"));
         }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+        let warm = generation.is_none()
+            && matches!(engine, ParakeetStreamEngine::DecodeAhead)
+            && self.keep_warm.start_warm_due();
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        let warm = false;
 
-        self.client
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+        let active = generation.map(|generation| Self::warm_permission(app.clone(), generation));
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        let active: Option<super::sidecar::StreamActive> = {
+            let _ = generation;
+            None
+        };
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+        let app_for_rewarm = app.clone();
+        let stream = self
+            .client
             .open_stream(
                 ParakeetStreamOpenRequest {
                     app,
@@ -387,11 +456,18 @@ impl ParakeetManager {
                     engine,
                     chunk_ms,
                     config,
+                    warm,
+                    active: active.clone(),
                 },
                 partial_callback,
             )
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+        if let (ParakeetStreamEngine::DecodeAhead, Some(active)) = (engine, active) {
+            self.spawn_stream_rewarm(&app_for_rewarm, stream.warmer(), active);
+        }
+        Ok(stream)
     }
 
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
@@ -970,6 +1046,7 @@ impl ParakeetManager {
                     elapsed_ms,
                     Some(&format!("model={model_name}")),
                 );
+                self.model_loaded_for_keep_warm(app);
             }
             result
         }
@@ -1114,6 +1191,9 @@ impl ParakeetManager {
                 )));
             };
             let _active_guard = self.mark_real_transcription_active();
+            let warm_wait_ms = options
+                .warm_wait_ms
+                .saturating_add(self.wait_for_warm_ms(options.cancel_flag.as_deref()).await);
             let inference_start = Instant::now();
             let command = Self::transcribe_command(
                 definition,
@@ -1131,13 +1211,20 @@ impl ParakeetManager {
                     |_, _| {},
                 )
                 .await;
-            if matches!(result, Ok(ParakeetResponse::Transcription { .. })) {
+            if let Ok(ParakeetResponse::Transcription { duration, .. }) = &result {
                 let elapsed_ms = inference_start.elapsed().as_millis() as u64;
                 self.last_inference_ms.store(elapsed_ms, Ordering::Relaxed);
+                self.keep_warm.used();
                 log_performance(
                     "PARAKEET_INFERENCE",
                     elapsed_ms,
                     Some(&format!("model={model_name}")),
+                );
+                Self::log_take_reload(
+                    model_name,
+                    warm_wait_ms,
+                    elapsed_ms,
+                    duration.unwrap_or(0.0),
                 );
             }
             result
@@ -1170,7 +1257,11 @@ impl ParakeetManager {
         }
         let command =
             Self::transcribe_command(definition, audio_path, language, false, custom_vocabulary);
-        self.client.send_if_idle(&command).await
+        let response = self.client.send_if_idle(&command).await;
+        if matches!(response, Ok(Some(ParakeetResponse::Transcription { .. }))) {
+            self.keep_warm.used();
+        }
+        response
     }
 
     /// Speaker labels for an upload. Setting `cancel` stops it: a wait for the
@@ -1509,6 +1600,50 @@ mod tests {
         }
 
         assert!(model_files_complete(&model_dir, definition));
+    }
+
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    #[test]
+    fn pinned_coreml_cache_waits_for_the_last_bundle_file() {
+        for (id, encoder) in [
+            ("cohere-transcribe-2-nano-8bit", "cohere_encoder.mlmodelc"),
+            ("cohere-transcribe-2-nano-full", "cohere_encoder.mlmodelc"),
+            ("parakeet-ultra", "Encoder.mlmodelc"),
+        ] {
+            let definition = AVAILABLE_MODELS.iter().find(|m| m.id == id).unwrap();
+            let temp = TempDir::new().unwrap();
+            let root = temp.path();
+            for file in definition.files {
+                let path = root.join(file.filename);
+                if file.filename.ends_with(".mlmodelc") {
+                    fs::create_dir_all(path.join("analytics")).unwrap();
+                    fs::create_dir_all(path.join("weights")).unwrap();
+                    for asset in [
+                        "analytics/coremldata.bin",
+                        "coremldata.bin",
+                        "model.mil",
+                        "weights/weight.bin",
+                    ] {
+                        fs::write(path.join(asset), b"data").unwrap();
+                    }
+                    if file.filename.starts_with("cohere_")
+                        || file.filename == "Preprocessor.mlmodelc"
+                    {
+                        fs::write(path.join("metadata.json"), b"{}").unwrap();
+                    }
+                } else {
+                    fs::write(path, b"{}").unwrap();
+                }
+            }
+            let weights = root.join(encoder).join("weights/weight.bin");
+            let partial = weights.with_extension("bin.partial");
+            fs::rename(&weights, &partial).unwrap();
+            assert!(!model_files_complete(root, definition), "{id} interrupted");
+            fs::rename(&partial, &weights).unwrap();
+            assert!(model_files_complete(root, definition), "{id} complete");
+            fs::write(&weights, []).unwrap();
+            assert!(!model_files_complete(root, definition), "{id} empty");
+        }
     }
 
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]

@@ -45,6 +45,8 @@ enum Case {
     Interrupted,
     ActiveError,
     Replaced,
+    DiskFullAtOpen,
+    IncompleteInQueue,
 }
 
 fn isolated(name: &str, case: Case) {
@@ -75,6 +77,177 @@ fn isolated(name: &str, case: Case) {
         .build()
         .unwrap()
         .block_on(run(case));
+}
+
+#[test]
+fn a_cut_short_take_settles_now_without_delivering_a_live_prefix_or_overtaking_text() {
+    isolated(
+        "a_cut_short_take_settles_now_without_delivering_a_live_prefix_or_overtaking_text",
+        Case::IncompleteInQueue,
+    );
+}
+
+async fn incomplete_in_queue(app: &tauri::App<MockRuntime>, root: &std::path::Path) {
+    use crate::recording::{kept, queue, storage::CaptureFiles};
+    let app = app.handle();
+    let state = app.state::<AppState>();
+    let stop = || {
+        let generation = begin_recording_generation();
+        state.begin_take_cancellation(generation);
+        state.current_recording_path.begin(generation);
+        queue::claim(
+            &state,
+            generation,
+            state.cancellation_for(generation),
+            StartSource::Hotkey,
+        );
+        (generation, queue::stopped(app, generation).unwrap())
+    };
+    let settings = app.store("settings").unwrap();
+    settings.set("save_recordings", false);
+    settings.set("save_failed_recordings", false);
+    let (a, older) = stop();
+    let (b, middle) = stop();
+    let files = CaptureFiles::create(root).unwrap();
+    let path = files.audio_path();
+    assert!(state.current_recording_path.replace(b, path.clone()));
+    let writer = CaptureFiles::attach_writer(&path).unwrap();
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 16_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut wav = hound::WavWriter::create(&path, spec).unwrap();
+    wav.write_sample(9_i16).unwrap();
+    wav.finalize().unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let provider = crate::cloud_stt::CloudProvider::Soniox;
+    CLOUD_WS_FINAL.lock().unwrap().insert(b, (provider, rx));
+    tx.send(Ok("prefix".into())).unwrap();
+    let error = "Writer thread failed to finalize within timeout";
+    let stopped = kept::judge_stopped_capture(
+        Some(&path),
+        crate::audio::recorder::stop_error_is_incomplete(error),
+        false,
+        true,
+        true,
+        false,
+    );
+    crate::commands::pill_feedback::with_queue_for_test(|q| q.clear());
+    assert!(kept::stop_before_delivery(app, b, Some(middle), &stopped).is_err());
+    assert!(
+        take_cloud_ws_final(b, crate::cloud_stt::CloudProvider::Soniox)
+            .await
+            .is_none()
+    );
+    assert!(queue::is_alive(a) && !queue::is_alive(b));
+    assert!(state.current_recording_path.get(b).is_none());
+    let notices = crate::commands::pill_feedback::with_queue_for_test(std::mem::take);
+    let cards: Vec<_> = notices
+        .iter()
+        .filter(|(key, _)| *key == "dictation-recovery")
+        .collect();
+    assert_eq!(cards.len(), 1);
+    let card = &cards[0].1;
+    assert_eq!(card["kind"], "incomplete");
+    assert_eq!(card["retry_ready"], false);
+    assert_eq!(card["expires_in_ms"], 600_000);
+    assert!(!root.join("failed-recordings").exists());
+    let id = card["id"].as_str().unwrap().to_string();
+    assert!(kept::retry_kept_dictation(app.clone(), id, None)
+        .await
+        .is_err());
+    assert_eq!(current_recording_generation(), b);
+    kept::cancel_generation(app, b);
+    drop(writer);
+    assert!(!kept::has_generation(b));
+    let (c, last) = stop();
+    let handle = app.clone();
+    let landing =
+        tokio::spawn(async move { queue::wait_to_land(&handle, c, queue::Landing::Text).await });
+    tokio::task::yield_now().await;
+    assert!(!landing.is_finished());
+    assert!(queue::wait_to_land(app, a, queue::Landing::Text).await);
+    drop(older);
+    assert!(tokio::time::timeout(Duration::from_secs(2), landing)
+        .await
+        .unwrap()
+        .unwrap());
+    drop(last);
+    assert!(!queue::has_unfinished(&state));
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(!kept::has_generation(b));
+    assert!(!root.join("failed-recordings").exists());
+}
+
+#[test]
+fn disk_full_at_wav_open_refuses_without_starting_or_keeping_a_take() {
+    isolated(
+        "disk_full_at_wav_open_refuses_without_starting_or_keeping_a_take",
+        Case::DiskFullAtOpen,
+    );
+}
+
+async fn disk_full_at_open(app: &tauri::App<MockRuntime>, root: &std::path::Path) {
+    use crate::recording::storage::{start_refusal, CaptureFiles, START_FREE_BYTES};
+    let state = app.state::<AppState>();
+    let publish = || {
+        state
+            .pending_start
+            .claim(
+                &state,
+                StartSource::Hotkey,
+                secure_input::StartPermit::capture(app.handle()),
+            )
+            .unwrap()
+            .publish(app.handle())
+            .unwrap()
+            .unwrap()
+    };
+    assert!(start_refusal(Some(START_FREE_BYTES)).is_none());
+    let (generation, interrupt) = publish();
+    let files = CaptureFiles::create(root).unwrap();
+    assert!(state
+        .current_recording_path
+        .replace(generation, files.audio_path()));
+    let recorder = app.state::<RecorderState>();
+    let rx = recorder
+        .0
+        .lock()
+        .unwrap()
+        .inject_wav_open_failure(std::io::Error::from_raw_os_error(if cfg!(windows) {
+            112
+        } else {
+            28
+        }));
+    let readiness = crate::audio::recorder::wait_for_readiness(rx, &interrupt).await;
+    let StartReadinessDecision::Failed(error) = decide_start_readiness(readiness, false) else {
+        panic!("WAV open failure must not admit recording");
+    };
+    assert!(crate::audio::recorder::stop_error_is_disk_full(&error));
+    crate::commands::pill_feedback::with_queue_for_test(|queued| queued.clear());
+    let result = start_cleanup::fail_start(app.handle(), Some(&files), generation, error, true);
+    assert_eq!(
+        result.unwrap_err().reason(),
+        "Not enough disk space to record"
+    );
+    assert_eq!(state.get_current_state(), RecordingState::Idle);
+    assert!(!recorder.0.lock().unwrap().is_recording());
+    assert!(state.current_recording_path.get(generation).is_none());
+    assert!(!files.writer_pending());
+    assert!(!files.audio_path().exists());
+    assert!(!crate::recording::kept::has_generation(generation));
+    let notices = crate::commands::pill_feedback::with_queue_for_test(std::mem::take);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].0, "dictation-blocked");
+    assert_eq!(notices[0].1["kind"], "disk_full");
+    drop(files);
+    let (next, interrupt) = publish();
+    assert_ne!(next, generation);
+    assert!(!interrupt.is_interrupted());
+    assert_eq!(state.get_current_state(), RecordingState::Starting);
+    start_cleanup::abort_start(app.handle(), None, next).unwrap();
 }
 
 #[test]
@@ -140,6 +313,12 @@ async fn run(case: Case) {
             verification_state: None,
             verification_expires_at: None,
         }));
+    if matches!(case, Case::DiskFullAtOpen) {
+        return disk_full_at_open(&app, root.path()).await;
+    }
+    if matches!(case, Case::IncompleteInQueue) {
+        return incomplete_in_queue(&app, root.path()).await;
+    }
     // A real filesystem error, without filling the disk or changing permissions:
     // captures cannot be a directory because a regular file occupies its name.
     std::fs::write(root.path().join("captures"), b"not a directory").unwrap();
@@ -156,6 +335,7 @@ async fn run(case: Case) {
         shown_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         state.esc_pressed_once.store(true, AtomicOrdering::SeqCst);
         match case {
+            Case::DiskFullAtOpen | Case::IncompleteInQueue => unreachable!(),
             Case::ActiveError => {}
             Case::Interrupted => {
                 let (sender, receiver) = std::sync::mpsc::channel();
@@ -233,6 +413,7 @@ async fn run(case: Case) {
     assert!(state.pending_stop_requested.lock().unwrap().is_none());
     assert!(state.pending_stop_requested.lock().unwrap().is_none());
     match case {
+        Case::DiskFullAtOpen | Case::IncompleteInQueue => unreachable!(),
         Case::Interrupted => {
             assert_eq!(result, Ok(false));
             assert_eq!(state.get_current_state(), RecordingState::Idle);

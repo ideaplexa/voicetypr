@@ -76,7 +76,7 @@ impl Matcher {
             None => TapKey::Key(ev.key),
         };
 
-        if ev.down {
+        let fresh_down = if ev.down {
             let already = match modifier {
                 Some(ms) => self.mods_down.contains(&ms),
                 None => self.keys_down.contains(&ev.key),
@@ -97,6 +97,7 @@ impl Matcher {
                 self.handle_isolated_down(gesture, now);
                 self.handle_combo_exact_down(ev, emit);
             }
+            (!repeat).then_some(ev.key)
         } else {
             match modifier {
                 Some(ms) => {
@@ -110,9 +111,27 @@ impl Matcher {
                 entry.1 = true; // saw_up
             }
             self.handle_isolated_up(gesture, now, emit);
-        }
+            None
+        };
 
-        self.recompute_levels(emit);
+        self.recompute_levels(fresh_down, emit);
+        self.maintain_combo_exact(emit);
+    }
+
+    pub(crate) fn missed_up(&mut self, key: KeySpec, emit: &mut dyn FnMut(TriggerEvent)) {
+        let gesture = match modifier_of(key) {
+            Some(ms) => {
+                self.mods_down.remove(&ms);
+                TapKey::Mod(ms.0, ms.1)
+            }
+            None => {
+                self.keys_down.remove(&key);
+                TapKey::Key(key)
+            }
+        };
+        self.last_tap.remove(&gesture);
+        self.isolated.remove(&gesture);
+        self.recompute_levels(None, emit);
         self.maintain_combo_exact(emit);
     }
 
@@ -238,26 +257,35 @@ impl Matcher {
     }
 
     /// Re-evaluate all level triggers against current key/modifier state.
-    fn recompute_levels(&mut self, emit: &mut dyn FnMut(TriggerEvent)) {
+    fn recompute_levels(
+        &mut self,
+        fresh_down: Option<KeySpec>,
+        emit: &mut dyn FnMut(TriggerEvent),
+    ) {
         let modset = self.current_modset();
         let bindings = std::mem::take(&mut self.bindings);
         for (id, trig) in &bindings {
+            let was = self.active.get(id).copied().unwrap_or(false);
             let now_active = match trig {
-                Trigger::ModifierHold { modifier, side } => self
-                    .mods_down
-                    .iter()
-                    .any(|(m, s)| m == modifier && (*side == Side::Either || s == side)),
+                Trigger::ModifierHold { modifier, side } => self.mods_down.iter().any(|&(m, s)| {
+                    m == *modifier
+                        && (*side == Side::Either || s == *side)
+                        && (was || fresh_down.and_then(modifier_of) == Some((m, s)))
+                }),
                 Trigger::Chord { mods, key } => {
-                    self.keys_down.contains(key) && mods.is_subset_of(&modset)
+                    self.keys_down.contains(key)
+                        && mods.is_subset_of(&modset)
+                        && (was || *mods != ModSet::empty() || fresh_down == Some(*key))
                 }
                 Trigger::SingleKey { key } => {
-                    self.keys_down.contains(key) && self.mods_down.is_empty()
+                    self.keys_down.contains(key)
+                        && self.mods_down.is_empty()
+                        && (was || fresh_down == Some(*key))
                 }
                 Trigger::DoubleTap { .. } => continue, // edge trigger, handled elsewhere
                 Trigger::IsolatedTap { .. } => continue,
                 Trigger::ComboExact { .. } => continue, // edge-activated; see handle_combo_exact_down / maintain_combo_exact
             };
-            let was = self.active.get(id).copied().unwrap_or(false);
             if now_active && !was {
                 self.active.insert(id.clone(), true);
                 emit(TriggerEvent {
@@ -634,6 +662,116 @@ mod tests {
             ],
         );
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn a_missed_release_never_completes_a_tap_or_a_double_tap() {
+        let key = TapKey::Mod(Modifier::Control, Side::Left);
+        let within = Duration::from_secs(1);
+        let mut m = with_bindings(vec![
+            ("single".into(), Trigger::IsolatedTap { key, within }),
+            ("double".into(), Trigger::DoubleTap { key, within }),
+        ]);
+        let t = Instant::now();
+        let down = mdown(NamedKey::ControlLeft, Side::Left);
+        assert!(drive(&mut m, &[(down, t)]).is_empty());
+        m.missed_up(down.key, &mut |_| panic!("invented a tap"));
+        assert_eq!(
+            drive(
+                &mut m,
+                &[(down, t), (mup(NamedKey::ControlLeft, Side::Left), t)]
+            ),
+            vec![press("single"), release("single")]
+        );
+    }
+
+    #[test]
+    fn repeats_after_a_reset_are_not_a_new_recording_or_escape_press() {
+        for (key, trigger) in [
+            (
+                NamedKey::F8,
+                Trigger::SingleKey {
+                    key: KeySpec::Named(NamedKey::F8),
+                },
+            ),
+            (
+                NamedKey::Escape,
+                Trigger::Chord {
+                    mods: ModSet::empty(),
+                    key: KeySpec::Named(NamedKey::Escape),
+                },
+            ),
+        ] {
+            let mut m = with_bindings(vec![("action".into(), trigger)]);
+            let t = Instant::now();
+            assert_eq!(drive(&mut m, &[(kdown(key), t)]), vec![press("action")]);
+            m.reset(&mut |_| {});
+            let repeat = ev(key, None, true, true);
+            assert!(drive(&mut m, &[(repeat, t), (kup(key), t)]).is_empty());
+            assert_eq!(drive(&mut m, &[(kdown(key), t)]), vec![press("action")]);
+        }
+    }
+
+    #[test]
+    fn releasing_a_modifier_does_not_turn_one_combo_into_a_second_shortcut() {
+        let mut m = with_bindings(vec![(
+            "record".into(),
+            Trigger::SingleKey {
+                key: KeySpec::Named(NamedKey::F8),
+            },
+        )]);
+        let t = Instant::now();
+        let out = drive(
+            &mut m,
+            &[
+                (mdown(NamedKey::ShiftLeft, Side::Left), t),
+                (kdown(NamedKey::F8), t),
+                (mup(NamedKey::ShiftLeft, Side::Left), t),
+                (kdown(NamedKey::F8), t),
+                (kup(NamedKey::F8), t),
+            ],
+        );
+        assert!(out.is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn a_new_modifier_binding_does_not_inherit_an_earlier_press() {
+        let hold = |side| Trigger::ModifierHold {
+            modifier: Modifier::Alt,
+            side,
+        };
+        let mut m = with_bindings(vec![("old".into(), hold(Side::Right))]);
+        let t = Instant::now();
+        let down = mdown(NamedKey::AltRight, Side::Right);
+        let up = mup(NamedKey::AltRight, Side::Right);
+        assert_eq!(drive(&mut m, &[(down, t)]), vec![press("old")]);
+        m.set_bindings(vec![("new".into(), hold(Side::Either))], &mut |_| {});
+        assert!(drive(&mut m, &[(kdown(NamedKey::F9), t), (up, t)]).is_empty());
+        assert_eq!(
+            drive(&mut m, &[(down, t), (up, t)]),
+            vec![press("new"), release("new")]
+        );
+    }
+
+    #[test]
+    fn a_reassigned_key_cannot_fire_until_its_next_press() {
+        let key = KeySpec::Named(NamedKey::F8);
+        let mut m = with_bindings(vec![("old".into(), Trigger::SingleKey { key })]);
+        let t = Instant::now();
+        assert_eq!(
+            drive(&mut m, &[(kdown(NamedKey::F8), t)]),
+            vec![press("old")]
+        );
+        m.set_bindings(
+            vec![("new".into(), Trigger::SingleKey { key })],
+            &mut |_| {},
+        );
+        let out = drive(&mut m, &[(kdown(NamedKey::F9), t), (kup(NamedKey::F8), t)]);
+        assert!(out.is_empty(), "{out:?}");
+        assert_eq!(
+            drive(&mut m, &[(kdown(NamedKey::F8), t)]),
+            vec![press("new")]
+        );
     }
 
     #[test]

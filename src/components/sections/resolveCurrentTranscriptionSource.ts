@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getModelDisplayName } from "@/lib/model-display";
 import { isCloudEngine } from "@/lib/cloudProviders";
 import { createLogger } from "@/lib/logger";
+import { readFilePeer, type FilePeer } from "./useFilePeer";
 
 const log = createLogger("recordings");
 
@@ -20,20 +21,20 @@ export interface CurrentTranscriptionSource {
   modelName?: string;
   modelEngine?: string;
   serverId?: string;
+  peerBinding?: string;
 }
 
 export async function resolveCurrentTranscriptionSource(
+  clicked: FilePeer | null | undefined,
   currentModel?: string,
   currentModelEngine?: string,
 ): Promise<CurrentTranscriptionSource | null> {
-  const activeRemoteServerId = await invoke<string | null>("get_active_remote_server").catch(
-    (error) => {
-      log.error("Failed to resolve active remote Voicetypr:", error);
-      return null;
-    },
-  );
+  const peer = await readFilePeer();
+  if (clicked === undefined || peer === undefined || (peer && !peer.binding) ||
+      clicked?.id !== peer?.id || clicked?.binding !== peer?.binding) return null;
 
-  if (activeRemoteServerId) {
+  if (peer?.binding) {
+    const activeRemoteServerId = peer.id;
     let displayBase = "Remote Voicetypr";
     let remoteModel = "";
 
@@ -52,6 +53,7 @@ export async function resolveCurrentTranscriptionSource(
     return {
       type: "remote",
       serverId: activeRemoteServerId,
+      peerBinding: peer.binding,
       displayName: modelDisplayName ? `${displayBase} - ${modelDisplayName}` : displayBase,
       historyModelName: `Remote: ${displayBase}`,
     };

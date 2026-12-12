@@ -283,6 +283,8 @@ export function createFixtures(options: PreviewOptions) {
   const inUse = demoModels.find((model) => model.name === (frameDownloaded || switchedToTurbo ? turbo : board ? (oneLanguage ? v2 : v3) : options.model));
   const languageUnsupported = options.onboardingCase?.startsWith("language") && !switchedToTurbo;
   const hotkey = options.platform === "macos" ? "Alt+Space" : "Control+Space";
+  const defaultMic = options.platform === "macos" ? "MacBook Pro Microphone" : "Built-in Microphone";
+  const microphones = [defaultMic, "USB Microphone"];
   const settings: AppSettings = {
     hotkey,
     current_model: options.onboardingCase === "cloud" ? "soniox" : options.onboardingCase === "no-model" ? "" : (inUse?.name ?? "parakeet-tdt-0.6b-v3"),
@@ -294,8 +296,7 @@ export function createFixtures(options: PreviewOptions) {
     builtin_polish_enabled: options.polish !== "off",
     check_updates_automatically: false,
     recording_mode: options.onboarding || options.fresh ? "toggle" : "push_to_talk",
-    selected_microphone:
-      options.platform === "macos" ? "MacBook Pro Microphone" : "Built-in Microphone",
+    selected_microphone: defaultMic,
     auto_paste_transcription: true,
     keep_transcription_in_clipboard: false,
     play_sound_on_recording: true,
@@ -518,11 +519,15 @@ export function createFixtures(options: PreviewOptions) {
     get_enhancement_options: enhancement,
     get_openai_config: { baseUrl: "https://api.openai.com/v1" },
     list_provider_models: providerModels,
-    get_audio_devices: [
-      options.platform === "macos" ? "MacBook Pro Microphone" : "Built-in Microphone",
-      "USB Microphone",
-    ],
-    get_current_audio_device: options.platform === "macos" ? "MacBook Pro Microphone" : "Built-in Microphone",
+    get_audio_devices: microphones,
+    get_current_audio_device: defaultMic,
+    island_quick_options: {
+      mic: { current: defaultMic, options: [
+        { id: "microphone_default", label: `System default (${defaultMic})`, disabled: false, checked: false },
+        ...microphones.map((name) => ({ id: `microphone_${name}`, label: name, disabled: false, checked: name === defaultMic })),
+      ] },
+    },
+    set_audio_device: null,
     check_microphone_permission: true,
     check_accessibility_permission: !(options.onboarding === "permissions" || options.onboardingCase === "ax-skipped"),
     get_tray_status: { available: true, attempts: 0, lastError: null },
@@ -556,6 +561,8 @@ export function createFixtures(options: PreviewOptions) {
       : [],
     discover_remote_servers: [],
     get_active_remote_server: options.onboardingCase === "remote" ? "studio" : null,
+    get_file_peer: options.onboardingCase === "remote" ? { id: "studio", binding: "11".repeat(32) } : null,
+    source_choice_required: false,
     apply_dictation_place: { failed: null, peer: null, cloud: false, model: settings.current_model, engine: settings.current_model_engine },
     check_remote_server_status: { id: "studio", name: "Studio Mac mini", host: "192.168.1.20", port: 47842, status: "Online", model: "parakeet-tdt-0.6b-v3", created_at: 0 },
     get_sharing_status: sharing,

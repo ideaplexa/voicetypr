@@ -28,7 +28,7 @@ export type { RecordingStatePayload } from '@/types';
 export interface IslandActions {
   /** Backend toggle with the Pointer source: it cancels a pending start before choosing start or stop. */
   toggle(): Promise<unknown>;
-  stop(): Promise<unknown>;
+  stop(generation: number): Promise<unknown>;
   cancel(): Promise<unknown>;
   dismiss(): Promise<unknown>;
   openPrivacySettings?: () => Promise<unknown>;

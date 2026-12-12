@@ -14,7 +14,7 @@ import { useAccessibilityPermission } from "@/hooks/useAccessibilityPermission";
 import { useMicrophonePermission } from "@/hooks/useMicrophonePermission";
 import { getCloudProviderByModel, isCloudEngine } from "@/lib/cloudProviders";
 import { createLogger } from "@/lib/logger";
-import { isMacOS } from "@/lib/platform";
+import { isMacOS, isWindows } from "@/lib/platform";
 import { loadEffectivePrimaryShortcut, type EffectivePrimaryShortcut } from "@/lib/primary-shortcut";
 import { shortcutKeyCaps } from "@/lib/shortcut-key-caps";
 import { loneModifierShortcut } from "@/hooks/useRecordingShortcutVerdict";
@@ -66,13 +66,18 @@ export function useOnboardingDesktop({
   licenseStatus,
 }: OnboardingDesktopProps) {
   const needsTrial = licenseStatus?.status !== "licensed" && licenseStatus?.status !== "trial";
-  const { settings, updateSettings, inSaveQueue, adoptSaved } = useSettings();
+  const { settings, refreshSettings, updateSettings, inSaveQueue, adoptSaved } = useSettings();
   const preparation = useOfflinePreparation(modelManagement);
+  // Setup reopens where the user left it, by Finish later or by quitting.
+  const [currentStep, setCurrentStep] = useState<Step>(() => previewStep ?? savedResumeStep() ?? "promise");
+  const windowsMic = isWindows && currentStep === "permissions";
+  const [checkedWindowsMic, setCheckedWindowsMic] = useState(false);
   const {
     permissionStatus: microphonePermissionStatus,
+    isChecking: checkingMicrophone,
     checkPermission: checkMicPermission,
     requestPermission: requestMicPermission,
-  } = useMicrophonePermission({ checkOnMount: false });
+  } = useMicrophonePermission({ checkOnMount: false, verifyGrantEvents: windowsMic });
   const {
     hasPermission: hasAccessPermission,
     checkPermission: checkAccessPermission,
@@ -98,8 +103,6 @@ export function useOnboardingDesktop({
     isLoading,
   } = modelManagement;
 
-  // Setup reopens where the user left it, by Finish later or by quitting.
-  const [currentStep, setCurrentStep] = useState<Step>(() => previewStep ?? savedResumeStep() ?? "promise");
   const [stepError, setStepError] = useState<string | null>(null);
   const [isReportOpen, setIsReportOpen] = useState(false);
   const [canOpenAnyway, setCanOpenAnyway] = useState(false);
@@ -228,7 +231,8 @@ export function useOnboardingDesktop({
 
   const permissions = {
     microphone: {
-      status: microphonePermissionStatus,
+      status: windowsMic && (!checkedWindowsMic || checkingMicrophone)
+        ? "checking" : microphonePermissionStatus,
     } as PermissionState,
     accessibility: {
       status:
@@ -336,18 +340,20 @@ export function useOnboardingDesktop({
 
   useEffect(() => {
     if (currentStep !== "try" && currentStep !== "permissions" && currentStep !== "shortcut" && currentStep !== "done") return;
-    void checkPermissions();
-  }, [currentStep, checkPermissions]);
-
-  useEffect(() => {
-    if (currentStep !== "try" && currentStep !== "permissions") return;
-    const handleFocus = () => {
-      void checkPermissionsRef.current();
+    let cancelled = false;
+    const check = async () => {
+      await checkPermissionsRef.current();
+      if (windowsMic && !cancelled) setCheckedWindowsMic(true);
     };
-
-    window.addEventListener("focus", handleFocus);
-    return () => window.removeEventListener("focus", handleFocus);
-  }, [currentStep]);
+    void check();
+    if (currentStep !== "try" && currentStep !== "permissions") return;
+    window.addEventListener("focus", check);
+    return () => {
+      cancelled = true;
+      if (windowsMic) setCheckedWindowsMic(false);
+      window.removeEventListener("focus", check);
+    };
+  }, [currentStep, windowsMic]);
 
   useEffect(() => {
     if (sourceType !== "remote") return;
@@ -750,6 +756,14 @@ export function useOnboardingDesktop({
     await updateSettings({ transcription_acceleration: checked ? "auto" : "cpu" });
   };
 
+  const saveCompletion = async () => {
+    if (!settings) {
+      void refreshSettings();
+      throw new Error("Settings unavailable");
+    }
+    await updateSettings({ onboarding_completed: true }, { publishAfterSave: true });
+  };
+
   const completeOnboarding = async (open?: ScreenId) => {
     setIsSavingCompletion(true);
     onCompletionStart?.(open);
@@ -761,9 +775,7 @@ export function useOnboardingDesktop({
       // still pending. That dialog would then retain the old default-on state.
       if (consentRequired) await invoke("set_telemetry_consent", { enabled: telemetryOptIn });
       privacySaved = true;
-
-
-      await updateSettings({ onboarding_completed: true }, { publishAfterSave: true });
+      await saveCompletion();
       forgetResumeStep();
       onComplete(open);
 
@@ -1129,6 +1141,7 @@ export function useOnboardingDesktop({
     consentRequired,
     isSavingCompletion,
     onTelemetryChange: setTelemetryOptIn,
+    saveCompletion,
     completeOnboarding,
   };
 }

@@ -13,8 +13,6 @@ enum Slot {
     Waiting(u64),
     /// The mic freed; the start is on its way to register its request.
     Handing(u64),
-    /// A press cancelled the start while it was handing over.
-    Cancelled(u64),
 }
 
 /// The one start waiting for the mic, kept beside the start requests so the
@@ -38,18 +36,7 @@ impl DeferredStart {
     /// A toggle press while a start waits or hands over: that start is
     /// cancelled. True if one was.
     pub(crate) fn cancel(&self) -> bool {
-        let mut slot = self.slot();
-        match *slot {
-            Some(Slot::Waiting(_)) => {
-                *slot = None;
-                true
-            }
-            Some(Slot::Handing(id)) => {
-                *slot = Some(Slot::Cancelled(id));
-                true
-            }
-            _ => false,
-        }
+        self.slot().take().is_some()
     }
 
     /// The wait is over: true if this start may go on (no press cancelled it).
@@ -67,24 +54,20 @@ impl DeferredStart {
     /// press cancelled the start that is handing over, so it never registers.
     /// Only that start's own request settles its slot; any other start passes.
     pub(crate) fn hand_over(&self) -> bool {
-        let claimant = HANDING.try_with(|id| *id).ok();
+        let Ok(id) = HANDING.try_with(|id| *id) else {
+            return true;
+        };
         let mut slot = self.slot();
-        match *slot {
-            Some(Slot::Handing(id)) if claimant == Some(id) => {
-                *slot = None;
-                true
-            }
-            Some(Slot::Cancelled(id)) if claimant == Some(id) => {
-                *slot = None;
-                false
-            }
-            _ => true,
+        if *slot != Some(Slot::Handing(id)) {
+            return false;
         }
+        *slot = None;
+        true
     }
 
     fn forget(&self, id: u64) {
         let mut slot = self.slot();
-        if matches!(*slot, Some(Slot::Handing(held) | Slot::Cancelled(held)) if held == id) {
+        if *slot == Some(Slot::Handing(id)) {
             *slot = None;
         }
     }
@@ -157,6 +140,20 @@ pub(crate) fn as_deferred<T>(id: u64, register: impl FnOnce() -> T) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacing_a_cancelled_handover_does_not_restore_its_permission_to_start() {
+        let deferred = DeferredStart::default();
+        let old = deferred.defer();
+        assert!(deferred.claim(old));
+        assert!(deferred.cancel());
+        let next = deferred.defer();
+        assert!(!as_deferred(old, || deferred.hand_over()));
+        assert!(deferred.claim(next));
+        assert!(as_deferred(next, || deferred.hand_over()));
+        assert!(!as_deferred(old, || deferred.hand_over()));
+        assert!(deferred.hand_over());
+    }
 
     #[test]
     fn a_second_toggle_cancels_a_start_still_waiting_for_the_mic() {

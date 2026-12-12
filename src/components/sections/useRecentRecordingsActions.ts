@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { createLogger } from "@/lib/logger";
 import { buildMarkdownHistory, buildPlainHistory } from "./recentRecordingsHelpers";
 import { resolveCurrentTranscriptionSource } from "./resolveCurrentTranscriptionSource";
+import { useFilePeer } from "./useFilePeer";
 
 const log = createLogger("recordings");
 
@@ -20,6 +21,7 @@ export function useRecentRecordingsActions({
   const [reTranscribingIds, setReTranscribingIds] = useState<Set<string>>(new Set());
   const [reTranscribingModels, setReTranscribingModels] = useState<Map<string, string>>(new Map());
   const { settings } = useSettings();
+  const activePeer = useFilePeer();
 
   const handleShowInFolder = useCallback(async (item: TranscriptionHistory) => {
     if (!item.recording_file) return;
@@ -44,6 +46,7 @@ export function useRecentRecordingsActions({
     }
 
     const currentSource = await resolveCurrentTranscriptionSource(
+      activePeer,
       settings?.current_model,
       settings?.current_model_engine,
     );
@@ -87,12 +90,13 @@ export function useRecentRecordingsActions({
       let modelName: string;
 
       if (currentSource.type === "remote") {
-        if (!currentSource.serverId) {
+        if (!currentSource.serverId || !currentSource.peerBinding) {
           throw new Error("No active remote Voicetypr source selected");
         }
 
         result = await invoke<string>("transcribe_remote", {
           serverId: currentSource.serverId,
+          peerBinding: currentSource.peerBinding,
           audioPath: fullPath,
         });
         modelName = currentSource.historyModelName;

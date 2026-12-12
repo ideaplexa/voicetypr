@@ -39,6 +39,28 @@ fn recovery(generation: u64, id: &str, kind: &str) -> Value {
 }
 
 #[test]
+fn flush_preserves_a_confirmed_late_loss_but_not_an_old_recording_notice() {
+    let loss = (
+        "dictation-note",
+        json!({"generation":7,"kind":"write_failed","queued_take":true,"captured_ms":0}),
+    );
+    let stale = (
+        "dictation-note",
+        json!({"generation":7,"kind":"disk_full","captured_ms":14000}),
+    );
+    assert_eq!(
+        revalidate(
+            vec![loss.clone(), stale],
+            8,
+            RecordingState::Recording,
+            None,
+            &[]
+        ),
+        vec![loss]
+    );
+}
+
+#[test]
 fn flush_drops_mic_statuses_from_older_generations() {
     let queued = vec![
         note(7, "mic_silent"),

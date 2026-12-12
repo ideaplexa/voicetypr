@@ -288,7 +288,7 @@ fn lifecycle() -> std::sync::MutexGuard<'static, ()> {
 #[test]
 fn a_new_take_captures_only_after_a_return_gives_focus_back() {
     let _lifecycle = lifecycle();
-    let gate = Gate::close();
+    let gate = return_in_progress();
     let (waiting, entered) = std::sync::mpsc::channel();
     let capture = std::thread::spawn(|| {
         let mut waiting = Some(waiting);
@@ -307,10 +307,196 @@ fn a_new_take_captures_only_after_a_return_gives_focus_back() {
     assert_eq!(capture.join().unwrap(), Some(()));
 
     // A return that outlasts the wait leaves nothing captured, never its field.
-    let gate = Gate::close();
+    let gate = return_in_progress();
     let (field, window) = capture_within::<()>(Duration::ZERO, || panic!("read during a return"));
     assert!(field.is_none() && window.is_none());
     drop(gate);
+}
+
+#[test]
+fn cancelling_a_return_waiter_does_not_release_the_workers_cursor() {
+    let _lifecycle = lifecycle();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let gate = return_in_progress();
+            let (started, entered) = tokio::sync::oneshot::channel();
+            let (release, released) = std::sync::mpsc::channel();
+            let worker = tokio::task::spawn_blocking(move || {
+                started.send(()).unwrap();
+                released.recv_timeout(Duration::from_secs(10)).unwrap();
+                drop(gate);
+            });
+            entered.await.unwrap();
+            worker.abort();
+            drop(worker);
+            assert!(cursor_for_paste(false).await.is_none());
+            let next = cursor_for_paste(true);
+            tokio::pin!(next);
+            tokio::select! {
+                biased;
+                _ = &mut next => panic!("newest take ran during a return"),
+                _ = std::future::ready(()) => {}
+            }
+            release.send(()).unwrap();
+            let cursor = next.await.unwrap();
+            assert!(cursor_for_paste(false).await.is_none());
+            drop(cursor);
+            assert!(cursor_for_paste(false).await.is_some());
+        });
+}
+
+#[test]
+fn an_unconfirmed_give_back_needs_evidence_that_focus_left() {
+    let mut window = None;
+    let first = || Some(Focus::new(1, "1"));
+    let second = || Some(Focus::new(1, "2"));
+    assert!(!left_borrowed_field(None, &mut window, None));
+    assert!(!left_borrowed_field(None, &mut window, first()));
+    assert!(!left_borrowed_field(None, &mut window, first()));
+    assert!(!left_borrowed_field(
+        Some(ElementFocus::SameField),
+        &mut window,
+        second()
+    ));
+    assert!(left_borrowed_field(None, &mut window, second()));
+    // An element read without a validated front window fails closed.
+    assert!(!left_borrowed_field(
+        Some(ElementFocus::OtherFieldInSameWindow),
+        &mut window,
+        None
+    ));
+    assert!(!left_borrowed_field(
+        Some(ElementFocus::DifferentWindow),
+        &mut window,
+        None
+    ));
+    // A different-window element read (e.g. transient C -> B -> C) cannot clear
+    // UNCONFIRMED when the validated front window is still the borrowed window.
+    assert!(!left_borrowed_field(
+        Some(ElementFocus::DifferentWindow),
+        &mut window,
+        first()
+    ));
+    // Only a different element owned by the same window (or a different front
+    // window) proves departure.
+    assert!(left_borrowed_field(
+        Some(ElementFocus::DifferentWindow),
+        &mut window,
+        second()
+    ));
+    assert!(left_borrowed_field(
+        Some(ElementFocus::OtherFieldInSameWindow),
+        &mut window,
+        first()
+    ));
+}
+
+#[test]
+fn validation_at_b_cannot_clear_an_ambiguous_request_at_c_even_if_c_returns() {
+    let c = || Some(Focus::new(1, "C"));
+    let b = || Some(Focus::new(1, "B"));
+    let mut borrowed = c();
+    // Requested at C; validation runs at B; the caller sees C again.
+    assert!(validated_observation(false, c(), b, || (None, b())).is_none());
+    // Even matching bookends cannot justify a different window in the middle.
+    assert!(validated_observation(false, c(), c, || (None, b())).is_none());
+    // Unbound or mismatched middle window fails closed on both immediate and waiting paths.
+    assert!(validated_observation(false, c(), c, || (
+        Some(ElementFocus::OtherFieldInSameWindow),
+        None
+    ))
+    .is_none());
+    assert!(validated_observation(false, c(), c, || (
+        Some(ElementFocus::OtherFieldInSameWindow),
+        b()
+    ))
+    .is_none());
+    assert!(validated_observation(true, None, c, || (
+        Some(ElementFocus::OtherFieldInSameWindow),
+        None
+    ))
+    .is_none());
+    assert!(validated_observation(true, None, c, || (
+        Some(ElementFocus::OtherFieldInSameWindow),
+        b()
+    ))
+    .is_none());
+    // Waiting path also fails closed if the window shifts after observe or is unreadable.
+    let mut seq = [c(), b()].into_iter();
+    assert!(validated_observation(
+        true,
+        None,
+        || seq.next().flatten(),
+        || (Some(ElementFocus::OtherFieldInSameWindow), c())
+    )
+    .is_none());
+    assert!(validated_observation(
+        true,
+        None,
+        || None,
+        || (Some(ElementFocus::DifferentWindow), b())
+    )
+    .is_none());
+    // Even if a transient C -> B -> C switch happens entirely inside the C
+    // bookends, the element read during B belongs to B (DifferentWindow), so
+    // it cannot clear UNCONFIRMED when front is back at C.
+    for wait in [false, true] {
+        let req = (!wait).then(c).flatten();
+        let (focused, front) =
+            validated_observation(wait, req, c, || (Some(ElementFocus::DifferentWindow), c()))
+                .unwrap();
+        assert!(!left_borrowed_field(focused, &mut borrowed, front));
+    }
+    // Same-window departure (another field owned by C) with stable C bookends succeeds.
+    let (focused, front) = validated_observation(false, c(), c, || {
+        (Some(ElementFocus::OtherFieldInSameWindow), c())
+    })
+    .unwrap();
+    assert!(left_borrowed_field(focused, &mut borrowed, front));
+    // Waiting path at different window B succeeds.
+    let (focused, front) =
+        validated_observation(true, None, b, || (Some(ElementFocus::DifferentWindow), b()))
+            .unwrap();
+    assert!(left_borrowed_field(focused, &mut borrowed, front));
+    // Unreadable element at C still keeps borrowed C unconfirmed.
+    let (focused, front) = validated_observation(false, c(), c, || (None, c())).unwrap();
+    assert!(!left_borrowed_field(focused, &mut borrowed, front));
+    // A fresh explicit request at B can confirm departure.
+    let (focused, front) = validated_observation(false, b(), b, || (None, b())).unwrap();
+    assert!(left_borrowed_field(focused, &mut borrowed, front));
+}
+
+#[test]
+fn a_partial_raise_cannot_seed_a_later_takes_destination() {
+    let _lifecycle = lifecycle();
+    let window = || Some(Focus::new(1, "1"));
+    let mut gate = Gate::close(CURSOR.try_lock().unwrap());
+    *gate.cursor = Some(Borrowed {
+        field: None,
+        window: window(),
+    });
+    drop(gate);
+    assert!(!capture_allowed(|field| {
+        assert!(field.is_none());
+        (None, window())
+    }));
+    assert!(!capture_allowed(|_| (None, None)));
+    assert!(!capture_allowed(|_| (
+        Some(ElementFocus::OtherFieldInSameWindow),
+        None
+    )));
+    assert!(!capture_allowed(|_| (
+        Some(ElementFocus::DifferentWindow),
+        window()
+    )));
+    assert!(capture_allowed(|_| (None, Some(Focus::new(1, "2")))));
+    let _paste = CURSOR.try_lock().unwrap();
+    assert!(capture_allowed(|_| panic!(
+        "ordinary paste is not a return"
+    )));
 }
 
 /// P1 on the Windows laptop (9 Dec): focus went back while the posted paste

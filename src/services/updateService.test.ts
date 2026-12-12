@@ -40,6 +40,7 @@ import type { AppSettings } from "@/types";
 
 const JUST_UPDATED_KEY = "just_updated_version";
 const storage = new Map<string, string>();
+const restartAfterUpdate = vi.fn<() => Promise<void>>();
 
 const testSettings = (overrides: Partial<AppSettings> = {}): AppSettings => ({
   hotkey: "CmdOrCtrl+Shift+Space",
@@ -86,6 +87,7 @@ function mockDirectDistribution(update: AppUpdateInfo | null = null): void {
     if (command === "install_app_update") {
       return undefined;
     }
+    if (command === "restart_after_update") return restartAfterUpdate();
 
     return undefined;
   });
@@ -327,10 +329,11 @@ describe("UpdateService update checks", () => {
       channel: "beta",
     });
     vi.mocked(message).mockResolvedValue("Update");
-    vi.mocked(relaunch).mockRejectedValue(new Error("relaunch failed"));
+    restartAfterUpdate.mockRejectedValueOnce(new Error("relaunch failed"));
 
     await service.checkForUpdatesManually();
-    expect(relaunch).toHaveBeenCalledTimes(1);
+    expect(restartAfterUpdate).toHaveBeenCalledTimes(1);
+    expect(relaunch).not.toHaveBeenCalled();
 
     expect(invoke).toHaveBeenCalledWith("install_app_update", {
       expectedVersion: "2.0.0-beta.3",
@@ -536,15 +539,29 @@ describe("UpdateService update checks", () => {
       await service.promptInstall();
       expect(service.getStatus()).toMatchObject({ install: "restart_pending", restartVersion: beta.version, available: null });
       expect(relaunch).not.toHaveBeenCalled();
+      expect(invoke).not.toHaveBeenCalledWith("restart_after_update");
       // A later check must not bring the offer back.
       mockDirectDistribution(beta);
       await service.checkNow();
       expect(service.getStatus().available).toBeNull();
-      vi.mocked(invoke).mockImplementation(async (command) =>
-        command === "get_current_recording_state" ? { state: "idle" } : command === "get_distribution_info" ? direct : undefined,
-      );
       await service.restartNow();
-      expect(relaunch).toHaveBeenCalledTimes(1);
+      expect(restartAfterUpdate).toHaveBeenCalledTimes(1);
+      expect(relaunch).not.toHaveBeenCalled();
+    });
+
+    it("keeps the installed update on a failed state read and retries the guarded restart once", async () => {
+      mockDirectDistribution(beta);
+      await service.checkNow();
+      vi.mocked(message).mockResolvedValue("Update");
+      vi.mocked(invoke).mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("state unavailable"));
+      await service.promptInstall();
+      expect(invoke).toHaveBeenLastCalledWith("get_current_recording_state");
+      expect(relaunch).not.toHaveBeenCalled();
+      expect(restartAfterUpdate).not.toHaveBeenCalled();
+      expect(service.getStatus().install).toBe("restart_pending");
+      await Promise.all([service.restartNow(), service.restartNow()]);
+      expect(restartAfterUpdate).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "install_app_update")).toHaveLength(1);
     });
 
     it("a failed install returns to idle and keeps the offer", async () => {

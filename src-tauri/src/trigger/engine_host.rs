@@ -518,6 +518,7 @@ fn engine_callbacks(
     let status_handle = app.clone();
     let exit_handle = app.clone();
     let lost_handle = app.clone();
+    let missed_handle = app.clone();
     (
         move |ev| super::dispatch::on_engine_event(&handle, ev),
         keytrigger::EngineCallbacks {
@@ -529,6 +530,22 @@ fn engine_callbacks(
             }),
             on_source_exited: Box::new(move |epoch, exit| {
                 super::health::source_exited(&exit_handle, epoch, exit)
+            }),
+            on_key_up_lost: Box::new(move |id| {
+                let state = missed_handle.state::<AppState>();
+                if !crate::recording::hotkeys::first_try_owns_hold(
+                    &state,
+                    crate::recording::onboarding_try::step_in_front(&missed_handle),
+                ) {
+                    if let Some(take) =
+                        crate::recording::hotkeys::release_hold_binding_without_key_up(&state, id)
+                    {
+                        crate::recording::hotkeys::stop_take_without_post_roll(
+                            &missed_handle,
+                            take,
+                        );
+                    }
+                }
             }),
             on_key_ups_lost: Box::new(move || {
                 crate::recording::hotkeys::key_ups_lost(&lost_handle)

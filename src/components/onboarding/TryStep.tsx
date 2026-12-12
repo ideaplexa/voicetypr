@@ -3,7 +3,7 @@ import { PillPreview } from "@/components/discovery/PillPreview";
 import { FrameHeading, FrameKeys, PrimaryButton, QuietButton, SecondaryButton } from "@/components/onboarding/Frame";
 import { failureReason } from "@/components/onboarding/OfflinePreparationStatus";
 import type { PermissionStatus } from "@/components/onboarding/onboardingTypes";
-import { useFirstDictation, type FirstDictation } from "@/components/onboarding/useFirstDictation";
+import { useFirstDictation, type FirstDictation, type useTryAllowance } from "@/components/onboarding/useFirstDictation";
 import { isMacOS } from "@/lib/platform";
 import { MicOff, PencilLine } from "lucide-react";
 import { useState } from "react";
@@ -24,6 +24,7 @@ const mb = (bytes: number) => Math.round(bytes / (1024 * 1024));
 
 /** 08 Try it for real, and 08b Almost ready while the model downloads. */
 export function TryStep({
+  tries,
   caps,
   holdToTalk,
   engineReady,
@@ -35,6 +36,7 @@ export function TryStep({
   onSkip,
   paused = false,
 }: {
+  tries?: ReturnType<typeof useTryAllowance>;
   caps: string[];
   holdToTalk: boolean;
   engineReady: boolean;
@@ -52,7 +54,8 @@ export function TryStep({
 }) {
   const [waited, setWaited] = useState(!engineReady);
   if (!engineReady && !waited) setWaited(true);
-  const { listening, working, allowance, problem, dismissProblem, start, stop } = useFirstDictation(engineReady && !waited && !paused, holdToTalk, onResult);
+  const { listening, working, allowance, problem, dismissProblem, start, stop } =
+    useFirstDictation(engineReady && !waited && !paused, holdToTalk, onResult, tries);
   const micOff = microphone === "denied" || microphone === "restricted";
 
   if (waited) {
@@ -61,7 +64,7 @@ export function TryStep({
       <section className="flex w-[560px] flex-col items-center gap-[30px]">
         <FrameHeading
           title="Almost ready"
-          line={download?.error
+          line={engineReady ? null : download?.error
             ? `${download.model} has to finish downloading before you can try it.`
             : download?.verifying
             ? `Checking ${download.model}. This happens once, and you can try it the moment it’s done.`
@@ -103,10 +106,15 @@ export function TryStep({
     );
   }
 
-  if (allowance?.kind === "usedUp") {
+  if (allowance?.kind === "pending" && !listening) {
+    return <FrameHeading title="Try it for real" line={<span role="status">Checking…</span>} />;
+  }
+
+  if (allowance?.kind === "usedUp" && !listening && !working) {
+    const reason = problem?.replace(/\. [^.]*try again\.$/i, ".");
     return (
       <section className="flex w-[560px] flex-col items-center gap-[30px]">
-        <FrameHeading title="Your first tries are used up" line={`This ${isMacOS ? "Mac" : "PC"} has had its first tries.`} />
+        <FrameHeading title="Your first tries are used up" line={reason ?? `This ${isMacOS ? "Mac" : "PC"} has had its first tries.`} />
         <PrimaryButton onClick={onSkip}>Continue</PrimaryButton>
       </section>
     );
@@ -158,7 +166,7 @@ export function TryStep({
           </p>
         </div>
       </div>
-      {clickToTalk ? (
+      {clickToTalk && !working && !paused ? (
         holdToTalk ? (
           <QuietButton
             id="try-hold"

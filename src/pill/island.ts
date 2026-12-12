@@ -54,6 +54,11 @@ export class IslandMachine {
     this.generation = context.generation;
     // Late context hydrates chips/icons, but cannot interrupt words or reopen a stopped take.
     if (this.recording) {
+      if (this.activeTakeGeneration === undefined && this.session >= 0 && this.session < context.generation) {
+        this.clearStream();
+        this.sawLiveWords = false;
+        if (this.state === 'live') this.state = 'listening';
+      }
       this.consumedContext = context.generation;
       if (!this.pending && context.show_start_card && this.state === 'listening' && !this.sawLiveWords) this.state = 'start';
     }
@@ -64,8 +69,12 @@ export class IslandMachine {
     this.observedGeneration = generation; return true;
   }
   observeRecordingGeneration(generation: number) {
-    if (!this.observeGeneration(generation)) return false;
-    this.latestRecordingGeneration = generation; return true;
+    if (generation < this.session || !this.observeGeneration(generation)) return false;
+    this.latestRecordingGeneration = generation;
+    if (this.recording && this.activeTakeGeneration === undefined && (this.session === generation || this.generation === generation)) {
+      this.activeTakeGeneration = generation;
+    }
+    return true;
   }
   /** Show the island on keypress. The take is live only once `start` confirms it. */
   arm(now: number, generation?: number) {
@@ -117,12 +126,14 @@ export class IslandMachine {
   clearStream() { this.committed = this.tentative = ''; this.session = -1; this.revision = -1; }
   stream(event: TranscriptionStreamEvent) {
     if (!this.recording) return false;
+    if (this.activeTakeGeneration !== undefined && event.session_id !== this.activeTakeGeneration) return false;
+    if (event.session_id < Math.max(this.generation, this.latestRecordingGeneration)) return false;
     if (event.type === 'started') {
       if (event.session_id <= this.lastSession) return false;
       this.clearStream(); this.session = this.lastSession = event.session_id; this.revision = event.revision;
       return true;
     }
-    if (this.session < 0 && event.type === 'partial' && event.session_id > this.lastSession) {
+    if (this.session < 0 && event.session_id > this.lastSession && (event.type === 'partial' || event.session_id === this.activeTakeGeneration)) {
       this.session = this.lastSession = event.session_id;
     }
     if (event.session_id !== this.session || event.revision <= this.revision) return false;

@@ -3,10 +3,61 @@ use super::*;
 
 pub(super) async fn cancel<R: RecordingRuntime>(app: AppHandle<R>) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let (cancel_generation, pending_only, _) = state.pending_start.begin_cancel(&state);
-    if pending_only {
+    let (cancel_generation, skip_cleanup, _) = state.pending_start.begin_cancel(&state);
+    if skip_cleanup {
         return Ok(());
     }
+    finish_cancel(app, cancel_generation, None)
+        .await
+        .map(|_| ())
+}
+
+impl TakeId {
+    pub(crate) async fn cancel<R: RecordingRuntime>(self, app: AppHandle<R>) -> Result<(), String> {
+        let state = app.state::<AppState>();
+        let generation = self.generation();
+        let latched = state.pending_start.with_current(generation, || {
+            if matches!(
+                state.get_current_state(),
+                RecordingState::Idle | RecordingState::Error
+            ) && !crate::recording::queue::owns_alive(&state, generation)
+            {
+                return false;
+            }
+            if !crate::recording::queue::latch_cancel(&state, generation) {
+                return false;
+            }
+            state.cancel_capture(generation);
+            true
+        });
+        match latched {
+            Some(true) => finish_cancel(app, generation, None).await.map(|_| ()),
+            Some(false) => Ok(()),
+            None => {
+                crate::recording::queue::cancel(&app, generation);
+                Ok(())
+            }
+        }
+    }
+}
+
+pub(super) async fn discard_silence<R: RecordingRuntime>(
+    app: AppHandle<R>,
+    generation: u64,
+) -> Result<bool, String> {
+    let state = app.state::<AppState>();
+    let Some(guard) = silence::claim(&state, generation, true) else {
+        return Ok(false);
+    };
+    finish_cancel(app, generation, Some(guard)).await
+}
+
+async fn finish_cancel<R: RecordingRuntime>(
+    app: AppHandle<R>,
+    cancel_generation: u64,
+    silence_guard: Option<StopInFlightGuard>,
+) -> Result<bool, String> {
+    let state = app.state::<AppState>();
     let Some(phase) = state.pending_start.with_current(cancel_generation, || {
         super::super::ai_lifecycle::cancel_take(cancel_generation);
         crate::recording::kept::cancel_generation(&app, cancel_generation);
@@ -23,7 +74,8 @@ pub(super) async fn cancel<R: RecordingRuntime>(app: AppHandle<R>) -> Result<(),
         }
         phase
     }) else {
-        return Ok(());
+        crate::recording::queue::cancel(&app, cancel_generation);
+        return Ok(false);
     };
     #[cfg(not(target_os = "windows"))]
     let _ = phase;
@@ -84,14 +136,16 @@ pub(super) async fn cancel<R: RecordingRuntime>(app: AppHandle<R>) -> Result<(),
         update_recording_state(&app, RecordingState::Idle, None);
         // Local files drop here; replacement publication cannot consume them.
         drop(capture_files);
+        drop(silence_guard);
         (result, metrics)
     }) else {
-        return Ok(());
+        return Ok(false);
     };
     // Both operations derive LIVE state. The hide decision executes on the UI
     // thread, so it cannot hide a replacement's visible island after a hop.
     hide_unneeded_early_pill(&app);
     crate::trigger::engine_host::rebuild_engine_bindings_for_generation(&app, cancel_generation);
+    let stopped = metrics.is_some();
     if let (Some(metrics), Some(native)) = (metrics, R::native(&app)) {
         let mut completion =
             DictationCompletionGuard::new(native, requested, metrics, cancel_generation).await;
@@ -102,5 +156,9 @@ pub(super) async fn cancel<R: RecordingRuntime>(app: AppHandle<R>) -> Result<(),
         };
     }
     // Restoration precedes propagation, including stop timeout/error paths.
-    result
+    result.map(|_| stopped)
 }
+
+#[cfg(test)]
+#[path = "audio_cancel_tests.rs"]
+mod tests;

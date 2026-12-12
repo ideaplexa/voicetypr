@@ -23,6 +23,7 @@ pub struct Snapshot {
     pub blocked: Option<String>,
     pub kept: Option<(String, Option<String>)>,
     pub kept_busy: bool,
+    pub unsaved: Vec<(u64, bool)>,
     pub shortcut: String,
     pub polish: String,
     pub engines: Vec<(String, String, String, bool)>,
@@ -46,6 +47,26 @@ pub fn mic_in_use(s: &Snapshot) -> Option<String> {
         .or(s.default_mic.as_ref())
         .map(|name| crate::pill::context::mic_display_name(name))
 }
+const NAMED_DEFAULT_MIC: &str = "microphone:default";
+
+fn named_mic_id(name: &str) -> String {
+    match name {
+        "default" => NAMED_DEFAULT_MIC.into(),
+        _ => format!("microphone_{name}"),
+    }
+}
+
+pub(super) fn microphone_choice(id: &str) -> Option<Option<&str>> {
+    match id {
+        "microphone_default" => Some(None),
+        NAMED_DEFAULT_MIC => Some(Some("default")),
+        _ => id
+            .strip_prefix("microphone_")
+            .filter(|name| !name.is_empty())
+            .map(Some),
+    }
+}
+
 fn action(id: &str, label: impl Into<String>) -> Item {
     Item::Action {
         id: id.into(),
@@ -135,6 +156,22 @@ pub fn build(s: &Snapshot) -> Vec<Item> {
             wording("Discard Last Recording", "Discard last recording"),
         ));
     }
+    for &(generation, failed) in &s.unsaved {
+        let name = wording("Unsaved Dictation", "Unsaved dictation");
+        let copy = if failed {
+            wording("Copy Failed — Try Again", "Copy failed — try again")
+        } else {
+            "Copy".into()
+        };
+        items.push(submenu(
+            &format!("held_{generation}"),
+            format!("{name} #{generation}"),
+            vec![
+                action(&format!("held_copy_{generation}"), copy),
+                action(&format!("held_discard_{generation}"), "Discard"),
+            ],
+        ));
+    }
     items.push(Item::Separator);
     let mut styles = ["Off", "Clean", "Writing", "Notes", "Message", "Code"]
         .into_iter()
@@ -176,16 +213,14 @@ pub fn build(s: &Snapshot) -> Vec<Item> {
         },
         s.mic.is_none(),
     )];
-    mics.extend(s.devices.iter().map(|name| {
-        check(
-            &format!("microphone_{name}"),
-            name,
-            s.mic.as_ref() == Some(name),
-        )
-    }));
+    mics.extend(
+        s.devices
+            .iter()
+            .map(|name| check(&named_mic_id(name), name, s.mic.as_ref() == Some(name))),
+    );
     if let Some(away) = s.mic.as_ref().filter(|name| !s.devices.contains(name)) {
         mics.push(Item::Action {
-            id: format!("microphone_{away}"),
+            id: named_mic_id(away),
             label: format!("{away} (not connected)"),
             enabled: false,
             checked: Some(true),
@@ -366,6 +401,25 @@ mod tests {
             Item::Action { enabled: false, .. }
         ));
     }
+    #[test]
+    fn unsaved_dictation_actions_address_only_the_numbered_take() {
+        for windows in [false, true] {
+            let items = build(&Snapshot {
+                windows,
+                unsaved: vec![(42, false), (17, true)],
+                ..Default::default()
+            });
+            let ready = item(&items, "held_42");
+            assert!(label(ready).ends_with(" #42"));
+            assert_eq!(label(item(children(ready), "held_copy_42")), "Copy");
+            assert_eq!(label(item(children(ready), "held_discard_42")), "Discard");
+            let failed = children(item(&items, "held_17"));
+            let retry = label(item(failed, "held_copy_17"));
+            assert!(retry.to_lowercase().contains("try again"));
+            assert_eq!(label(item(failed, "held_discard_17")), "Discard");
+        }
+    }
+
     #[test]
     fn recording_has_stop_and_clock_without_fix() {
         let s = Snapshot {

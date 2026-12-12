@@ -492,7 +492,10 @@ impl RemoteServerManager {
             SharingStatus {
                 enabled: true,
                 port: Some(handle.port),
-                model_name: config.map(|c| c.model_name.clone()),
+                model_name: self
+                    .shared_state
+                    .as_ref()
+                    .map(SharedServerState::get_model_name),
                 server_name: config.map(|c| c.server_name.clone()),
                 active_connections,
                 password_configured: config.is_some_and(|c| c.password.is_some()),
@@ -534,6 +537,29 @@ mod tests {
         assert!(status.model_name.is_none());
         assert!(status.server_name.is_none());
         assert_eq!(status.active_connections, 0);
+    }
+
+    #[test]
+    fn sharing_status_follows_the_running_servers_model_without_a_manager_write() {
+        let mut manager = RemoteServerManager::new();
+        let shared = SharedServerState::new("first".into(), PathBuf::new(), "whisper".into());
+        manager.shared_state = Some(shared.clone());
+        manager.handle = Some(ServerHandle {
+            port: 1,
+            shutdown_txs: vec![],
+            task_handles: vec![],
+            binding_results: vec![],
+            discovery_handle: None,
+        });
+        manager.config = Some(TranscriptionServerConfig {
+            server_name: "fixture".into(),
+            password: None,
+            model_path: PathBuf::new(),
+            model_name: "first".into(),
+        });
+
+        shared.update_model("second".into(), PathBuf::new(), "whisper".into());
+        assert_eq!(manager.get_status().model_name.as_deref(), Some("second"));
     }
 
     #[tokio::test]

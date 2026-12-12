@@ -156,6 +156,31 @@ describe("Transcription source cards", () => {
     });
   });
 
+  it("requires a saved choice before restoring the same provider after a network settings error", async () => {
+    const user = userEvent.setup();
+    let required = true;
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "source_choice_required") return required;
+      if (command === "list_remote_servers" || command === "discover_remote_servers") return [];
+      return null;
+    });
+    const onSelect = vi.fn().mockRejectedValueOnce("Not saved").mockImplementation(async () => {
+      required = false;
+    });
+    renderModels({ onSelect });
+    await screen.findByText(/Choose a model for this session/);
+    const radio = screen.getByRole("radio", { name: "Use OpenAI" });
+    expect(screen.queryByText(/In use/)).not.toBeInTheDocument();
+    expect(radio).toHaveAttribute("aria-checked", "false");
+    await user.click(radio);
+    await screen.findByText("Not saved");
+    expect(radio).toHaveAttribute("aria-checked", "false");
+    await user.click(radio);
+    await screen.findByText("In use: GPT Transcribe · Cloud");
+    expect(onSelect).toHaveBeenLastCalledWith("openai");
+    expect(radio).toHaveAttribute("aria-checked", "true");
+  });
+
   it("starts on the active Cloud family and switches visible lists without selecting an engine", async () => {
     const user = userEvent.setup();
     const props = renderModels();

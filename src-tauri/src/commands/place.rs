@@ -11,7 +11,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::async_runtime::Mutex as AsyncMutex;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_store::StoreExt;
 
 use crate::remote::settings::RemoteSettings;
@@ -85,6 +85,22 @@ async fn run<B: PlaceBackend>(place: Place, backend: &B) -> Result<(), PlaceStep
 
 struct Native<'a>(&'a AppHandle);
 
+fn commit_this_computer<R: tauri::Runtime>(
+    store: &tauri_plugin_store::Store<R>,
+    remote: &mut RemoteSettings,
+) -> Result<(), String> {
+    crate::trigger::policy::with_recording_keys_lock(|| {
+        store
+            .save_changes(vec![
+                ("current_model", Some(json!(""))),
+                ("current_model_engine", Some(json!("whisper"))),
+            ])
+            .map_err(|e| e.to_string())?;
+        remote.direct_provider = None;
+        Ok(())
+    })
+}
+
 impl PlaceBackend for Native<'_> {
     async fn cloud_engine(&self) -> bool {
         self.0
@@ -96,16 +112,15 @@ impl PlaceBackend for Native<'_> {
     }
 
     async fn stop_cloud(&self) -> Result<(), String> {
-        crate::commands::settings::persist_settings_and_invalidate(
-            self.0,
-            |store| {
-                store.set("current_model", json!(""));
-                store.set("current_model_engine", json!("whisper"));
-                Ok(())
-            },
-            |error| error,
-        )
-        .await
+        let store = self.0.store("settings").map_err(|e| e.to_string())?;
+        let remote = self.0.state::<AsyncMutex<RemoteSettings>>();
+        let mut remote = remote.lock().await;
+        commit_this_computer(&store, &mut remote)?;
+        drop(remote);
+        crate::commands::audio::invalidate_recording_config_cache(self.0).await;
+        crate::menu::runtime::refresh(self.0);
+        let _ = self.0.emit("settings-changed", ());
+        Ok(())
     }
 
     async fn peer(&self) -> Option<String> {
@@ -155,6 +170,10 @@ pub async fn apply_dictation_place(app: AppHandle, place: Place) -> PlaceAnswer 
         engine: saved("current_model_engine", "whisper"),
     }
 }
+
+#[cfg(test)]
+#[path = "place_writer_tests.rs"]
+mod writer_tests;
 
 #[cfg(test)]
 mod tests {

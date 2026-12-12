@@ -107,6 +107,51 @@ fn a_take_the_hold_did_not_start_is_never_stopped() {
 }
 
 #[test]
+fn a_real_release_only_stops_the_take_published_by_its_hold() {
+    let _lifecycle = crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let current = crate::commands::audio::begin_recording_generation();
+    for owned in [None, Some(current.wrapping_sub(1)), Some(current)] {
+        let state = take(current, false);
+        *state.hold_take.lock().unwrap() = owned;
+        assert_eq!(
+            released_hold_take(&state),
+            (owned == Some(current)).then_some((current, RecordingState::Recording))
+        );
+        assert!(!state.ptt_key_held.load(Ordering::SeqCst));
+        assert_eq!(released_hold_take(&state), None);
+        assert_eq!(post_roll_of(&state, current), STOP_POST_ROLL);
+    }
+}
+
+#[test]
+fn a_real_release_before_publication_cannot_borrow_the_next_press() {
+    use crate::recording::{secure_input::StartPermit, start_source::StartSource};
+    let state = AppState::new();
+    install(&state, HOLD);
+    let (_, a) = hold_transition(&state, HOLD, KeyPhase::Pressed);
+    assert!(hold_press_admitted(&state, Some(a)));
+    let old = StartPermit::capture_state(&state).for_hold(Some(a));
+    assert_eq!(
+        hold_transition(&state, HOLD, KeyPhase::Released).0,
+        CustomHoldTransition::Stop
+    );
+    assert_eq!(released_hold_take(&state), None);
+    let (_, b) = hold_transition(&state, HOLD, KeyPhase::Pressed);
+    assert!(hold_press_admitted(&state, Some(b)));
+    assert!(state
+        .pending_start
+        .claim(&state, StartSource::HoldHotkey, old)
+        .is_none());
+    let fresh = StartPermit::capture_state(&state).for_hold(Some(b));
+    assert!(state
+        .pending_start
+        .claim(&state, StartSource::HoldHotkey, fresh)
+        .is_some());
+}
+
+#[test]
 fn a_hold_already_released_by_the_user_is_left_alone() {
     let state = take(7, true);
     state.ptt_key_held.store(false, Ordering::SeqCst);
@@ -331,4 +376,92 @@ fn a_second_press_inside_the_toggle_window_is_dropped_with_the_first_try_in_fron
         ptt_route(&state, true, KeyPhase::Pressed),
         PttRoute::Dropped
     );
+}
+
+#[test]
+fn custom_cancel_retires_the_wait_or_validation_before_dispatch() {
+    use crate::recording::{secure_input::StartPermit, start_source::StartSource};
+    let state = AppState::new();
+    let pending = &state.pending_start;
+    let waiting = pending.deferred().defer();
+    assert_eq!(shortcut_cancel_target(&state), None);
+    assert!(!pending.deferred().claim(waiting));
+
+    let validating = pending
+        .claim(
+            &state,
+            StartSource::Hotkey,
+            StartPermit::capture_state(&state),
+        )
+        .unwrap();
+    assert_eq!(shortcut_cancel_target(&state), None);
+    let next = pending
+        .claim(
+            &state,
+            StartSource::Pointer,
+            StartPermit::capture_state(&state),
+        )
+        .unwrap();
+    drop(validating);
+    assert!(pending.cancel());
+    drop(next);
+}
+
+#[test]
+fn cancelling_a_queued_hold_prevents_it_from_claiming_after_cancel() {
+    use crate::recording::{secure_input::StartPermit, start_source::StartSource};
+    let state = AppState::new();
+    install(&state, HOLD);
+    let (_, epoch) = hold_transition(&state, HOLD, KeyPhase::Pressed);
+    assert!(hold_press_admitted(&state, Some(epoch)));
+    let permit = StartPermit::capture_state(&state).for_hold(Some(epoch));
+    assert_eq!(shortcut_cancel_target(&state), None);
+    assert!(!state.ptt_key_held.load(Ordering::SeqCst));
+    assert!(state
+        .pending_start
+        .claim(&state, StartSource::HoldHotkey, permit)
+        .is_none());
+}
+
+#[test]
+fn a_hold_that_lost_to_a_validating_toggle_does_not_swallow_cancel() {
+    use crate::recording::{secure_input::StartPermit, start_source::StartSource};
+    let state = AppState::new();
+    let permit = StartPermit::capture_state(&state);
+    let _toggle = state
+        .pending_start
+        .claim(&state, StartSource::Hotkey, permit)
+        .unwrap();
+    assert!(hold_press_admitted(&state, None));
+    assert!(state
+        .pending_start
+        .claim(&state, StartSource::HoldHotkey, permit)
+        .is_none());
+    assert_eq!(shortcut_cancel_target(&state), None);
+    assert!(!state.pending_start.cancel());
+}
+
+#[test]
+fn a_cancel_of_a_finishing_take_spares_a_validating_hold() {
+    use crate::recording::{secure_input::StartPermit, start_source::StartSource};
+    let state = AppState::new();
+    for phase in [
+        RecordingState::Starting,
+        RecordingState::Recording,
+        RecordingState::Stopping,
+        RecordingState::Transcribing,
+    ] {
+        state.transition_recording_state(phase).unwrap();
+    }
+    install(&state, HOLD);
+    let (_, epoch) = hold_transition(&state, HOLD, KeyPhase::Pressed);
+    assert!(hold_press_admitted(&state, Some(epoch)));
+    let permit = StartPermit::capture_state(&state).for_hold(Some(epoch));
+    let _request = state
+        .pending_start
+        .claim(&state, StartSource::HoldHotkey, permit)
+        .unwrap();
+    assert!(shortcut_cancel_target(&state).is_some());
+    assert!(permit.is_current_state(&state));
+    assert!(state.pending_start.cancel());
 }
