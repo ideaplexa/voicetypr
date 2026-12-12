@@ -6,9 +6,8 @@ use std::sync::Arc;
 mod sha256;
 use sha256::digest;
 
-const SOURCE_REVISION: &str = "541d1f99c6b0c3cd0b11a95167540bb8edefd82b";
-const SOURCE_SHA256: &str = "3cbdc85877e668ca7b82d0d56770eb1fac76691f55d6b97545e8d61ca588d10d";
-const NEMO_REVISION: &str = "2381f42f6979449b5b99538f8f80135831009b51";
+#[path = "weights/models.rs"]
+pub mod models;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Header,
@@ -173,8 +172,11 @@ fn validate_source_metadata(result: &Metadata) -> Result<(), Error> {
             return Err(Error::Metadata);
         }
     }
-    let expected_source = format!("NVIDIA parakeet-tdt-0.6b-v3\nrevision={SOURCE_REVISION}\nsha256={SOURCE_SHA256}\nbytes=2509332480\nlicense=CC-BY-4.0\narchive_nemo=2.3.0rc5\noracle_nemo=2.4.0\noracle_revision={NEMO_REVISION}\n");
-    if result.get("source.txt").map(Vec::as_slice) != Some(expected_source.as_bytes()) {
+    let source = result.get("source.txt").ok_or(Error::Metadata)?;
+    if !models::MODELS
+        .iter()
+        .any(|model| model.source_txt.as_bytes() == source.as_slice())
+    {
         return Err(Error::Metadata);
     }
     if !result.contains_key("precision.txt") {
