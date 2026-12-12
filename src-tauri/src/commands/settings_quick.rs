@@ -1,38 +1,6 @@
-use super::{
-    normalize_spoken_languages, validate_language, Settings, SETTINGS_NOT_SAVED, SETTINGS_SAVE_LOCK,
-};
+use super::settings_patch::{apply_settings_patch, SettingsPatch};
 use crate::commands::recording_runtime::RecordingRuntime;
-use serde_json::json;
-use tauri::{AppHandle, Emitter};
-use tauri_plugin_store::{Store, StoreExt};
-
-pub(super) fn spoken_languages<R: tauri::Runtime>(store: &Store<R>, language: &str) -> Vec<String> {
-    store
-        .get("spoken_languages")
-        .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
-        .filter(|spoken| !spoken.is_empty())
-        .map(|spoken| normalize_spoken_languages(spoken, language))
-        .unwrap_or_default()
-}
-
-pub(super) fn preserve_unchanged<R: tauri::Runtime>(
-    store: &Store<R>,
-    settings: &mut Settings,
-    keys: &[String],
-    previous: &str,
-) {
-    if !keys.iter().any(|key| key == "selected_microphone") {
-        settings.selected_microphone = store
-            .get("selected_microphone")
-            .and_then(|v| v.as_str().map(str::to_owned));
-    }
-    if !keys.iter().any(|key| key == "speech_language") {
-        settings.speech_language = previous.to_owned();
-    }
-    if !keys.iter().any(|key| key == "spoken_languages") {
-        settings.spoken_languages = spoken_languages(store, previous);
-    }
-}
+use tauri::AppHandle;
 
 pub(crate) enum QuickSetting {
     Microphone(Option<String>),
@@ -43,43 +11,16 @@ pub(crate) async fn save_quick_setting<R: RecordingRuntime>(
     app: &AppHandle<R>,
     change: QuickSetting,
 ) -> Result<(), String> {
-    let _guard = SETTINGS_SAVE_LOCK.lock().await;
-    let store = app.store("settings").map_err(|_| SETTINGS_NOT_SAVED)?;
-    let mut language_changed = false;
-    let changes = match change {
-        QuickSetting::Microphone(device) => vec![("selected_microphone", Some(json!(device)))],
-        QuickSetting::Language(language) => {
-            let language = validate_language(Some(&language));
-            let previous = store
-                .get("speech_language")
-                .or_else(|| store.get("language"));
-            let previous = previous.as_ref().and_then(|v| v.as_str()).unwrap_or("en");
-            language_changed = previous != language;
-            let mut changes = vec![
-                ("speech_language", Some(json!(language))),
-                ("language", Some(json!(language))),
-            ];
-            let spoken = spoken_languages(&store, previous);
-            if !spoken.is_empty() {
-                changes.push((
-                    "spoken_languages",
-                    Some(json!(normalize_spoken_languages(spoken, language))),
-                ));
-            }
-            changes
-        }
+    let patch = match change {
+        QuickSetting::Microphone(device) => SettingsPatch::microphone(device),
+        QuickSetting::Language(language) => SettingsPatch::language(&language),
     };
-    crate::trigger::policy::with_recording_keys_lock(|| store.save_changes(changes))
-        .map_err(|_| SETTINGS_NOT_SAVED)?;
-    crate::commands::audio::invalidate_recording_config_cache(app).await;
-    if let Some(app) = R::native(app) {
-        if language_changed {
+    apply_settings_patch(app, patch, |app, before, after| {
+        if before.speech_language != after.speech_language {
             crate::commands::engine_switch::remember(app, None);
         }
-        crate::menu::runtime::refresh(app);
-    }
-    let _ = app.emit("settings-changed", ());
-    Ok(())
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -90,8 +31,11 @@ mod tests {
         get_recording_config,
         route::{current_cloud, TakeRoute},
     };
+    use crate::commands::settings::{Settings, SETTINGS_NOT_SAVED, SETTINGS_SAVE_LOCK};
     use crate::remote::settings::RemoteSettings;
+    use serde_json::json;
     use tauri::{async_runtime::Mutex, test::MockRuntime, Manager};
+    use tauri_plugin_store::StoreExt;
 
     fn profile(dir: &tempfile::TempDir) -> tauri::App<MockRuntime> {
         let mut context = tauri::test::mock_context(tauri::test::noop_assets());
@@ -146,6 +90,7 @@ mod tests {
             store.set("spoken_languages", json!(["hi", "en"]));
             store.set("selected_microphone", "other");
             store.set("theme", "dark");
+            store.set("writing_settings", json!({ "tone": "careful" }));
             drop(saving);
             mic.await.unwrap();
             assert_eq!(store.get("speech_language"), Some(json!("hi")));
@@ -158,6 +103,10 @@ mod tests {
                 Some(json!(["de", "hi", "en"]))
             );
             assert_eq!(store.get("theme"), Some(json!("dark")));
+            assert_eq!(
+                store.get("writing_settings"),
+                Some(json!({ "tone": "careful" }))
+            );
             let config = get_recording_config(app).await.unwrap();
             assert_eq!(
                 (
@@ -176,18 +125,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_delayed_provider_save_preserves_later_mic_and_language_edits() {
+    async fn a_delayed_provider_patch_preserves_later_mic_and_language_edits() {
         let dir = tempfile::tempdir().unwrap();
         let app = profile(&dir);
         let app = app.handle();
         let store = app.store("settings").unwrap();
-        let mut delayed = Settings {
-            current_model_engine: "deepgram".into(),
-            current_model: "deepgram".into(),
-            selected_microphone: Some("old".into()),
-            spoken_languages: vec!["en".into()],
-            ..Settings::default()
-        };
         store.set("spoken_languages", json!(["en"]));
         save_quick_setting(app, QuickSetting::Microphone(None))
             .await
@@ -197,16 +139,39 @@ mod tests {
                 .await
                 .unwrap();
         }
-        preserve_unchanged(
-            &store,
-            &mut delayed,
-            &["current_model".into(), "current_model_engine".into()],
-            "de",
-        );
-        assert_eq!(delayed.current_model_engine, "deepgram");
-        assert_eq!(delayed.selected_microphone, None);
-        assert_eq!(delayed.speech_language, "de");
-        assert_eq!(delayed.spoken_languages, ["de", "hi", "en"]);
+
+        let delayed = Settings {
+            current_model_engine: "deepgram".into(),
+            current_model: "deepgram".into(),
+            selected_microphone: Some("old".into()),
+            speech_language: "en".into(),
+            spoken_languages: vec!["en".into()],
+            ..Settings::default()
+        };
+        let keys = vec![
+            "current_model".to_string(),
+            "current_model_engine".to_string(),
+        ];
+        let patch = SettingsPatch::from_settings(&delayed, Some(&keys));
+        let mut effective = Settings {
+            selected_microphone: store
+                .get("selected_microphone")
+                .and_then(|value| value.as_str().map(str::to_owned)),
+            speech_language: store
+                .get("speech_language")
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .unwrap(),
+            spoken_languages: serde_json::from_value(store.get("spoken_languages").unwrap())
+                .unwrap(),
+            ..Settings::default()
+        };
+        patch.apply_to(&mut effective);
+
+        assert_eq!(effective.current_model_engine, "deepgram");
+        assert_eq!(effective.current_model, "deepgram");
+        assert_eq!(effective.selected_microphone, None);
+        assert_eq!(effective.speech_language, "de");
+        assert_eq!(effective.spoken_languages, ["de", "hi", "en"]);
     }
 
     #[tokio::test]

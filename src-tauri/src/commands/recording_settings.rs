@@ -52,7 +52,7 @@ pub(super) fn default_save_failed() -> bool {
     true
 }
 
-const MIGRATED: &str = "only_failed_audio_migrated_v1";
+pub(super) const MIGRATED: &str = "only_failed_audio_migrated_v1";
 
 pub(super) fn migrate<R: tauri::Runtime>(
     store: &tauri_plugin_store::Store<R>,
@@ -81,15 +81,6 @@ fn save_failed<R: tauri::Runtime>(store: &tauri_plugin_store::Store<R>) -> bool 
         .get("save_failed_recordings")
         .and_then(|v| v.as_bool())
         .unwrap_or(true)
-}
-
-pub(super) fn save(store: &tauri_plugin_store::Store<tauri::Wry>, settings: &super::Settings) {
-    store.set("save_recordings", json!(settings.save_recordings));
-    store.set(
-        "save_failed_recordings",
-        json!(settings.save_failed_recordings),
-    );
-    store.set(MIGRATED, json!(true));
 }
 
 #[cfg(test)]

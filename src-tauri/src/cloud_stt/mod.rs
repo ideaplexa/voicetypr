@@ -399,11 +399,13 @@ fn read_stored_cloud_stt_model_id<R: tauri::Runtime>(
     stored_models_by_provider(&store).get(provider_id).cloned()
 }
 
-/// Migrate only the selected API models, never historical transcription records.
-/// Provider selections (`current_model` / engine) remain the stable provider ids.
-pub(crate) fn migrate_superseded_models<R: tauri::Runtime>(store: &tauri_plugin_store::Store<R>) {
+/// The superseded-model migration as store operations, so a transactional
+/// settings save can stage and roll it back with the rest of its changes.
+pub(crate) fn superseded_model_changes<R: tauri::Runtime>(
+    store: &tauri_plugin_store::Store<R>,
+) -> Vec<(&'static str, Option<serde_json::Value>)> {
     let Some(mut models) = store.get(CLOUD_STT_MODELS_BY_PROVIDER_KEY) else {
-        return;
+        return Vec::new();
     };
     let mut changed = false;
     for (provider, old, new) in MODEL_SUCCESSORS {
@@ -417,9 +419,10 @@ pub(crate) fn migrate_superseded_models<R: tauri::Runtime>(store: &tauri_plugin_
             changed = true;
         }
     }
-    if changed {
-        store.set(CLOUD_STT_MODELS_BY_PROVIDER_KEY, models);
-    }
+    changed
+        .then_some((CLOUD_STT_MODELS_BY_PROVIDER_KEY, Some(models)))
+        .into_iter()
+        .collect()
 }
 
 #[cfg(test)]

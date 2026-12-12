@@ -1,4 +1,5 @@
 //! Store adapters for settings with distinct persistence rules.
+#[cfg(test)]
 use serde_json::json;
 
 pub(crate) fn load_own_parakeet_v3<R: tauri::Runtime>(
@@ -10,6 +11,18 @@ pub(crate) fn load_own_parakeet_v3<R: tauri::Runtime>(
         .unwrap_or(false)
 }
 
+pub(super) fn spoken_languages<R: tauri::Runtime>(
+    store: &tauri_plugin_store::Store<R>,
+    language: &str,
+) -> Vec<String> {
+    store
+        .get("spoken_languages")
+        .and_then(|value| serde_json::from_value::<Vec<String>>(value).ok())
+        .filter(|spoken| !spoken.is_empty())
+        .map(|spoken| super::normalize_spoken_languages(spoken, language))
+        .unwrap_or_default()
+}
+
 pub(super) fn load_polish_context<R: tauri::Runtime>(store: &tauri_plugin_store::Store<R>) -> bool {
     store
         .get("polish_context_enabled")
@@ -17,6 +30,7 @@ pub(super) fn load_polish_context<R: tauri::Runtime>(store: &tauri_plugin_store:
         .unwrap_or(true)
 }
 
+#[cfg(test)]
 pub(super) fn save_polish_context<R: tauri::Runtime>(
     store: &tauri_plugin_store::Store<R>,
     enabled: bool,

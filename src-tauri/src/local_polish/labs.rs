@@ -37,6 +37,7 @@ pub(crate) fn flag_on(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(test)]
 pub(crate) fn save_flag<R: tauri::Runtime>(
     store: &tauri_plugin_store::Store<R>,
     enabled: Option<bool>,
