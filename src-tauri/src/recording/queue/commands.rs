@@ -1,11 +1,19 @@
 //! The pill's actions on one take: cancel a row, paste or close a held take.
 use tauri::{AppHandle, Manager};
 
-/// A row's ×: cancels that take only. The newest take takes the ordinary cancel.
+/// A row's × addresses only its own processing take. A retired row is a no-op.
 #[tauri::command]
-pub async fn cancel_dictation_take(app: AppHandle, generation: u64) -> Result<(), String> {
+pub async fn cancel_dictation_take<R: crate::commands::recording_runtime::RecordingRuntime>(
+    app: AppHandle<R>,
+    generation: u64,
+) -> Result<(), String> {
+    if !super::owns_alive(&app.state::<crate::AppState>(), generation) {
+        return Ok(());
+    }
     if !crate::commands::audio::recording_generation_is_stale(generation) {
-        return crate::commands::audio::cancel_recording(app).await;
+        return crate::recording::take::TakeId::new(generation)
+            .cancel(app)
+            .await;
     }
     if super::cancel(&app, generation) {
         Ok(())
