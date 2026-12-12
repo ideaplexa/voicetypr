@@ -4,7 +4,6 @@ use crate::audio::{
     stream_tap::{StreamTapSink, StreamTapSinkFactory},
     vad_shadow,
 };
-use crate::commands::audio::{compile_whisper_initial_prompt, RecordingConfig};
 use crate::recording::{queue::with_record, take};
 use crate::transcription::{
     engine_priority::{EngineUse, ENGINE},
@@ -23,7 +22,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_store::StoreExt;
 use tokio::sync::{oneshot, Mutex as AsyncMutex, RwLock as AsyncRwLock};
 
@@ -53,7 +52,6 @@ enum Reason {
     Timeout,
     Native,
     Mismatch,
-    NoEarly,
 }
 
 #[derive(PartialEq, Eq)]
@@ -68,6 +66,30 @@ struct Output {
     pieces: Vec<native::Segment>,
     samples: usize,
     tail: Duration,
+}
+
+const STAGES: [&str; 7] = [
+    "decode", "wav_wait", "read", "hash", "gain", "turn", "repair",
+];
+const NOT_REACHED: u32 = u32::MAX;
+
+struct Stages([AtomicU32; STAGES.len()]);
+
+impl Default for Stages {
+    fn default() -> Self {
+        Self(std::array::from_fn(|_| AtomicU32::new(NOT_REACHED)))
+    }
+}
+
+impl Stages {
+    fn set(&self, stage: usize, took: Duration) {
+        let ms = u32::try_from(took.as_millis()).unwrap_or(NOT_REACHED - 1);
+        self.0[stage].store(ms, Ordering::Relaxed);
+    }
+
+    fn read(&self) -> [u32; STAGES.len()] {
+        self.0.each_ref().map(|stage| stage.load(Ordering::Relaxed))
+    }
 }
 
 struct Pending {
@@ -86,6 +108,7 @@ pub(crate) struct Take {
     pending: Option<Pending>,
     released: Option<Instant>,
     tail: Duration,
+    stages: [u32; STAGES.len()],
     windows: u32,
     reason: Reason,
     attempted: bool,
@@ -98,6 +121,7 @@ impl Default for Take {
             pending: None,
             released: None,
             tail: Duration::ZERO,
+            stages: [NOT_REACHED; STAGES.len()],
             windows: 0,
             reason: Reason::NoModel,
             attempted: false,
@@ -114,6 +138,7 @@ struct Signals {
     queued: AtomicUsize,
     admitted: AtomicU32,
     windows: AtomicU32,
+    stages: Stages,
 }
 
 fn eligible(flag: bool, model: &str) -> bool {
@@ -128,14 +153,16 @@ fn language(lang: Option<&str>) -> &'static str {
     super::languages::validate_language(lang.filter(|lang| *lang != "auto"))
 }
 
-pub(crate) fn sink_factory(
-    app: &AppHandle,
+pub(crate) fn sink_factory<R: Runtime>(
+    app: &AppHandle<R>,
     flag: bool,
-    config: &RecordingConfig,
+    model: &str,
+    speech_language: &str,
     generation: u64,
     raw: &Path,
+    compile_prompt: impl FnOnce(Option<&str>) -> Option<String>,
 ) -> Option<StreamTapSinkFactory> {
-    if !eligible(flag, &config.current_model)
+    if !eligible(flag, model)
         || !crate::recording::queue::desktop_dictation(generation)
         || with_record(generation, |r| {
             r.eager_final = Some(Take::default());
@@ -146,9 +173,9 @@ pub(crate) fn sink_factory(
     }
     let app = app.clone();
     let raw = raw.to_owned();
-    let spoken = Some(config.speech_language.trim()).filter(|s| !s.is_empty());
+    let spoken = Some(speech_language.trim()).filter(|s| !s.is_empty());
     let language = language(spoken);
-    let prompt = compile_whisper_initial_prompt(&app, spoken).unwrap_or_default();
+    let prompt = compile_prompt(spoken).unwrap_or_default();
     if prompt.contains('\0') {
         return None;
     }
@@ -162,8 +189,8 @@ fn supported_capture(rate: u32, channels: u16) -> bool {
     channels == 1 && matches!(rate, 16_000 | 44_100 | MAX_CAPTURE_RATE)
 }
 
-fn attach(
-    app: &AppHandle,
+fn attach<R: Runtime>(
+    app: &AppHandle<R>,
     generation: u64,
     raw: &Path,
     rate: u32,
@@ -187,9 +214,6 @@ fn attach(
     let speed = crate::commands::settings::read_whisper_speed_mode(app);
     let cache = app.state::<AsyncMutex<TranscriberCache>>();
     let model = cache.try_lock().ok()?.get_loaded(&path, speed)?;
-    if model.backend() != "metal" {
-        return None;
-    }
     let worker = Worker {
         cancellation: app.state::<AppState>().cancellation_for(generation),
         generation,
@@ -198,15 +222,22 @@ fn attach(
         language,
         prompt: prompt.to_owned(),
         model: Arc::downgrade(&model),
+        gpu: true,
     };
-    drop(model);
-    let (sink, pending) = worker.start()?;
     let key = Key {
         model: path,
         speed,
         language,
         prompt: prompt.to_owned(),
     };
+    start_on_metal(generation, worker, &model, key)
+}
+
+fn start_on_metal(generation: u64, worker: Worker, model: &Transcriber, key: Key) -> Option<Sink> {
+    if model.backend() != "metal" {
+        return None;
+    }
+    let (sink, pending) = worker.start()?;
     with_record(generation, |r| {
         let t = r.eager_final.as_mut()?;
         t.key = Some(key);
@@ -273,6 +304,7 @@ struct Worker {
     language: &'static str,
     prompt: String,
     model: Weak<Transcriber>,
+    gpu: bool,
 }
 
 impl Worker {
@@ -393,7 +425,7 @@ impl Worker {
             &mut source,
             &cancelled,
             &prompt,
-            true,
+            self.gpu,
         );
         let mut pieces = native::segments(&state, false);
         if turn.is_none() {
@@ -408,22 +440,36 @@ impl Worker {
             return Err(Reason::Cancelled);
         }
         let tail = terminal.ok_or(Reason::Native)?;
+        signals.stages.set(0, tail.elapsed());
+        let mut mark = Instant::now();
+        let mut next = 1;
+        let mut lap = || {
+            signals
+                .stages
+                .set(next, std::mem::replace(&mut mark, Instant::now()).elapsed());
+            next += 1;
+        };
         while !signals.wav_ready.load(Ordering::Acquire) {
             if cancelled() {
                 return Err(Reason::Cancelled);
             }
             std::thread::sleep(TICK);
         }
+        lap();
         let mut wav = read_pre_gain_pcm(&self.raw).map_err(|_| Reason::Mismatch)?;
+        lap();
         if !pcm.matches(&wav) {
             return Err(Reason::Mismatch);
         }
+        lap();
         let gain = whisper_gain(&wav);
         for sample in &mut wav {
             *sample = (*sample * gain).clamp(-1.0, 1.0);
         }
+        lap();
         let _turn = engine_turn(&cancelled)?;
         let _model = model.eager_model.eager();
+        lap();
         native::repair(
             ctx,
             parameters,
@@ -431,9 +477,10 @@ impl Worker {
             &mut pieces,
             &cancelled,
             &prompt,
-            true,
+            self.gpu,
         )
         .map_err(|_| Reason::Native)?;
+        lap();
         if pieces.is_empty() || cancelled() {
             return Err(Reason::Native);
         }
@@ -651,10 +698,11 @@ async fn settle(
         return Err(Reason::Cancelled);
     }
     if pending.stop.admitted.load(Ordering::Relaxed) == 0 {
-        return match pending.result.as_mut().map(oneshot::Receiver::try_recv) {
-            Some(Ok(Err(reason))) => Err(reason),
-            _ => Err(Reason::NoEarly),
-        };
+        let reported = pending.result.as_mut().and_then(|r| r.try_recv().ok());
+        return Err(match reported {
+            Some(Err(reason)) => reason,
+            _ => Reason::Short,
+        });
     }
     let result = wait_with_budget(pending, budget).await;
     if cancelled() {
@@ -664,8 +712,8 @@ async fn settle(
     }
 }
 
-pub(crate) async fn finish(
-    app: &AppHandle,
+pub(crate) async fn finish<R: Runtime>(
+    app: &AppHandle<R>,
     request: &TranscriptionRequest,
     active: &ActiveEngineSelection,
     job: &TranscriptionJob,
@@ -713,10 +761,12 @@ pub(crate) async fn finish(
     )
     .await;
     let windows = pending.stop.windows.load(Ordering::Relaxed);
+    let stages = pending.stop.stages.read();
     drop(pending);
     with_record(generation, |r| {
         if let Some(t) = r.eager_final.as_mut() {
             t.windows = windows;
+            t.stages = stages;
             match &output {
                 Ok(o) => {
                     t.reason = Reason::None;
@@ -773,10 +823,24 @@ pub(crate) fn pasted(generation: u64) {
             t.tail.as_millis(),
             released.elapsed().as_millis(),
             t.reason as u8,
+            t.stages,
         ))
     })
     .flatten();
-    if let Some((route, windows, tail, paste, reason)) = metrics {
-        log::info!("eager_final route={route} windows_committed={windows} tail_ms={tail} release_to_paste_ms={paste} fallback_reason={reason}");
+    if let Some((route, windows, tail, paste, reason, stages)) = metrics {
+        let stages = stage_fields(stages);
+        log::info!("eager_final route={route} windows_committed={windows} tail_ms={tail} release_to_paste_ms={paste} fallback_reason={reason} {stages}");
     }
+}
+
+fn stage_fields(stages: [u32; STAGES.len()]) -> String {
+    STAGES
+        .iter()
+        .zip(stages)
+        .map(|(name, ms)| match ms {
+            NOT_REACHED => format!("{name}_ms=na"),
+            ms => format!("{name}_ms={ms}"),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
