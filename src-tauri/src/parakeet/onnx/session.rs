@@ -32,6 +32,30 @@ impl Model for TdtModel {
                 .collect(),
         })
     }
+
+    /// ORT cannot poll a flag inside a run, so a cancel terminates the run
+    /// through its RunOptions; a terminated run reports a cancel, not a model fault.
+    fn transcribe_chunk_with_cancel(
+        &mut self,
+        samples: &[f32],
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Output, String> {
+        let options = self.model.run_options();
+        options
+            .unterminate()
+            .map_err(|_| "Could not reset the ONNX Runtime run options".to_string())?;
+        let result = super::terminate::run_terminable(
+            cancelled,
+            || {
+                let _ = options.terminate();
+            },
+            || self.transcribe_chunk(samples),
+        );
+        match result {
+            Err(_) if cancelled() => Err("Transcription cancelled".into()),
+            result => result,
+        }
+    }
 }
 
 fn classify_model_error(error: &str) -> String {
@@ -98,7 +122,7 @@ impl Model for BackendModel {
         cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<Output, String> {
         match self {
-            Self::Ort(model) => model.transcribe_chunk(samples),
+            Self::Ort(model) => model.transcribe_chunk_with_cancel(samples, cancelled),
             Self::Own(model) => model.transcribe_chunk_with_cancel(samples, cancelled),
         }
     }
