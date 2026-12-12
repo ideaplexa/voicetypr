@@ -64,6 +64,10 @@ fn retry_arguments(
     Ok((id.into(), Some(engine)))
 }
 pub fn handle(app: &AppHandle, id: &str) {
+    if let Some(action) = id.strip_prefix("held_") {
+        crate::recording::queue::recovery::handle(app, action);
+        return;
+    }
     let route = (id == "dictate").then(|| crate::commands::audio::route::TakeRoute::capture(app));
     let app = app.clone();
     let id = id.to_owned();

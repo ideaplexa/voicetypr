@@ -1211,6 +1211,31 @@ fn try_paste_with_applescript(current: &dyn Fn() -> Result<(), String>) -> Resul
     }
 }
 
+pub(crate) fn copy_held_text(text: String, seal: impl FnOnce() -> bool) -> bool {
+    // Reserve the same slot as Retry and live insertion through the native write.
+    let Ok(_slot) = INSERTION.try_lock() else {
+        return false;
+    };
+    #[cfg(target_os = "macos")]
+    {
+        crate::writing::clipboard_transaction::try_copy_held(&text, seal)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let Ok(restore) = CLIPBOARD_GUARD.try_lock() else {
+            return false;
+        };
+        if restore.is_some() {
+            return false;
+        }
+        let Ok(mut clipboard) = Clipboard::new() else {
+            return false;
+        };
+        let writer = clipboard.set();
+        seal() && writer.text(text).is_ok()
+    }
+}
+
 // Shared with the blocking worker: aborting the waiter must not free its slot.
 struct InsertionGuard {
     posted: AtomicBool,

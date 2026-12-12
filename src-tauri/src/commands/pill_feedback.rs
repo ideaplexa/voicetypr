@@ -282,6 +282,11 @@ pub(crate) fn send<R: tauri::Runtime>(
 ) {
     use tauri::Emitter;
     if app.try_state::<crate::AppState>().is_some() && pill_mode(app) == "never" {
+        if event == "dictation-held" {
+            if let Some(generation) = payload["generation"].as_u64() {
+                crate::recording::queue::recovery::suppressed(generation);
+            }
+        }
         return;
     }
     let produces_ui = replay::produces_ui(event);

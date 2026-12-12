@@ -434,6 +434,7 @@ fn a_held_take_keeps_its_text_until_it_is_pasted_or_closed() {
             text: "first".into(),
             app_name: "Notes".into(),
             icon_key: None,
+            recovery: recovery::Route::Card,
         },
     );
     held().insert(
@@ -442,6 +443,7 @@ fn a_held_take_keeps_its_text_until_it_is_pasted_or_closed() {
             text: "second".into(),
             app_name: "Mail".into(),
             icon_key: None,
+            recovery: recovery::Route::Card,
         },
     );
     assert_eq!(

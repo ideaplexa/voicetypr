@@ -15,7 +15,7 @@ use tauri::{AppHandle, Manager};
 pub(crate) enum Delivery {
     /// A cancel or a newer take won before the text was committed.
     Discarded,
-    /// The text waits on a Paste here card.
+    /// The text waits in memory for an explicit action.
     Held,
     /// Auto-paste ran: `posted` is false when the text was left on the clipboard.
     Pasted {
@@ -255,13 +255,16 @@ async fn copy(
     }
 }
 
-/// Present a failed delivery that only History can still recover, once the
-/// History save has answered: `saved` is whether it holds the text.
+/// Present recovery once History answers, including a held take whose
+/// card was suppressed and whose text could not be saved.
 pub(crate) fn present_failure(app: &AppHandle, generation: u64, delivery: Delivery, saved: bool) {
     let state = app.state::<AppState>();
     // A discarded take wants no text, so it is not told it got none.
     if delivery_aborted(state.is_take_cancelled(generation), generation) {
         return;
+    }
+    if delivery == Delivery::Held && !saved {
+        crate::recording::queue::recovery::offer(app, generation);
     }
     if let Some(failed) = failure_after_history(delivery, saved) {
         crate::outcome::present(

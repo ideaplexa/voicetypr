@@ -97,7 +97,7 @@ fn restore_owned(
 
 impl Transactions {
     fn begin(&mut self, board: &NSPasteboard, text: &str, keep: bool) -> Result<u64, String> {
-        self.begin_if_current(board, text, keep, None)
+        self.begin_if_current(board, text, keep, None, || true)
     }
 
     fn begin_if_current(
@@ -106,6 +106,7 @@ impl Transactions {
         text: &str,
         keep: bool,
         retry: Option<&dyn Fn() -> Result<(), String>>,
+        seal: impl FnOnce() -> bool,
     ) -> Result<u64, String> {
         let before = board.changeCount();
         let original = if keep {
@@ -136,6 +137,11 @@ impl Transactions {
         }
         if board.changeCount() != before {
             return Err("Clipboard changed before delivery; try again".into());
+        }
+        // A held take can still be discarded during native preparation.
+        // Seal only after the writer is ready and before changing ownership.
+        if !seal() {
+            return Err("Copy cancelled".into());
         }
         self.generation = self.generation.wrapping_add(1);
         self.pending = None;
@@ -241,6 +247,7 @@ pub(crate) fn begin_retry(
                 text,
                 false,
                 Some(current),
+                || true,
             )
     })
 }
@@ -256,6 +263,27 @@ pub(crate) fn owns(generation: u64) -> bool {
                 p.generation == generation
                     && p.change_count == NSPasteboard::generalPasteboard().changeCount()
             })
+    })
+}
+
+pub(crate) fn try_copy_held(text: &str, seal: impl FnOnce() -> bool) -> bool {
+    objc2::rc::autoreleasepool(|_| {
+        let Ok(mut transactions) = TRANSACTIONS.try_lock() else {
+            return false;
+        };
+        if transactions
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.dispatched.is_some() && p.original.is_some())
+        {
+            return false;
+        }
+        let board = NSPasteboard::generalPasteboard();
+        let Ok(generation) = transactions.begin_if_current(&board, text, true, None, seal) else {
+            return false;
+        };
+        transactions.finish(generation, false);
+        true
     })
 }
 

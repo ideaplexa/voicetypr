@@ -23,6 +23,7 @@ pub struct Snapshot {
     pub blocked: Option<String>,
     pub kept: Option<(String, Option<String>)>,
     pub kept_busy: bool,
+    pub unsaved: Vec<(u64, bool)>,
     pub shortcut: String,
     pub polish: String,
     pub engines: Vec<(String, String, String, bool)>,
@@ -153,6 +154,22 @@ pub fn build(s: &Snapshot) -> Vec<Item> {
         items.push(action(
             &format!("discard_{id}"),
             wording("Discard Last Recording", "Discard last recording"),
+        ));
+    }
+    for &(generation, failed) in &s.unsaved {
+        let name = wording("Unsaved Dictation", "Unsaved dictation");
+        let copy = if failed {
+            wording("Copy Failed — Try Again", "Copy failed — try again")
+        } else {
+            "Copy".into()
+        };
+        items.push(submenu(
+            &format!("held_{generation}"),
+            format!("{name} #{generation}"),
+            vec![
+                action(&format!("held_copy_{generation}"), copy),
+                action(&format!("held_discard_{generation}"), "Discard"),
+            ],
         ));
     }
     items.push(Item::Separator);
@@ -384,6 +401,25 @@ mod tests {
             Item::Action { enabled: false, .. }
         ));
     }
+    #[test]
+    fn unsaved_dictation_actions_address_only_the_numbered_take() {
+        for windows in [false, true] {
+            let items = build(&Snapshot {
+                windows,
+                unsaved: vec![(42, false), (17, true)],
+                ..Default::default()
+            });
+            let ready = item(&items, "held_42");
+            assert!(label(ready).ends_with(" #42"));
+            assert_eq!(label(item(children(ready), "held_copy_42")), "Copy");
+            assert_eq!(label(item(children(ready), "held_discard_42")), "Discard");
+            let failed = children(item(&items, "held_17"));
+            let retry = label(item(failed, "held_copy_17"));
+            assert!(retry.to_lowercase().contains("try again"));
+            assert_eq!(label(item(failed, "held_discard_17")), "Discard");
+        }
+    }
+
     #[test]
     fn recording_has_stop_and_clock_without_fix() {
         let s = Snapshot {

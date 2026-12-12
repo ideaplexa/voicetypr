@@ -1142,6 +1142,7 @@ pub(crate) struct HeldText {
     text: String,
     app_name: String,
     icon_key: Option<String>,
+    recovery: recovery::Route,
 }
 
 static HELD: Mutex<BTreeMap<u64, HeldText>> = Mutex::new(BTreeMap::new());
@@ -1150,7 +1151,7 @@ fn held() -> MutexGuard<'static, BTreeMap<u64, HeldText>> {
     HELD.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Keep a take's text in memory for its Paste here card.
+/// Keep a take's text in memory for its card or session-only tray recovery.
 pub(crate) fn hold(app: &AppHandle, generation: u64, text: String) {
     let destination = with_record(generation, |r| r.destination.clone()).unwrap_or_default();
     let icon_key = destination.icon_key.or_else(|| {
@@ -1165,6 +1166,7 @@ pub(crate) fn hold(app: &AppHandle, generation: u64, text: String) {
             text,
             app_name: destination.app_name.unwrap_or_default(),
             icon_key,
+            recovery: recovery::Route::Card,
         },
     );
     log::info!("take {generation} held");
@@ -1182,7 +1184,11 @@ pub(crate) fn take_held(generation: u64) -> Option<String> {
 }
 
 fn take_held_entry(generation: u64) -> Option<HeldText> {
-    held().remove(&generation)
+    let mut entries = held();
+    if entries.get(&generation)?.recovery != recovery::Route::Card {
+        return None;
+    }
+    entries.remove(&generation)
 }
 
 fn restore_held(generation: u64, entry: HeldText) {
@@ -1197,6 +1203,7 @@ pub(crate) fn test_hold(generation: u64) {
             text: String::new(),
             app_name: "App".into(),
             icon_key: None,
+            recovery: recovery::Route::Card,
         },
     );
 }
@@ -1414,6 +1421,7 @@ pub(crate) fn test_take() -> TakeId {
 }
 
 pub(crate) mod commands;
+pub(crate) mod recovery;
 
 #[cfg(test)]
 mod tests;
