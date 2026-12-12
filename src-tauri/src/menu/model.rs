@@ -46,6 +46,26 @@ pub fn mic_in_use(s: &Snapshot) -> Option<String> {
         .or(s.default_mic.as_ref())
         .map(|name| crate::pill::context::mic_display_name(name))
 }
+const NAMED_DEFAULT_MIC: &str = "microphone:default";
+
+fn named_mic_id(name: &str) -> String {
+    match name {
+        "default" => NAMED_DEFAULT_MIC.into(),
+        _ => format!("microphone_{name}"),
+    }
+}
+
+pub(super) fn microphone_choice(id: &str) -> Option<Option<&str>> {
+    match id {
+        "microphone_default" => Some(None),
+        NAMED_DEFAULT_MIC => Some(Some("default")),
+        _ => id
+            .strip_prefix("microphone_")
+            .filter(|name| !name.is_empty())
+            .map(Some),
+    }
+}
+
 fn action(id: &str, label: impl Into<String>) -> Item {
     Item::Action {
         id: id.into(),
@@ -176,16 +196,14 @@ pub fn build(s: &Snapshot) -> Vec<Item> {
         },
         s.mic.is_none(),
     )];
-    mics.extend(s.devices.iter().map(|name| {
-        check(
-            &format!("microphone_{name}"),
-            name,
-            s.mic.as_ref() == Some(name),
-        )
-    }));
+    mics.extend(
+        s.devices
+            .iter()
+            .map(|name| check(&named_mic_id(name), name, s.mic.as_ref() == Some(name))),
+    );
     if let Some(away) = s.mic.as_ref().filter(|name| !s.devices.contains(name)) {
         mics.push(Item::Action {
-            id: format!("microphone_{away}"),
+            id: named_mic_id(away),
             label: format!("{away} (not connected)"),
             enabled: false,
             checked: Some(true),

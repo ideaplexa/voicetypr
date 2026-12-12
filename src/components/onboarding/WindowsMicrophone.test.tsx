@@ -472,3 +472,26 @@ it.each(["audio-devices-updated", "microphone-denied", "main-window-visibility-c
     expect(screen.queryByRole("meter")).toBeNull();
   },
 );
+
+it("keeps a saved input named default separate from the system default and never substitutes it", async () => {
+  native.selected = "default";
+  native.list.mockImplementation(() => ({ mic: { current: native.selected ?? "Studio", options: [
+    { id: "microphone_default", label: "System default (Studio)", disabled: false, checked: native.selected === null },
+    { id: "microphone_Studio", label: "Studio", disabled: false, checked: native.selected === "Studio" },
+    { id: "microphone:default", label: "default", disabled: false, checked: native.selected === "default" },
+  ] } }));
+  const user = userEvent.setup();
+  setup();
+  await screen.findByText("Say a few words.");
+  expect(native.open).toHaveBeenCalledExactlyOnceWith("default");
+  expect(native.save).not.toHaveBeenCalled();
+  await choose(user, "Default (Studio)");
+  await waitFor(() => expect(native.open).toHaveBeenLastCalledWith(null));
+  expect(native.selected).toBeNull();
+  await choose(user, "default");
+  await waitFor(() => expect(native.open.mock.calls).toEqual([["default"], [null], ["default"]]));
+  expect(native.selected).toBe("default");
+  await choose(user, "Studio");
+  await waitFor(() => expect(native.open).toHaveBeenLastCalledWith("Studio"));
+  expect(native.selected).toBe("Studio");
+});

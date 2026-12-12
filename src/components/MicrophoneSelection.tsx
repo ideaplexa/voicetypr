@@ -10,6 +10,7 @@ import {
 } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
+import { defaultFilter } from "cmdk";
 import { Check, ChevronsUpDown, Mic } from "lucide-react";
 import * as React from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -126,7 +127,7 @@ export function MicrophoneSelection({ value, onValueChange, className, choices, 
         <ChevronsUpDown className="opacity-50" />
       </PopoverTrigger>
       <PopoverContent className="w-64 p-0">
-        <Command>
+        <Command filter={(value, search) => defaultFilter(value.replace(/^:/, "").trim(), search)}>
           <CommandInput placeholder="Search microphone..." className="h-9" />
           <CommandList>
             <CommandEmpty>No microphone found.</CommandEmpty>
@@ -144,8 +145,8 @@ export function MicrophoneSelection({ value, onValueChange, className, choices, 
               {/* Available devices */}
               {devices.map((device) => (
                 <CommandItem
-                  key={device}
-                  value={device}
+                  key={`:${device}`}
+                  value={`:${device}`}
                   onSelect={() => handleDeviceSelect(device)}
                 >
                   <Mic className="mr-2 h-4 w-4" />

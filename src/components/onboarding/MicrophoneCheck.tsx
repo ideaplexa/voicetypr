@@ -15,10 +15,13 @@ import { useMicrophoneTest } from "@/components/onboarding/useMicrophoneTest";
 async function readInputs() {
   const { mic } = await invoke<QuickOptions>("island_quick_options");
   const prefix = "microphone_";
-  const named = mic.options.filter(({ id }) => id.startsWith(prefix) && id !== "microphone_default");
-  const devices = [...new Set(named.filter((item) => !item.disabled).map(({ id }) => id.slice(prefix.length)).filter(Boolean))];
+  const named = mic.options.flatMap(({ id, disabled }) => {
+    if (disabled || id === "microphone_default") return [];
+    if (id === "microphone:default") return ["default"];
+    return id.startsWith(prefix) && id.length > prefix.length ? [id.slice(prefix.length)] : [];
+  });
   return {
-    devices,
+    devices: [...new Set(named)],
     defaultLabel: mic.options.find(({ id }) => id === "microphone_default")?.label.replace(/^System default/i, "Default"),
   };
 }

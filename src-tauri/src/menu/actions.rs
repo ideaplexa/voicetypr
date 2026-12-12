@@ -115,7 +115,7 @@ async fn run_bound<R: RecordingRuntime>(
             Some("polish")
         } else if id.starts_with("model_") {
             Some("engine")
-        } else if id.starts_with("microphone_") {
+        } else if super::model::microphone_choice(id).is_some() {
             Some("mic")
         } else if id.starts_with("language_") {
             Some("language")
@@ -195,12 +195,8 @@ async fn run_inner(app: AppHandle, id: &str, source: &str) -> Result<(), String>
     if let Some(model) = id.strip_prefix("model_") {
         return crate::commands::settings::set_model_from_tray(app, model.into()).await;
     }
-    if let Some(mic) = id.strip_prefix("microphone_") {
-        return crate::commands::settings::set_audio_device(
-            app,
-            (mic != "default").then(|| mic.into()),
-        )
-        .await;
+    if let Some(mic) = super::model::microphone_choice(id) {
+        return crate::commands::settings::set_audio_device(app, mic.map(str::to_owned)).await;
     }
     if let Some(style) = id.strip_prefix("style_").and_then(style_preset) {
         let enabled = style.requires_ai_formatting();
