@@ -521,9 +521,7 @@
       "of": 100
     },
     "negation_added": {
-      "exceptions": [
-        "es/1710:changed_language"
-      ],
+      "exceptions": [],
       "hit": 13,
       "of": 13
     },
@@ -591,7 +589,7 @@
         "fr/1736/parakeet:parakeet-tdt-0.6b-v3:changed_content",
         "fr/1736/whisper:large-v3:changed_content",
         "fr/1737/parakeet:nemotron-multilingual-1120ms:changed_content",
-        "fr/1752/parakeet:nemotron-multilingual-1120ms:changed_content",
+        "fr/1752/parakeet:nemotron-multilingual-1120ms:changed_negation",
         "fr/1752/parakeet:parakeet-tdt-0.6b-v3:changed_content",
         "fr/1752/whisper:large-v3:changed_content",
         "fr/1772/parakeet:parakeet-tdt-0.6b-v3:changed_content",

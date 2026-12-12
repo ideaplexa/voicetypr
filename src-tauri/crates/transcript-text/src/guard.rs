@@ -307,6 +307,17 @@ fn numbers(text: &str) -> Vec<String> {
         .find_iter(text)
         .map(|found| {
             let raw = found.as_str();
+            // Compare the unit with its value, ignoring typography (15 %, €10, 10 €).
+            let prefix = text[..found.start()]
+                .trim_end()
+                .chars()
+                .next_back()
+                .filter(|c| matches!(c, '§' | '€' | '$'));
+            let suffix = text[found.end()..]
+                .trim_start()
+                .chars()
+                .next()
+                .filter(|c| matches!(c, '%' | '€' | '$'));
             raw.char_indices()
                 .filter(|(index, c)| {
                     c.is_ascii_digit()
@@ -318,6 +329,8 @@ fn numbers(text: &str) -> Vec<String> {
                                 != 3)
                 })
                 .map(|(_, c)| c)
+                .chain(prefix)
+                .chain(suffix)
                 .collect()
         })
         .collect()
@@ -448,13 +461,18 @@ fn numbers_changed(
         .unwrap()
     });
     let (before, after) = (numbers(input), numbers(output));
+    let marked = |value: &String| value.contains(['§', '€', '$', '%']);
+    let spelled = |text| has_number_word(text, |code| leans_to(code, scores, 2));
     if before.is_empty() {
-        return false;
+        return after.iter().any(marked) && !spelled(input);
     }
     if after.is_empty() {
+        // An unrelated number word does not account for a missing legal
+        // citation, percentage or amount.
         return !took_back
-            && !numbers(&MARKER_OR_ORDINAL.replace_all(input, "")).is_empty()
-            && !has_number_word(output, |code| leans_to(code, scores, 2));
+            && (before.iter().any(marked)
+                || (!numbers(&MARKER_OR_ORDINAL.replace_all(input, "")).is_empty()
+                    && !spelled(output)));
     }
     if before.len() == after.len() || !corrected {
         return before != after;
@@ -465,7 +483,7 @@ fn numbers_changed(
         .all(|number| remaining.any(|candidate| candidate == number))
 }
 
-// "ne" is left out: spoken French drops it and cleanup may restore it.
+// French ne/n’ is handled separately: spoken French often drops it before pas.
 const NEGATIONS: &[(&str, &str)] = &[
     ("en", "not never no nothing nobody none cannot don't doesn't didn't isn't aren't wasn't weren't won't can't couldn't shouldn't wouldn't haven't hasn't hadn't mustn't needn't shan't"),
     ("de", "nicht nie niemals kein keine keinen keinem keiner keines nichts niemand"),
@@ -538,6 +556,58 @@ fn negation_count(words: &[String], negates: impl Fn(&String) -> bool) -> usize 
         .count()
 }
 
+/// These markers also carry content (e.g. English "sin" is not Spanish
+/// "without"). Do not add them to the language-independent skipped words.
+fn qualifier_count(words: &[String], scores: &[usize]) -> usize {
+    let paired = words.iter().any(|word| word == "weder");
+    negation_count(words, |word| {
+        let code = match word.as_str() {
+            "without" | "neither" | "nor" => "en",
+            "ohne" | "weder" => "de",
+            "noch" if paired => "de",
+            "sans" => "fr",
+            "sin" => "es",
+            "nessun" | "senza" => "it",
+            "sem" => "pt",
+            "zonder" => "nl",
+            "bez" => "pl",
+            _ => return false,
+        };
+        leans_to(code, scores, 2)
+    })
+}
+
+/// A standalone ne (including elided n’) can carry the entire negation in
+/// formal French. With a second negative, restoring or omitting it is normal.
+fn french_ne_changed(input: &str, output: &str) -> bool {
+    static NE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\b(?:ne\b|n['’]\p{L})").unwrap());
+    // Do not let a pas in another sentence mask a deletion, or let a
+    // punctuation-only edit change the decision.
+    let unpaired = |text: &str| {
+        text.split(['.', '!', '?', ';', '\n'])
+            .map(|sentence| {
+                let count = NE.find_iter(sentence).count();
+                if count == 0 {
+                    return 0;
+                }
+                let partners = plain_words(sentence)
+                    .iter()
+                    .filter(|word| {
+                        matches!(
+                            word.as_str(),
+                            "pas" | "jamais" | "rien" | "personne" | "aucun" | "aucune"
+                        )
+                    })
+                    .count();
+                count.saturating_sub(partners)
+            })
+            .sum::<usize>()
+    };
+    NE.find_iter(input).count() != NE.find_iter(output).count()
+        && unpaired(input) != unpaired(output)
+}
+
 /// The count of negations changed beyond what a correction that took back a
 /// negation ("Tuesday no Wednesday") explains, in the lists of every language
 /// the input leans to, or of every language when the text is too short to
@@ -566,7 +636,10 @@ fn negation_changed(input: &str, output: &str, scores: &[usize]) -> bool {
         .filter(|&index| negates(&before[index]))
         .count();
     let kept = negation_count(&after, negates);
-    kept > said || kept + taken_back < said
+    kept > said
+        || kept + taken_back < said
+        || qualifier_count(&before, scores) != qualifier_count(&after, scores)
+        || ((language == "fr" || language.is_empty()) && french_ne_changed(input, output))
 }
 
 /// A cleanup that changed what was said rather than how it is written. Text
@@ -585,6 +658,19 @@ fn meaning_changed(
     let took_back = !corrections(&before, &after, language).is_empty();
     let corrected = took_back || before.iter().any(|word| CUES.contains(word));
     if leading_language(&scores).is_some_and(|own| switched_language(own, input, output)) {
+        // Adding just Italian "non" can break a French/Italian tie on
+        // "il ... la". Report the negation, not a spurious translation.
+        if before.len().abs_diff(after.len()) == 1 {
+            let (short, long) = if before.len() < after.len() {
+                (&before, &after)
+            } else {
+                (&after, &before)
+            };
+            let common = short.iter().zip(long).take_while(|(a, b)| a == b).count();
+            if short[common..] == long[common + 1..] && negation_changed(input, output, &scores) {
+                return Some(OutputGuardReason::ChangedNegation);
+            }
+        }
         return Some(OutputGuardReason::ChangedLanguage);
     }
     if numbers_changed(input, output, corrected, took_back, &scores) {
@@ -934,6 +1020,30 @@ fn content_changed(
         .collect::<BTreeSet<usize>>()
         .into_iter()
         .collect();
+    // A known spelling already present is not a mishearing. Protect the
+    // complete entry, including short tokens like "AG", unless taken back.
+    let entries = || known_terms.split([',', ';', '\n', '.', '!', '?']);
+    if before != after
+        && entries().any(|entry| {
+            let term = content_tokens(entry);
+            let Some(first) = term.first() else {
+                return false;
+            };
+            if !said.words.contains(first)
+                || !before
+                    .windows(term.len())
+                    .enumerate()
+                    .any(|(i, words)| words == term && !taken_back[i])
+                || after.windows(term.len()).any(|words| words == term)
+            {
+                return false;
+            }
+            let joined = term.concat();
+            !written.joined.contains(&joined) && !written.words.contains(&joined)
+        })
+    {
+        return Some(OutputGuardReason::ChangedContent);
+    }
     let terms = WordIndex::new(&content_tokens(known_terms));
     let (from_terms, new_words): (Vec<usize>, Vec<usize>) = (0..after.len())
         .filter(|&j| is_content(&after[j]) && !found_in(&after, j, &said))
@@ -944,12 +1054,10 @@ fn content_changed(
     let misheard = stretches(&lost, &before);
     let written_terms = stretches(&from_terms, &after);
     let one_term = |group: &Vec<usize>| {
-        known_terms
-            .split([',', ';', '\n', '.', '!', '?'])
-            .any(|term| {
-                let term = WordIndex::new(&content_tokens(term));
-                group.iter().all(|&j| found_in(&after, j, &term))
-            })
+        entries().any(|term| {
+            let term = WordIndex::new(&content_tokens(term));
+            group.iter().all(|&j| found_in(&after, j, &term))
+        })
     };
     if !invented
         && !repeated(&before, &after, output)
@@ -1046,7 +1154,9 @@ enum Mark {
 const DICTATED_ENDS: &[&str] = &["period", "punkt", "kropka"];
 
 /// Abbreviations a dot ends inside a sentence.
-const ABBREVIATIONS: &[&str] = &["etc", "vs", "approx", "cf", "usw", "bzw", "ca", "no", "nr"];
+const ABBREVIATIONS: &[&str] = &[
+    "etc", "vs", "approx", "cf", "usw", "bzw", "ca", "no", "nr", "abs",
+];
 
 fn clauses(text: &str) -> Vec<(&str, Mark)> {
     let chars: Vec<(usize, char)> = text.char_indices().collect();
@@ -1436,5 +1546,7 @@ fn structure_changed(input: &str, output: &str, author: Author) -> Option<Output
     None
 }
 
+#[cfg(test)]
+mod multilingual_tests;
 #[cfg(test)]
 mod tests;
