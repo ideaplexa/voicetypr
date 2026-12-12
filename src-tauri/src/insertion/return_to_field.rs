@@ -47,6 +47,19 @@ mod platform {
     pub(super) fn is_focused(_: &Element) -> Option<bool> {
         None
     }
+    pub(super) fn observe_element(_: &Element) -> Option<super::ElementFocus> {
+        None
+    }
+}
+
+/// Focused-element relation to a borrowed field, scoped to window ownership so
+/// an element read during a transient switch to another window cannot spoof a
+/// same-window field change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ElementFocus {
+    SameField,
+    OtherFieldInSameWindow,
+    DifferentWindow,
 }
 
 /// How focus went back to a field, for the one support log line per older take.
@@ -328,7 +341,9 @@ pub(crate) struct Borrowed {
 
 static UNCONFIRMED: AtomicBool = AtomicBool::new(false);
 
-fn capture_allowed(observe: impl FnOnce(Option<&Field>) -> (Option<bool>, Option<Focus>)) -> bool {
+fn capture_allowed(
+    observe: impl FnOnce(Option<&Field>) -> (Option<ElementFocus>, Option<Focus>),
+) -> bool {
     if !UNCONFIRMED.load(Ordering::Acquire) {
         return true;
     }
@@ -342,16 +357,19 @@ fn capture_allowed(observe: impl FnOnce(Option<&Field>) -> (Option<bool>, Option
     confirm_departure(&mut cursor, observation)
 }
 
-fn observe_borrowed(field: Option<&Field>) -> (Option<bool>, Option<Focus>) {
+fn observe_borrowed(field: Option<&Field>) -> (Option<ElementFocus>, Option<Focus>) {
     let before = frontmost();
-    let focused = field.and_then(|field| platform::is_focused(&field.element));
+    let focused = field.and_then(|field| platform::observe_element(&field.element));
     let after = frontmost();
     // Bind any element observation to a stable front window across the read.
     let front = before.filter(|window| after.as_ref() == Some(window));
     (focused, front)
 }
 
-fn confirm_departure(cursor: &mut Cursor, (focused, front): (Option<bool>, Option<Focus>)) -> bool {
+fn confirm_departure(
+    cursor: &mut Cursor,
+    (focused, front): (Option<ElementFocus>, Option<Focus>),
+) -> bool {
     if let Some(borrowed) = cursor.as_mut() {
         if !left_borrowed_field(focused, &mut borrowed.window, front) {
             return false;
@@ -363,7 +381,7 @@ fn confirm_departure(cursor: &mut Cursor, (focused, front): (Option<bool>, Optio
 }
 
 fn left_borrowed_field(
-    focused: Option<bool>,
+    focused: Option<ElementFocus>,
     window: &mut Option<Focus>,
     front: Option<Focus>,
 ) -> bool {
@@ -372,12 +390,16 @@ fn left_borrowed_field(
     let Some(now) = front else {
         return false;
     };
-    if let Some(focused) = focused {
-        return !focused;
+    match focused {
+        Some(ElementFocus::SameField) => false,
+        Some(ElementFocus::OtherFieldInSameWindow) => true,
+        // A different-window element (for example, observed during a transient
+        // C -> B -> C switch) or an unreadable element only proves departure
+        // when the validated front window itself differs from the borrowed one.
+        Some(ElementFocus::DifferentWindow) | None => {
+            window.get_or_insert_with(|| now.clone()) != &now
+        }
     }
-    // A destroyed element can stay unreadable forever. A different front
-    // window also proves that focus moved since the failed restore.
-    window.get_or_insert_with(|| now.clone()) != &now
 }
 
 pub(crate) type Cursor = tokio::sync::MutexGuard<'static, Option<Borrowed>>;
@@ -396,8 +418,8 @@ fn validated_observation(
     wait: bool,
     requested: Option<Focus>,
     mut front: impl FnMut() -> Option<Focus>,
-    observe: impl FnOnce() -> (Option<bool>, Option<Focus>),
-) -> Option<(Option<bool>, Option<Focus>)> {
+    observe: impl FnOnce() -> (Option<ElementFocus>, Option<Focus>),
+) -> Option<(Option<ElementFocus>, Option<Focus>)> {
     let before = front()?;
     let anchor = if wait {
         requested.unwrap_or_else(|| before.clone())

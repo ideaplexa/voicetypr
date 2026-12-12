@@ -240,6 +240,23 @@ pub(super) fn is_focused(element: &Element) -> Option<bool> {
     Some(focused_now()?.equals(&element.0))
 }
 
+pub(super) fn observe_element(element: &Element) -> Option<super::ElementFocus> {
+    if !trusted() {
+        return None;
+    }
+    let focused = focused_now()?;
+    if focused.equals(&element.0) {
+        return Some(super::ElementFocus::SameField);
+    }
+    let borrowed_window = element.0.attribute(c"AXWindow")?;
+    let focused_window = focused.attribute(c"AXWindow")?;
+    Some(if borrowed_window.equals(&focused_window) {
+        super::ElementFocus::OtherFieldInSameWindow
+    } else {
+        super::ElementFocus::DifferentWindow
+    })
+}
+
 pub(super) fn state(element: &Element) -> FieldNow {
     match element.0.attribute_result(c"AXRole") {
         Err(INVALID_ELEMENT) => return FieldNow::Gone,
