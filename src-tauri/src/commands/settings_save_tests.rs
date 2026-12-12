@@ -29,6 +29,7 @@ fn disk(dir: &tempfile::TempDir) -> Value {
 }
 
 #[tokio::test]
+#[serial_test::serial(settings_save_lock)]
 async fn newer_off_blocks_a_queued_enable_even_when_both_snapshots_are_false() {
     let dir = tempfile::tempdir().unwrap();
     let app = profile(&dir);
@@ -67,6 +68,7 @@ async fn newer_off_blocks_a_queued_enable_even_when_both_snapshots_are_false() {
 }
 
 #[tokio::test]
+#[serial_test::serial(settings_save_lock)]
 async fn unrelated_save_preserves_the_port_set_by_start_sharing() {
     let dir = tempfile::tempdir().unwrap();
     let app = profile(&dir);
@@ -91,6 +93,7 @@ async fn unrelated_save_preserves_the_port_set_by_start_sharing() {
 }
 
 #[tokio::test]
+#[serial_test::serial(settings_save_lock)]
 async fn recording_migration_is_only_durable_with_a_successful_generic_save() {
     let dir = tempfile::tempdir().unwrap();
     let app = profile(&dir);
@@ -127,6 +130,7 @@ async fn recording_migration_is_only_durable_with_a_successful_generic_save() {
 }
 
 #[tokio::test]
+#[serial_test::serial(settings_save_lock)]
 async fn failed_immediate_polish_off_restores_previous_value_in_memory_and_on_later_saves() {
     let dir = tempfile::tempdir().unwrap();
     let app = profile(&dir);
@@ -188,6 +192,7 @@ async fn failed_immediate_polish_off_restores_previous_value_in_memory_and_on_la
 }
 
 #[tokio::test]
+#[serial_test::serial(settings_save_lock)]
 async fn overlapping_failing_immediate_polish_offs_restore_original_committed_value() {
     let dir = tempfile::tempdir().unwrap();
     let app = profile(&dir);
@@ -230,6 +235,7 @@ async fn overlapping_failing_immediate_polish_offs_restore_original_committed_va
 }
 
 #[tokio::test]
+#[serial_test::serial(settings_save_lock)]
 async fn failed_immediate_polish_off_restores_disk_if_concurrent_save_flushed_uncommitted_false() {
     let dir = tempfile::tempdir().unwrap();
     let app = profile(&dir);
@@ -270,6 +276,67 @@ async fn failed_immediate_polish_off_restores_disk_if_concurrent_save_flushed_un
     assert_eq!(disk(&dir)[key], false);
     // Once invalid_off fails validation, both memory and disk restore true.
     assert!(invalid_off.await.is_err());
+    assert_eq!(store.get(key), Some(json!(true)));
+    assert_eq!(disk(&dir)[key], true);
+    assert_eq!(disk(&dir)["theme"], "dark");
+}
+
+#[tokio::test]
+#[serial_test::serial(settings_save_lock)]
+async fn second_overlapping_failing_off_after_concurrent_flush_still_restores_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = profile(&dir);
+    let app = app.handle();
+    let store = app.store("settings").unwrap();
+    let key = crate::ai::builtin::SETTING_KEY;
+    store.set(key, true);
+    store.save().unwrap();
+
+    let invalid_off = || {
+        save_settings_with(
+            app.clone(),
+            Settings {
+                builtin_polish_enabled: Some(false),
+                hotkey: "Escape".into(),
+                ..Settings::default()
+            },
+            None,
+            Some(vec![key.into(), "hotkey".into()]),
+            None,
+        )
+    };
+
+    // 1. Hold lock; start unrelated theme save and off-save A (gen 0).
+    let lock = SETTINGS_SAVE_LOCK.lock().await;
+    let theme_save = save(
+        app,
+        Settings {
+            theme: "dark".into(),
+            ..Settings::default()
+        },
+        "theme",
+    );
+    let off_a = invalid_off();
+    tokio::pin!(theme_save, off_a);
+    assert!(futures_util::poll!(&mut theme_save).is_pending());
+    assert!(futures_util::poll!(&mut off_a).is_pending());
+    assert_eq!(store.get(key), Some(json!(false)));
+    drop(lock);
+
+    // 2. Theme save flushes uncommitted false to disk (advances commit generation)
+    // and passes the fair SETTINGS_SAVE_LOCK permit to the parked `off_a`.
+    assert!(theme_save.await.unwrap());
+    assert_eq!(disk(&dir)[key], false);
+
+    // 3. While `off_a` holds the next permit (unpolled), `off_b` begins at the
+    // post-flush generation and parks behind `off_a` on SETTINGS_SAVE_LOCK.
+    let off_b = invalid_off();
+    tokio::pin!(off_b);
+    assert!(futures_util::poll!(&mut off_b).is_pending());
+
+    // 4. Both A and B fail; group retains A's original commit generation so disk restores true.
+    assert!(off_a.await.is_err());
+    assert!(off_b.await.is_err());
     assert_eq!(store.get(key), Some(json!(true)));
     assert_eq!(disk(&dir)[key], true);
     assert_eq!(disk(&dir)["theme"], "dark");

@@ -23,6 +23,7 @@ pub(crate) static SETTINGS_SAVE_LOCK: AsyncMutex<()> = AsyncMutex::const_new(())
 struct PendingImmediatePolishOff {
     active: usize,
     original: Option<serde_json::Value>,
+    commit_gen_at_begin: u64,
 }
 
 // Always acquired inside `trigger::policy::with_recording_keys_lock`.
@@ -31,37 +32,32 @@ static PENDING_IMMEDIATE_POLISH_OFF: LazyLock<StdMutex<HashMap<usize, PendingImm
 
 struct ImmediatePolishOffGuard<R: tauri::Runtime> {
     store: Arc<tauri_plugin_store::Store<R>>,
-    commit_gen_at_begin: u64,
     active: bool,
 }
 
 impl<R: tauri::Runtime> ImmediatePolishOffGuard<R> {
     fn begin(store: &Arc<tauri_plugin_store::Store<R>>) -> (Self, Option<serde_json::Value>) {
         let key = Arc::as_ptr(store) as usize;
-        let (original, commit_gen_at_begin) =
-            crate::trigger::policy::with_recording_keys_lock(|| {
-                let mut pending = PENDING_IMMEDIATE_POLISH_OFF
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                let entry = pending
-                    .entry(key)
-                    .or_insert_with(|| PendingImmediatePolishOff {
-                        active: 0,
-                        original: store.get(crate::ai::builtin::SETTING_KEY),
-                    });
-                entry.active += 1;
-                let original = entry.original.clone();
-                BUILTIN_POLISH_OFF_EPOCH.fetch_add(1, Ordering::AcqRel);
-                store.set(crate::ai::builtin::SETTING_KEY, json!(false));
-                (
-                    original,
-                    crate::trigger::policy::settings_commit_generation(),
-                )
-            });
+        let original = crate::trigger::policy::with_recording_keys_lock(|| {
+            let mut pending = PENDING_IMMEDIATE_POLISH_OFF
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let entry = pending
+                .entry(key)
+                .or_insert_with(|| PendingImmediatePolishOff {
+                    active: 0,
+                    original: store.get(crate::ai::builtin::SETTING_KEY),
+                    commit_gen_at_begin: crate::trigger::policy::settings_commit_generation(),
+                });
+            entry.active += 1;
+            let original = entry.original.clone();
+            BUILTIN_POLISH_OFF_EPOCH.fetch_add(1, Ordering::AcqRel);
+            store.set(crate::ai::builtin::SETTING_KEY, json!(false));
+            original
+        });
         (
             Self {
                 store: Arc::clone(store),
-                commit_gen_at_begin,
                 active: true,
             },
             original,
@@ -81,6 +77,8 @@ impl<R: tauri::Runtime> ImmediatePolishOffGuard<R> {
                     pending.remove(&key);
                 } else {
                     entry.original = Some(json!(false));
+                    entry.commit_gen_at_begin =
+                        crate::trigger::policy::settings_commit_generation();
                 }
             }
         });
@@ -105,7 +103,14 @@ impl<R: tauri::Runtime> Drop for ImmediatePolishOffGuard<R> {
             if entry.active > 0 {
                 return;
             }
-            let original = pending.remove(&key).and_then(|e| e.original);
+            let Some(PendingImmediatePolishOff {
+                original,
+                commit_gen_at_begin,
+                ..
+            }) = pending.remove(&key)
+            else {
+                return;
+            };
             if self.store.get(crate::ai::builtin::SETTING_KEY) != Some(json!(false)) {
                 return;
             }
@@ -117,10 +122,10 @@ impl<R: tauri::Runtime> Drop for ImmediatePolishOffGuard<R> {
                     self.store.delete(crate::ai::builtin::SETTING_KEY);
                 }
             }
-            // If another save flushed the uncommitted `false` to disk while this
-            // off action waited, best-effort restore the persisted value too.
+            // If another save flushed the uncommitted `false` to disk while any
+            // off action in this pending group waited, best-effort restore disk too.
             if original != Some(json!(false))
-                && crate::trigger::policy::settings_commit_generation() != self.commit_gen_at_begin
+                && crate::trigger::policy::settings_commit_generation() != commit_gen_at_begin
             {
                 let _ = self.store.save();
             }
