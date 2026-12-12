@@ -8610,6 +8610,7 @@ dependencies = [
  "transcript-text",
  "unicode-normalization",
  "uuid",
+ "voicetypr-speech",
  "warp",
  "webpki-roots 0.26.11",
  "which",

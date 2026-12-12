@@ -655,6 +655,28 @@ fn normalize_into_own_dir(input: &Path, name: &str) -> Vec<i16> {
 }
 
 #[test]
+fn whisper_keeps_the_exact_dithered_history_samples() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("capture.wav");
+    write_noise_wav(&input, 48_000, 2.0, 0.02);
+    let normalized =
+        super::normalizer::normalize_for_local_engine(&input, dir.path(), true).unwrap();
+    let capture = normalized.pcm.unwrap();
+    let voicetypr_speech::AudioPayload::Pcm16kMono(samples) = capture.payload() else {
+        panic!("expected in-memory PCM");
+    };
+    assert_eq!(samples.as_ref(), wav_data(&normalized.path));
+    assert_eq!(
+        samples.as_ref(),
+        normalize_into_own_dir(&input, "whisper_history_reference")
+    );
+    assert!(normalize_to_whisper_wav_with_metrics(&input, dir.path())
+        .unwrap()
+        .pcm
+        .is_none());
+}
+
+#[test]
 fn normaliser_same_audio_same_bytes() {
     let input = temp_file("dither_same_audio.wav");
     write_noise_wav(&input, 48_000, 2.0, 0.02);

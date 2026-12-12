@@ -40,6 +40,7 @@ pub struct NormalizationMetrics {
 pub struct NormalizedAudio {
     pub path: PathBuf,
     pub metrics: NormalizationMetrics,
+    pub pcm: Option<voicetypr_speech::SealedCapture>,
 }
 
 fn duration_ms(sample_count: usize) -> u64 {
@@ -88,6 +89,16 @@ pub fn normalize_to_whisper_wav(input_wav: &Path, out_dir: &Path) -> Result<Path
 pub fn normalize_to_whisper_wav_with_metrics(
     input_wav: &Path,
     out_dir: &Path,
+) -> Result<NormalizedAudio, String> {
+    normalize_for_local_engine(input_wav, out_dir, false)
+}
+
+/// Retain the exact dithered samples only for in-process Whisper. The WAV is
+/// still the durable recording for History, the sidecar and retries.
+pub(crate) fn normalize_for_local_engine(
+    input_wav: &Path,
+    out_dir: &Path,
+    retain_pcm: bool,
 ) -> Result<NormalizedAudio, String> {
     if !input_wav.exists() {
         return Err("Input WAV does not exist".to_string());
@@ -144,7 +155,7 @@ pub fn normalize_to_whisper_wav_with_metrics(
     };
     let mut writer =
         WavWriter::create(&out_path, out_spec).map_err(|e| format!("WAV create failed: {}", e))?;
-    for s in pcm_i16 {
+    for &s in &pcm_i16 {
         writer
             .write_sample(s)
             .map_err(|e| format!("WAV write failed: {}", e))?;
@@ -156,6 +167,11 @@ pub fn normalize_to_whisper_wav_with_metrics(
     Ok(NormalizedAudio {
         path: out_path,
         metrics,
+        pcm: if retain_pcm {
+            voicetypr_speech::SealedCapture::pcm16k_mono(pcm_i16, 0).ok()
+        } else {
+            None
+        },
     })
 }
 

@@ -1469,15 +1469,14 @@ fn upload_error_to_string(error: TranscriptionError) -> String {
 }
 
 /// Build a [`TranscriptionRequest`] for the desktop record→insert hot path from an
-/// already-resolved [`ActiveEngineSelection`]. The desktop owns recording history
-/// and cleanup, so it passes `CleanupPolicy::CallerOwns`; the executor enforces the
-/// interactive timeout/watchdog, Whisper retry, and (idempotent) normalization.
+/// already-resolved [`ActiveEngineSelection`]. The desktop owns History and cleanup;
+/// the executor enforces the watchdog, Whisper retries and normalization.
 fn build_desktop_transcription_request(
     app: &AppHandle,
     active: &ActiveEngineSelection,
     job: &TranscriptionJob,
     spoken_language: Option<String>,
-    audio_path: PathBuf,
+    audio: TranscriptionAudio,
     generation: u64,
 ) -> Result<TranscriptionRequest, TranscriptionFailure> {
     let engine = ProviderEngine::from_engine_str(active.engine_name()).ok_or_else(|| {
@@ -1495,11 +1494,7 @@ fn build_desktop_transcription_request(
 
     Ok(TranscriptionRequest {
         source: TranscriptionSource::DesktopRecording,
-        audio: TranscriptionAudio::Path {
-            path: audio_path,
-            format_hint: Some(AudioFormatHint::Wav),
-            cleanup: CleanupPolicy::CallerOwns,
-        },
+        audio,
         engine: EngineSelection::Explicit {
             engine,
             model: active.model_name().to_string(),
@@ -5770,6 +5765,7 @@ async fn stop_take_with_action(
     )
     .with_shadow_file(&audio_path, task_generation, false);
     let mut prepared_metrics = None;
+    let mut whisper_pcm = None;
     let audio_path = match &engine_selection {
         ActiveEngineSelection::Cloud { provider, .. } => {
             log::info!(
@@ -5794,13 +5790,15 @@ async fn stop_take_with_action(
             let normalized_path = {
                 let a = audio_path.clone();
                 let d = parent_dir.clone();
+                let whisper = matches!(engine_selection, ActiveEngineSelection::Whisper { .. });
                 let in_proc = tokio::task::spawn_blocking(move || {
-                    crate::audio::normalizer::normalize_to_whisper_wav_with_metrics(&a, &d)
+                    crate::audio::normalizer::normalize_for_local_engine(&a, &d, whisper)
                 })
                 .await;
                 match in_proc {
                     Ok(Ok(normalized)) => {
                         prepared_metrics = Some(normalized.metrics);
+                        whisper_pcm = normalized.pcm;
                         normalized.path
                     }
                     other => {
@@ -6117,7 +6115,7 @@ async fn stop_take_with_action(
                             &engine_selection_for_task,
                             &transcription_job_for_task,
                             language_for_task.clone(),
-                            audio_path_clone.clone(),
+                            TranscriptionAudio::desktop(audio_path_clone.clone(), None),
                             task_generation,
                         ) {
                             Ok(request) => transcribe_with_app(&app_for_task, request)
@@ -6138,7 +6136,7 @@ async fn stop_take_with_action(
                         &engine_selection_for_task,
                         &transcription_job_for_task,
                         language_for_task.clone(),
-                        audio_path_clone.clone(),
+                        TranscriptionAudio::desktop(audio_path_clone.clone(), whisper_pcm),
                         task_generation,
                     ) {
                         Ok(request) => transcribe_with_app(&app_for_task, request)

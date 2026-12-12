@@ -17,6 +17,24 @@ pub enum TranscriptionAudio {
         bytes: Vec<u8>,
         format_hint: Option<AudioFormatHint>,
     },
+    /// A desktop take with an identical, caller-owned History WAV.
+    Normalized {
+        capture: voicetypr_speech::SealedCapture,
+        path: PathBuf,
+    },
+}
+
+impl TranscriptionAudio {
+    pub(crate) fn desktop(path: PathBuf, pcm: Option<voicetypr_speech::SealedCapture>) -> Self {
+        match pcm {
+            Some(capture) => Self::Normalized { capture, path },
+            None => Self::Path {
+                path,
+                format_hint: Some(AudioFormatHint::Wav),
+                cleanup: CleanupPolicy::CallerOwns,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::recording::file_jobs::TempAudio;
+use super::input::PreparedInput;
 use tauri::{AppHandle, Manager};
 
 pub(crate) const LOCAL_ENGINE_TIMEOUT_GRACE: Duration = Duration::from_secs(2);
@@ -66,33 +66,20 @@ pub async fn transcribe_with_app(
         task: request.task,
     };
 
-    // Materialize audio to a filesystem path. Inline bytes are staged into an
-    // owned temp file that is deleted when `_bytes_temp` drops.
-    let (input_path, _bytes_temp, caller_input) = match &request.audio {
-        TranscriptionAudio::Path { path, cleanup, .. } => {
-            let caller = match cleanup {
-                CleanupPolicy::CallerOwns => None,
-                other => Some((path.clone(), other.clone())),
-            };
-            (path.clone(), None, caller)
-        }
-        TranscriptionAudio::Bytes { bytes, .. } => {
-            let temp = TempAudio::new().map_err(|e| stage_error(source, "temp create", e))?;
-            std::fs::write(temp.path(), bytes).map_err(|e| stage_error(source, "temp write", e))?;
-            (temp.path().to_path_buf(), Some(temp), None)
-        }
-    };
+    let outcome = run_with_policy(app, &request, &active, &job).await;
 
-    let outcome = run_with_policy(app, &request, &active, &job, &input_path).await;
-
-    // Apply the caller's cleanup policy to a caller-provided Path input.
-    if let Some((path, policy)) = caller_input {
+    if let TranscriptionAudio::Path {
+        path,
+        cleanup: policy,
+        ..
+    } = &request.audio
+    {
         let (success, retryable) = match &outcome {
             Ok(_) => (true, false),
             Err(e) => (false, e.retryable),
         };
-        if should_delete_input(&policy, success, retryable) {
-            if let Err(e) = std::fs::remove_file(&path) {
+        if should_delete_input(policy, success, retryable) {
+            if let Err(e) = std::fs::remove_file(path) {
                 log::warn!("executor: failed to remove input audio: {}", e.kind());
             }
         }
@@ -178,7 +165,7 @@ async fn route_once(
     app: &AppHandle,
     active: &ActiveEngineSelection,
     job: &TranscriptionJob,
-    input_path: &Path,
+    input: &PreparedInput<'_>,
     request: &TranscriptionRequest,
 ) -> Result<TranscriptionResult, TranscriptionError> {
     let source = request.source;
@@ -191,7 +178,7 @@ async fn route_once(
             let output = transcribe_whisper_with_acceleration(
                 app,
                 model_path,
-                input_path,
+                input,
                 language,
                 translate,
                 request.initial_prompt.as_deref(),
@@ -225,6 +212,7 @@ async fn route_once(
             Ok(result)
         }
         ActiveEngineSelection::Parakeet { model_name } => {
+            let input_path = input.path(source)?;
             let manager = app.state::<ParakeetManager>();
             let cancel = request.cancellation.as_arc();
 
@@ -340,6 +328,7 @@ async fn route_once(
             }
         }
         ActiveEngineSelection::Cloud { provider, model_name } => {
+            let input_path = input.path(source)?;
             ensure_cloud_task_supported(*provider, translate, source)?;
 
             let key = match secure_get(app, provider.key_name()) {
@@ -421,7 +410,6 @@ async fn run_with_policy(
     request: &TranscriptionRequest,
     active: &ActiveEngineSelection,
     job: &TranscriptionJob,
-    input_path: &Path,
 ) -> Result<TranscriptionResult, TranscriptionError> {
     let source = request.source;
 
@@ -430,36 +418,30 @@ async fn run_with_policy(
         return Ok(result);
     }
 
-    // Prepare the per-engine attempt input ONCE, before any retry: local engines
-    // need a 16 kHz mono WAV; cloud/remote take the input path as-is.
-    let prepared = match active {
-        ActiveEngineSelection::Whisper { .. } | ActiveEngineSelection::Parakeet { .. } => {
-            Some(prepare_normalized_input(input_path, source).await?)
-        }
-        ActiveEngineSelection::Cloud { .. } | ActiveEngineSelection::Remote { .. } => None,
-    };
-    let attempt_path = prepared
-        .as_ref()
-        .map(PreparedInput::path)
-        .unwrap_or(input_path);
-
-    let budget = watchdog_budget_for(attempt_path, &request.timeout)
-        .map(|budget| budget + preparation_allowance(active, &request.timeout));
+    let prepared =
+        PreparedInput::prepare(&request.audio, active, request.queue_wait, source).await?;
+    let input = &prepared;
+    let budget = match input {
+        PreparedInput::Pcm { samples, .. } => watchdog_budget(&request.timeout, || {
+            Some((samples.len() as u64).div_ceil(16))
+        }),
+        _ => watchdog_budget_for(input.path(source)?, &request.timeout),
+    }
+    .map(|budget| budget + preparation_allowance(active, &request.timeout));
 
     match active {
         // Cloud is network IO: an async timeout that drops the in-flight future is
         // safe and is the only way to bound a request the provider will not cancel.
         ActiveEngineSelection::Cloud { .. } => match budget {
-            Some(deadline) => match tokio::time::timeout(
-                deadline,
-                route_once(app, active, job, attempt_path, request),
-            )
-            .await
-            {
-                Ok(result) => result,
-                Err(_) => Err(timed_out_error(source)),
-            },
-            None => route_once(app, active, job, attempt_path, request).await,
+            Some(deadline) => {
+                match tokio::time::timeout(deadline, route_once(app, active, job, input, request))
+                    .await
+                {
+                    Ok(result) => result,
+                    Err(_) => Err(timed_out_error(source)),
+                }
+            }
+            None => route_once(app, active, job, input, request).await,
         },
         // Local engines run a BLOCKING decode: a sibling watchdog flips the shared
         // cancel flag on deadline; the engine observes it and aborts cooperatively.
@@ -501,7 +483,7 @@ async fn run_with_policy(
             // read) and would convert a genuine success into a Timeout.
             let result = if matches!(active, ActiveEngineSelection::Whisper { .. }) {
                 run_local_engine_with_hard_timeout(
-                    clock.scope(route_local(app, active, job, attempt_path, request)),
+                    clock.scope(route_local(app, active, job, input, request)),
                     budget,
                     LOCAL_ENGINE_TIMEOUT_GRACE,
                     request.cancellation.clone(),
@@ -512,7 +494,7 @@ async fn run_with_policy(
                 .await
             } else {
                 clock
-                    .scope(route_local(app, active, job, attempt_path, request))
+                    .scope(route_local(app, active, job, input, request))
                     .await
             };
 
@@ -534,58 +516,6 @@ async fn run_with_policy(
 
             remap_timed_out(result, timed_out.load(Ordering::SeqCst), source)
         }
-    }
-}
-
-/// A 16 kHz mono WAV ready for a local engine: either a temp we normalized into
-/// (deleted on drop) or a borrow of a caller input that already conforms.
-enum PreparedInput {
-    // A closed owned temp (not a live `NamedTempFile`): the decoder atomically renames its
-    // result onto this path, and on Windows you cannot rename over an *open* file. We
-    // keep only the path (handle closed) so the replace succeeds, while still deleting
-    // the normalized WAV on drop.
-    Owned(TempAudio),
-    AlreadyNormalized(PathBuf),
-}
-
-impl PreparedInput {
-    fn path(&self) -> &Path {
-        match self {
-            PreparedInput::Owned(temp) => temp.path(),
-            PreparedInput::AlreadyNormalized(path) => path.as_path(),
-        }
-    }
-}
-
-/// Prepare a 16 kHz mono WAV for a local engine, skipping the (CPU-bound) decode
-/// step when the input already conforms (e.g. the desktop pre-normalizes).
-async fn prepare_normalized_input(
-    input_path: &Path,
-    source: TranscriptionSource,
-) -> Result<PreparedInput, TranscriptionError> {
-    if is_normalized_wav(input_path) {
-        return Ok(PreparedInput::AlreadyNormalized(input_path.to_path_buf()));
-    }
-    // Reserve a temp path but release the file handle: the decoder finalizes by
-    // renaming onto this path, and Windows refuses to replace a still-open file.
-    let out = crate::recording::file_jobs::normalize(input_path.to_path_buf())
-        .await
-        .map_err(|e| from_local_engine_string(&e, source))?;
-    Ok(PreparedInput::Owned(out))
-}
-
-/// True if `path` is already a 16 kHz, mono, 16-bit-int WAV — the engine input
-/// contract — so re-normalizing it would be a wasteful no-op.
-fn is_normalized_wav(path: &Path) -> bool {
-    match hound::WavReader::open(path) {
-        Ok(reader) => {
-            let spec = reader.spec();
-            spec.sample_rate == 16_000
-                && spec.channels == 1
-                && spec.bits_per_sample == 16
-                && spec.sample_format == hound::SampleFormat::Int
-        }
-        Err(_) => false,
     }
 }
 
@@ -674,11 +604,18 @@ impl Drop for AbortOnDrop {
 
 /// The watchdog/timeout budget for an attempt, or `None` to run unbounded.
 pub(crate) fn watchdog_budget_for(attempt_path: &Path, policy: &TimeoutPolicy) -> Option<Duration> {
+    watchdog_budget(policy, || wav_duration_ms(attempt_path))
+}
+
+fn watchdog_budget(
+    policy: &TimeoutPolicy,
+    duration_ms: impl FnOnce() -> Option<u64>,
+) -> Option<Duration> {
     match policy {
         TimeoutPolicy::None => None,
         TimeoutPolicy::Explicit(deadline) => Some(*deadline),
         TimeoutPolicy::Interactive | TimeoutPolicy::Upload => {
-            Some(transcription_watchdog_budget(wav_duration_ms(attempt_path)))
+            Some(transcription_watchdog_budget(duration_ms()))
         }
     }
 }
@@ -789,11 +726,11 @@ async fn route_local(
     app: &AppHandle,
     active: &ActiveEngineSelection,
     job: &TranscriptionJob,
-    attempt_path: &Path,
+    input: &PreparedInput<'_>,
     request: &TranscriptionRequest,
 ) -> Result<TranscriptionResult, TranscriptionError> {
     let single = |kind| async move {
-        local_turn(app, active, job, attempt_path, request, kind)
+        local_turn(app, active, job, input, request, kind)
             .await
             .map(|(result, _)| result)
     };
@@ -801,7 +738,7 @@ async fn route_local(
         return single(EngineUse::Dictation).await;
     }
     let opened = {
-        let path = attempt_path.to_path_buf();
+        let path = input.path(request.source)?.to_path_buf();
         tokio::task::spawn_blocking(move || upload_windows::Windows::open(&path)).await
     };
     let windows = match opened {
@@ -829,7 +766,7 @@ async fn route_local(
                     app,
                     active,
                     job,
-                    &path,
+                    &PreparedInput::File(path),
                     &window_request,
                     EngineUse::UploadWindow,
                 )
@@ -901,7 +838,7 @@ async fn local_turn(
     app: &AppHandle,
     active: &ActiveEngineSelection,
     job: &TranscriptionJob,
-    attempt_path: &Path,
+    input: &PreparedInput<'_>,
     request: &TranscriptionRequest,
     kind: EngineUse,
 ) -> Result<(TranscriptionResult, Duration), TranscriptionError> {
@@ -922,9 +859,9 @@ async fn local_turn(
     let started = Instant::now();
     let run = async {
         if matches!(active, ActiveEngineSelection::Whisper { .. }) {
-            run_whisper_with_retry(app, active, job, attempt_path, request).await
+            run_whisper_with_retry(app, active, job, input, request).await
         } else {
-            route_once(app, active, job, attempt_path, request).await
+            route_once(app, active, job, input, request).await
         }
     };
     let result = engine_priority::holding(turn, run).await;
@@ -960,15 +897,16 @@ async fn run_whisper_with_retry(
     app: &AppHandle,
     active: &ActiveEngineSelection,
     job: &TranscriptionJob,
-    attempt_path: &Path,
+    input: &PreparedInput<'_>,
     request: &TranscriptionRequest,
 ) -> Result<TranscriptionResult, TranscriptionError> {
     const MAX_RETRIES: u32 = 3;
     const RETRY_DELAY_MS: u64 = 500;
     let source = request.source;
 
-    let mut result = route_once(app, active, job, attempt_path, request).await;
+    let mut result = route_once(app, active, job, input, request).await;
     let mut attempt = 1;
+    let mut fallback = None;
     while attempt < MAX_RETRIES {
         match &result {
             Ok(_) => break,
@@ -979,7 +917,17 @@ async fn run_whisper_with_retry(
                     return Err(cancelled(source));
                 }
                 attempt += 1;
-                result = route_once(app, active, job, attempt_path, request).await;
+                if attempt == 2 {
+                    fallback = input.file_fallback(source)?;
+                }
+                result = route_once(
+                    app,
+                    active,
+                    job,
+                    fallback.as_ref().unwrap_or(input),
+                    request,
+                )
+                .await;
             }
         }
     }
@@ -1008,15 +956,6 @@ fn timed_out_error(source: TranscriptionSource) -> TranscriptionError {
     )
 }
 
-fn stage_error(source: TranscriptionSource, what: &str, err: std::io::Error) -> TranscriptionError {
-    TranscriptionError::new(
-        TranscriptionErrorCode::Internal,
-        source,
-        "Failed to stage audio for transcription",
-    )
-    .with_detail(format!("{what}: {err}"))
-}
-
 fn cancelled(source: TranscriptionSource) -> TranscriptionError {
     TranscriptionError::new(
         TranscriptionErrorCode::Cancelled,
@@ -1040,12 +979,13 @@ mod tests {
     use super::should_delete_input;
     use super::{
         cancelled, deferred_executor_route_error, effective_parakeet_audio_duration_ms,
-        ensure_cloud_task_supported, is_normalized_wav, remap_timed_out,
-        run_local_engine_with_hard_timeout, tell_if_slow, watchdog_budget_for, wav_duration_ms,
-        EngineClock, LOCAL_ENGINE_TIMEOUT_GRACE, PARAKEET_PREPARING_AFTER,
+        ensure_cloud_task_supported, remap_timed_out, run_local_engine_with_hard_timeout,
+        tell_if_slow, watchdog_budget_for, wav_duration_ms, EngineClock,
+        LOCAL_ENGINE_TIMEOUT_GRACE, PARAKEET_PREPARING_AFTER,
     };
     use crate::provider_capabilities::ProviderEngine;
     use crate::transcription::error::{TranscriptionError, TranscriptionErrorCode};
+    use crate::transcription::input::is_normalized_wav;
     use crate::transcription::request::{
         CancellationToken, CleanupPolicy, EngineSelection, TimeoutPolicy,
     };

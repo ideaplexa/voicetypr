@@ -646,7 +646,7 @@ async fn decode_span(
         return crate::transcription::engines::transcribe_whisper_with_acceleration(
             app,
             &model_path,
-            path,
+            &crate::transcription::input::PreparedInput::File(path.to_owned()),
             Some(language),
             false,
             (!prompt.is_empty()).then_some(prompt.as_str()),
