@@ -8,7 +8,9 @@ use crate::remote::lifecycle::RemoteServerManager;
 use crate::remote::settings::RemoteSettings;
 use crate::whisper::languages::{validate_language, SUPPORTED_LANGUAGES};
 use crate::whisper::manager::WhisperManager;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use tauri::async_runtime::Mutex as AsyncMutex;
 
 /// Generation counter for tray menu updates to prevent race conditions.
@@ -17,6 +19,114 @@ static TRAY_MENU_GENERATION: AtomicU64 = AtomicU64::new(0);
 // An off action invalidates even queued enables that already saw false.
 static BUILTIN_POLISH_OFF_EPOCH: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SETTINGS_SAVE_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
+
+struct PendingImmediatePolishOff {
+    active: usize,
+    original: Option<serde_json::Value>,
+}
+
+// Always acquired inside `trigger::policy::with_recording_keys_lock`.
+static PENDING_IMMEDIATE_POLISH_OFF: LazyLock<StdMutex<HashMap<usize, PendingImmediatePolishOff>>> =
+    LazyLock::new(|| StdMutex::new(HashMap::new()));
+
+struct ImmediatePolishOffGuard<R: tauri::Runtime> {
+    store: Arc<tauri_plugin_store::Store<R>>,
+    commit_gen_at_begin: u64,
+    active: bool,
+}
+
+impl<R: tauri::Runtime> ImmediatePolishOffGuard<R> {
+    fn begin(store: &Arc<tauri_plugin_store::Store<R>>) -> (Self, Option<serde_json::Value>) {
+        let key = Arc::as_ptr(store) as usize;
+        let (original, commit_gen_at_begin) =
+            crate::trigger::policy::with_recording_keys_lock(|| {
+                let mut pending = PENDING_IMMEDIATE_POLISH_OFF
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let entry = pending
+                    .entry(key)
+                    .or_insert_with(|| PendingImmediatePolishOff {
+                        active: 0,
+                        original: store.get(crate::ai::builtin::SETTING_KEY),
+                    });
+                entry.active += 1;
+                let original = entry.original.clone();
+                BUILTIN_POLISH_OFF_EPOCH.fetch_add(1, Ordering::AcqRel);
+                store.set(crate::ai::builtin::SETTING_KEY, json!(false));
+                (
+                    original,
+                    crate::trigger::policy::settings_commit_generation(),
+                )
+            });
+        (
+            Self {
+                store: Arc::clone(store),
+                commit_gen_at_begin,
+                active: true,
+            },
+            original,
+        )
+    }
+
+    fn commit(mut self) {
+        self.active = false;
+        let key = Arc::as_ptr(&self.store) as usize;
+        crate::trigger::policy::with_recording_keys_lock(|| {
+            let mut pending = PENDING_IMMEDIATE_POLISH_OFF
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = pending.get_mut(&key) {
+                entry.active = entry.active.saturating_sub(1);
+                if entry.active == 0 {
+                    pending.remove(&key);
+                } else {
+                    entry.original = Some(json!(false));
+                }
+            }
+        });
+    }
+}
+
+impl<R: tauri::Runtime> Drop for ImmediatePolishOffGuard<R> {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        let key = Arc::as_ptr(&self.store) as usize;
+        crate::trigger::policy::with_recording_keys_lock(|| {
+            let mut pending = PENDING_IMMEDIATE_POLISH_OFF
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let Some(entry) = pending.get_mut(&key) else {
+                return;
+            };
+            entry.active = entry.active.saturating_sub(1);
+            if entry.active > 0 {
+                return;
+            }
+            let original = pending.remove(&key).and_then(|e| e.original);
+            if self.store.get(crate::ai::builtin::SETTING_KEY) != Some(json!(false)) {
+                return;
+            }
+            match &original {
+                Some(value) => self
+                    .store
+                    .set(crate::ai::builtin::SETTING_KEY, value.clone()),
+                None => {
+                    self.store.delete(crate::ai::builtin::SETTING_KEY);
+                }
+            }
+            // If another save flushed the uncommitted `false` to disk while this
+            // off action waited, best-effort restore the persisted value too.
+            if original != Some(json!(false))
+                && crate::trigger::policy::settings_commit_generation() != self.commit_gen_at_begin
+            {
+                let _ = self.store.save();
+            }
+        });
+    }
+}
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
@@ -642,14 +752,17 @@ async fn save_settings_with<R: super::recording_runtime::RecordingRuntime>(
     // is not an off write. Under the lock a save stages in, so it never lands
     // between that save's check and write below.
     let store = app.store("settings").map_err(|e| e.to_string())?;
-    let builtin_polish_at_start = store.get(crate::ai::builtin::SETTING_KEY);
-    if patch.builtin_polish_enabled == Some(Some(false)) {
-        crate::trigger::policy::with_recording_keys_lock(|| {
-            BUILTIN_POLISH_OFF_EPOCH.fetch_add(1, Ordering::AcqRel);
-            store.set(crate::ai::builtin::SETTING_KEY, json!(false));
-        });
-    }
+    let (immediate_polish_off, builtin_polish_at_start) =
+        if patch.builtin_polish_enabled == Some(Some(false)) {
+            let (guard, original) = ImmediatePolishOffGuard::begin(&store);
+            (Some(guard), original)
+        } else {
+            (None, store.get(crate::ai::builtin::SETTING_KEY))
+        };
     let _save_guard = SETTINGS_SAVE_LOCK.lock().await;
+    // Rebind after `_save_guard` so any early error rolls back the pre-lock off
+    // write while `SETTINGS_SAVE_LOCK` is still held.
+    let mut immediate_polish_off = immediate_polish_off;
     // Only the action that changed the Polish switch writes it, so a save
     // made from an older copy never switches Polish back on.
     let polish_changed = changed_keys
@@ -831,6 +944,7 @@ async fn save_settings_with<R: super::recording_runtime::RecordingRuntime>(
         .flatten();
     drop(consent_guard);
     if !matches!(committed, Some(Ok(_))) {
+        drop(immediate_polish_off.take());
         if committed.is_some() {
             crate::commands::audio::invalidate_recording_config_cache(&app).await;
         }
@@ -849,6 +963,9 @@ async fn save_settings_with<R: super::recording_runtime::RecordingRuntime>(
         }
         // None: the guarded change no longer holds, so nothing was saved.
         return committed.map_or(Ok(false), |result| result.map(|_| false));
+    }
+    if let Some(guard) = immediate_polish_off.take() {
+        guard.commit();
     }
     if let Some(remote) = app.try_state::<AsyncMutex<RemoteSettings>>() {
         let mut remote = remote.lock().await;

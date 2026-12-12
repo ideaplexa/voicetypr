@@ -125,3 +125,152 @@ async fn recording_migration_is_only_durable_with_a_successful_generic_save() {
     assert_eq!(saved["save_failed_recordings"], true);
     assert_eq!(saved["save_recordings"], false);
 }
+
+#[tokio::test]
+async fn failed_immediate_polish_off_restores_previous_value_in_memory_and_on_later_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = profile(&dir);
+    let app = app.handle();
+    let store = app.store("settings").unwrap();
+    let key = crate::ai::builtin::SETTING_KEY;
+
+    // Case 1: validation failure restores true and a subsequent unrelated save keeps true.
+    store.set(key, true);
+    store.save().unwrap();
+    let invalid_off = Settings {
+        builtin_polish_enabled: Some(false),
+        hotkey: "Escape".into(),
+        ..Settings::default()
+    };
+    let err = save_settings_with(
+        app.clone(),
+        invalid_off,
+        None,
+        Some(vec![key.into(), "hotkey".into()]),
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("Escape"), "{err}");
+    assert_eq!(store.get(key), Some(json!(true)));
+    assert!(save(
+        app,
+        Settings {
+            theme: "dark".into(),
+            ..Settings::default()
+        },
+        "theme"
+    )
+    .await
+    .unwrap());
+    assert_eq!(store.get(key), Some(json!(true)));
+    assert_eq!(disk(&dir)[key], true);
+
+    // Case 2: commit persistence failure restores true in memory.
+    FAILING_COMMIT_SAVES.with(|left| left.set(1));
+    let off = Settings {
+        builtin_polish_enabled: Some(false),
+        ..Settings::default()
+    };
+    let err = save(app, off.clone(), key).await.unwrap_err();
+    assert_eq!(err, SETTINGS_NOT_SAVED);
+    assert_eq!(store.get(key), Some(json!(true)));
+    assert_eq!(disk(&dir)[key], true);
+
+    // Case 3: previously absent key is deleted again when immediate off fails.
+    store.delete(key);
+    store.save().unwrap();
+    FAILING_COMMIT_SAVES.with(|left| left.set(1));
+    let err = save(app, off, key).await.unwrap_err();
+    assert_eq!(err, SETTINGS_NOT_SAVED);
+    assert!(store.get(key).is_none());
+    assert!(disk(&dir).get(key).is_none());
+}
+
+#[tokio::test]
+async fn overlapping_failing_immediate_polish_offs_restore_original_committed_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = profile(&dir);
+    let app = app.handle();
+    let store = app.store("settings").unwrap();
+    let key = crate::ai::builtin::SETTING_KEY;
+    store.set(key, true);
+    store.save().unwrap();
+
+    let invalid_off = || {
+        save_settings_with(
+            app.clone(),
+            Settings {
+                builtin_polish_enabled: Some(false),
+                hotkey: "Escape".into(),
+                ..Settings::default()
+            },
+            None,
+            Some(vec![key.into(), "hotkey".into()]),
+            None,
+        )
+    };
+
+    let lock = SETTINGS_SAVE_LOCK.lock().await;
+    let first = invalid_off();
+    let second = invalid_off();
+    tokio::pin!(first, second);
+    assert!(futures_util::poll!(&mut first).is_pending());
+    assert!(futures_util::poll!(&mut second).is_pending());
+    assert_eq!(store.get(key), Some(json!(false)));
+    drop(lock);
+
+    assert!(first.await.is_err());
+    // While second is still in flight, false remains in effect.
+    assert_eq!(store.get(key), Some(json!(false)));
+    assert!(second.await.is_err());
+    // After both fail, the original committed `true` is restored.
+    assert_eq!(store.get(key), Some(json!(true)));
+    assert_eq!(disk(&dir)[key], true);
+}
+
+#[tokio::test]
+async fn failed_immediate_polish_off_restores_disk_if_concurrent_save_flushed_uncommitted_false() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = profile(&dir);
+    let app = app.handle();
+    let store = app.store("settings").unwrap();
+    let key = crate::ai::builtin::SETTING_KEY;
+    store.set(key, true);
+    store.save().unwrap();
+
+    let lock = SETTINGS_SAVE_LOCK.lock().await;
+    let theme_save = save(
+        app,
+        Settings {
+            theme: "dark".into(),
+            ..Settings::default()
+        },
+        "theme",
+    );
+    let invalid_off = save_settings_with(
+        app.clone(),
+        Settings {
+            builtin_polish_enabled: Some(false),
+            hotkey: "Escape".into(),
+            ..Settings::default()
+        },
+        None,
+        Some(vec![key.into(), "hotkey".into()]),
+        None,
+    );
+    tokio::pin!(theme_save, invalid_off);
+    assert!(futures_util::poll!(&mut theme_save).is_pending());
+    assert!(futures_util::poll!(&mut invalid_off).is_pending());
+    assert_eq!(store.get(key), Some(json!(false)));
+    drop(lock);
+
+    assert!(theme_save.await.unwrap());
+    // Concurrent save flushed the uncommitted false to disk while invalid_off waited.
+    assert_eq!(disk(&dir)[key], false);
+    // Once invalid_off fails validation, both memory and disk restore true.
+    assert!(invalid_off.await.is_err());
+    assert_eq!(store.get(key), Some(json!(true)));
+    assert_eq!(disk(&dir)[key], true);
+    assert_eq!(disk(&dir)["theme"], "dark");
+}

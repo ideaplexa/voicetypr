@@ -5,6 +5,7 @@
 
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, Runtime};
 use tauri_plugin_store::StoreExt;
 
@@ -631,6 +632,12 @@ thread_local! {
     pub(crate) static FAILING_COMMIT_SAVES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
+static SETTINGS_COMMIT_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn settings_commit_generation() -> u64 {
+    SETTINGS_COMMIT_GENERATION.load(Ordering::Acquire)
+}
+
 fn commit_save<R: Runtime>(store: &tauri_plugin_store::Store<R>) -> Result<(), ()> {
     #[cfg(test)]
     {
@@ -641,7 +648,11 @@ fn commit_save<R: Runtime>(store: &tauri_plugin_store::Store<R>) -> Result<(), (
             return Err(());
         }
     }
-    store.save().map_err(|_| ())
+    let result = store.save().map_err(|_| ());
+    if result.is_ok() {
+        SETTINGS_COMMIT_GENERATION.fetch_add(1, Ordering::AcqRel);
+    }
+    result
 }
 
 /// Checks recording keys against the saved state under the lock, without
