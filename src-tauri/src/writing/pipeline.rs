@@ -657,7 +657,7 @@ async fn run_configured_polish(
 
 fn resolve_smart_formatting_outcome(
     result: Result<(String, u64, AiExecutionMetadata), crate::commands::ai::AiPolishAttemptError>,
-    library_text: &str,
+    fallback_text: &str,
     needs_output_language_transform: bool,
     _transcript_language: Option<&str>,
     output_language: &str,
@@ -688,7 +688,7 @@ fn resolve_smart_formatting_outcome(
             });
 
             Ok(SmartFormattingOutcome {
-                text: crate::ai::polish::raw_fallback(library_text),
+                text: crate::ai::polish::raw_fallback(fallback_text),
                 error: Some(error.error),
                 duration_ms: None,
                 execution,
@@ -926,7 +926,7 @@ async fn process_transcription_with_options(
         let ai_polish_started = std::time::Instant::now();
         let smart_formatting = run_smart_formatting(SmartFormattingRequest {
             generation,
-            app,
+            app: app.clone(),
             text: &library_result.text,
             transcript_language: transcript_language.clone(),
             output_language: &mut output_language,
@@ -940,9 +940,34 @@ async fn process_transcription_with_options(
         })
         .await;
         let attempted_ai_polish_ms = ai_polish_started.elapsed().as_millis() as u64;
+        // A rejected or failed Polish delivers what the take gets with Polish
+        // off: the shared format stage, not the bare engine text.
+        let format_fallback = (smart_formatting.is_err() && !needs_output_language_transform)
+            .then(|| {
+                let format_started = Instant::now();
+                let formatted = format_for_transcription(
+                    &library_result.text,
+                    &transcription,
+                    transcript_language.as_deref(),
+                    FormatStageSettings {
+                        paragraphs: crate::commands::settings::read_transcript_paragraphs(&app),
+                        remove_fillers: crate::commands::settings::read_transcript_remove_fillers(
+                            &app,
+                        ),
+                    },
+                    &protected_terms(&settings, transcript_language.as_deref()),
+                );
+                log::info!(
+                    "transcription_stage_timing stage=format duration_ms={} changed={} polish_fallback=true",
+                    format_started.elapsed().as_millis(),
+                    formatted.is_some()
+                );
+                formatted
+            })
+            .flatten();
         let outcome = match resolve_smart_formatting_outcome(
             smart_formatting,
-            &library_result.text,
+            format_fallback.as_deref().unwrap_or(&library_result.text),
             needs_output_language_transform,
             transcript_language.as_deref(),
             &output_language,
@@ -965,6 +990,12 @@ async fn process_transcription_with_options(
         };
         let ai_failed = outcome.error.is_some();
         ai_polish_failed = ai_failed;
+        if ai_failed && format_fallback.is_some() {
+            applied_operations.push(AppliedWritingOperation {
+                kind: WritingOperationKind::FormatTranscript,
+                detail: "Formatted transcript".to_string(),
+            });
+        }
         ai_error = reported_polish_error(
             outcome.error,
             pipeline_config.builtin_polish && !local_polish,
@@ -1228,6 +1259,88 @@ mod tests {
 
     fn english_result(text: &str) -> TranscriptionResult {
         make_result(text, Some("en"), Some("en"), TranscriptionTask::Transcribe)
+    }
+
+    fn settings_store(
+        dir: &std::path::Path,
+    ) -> (
+        tauri::App<tauri::test::MockRuntime>,
+        std::sync::Arc<tauri_plugin_store::Store<tauri::test::MockRuntime>>,
+    ) {
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::default().build())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let store = tauri_plugin_store::StoreBuilder::new(app.handle(), dir.join("settings"))
+            .build()
+            .unwrap();
+        (app, store)
+    }
+
+    fn format_with_fillers(text: &str, remove_fillers: bool) -> String {
+        let take = english_result(text);
+        format_for_transcription(
+            text,
+            &take,
+            Some("en"),
+            FormatStageSettings {
+                paragraphs: true,
+                remove_fillers,
+            },
+            &[],
+        )
+        .unwrap_or_else(|| text.to_string())
+    }
+
+    #[test]
+    fn fresh_install_removes_english_fillers() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_app, store) = settings_store(dir.path());
+        let remove_fillers = crate::commands::settings::transcript_remove_fillers(&store);
+        assert!(remove_fillers);
+        assert_eq!(
+            format_with_fillers("um so we we need the report by friday", remove_fillers),
+            "So we need the report by friday"
+        );
+    }
+
+    #[test]
+    fn stored_false_is_respected_after_default_flip() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_app, store) = settings_store(dir.path());
+        store.set("transcript_remove_fillers", serde_json::json!(false));
+        store.save().unwrap();
+        drop(store);
+        let (_app, reopened) = settings_store(dir.path());
+        let remove_fillers = crate::commands::settings::transcript_remove_fillers(&reopened);
+        assert!(!remove_fillers);
+        assert_eq!(
+            format_with_fillers("um so we we need the report by friday", remove_fillers),
+            "Um so we we need the report by friday"
+        );
+    }
+
+    #[test]
+    fn guard_reject_returns_formatted_take() {
+        let library = "um so we we need the report by friday";
+        let formatted = format_with_fillers(library, true);
+        assert_ne!(formatted, library);
+        let outcome = resolve_smart_formatting_outcome(
+            Err(attempt_error(AiProviderError::OutputGuard(
+                crate::ai::output_guard::OutputGuardReason::ChangedContent,
+            ))),
+            &formatted,
+            false,
+            Some("en"),
+            "en",
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(outcome.text, "So we need the report by friday");
+        assert!(matches!(
+            outcome.error,
+            Some(AiProviderError::OutputGuard(_))
+        ));
     }
 
     #[test]

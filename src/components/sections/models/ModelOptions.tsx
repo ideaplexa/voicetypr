@@ -159,7 +159,7 @@ export function ModelOptions({
             <Switch
               id={`${baseId}-fillers`}
               aria-label="Remove filler words"
-              checked={showFillers && (settings?.transcript_remove_fillers ?? false)}
+              checked={showFillers && (settings?.transcript_remove_fillers ?? true)}
               disabled={!showFillers}
               onCheckedChange={(checked) => save({ transcript_remove_fillers: checked })}
             />
