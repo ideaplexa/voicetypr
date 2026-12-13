@@ -65,12 +65,18 @@
     Delete "$INSTDIR\ffprobe.exe.exe"
 !macroend
 
+!macro RemoveLegacyRedistributableInstallers
+    Delete "$INSTDIR\windows\resources\vc_redist.x64.exe"
+    Delete "$INSTDIR\windows\resources\VulkanRT-Installer.exe"
+!macroend
+
 !define CLI_PATH_MARKER_KEY "Software\Voicetypr\CliPath"
 
 !macro NSIS_HOOK_POSTINSTALL
     !insertmacro InstallVcRuntime
     !insertmacro InstallPdbSymbols
     !insertmacro RemoveLegacyFfmpeg
+    !insertmacro RemoveLegacyRedistributableInstallers
 
     ; A replacing install runs the old uninstaller first, which took the CLI's
     ; PATH entry with it and left this marker: put the entry back.
@@ -105,6 +111,7 @@
 
     Delete "$INSTDIR\voicetypr.pdb"
     !insertmacro RemoveLegacyFfmpeg
+    !insertmacro RemoveLegacyRedistributableInstallers
 
     ; Remove the app-local runtime DLLs copied at install time. Iterate the
     ; bundled folder (still present at this point) so the list never drifts.
