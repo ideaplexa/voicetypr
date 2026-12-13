@@ -22,6 +22,23 @@ pub struct UploadTranscription {
     pub metadata: Option<serde_json::Value>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct CliTranscriptionOptions {
+    pub writing_settings: Option<crate::writing::WritingSettings>,
+    pub apply_writing: bool,
+    pub force_ai_off: bool,
+    pub engine_vocabulary: bool,
+}
+
+impl CliTranscriptionOptions {
+    fn pipeline_overrides(&self) -> crate::writing::WritingPipelineOverrides {
+        crate::writing::WritingPipelineOverrides {
+            settings: self.writing_settings.clone(),
+            force_ai_off: self.force_ai_off,
+        }
+    }
+}
+
 /// Group diarized words into speaker-attributed paragraphs.
 ///
 /// Words with the same `speaker_id` are joined into a single paragraph prefixed
@@ -133,6 +150,7 @@ pub async fn transcribe_audio_file(
         None,
         None,
         Some(file),
+        None,
     )
     .await;
     if job.cancelled_by_user() {
@@ -141,6 +159,7 @@ pub async fn transcribe_audio_file(
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn transcribe_audio_file_for_cli(
     app: AppHandle,
     file_path: String,
@@ -149,6 +168,7 @@ pub async fn transcribe_audio_file_for_cli(
     language_override: Option<String>,
     audio_ctx: Option<i32>,
     speed_mode_override: Option<bool>,
+    cli_options: CliTranscriptionOptions,
 ) -> Result<UploadTranscription, String> {
     transcribe_audio_file_impl(
         app,
@@ -161,6 +181,7 @@ pub async fn transcribe_audio_file_for_cli(
         speed_mode_override,
         None,
         None,
+        Some(cli_options),
     )
     .await
 }
@@ -223,6 +244,7 @@ async fn process_diarized_upload(
     transcription: &TranscriptionResult,
     generation: u64,
     take: Option<TakeId>,
+    overrides: Option<&crate::writing::WritingPipelineOverrides>,
 ) -> Result<crate::writing::WritingResult, crate::writing::WritingError> {
     let words = transcription
         .words
@@ -252,9 +274,14 @@ async fn process_diarized_upload(
         let mut run = template.clone();
         run.raw_text = join_tokens(&tokens);
         run.words = Some(run_words.to_vec());
-        let mut writing =
-            crate::writing::process_diarized_transcription_at(app.clone(), run, generation, take)
-                .await?;
+        let mut writing = crate::writing::process_diarized_transcription_at(
+            app.clone(),
+            run,
+            generation,
+            take,
+            overrides,
+        )
+        .await?;
         let prefix = speaker
             .map(|speaker| format!("{speaker}: "))
             .unwrap_or_default();
@@ -277,6 +304,67 @@ async fn process_diarized_upload(
     Ok(result)
 }
 
+fn uses_personal_dictation_for_upload(
+    app: &AppHandle,
+    cli_options: Option<&CliTranscriptionOptions>,
+    retry_generation: Option<u64>,
+) -> Result<bool, String> {
+    let take = retry_generation.map(TakeId::new);
+    match cli_options {
+        Some(options) => crate::writing::job_pipeline_config_with_overrides(
+            app,
+            take,
+            &options.pipeline_overrides(),
+        )
+        .map(|config| config.personal_dictation()),
+        None => {
+            crate::writing::job_pipeline_config(app, take).map(|config| config.personal_dictation())
+        }
+    }
+}
+
+fn whisper_initial_prompt_for_upload(
+    app: &AppHandle,
+    cli_options: Option<&CliTranscriptionOptions>,
+    language: Option<&str>,
+) -> Option<String> {
+    match cli_options {
+        Some(options) if !options.engine_vocabulary => None,
+        Some(options) => match options.writing_settings.as_ref() {
+            Some(settings) => {
+                crate::writing::compile_whisper_initial_prompt_for_settings(settings, language)
+            }
+            None => compile_whisper_initial_prompt(app, language),
+        },
+        None => compile_whisper_initial_prompt(app, language),
+    }
+}
+
+fn parakeet_custom_vocabulary_for_upload(
+    cli_options: Option<&CliTranscriptionOptions>,
+    language: Option<&str>,
+) -> Option<Vec<crate::parakeet::messages::ParakeetVocabularyTerm>> {
+    match cli_options {
+        Some(options) if !options.engine_vocabulary => Some(Vec::new()),
+        Some(options) => options
+            .writing_settings
+            .as_ref()
+            .map(|settings| crate::writing::compile_parakeet_custom_vocabulary(settings, language)),
+        None => None,
+    }
+}
+
+fn raw_cli_upload_transcription(
+    transcription: &TranscriptionResult,
+    diarized: bool,
+) -> UploadTranscription {
+    UploadTranscription {
+        text: transcription.raw_text.clone(),
+        words: diarized.then(|| transcription.words.clone()).flatten(),
+        metadata: Some(build_writing_history_metadata(transcription, None)),
+    }
+}
+
 /// Turns an audio file into the engine's text with the selected engine: no
 /// writing pipeline, Polish, history or delivery.
 #[allow(clippy::too_many_arguments)]
@@ -291,6 +379,7 @@ pub(crate) async fn transcribe_upload_audio(
     retry_generation: Option<u64>,
     diarize: bool,
     file: Option<&route::DesktopFile>,
+    cli_options: Option<&CliTranscriptionOptions>,
 ) -> Result<(TranscriptionResult, bool), String> {
     let file_dialog = file.is_some_and(|f| !f.first_try);
     let cancellation = match retry_generation {
@@ -356,8 +445,7 @@ pub(crate) async fn transcribe_upload_audio(
         .get("transcription_task")
         .and_then(|v| v.as_str().map(|s| s.to_string()));
     let transcription_task = resolve_transcription_task_for_audio(
-        crate::writing::job_pipeline_config(app, retry_generation.map(TakeId::new))?
-            .personal_dictation(),
+        uses_personal_dictation_for_upload(app, cli_options, retry_generation)?,
         legacy_translate_to_english,
         stored_transcription_task.as_deref(),
     )?;
@@ -510,10 +598,12 @@ pub(crate) async fn transcribe_upload_audio(
                 })?;
             let initial_prompt =
                 if matches!(engine_selection, ActiveEngineSelection::Whisper { .. }) {
-                    compile_whisper_initial_prompt(app, Some(&language))
+                    whisper_initial_prompt_for_upload(app, cli_options, Some(&language))
                 } else {
                     None
                 };
+            let parakeet_custom_vocabulary =
+                parakeet_custom_vocabulary_for_upload(cli_options, Some(&language));
             let request = TranscriptionRequest {
                 source: TranscriptionSource::AudioFile,
                 audio: TranscriptionAudio::Path {
@@ -531,6 +621,7 @@ pub(crate) async fn transcribe_upload_audio(
                 timeout: TimeoutPolicy::Upload,
                 cancellation: cancellation.clone(),
                 initial_prompt,
+                parakeet_custom_vocabulary,
                 audio_ctx,
                 speed_mode_override,
                 queue_wait: if let (Some(generation), ActiveEngineSelection::Cloud { .. }) =
@@ -571,6 +662,7 @@ pub(crate) async fn transcribe_audio_file_impl(
     speed_mode_override: Option<bool>,
     retry_generation: Option<u64>,
     file: Option<route::DesktopFile>,
+    cli_options: Option<CliTranscriptionOptions>,
 ) -> Result<UploadTranscription, String> {
     // History retries may use the original saved WAV without an executor copy.
     // Register before the first await; RAII releases on completion/error/cancel.
@@ -592,6 +684,7 @@ pub(crate) async fn transcribe_audio_file_impl(
         retry_generation,
         retry_generation.is_none(),
         file.as_ref(),
+        cli_options.as_ref(),
     )
     .await?;
     let file_cancellation = file.map(|f| f.cancellation);
@@ -609,19 +702,38 @@ pub(crate) async fn transcribe_audio_file_impl(
             return Err("Retry discarded".into());
         }
     }
+    if cli_options
+        .as_ref()
+        .is_some_and(|options| !options.apply_writing)
+    {
+        return Ok(raw_cli_upload_transcription(
+            &transcription_result,
+            diarized_upload,
+        ));
+    }
+    let pipeline_overrides = cli_options
+        .as_ref()
+        .map(CliTranscriptionOptions::pipeline_overrides);
     // Only a kept retry is a take; a plain upload never reads a take's pinned app.
     let upload_take = retry_generation.map(TakeId::new);
     let writing =
         file_transcription_cancel::writing_until_cancelled(file_cancellation.as_ref(), async {
             if diarized_upload {
-                process_diarized_upload(&app, &transcription_result, upload_generation, upload_take)
-                    .await
+                process_diarized_upload(
+                    &app,
+                    &transcription_result,
+                    upload_generation,
+                    upload_take,
+                    pipeline_overrides.as_ref(),
+                )
+                .await
             } else {
                 crate::writing::process_upload_transcription_at(
                     app.clone(),
                     transcription_result.clone(),
                     upload_generation,
                     upload_take,
+                    pipeline_overrides.as_ref(),
                 )
                 .await
             }
@@ -726,6 +838,92 @@ pub async fn diarize_audio_file(
             "Unexpected Parakeet diarization response: {:?}",
             other
         )),
+    }
+}
+
+#[cfg(test)]
+mod cli {
+    use super::{
+        parakeet_custom_vocabulary_for_upload, raw_cli_upload_transcription,
+        CliTranscriptionOptions, TranscriptionWord,
+    };
+
+    fn word(text: &str, speaker: Option<&str>) -> TranscriptionWord {
+        TranscriptionWord {
+            text: text.to_string(),
+            start_ms: None,
+            end_ms: None,
+            speaker_id: speaker.map(str::to_string),
+            confidence: None,
+        }
+    }
+
+    fn transcription(raw_text: &str) -> crate::transcription::TranscriptionResult {
+        let job = crate::transcription::TranscriptionJob {
+            source: crate::transcription::TranscriptionSource::AudioFile,
+            engine: "whisper".to_string(),
+            model: "base".to_string(),
+            spoken_language: Some("en".to_string()),
+            task: crate::transcription::TranscriptionTask::Transcribe,
+        };
+        crate::transcription::TranscriptionResult::new(&job, raw_text.to_string())
+            .with_transcript_language(Some("en".to_string()))
+    }
+
+    #[test]
+    fn raw_upload_transcription_preserves_recognizer_text_and_words() {
+        let raw = "um hello world .";
+        let mut result = transcription(raw);
+        result.words = Some(vec![word("um", None), word("hello", None)]);
+        let output = raw_cli_upload_transcription(&result, true);
+
+        assert!(!CliTranscriptionOptions::default().apply_writing);
+        assert_eq!(output.text, raw);
+        assert_eq!(output.words.as_ref().map(Vec::len), Some(2));
+        let metadata = output
+            .metadata
+            .expect("raw CLI metadata keeps engine timings");
+        assert_eq!(metadata["engine"], serde_json::json!("whisper"));
+        assert!(metadata.get("mode").is_none());
+        assert!(metadata.get("ai_applied").is_none());
+    }
+
+    #[test]
+    fn parakeet_vocabulary_override_uses_settings_and_desktop_fallback_is_unset() {
+        let settings = crate::writing::WritingSettings {
+            custom_words: vec![crate::writing::CustomWord {
+                phrase: "Voicetypr".to_string(),
+                spoken_form: None,
+                language: None,
+                enabled: true,
+            }],
+            enabled_dictionary_packs: vec!["software-dev".to_string()],
+            ..crate::writing::WritingSettings::default()
+        };
+        let options = CliTranscriptionOptions {
+            writing_settings: Some(settings),
+            engine_vocabulary: true,
+            ..CliTranscriptionOptions::default()
+        };
+        let terms = parakeet_custom_vocabulary_for_upload(Some(&options), Some("en"))
+            .expect("CLI override is explicit even when empty");
+        assert_eq!(terms[0].text, "Voicetypr");
+        assert!(terms.iter().any(|term| term.text == "Kubernetes"));
+
+        let empty = parakeet_custom_vocabulary_for_upload(
+            Some(&CliTranscriptionOptions::default()),
+            Some("en"),
+        )
+        .expect("CLI override suppresses the desktop settings fallback");
+        assert!(empty.is_empty());
+        let desktop_fallback = CliTranscriptionOptions {
+            engine_vocabulary: true,
+            ..CliTranscriptionOptions::default()
+        };
+        assert!(
+            parakeet_custom_vocabulary_for_upload(Some(&desktop_fallback), Some("en")).is_none()
+        );
+        assert!(parakeet_custom_vocabulary_for_upload(None, Some("en")).is_none());
     }
 }
 

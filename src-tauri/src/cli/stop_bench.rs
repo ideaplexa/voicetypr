@@ -15,7 +15,7 @@ use serde_json::json;
 use tauri::async_runtime::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use tauri::{AppHandle, Manager};
 
-use crate::commands::audio::transcribe_audio_file_for_cli;
+use crate::commands::audio::{transcribe_audio_file_for_cli, CliTranscriptionOptions};
 use crate::parakeet::messages::{ParakeetResponse, ParakeetStreamEngine};
 use crate::parakeet::ParakeetManager;
 use crate::transcription::pause_spans::{
@@ -135,6 +135,7 @@ async fn batch_text(
     args: &StopBenchArgs,
     path: &Path,
 ) -> Result<String, Box<dyn Error>> {
+    let writing_settings = crate::writing::load_writing_settings(app).ok();
     let result = transcribe_audio_file_for_cli(
         app.clone(),
         path.to_string_lossy().to_string(),
@@ -143,6 +144,12 @@ async fn batch_text(
         Some(args.language.clone()),
         None,
         None,
+        CliTranscriptionOptions {
+            writing_settings,
+            apply_writing: true,
+            engine_vocabulary: true,
+            ..CliTranscriptionOptions::default()
+        },
     )
     .await?;
     Ok(result.text)
@@ -830,6 +837,7 @@ async fn run_spans(
         app.clone(),
         result,
         crate::commands::audio::current_recording_generation(),
+        None,
         None,
     )
     .await

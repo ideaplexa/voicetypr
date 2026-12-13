@@ -1782,6 +1782,7 @@ async fn retry_inner(
         None,
         Some(generation),
         None,
+        None,
     )
     .await?;
     if output.text.trim().is_empty() {

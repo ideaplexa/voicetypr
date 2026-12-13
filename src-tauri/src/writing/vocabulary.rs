@@ -213,6 +213,23 @@ pub fn with_whisper_style_hint(
     }
 }
 
+pub fn compile_whisper_initial_prompt_for_settings(
+    settings: &WritingSettings,
+    language: Option<&str>,
+) -> Option<String> {
+    with_whisper_style_hint(
+        compile_context_for_target(
+            settings,
+            language,
+            ProviderContextTarget::WhisperInitialPrompt,
+        ),
+        language,
+        ProviderContextTarget::WhisperInitialPrompt
+            .capabilities()
+            .max_bytes,
+    )
+}
+
 /// Removes a leading [`WHISPER_STYLE_HINT`] (any case) that a recognizer echoed
 /// back as a standalone sentence. An attached suffix (e.g. "transcript.txt")
 /// or a mention elsewhere in prose is not an echo.
@@ -1463,5 +1480,21 @@ mod tests {
         assert!(with_hint.starts_with(WHISPER_STYLE_HINT));
         assert!(with_hint.len() <= max_bytes);
         assert!(with_hint.ends_with('.'));
+    }
+
+    #[test]
+    fn whisper_initial_prompt_for_settings_combines_pack_terms_and_style_hint() {
+        let settings = WritingSettings {
+            enabled_dictionary_packs: vec!["software-dev".to_string()],
+            ..WritingSettings::default()
+        };
+        let max_bytes = ProviderContextTarget::WhisperInitialPrompt
+            .capabilities()
+            .max_bytes;
+        let prompt = compile_whisper_initial_prompt_for_settings(&settings, Some("en")).unwrap();
+        assert!(prompt.starts_with(WHISPER_STYLE_HINT));
+        assert!(prompt.contains("Kubernetes"));
+        assert!(prompt.len() <= max_bytes);
+        assert!(prompt.ends_with('.'));
     }
 }

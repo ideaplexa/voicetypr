@@ -259,13 +259,17 @@ async fn route_once(
             }
 
             let custom_vocabulary = if cfg!(target_os = "macos")
-                && model_name.starts_with("parakeet-tdt-") {
-                crate::writing::load_writing_settings(app)
-                    .map(|settings| crate::writing::compile_parakeet_custom_vocabulary(
-                        &settings,
-                        request.spoken_language.as_deref(),
-                    ))
-                    .unwrap_or_default()
+                && model_name.starts_with("parakeet-tdt-")
+            {
+                match request.parakeet_custom_vocabulary.as_ref() {
+                    Some(terms) => terms.clone(),
+                    None => crate::writing::load_writing_settings(app)
+                        .map(|settings| crate::writing::compile_parakeet_custom_vocabulary(
+                            &settings,
+                            request.spoken_language.as_deref(),
+                        ))
+                        .unwrap_or_default(),
+                }
             } else {
                 Vec::new()
             };
