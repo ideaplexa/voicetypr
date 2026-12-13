@@ -15,6 +15,7 @@ export default defineConfig({
       '**/.worktrees/**',
       '**/agent/**',
       '**/scripts/e2e/**', // Node's test runner owns these suites.
+      '**/scripts/real-speech/*.test.mjs', // Real-speech tooling suites use node:test, not Vitest.
       '**/scripts/**/*.test.cjs', // Packaging suites use node:test, not Vitest.
       'sidecar/local-polish/*.test.mjs',
     ],

@@ -85,8 +85,8 @@ jobs:
       - name: Test workflow helper contracts
         run: node --test .github/scripts/*.node-test.mjs
 
-      - name: Test packaging script contracts
-        run: node --test scripts/*.test.cjs sidecar/local-polish/*.test.mjs
+      - name: Test script contracts
+        run: node --test scripts/*.test.cjs scripts/real-speech/*.test.mjs sidecar/local-polish/*.test.mjs
 
       - name: Check logs stay private
         run: node scripts/check-private-logs.mjs
