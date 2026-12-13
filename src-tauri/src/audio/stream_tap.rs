@@ -47,6 +47,7 @@ pub type StreamTapSinkFactory =
     Arc<dyn Fn(u32, u16) -> Option<Box<dyn StreamTapSink>> + Send + Sync>;
 
 /// Both sinks get every frame; the first sink supplies the tap's final result.
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 pub fn tee(
     first: Option<StreamTapSinkFactory>,
     second: Option<StreamTapSinkFactory>,
@@ -62,8 +63,10 @@ pub fn tee(
     }
 }
 
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 struct TeeSink(Box<dyn StreamTapSink>, Box<dyn StreamTapSink>);
 
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 impl StreamTapSink for TeeSink {
     fn send_frame(&mut self, samples: &[i16]) {
         self.0.send_frame(samples);
