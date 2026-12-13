@@ -50,7 +50,7 @@ export function IndustryPacks({
     <SettingsCard
       compact
       title="Industry packs"
-      description="Packs run 100% locally on this device. Your words and corrections always take priority."
+      description="Built-in word lists stored on this device. Your words and corrections always take priority."
     >
       {packs.map((pack) => {
         const enabled = settings.enabled_dictionary_packs.includes(pack.id);

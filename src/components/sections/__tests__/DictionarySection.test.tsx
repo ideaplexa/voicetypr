@@ -175,7 +175,7 @@ describe("Industry packs", () => {
     await ready();
 
     expect(screen.getByText("Industry packs")).toBeInTheDocument();
-    expect(screen.getByText(/run 100% locally on this device/i)).toBeInTheDocument();
+    expect(screen.getByText(/stored on this device/i)).toBeInTheDocument();
     expect(screen.getByText(/always take priority/i)).toBeInTheDocument();
     expect(screen.getByText("Legal Test Pack")).toBeInTheDocument();
     expect(screen.getByText("12 terms")).toBeInTheDocument();

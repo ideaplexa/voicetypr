@@ -142,7 +142,35 @@ pub fn compile_context_for_target(
                 } else {
                     "Additional spellings"
                 };
-                sections.push(format!("{label}: {}.", pack_spellings.join(", ")));
+                let style_hint_reserve =
+                    if transcript_language.is_some_and(super::format::is_english) {
+                        WHISPER_STYLE_HINT.len() + 1
+                    } else {
+                        0
+                    };
+                let pack_budget = capabilities.max_bytes.saturating_sub(style_hint_reserve);
+                let existing_len = sections.join(" ").len();
+                let separator_len = usize::from(!sections.is_empty());
+                let prefix = format!("{label}: ");
+                let mut fitted = Vec::new();
+                // Reserve room for prefix + trailing "." and never cut a pack term mid-word.
+                let mut used = existing_len + separator_len + prefix.len() + 1;
+                for term in &pack_spellings {
+                    let clean_len = term
+                        .chars()
+                        .filter(|ch| *ch != '\0')
+                        .map(char::len_utf8)
+                        .sum::<usize>();
+                    let join_len = if fitted.is_empty() { 0 } else { 2 };
+                    if used + join_len + clean_len > pack_budget {
+                        break;
+                    }
+                    used += join_len + clean_len;
+                    fitted.push(term.as_str());
+                }
+                if !fitted.is_empty() {
+                    sections.push(format!("{prefix}{}.", fitted.join(", ")));
+                }
             }
         }
     }
@@ -1413,5 +1441,27 @@ mod tests {
         };
         assert!(compile_deepgram_keyterms(&settings, Some("en")).is_empty());
         assert!(compile_parakeet_custom_vocabulary(&settings, Some("en")).is_empty());
+    }
+
+    #[test]
+    fn whisper_prompt_keeps_whole_pack_terms_and_english_style_hint_headroom() {
+        let settings = WritingSettings {
+            enabled_dictionary_packs: vec!["legal-en".to_string(), "software-dev".to_string()],
+            ..WritingSettings::default()
+        };
+        let max_bytes = ProviderContextTarget::WhisperInitialPrompt
+            .capabilities()
+            .max_bytes;
+        let prompt = compile_context_for_target(
+            &settings,
+            Some("en"),
+            ProviderContextTarget::WhisperInitialPrompt,
+        )
+        .unwrap();
+        assert!(prompt.ends_with('.'));
+        let with_hint = with_whisper_style_hint(Some(prompt), Some("en"), max_bytes).unwrap();
+        assert!(with_hint.starts_with(WHISPER_STYLE_HINT));
+        assert!(with_hint.len() <= max_bytes);
+        assert!(with_hint.ends_with('.'));
     }
 }
