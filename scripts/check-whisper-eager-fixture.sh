@@ -28,8 +28,24 @@ export VOICETYPR_TEST_WHISPER_MODEL="$fixture_dir/ggml-tiny.en.bin"
 export VOICETYPR_TEST_SPEECH_WAV="$fixture_dir/jfk.wav"
 
 cd "$(dirname "$0")/../src-tauri"
+# CI passes the current workspace run's Cargo messages. Select the one library
+# harness it actually built, never a glob that can match a stale binary.
+if [[ $# -gt 0 ]]; then
+  harness=$(jq -Rner --arg manifest "$PWD/Cargo.toml" '
+    [inputs | fromjson? | objects | select(.reason == "compiler-artifact" and
+      .manifest_path == $manifest and .target.name == "voicetypr_lib" and
+      .profile.test and .executable) | .executable]
+    | if length == 1 then .[0] else error("Expected one voicetypr_lib test harness") end
+  ' "$1")
+fi
+
 for test in eager_window_local_batch_matches_bytes_on_cpu_fixture; do
-  if ! result=$(cargo test --locked --lib "$test" -- --ignored --color never); then
+  if [[ $# -gt 0 ]]; then
+    command=("$harness" "$test")
+  else
+    command=(cargo test --workspace --locked --lib "$test" --)
+  fi
+  if ! result=$("${command[@]}" --ignored --color never); then
     echo "::error::Whisper CPU fixture test failed: $test" >&2
     exit 1
   fi
