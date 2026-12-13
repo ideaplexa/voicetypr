@@ -30,6 +30,7 @@ export VOICETYPR_TEST_SPEECH_WAV="$fixture_dir/jfk.wav"
 cd "$(dirname "$0")/../src-tauri"
 # CI passes the current workspace run's Cargo messages. Select the one library
 # harness it actually built, never a glob that can match a stale binary.
+test=eager_window_local_batch_matches_bytes_on_cpu_fixture
 if [[ $# -gt 0 ]]; then
   harness=$(jq -Rner --arg manifest "$PWD/Cargo.toml" '
     [inputs | fromjson? | objects | select(.reason == "compiler-artifact" and
@@ -37,22 +38,19 @@ if [[ $# -gt 0 ]]; then
       .profile.test and .executable) | .executable]
     | if length == 1 then .[0] else error("Expected one voicetypr_lib test harness") end
   ' "$1")
+  command=("$harness" "$test")
+else
+  command=(cargo test --workspace --locked --lib "$test" --)
 fi
 
-for test in eager_window_local_batch_matches_bytes_on_cpu_fixture; do
-  if [[ $# -gt 0 ]]; then
-    command=("$harness" "$test")
-  else
-    command=(cargo test --workspace --locked --lib "$test" --)
-  fi
-  if ! result=$("${command[@]}" --ignored --color never); then
-    echo "::error::Whisper CPU fixture test failed: $test" >&2
-    exit 1
-  fi
-  if ! grep -Eq "^test ([[:alnum:]_]+::)*${test} \.\.\. ok$" <<< "$result" ||
-    ! grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' <<< "$result"; then
-    echo "::error::Expected exactly one passing Whisper CPU fixture test: $test" >&2
-    exit 1
-  fi
-  echo "Passed Whisper CPU fixture test: $test"
-done
+# Native whisper.cpp diagnostics can contain decoded tokens and fixture paths.
+if ! result=$("${command[@]}" --ignored --color never 2>/dev/null); then
+  echo "::error::Whisper CPU fixture test failed: $test" >&2
+  exit 1
+fi
+if ! grep -Eq "^test ([[:alnum:]_]+::)*${test} \.\.\. ok$" <<< "$result" ||
+  ! grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' <<< "$result"; then
+  echo "::error::Expected exactly one passing Whisper CPU fixture test: $test" >&2
+  exit 1
+fi
+echo "Passed Whisper CPU fixture test: $test"
