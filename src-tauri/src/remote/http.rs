@@ -643,7 +643,7 @@ fn remote_capabilities_for_engine(engine: &str) -> RemoteCapabilities {
         Some(capabilities) => RemoteCapabilities {
             supports_initial_prompt: capabilities.supports_initial_prompt,
             supports_structured_terms: capabilities.supports_structured_terms,
-            supports_vocabulary_terms: capabilities.supports_vocabulary_terms,
+            supports_vocabulary_terms: false,
             accepts_request_context: capabilities.supports_initial_prompt,
             max_context_bytes: if capabilities.supports_initial_prompt {
                 900
@@ -904,6 +904,13 @@ async fn handle_transcribe<T: ServerContext + 'static>(
 mod tests {
     use super::*;
     use crate::remote::server::ShareableRemoteModelInfo;
+
+    #[test]
+    fn remote_echo_never_claims_vocabulary() {
+        for engine in ["whisper", "parakeet", "deepgram", "unknown"] {
+            assert!(!remote_capabilities_for_engine(engine).supports_vocabulary_terms);
+        }
+    }
 
     fn mock_model_control_snapshot(model_name: &str) -> RemoteModelControlSnapshot {
         RemoteModelControlSnapshot {

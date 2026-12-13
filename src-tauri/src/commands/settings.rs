@@ -172,7 +172,8 @@ where
 
 #[path = "settings_store.rs"]
 mod settings_store;
-pub(crate) use settings_store::load_own_parakeet_v3;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+pub(crate) use settings_store::{load_own_parakeet_v3, load_parakeet_vocabulary_bias};
 #[path = "settings_quick.rs"]
 mod settings_quick;
 pub(crate) use settings_quick::{save_quick_setting, QuickSetting};
@@ -253,6 +254,10 @@ pub struct Settings {
     /// Manual store opt-in. Generic saves do not write this key.
     #[serde(default)]
     pub labs_own_parakeet_v3: bool,
+    /// Manual store opt-in for vocabulary biasing in the own Parakeet runtime;
+    /// effective only with `labs_own_parakeet_v3`. Generic saves do not write it.
+    #[serde(default)]
+    pub labs_parakeet_vocabulary_bias: bool,
     // Settings disclosure mode. Post-cutover this is always "recommended".
     #[serde(default = "default_settings_mode")]
     pub settings_mode: String,
@@ -347,6 +352,7 @@ impl Default for Settings {
             builtin_polish_enabled: None,
             labs_local_polish_enabled: None,
             labs_own_parakeet_v3: false,
+            labs_parakeet_vocabulary_bias: false,
             settings_mode: default_settings_mode(),
             transcription_cleanup_days: None, // None means keep forever
             pill_position: None,              // No saved position initially

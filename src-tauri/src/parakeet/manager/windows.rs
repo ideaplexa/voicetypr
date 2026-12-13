@@ -5,10 +5,12 @@ use std::time::Instant;
 
 use tauri::AppHandle;
 
-use super::ParakeetManager;
+use super::{ParakeetManager, ParakeetTranscriptionOptions};
 use crate::parakeet::error::ParakeetError;
 use crate::parakeet::messages::{ParakeetResponse, ParakeetSegment};
-use crate::parakeet::onnx::own_v3::{self, Outcome, Pilot, Placement, WindowsPilot};
+use crate::parakeet::onnx::own_v3::{
+    self, BiasList, BiasReport, Outcome, Pilot, Placement, WindowsPilot,
+};
 use crate::parakeet::onnx::{session::Admission, LOCAL_MODEL_GATE};
 use crate::whisper::cache::TranscriberCache;
 
@@ -18,6 +20,7 @@ type RemoteCache = Option<Arc<Mutex<TranscriberCache>>>;
 struct Counter {
     outcome: Option<Outcome>,
     placement: Placement,
+    bias: BiasReport,
     rtf: f64,
 }
 
@@ -37,7 +40,7 @@ impl Counter {
 impl Drop for Counter {
     fn drop(&mut self) {
         if let Some(outcome) = self.outcome {
-            own_v3::report(outcome, self.rtf, self.placement);
+            own_v3::report(outcome, self.rtf, self.placement, self.bias);
         }
     }
 }
@@ -255,10 +258,19 @@ impl ParakeetManager {
         app: &AppHandle,
         model_name: &str,
         audio_path: PathBuf,
-        cancel: Option<Arc<AtomicBool>>,
+        options: ParakeetTranscriptionOptions,
     ) -> Result<ParakeetResponse, ParakeetError> {
-        let cancel = cancel.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+        let cancel = options
+            .cancel_flag
+            .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
         let pilot = own_v3::candidate(app, model_name);
+        let vocabulary = BiasList::for_take(
+            own_v3::bias_enabled(app),
+            pilot,
+            options.language.as_deref(),
+            &options.custom_vocabulary,
+        )
+        .map(Arc::new);
         let mut counter = Counter::for_take(pilot);
         let admitted = async {
             let _gate = Self::lock_local_model_gate_with_cancel(&LOCAL_MODEL_GATE, &cancel).await?;
@@ -288,7 +300,7 @@ impl ParakeetManager {
         let started = Instant::now();
         let result = self
             .onnx
-            .transcribe_wav(admitted, audio_path, Arc::clone(&cancel))
+            .transcribe_wav(admitted, audio_path, Arc::clone(&cancel), vocabulary)
             .await;
         if let Err(error) = &result {
             if counter.outcome.is_some()
@@ -299,8 +311,9 @@ impl ParakeetManager {
                 counter.outcome = Some(Outcome::InferenceFailed);
             }
         }
-        let (output, duration, placement) = result.map_err(ParakeetError::Unavailable)?;
+        let (output, duration, (placement, bias)) = result.map_err(ParakeetError::Unavailable)?;
         counter.placement = placement;
+        counter.bias = bias;
         let elapsed = started.elapsed();
         self.last_inference_ms
             .store(elapsed.as_millis() as u64, Ordering::Relaxed);

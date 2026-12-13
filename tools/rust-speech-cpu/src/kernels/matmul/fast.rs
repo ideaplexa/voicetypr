@@ -5,6 +5,7 @@ const TILE_N: usize = 16;
 const BLOCK_K: usize = 256;
 
 pub(crate) struct PackedWeights {
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     panel: Vec<f32>,
     n: usize,
     k: usize,
@@ -93,10 +94,12 @@ pub(crate) fn linear(
         return Ok(());
     }
     prepare(w, n, k)?;
-    let panel = w.fast.get().ok_or(Error::Allocation)?;
     #[cfg(target_arch = "x86_64")]
-    unsafe {
-        gemm(a, m, panel, c);
+    {
+        let panel = w.fast.get().ok_or(Error::Allocation)?;
+        unsafe {
+            gemm(a, m, panel, c);
+        }
     }
     if let Some(b) = bias {
         for row in c.chunks_exact_mut(n) {
@@ -112,6 +115,7 @@ pub(crate) fn linear(
 /// an `m` x `cols.len()` row-major tile. Each value is computed exactly as
 /// `linear` computes it.
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub(crate) fn linear_columns(
     a: &[f32],
     m: usize,
@@ -144,10 +148,12 @@ pub(crate) fn linear_columns(
         return Ok(());
     }
     prepare(w, n, k)?;
-    let panel = w.fast.get().ok_or(Error::Allocation)?;
     #[cfg(target_arch = "x86_64")]
-    unsafe {
-        gemm_columns(a, m, panel, cols, c);
+    {
+        let panel = w.fast.get().ok_or(Error::Allocation)?;
+        unsafe {
+            gemm_columns(a, m, panel, cols, c);
+        }
     }
     finite(c)
 }
