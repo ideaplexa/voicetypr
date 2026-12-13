@@ -70,8 +70,10 @@ Windows run Rust tests with `src-tauri/run-tests.ps1`.
 - Tauri permissions live in `src-tauri/capabilities/`.
 - Failing to detect speech is not proof of silence; new pre-engine gates start
   in shadow mode.
-- CLI local and remote transcription use the shared writing pipeline (vocabulary,
-  library rules and optional Polish); CLI/file jobs have no recording hot-spare lifecycle.
+- Local CLI transcription is raw recognizer output by default. `--apply-writing`
+  opts into the shared writing pipeline; repeatable `--pack <id>` feeds engine
+  vocabulary and writing-stage formatting. Remote CLI transcription uses the
+  writing pipeline; CLI/file jobs have no recording hot-spare lifecycle.
 - Base UI, not Radix: tests mock pointer capture and `getAnimations`.
 - `dist/` folders are gitignored; a new Windows worktree needs the Vulkan
   sidecar built or copied.
