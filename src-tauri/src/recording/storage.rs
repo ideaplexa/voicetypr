@@ -176,6 +176,51 @@ pub(crate) fn free_bytes(dir: &Path) -> Option<u64> {
     Some(free)
 }
 
+/// Bytes available to the capture volume. Production always uses the OS query;
+/// a failed query stays `None` and never blocks a start by itself. Tests can
+/// replace the query through a process-global hook restored by its guard.
+pub(crate) fn free_bytes_for_capture(dir: &Path) -> Option<u64> {
+    #[cfg(test)]
+    if let Some(free) = *FREE_BYTES_FOR_TEST
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+    {
+        return free;
+    }
+    free_bytes(dir)
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn free_bytes(_dir: &Path) -> Option<u64> {
+    None
+}
+
+#[cfg(test)]
+static FREE_BYTES_FOR_TEST: Mutex<Option<Option<u64>>> = Mutex::new(None);
+
+/// Restores the previous override on drop. Admission tests run in a private
+/// process because this hook is process-global by necessity.
+#[cfg(test)]
+pub(crate) struct FreeBytesTestOverride(Option<Option<u64>>);
+
+#[cfg(test)]
+impl Drop for FreeBytesTestOverride {
+    fn drop(&mut self) {
+        *FREE_BYTES_FOR_TEST
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = self.0;
+    }
+}
+
+/// `Some(bytes)` fakes that much free space; `None` fakes an unknown query.
+#[cfg(test)]
+pub(crate) fn override_free_bytes_for_test(free: Option<u64>) -> FreeBytesTestOverride {
+    let mut slot = FREE_BYTES_FOR_TEST
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    FreeBytesTestOverride(slot.replace(free))
+}
+
 pub fn writer_may_be_running(error: &str) -> bool {
     error.contains("within timeout")
         || error.contains("Recording thread panicked")

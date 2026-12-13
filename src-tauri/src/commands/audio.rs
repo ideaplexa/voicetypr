@@ -2590,6 +2590,7 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
                 ));
             }
             R::validate(&app).await?;
+            start_cleanup::validate_capture_disk_space(&app, source)?;
             if route != route::TakeRoute::read(&app).await {
                 return Err(crate::outcome::fail_now(
                     &app,
@@ -3342,7 +3343,7 @@ async fn stop_take_with_action(
             .path()
             .app_data_dir()
             .ok()
-            .and_then(|dir| crate::recording::storage::free_bytes(&dir));
+            .and_then(|dir| crate::recording::storage::free_bytes_for_capture(&dir));
         crate::recording::storage::report_disk_full("mid_take", free, Some(task_generation));
     }
     let ticket =

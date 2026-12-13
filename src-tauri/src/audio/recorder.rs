@@ -788,16 +788,13 @@ impl AudioRecorder {
                     // `SampleWriter16::flush` panics only if fewer than
                     // `samples.len()` samples were written; we write exactly
                     // that many, so it cannot panic here.
-                    if let Err(error) = write_block(&mut writer, &samples) {
+                    // Nothing more can be kept after the first failed block:
+                    // end the take now, not when the user stops talking into a
+                    // file that no longer grows.
+                    if let Err(error) =
+                        write_block_or_stop(&mut writer, &samples, &stop_tx_for_size)
+                    {
                         write_error = Some(error);
-                    }
-
-                    // Nothing more can be kept: end the take now, not when the
-                    // user stops talking into a file that no longer grows.
-                    if write_error.is_some() {
-                        let _ = stop_tx_for_size.send(RecorderCommand::Stop {
-                            post_roll: Duration::ZERO,
-                        });
                         break;
                     }
 
@@ -1381,8 +1378,23 @@ const WRITE_FAILED: &str = "Recording write failed: ";
 fn disk_full(error: &std::io::Error) -> bool {
     use std::io::ErrorKind::{QuotaExceeded, StorageFull};
     // ENOSPC and EDQUOT; Windows ERROR_HANDLE_DISK_FULL and ERROR_DISK_FULL.
-    matches!(error.kind(), StorageFull | QuotaExceeded)
-        || (cfg!(windows) && matches!(error.raw_os_error(), Some(39 | 112)))
+    // Some Unix targets still report EDQUOT as an unknown raw OS error, so the
+    // libc constants are authoritative where ErrorKind is not precise enough.
+    if matches!(error.kind(), StorageFull | QuotaExceeded) {
+        return true;
+    }
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(39 | 112)) {
+        return true;
+    }
+    #[cfg(unix)]
+    if error
+        .raw_os_error()
+        .is_some_and(|code| code == libc::ENOSPC || code == libc::EDQUOT)
+    {
+        return true;
+    }
+    false
 }
 
 /// One chunk through hound's block writer; see the writer worker.
@@ -1395,6 +1407,22 @@ fn write_block<W: std::io::Write + std::io::Seek>(
         sample_writer.write_sample(sample);
     }
     sample_writer.flush().map_err(|e| write_failure(&e))
+}
+
+/// Write one chunk; the first failure asks the capture to stop without
+/// post-roll, because audio after that point cannot reach the disk.
+fn write_block_or_stop<W: std::io::Write + std::io::Seek>(
+    writer: &mut hound::WavWriter<W>,
+    samples: &[i16],
+    stop_tx: &mpsc::Sender<RecorderCommand>,
+) -> Result<(), String> {
+    if let Err(error) = write_block(writer, samples) {
+        let _ = stop_tx.send(RecorderCommand::Stop {
+            post_roll: Duration::ZERO,
+        });
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Write the header's sizes. A failed write names the cause better than the
@@ -1543,6 +1571,53 @@ mod tests {
         let (mut writer, _) = disk_writer();
         assert_eq!(write_block(&mut writer, &chunk), Ok(()));
         assert_eq!(finish_writer(writer, None), Ok(()));
+    }
+
+    #[test]
+    fn quota_and_platform_disk_full_codes_are_not_generic_write_failures() {
+        #[cfg(windows)]
+        let full_codes: &[i32] = &[39, 112];
+        #[cfg(unix)]
+        let full_codes: &[i32] = &[libc::ENOSPC, libc::EDQUOT];
+        for code in full_codes {
+            let error = write_failure(&hound::Error::IoError(std::io::Error::from_raw_os_error(
+                *code,
+            )));
+            assert!(stop_error_is_disk_full(&error), "code {code}: {error}");
+            assert!(stop_error_is_incomplete(&error), "code {code}: {error}");
+        }
+        for kind in [
+            std::io::ErrorKind::StorageFull,
+            std::io::ErrorKind::QuotaExceeded,
+        ] {
+            let error = write_failure(&hound::Error::IoError(std::io::Error::new(
+                kind,
+                "disk full",
+            )));
+            assert!(stop_error_is_disk_full(&error), "{error}");
+        }
+        let eio = write_failure(&hound::Error::IoError(std::io::Error::from_raw_os_error(5)));
+        assert!(!stop_error_is_disk_full(&eio));
+        assert!(stop_error_is_incomplete(&eio));
+    }
+
+    #[test]
+    fn an_enospc_write_requests_an_immediate_stop_without_post_roll() {
+        let code = if cfg!(windows) { 112 } else { 28 };
+        let (mut writer, failing) = disk_writer_failing_with(code);
+        let (stop_tx, stop_rx) = mpsc::channel();
+        let chunk = vec![7_i16; 960];
+
+        write_block_or_stop(&mut writer, &chunk, &stop_tx).unwrap();
+        assert!(matches!(stop_rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+        failing.set(true);
+        let error = write_block_or_stop(&mut writer, &chunk, &stop_tx).unwrap_err();
+        assert!(stop_error_is_disk_full(&error), "{error}");
+        assert!(matches!(
+            stop_rx.try_recv(),
+            Ok(RecorderCommand::Stop { post_roll }) if post_roll.is_zero()
+        ));
     }
 
     #[test]

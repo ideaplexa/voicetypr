@@ -3,7 +3,9 @@
 use super::*;
 use crate::audio::recorder::CaptureInterrupt;
 use crate::commands::recording_runtime::RecordingRuntime;
-use crate::recording::{secure_input::StartPermit, storage::CaptureFiles};
+use crate::recording::{
+    secure_input::StartPermit, start_source::StartSource, storage::CaptureFiles,
+};
 
 /// Derive Escape bindings from live state on every command exit, not just success.
 pub(super) struct RebuildBindingsOnExit<R: RecordingRuntime>(
@@ -15,6 +17,33 @@ impl<R: RecordingRuntime> Drop for RebuildBindingsOnExit<R> {
     fn drop(&mut self) {
         crate::trigger::engine_host::rebuild_engine_bindings_for_generation(&self.0, self.1);
     }
+}
+
+/// Desktop dictation needs room on the disk its capture is written to. The
+/// CLI is exempt: automation may deliberately take a short dictation on a nearly
+/// full disk, and a real write failure still stops the take explicitly. Onboarding
+/// never uses this command path and is likewise not gated.
+pub(super) fn validate_capture_disk_space<R: Runtime>(
+    app: &AppHandle<R>,
+    source: StartSource,
+) -> Result<(), crate::outcome::Told> {
+    if source == StartSource::Cli {
+        return Ok(());
+    }
+    let free = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .and_then(|dir| crate::recording::storage::free_bytes_for_capture(&dir));
+    let Some(refusal) = crate::recording::storage::start_refusal(free) else {
+        return Ok(());
+    };
+    crate::recording::storage::report_disk_full("start", free, None);
+    Err(crate::outcome::fail_now(
+        app,
+        crate::outcome::Outcome::Refused(refusal),
+        "Not enough disk space to record",
+    ))
 }
 
 pub(super) struct PreviewSettings {
@@ -345,7 +374,7 @@ pub(super) fn fail_start<R: RecordingRuntime>(
                     .path()
                     .app_data_dir()
                     .ok()
-                    .and_then(|dir| crate::recording::storage::free_bytes(&dir));
+                    .and_then(|dir| crate::recording::storage::free_bytes_for_capture(&dir));
                 crate::recording::storage::report_disk_full("start", free, Some(generation));
                 let told = crate::outcome::fail(
                     app,
