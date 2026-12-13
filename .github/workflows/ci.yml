@@ -137,11 +137,10 @@ jobs:
   # Native lanes (ARM macOS + Windows x64) via the same-repository reusable workflow
   # ===========================================
   native:
-    needs: [changes, workflow, frontend]
+    needs: [changes, workflow]
     if: >-
       ${{ !cancelled() &&
       needs.workflow.result == 'success' &&
-      needs.frontend.result == 'success' &&
       (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
       (needs.changes.result != 'success' || needs.changes.outputs.native_required != 'false') }}
     uses: ./.github/workflows/native-ci.yml
@@ -157,7 +156,6 @@ jobs:
     if: >-
       ${{ always() &&
       needs.workflow.result == 'success' &&
-      needs.frontend.result == 'success' &&
       (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
       (needs.changes.result != 'success' || needs.changes.outputs.native_required != 'false') }}
     runs-on: ubuntu-latest
@@ -251,6 +249,7 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
           prefix-key: v0-rust-whisper-eager-v1
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || github.ref == 'refs/heads/b9/batch' }}
           env-vars: GGML CMAKE
           workspaces: src-tauri
 

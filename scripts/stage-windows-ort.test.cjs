@@ -311,7 +311,11 @@ test("Mac native caches and RUSTFLAGS preserve the CPU VAD and Whisper eager pat
       jobs += 1;
       const cache = job.match(/uses: Swatinem\/rust-cache@[^\n]*\n\s+with:\n([\s\S]*?)(?=\n      -|$)/)?.[1];
       assert.match(cache ?? "", /prefix-key: v0-rust-whisper-eager-v1/);
-      const overrides = job.split("\n").filter((line) => /echo "RUSTFLAGS=/.test(line));
+      // Both ARM jobs use the same anchored toolchain step. Check its effective
+      // flags in each job, including any additional overrides after the alias.
+      const toolchain = source.match(/^      - &swift-toolchain\n[\s\S]*?(?=^      - )/m)?.[0];
+      const effective = job.replace(/^      - \*swift-toolchain$/m, () => toolchain ?? "");
+      const overrides = effective.split("\n").filter((line) => /echo "RUSTFLAGS=/.test(line));
       assert.ok(overrides.length > 0);
       for (const line of overrides) {
         assert.match(line, /--cfg voicetypr_vad_cpu_only_v1/);
@@ -319,7 +323,7 @@ test("Mac native caches and RUSTFLAGS preserve the CPU VAD and Whisper eager pat
       }
     }
   }
-  assert.equal(jobs, 4, "Expected CI Intel, native ARM, release ARM and release Intel");
+  assert.equal(jobs, 5, "Expected CI Intel, both native ARM lanes, release ARM and release Intel");
 });
 
 test("NuGet fallback package stages the same pinned DLL and rejects a different binary", () => fixture(({ root, dll, options }) => {
