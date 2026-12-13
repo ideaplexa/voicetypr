@@ -378,6 +378,12 @@ fn device_hash() -> Result<&'static str, String> {
     Ok(HASH.get_or_init(|| hash))
 }
 
+fn guard_known_terms<R: tauri::Runtime>(app: &AppHandle<R>, language: Option<&str>) -> String {
+    crate::writing::load_writing_settings(app)
+        .map(|settings| crate::writing::effective_vocabulary_terms(&settings, language).join(", "))
+        .unwrap_or_default()
+}
+
 pub(crate) async fn polish(
     app: &AppHandle,
     text: &str,
@@ -432,9 +438,15 @@ pub(crate) async fn polish(
     }
     .and_then(|data| {
         let output = data.text.trim().to_string();
-        crate::ai::output_guard::check(text, &output, crate::ai::output_guard::Author::BuiltIn)
-            .map(|()| (output, data.model))
-            .map_err(AiProviderError::OutputGuard)
+        crate::ai::output_guard::check_with_terms(
+            text,
+            &output,
+            false,
+            &guard_known_terms(app, transcript_language),
+            crate::ai::output_guard::Author::BuiltIn,
+        )
+        .map(|()| (output, data.model))
+        .map_err(AiProviderError::OutputGuard)
     });
     let duration_ms = started.elapsed().as_millis() as u64;
     match result {
@@ -570,12 +582,13 @@ pub(crate) async fn first_try_with<R: tauri::Runtime>(
         .get("speech_language")
         .and_then(|value| value.as_str().map(str::to_owned));
     let keep_words = crate::ai::keep_words::enabled(store.get("polish_keep_words").as_ref(), false);
+    let polish_language = language_code(language.as_deref());
     let request = PolishRequest {
         device_hash: identity.device_hash,
         license_key: identity.license_key.filter(|_| entitled),
         text,
         style: style(preset).unwrap_or("clean"),
-        language: language_code(language.as_deref()),
+        language: polish_language.clone(),
         keep_words,
     };
     if !still_current() {
@@ -612,8 +625,14 @@ pub(crate) async fn first_try_with<R: tauri::Runtime>(
     let result = while_current(&still_current, post(client, base_url, route, &request)).await?;
     let output = result.ok().map(|data| data.text.trim().to_string());
     let output = output.filter(|output| {
-        crate::ai::output_guard::check(text, output, crate::ai::output_guard::Author::BuiltIn)
-            .is_ok()
+        crate::ai::output_guard::check_with_terms(
+            text,
+            output,
+            false,
+            &guard_known_terms(app, polish_language.as_deref()),
+            crate::ai::output_guard::Author::BuiltIn,
+        )
+        .is_ok()
     });
     log::info!(
         "First try Polish {} (input chars: {}, duration_ms: {})",
@@ -710,6 +729,33 @@ mod tests {
             .unwrap()
             .set(SETTING_KEY, serde_json::json!(true));
         app
+    }
+
+    #[test]
+    fn output_guard_known_terms_include_enabled_packs_after_personal_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = mock_app(dir.path());
+        crate::writing::save_writing_settings(
+            app.handle(),
+            &crate::writing::WritingSettings {
+                custom_words: vec![crate::writing::CustomWord {
+                    phrase: "PersonalTerm".into(),
+                    spoken_form: None,
+                    language: None,
+                    enabled: true,
+                }],
+                enabled_dictionary_packs: vec!["legal-de".into(), "software-dev".into()],
+                ..crate::writing::WritingSettings::default()
+            },
+        )
+        .unwrap();
+
+        let terms = guard_known_terms(app.handle(), Some("de-AT"));
+        let personal = terms.find("PersonalTerm").unwrap();
+        let legal = terms.find("ABGB").unwrap();
+        assert!(personal < legal);
+        assert!(terms.contains("Kubernetes"));
+        assert!(!terms.contains("subpoena"));
     }
 
     async fn licence(app: &tauri::App<tauri::test::MockRuntime>, cache: RuntimeLicenseCache) {

@@ -107,6 +107,8 @@ pub struct WritingSettings {
     #[serde(default)]
     pub custom_words: Vec<CustomWord>,
     #[serde(default)]
+    pub enabled_dictionary_packs: Vec<String>,
+    #[serde(default)]
     pub snippets: Vec<Snippet>,
     #[serde(default)]
     pub app_formatting_rules: Vec<AppFormattingRule>,
@@ -302,6 +304,9 @@ pub fn sanitize_writing_settings(settings: WritingSettings) -> WritingSettings {
                 })
             })
             .collect(),
+        enabled_dictionary_packs: transcript_text::packs::sanitize_dictionary_pack_ids(
+            &settings.enabled_dictionary_packs,
+        ),
         snippets: settings
             .snippets
             .into_iter()
@@ -662,6 +667,52 @@ mod tests {
         next.custom_words[0].language = Some("d".into());
         next.custom_words[0].phrase = "New identity".into();
         assert!(validate_dictionary_languages(&next, &previous).is_err());
+    }
+
+    #[test]
+    fn dictionary_packs_default_empty_for_settings_saved_before_packs() {
+        let old: WritingSettings = serde_json::from_value(serde_json::json!({
+            "custom_words": [{"phrase": "Voicetypr", "enabled": true}]
+        }))
+        .unwrap();
+        assert_eq!(old.enabled_dictionary_packs, Vec::<String>::new());
+        assert_eq!(old.custom_words.len(), 1);
+    }
+
+    #[test]
+    fn sanitize_dictionary_packs_drops_unknown_duplicates_and_normalizes_ids() {
+        let settings = sanitize_writing_settings(WritingSettings {
+            enabled_dictionary_packs: vec![
+                " legal-de ".into(),
+                "LEGAL-DE".into(),
+                "unknown-pack".into(),
+                "".into(),
+                "finance".into(),
+            ],
+            ..WritingSettings::default()
+        });
+        assert_eq!(
+            settings.enabled_dictionary_packs,
+            vec!["legal-de".to_string(), "finance".to_string()]
+        );
+    }
+
+    #[test]
+    fn dictionary_packs_round_trip_as_plain_ids() {
+        let settings = sanitize_writing_settings(WritingSettings {
+            enabled_dictionary_packs: vec!["software-dev".into(), "medical-en-de".into()],
+            ..WritingSettings::default()
+        });
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(
+            json["enabled_dictionary_packs"],
+            serde_json::json!(["software-dev", "medical-en-de"])
+        );
+        let loaded: WritingSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            loaded.enabled_dictionary_packs,
+            settings.enabled_dictionary_packs
+        );
     }
 
     #[test]

@@ -200,31 +200,12 @@ pub(crate) fn should_run_format_stage(literal_locked: bool, polish_runs: bool) -
     !literal_locked && !polish_runs
 }
 
-/// Spellings the user chose (custom words, replacement targets) that casing rules must keep.
+/// Personal spellings, plus pack spellings whose exact casing is significant.
 pub(crate) fn protected_terms(
     settings: &WritingSettings,
     transcript_language: Option<&str>,
 ) -> Vec<String> {
-    let replacements = settings
-        .replacements
-        .iter()
-        .filter(|rule| {
-            rule.enabled
-                && super::language_scope_matches(rule.language.as_deref(), transcript_language)
-        })
-        .map(|rule| rule.to.clone());
-    let words = settings
-        .custom_words
-        .iter()
-        .filter(|word| {
-            word.enabled
-                && super::language_scope_matches(word.language.as_deref(), transcript_language)
-        })
-        .map(|word| word.phrase.clone());
-    replacements
-        .chain(words)
-        .filter(|term| !term.trim().is_empty())
-        .collect()
+    super::vocabulary::case_protected_vocabulary_terms(settings, transcript_language)
 }
 
 /// Runs the stage for one transcription. Returns the formatted text only when it
@@ -2190,7 +2171,38 @@ mod tests {
             }],
             ..WritingSettings::default()
         };
-        assert_eq!(protected_terms(&settings, None), vec!["kubectl", "pnpm"]);
+        assert_eq!(protected_terms(&settings, None), vec!["pnpm", "kubectl"]);
+    }
+
+    #[test]
+    fn protected_terms_include_enabled_packs_after_personal_entries() {
+        use crate::writing::CustomWord;
+        let settings = WritingSettings {
+            custom_words: vec![CustomWord {
+                phrase: "PersonalTerm".into(),
+                spoken_form: None,
+                language: None,
+                enabled: true,
+            }],
+            enabled_dictionary_packs: vec![
+                "legal-de".into(),
+                "legal-en".into(),
+                "software-dev".into(),
+            ],
+            ..WritingSettings::default()
+        };
+
+        let terms = protected_terms(&settings, Some("en"));
+        assert_eq!(terms[0], "PersonalTerm");
+        assert!(terms.contains(&"Kubernetes".to_string()));
+        assert!(terms.contains(&"kubectl".to_string()));
+        assert!(!terms.contains(&"indemnification".to_string()));
+        assert!(!terms.contains(&"service mesh".to_string()));
+        assert!(!terms.contains(&"ABGB".to_string()));
+
+        let german = protected_terms(&settings, Some("de-AT"));
+        assert!(german.contains(&"ABGB".to_string()));
+        assert!(german.contains(&"Kubernetes".to_string()));
     }
 
     // --- idempotence and edge cases ---

@@ -198,6 +198,15 @@ pub(crate) async fn complete_once<F: Future<Output = Result<String, Reason>>>(
     cancel: &CancellationToken,
     run: impl FnOnce(Instant, Arc<Phase>) -> F,
 ) -> Attempt {
+    complete_once_with_terms(input, cancel, &[], run).await
+}
+
+pub(crate) async fn complete_once_with_terms<F: Future<Output = Result<String, Reason>>>(
+    input: &str,
+    cancel: &CancellationToken,
+    protected_terms: &[String],
+    run: impl FnOnce(Instant, Arc<Phase>) -> F,
+) -> Attempt {
     let start = Instant::now();
     let deadline = start + BUDGET;
     let phase = Arc::new(Phase::default());
@@ -213,7 +222,7 @@ pub(crate) async fn complete_once<F: Future<Output = Result<String, Reason>>>(
                 Err(if phase.cold.load(Ordering::SeqCst) && !phase.requesting.load(Ordering::SeqCst) { Reason::Warming } else { Reason::Timeout })
             }
             result = run(deadline, phase.clone()) => result.and_then(|text| {
-                let guarded = output_guard::project_clean_dictation(input, &text).map_err(Reason::Guard);
+                let guarded = output_guard::project_clean_dictation_with_terms(input, &text, protected_terms).map_err(Reason::Guard);
                 if cancel.is_cancelled() { Err(Reason::Denied) }
                 else if Instant::now() >= deadline { Err(Reason::Timeout) }
                 else { guarded.map(|projection| projection.text) }
@@ -298,25 +307,31 @@ impl Labs {
         app: &AppHandle,
         input: &str,
         cancel: &CancellationToken,
+        protected_terms: &[String],
     ) -> Attempt {
-        complete_once(input, cancel, |deadline, phase| async move {
-            let Some(enabled) = admitted(app) else {
-                return Err(Reason::Denied);
-            };
-            self.set_enabled(enabled);
-            let result = self
-                .worker
-                .attempt(&self.delivery, app, input, cancel, deadline, phase)
-                .await?;
-            let enabled = admitted(app);
-            if enabled == Some(false) {
-                self.set_enabled(false);
-            }
-            if enabled != Some(true) {
-                return Err(Reason::Denied);
-            }
-            Ok(result)
-        })
+        complete_once_with_terms(
+            input,
+            cancel,
+            protected_terms,
+            |deadline, phase| async move {
+                let Some(enabled) = admitted(app) else {
+                    return Err(Reason::Denied);
+                };
+                self.set_enabled(enabled);
+                let result = self
+                    .worker
+                    .attempt(&self.delivery, app, input, cancel, deadline, phase)
+                    .await?;
+                let enabled = admitted(app);
+                if enabled == Some(false) {
+                    self.set_enabled(false);
+                }
+                if enabled != Some(true) {
+                    return Err(Reason::Denied);
+                }
+                Ok(result)
+            },
+        )
         .await
     }
 }

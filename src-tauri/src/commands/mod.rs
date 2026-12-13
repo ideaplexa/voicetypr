@@ -36,6 +36,7 @@ pub mod usage_stats;
 pub mod utils;
 pub(crate) mod voice_commands;
 pub mod window;
+pub mod writing;
 
 pub mod original;
 

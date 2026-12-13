@@ -34,6 +34,7 @@ export interface Snippet {
 export interface WritingSettings {
   replacements: TextReplacementRule[];
   custom_words: CustomWord[];
+  enabled_dictionary_packs: string[];
   snippets: Snippet[];
   app_formatting_rules: AppFormattingRule[];
   spoken_punctuation: boolean;
@@ -53,6 +54,14 @@ export const DEFAULT_AGENT_NOTE_LINE =
 /** The line exactly as it will be added: one line, at most 200 characters, never empty. */
 export const agentNoteLine = (line: string): string =>
   Array.from(line.split(/\s+/).filter(Boolean).join(" ")).slice(0, 200).join("") || DEFAULT_AGENT_NOTE_LINE;
+
+export interface DictionaryPack {
+  id: string;
+  name: string;
+  description: string;
+  languages: string[];
+  term_count: number;
+}
 
 export type SpokenPunctuationTrigger =
   | "always"
@@ -76,6 +85,7 @@ export interface SpokenPunctuationLanguage {
 export const defaultWritingSettings: WritingSettings = {
   replacements: [],
   custom_words: [],
+  enabled_dictionary_packs: [],
   snippets: [],
   app_formatting_rules: [],
   spoken_punctuation: false,
@@ -91,6 +101,8 @@ export const mergeWritingSettings = (
 ): WritingSettings => ({
   replacements: partial.replacements ?? defaultWritingSettings.replacements,
   custom_words: partial.custom_words ?? defaultWritingSettings.custom_words,
+  enabled_dictionary_packs:
+    partial.enabled_dictionary_packs ?? defaultWritingSettings.enabled_dictionary_packs,
   snippets: partial.snippets ?? defaultWritingSettings.snippets,
   app_formatting_rules: partial.app_formatting_rules ?? defaultWritingSettings.app_formatting_rules,
   spoken_punctuation: partial.spoken_punctuation ?? defaultWritingSettings.spoken_punctuation,

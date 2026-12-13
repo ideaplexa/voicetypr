@@ -33,6 +33,7 @@ pub use settings::{
     Snippet, TextReplacementRule, WritingError, WritingOperationKind, WritingProfile,
     WritingResult, WritingSettings, WritingStageTimings, WritingWarning, DEFAULT_AGENT_NOTE,
 };
+pub(crate) use vocabulary::{case_protected_vocabulary_terms, effective_vocabulary_terms};
 #[allow(unused_imports)]
 pub use vocabulary::{
     compile_context_for_target, compile_deepgram_keyterms, compile_parakeet_custom_vocabulary,

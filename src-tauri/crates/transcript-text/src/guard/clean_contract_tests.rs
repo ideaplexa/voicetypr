@@ -1,7 +1,54 @@
 use super::{
     super::{check_clean_dictation, project_clean_dictation},
-    preserves_words, project,
+    preserves_words,
 };
+
+fn project(input: &str, model: &str, language: &str) -> Option<crate::guard::CleanProjection> {
+    super::project(input, model, language, &[])
+}
+
+#[test]
+fn clean_projection_reverts_capitalizing_an_exact_protected_spelling() {
+    let terms = vec!["kubectl".to_string()];
+    let projection = crate::guard::project_clean_dictation_with_terms(
+        "kubectl applies the config",
+        "Kubectl applies the config.",
+        &terms,
+    )
+    .unwrap();
+    assert_eq!(projection.text, "kubectl applies the config.");
+    assert_eq!(projection.reverted, 1);
+
+    let unprotected = crate::guard::project_clean_dictation(
+        "kubectl applies the config",
+        "Kubectl applies the config.",
+    )
+    .unwrap();
+    assert_eq!(unprotected.text, "Kubectl applies the config.");
+}
+
+#[test]
+fn pack_case_protection_allows_sentence_capitals_for_ordinary_nouns() {
+    let packs = vec!["legal-en".to_string(), "software-dev".to_string()];
+    let terms =
+        crate::packs::resolve_case_protected_vocabulary(Vec::<String>::new(), &packs, Some("en"));
+
+    let ordinary = crate::guard::project_clean_dictation_with_terms(
+        "discovery starts now",
+        "Discovery starts now.",
+        &terms,
+    )
+    .unwrap();
+    assert_eq!(ordinary.text, "Discovery starts now.");
+
+    let exact = crate::guard::project_clean_dictation_with_terms(
+        "kubectl applies the config",
+        "Kubectl applies the config.",
+        &terms,
+    )
+    .unwrap();
+    assert_eq!(exact.text, "kubectl applies the config.");
+}
 
 #[test]
 fn g2_reverts_name_splitting_commas_keeps_a_safe_terminal_period() {

@@ -490,7 +490,12 @@ async fn run_local_polish(
     use crate::local_polish::labs;
     let cancel = crate::commands::ai_lifecycle::polish_cancellation();
     let attempt = if let Some(labs) = request.app.try_state::<labs::Labs>() {
-        labs.attempt(&request.app, request.text, &cancel).await
+        let protected_terms = crate::writing::case_protected_vocabulary_terms(
+            request.settings,
+            request.transcript_language.as_deref(),
+        );
+        labs.attempt(&request.app, request.text, &cancel, &protected_terms)
+            .await
     } else {
         labs::complete_once(request.text, &cancel, |_, _| async {
             Err(labs::Reason::Corrupt)
