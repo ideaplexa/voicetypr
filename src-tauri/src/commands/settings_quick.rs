@@ -11,6 +11,28 @@ pub(crate) async fn save_quick_setting<R: RecordingRuntime>(
     app: &AppHandle<R>,
     change: QuickSetting,
 ) -> Result<(), String> {
+    let is_language_change = matches!(change, QuickSetting::Language(_));
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let nano_metal_was_serving = if is_language_change {
+        use tauri::Manager;
+        use tauri_plugin_store::StoreExt;
+        app.try_state::<crate::parakeet::ParakeetManager>()
+            .map(|parakeet| {
+                let model = app
+                    .store("settings")
+                    .ok()
+                    .and_then(|store| {
+                        store
+                            .get("current_model")
+                            .and_then(|value| value.as_str().map(str::to_owned))
+                    })
+                    .unwrap_or_default();
+                parakeet.nano_metal_serves(app, &model)
+            })
+            .unwrap_or(false)
+    } else {
+        false
+    };
     let patch = match change {
         QuickSetting::Microphone(device) => SettingsPatch::microphone(device),
         QuickSetting::Language(language) => SettingsPatch::language(&language),
@@ -20,7 +42,52 @@ pub(crate) async fn save_quick_setting<R: RecordingRuntime>(
             crate::commands::engine_switch::remember(app, None);
         }
     })
-    .await
+    .await?;
+
+    // Quick language changes bypass full `save_settings`, so mirror the Nano
+    // Metal one-model-resident transition here whenever speech_language changes.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if is_language_change {
+        use tauri::Manager;
+        use tauri_plugin_store::StoreExt;
+        if let Some(parakeet) = app.try_state::<crate::parakeet::ParakeetManager>() {
+            let (current_model, current_engine) = app
+                .store("settings")
+                .ok()
+                .map(|store| {
+                    let model = store
+                        .get("current_model")
+                        .and_then(|value| value.as_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    let engine = store
+                        .get("current_model_engine")
+                        .and_then(|value| value.as_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    (model, engine)
+                })
+                .unwrap_or_default();
+            if parakeet.nano_metal_serves(app, &current_model) {
+                parakeet.unload_coreml_if_idle().await;
+            } else {
+                let released = parakeet.release_nano_metal().await;
+                if released
+                    && nano_metal_was_serving
+                    && current_engine == "parakeet"
+                    && !current_model.is_empty()
+                {
+                    if let Some(native) = R::native(app) {
+                        crate::parakeet::preload::selected_in_background(
+                            native.clone(),
+                            current_model,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let _ = is_language_change;
+
+    Ok(())
 }
 
 #[cfg(test)]

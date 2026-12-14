@@ -534,7 +534,7 @@ impl RealTranscriptionContext {
                     }
                     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
                     {
-                        false
+                        parakeet_manager.nano_metal_serves(&app_handle_clone, &model_name_owned)
                     }
                 };
                 let warm_wait_ms = parakeet_manager.wait_for_warm_ms(None).await;
@@ -552,6 +552,7 @@ impl RealTranscriptionContext {
                     None,
                 );
                 options.warm_wait_ms = warm_wait_ms;
+                options.coreml_preloaded = !admission_loads_model;
                 let response = parakeet_manager
                     .transcribe_with_custom_vocabulary(
                         &app_handle_clone,
