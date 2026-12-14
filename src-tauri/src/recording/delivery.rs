@@ -40,6 +40,8 @@ pub(crate) enum Delivery {
     CopyFailed {
         ms: u64,
     },
+    /// A headless take: the text went back to the command line.
+    Returned,
 }
 
 impl Delivery {
@@ -59,6 +61,8 @@ impl Delivery {
             | Self::Copied { .. } => DeliveryOutcome::Copied,
             Self::Held => DeliveryOutcome::Held,
             Self::Discarded => DeliveryOutcome::Discarded,
+            // No OS paste or clipboard delivery was attempted; the CLI received it.
+            Self::Returned => DeliveryOutcome::NotAttempted,
             Self::PasteFailed { .. } | Self::PasteUncertain { .. } | Self::CopyFailed { .. } => {
                 DeliveryOutcome::Failed
             }
@@ -94,6 +98,16 @@ pub(crate) async fn deliver_dictation(
 ) -> Delivery {
     use crate::insertion::return_to_field::{self, Landing};
     let state = app.state::<AppState>();
+    if crate::recording::headless::is(generation) {
+        let returned = persist_if_current(&state, generation, || {
+            crate::recording::headless::deliver(generation, text)
+        });
+        return if returned.is_some() {
+            Delivery::Returned
+        } else {
+            Delivery::Discarded
+        };
+    }
     let held = held.or_else(|| crate::recording::queue::held_reason(generation, auto_paste));
     // An older take whose field lost focus is written or returned to first.
     let landing = if auto_paste {

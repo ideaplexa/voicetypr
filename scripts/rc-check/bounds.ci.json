@@ -1,0 +1,35 @@
+{
+  "_comment": "GitHub-hosted runners: shared CPUs, no GPU, Whisper base.en. Looser than bounds.json; they catch a stall, not a slow runner. warm_only rules skip a cold take: the first take of each engine and model in a run, which may include loading (and on a new profile compiling) the model.",
+  "rules": [
+    {
+      "id": "inference-under-8s",
+      "stage": "inference_ms",
+      "max": 8000,
+      "engines": [
+        "whisper",
+        "parakeet"
+      ],
+      "audio_ms_below": 60000,
+      "why": "base.en on a shared runner CPU decodes a short clip in well under this; a stall does not",
+      "warm_only": true
+    },
+    {
+      "id": "stop-to-text-under-15s",
+      "stage": "stop_to_text_ms",
+      "max": 15000,
+      "engines": [
+        "whisper",
+        "parakeet"
+      ],
+      "audio_ms_below": 60000,
+      "why": "the whole path after the stop on a runner",
+      "warm_only": true
+    },
+    {
+      "id": "wer",
+      "metric": "wer",
+      "max": 0.25,
+      "why": "base.en on LibriSpeech test-clean"
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+{
+  "source": "LibriSpeech test-clean (CC BY 4.0, Panayotov et al. 2015) via the Hugging Face datasets-server rows API for openslr/librispeech_asr, config clean, split test",
+  "clips": [
+    {
+      "id": "6930-75918-0001",
+      "row": 1,
+      "sha256": "3dfad7eb0793eddd5040d04f1f2f3046ceeee39e0ec461794856a350e1bd728e",
+      "seconds": 14.22
+    },
+    {
+      "id": "6930-75918-0002",
+      "row": 2,
+      "sha256": "74ecfd628f49dca71995972c075fcc9904df804d49a4eb5b11fb712b3584f789",
+      "seconds": 5.03
+    },
+    {
+      "id": "6930-75918-0003",
+      "row": 3,
+      "sha256": "0ec415739efc00adcbe70838f6c207ee4ae8b31639bad534138c3d26d890f58b",
+      "seconds": 23.32
+    },
+    {
+      "id": "6930-75918-0004",
+      "row": 4,
+      "sha256": "e1c4755c2febfc6b77fde418821c57e2e980d84d4c79a73ff60c6e6dfc794eac",
+      "seconds": 11.06
+    },
+    {
+      "id": "6930-75918-0005",
+      "row": 5,
+      "sha256": "ccc0da025ef4f4596a4e70fbde291527d140364166d19d9bb516a48407b3491e",
+      "seconds": 13.16
+    },
+    {
+      "id": "6930-75918-0006",
+      "row": 6,
+      "sha256": "4bed112ebfdba58ec061abd3fe013f89946863e9c51e8a83b50a5eb7afb9ce65",
+      "seconds": 5.85
+    },
+    {
+      "id": "6930-75918-0009",
+      "row": 9,
+      "sha256": "def314bf5fa2c02ce5101bda550ee003760e4f4c3aa6f96699c3110c66be2048",
+      "seconds": 7.28
+    }
+  ],
+  "rows": {
+    "single": [
+      "6930-75918-0006"
+    ],
+    "back-to-back": [
+      "6930-75918-0002",
+      "6930-75918-0006",
+      "6930-75918-0009"
+    ],
+    "cancel": [
+      "6930-75918-0003"
+    ],
+    "long": [
+      "6930-75918-0001",
+      "6930-75918-0003",
+      "6930-75918-0004",
+      "6930-75918-0005",
+      "6930-75918-0009"
+    ],
+    "idle": [
+      "6930-75918-0006"
+    ],
+    "soak": [
+      "6930-75918-0002",
+      "6930-75918-0006",
+      "6930-75918-0009"
+    ]
+  }
+}

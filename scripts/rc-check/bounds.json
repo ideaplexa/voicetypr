@@ -1,0 +1,41 @@
+{
+  "_comment": "A take FAILs when a rule that applies to it is broken. Rules apply when every given filter matches: engines (engine ids), platforms (process.platform-process.arch), audio_ms_below. stage rules read a stage from the take's timings; metric 'wer' is the word error rate against the clip's reference. warm_only rules skip a cold take: the first take of each engine and model in a run, which may include loading (and on a new profile compiling) the model.",
+  "rules": [
+    {
+      "id": "inference-under-1s",
+      "stage": "inference_ms",
+      "max": 1000,
+      "engines": [
+        "parakeet",
+        "whisper"
+      ],
+      "platforms": [
+        "darwin-arm64"
+      ],
+      "audio_ms_below": 60000,
+      "why": "Captain, 11 Dec: a local take under 60 s on Apple silicon decodes in under a second; MOI-1686 stalled 15.45 s here",
+      "warm_only": true
+    },
+    {
+      "id": "stop-to-text-under-3s",
+      "stage": "stop_to_text_ms",
+      "max": 3000,
+      "engines": [
+        "parakeet",
+        "whisper"
+      ],
+      "platforms": [
+        "darwin-arm64"
+      ],
+      "audio_ms_below": 60000,
+      "why": "stop, preparation, queue, decode and formatting together; Polish off",
+      "warm_only": true
+    },
+    {
+      "id": "wer",
+      "metric": "wer",
+      "max": 0.2,
+      "why": "LibriSpeech test-clean read speech; every installed engine is well under this"
+    }
+  ]
+}

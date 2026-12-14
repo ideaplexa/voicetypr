@@ -8,6 +8,7 @@
 
 pub(crate) mod app;
 pub(crate) mod client;
+pub(crate) mod take;
 
 #[cfg(test)]
 mod tests;
@@ -27,6 +28,67 @@ pub struct DictateArgs {
     /// Emit JSON instead of human-readable text.
     #[arg(long)]
     pub json: bool,
+    /// take: audio file played as the microphone. Repeat it to play several
+    /// files back to back as one take.
+    #[arg(long = "file", value_name = "FILE", required_if_eq("action", "take"))]
+    pub files: Vec<std::path::PathBuf>,
+    /// take: engine for this take only (whisper, parakeet, or a cloud provider id);
+    /// the app's selected engine otherwise.
+    #[arg(long)]
+    pub engine: Option<String>,
+    /// take: model for this take only; the app's selected model otherwise.
+    #[arg(long)]
+    pub model: Option<String>,
+    /// take: cancel the take this long after it starts, as Escape does (while
+    /// it records, or after the stop while it is still finishing).
+    #[arg(long, value_name = "MS")]
+    pub cancel_after_ms: Option<u64>,
+    /// take: how long the take keeps recording after the file ends before it
+    /// stops, as a person stops a moment after the last word.
+    #[arg(long, value_name = "MS", default_value_t = 300)]
+    pub tail_ms: u64,
+    /// take, debug builds only: stall the engine stage this long.
+    #[arg(long, value_name = "MS", hide = true)]
+    pub inject_stall_ms: Option<u64>,
+    /// take, debug builds only: simulate a failure (capture-open,
+    /// capture-write=MS, capture-io=MS, capture-finalize, history-write, engine-fail).
+    #[arg(long = "fault", value_name = "FAULT", hide = true)]
+    pub faults: Vec<String>,
+    /// take: let History, saved and kept audio run for real (test profiles only).
+    #[arg(long, hide = true)]
+    pub persist: bool,
+}
+
+/// `--fault` values, in the shape the app reads them.
+pub(crate) fn parse_faults(
+    values: &[String],
+) -> Result<crate::recording::headless::Faults, String> {
+    let mut faults = crate::recording::headless::Faults::default();
+    for value in values {
+        let (name, arg) = value
+            .split_once('=')
+            .map_or((value.as_str(), None), |(n, a)| (n, Some(a)));
+        match (name, arg) {
+            ("capture-open", None) => faults.capture_open = true,
+            ("capture-write", Some(ms)) => {
+                faults.capture_write_after_ms = Some(
+                    ms.parse()
+                        .map_err(|_| format!("--fault {value}: not a number"))?,
+                )
+            }
+            ("capture-io", Some(ms)) => {
+                faults.capture_io_after_ms = Some(
+                    ms.parse()
+                        .map_err(|_| format!("--fault {value}: not a number"))?,
+                )
+            }
+            ("capture-finalize", None) => faults.capture_finalize = true,
+            ("history-write", None) => faults.history_write = true,
+            ("engine-fail", None) => faults.engine_fail = true,
+            _ => return Err(format!("--fault {value}: unknown fault")),
+        }
+    }
+    Ok(faults)
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +99,13 @@ pub enum DictateAction {
     Stop,
     /// Start when idle, stop when recording.
     Toggle,
+    /// Play an audio file as the microphone through the full dictation path and
+    /// print the text and every stage's timing instead of pasting. Nothing is
+    /// shown, pasted, copied or saved to History.
+    Take,
+    /// List the dictations kept for Retry (Home → Needs you): ids, kinds and
+    /// lengths, never text.
+    Kept,
 }
 
 impl DictateAction {
@@ -45,13 +114,21 @@ impl DictateAction {
             Self::Start => "start",
             Self::Stop => "stop",
             Self::Toggle => "toggle",
+            Self::Take => "take",
+            Self::Kept => "kept",
         }
     }
 
     fn parse(value: &str) -> Option<Self> {
-        [Self::Start, Self::Stop, Self::Toggle]
-            .into_iter()
-            .find(|action| action.as_str() == value)
+        [
+            Self::Start,
+            Self::Stop,
+            Self::Toggle,
+            Self::Take,
+            Self::Kept,
+        ]
+        .into_iter()
+        .find(|action| action.as_str() == value)
     }
 }
 
@@ -300,6 +377,7 @@ impl Reply {
 }
 
 const ACCEPTED: &str = "accepted";
+pub(crate) const KEPT: &str = "kept";
 
 /// The app's first line: it has the request and is acting on it.
 pub(crate) fn accepted_line(token: &str) -> String {

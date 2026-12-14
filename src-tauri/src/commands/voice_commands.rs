@@ -39,6 +39,11 @@ pub(crate) async fn run(
     command: VoiceCommand,
     generation: u64,
 ) -> Result<(), Failure> {
+    // A headless take never presses keys: it reports the command it heard.
+    if crate::recording::headless::is(generation) {
+        crate::recording::headless::note(generation, "voice_command".into());
+        return Ok(());
+    }
     #[cfg(target_os = "macos")]
     if !super::permissions::check_accessibility_permission(app.clone())
         .await

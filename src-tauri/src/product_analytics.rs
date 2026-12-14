@@ -557,6 +557,9 @@ pub(crate) fn capture_with_trace(
                 .or_else(|| crate::observability::trace_id(dictation_generation)),
         ))
     });
+    if crate::recording::headless::is(dictation_generation) {
+        return;
+    }
     let (install_id, generation) = {
         let state = RUNTIME.read();
         if !state.enabled || epoch.is_some_and(|epoch| epoch != state.generation) {
@@ -1073,6 +1076,9 @@ pub(crate) fn exception_options(
     code: &str,
     generation: Option<u64>,
 ) -> Option<posthog_rs::CaptureExceptionOptions> {
+    if generation.is_some_and(crate::recording::headless::is) {
+        return None;
+    }
     let state = RUNTIME.read();
     if !state.enabled {
         return None;
