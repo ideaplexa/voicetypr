@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 #[path = "weights/sha256.rs"]
 mod sha256;
-use sha256::digest;
+pub use sha256::digest;
 
 #[path = "weights/models.rs"]
 pub mod models;
@@ -121,7 +121,7 @@ impl Weights {
     }
     pub fn f32(&self, name: &str) -> Result<&[f32], Error> {
         match &self.tensor(name)?.data {
-            TensorData::F32(x) => Ok(x),
+            TensorData::F32(x) if x.keeps_values() => Ok(x),
             _ => Err(Error::Tensor),
         }
     }

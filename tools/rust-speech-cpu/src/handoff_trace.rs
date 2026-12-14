@@ -145,4 +145,5 @@ sites!(
     Attention,
     ConvGlu,
     ConvDepthwise,
+    Frontend,
 );
