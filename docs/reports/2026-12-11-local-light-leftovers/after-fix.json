@@ -1,0 +1,7 @@
+{"probe":"local-light-leftovers","date":"2026-12-11T19:34:20Z","macos":"27.2.1","sidecar_sha256":"e0712e4923e9691790b2ecbaec3659c1666ca0d1b6e2e50307cc1dcbef8b9a5c","weights_sha256":"38fcffc804d09a7d59837ee5f448800a921e8c9078172429ebde54c0ed0a0812","idle_seconds":2,
+"first_load":{"first_reply":"light_warming","take_reply":"light_probs","idle_unload_logged":1,"load":"compiled"},
+"tagger_entries_after_first_load":1,"cache_kib_after_first_load":549220,"tagger_entries_after_relaunch":1,
+"second_load":{"first_reply":"light_warming","take_reply":"light_probs","load":"cache_hit"},"tagger_entries_after_second_load":1,
+"load_of_a_second_copy":{"take_reply":"light_probs","load":"compiled"},"tagger_entries_after_second_copy":1,
+"tagger_entries_after_that_copy_is_removed_and_relaunch":0,"cache_folder_left":false,
+"temp_copies":0,"pass":true}

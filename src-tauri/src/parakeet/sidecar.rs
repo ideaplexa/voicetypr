@@ -865,6 +865,38 @@ impl ParakeetClient {
         .await
     }
 
+    /// Like [`Self::send`], but a request whose caller gave up (`abandoned`)
+    /// while it waited for the slot is dropped at admission without touching
+    /// the child. Once admitted it runs to the end, so it never retires it.
+    #[cfg(target_os = "macos")]
+    pub async fn send_unless_abandoned(
+        &self,
+        app: &AppHandle,
+        command: &ParakeetCommand,
+        abandoned: &AtomicBool,
+    ) -> Result<ParakeetResponse, ParakeetError> {
+        let timeout_secs = command.request_timeout_secs();
+        let admission =
+            crate::transcription::engine_clock::queue(acquire_slot(self.inner.clone(), None));
+        let guard = tokio::time::timeout(Duration::from_secs(timeout_secs), admission)
+            .await
+            .map_err(|_| ParakeetError::Timeout {
+                operation: command.operation_name().to_string(),
+                timeout_secs,
+            })??;
+        if abandoned.load(Ordering::SeqCst) {
+            return Err(cancelled_error());
+        }
+        self.run_holding(
+            guard,
+            command,
+            None,
+            |_, _| {},
+            || ParakeetSidecar::spawn(app, &self.binary_name),
+        )
+        .await
+    }
+
     /// Background work such as a keep-warm inference: waits at most `wait`
     /// for the slot and never spawns a child.
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]

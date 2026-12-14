@@ -1,3 +1,8 @@
+## 2.1.1 (unreleased)
+
+* **Filler words are removed by default in English.** Voicetypr now takes out "um", "uh" and words you repeat by accident ("we we") when you dictate in English. This is on for new installs and for updates from Voicetypr 2.0 or an early 2.1 beta. If you already use Voicetypr 2.1, your **Remove filler words** setting stays as it is. To turn it off, switch off **Remove filler words** on the Transcription page. Other languages are unchanged.
+* **When Polish keeps your words, you still get the clean-up.** If Polish can't safely rewrite a dictation, or it fails, Voicetypr now pastes the same cleaned-up text you'd get with Polish off, instead of the transcript word for word.
+
 ## 2.1.0-beta.20 (beta)
 
 * **Dictate again while the last one is still being written.** You can now start another dictation while the last one is still being written. The pill shows what's finishing, and if five dictations are unfinished it asks you to wait for one to finish. Earlier dictations go back to the fields where you started them, while the newest goes to your current cursor. On Windows, if Voicetypr can't safely return to an earlier dictation's window, it keeps the text ready for you to choose **Paste here**.

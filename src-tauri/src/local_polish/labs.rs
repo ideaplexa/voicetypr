@@ -187,12 +187,14 @@ impl Attempt {
         )
     }
 
+    #[allow(dead_code)]
     pub(crate) fn report(self, log: impl FnOnce(String)) -> Result<String, Reason> {
         log(self.counter());
         self.output
     }
 }
 
+#[allow(dead_code)]
 pub(crate) async fn complete_once<F: Future<Output = Result<String, Reason>>>(
     input: &str,
     cancel: &CancellationToken,
@@ -302,6 +304,7 @@ impl Labs {
         let _ = task.await;
     }
 
+    #[allow(dead_code)]
     pub(crate) async fn attempt(
         &self,
         app: &AppHandle,
