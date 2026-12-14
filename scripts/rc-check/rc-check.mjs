@@ -202,9 +202,9 @@ async function faultDisk(row, engine) {
   };
   take(row, i++, short, engine, { faults: ["capture-open"], expect: "no_text", checks: losses(short) });
   next();
-  fragment("capture-write=15000", "note.disk_full");
+  fragment("capture-write=15000", "kept.incomplete.disk_full");
   next();
-  fragment("capture-io=15000", "note.write_failed");
+  fragment("capture-io=15000", "kept.incomplete.write_failed");
   next();
   take(row, i++, mid, engine, { faults: ["capture-finalize"], expect: ["text", "no_text"], checks: losses(mid) });
   next();

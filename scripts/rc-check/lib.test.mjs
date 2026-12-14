@@ -147,6 +147,14 @@ test("truncated text with a kept take and an ordinary success fails", () => {
   const rule = { fedMs, fragment: 720_000, loss: "note.write_failed" };
   assert.deepEqual(lossChecks(fragment, rule), []);
   assert.deepEqual(lossChecks(complete, rule).map((f) => f.rule), ["prefix-samples", "prefix-delivered", "loss-not-stated"]);
+  const keptDiskFull = {
+    ended: "no_text",
+    outcomes: ["kept.incomplete.disk_full"],
+    stages: { audio_ms: 15_020, file_audio_ms: 15_000, fed_samples: fed, file_samples: 720_000, matched_samples: 720_000 },
+  };
+  assert.deepEqual(faultChecks(keptDiskFull, { fileMs: 15_000 }), []);
+  assert.deepEqual(lossChecks(keptDiskFull, { fedMs, fragment: 720_000, loss: "kept.incomplete.disk_full" }), []);
+  assert.deepEqual(lossChecks(keptDiskFull, { fedMs, fragment: 720_000, loss: "kept.incomplete.write_failed" }).map((f) => f.rule), ["loss-not-stated"]);
 });
 
 test("the pinned FLAC sample count sets the 48 kHz feed length", () => {

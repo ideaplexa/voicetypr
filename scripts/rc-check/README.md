@@ -51,7 +51,8 @@ No real volume is filled.
 The runner reads the sample counts from the pinned FLAC headers. The debug
 app compares the stopped WAV sample by sample against the input feed; silence
 after a gap cannot substitute for lost speech. The two write failures must
-report `note.disk_full` and `note.write_failed` respectively, no returned
+report `kept.incomplete.disk_full` and `kept.incomplete.write_failed`
+respectively (the single incomplete-recovery card stating the cause), no returned
 text or delivery, and exactly 720,000 matching samples. Each must leave one
 `incomplete` record for the same generation, retry-ready now and 10.5 minutes
 later (`dictate kept --json`). The open failure must report disk loss, not a

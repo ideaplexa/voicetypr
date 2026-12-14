@@ -410,7 +410,21 @@ fn remember(generation: u64) {
 
 /// `Refused(NoSource { .. })` -> `refused.no_source`: variant names only,
 /// never a field, so no message or path reaches the report.
+///
+/// An incomplete kept take (`RecoveryKind::Incomplete`) is the single card that
+/// tells the user the recording was cut short by a full disk or write error;
+/// distinguish the two causes (`kept.incomplete.disk_full` vs
+/// `kept.incomplete.write_failed`) while keeping the `kept.` terminal class.
 pub(crate) fn kind(outcome: &crate::outcome::Outcome) -> String {
+    if let crate::outcome::Outcome::Kept(recovery) = outcome {
+        if recovery.kind() == crate::recording::island::RecoveryKind::Incomplete {
+            return if recovery.partial.is_some_and(|p| p.disk_full) {
+                "kept.incomplete.disk_full".to_string()
+            } else {
+                "kept.incomplete.write_failed".to_string()
+            };
+        }
+    }
     let debug = format!("{outcome:?}");
     let names = debug.split(['"', '\'']).next().unwrap_or_default();
     names
@@ -450,6 +464,44 @@ mod tests {
             kind(&Outcome::NothingHeard(NothingHeard::NoSpeech)),
             "nothing_heard.no_speech"
         );
+    }
+
+    #[test]
+    fn incomplete_kept_recovery_distinguishes_disk_full_from_write_failed() {
+        let make =
+            |kind_name: &str, partial: serde_json::Value| -> crate::recording::kept::Recovery {
+                serde_json::from_value(serde_json::json!({
+                    "generation": 7,
+                    "id": "rec-1",
+                    "kind": kind_name,
+                    "engine_short": "Whisper",
+                    "alt_engine_short": null,
+                    "alt_engine_id": null,
+                    "expires_in_ms": 60000,
+                    "retry_ready": true,
+                    "partial": partial,
+                }))
+                .expect("valid recovery fixture")
+            };
+        let disk_full = make(
+            "incomplete",
+            serde_json::json!({ "captured_ms": 15000, "disk_full": true }),
+        );
+        let write_failed = make(
+            "incomplete",
+            serde_json::json!({ "captured_ms": 15000, "disk_full": false }),
+        );
+        let integrity = make("integrity", serde_json::Value::Null);
+
+        assert_eq!(
+            kind(&Outcome::Kept(Box::new(disk_full))),
+            "kept.incomplete.disk_full"
+        );
+        assert_eq!(
+            kind(&Outcome::Kept(Box::new(write_failed))),
+            "kept.incomplete.write_failed"
+        );
+        assert_eq!(kind(&Outcome::Kept(Box::new(integrity))), "kept.recovery");
     }
 
     #[test]

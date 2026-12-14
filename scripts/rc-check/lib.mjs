@@ -118,7 +118,13 @@ export function faultChecks(result, { fileMs, toleranceMs = 25 } = {}) {
  * Stop-result outcomes that tell the user a take lost audio: the disk filled
  * (or was full at the start), or the write failed for another reason.
  */
-export const LOSS_OUTCOMES = ["note.disk_full", "note.write_failed", "refused.disk_full"];
+export const LOSS_OUTCOMES = [
+  "note.disk_full",
+  "note.write_failed",
+  "refused.disk_full",
+  "kept.incomplete.disk_full",
+  "kept.incomplete.write_failed",
+];
 
 export function feedSamples(header) {
   if (header.toString("ascii", 0, 4) !== "fLaC" || (header[4] & 127) !== 0) throw new Error("Missing FLAC STREAMINFO");
