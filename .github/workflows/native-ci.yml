@@ -20,7 +20,7 @@ jobs:
   # ===========================================
   build-macos:
     runs-on: macos-26
-    timeout-minutes: 150
+    timeout-minutes: 210
     steps:
       - uses: actions/checkout@v5
         with:
@@ -136,6 +136,8 @@ jobs:
       # text, or a kept take that cannot be retried after ten minutes.
       - name: RC fault rows, headless
         timeout-minutes: 45
+        env:
+          RC_CHECK_SKIP_BUILD: '1'
         run: bash scripts/rc-check/ci.sh faults
 
       - name: Clippy
@@ -178,7 +180,7 @@ jobs:
   # ===========================================
   build-windows:
     runs-on: windows-2022
-    timeout-minutes: 150
+    timeout-minutes: 210
     env:
       # Keep Windows paths short to avoid MSBuild/FileTracker failures on deep dependency trees.
       CARGO_TARGET_DIR: D:\b\app
@@ -296,6 +298,8 @@ jobs:
       - name: RC fault rows, headless
         timeout-minutes: 45
         shell: bash
+        env:
+          RC_CHECK_SKIP_BUILD: '1'
         run: bash scripts/rc-check/ci.sh faults
 
       - name: Check compact decoder tokens against pinned ORT
