@@ -50,7 +50,7 @@ function sidecarPackage() {
   const shipped = () => {
     const dist = path.join(pkg, "dist");
     const name = fs.readdirSync(dist).find((f) => /^parakeet-sidecar-.+-.+$/.test(f) && !f.endsWith(".build"));
-    return execFileSync(path.join(dist, name), { input: "{}", encoding: "utf8" });
+    return execFileSync(path.join(dist, name), { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
   };
   return { pkg, root, run, builds, shipped };
 }
