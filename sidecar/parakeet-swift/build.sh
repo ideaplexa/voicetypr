@@ -12,18 +12,22 @@ echo "🔨 Building Swift Parakeet Sidecar..."
 # Determine build configuration
 BUILD_CONFIG="release"
 CLEAN_BUILD=false
+IF_STALE=false
 
 for arg in "$@"; do
     case "$arg" in
         --clean)
             CLEAN_BUILD=true
             ;;
+        --if-stale)
+            IF_STALE=true
+            ;;
         debug|release)
             BUILD_CONFIG="$arg"
             ;;
         *)
             echo "❌ Unknown argument: $arg"
-            echo "Usage: $0 [debug|release] [--clean]"
+            echo "Usage: $0 [debug|release] [--clean] [--if-stale]"
             exit 1
             ;;
     esac
@@ -56,18 +60,6 @@ if [ "$CLEAN_BUILD" = true ]; then
     rm -rf "$SCRIPT_DIR/.build"
 fi
 
-# Keep Swift scratch space on this volume instead of the system disk.
-export TMPDIR="$TMP_DIR"
-mkdir -p "$TMPDIR"
-
-# Build Swift package
-echo "🏗️  Compiling Swift package..."
-cd "$SCRIPT_DIR"
-swift build -c "$BUILD_CONFIG" ${SCRATCH_ARGS[@]+"${SCRATCH_ARGS[@]}"}
-
-# Create dist directory
-mkdir -p "$DIST_DIR"
-
 # Determine Rust target triple (Tauri expects this format)
 ARCH=$(uname -m)
 if [ "$ARCH" = "arm64" ]; then
@@ -93,6 +85,40 @@ esac
 
 echo "🖥️  Target triple: $TARGET_TRIPLE"
 
+OUTPUT_PATH="$DIST_DIR/parakeet-sidecar-$TARGET_TRIPLE"
+# What this script last built at OUTPUT_PATH, "<config> <sha256>"; its mtime is the
+# build's end. Cargo does not watch it.
+STAMP_PATH="$OUTPUT_PATH.build"
+
+# --if-stale (build.rs): tauri-build watches OUTPUT_PATH, and a SwiftPM relink here
+# makes the next cargo run rebuild voicetypr_lib. Skip only when OUTPUT_PATH is this
+# configuration's own build and no input changed since that build.
+sidecar_is_current() {
+    local newer
+    [ -f "$OUTPUT_PATH" ] && [ -f "$STAMP_PATH" ] || return 1
+    [ "$(cat "$STAMP_PATH")" = "$BUILD_CONFIG $(shasum -a 256 < "$OUTPUT_PATH" | cut -d ' ' -f 1)" ] || return 1
+    newer=$(find "$SCRIPT_DIR/Sources" "$SCRIPT_DIR/Package.swift" "$SCRIPT_DIR/Package.resolved" \
+        "$SCRIPT_DIR/build.sh" -newer "$STAMP_PATH") || return 1
+    [ -z "$newer" ]
+}
+
+if [ "$IF_STALE" = true ] && sidecar_is_current; then
+    echo "✅ $BUILD_CONFIG sidecar is up to date: $OUTPUT_PATH"
+    exit 0
+fi
+
+# Keep Swift scratch space on this volume instead of the system disk.
+export TMPDIR="$TMP_DIR"
+mkdir -p "$TMPDIR"
+
+# Build Swift package
+echo "🏗️  Compiling Swift package..."
+cd "$SCRIPT_DIR"
+swift build -c "$BUILD_CONFIG" ${SCRATCH_ARGS[@]+"${SCRATCH_ARGS[@]}"}
+
+# Create dist directory
+mkdir -p "$DIST_DIR"
+
 # Copy binary with correct name for Tauri
 # Ask the active SwiftPM build system where it wrote this configuration.
 # Swift Build can leave older .build/debug or .build/release products in place.
@@ -105,9 +131,11 @@ if [ ! -f "$BUILD_PATH" ]; then
 fi
 
 # Copy with Tauri-expected naming: parakeet-sidecar-$TARGET_TRIPLE
-OUTPUT_PATH="$DIST_DIR/parakeet-sidecar-$TARGET_TRIPLE"
-cp "$BUILD_PATH" "$OUTPUT_PATH"
-echo "✅ Binary copied to: $OUTPUT_PATH"
+# tauri-build watches this file; a fresh mtime would rebuild voicetypr_lib on every cargo run.
+if ! cmp -s "$BUILD_PATH" "$OUTPUT_PATH"; then
+    cp -p "$BUILD_PATH" "$OUTPUT_PATH"
+fi
+echo "✅ Binary at: $OUTPUT_PATH"
 
 # Make executable
 chmod +x "$OUTPUT_PATH"
@@ -127,6 +155,8 @@ else
     echo "Binary verification failed" >&2
     exit 1
 fi
+
+printf '%s %s\n' "$BUILD_CONFIG" "$(shasum -a 256 < "$OUTPUT_PATH" | cut -d ' ' -f 1)" > "$STAMP_PATH"
 
 # Print size
 SIZE=$(du -h "$OUTPUT_PATH" | cut -f1)
