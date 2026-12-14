@@ -22,9 +22,11 @@ mkdir -p "$WORK"
 
 sha256() { node -e 'process.stdout.write(require("crypto").createHash("sha256").update(require("fs").readFileSync(process.argv[1])).digest("hex"))' "$1"; }
 
-echo "::group::Build the debug app as $ID"
-(cd "$ROOT/src-tauri" && TAURI_CONFIG="{\"identifier\":\"$ID\",\"plugins\":{\"updater\":{\"endpoints\":[\"https://127.0.0.1:9/never.json\"]}}}" cargo build --bin voicetypr)
-echo "::endgroup::"
+if [ "${RC_CHECK_SKIP_BUILD:-0}" != "1" ] || [ ! -x "$TARGET/debug/$EXE" ]; then
+  echo "::group::Build the debug app as $ID"
+  (cd "$ROOT/src-tauri" && TAURI_CONFIG="{\"identifier\":\"$ID\",\"plugins\":{\"updater\":{\"endpoints\":[\"https://127.0.0.1:9/never.json\"]}}}" cargo build --bin voicetypr)
+  echo "::endgroup::"
+fi
 
 MODEL="$WORK/ggml-base.en.bin"
 if [ ! -f "$MODEL" ] || [ "$(sha256 "$MODEL")" != "$MODEL_SHA256" ]; then
