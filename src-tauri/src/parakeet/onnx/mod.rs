@@ -14,6 +14,8 @@ mod runtime;
 #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
 pub mod slot;
 #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
+mod terminate;
+#[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
 mod unknown_token;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub static LOCAL_MODEL_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
