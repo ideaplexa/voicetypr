@@ -148,7 +148,7 @@ impl Weights {
 
 type Metadata = BTreeMap<String, Vec<u8>>;
 
-fn validate_source_metadata(result: &Metadata) -> Result<(), Error> {
+fn validate_source_metadata(result: &Metadata, expected_source: &str) -> Result<(), Error> {
     for (name, hash) in [
         (
             "model_config.yaml",
@@ -172,11 +172,7 @@ fn validate_source_metadata(result: &Metadata) -> Result<(), Error> {
             return Err(Error::Metadata);
         }
     }
-    let source = result.get("source.txt").ok_or(Error::Metadata)?;
-    if !models::MODELS
-        .iter()
-        .any(|model| model.source_txt.as_bytes() == source.as_slice())
-    {
+    if result.get("source.txt").map(Vec::as_slice) != Some(expected_source.as_bytes()) {
         return Err(Error::Metadata);
     }
     if !result.contains_key("precision.txt") {
