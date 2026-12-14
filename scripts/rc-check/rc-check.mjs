@@ -238,7 +238,7 @@ async function faultHang(row, engine) {
   const planPath = process.env.VOICETYPR_FAKE_PARAKEET_PLAN;
   if (!planPath) fail("fault-hang runs on the test sidecar only (scripts/rc-check/ci.sh faults, macOS)");
   const eventsPath = `${planPath}.events`;
-  writeFileSync(eventsPath, "");
+  if (!existsSync(eventsPath)) writeFileSync(eventsPath, "");
   const events = () => readFileSync(eventsPath, "utf8").trim().split("\n");
   const base = { reload_ms: 16_000, drop_after_ms: 20_000 };
   const plan = (extra = {}) => writeFileSync(planPath, JSON.stringify({ ...base, ...extra }));
@@ -279,6 +279,13 @@ async function faultHang(row, engine) {
   witnessed("late-sent", "late-disconnected");
 }
 
+// Initialize the fake Parakeet sidecar plan/events BEFORE launch() so a
+// startup keep-warm ("cold-warm") that begins during launch is preserved.
+if (rows.includes("fault-hang") && process.env.VOICETYPR_FAKE_PARAKEET_PLAN) {
+  const planPath = process.env.VOICETYPR_FAKE_PARAKEET_PLAN;
+  writeFileSync(planPath, JSON.stringify({ reload_ms: 16_000, drop_after_ms: 20_000 }));
+  writeFileSync(`${planPath}.events`, "");
+}
 const launched = args.launch ? await launch() : null;
 try {
   const list = engines();
