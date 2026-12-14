@@ -283,14 +283,46 @@ impl DictationCompletionGuard {
     }
 
     /// Where the text went, and how long insertion took.
+    ///
+    /// Also updates `facts.delivery_outcome`, `facts.outcome`, and `facts.paste`
+    /// immediately so that if the surrounding task is aborted during post-delivery
+    /// cleanup (e.g. `give_back.finish().await`), the dropped guard never reports
+    /// an already-posted paste or write as `cancelled`.
     pub(crate) fn delivery(&mut self, delivery: &crate::recording::delivery::Delivery) {
+        use crate::product_analytics::{DictationOutcome, DictationPaste};
         use crate::recording::delivery::Delivery;
-        let (result, ms) = match *delivery {
-            Delivery::Discarded => (TakeResult::Cancelled, None),
-            Delivery::Held => (TakeResult::Held, None),
-            Delivery::Written { ms } => (TakeResult::DirectWrite, Some(ms)),
-            Delivery::Pasted { posted: true, ms } => (TakeResult::PastePosted, Some(ms)),
-            Delivery::Pasted { posted: false, ms } => (TakeResult::DeferredToClipboard, Some(ms)),
+        self.facts.delivery_outcome = delivery.analytics_outcome();
+        let (outcome, paste, result, ms) = match *delivery {
+            Delivery::Discarded => (
+                DictationOutcome::Cancelled,
+                DictationPaste::Skipped,
+                TakeResult::Cancelled,
+                None,
+            ),
+            Delivery::Held => (
+                DictationOutcome::Delivered,
+                DictationPaste::Skipped,
+                TakeResult::Held,
+                None,
+            ),
+            Delivery::Written { ms } => (
+                DictationOutcome::Delivered,
+                DictationPaste::Skipped,
+                TakeResult::DirectWrite,
+                Some(ms),
+            ),
+            Delivery::Pasted { posted: true, ms } => (
+                DictationOutcome::Delivered,
+                DictationPaste::Succeeded,
+                TakeResult::PastePosted,
+                Some(ms),
+            ),
+            Delivery::Pasted { posted: false, ms } => (
+                DictationOutcome::Delivered,
+                DictationPaste::Failed,
+                TakeResult::DeferredToClipboard,
+                Some(ms),
+            ),
             Delivery::NoPermission { ms } => {
                 failure(self.generation, FailureReason::PasteFailed);
                 crate::observability::update(
@@ -298,23 +330,55 @@ impl DictationCompletionGuard {
                     "paste_block",
                     "accessibility_off".into(),
                 );
-                (TakeResult::DeferredToClipboard, Some(ms))
+                (
+                    DictationOutcome::Failed,
+                    DictationPaste::Failed,
+                    TakeResult::DeferredToClipboard,
+                    Some(ms),
+                )
             }
             Delivery::PasteFailed { ms } => {
                 failure(self.generation, FailureReason::PasteFailed);
-                (TakeResult::Incomplete, Some(ms))
+                (
+                    DictationOutcome::Failed,
+                    DictationPaste::Failed,
+                    TakeResult::Incomplete,
+                    Some(ms),
+                )
             }
             Delivery::PasteUncertain { ms } => {
                 failure(self.generation, FailureReason::PasteFailed);
-                (TakeResult::Unknown, Some(ms))
+                (
+                    DictationOutcome::Failed,
+                    DictationPaste::Failed,
+                    TakeResult::Unknown,
+                    Some(ms),
+                )
             }
-            Delivery::Copied { ms } => (TakeResult::Copied, Some(ms)),
+            Delivery::Copied { ms } => (
+                DictationOutcome::Delivered,
+                DictationPaste::Skipped,
+                TakeResult::Copied,
+                Some(ms),
+            ),
             Delivery::CopyFailed { ms } => {
                 failure(self.generation, FailureReason::CopyFailed);
-                (TakeResult::Incomplete, Some(ms))
+                (
+                    DictationOutcome::Failed,
+                    DictationPaste::Skipped,
+                    TakeResult::Incomplete,
+                    Some(ms),
+                )
             }
-            Delivery::Returned => (TakeResult::Incomplete, None),
+            Delivery::Returned => (
+                DictationOutcome::Delivered,
+                DictationPaste::Skipped,
+                TakeResult::Incomplete,
+                None,
+            ),
         };
+        self.facts.outcome = outcome;
+        self.facts.paste = paste;
         self.delivered = Some(result);
         // Stop-to-delivery measures text out of the app. A take held on a card,
         // discarded, or whose copy failed never put text anywhere.
@@ -800,8 +864,9 @@ impl TakeResult {
     /// - `deferred_to_clipboard`: the text is on the clipboard, not at the cursor.
     /// - `paste_posted`: the shortcut was posted; visibility is unproven.
     /// - `delivered_confirmed`: a controlled harness read the text back.
-    /// - `kept_for_retry`: no text, but the capture is kept and retryable.
-    /// - `lost`: no text and the capture was not kept.
+    /// - `kept_for_retry`: no text, but the capture is indexed in the kept-take store and retryable.
+    /// - `lost`: no text and no retryable recovery clip was stored (including when kept storage failed;
+    ///   an unindexed temp fallback file is not user-recoverable in the app).
     /// - `incomplete`: the take ended before the text left the app.
     ///
     /// A paste shortcut never resolves to a delivered value: nothing in the app
@@ -853,6 +918,34 @@ mod failure_telemetry_tests {
             .into_iter()
             .find(|(k, _)| *k == key)
             .map(|(_, value)| value)
+    }
+
+    /// Dropping the guard during post-delivery cleanup (e.g. `give_back.finish().await`)
+    /// must still report the recorded delivery outcome instead of default `Cancelled`.
+    #[test]
+    fn abort_after_delivery_never_reports_posted_paste_as_cancelled() {
+        let generation = 4419;
+        let mut guard = new_guard(generation);
+        let _lease = crate::observability::pin(generation);
+        guard.delivery(&Delivery::Pasted {
+            posted: true,
+            ms: 14,
+        });
+        guard.settle_delivery_outcome();
+        assert_eq!(guard.facts.outcome, DictationOutcome::Delivered);
+        assert_eq!(
+            guard.facts.delivery_outcome,
+            crate::product_analytics::DeliveryOutcome::Pasted
+        );
+        assert_eq!(
+            guard.facts.paste,
+            crate::product_analytics::DictationPaste::Succeeded
+        );
+        drop(guard);
+        assert_eq!(
+            trace_value(generation, "take_result"),
+            Some("paste_posted".into())
+        );
     }
 
     /// A stall paid by the take is told apart from a take that waited on a warm.
