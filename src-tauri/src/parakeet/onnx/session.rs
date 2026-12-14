@@ -6,6 +6,7 @@ use std::sync::Arc;
 use parakeet_rs::{ExecutionConfig, ExecutionProvider, ParakeetTDT, TimestampMode, Transcriber};
 
 use super::own_v3::{self, BiasList, BiasReport, FallbackLatch, Outcome, OwnModel, Placement};
+use super::resident;
 use super::slot::{Admitted, Model, Output, Slot, Word};
 
 struct TdtModel {
@@ -137,6 +138,7 @@ impl Model for BackendModel {
 pub struct OnnxSession {
     slot: Slot<BackendModel>,
     pilot_fallback: FallbackLatch,
+    restore: resident::Restore,
 }
 
 impl OnnxSession {
@@ -155,6 +157,7 @@ impl OnnxSession {
                 }
             }),
             pilot_fallback: FallbackLatch::default(),
+            restore: resident::Restore::default(),
         }
     }
 
@@ -207,26 +210,94 @@ impl OnnxSession {
             .await
     }
 
+    /// Unloads on purpose (a switch to Whisper, a superseded preload), so
+    /// nothing brings the model back after a Whisper run.
     pub async fn unload(&self) {
+        self.restore.forget();
         self.slot.unload().await;
     }
 
+    /// Delete, update and pilot install replace or remove the files, so
+    /// nothing brings the model back after a Whisper run either.
     pub async fn unload_if_holding(&self, directory: &Path, cancel: &AtomicBool) {
+        self.restore.forget();
         self.slot.unload_if_holding(directory, cancel).await;
     }
 
     pub async fn shutdown(&self) {
+        self.restore.forget();
         self.slot.shutdown().await;
     }
 
-    /// Call only from a blocking thread, never from an async task.
-    pub fn unload_blocking(&self) {
-        self.slot.unload_blocking();
+    pub(crate) fn holds_model(&self) -> bool {
+        self.slot.loaded_directory().is_some()
+    }
+
+    /// Whether a Whisper run unloaded the model and it should come back.
+    pub(crate) fn restore(&self) -> &resident::Restore {
+        &self.restore
+    }
+
+    /// See [`resident::make_room`].
+    pub(crate) async fn make_room_for_whisper(
+        &self,
+        run: resident::WhisperRun,
+        available_bytes: Option<u64>,
+        parakeet_selected: bool,
+    ) -> bool {
+        resident::make_room(
+            &self.slot,
+            &self.restore,
+            run,
+            available_bytes,
+            parakeet_selected,
+        )
+        .await
+    }
+
+    /// [`Self::make_room_for_whisper`] for a blocking thread, never an async task.
+    pub(crate) fn make_room_for_whisper_blocking(
+        &self,
+        run: resident::WhisperRun,
+        available_bytes: Option<u64>,
+        parakeet_selected: bool,
+    ) -> bool {
+        let unload = resident::must_unload(&self.slot, run, available_bytes);
+        if unload {
+            self.slot.unload_blocking();
+        }
+        self.restore
+            .after_run(unload, !self.holds_model(), parakeet_selected)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn unloading_on_purpose_forgets_the_reload_after_whisper() {
+        let session = super::OnnxSession::new();
+        assert!(session.restore().after_run(true, true, true));
+        // unload_onnx and a switch to Whisper unload through here.
+        session.unload().await;
+        assert!(!session.restore().after_run(false, true, true));
+    }
+
+    #[tokio::test]
+    async fn replacing_or_removing_the_files_forgets_the_reload_after_whisper() {
+        let session = super::OnnxSession::new();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        assert!(session.restore().after_run(true, true, true));
+        // delete_model, an update and a pilot install unload through here.
+        session
+            .unload_if_holding(std::path::Path::new("parakeet-tdt-0.6b-v3"), &cancel)
+            .await;
+        assert!(!session.restore().after_run(false, true, true));
+
+        assert!(session.restore().after_run(true, true, true));
+        session.shutdown().await;
+        assert!(!session.restore().after_run(false, true, true));
+    }
+
     #[test]
     fn unsupported_cpu_never_enters_model_initialization() {
         crate::onnx_runtime::without_cpu(|| {

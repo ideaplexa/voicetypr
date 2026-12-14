@@ -447,7 +447,7 @@ impl RealTranscriptionContext {
     }
 
     /// Transcribe using Whisper model. Call only from a blocking thread, never
-    /// from an async task: Windows takes a blocking model gate and unloads ONNX.
+    /// from an async task: Windows takes a blocking model gate and may unload ONNX.
     fn transcribe_with_whisper(
         &self,
         audio_path: &Path,
@@ -458,22 +458,29 @@ impl RealTranscriptionContext {
     ) -> Result<crate::whisper::transcriber::WhisperTranscriptionOutput, String> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         let _local_model_gate = crate::parakeet::onnx::LOCAL_MODEL_GATE.blocking_lock();
+        let speed_mode = self
+            .app_handle
+            .as_ref()
+            .map(crate::commands::settings::read_whisper_speed_mode)
+            .unwrap_or(crate::commands::settings::DEFAULT_WHISPER_SPEED_MODE);
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-        if let Some(app) = &self.app_handle {
+        let _reload_parakeet = self.app_handle.as_ref().and_then(|app| {
             use tauri::Manager;
-            app.state::<ParakeetManager>().unload_onnx_blocking();
-        }
+            let whisper_loaded = self
+                .cache
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .get_loaded(model_path, speed_mode)
+                .is_some();
+            app.state::<ParakeetManager>()
+                .make_room_for_whisper_blocking(app, model_path, whisper_loaded)
+        });
         // Get transcriber from cache (blocking lock - serializes all transcriptions)
         let transcriber = {
             let mut cache = self
                 .cache
                 .lock()
                 .map_err(|e| format!("Failed to acquire cache lock: {}", e))?;
-            let speed_mode = self
-                .app_handle
-                .as_ref()
-                .map(crate::commands::settings::read_whisper_speed_mode)
-                .unwrap_or(crate::commands::settings::DEFAULT_WHISPER_SPEED_MODE);
 
             cache
                 .get_or_create(model_path, speed_mode)

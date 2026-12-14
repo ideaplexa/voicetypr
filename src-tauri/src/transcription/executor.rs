@@ -176,6 +176,31 @@ async fn route_once(
     input: &PreparedInput<'_>,
     request: &TranscriptionRequest,
 ) -> Result<TranscriptionResult, TranscriptionError> {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    if let (ActiveEngineSelection::Parakeet { .. }, QueueWait::Take(generation)) =
+        (active, request.queue_wait)
+    {
+        // Boxed: inline, a second engine future would triple this future and
+        // every command future that nests it, past the main thread's stack.
+        let (result, cold_load) = Box::pin(crate::parakeet::onnx::resident::measure_cold_load(
+            route_engine(app, active, job, input, request),
+        ))
+        .await;
+        if let Some(cold_load) = cold_load {
+            cold_load.record(generation);
+        }
+        return result;
+    }
+    route_engine(app, active, job, input, request).await
+}
+
+async fn route_engine(
+    app: &AppHandle,
+    active: &ActiveEngineSelection,
+    job: &TranscriptionJob,
+    input: &PreparedInput<'_>,
+    request: &TranscriptionRequest,
+) -> Result<TranscriptionResult, TranscriptionError> {
     use crate::commands::dictation_telemetry::{self as telemetry, FailureReason, Stage};
     let source = request.source;
     let language = request.spoken_language.as_deref();
@@ -1042,6 +1067,38 @@ fn should_delete_input(policy: &CleanupPolicy, success: bool, retryable: bool) -
 #[cfg(test)]
 mod tests {
     use super::decode_windows;
+
+    fn future_size<F: std::future::Future>(_never_called: impl FnOnce() -> F) -> usize {
+        std::mem::size_of::<F>()
+    }
+
+    #[allow(unreachable_code, unused_variables)]
+    #[test]
+    fn routing_a_take_adds_almost_nothing_to_the_engine_future() {
+        let route = future_size(|| {
+            super::route_once(
+                unreachable!(),
+                unreachable!(),
+                unreachable!(),
+                unreachable!(),
+                unreachable!(),
+            )
+        });
+        let engine = future_size(|| {
+            super::route_engine(
+                unreachable!(),
+                unreachable!(),
+                unreachable!(),
+                unreachable!(),
+                unreachable!(),
+            )
+        });
+        // Every transcription command future nests this one several times.
+        assert!(
+            route <= engine + 256,
+            "route_once {route} bytes, route_engine {engine}"
+        );
+    }
     use super::should_delete_input;
     use super::{
         cancelled, deferred_executor_route_error, effective_parakeet_audio_duration_ms,

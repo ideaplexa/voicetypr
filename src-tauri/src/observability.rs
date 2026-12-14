@@ -830,8 +830,29 @@ pub const COMPLETION_STAGES: &[&str] = &[
     "insertion_ms",
 ];
 pub const STAGE_MAX_MS: u64 = 600_000;
+/// The longest Parakeet cold load a completion reports.
+pub const PARAKEET_COLD_LOAD_MAX_MS: u64 = 120_000;
 pub fn completion_properties(generation: u64) -> Option<Vec<(&'static str, Value)>> {
     let saved = properties(generation);
+    let saved_value = |key: &str| saved.iter().find(|(k, _)| *k == key).map(|(_, v)| v);
+    // Only a take that waited for a Parakeet load carries the load and its flag.
+    let cold_load = saved_value("parakeet_cold_load_ms")
+        .and_then(Value::as_u64)
+        .map(|ms| {
+            let after_whisper = saved_value("parakeet_cold_load_after_whisper")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            [
+                (
+                    "parakeet_cold_load_ms",
+                    Value::from(ms.min(PARAKEET_COLD_LOAD_MAX_MS)),
+                ),
+                (
+                    "parakeet_cold_load_after_whisper",
+                    Value::Bool(after_whisper),
+                ),
+            ]
+        });
     let mut properties = COMPLETION_SCHEMA
         .iter()
         .map(|(key, values)| {
@@ -872,6 +893,7 @@ pub fn completion_properties(generation: u64) -> Option<Vec<(&'static str, Value
             properties.push((*key, value.clone()));
         }
     }
+    properties.extend(cold_load.into_iter().flatten());
     Some(properties)
 }
 
@@ -984,6 +1006,34 @@ mod completion_contract_tests {
         assert!(!serde_json::to_string(&properties)
             .unwrap()
             .contains("/Users/"));
+    }
+    #[test]
+    fn a_parakeet_cold_load_is_reported_only_by_the_take_that_paid_it() {
+        let paid = 9_100_001;
+        let warm = 9_100_002;
+        begin(paid);
+        let _paid = pin(paid);
+        update(paid, "parakeet_cold_load_ms", Value::from(250_000));
+        update(paid, "parakeet_cold_load_after_whisper", Value::Bool(true));
+        let reported = completion_properties(paid).unwrap();
+        let value = |key| {
+            reported
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(
+            value("parakeet_cold_load_ms"),
+            Some(Value::from(PARAKEET_COLD_LOAD_MAX_MS))
+        );
+        assert_eq!(
+            value("parakeet_cold_load_after_whisper"),
+            Some(Value::Bool(true))
+        );
+        assert!(completion_properties(warm)
+            .unwrap()
+            .iter()
+            .all(|(k, _)| !k.starts_with("parakeet_cold_load")));
     }
     #[test]
     fn language_catalogue_is_closed_and_complete() {
