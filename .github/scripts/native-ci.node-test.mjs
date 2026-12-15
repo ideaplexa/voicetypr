@@ -1,0 +1,272 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+
+const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+const native = read('../workflows/native-ci.yml');
+const ci = read('../workflows/ci.yml');
+const release = read('../workflows/release.yml');
+
+function job(name, workflow = native) {
+  const block = workflow.split(/(?=^  [\w-]+:)/m).find((part) => part.startsWith(`  ${name}:\n`));
+  assert.ok(block, `Missing job ${name}`);
+  return block;
+}
+
+const RELEASE_LANES = [
+  ['run_macos_checks', 'macos-checks'],
+  ['run_macos_bundle', 'macos-bundle'],
+  ['run_windows_checks', 'windows-checks'],
+  ['run_windows_bundle', 'windows-bundle'],
+  ['run_windows_haswell_sde', 'windows-haswell-sde'],
+];
+
+test('reusable native workflow exposes boolean lane inputs with safe defaults', () => {
+  const inputs = native.split('permissions:')[0];
+  for (const [input] of RELEASE_LANES) {
+    assert.match(
+      inputs,
+      new RegExp(`      ${input}:\\n        type: boolean\\n        required: false\\n        default: true\\n`),
+      input,
+    );
+  }
+  assert.match(
+    inputs,
+    /      run_rust_speech_cpu_only:\n        type: boolean\n        required: false\n        default: false\n/,
+  );
+});
+
+test('release gates depend on enabled lanes and propagate only their success', () => {
+  for (const [platform, runner, lanes] of [
+    [
+      'macos',
+      'depot-macos-26',
+      [
+        ['macos-checks', 'run_macos_checks'],
+        ['macos-bundle', 'run_macos_bundle'],
+      ],
+    ],
+    [
+      'windows',
+      'depot-windows-2022-16',
+      [
+        ['windows-checks', 'run_windows_checks'],
+        ['windows-bundle', 'run_windows_bundle'],
+        ['windows-haswell-sde', 'run_windows_haswell_sde'],
+      ],
+    ],
+  ]) {
+    const gate = job(`build-${platform}`);
+    assert.ok(release.includes(`"native / build-${platform}"`));
+    assert.ok(gate.includes(`needs: [${lanes.map(([lane]) => lane).join(', ')}]`));
+    assert.match(gate, /runs-on: ubuntu-latest/);
+    assert.doesNotMatch(gate, /^    name:|continue-on-error:/m);
+
+    const enabledExpression = lanes.map(([, input]) => `inputs.${input}`).join(' || ');
+    assert.ok(gate.includes(`(${enabledExpression})`), `${platform} enabled-lane expression`);
+    for (const [lane, input] of lanes) {
+      assert.ok(
+        gate.includes(`(!inputs.${input} || needs.${lane}.result == 'success')`),
+        `${platform} propagates ${lane}`,
+      );
+
+      const child = job(lane);
+      assert.ok(child.includes(`if: \${{ inputs.${input} }}`));
+      assert.ok(child.includes(`runs-on: ${runner}`));
+      assert.doesNotMatch(child, /^    (needs|name):|continue-on-error:/m);
+    }
+  }
+
+  assert.ok(
+    job('build-macos').includes(
+      'if: >-\n' +
+        '      ${{ !cancelled() &&\n' +
+        '      (inputs.run_macos_checks || inputs.run_macos_bundle) &&\n' +
+        "      (!inputs.run_macos_checks || needs.macos-checks.result == 'success') &&\n" +
+        "      (!inputs.run_macos_bundle || needs.macos-bundle.result == 'success') }}",
+    ),
+  );
+  assert.ok(
+    job('build-windows').includes(
+      'if: >-\n' +
+        '      ${{ !cancelled() &&\n' +
+        '      (inputs.run_windows_checks || inputs.run_windows_bundle || inputs.run_windows_haswell_sde) &&\n' +
+        "      (!inputs.run_windows_checks || needs.windows-checks.result == 'success') &&\n" +
+        "      (!inputs.run_windows_bundle || needs.windows-bundle.result == 'success') &&\n" +
+        "      (!inputs.run_windows_haswell_sde || needs.windows-haswell-sde.result == 'success') }}",
+    ),
+  );
+
+  assert.match(job('return-probe-rows'), /needs: build-windows[\s\S]*name: ci-windows-x64-preview/);
+  assert.ok(job('return-probe-rows').includes('runs-on: depot-windows-2022-16'));
+  assert.match(job('windows-bundle'), /name: ci-windows-x64-preview[\s\S]*name: ci-windows-x64-nsis/);
+  assert.match(job('macos-bundle'), /name: ci-macos-aarch64-preview/);
+});
+
+test('rust-speech-cpu fast lanes cover Ubuntu x64 and macOS ARM64', () => {
+  for (const [name, runner, timeout] of [
+    ['rust-speech-cpu-checks', 'depot-ubuntu-24.04-8', '15'],
+    ['rust-speech-cpu-macos', 'depot-macos-26', '20'],
+  ]) {
+    const lane = job(name);
+    assert.ok(lane.includes('if: ${{ inputs.run_rust_speech_cpu_only }}'), name);
+    assert.ok(lane.includes(`runs-on: ${runner}`), name);
+    assert.ok(lane.includes(`timeout-minutes: ${timeout}`), name);
+    assert.ok(lane.includes('components: clippy'), name);
+    assert.ok(lane.includes('workspaces: tools/rust-speech-cpu'), name);
+    assert.ok(lane.includes('cargo test --manifest-path tools/rust-speech-cpu/Cargo.toml --locked'), name);
+    assert.ok(
+      lane.includes('cargo clippy --manifest-path tools/rust-speech-cpu/Cargo.toml --all-targets -- -D warnings'),
+      name,
+    );
+    assert.doesNotMatch(lane, /^    needs:|continue-on-error:/m);
+  }
+});
+
+test('windows build outputs are workspace-sibling and drive-letter agnostic', () => {
+  assert.ok(
+    native.includes(
+      String.raw`$buildRoot = [IO.Path]::GetFullPath((Join-Path $env:GITHUB_WORKSPACE '..\b')).Replace('\', '/')`,
+    ),
+    'target root resolves beside github.workspace without a drive letter',
+  );
+  for (const line of [
+    'app-target=$appTarget',
+    'vulkan-target=$vulkanTarget',
+    'local-polish-scratch=$localPolishScratch',
+    'CARGO_TARGET_DIR=$appTarget',
+    'VOICETYPR_VULKAN_TARGET_DIR=$vulkanTarget',
+  ]) {
+    assert.ok(native.includes(line), line);
+  }
+
+  assert.equal(
+    (native.match(/workspaces: src-tauri -> \.\.\/\.\.\/b\/app/g) || []).length,
+    2,
+    'both Windows rust-cache definitions cache the workspace-sibling app target',
+  );
+  assert.ok(!native.includes('../../../../b/app'));
+
+  const action = read('../actions/whisper-vulkan/action.yml');
+  for (const source of [native, action]) {
+    assert.doesNotMatch(source, /D:[\\/]b[\\/]/);
+  }
+
+  const bundle = job('windows-bundle');
+  for (const expected of [
+    'LOCAL_POLISH_SCRATCH: ${{ steps.target.outputs.local-polish-scratch }}',
+    'bash scripts/check-cpu-baseline.sh "${{ steps.target.outputs.app-target }}/release/voicetypr.exe" sidecar/whisper-vulkan/dist/whisper-vulkan-sidecar-x86_64-pc-windows-msvc.exe',
+    'bash scripts/check-whisper-release-flags.sh "${{ steps.target.outputs.app-target }}/release/build" "${{ steps.target.outputs.vulkan-target }}/release/build"',
+    'executable-path: ${{ steps.target.outputs.app-target }}/release/voicetypr.exe',
+    'path: ${{ steps.target.outputs.app-target }}/release/voicetypr.exe',
+    'path: ${{ steps.target.outputs.app-target }}/release/bundle/nsis/*.exe',
+  ]) {
+    assert.ok(bundle.includes(expected), expected);
+  }
+});
+
+test('ci.yml passes booleans that force the full native suite outside scoped PRs', () => {
+  const caller = job('native', ci);
+  assert.ok(caller.includes('uses: ./.github/workflows/native-ci.yml'));
+
+  const fullSuite = "github.event_name != 'pull_request'";
+  const fullCiLabel = "contains(github.event.pull_request.labels.*.name, 'full-ci')";
+  const returnProbeLabel = "contains(github.event.pull_request.labels.*.name, 'return-probe')";
+  const pilotBranch = "github.head_ref == 'b9/own-parakeet-v3-pilot'";
+  for (const [input, output] of [
+    ['run_macos_checks', 'macos_checks_required'],
+    ['run_macos_bundle', 'macos_bundle_required'],
+    ['run_windows_checks', 'windows_checks_required'],
+    ['run_windows_bundle', 'windows_bundle_required'],
+    ['run_windows_haswell_sde', 'windows_haswell_sde_required'],
+  ]) {
+    const line = caller.split('\n').find((candidate) => candidate.trim().startsWith(`${input}:`));
+    assert.ok(line, `missing ${input}`);
+    assert.ok(line.includes(`${input}: \${{ `), `${input} is an unquoted boolean expression`);
+    assert.ok(line.includes(fullSuite), `${input} runs on push and workflow_dispatch`);
+    assert.ok(line.includes(fullCiLabel), `${input} runs for full-ci PRs`);
+    assert.ok(line.includes(`needs.changes.outputs.${output} == 'true'`), `${input} uses ${output}`);
+  }
+
+  for (const winInput of ['run_windows_checks', 'run_windows_bundle', 'run_windows_haswell_sde']) {
+    const line = caller.split('\n').find((candidate) => candidate.trim().startsWith(`${winInput}:`));
+    assert.ok(line.includes(pilotBranch), `${winInput} forced on pilot branch`);
+  }
+
+  const windowsBundle = caller.split('\n').find((line) => line.trim().startsWith('run_windows_bundle:'));
+  assert.ok(windowsBundle.includes(returnProbeLabel));
+
+  const rustOnly = caller.split('\n').find((line) => line.trim().startsWith('run_rust_speech_cpu_only:'));
+  assert.ok(rustOnly.includes("github.event_name == 'pull_request'"));
+  assert.ok(rustOnly.includes('!contains(github.event.pull_request.labels.*.name, \'full-ci\')'));
+  assert.ok(rustOnly.includes("needs.changes.outputs.rust_speech_cpu_only == 'true'"));
+
+  for (const guard of [fullCiLabel, returnProbeLabel, pilotBranch, "needs.changes.outputs.native_required != 'false'"]) {
+    assert.ok(caller.includes(guard), `native admission includes ${guard}`);
+    assert.ok(job('runner-capacity', ci).includes(guard), `runner-capacity includes ${guard}`);
+  }
+});
+
+test('ci.yml exposes conservative classifier outputs and keeps frontend full-suite escapes', () => {
+  const changes = job('changes', ci);
+  for (const output of [
+    'application_required',
+    'frontend_required',
+    'native_required',
+    'rust_speech_cpu_only',
+    'macos_checks_required',
+    'windows_checks_required',
+    'macos_bundle_required',
+    'windows_bundle_required',
+    'windows_haswell_sde_required',
+  ]) {
+    assert.ok(
+      changes.includes(`${output}: \${{ steps.classify.outputs.${output} }}`),
+      `missing exposed output ${output}`,
+    );
+  }
+  for (const fallbackLine of [
+    'application_required=true',
+    'frontend_required=true',
+    'native_required=true',
+    'rust_speech_cpu_only=false',
+    'macos_checks_required=true',
+    'windows_checks_required=true',
+    'macos_bundle_required=true',
+    'windows_bundle_required=true',
+    'windows_haswell_sde_required=true',
+  ]) {
+    assert.ok(changes.includes(`echo "${fallbackLine}"`), fallbackLine);
+  }
+
+  const frontend = job('frontend', ci);
+  assert.ok(frontend.includes("github.event_name != 'pull_request' && needs.changes.outputs.application_required != 'false'"));
+  assert.ok(frontend.includes("contains(github.event.pull_request.labels.*.name, 'full-ci')"));
+  assert.ok(frontend.includes("needs.changes.outputs.frontend_required != 'false'"));
+  assert.ok(frontend.includes('runs-on: depot-ubuntu-24.04-8'));
+  for (const control of ['changes', 'workflow', 'runner-capacity']) {
+    assert.ok(job(control, ci).includes('runs-on: ubuntu-latest'), control);
+  }
+  assert.ok(job('build-macos-intel', ci).includes('runs-on: macos-15-intel'));
+});
+
+test('both Vulkan consumers use the checked binary and retain compiler evidence on a cache hit', () => {
+  const action = read('../actions/whisper-vulkan/action.yml');
+  const binary = 'sidecar/whisper-vulkan/dist/whisper-vulkan-sidecar-x86_64-pc-windows-msvc.exe';
+  for (const lane of ['windows-bundle', 'windows-haswell-sde']) {
+    assert.ok(job(lane).includes('uses: ./.github/actions/whisper-vulkan'));
+    assert.ok(job(lane).includes(binary));
+  }
+  assert.ok(!release.includes('uses: ./.github/actions/whisper-vulkan'));
+  assert.match(job('windows-haswell-sde'), /require-runtime: 'true'/);
+  assert.doesNotMatch(action, /restore-keys:/);
+  const cache = action.split('uses: actions/cache@v5')[1].split('    - name:')[0];
+  for (const input of ['sidecar/whisper-vulkan/**', 'transcript-text/**', 'vulkan-device-select/**',
+    'env.VULKAN_RUNTIME_VERSION', 'env.VOICETYPR_VULKAN_TARGET_DIR', 'steps.baseline.outputs.hash', binary,
+    'sidecar.sha256', 'CMakeCache.txt', 'ggml-cpu.vcxproj', 'whisper.vcxproj']) {
+    assert.ok(cache.includes(input), input);
+  }
+  assert.match(action, /Build Whisper Vulkan sidecar\n      if: steps.sidecar.outputs.cache-hit != 'true'/);
+  assert.ok(action.includes('CARGO_TARGET_DIR: ${{ env.VOICETYPR_VULKAN_TARGET_DIR }}'));
+  assert.ok(action.includes('bash scripts/check-whisper-release-flags.sh "$VOICETYPR_VULKAN_TARGET_DIR/release/build"'));
+});

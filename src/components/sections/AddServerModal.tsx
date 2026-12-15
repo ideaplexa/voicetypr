@@ -47,7 +47,7 @@ export function AddServerModal({
 
   return (
     <Dialog open={open} onOpenChange={modal.handleOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-md">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Server className="h-5 w-5" />
@@ -60,7 +60,7 @@ export function AddServerModal({
           </DialogDescription>
         </DialogHeader>
 
-        <FieldGroup className="py-4">
+        <FieldGroup className="gap-4 py-2">
           <AddServerConnectionFields
             host={modal.host}
             port={modal.port}

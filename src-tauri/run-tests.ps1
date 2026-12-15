@@ -8,7 +8,10 @@ param(
     [switch]$IgnoredOnly,
     [string]$VerifiedOrtDll = "",
     # Optional launcher for each test exe, e.g. Intel SDE: @('sde.exe', '-hsw', '--')
-    [string[]]$Wrapper = @()
+    [string[]]$Wrapper = @(),
+    # Reuse only the JSON from an earlier successful invocation in the same CI job.
+    [string]$ArtifactFile = "",
+    [switch]$NoBuild
 )
 
 $ErrorActionPreference = "Stop"
@@ -38,16 +41,18 @@ Set-Content -LiteralPath $manifestPath -Value $manifestContent -Encoding UTF8
 # Build tests first. Take the test executables from cargo's structured output of
 # THIS build (not a filename glob over the target dir), so an empty or stale
 # selection cannot pass silently. Diagnostics are rendered to stderr; stdout is JSON.
-Write-Host "Building tests..." -ForegroundColor Cyan
-$buildArgs = @("test", "--workspace", "--no-run", "--message-format=json-render-diagnostics")
-if ($TestFilter) {
-    $buildArgs += $TestFilter
-}
-$cargoMessages = & cargo $buildArgs
-
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "Build failed!" -ForegroundColor Red
-    exit $LASTEXITCODE
+if ($NoBuild) {
+    if (-not $ArtifactFile) { throw '-NoBuild requires -ArtifactFile from this job.' }
+    $cargoMessages = Get-Content -LiteralPath $ArtifactFile -Encoding UTF8
+} else {
+    Write-Host "Building tests..." -ForegroundColor Cyan
+    $buildArgs = @("test", "--workspace", "--no-run", "--message-format=json-render-diagnostics")
+    if ($TestFilter) { $buildArgs += $TestFilter }
+    $cargoMessages = & cargo $buildArgs
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Build failed!" -ForegroundColor Red
+        exit $LASTEXITCODE
+    }
 }
 
 $testArtifacts = @(
@@ -112,20 +117,9 @@ if (-not $mtExe) {
     exit 1
 }
 
-foreach ($exe in $manifestExes) {
-    Write-Host "Embedding manifest into $($exe.Name)..." -ForegroundColor Yellow
-    & $mtExe -manifest $manifestPath -outputresource:"$($exe.FullName);1" 2>$null
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "  Manifest embedding failed for $($exe.Name) (exit $LASTEXITCODE)" -ForegroundColor Red
-        exit 1
-    }
-    Write-Host "  Manifest embedded successfully" -ForegroundColor Green
-}
-
-# Run the manifest-embedded test exes DIRECTLY. Using `cargo test` here re-links the
-# binaries (build.rs re-embeds its own resource via embed-resource), which DROPS the
-# Common-Controls manifest and reintroduces the STATUS_ENTRYPOINT_NOT_FOUND /
-# TaskDialogIndirect failure. Running the exes directly preserves the embedded manifest.
+# Run the Tauri tests from private copies. mt.exe edits its target in place,
+# and Cargo must retain its original binaries. Keep the verified ORT DLL beside
+# the copy only for the test that needs it.
 Write-Host "Running tests..." -ForegroundColor Cyan
 $failed = 0
 foreach ($exe in $testExes) {
@@ -134,25 +128,33 @@ foreach ($exe in $testExes) {
     if ($TestFilter) { $runArgs += $TestFilter }
     if ($IgnoredOnly) { $runArgs += "--ignored" }
     if ($NoCapture) { $runArgs += "--nocapture" }
-    $stagedDll = $null
+    $runPath = $exe.FullName
+    $stage = $null
     try {
-        if ($VerifiedOrtDll -and $exe.FullName -in $manifestExes.FullName) {
-            $destination = Join-Path $exe.DirectoryName 'onnxruntime.dll'
-            if (Test-Path -LiteralPath $destination) {
-                throw 'Tests require an unused ORT staging path.'
+        if ($exe.FullName -in $manifestExes.FullName) {
+            $stage = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))
+            $runPath = Join-Path $stage.FullName $exe.Name
+            Copy-Item -LiteralPath $exe.FullName -Destination $runPath
+            & $mtExe -manifest $manifestPath "-outputresource:$runPath;1" 2>$null
+            if ($LASTEXITCODE -ne 0) {
+                throw "Manifest embedding failed for $($exe.Name) (exit $LASTEXITCODE)"
             }
-            Copy-Item -LiteralPath $VerifiedOrtDll -Destination $destination
-            $stagedDll = $destination
+            if ($VerifiedOrtDll) {
+                Copy-Item -LiteralPath $VerifiedOrtDll -Destination (Join-Path $stage.FullName 'onnxruntime.dll')
+            }
         }
         if ($Wrapper.Count -gt 0) {
             $launcherArgs = @($Wrapper | Select-Object -Skip 1)
-            & $Wrapper[0] @launcherArgs $exe.FullName @runArgs
+            & $Wrapper[0] @launcherArgs $runPath @runArgs
         } else {
-            & $exe.FullName @runArgs
+            & $runPath @runArgs
         }
         if ($LASTEXITCODE -ne 0) { $failed = 1 }
     } finally {
-        if ($stagedDll) { Remove-Item -LiteralPath $stagedDll }
+        if ($stage) { Remove-Item -LiteralPath $stage.FullName -Recurse -Force }
     }
+}
+if ($ArtifactFile -and -not $NoBuild -and -not $failed) {
+    Set-Content -LiteralPath $ArtifactFile -Value $cargoMessages -Encoding UTF8
 }
 exit $failed

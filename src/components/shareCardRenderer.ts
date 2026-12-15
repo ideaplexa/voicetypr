@@ -127,7 +127,7 @@ export async function drawShareCard(
   let x = 30;
   const metrics = [
     { value: stats.timeSavedDisplay, label: "saved vs typing" },
-    { value: `${stats.streak} days`, label: "streak" },
+    { value: `${stats.streak} ${stats.streak === 1 ? "day" : "days"}`, label: "streak" },
     ...(stats.pace === null
       ? []
       : [{ value: `${Math.round(stats.pace)} wpm`, label: "speaking pace" }]),

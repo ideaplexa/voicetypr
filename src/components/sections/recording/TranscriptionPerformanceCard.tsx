@@ -1,6 +1,5 @@
 import { Button } from "@/components/settings/SettingsButton";
-import { SettingsCard } from "@/components/settings/settings-ui";
-import { Field, FieldContent, FieldDescription, FieldTitle } from "@/components/ui/field";
+import { SettingsCard, SettingRow } from "@/components/settings/settings-ui";
 import {
   Select,
   SelectContent,
@@ -93,38 +92,38 @@ export function TranscriptionPerformanceCard() {
 
   return (
     <SettingsCard title="Transcription performance">
-      <Field orientation="responsive" className="items-center gap-3">
-        <FieldContent>
-          <FieldTitle>Acceleration</FieldTitle>
-          <FieldDescription>
-            {(settings.transcription_acceleration ?? "auto") === "auto"
-              ? "Use GPU when available, fall back to CPU (recommended)"
-              : (settings.transcription_acceleration ?? "auto") === "gpu"
-                ? "Always use the GPU"
-                : "Always use the CPU"}
-          </FieldDescription>
-        </FieldContent>
-        <Select
-          items={[
-            { value: "auto", label: "Auto" },
-            { value: "gpu", label: "GPU" },
-            { value: "cpu", label: "CPU" },
-          ]}
-          value={settings.transcription_acceleration ?? "auto"}
-          onValueChange={(value) => {
-            if (value != null) void handleAccelerationChange(value);
-          }}
-        >
-          <SelectTrigger aria-label="Transcription acceleration" className="w-full md:w-[190px]">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="auto">Auto</SelectItem>
-            <SelectItem value="gpu">GPU</SelectItem>
-            <SelectItem value="cpu">CPU</SelectItem>
-          </SelectContent>
-        </Select>
-      </Field>
+      <SettingRow
+        title="Acceleration"
+        description={
+          (settings.transcription_acceleration ?? "auto") === "auto"
+            ? "Use GPU when available, fall back to CPU (recommended)"
+            : (settings.transcription_acceleration ?? "auto") === "gpu"
+              ? "Always use the GPU"
+              : "Always use the CPU"
+        }
+        control={
+          <Select
+            items={[
+              { value: "auto", label: "Auto" },
+              { value: "gpu", label: "GPU" },
+              { value: "cpu", label: "CPU" },
+            ]}
+            value={settings.transcription_acceleration ?? "auto"}
+            onValueChange={(value) => {
+              if (value != null) void handleAccelerationChange(value);
+            }}
+          >
+            <SelectTrigger aria-label="Transcription acceleration" className="w-[140px]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="auto">Auto</SelectItem>
+              <SelectItem value="gpu">GPU</SelectItem>
+              <SelectItem value="cpu">CPU</SelectItem>
+            </SelectContent>
+          </Select>
+        }
+      />
 
       <div className="flex items-start justify-between gap-4 rounded-lg bg-muted/40 p-3">
         <div className="space-y-1">

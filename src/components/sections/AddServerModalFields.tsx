@@ -48,7 +48,7 @@ export function AddServerConnectionFields({
           disabled={saving}
         />
         <FieldDescription>
-          Use the host shown on the sharing Mac, or a stable LAN hostname.
+          Use the host shown on the sharing device, or a stable LAN hostname.
         </FieldDescription>
       </Field>
 
@@ -107,7 +107,7 @@ export function AddServerAuthField({
               ? "Enter the password from the sharing device"
               : isEditMode && hasSavedPassword
                 ? "Enter the password from the sharing device"
-                : "Enter the password from the sharing device (if required)"
+                : "Enter password (if required)"
           }
           value={password}
           onChange={(e) => onPasswordChange(e.target.value)}
