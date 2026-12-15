@@ -7,6 +7,9 @@ on:
     branches: [main, 'hotfix/**', 'release/**']
   pull_request:
     branches: [main, 'hotfix/**', 'release/**']
+    # Intentionally omits `labeled`/`unlabeled` so adding unrelated labels never
+    # cancels an in-flight run via `concurrency.cancel-in-progress`. Apply
+    # `full-ci` or `return-probe` before pushing, or re-run the workflow.
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   workflow_dispatch:
     inputs:
@@ -167,14 +170,16 @@ jobs:
       (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
       (needs.changes.result != 'success' ||
       contains(github.event.pull_request.labels.*.name, 'full-ci') ||
+      contains(github.event.pull_request.labels.*.name, 'return-probe') ||
+      github.head_ref == 'b9/own-parakeet-v3-pilot' ||
       needs.changes.outputs.native_required != 'false') }}
     uses: ./.github/workflows/native-ci.yml
     with:
-      run_macos_checks: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.changes.result != 'success' || needs.changes.outputs.macos_checks_required != 'false' }}
+      run_macos_checks: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.changes.result != 'success' || needs.changes.outputs.macos_checks_required == 'true' }}
       run_macos_bundle: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.changes.result != 'success' || needs.changes.outputs.macos_bundle_required == 'true' }}
-      run_windows_checks: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.changes.result != 'success' || needs.changes.outputs.windows_checks_required != 'false' }}
-      run_windows_bundle: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.changes.result != 'success' || contains(github.event.pull_request.labels.*.name, 'return-probe') || github.head_ref == 'b9/own-parakeet-v3-pilot' || needs.changes.outputs.windows_bundle_required == 'true' }}
-      run_windows_haswell_sde: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.changes.result != 'success' || needs.changes.outputs.windows_haswell_sde_required == 'true' }}
+      run_windows_checks: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || github.head_ref == 'b9/own-parakeet-v3-pilot' || needs.changes.result != 'success' || needs.changes.outputs.windows_checks_required == 'true' }}
+      run_windows_bundle: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'return-probe') || github.head_ref == 'b9/own-parakeet-v3-pilot' || needs.changes.result != 'success' || needs.changes.outputs.windows_bundle_required == 'true' }}
+      run_windows_haswell_sde: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || github.head_ref == 'b9/own-parakeet-v3-pilot' || needs.changes.result != 'success' || needs.changes.outputs.windows_haswell_sde_required == 'true' }}
       run_rust_speech_cpu_only: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.changes.result == 'success' && needs.changes.outputs.rust_speech_cpu_only == 'true' }}
 
   # ===========================================
@@ -191,6 +196,8 @@ jobs:
       (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
       (needs.changes.result != 'success' ||
       contains(github.event.pull_request.labels.*.name, 'full-ci') ||
+      contains(github.event.pull_request.labels.*.name, 'return-probe') ||
+      github.head_ref == 'b9/own-parakeet-v3-pilot' ||
       needs.changes.outputs.native_required != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

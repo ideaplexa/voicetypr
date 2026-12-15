@@ -530,6 +530,31 @@ jobs:
       - name: Clippy
         run: cargo clippy --manifest-path tools/rust-speech-cpu/Cargo.toml --all-targets -- -D warnings
 
+  rust-speech-cpu-macos:
+    if: ${{ inputs.run_rust_speech_cpu_only }}
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@67b7c9de7d66c881487796e401478f3cb00704b0  # 1.91.1
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
+        with:
+          workspaces: tools/rust-speech-cpu
+
+      - name: Rust tests (ARM64)
+        run: cargo test --manifest-path tools/rust-speech-cpu/Cargo.toml --locked
+
+      - name: Clippy (ARM64)
+        run: cargo clippy --manifest-path tools/rust-speech-cpu/Cargo.toml --all-targets -- -D warnings
+
   # ===========================================
   # Older-take return rows on a Windows desktop session (#327 P1 to P4)
   # ===========================================

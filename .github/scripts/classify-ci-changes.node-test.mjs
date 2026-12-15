@@ -120,7 +120,7 @@ describe('CI change classification', () => {
     }
   });
 
-  it('detects tools/rust-speech-cpu-only changes and skips the platform lanes', () => {
+  it('detects tools/rust-speech-cpu-only changes and runs Ubuntu + macOS ARM64 + Windows app checks', () => {
     const result = classifyChangedFiles([
       'tools/rust-speech-cpu/src/lib.rs',
       'tools/rust-speech-cpu/Cargo.toml',
@@ -130,7 +130,13 @@ describe('CI change classification', () => {
     assert.equal(result.frontendRequired, false);
     assert.equal(result.nativeRequired, true);
     assert.equal(result.rustSpeechCpuOnly, true);
-    assertLanes(result, NO_NATIVE_LANES);
+    assertLanes(result, {
+      macosChecksRequired: false,
+      windowsChecksRequired: true,
+      macosBundleRequired: false,
+      windowsBundleRequired: false,
+      windowsHaswellSdeRequired: false,
+    });
 
     const mixed = classifyChangedFiles([
       'tools/rust-speech-cpu/src/lib.rs',
@@ -153,13 +159,22 @@ describe('CI change classification', () => {
       windowsBundleRequired: false,
     });
 
+    // Embedded via include_str! in unconditional Rust tests -> runs both platform checks.
+    const swiftMain = classifyChangedFiles(['sidecar/parakeet-swift/Sources/main.swift']);
+    assert.equal(swiftMain.frontendRequired, false);
+    assertLanes(swiftMain, {
+      macosChecksRequired: true,
+      windowsChecksRequired: true,
+      macosBundleRequired: true,
+      windowsBundleRequired: false,
+    });
+
     const config = classifyChangedFiles(['src-tauri/tauri.macos.conf.json']);
     assertLanes(config, {
       macosChecksRequired: true,
       windowsChecksRequired: false,
       macosBundleRequired: true,
-      // Every tauri*.conf.json is conservatively a bundle input on both platforms.
-      windowsBundleRequired: true,
+      windowsBundleRequired: false,
     });
   });
 
@@ -182,14 +197,66 @@ describe('CI change classification', () => {
       windowsHaswellSdeRequired: true,
     });
 
+    // Embedded via include_str! in unconditional Rust tests -> runs both platform checks.
+    const vulkanMain = classifyChangedFiles(['sidecar/whisper-vulkan/src/main.rs']);
+    assertLanes(vulkanMain, {
+      macosChecksRequired: true,
+      windowsChecksRequired: true,
+      macosBundleRequired: false,
+      windowsBundleRequired: true,
+      windowsHaswellSdeRequired: true,
+    });
+
+    const windowsConf = classifyChangedFiles(['src-tauri/tauri.windows.conf.json']);
+    assertLanes(windowsConf, {
+      macosChecksRequired: true,
+      windowsChecksRequired: true,
+      macosBundleRequired: false,
+      windowsBundleRequired: true,
+    });
+
     const config = classifyChangedFiles(['src-tauri/tauri.windows.local-polish.conf.json']);
     assertLanes(config, {
       macosChecksRequired: false,
       windowsChecksRequired: true,
-      // Every tauri*.conf.json is conservatively a bundle input on both platforms.
-      macosBundleRequired: true,
+      macosBundleRequired: false,
       windowsBundleRequired: true,
     });
+  });
+
+  it('requires native checks for frontend files embedded via include_str! in Rust tests', () => {
+    assert.equal(isFrontendOnlyPath('src/components/AppShell.tsx'), false);
+    const result = classifyChangedFiles(['src/components/AppShell.tsx']);
+    assert.equal(result.applicationRequired, true);
+    assert.equal(result.frontendRequired, true);
+    assert.equal(result.nativeRequired, true);
+    assertLanes(result, {
+      macosChecksRequired: true,
+      windowsChecksRequired: true,
+      macosBundleRequired: false,
+      windowsBundleRequired: false,
+      windowsHaswellSdeRequired: false,
+    });
+  });
+
+  it('runs bundles and Haswell SDE for toolchain, cmake, vendor, and crate config inputs', () => {
+    for (const filePath of [
+      '.cargo/config.toml',
+      'src-tauri/.cargo/config.toml',
+      'src-tauri/cmake/whisper-eager-v1.cmake',
+      'src-tauri/vendor/tauri-plugin-store/Cargo.toml',
+      'src-tauri/crates/voicetypr-speech/src/lib.rs',
+      'src-tauri/models/silero/provenance.json',
+    ]) {
+      const result = classifyChangedFiles([filePath]);
+      assertLanes(result, {
+        macosChecksRequired: true,
+        windowsChecksRequired: true,
+        macosBundleRequired: true,
+        windowsBundleRequired: true,
+        windowsHaswellSdeRequired: true,
+      });
+    }
   });
 
   it('runs checks only for an ordinary cross-platform Rust source change', () => {

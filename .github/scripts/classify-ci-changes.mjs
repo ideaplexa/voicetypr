@@ -3,6 +3,8 @@ import fs from 'node:fs';
 const FAST_PATH_PREFIXES = ['.github/', 'docs/', 'plans/'];
 const MARKDOWN_DOCUMENTATION = /\.md$/i;
 const FRONTEND_ONLY_PREFIXES = ['apps/site/', 'public/', 'src/'];
+// Frontend files embedded directly by Rust tests (include_str!) must still run native checks.
+const NATIVE_EMBEDDED_FRONTEND_FILES = new Set(['src/components/AppShell.tsx']);
 const FRONTEND_ONLY_FILES = [
   'components.json',
   'index.html',
@@ -24,6 +26,15 @@ const NATIVE_ONLY_PREFIXES = [
   'transcript-text/',
   'vulkan-device-select/',
 ];
+
+// Files embedded via include_str! in unconditional (macOS + Windows) Rust tests.
+const CROSS_PLATFORM_EMBEDDED_NATIVE_FILES = new Set([
+  'sidecar/whisper-vulkan/src/main.rs',
+  'sidecar/parakeet-swift/Sources/main.swift',
+  'src-tauri/tauri.windows.conf.json',
+  'src-tauri/windows/installer-hooks.nsh',
+  'scripts/check-windows-install.ps1',
+]);
 
 const WINDOWS_ONLY_PREFIXES = [
   'src-tauri/windows/',
@@ -52,7 +63,20 @@ const MACOS_ONLY_PATTERNS = [
   /^scripts\/notarize[^/]*$/,
 ];
 
+// Any src-tauri/ file outside src-tauri/src/ and src-tauri/run-tests.ps1 (e.g.
+// .cargo/, cmake/, vendor/, crates/, models/, Cargo.toml, build.rs, tauri*.conf.json)
+// can affect native compilation, packaging, or CPU baseline and runs full bundle/SDE checks.
+const BUILD_OR_TOOLCHAIN_PREFIXES = [
+  '.cargo/',
+  'src-tauri/.cargo/',
+  'src-tauri/cmake/',
+  'src-tauri/vendor/',
+  'src-tauri/crates/',
+  'src-tauri/models/',
+];
+
 const MACOS_BUNDLE_PREFIXES = [
+  ...BUILD_OR_TOOLCHAIN_PREFIXES,
   'sidecar/local-polish/',
   'sidecar/parakeet-swift/',
   'src-tauri/capabilities/',
@@ -68,12 +92,14 @@ const MACOS_BUNDLE_FILES = new Set([
   'scripts/check-cpu-baseline.sh',
 ]);
 const MACOS_BUNDLE_PATTERNS = [
-  /^src-tauri\/tauri[^/]*\.conf\.json$/,
+  /^src-tauri\/tauri\.conf\.json$/,
+  /^src-tauri\/tauri\.macos[^/]*\.conf\.json$/,
   /^scripts\/parakeet-sidecar-build[^/]*$/,
   /^scripts\/build-parakeet-sidecar[^/]*$/,
 ];
 
 const WINDOWS_BUNDLE_PREFIXES = [
+  ...BUILD_OR_TOOLCHAIN_PREFIXES,
   'sidecar/local-polish/',
   'sidecar/whisper-vulkan/',
   'transcript-text/',
@@ -97,9 +123,13 @@ const WINDOWS_BUNDLE_FILES = new Set([
   'scripts/measure-own-parakeet-installer.ps1',
   'scripts/build-msix-store.ps1',
 ]);
-const WINDOWS_BUNDLE_PATTERNS = [/^src-tauri\/tauri[^/]*\.conf\.json$/];
+const WINDOWS_BUNDLE_PATTERNS = [
+  /^src-tauri\/tauri\.conf\.json$/,
+  /^src-tauri\/tauri\.windows[^/]*\.conf\.json$/,
+];
 
 const WINDOWS_HASWELL_SDE_PREFIXES = [
+  ...BUILD_OR_TOOLCHAIN_PREFIXES,
   'sidecar/whisper-vulkan/',
   'transcript-text/',
   'vulkan-device-select/',
@@ -126,10 +156,19 @@ function matchesAny(filePath, patterns) {
 
 export function isFrontendOnlyPath(filePath) {
   const normalized = normalizePath(filePath);
+  if (NATIVE_EMBEDDED_FRONTEND_FILES.has(normalized)) return false;
   return (
     FRONTEND_ONLY_PREFIXES.some((prefix) => normalized.startsWith(prefix)) ||
     FRONTEND_ONLY_FILES.includes(normalized) ||
     isRootFrontendConfig(normalized)
+  );
+}
+
+function isFrontendInput(filePath) {
+  return (
+    isFrontendOnlyPath(filePath) ||
+    NATIVE_EMBEDDED_FRONTEND_FILES.has(filePath) ||
+    ROOT_MANIFESTS.has(filePath)
   );
 }
 
@@ -156,21 +195,30 @@ function isNativeOnlyScript(filePath) {
     isWindowsOnlyPath(filePath) ||
     isMacosOnlyPath(filePath) ||
     filePath === 'scripts/check-cpu-baseline.sh' ||
-    filePath === 'scripts/check-whisper-release-flags.sh'
+    filePath === 'scripts/check-whisper-release-flags.sh' ||
+    filePath === 'scripts/check-windows-install.ps1'
   );
 }
 
 function isNativeOnlyPath(filePath) {
-  return startsWithAny(filePath, NATIVE_ONLY_PREFIXES) || isNativeOnlyScript(filePath);
+  return (
+    startsWithAny(filePath, NATIVE_ONLY_PREFIXES) ||
+    isNativeOnlyScript(filePath) ||
+    CROSS_PLATFORM_EMBEDDED_NATIVE_FILES.has(filePath)
+  );
 }
 
 function isKnownApplicationPath(filePath) {
   return (
-    isFrontendOnlyPath(filePath) || ROOT_MANIFESTS.has(filePath) || isNativeOnlyPath(filePath)
+    isFrontendOnlyPath(filePath) ||
+    NATIVE_EMBEDDED_FRONTEND_FILES.has(filePath) ||
+    ROOT_MANIFESTS.has(filePath) ||
+    isNativeOnlyPath(filePath)
   );
 }
 
 function isWindowsOnlyPath(filePath) {
+  if (CROSS_PLATFORM_EMBEDDED_NATIVE_FILES.has(filePath)) return false;
   return (
     startsWithAny(filePath, WINDOWS_ONLY_PREFIXES) ||
     WINDOWS_ONLY_FILES.has(filePath) ||
@@ -179,6 +227,7 @@ function isWindowsOnlyPath(filePath) {
 }
 
 function isMacosOnlyPath(filePath) {
+  if (CROSS_PLATFORM_EMBEDDED_NATIVE_FILES.has(filePath)) return false;
   return (
     startsWithAny(filePath, MACOS_ONLY_PREFIXES) ||
     /^src-tauri\/tauri\.macos[^/]*\.conf\.json$/.test(filePath) ||
@@ -186,11 +235,26 @@ function isMacosOnlyPath(filePath) {
   );
 }
 
+function isConservativeSrcTauriPath(filePath) {
+  return (
+    filePath.startsWith('src-tauri/') &&
+    !filePath.startsWith('src-tauri/src/') &&
+    !filePath.startsWith('src-tauri/windows/') &&
+    !filePath.startsWith('src-tauri/macos/') &&
+    !filePath.startsWith('src-tauri/capabilities/') &&
+    !filePath.startsWith('src-tauri/icons/') &&
+    !filePath.startsWith('src-tauri/entitlements') &&
+    !/^src-tauri\/tauri[^/]*\.conf\.json$/.test(filePath) &&
+    filePath !== 'src-tauri/run-tests.ps1'
+  );
+}
+
 function isMacosBundleInput(filePath) {
   return (
     startsWithAny(filePath, MACOS_BUNDLE_PREFIXES) ||
     MACOS_BUNDLE_FILES.has(filePath) ||
-    matchesAny(filePath, MACOS_BUNDLE_PATTERNS)
+    matchesAny(filePath, MACOS_BUNDLE_PATTERNS) ||
+    isConservativeSrcTauriPath(filePath)
   );
 }
 
@@ -198,14 +262,16 @@ function isWindowsBundleInput(filePath) {
   return (
     startsWithAny(filePath, WINDOWS_BUNDLE_PREFIXES) ||
     WINDOWS_BUNDLE_FILES.has(filePath) ||
-    matchesAny(filePath, WINDOWS_BUNDLE_PATTERNS)
+    matchesAny(filePath, WINDOWS_BUNDLE_PATTERNS) ||
+    isConservativeSrcTauriPath(filePath)
   );
 }
 
 function isWindowsHaswellSdeInput(filePath) {
   return (
     startsWithAny(filePath, WINDOWS_HASWELL_SDE_PREFIXES) ||
-    WINDOWS_HASWELL_SDE_FILES.has(filePath)
+    WINDOWS_HASWELL_SDE_FILES.has(filePath) ||
+    isConservativeSrcTauriPath(filePath)
   );
 }
 
@@ -250,9 +316,13 @@ export function classifyChangedFiles(filePaths) {
     const rustSpeechCpuOnly = applicationFiles.every((filePath) =>
       filePath.startsWith('tools/rust-speech-cpu/'),
     );
-    const frontendRequired = applicationFiles.some(
-      (filePath) => isFrontendOnlyPath(filePath) || ROOT_MANIFESTS.has(filePath),
-    );
+    const frontendRequired = applicationFiles.some((filePath) => isFrontendInput(filePath));
+    // Ordinary PR changes under src-tauri/src/** intentionally run macos-checks +
+    // windows-checks without release bundles or Ivy Bridge / Haswell SDE; push to
+    // main/release/hotfix, workflow_dispatch, full-ci, and packaging/toolchain/Whisper
+    // changes always run the full bundle + SDE lanes.
+    // tools/rust-speech-cpu/-only PRs run standalone Ubuntu + macOS arm64 crate checks
+    // AND windows-checks (which tests Windows affinity + src-tauri app integration).
     const nativeLaneRequired = nativeRequired && !rustSpeechCpuOnly;
     const allNativeFilesAreWindowsOnly =
       nativeFiles.length > 0 && nativeFiles.every((filePath) => isWindowsOnlyPath(filePath));
@@ -265,7 +335,8 @@ export function classifyChangedFiles(filePaths) {
       nativeRequired,
       rustSpeechCpuOnly,
       macosChecksRequired: nativeLaneRequired && !allNativeFilesAreWindowsOnly,
-      windowsChecksRequired: nativeLaneRequired && !allNativeFilesAreMacosOnly,
+      windowsChecksRequired:
+        nativeRequired && (rustSpeechCpuOnly || !allNativeFilesAreMacosOnly),
       macosBundleRequired:
         nativeLaneRequired && nativeFiles.some((filePath) => isMacosBundleInput(filePath)),
       windowsBundleRequired:

@@ -102,18 +102,24 @@ test('release gates depend on enabled lanes and propagate only their success', (
   assert.match(job('macos-bundle'), /name: ci-macos-aarch64-preview/);
 });
 
-test('rust-speech-cpu fast lane is isolated and fully checked on Ubuntu', () => {
-  const lane = job('rust-speech-cpu-checks');
-  assert.ok(lane.includes('if: ${{ inputs.run_rust_speech_cpu_only }}'));
-  assert.ok(lane.includes('runs-on: ubuntu-latest'));
-  assert.ok(lane.includes('timeout-minutes: 15'));
-  assert.ok(lane.includes('components: clippy'));
-  assert.ok(lane.includes('workspaces: tools/rust-speech-cpu'));
-  assert.ok(lane.includes('cargo test --manifest-path tools/rust-speech-cpu/Cargo.toml --locked'));
-  assert.ok(
-    lane.includes('cargo clippy --manifest-path tools/rust-speech-cpu/Cargo.toml --all-targets -- -D warnings'),
-  );
-  assert.doesNotMatch(lane, /^    needs:|continue-on-error:/m);
+test('rust-speech-cpu fast lanes cover Ubuntu x64 and macOS ARM64', () => {
+  for (const [name, runner, timeout] of [
+    ['rust-speech-cpu-checks', 'ubuntu-latest', '15'],
+    ['rust-speech-cpu-macos', 'macos-26', '20'],
+  ]) {
+    const lane = job(name);
+    assert.ok(lane.includes('if: ${{ inputs.run_rust_speech_cpu_only }}'), name);
+    assert.ok(lane.includes(`runs-on: ${runner}`), name);
+    assert.ok(lane.includes(`timeout-minutes: ${timeout}`), name);
+    assert.ok(lane.includes('components: clippy'), name);
+    assert.ok(lane.includes('workspaces: tools/rust-speech-cpu'), name);
+    assert.ok(lane.includes('cargo test --manifest-path tools/rust-speech-cpu/Cargo.toml --locked'), name);
+    assert.ok(
+      lane.includes('cargo clippy --manifest-path tools/rust-speech-cpu/Cargo.toml --all-targets -- -D warnings'),
+      name,
+    );
+    assert.doesNotMatch(lane, /^    needs:|continue-on-error:/m);
+  }
 });
 
 test('ci.yml passes booleans that force the full native suite outside scoped PRs', () => {
@@ -122,36 +128,40 @@ test('ci.yml passes booleans that force the full native suite outside scoped PRs
 
   const fullSuite = "github.event_name != 'pull_request'";
   const fullCiLabel = "contains(github.event.pull_request.labels.*.name, 'full-ci')";
-  for (const [input, output, comparison] of [
-    ['run_macos_checks', 'macos_checks_required', "!= 'false'"],
-    ['run_macos_bundle', 'macos_bundle_required', "== 'true'"],
-    ['run_windows_checks', 'windows_checks_required', "!= 'false'"],
-    ['run_windows_bundle', 'windows_bundle_required', "== 'true'"],
-    ['run_windows_haswell_sde', 'windows_haswell_sde_required', "== 'true'"],
+  const returnProbeLabel = "contains(github.event.pull_request.labels.*.name, 'return-probe')";
+  const pilotBranch = "github.head_ref == 'b9/own-parakeet-v3-pilot'";
+  for (const [input, output] of [
+    ['run_macos_checks', 'macos_checks_required'],
+    ['run_macos_bundle', 'macos_bundle_required'],
+    ['run_windows_checks', 'windows_checks_required'],
+    ['run_windows_bundle', 'windows_bundle_required'],
+    ['run_windows_haswell_sde', 'windows_haswell_sde_required'],
   ]) {
     const line = caller.split('\n').find((candidate) => candidate.trim().startsWith(`${input}:`));
     assert.ok(line, `missing ${input}`);
     assert.ok(line.includes(`${input}: \${{ `), `${input} is an unquoted boolean expression`);
     assert.ok(line.includes(fullSuite), `${input} runs on push and workflow_dispatch`);
     assert.ok(line.includes(fullCiLabel), `${input} runs for full-ci PRs`);
-    assert.ok(line.includes(`needs.changes.outputs.${output} ${comparison}`), `${input} uses ${output}`);
+    assert.ok(line.includes(`needs.changes.outputs.${output} == 'true'`), `${input} uses ${output}`);
+  }
+
+  for (const winInput of ['run_windows_checks', 'run_windows_bundle', 'run_windows_haswell_sde']) {
+    const line = caller.split('\n').find((candidate) => candidate.trim().startsWith(`${winInput}:`));
+    assert.ok(line.includes(pilotBranch), `${winInput} forced on pilot branch`);
   }
 
   const windowsBundle = caller.split('\n').find((line) => line.trim().startsWith('run_windows_bundle:'));
-  assert.ok(windowsBundle.includes("contains(github.event.pull_request.labels.*.name, 'return-probe')"));
-  assert.ok(windowsBundle.includes("github.head_ref == 'b9/own-parakeet-v3-pilot'"));
+  assert.ok(windowsBundle.includes(returnProbeLabel));
 
   const rustOnly = caller.split('\n').find((line) => line.trim().startsWith('run_rust_speech_cpu_only:'));
   assert.ok(rustOnly.includes("github.event_name == 'pull_request'"));
   assert.ok(rustOnly.includes('!contains(github.event.pull_request.labels.*.name, \'full-ci\')'));
   assert.ok(rustOnly.includes("needs.changes.outputs.rust_speech_cpu_only == 'true'"));
 
-  assert.ok(caller.includes(fullCiLabel));
-  assert.ok(caller.includes("needs.changes.outputs.native_required != 'false'"));
-
-  const runnerCapacity = job('runner-capacity', ci);
-  assert.ok(runnerCapacity.includes(fullCiLabel));
-  assert.ok(runnerCapacity.includes("needs.changes.outputs.native_required != 'false'"));
+  for (const guard of [fullCiLabel, returnProbeLabel, pilotBranch, "needs.changes.outputs.native_required != 'false'"]) {
+    assert.ok(caller.includes(guard), `native admission includes ${guard}`);
+    assert.ok(job('runner-capacity', ci).includes(guard), `runner-capacity includes ${guard}`);
+  }
 });
 
 test('ci.yml exposes conservative classifier outputs and keeps frontend full-suite escapes', () => {
