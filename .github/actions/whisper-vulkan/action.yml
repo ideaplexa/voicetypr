@@ -24,9 +24,9 @@ runs:
         path: |
           sidecar/whisper-vulkan/dist/whisper-vulkan-sidecar-x86_64-pc-windows-msvc.exe
           sidecar/whisper-vulkan/dist/sidecar.sha256
-          D:/b/vulkan/release/build/whisper-rs-sys-*/out/build/CMakeCache.txt
-          D:/b/vulkan/release/build/whisper-rs-sys-*/out/build/ggml/src/ggml-cpu.vcxproj
-          D:/b/vulkan/release/build/whisper-rs-sys-*/out/build/src/whisper.vcxproj
+          ${{ env.VOICETYPR_VULKAN_TARGET_DIR }}/release/build/whisper-rs-sys-*/out/build/CMakeCache.txt
+          ${{ env.VOICETYPR_VULKAN_TARGET_DIR }}/release/build/whisper-rs-sys-*/out/build/ggml/src/ggml-cpu.vcxproj
+          ${{ env.VOICETYPR_VULKAN_TARGET_DIR }}/release/build/whisper-rs-sys-*/out/build/src/whisper.vcxproj
 
     # Haswell also needs the pinned loader when the binary is a cache hit.
     - name: Install Vulkan SDK
@@ -41,7 +41,7 @@ runs:
       if: steps.sidecar.outputs.cache-hit != 'true'
       shell: pwsh
       env:
-        CARGO_TARGET_DIR: D:\b\vulkan
+        CARGO_TARGET_DIR: ${{ env.VOICETYPR_VULKAN_TARGET_DIR }}
         RUSTFLAGS: -C target-feature=+crt-static
       run: |
         cargo build --manifest-path sidecar/whisper-vulkan/Cargo.toml --release --locked
@@ -63,4 +63,4 @@ runs:
           echo '::error::Vulkan sidecar checksum mismatch'
           exit 1
         fi
-        bash scripts/check-whisper-release-flags.sh D:/b/vulkan/release/build
+        bash scripts/check-whisper-release-flags.sh "$VOICETYPR_VULKAN_TARGET_DIR/release/build"

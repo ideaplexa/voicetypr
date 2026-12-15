@@ -290,7 +290,7 @@ test("every Windows artifact uploader runs the Ivy Bridge gate first", () => {
     const source = fs.readFileSync(path.join(repo, ".github/workflows", file), "utf8");
     for (const job of source.split(/(?=^  [\w-]+:)/m)) {
       const upload = job.indexOf("uses: actions/upload-artifact@");
-      if (!/runs-on:\s*windows-/.test(job) || upload < 0) continue;
+      if (!/runs-on:\s*(?:depot-)?windows-/.test(job) || upload < 0) continue;
       uploaders += 1;
       const smoke = job.indexOf("uses: ./.github/actions/ivy-bridge-smoke");
       if (smoke < 0 || smoke > upload) ungated.push(file);
@@ -308,7 +308,7 @@ test("Mac native caches and RUSTFLAGS preserve the CPU VAD and Whisper eager pat
     const source = fs.readFileSync(path.join(repo, ".github/workflows", file), "utf8").replace(/\r\n/g, "\n");
     for (const job of source.split(/(?=^  [\w-]+:)/m)) {
       if (/^  rust-speech-cpu-macos:/.test(job)) continue;
-      if (!/runs-on:\s*macos-/.test(job) || !job.includes("uses: Swatinem/rust-cache@")) continue;
+      if (!/runs-on:\s*(?:depot-)?macos-/.test(job) || !job.includes("uses: Swatinem/rust-cache@")) continue;
       jobs += 1;
       const cache = job.match(/uses: Swatinem\/rust-cache@[^\n]*\n\s+with:\n([\s\S]*?)(?=\n      -|$)/)?.[1];
       assert.match(cache ?? "", /prefix-key: v0-rust-whisper-eager-v1/);
