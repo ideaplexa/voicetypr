@@ -4,6 +4,17 @@ use serde::Serialize;
 #[serde(rename_all = "snake_case")]
 pub enum NoticeKind {
     Finishing,
+    SwappedToUnpolished,
+    SwapNothingToUndo,
+    SwapExpired,
+    SwapTypedSince,
+    SwapFocusChanged,
+    SwapTerminal,
+    SwapCantVerify,
+    SwapSecureInput,
+    SwapNotWatching,
+    SwapBusy,
+    SwapUncertainWrite,
     PolishOn,
     PolishOff,
     PolishSetup,

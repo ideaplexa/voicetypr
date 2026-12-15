@@ -1023,6 +1023,9 @@ async fn process_transcription_with_options(
     let mut ai_polish_failed = false;
     let mut ai_polish_ms = None;
     let mut ai_execution = None;
+    // Cloud prompts keep their existing input. Save the same deterministic
+    // formatting a Polish-off take would get, without changing History operations.
+    let mut deterministic = None;
     let mut light_input = None;
     let mut final_text = if library_result.literal_locked {
         if needs_output_language_transform {
@@ -1036,18 +1039,22 @@ async fn process_transcription_with_options(
         }
         library_result.text.clone()
     } else if should_run_ai {
-        light_input = local_polish.then(|| {
-            run_format_stage(
-                &app,
-                &library_result.text,
-                &transcription,
-                transcript_language.as_deref(),
-                &settings,
-                &mut applied_operations,
-            )
-        });
+        let mut format_operations = Vec::new();
+        let formatted = run_format_stage(
+            &app,
+            &library_result.text,
+            &transcription,
+            transcript_language.as_deref(),
+            &settings,
+            &mut format_operations,
+        );
+        deterministic = Some(formatted);
+        if local_polish {
+            applied_operations.append(&mut format_operations);
+            light_input = deterministic.as_deref();
+        }
         let ai_polish_started = std::time::Instant::now();
-        let polish_input = light_input.as_deref().unwrap_or(&library_result.text);
+        let polish_input = light_input.unwrap_or(&library_result.text);
         let smart_formatting = run_smart_formatting(SmartFormattingRequest {
             generation,
             app: app.clone(),
@@ -1067,34 +1074,15 @@ async fn process_transcription_with_options(
         // A rejected or failed Polish delivers what the take gets with Polish
         // off: the shared format stage, not the bare engine text. Local Light
         // already ran it: its request text is that take.
-        let format_fallback = (smart_formatting.is_err()
-            && !needs_output_language_transform
-            && light_input.is_none())
-        .then(|| {
-                let format_started = Instant::now();
-                let formatted = format_for_transcription(
-                    &library_result.text,
-                    &transcription,
-                    transcript_language.as_deref(),
-                    FormatStageSettings {
-                        paragraphs: crate::commands::settings::read_transcript_paragraphs(&app),
-                        remove_fillers: crate::commands::settings::read_transcript_remove_fillers(
-                            &app,
-                        ),
-                    },
-                    &protected_terms(&settings, transcript_language.as_deref()),
-                );
-                log::info!(
-                    "transcription_stage_timing stage=format duration_ms={} changed={} polish_fallback=true",
-                    format_started.elapsed().as_millis(),
-                    formatted.is_some()
-                );
-                formatted
-            })
-            .flatten();
+        let format_fallback =
+            if smart_formatting.is_err() && !needs_output_language_transform && !local_polish {
+                deterministic.as_deref()
+            } else {
+                None
+            };
         let outcome = match resolve_smart_formatting_outcome(
             smart_formatting,
-            format_fallback.as_deref().unwrap_or(polish_input),
+            format_fallback.unwrap_or(polish_input),
             needs_output_language_transform,
             transcript_language.as_deref(),
             &output_language,
@@ -1118,10 +1106,7 @@ async fn process_transcription_with_options(
         let ai_failed = outcome.error.is_some();
         ai_polish_failed = ai_failed;
         if ai_failed && format_fallback.is_some() {
-            applied_operations.push(AppliedWritingOperation {
-                kind: WritingOperationKind::FormatTranscript,
-                detail: "Formatted transcript".to_string(),
-            });
+            applied_operations.append(&mut format_operations);
         }
         ai_error = reported_polish_error(
             outcome.error,
@@ -1165,7 +1150,7 @@ async fn process_transcription_with_options(
     applied_operations.extend(guard_operations);
     let ai_applied = should_run_ai
         && !ai_polish_failed
-        && final_text != light_input.as_deref().unwrap_or(&library_result.text);
+        && final_text != light_input.unwrap_or(&library_result.text);
     let ai_outcome = classify_ai_formatting_outcome(
         ai_enabled,
         pipeline_config.preset,
@@ -1181,7 +1166,10 @@ async fn process_transcription_with_options(
         ai_outcome,
     );
 
+    let pre_polish_text =
+        deterministic.filter(|text| ai_applied && !text.trim().is_empty() && *text != final_text);
     Ok(WritingResult {
+        pre_polish_text,
         raw_text: transcription.raw_text.clone(),
         polish_enabled: ai_enabled,
         ai_applied,

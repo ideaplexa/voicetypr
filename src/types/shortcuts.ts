@@ -6,6 +6,7 @@ export type ShortcutAction =
   | "copy_last_transcription"
   | "paste_last_transcription"
   | "toggle_ai_formatting"
+  | "undo_polish"
   | "open_dashboard";
 
 export type ShortcutTrigger = "pressed" | "hold";

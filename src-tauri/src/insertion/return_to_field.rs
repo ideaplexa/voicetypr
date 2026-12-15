@@ -21,18 +21,26 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
 #[cfg(target_os = "macos")]
-mod macos;
+pub(super) mod macos;
 #[cfg(target_os = "macos")]
-use macos as platform;
+pub(super) use macos as platform;
 #[cfg(target_os = "windows")]
-mod windows;
+pub(super) mod windows;
 #[cfg(target_os = "windows")]
-use windows as platform;
+pub(super) use windows as platform;
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-mod platform {
-    pub(super) struct Element;
-    pub(super) fn focused() -> Option<(Element, bool)> {
+pub(super) mod platform {
+    pub(in crate::insertion) struct Element;
+    impl Element {
+        pub(in crate::insertion) fn measure(
+            &self,
+            _: Option<&str>,
+        ) -> Option<crate::insertion::swap_back::Snapshot> {
+            None
+        }
+    }
+    pub(in crate::insertion) fn focused() -> Option<(Element, bool)> {
         None
     }
     pub(super) fn state(_: &Element) -> super::FieldNow {
@@ -44,7 +52,7 @@ mod platform {
     pub(super) fn focus(_: &Element) -> Option<super::Via> {
         None
     }
-    pub(super) fn is_focused(_: &Element) -> Option<bool> {
+    pub(in crate::insertion) fn is_focused(_: &Element) -> Option<bool> {
         None
     }
     pub(super) fn observe_element(_: &Element) -> Option<super::ElementFocus> {
@@ -799,6 +807,7 @@ async fn write(take: &Arc<dyn Take>, field: &Arc<Field>, text: &str) -> Write {
 /// A take written straight into its field had no paste for Enter or an agent
 /// note to follow: both are used up, so neither can fire later.
 pub(crate) fn after_write(generation: u64) {
+    crate::insertion::swap_back::invalidate();
     let _ = crate::insertion::send::for_take(generation);
     let _ = crate::insertion::agent_note::for_take(generation);
     // "Delete that" undoes in the front app, where this text did not go.

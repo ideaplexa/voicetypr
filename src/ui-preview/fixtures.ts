@@ -296,6 +296,14 @@ const shortcutActions: ShortcutActionDefinition[] = [
     allows_single_key: false,
   },
   {
+    action: "undo_polish",
+    label: "Undo Polish",
+    description: "Restore the last pasted dictation without AI edits.",
+    section: "Polish",
+    recommended_trigger: "pressed",
+    allows_single_key: true,
+  },
+  {
     action: "open_dashboard",
     label: "Open Voicetypr",
     description: "Show the main window.",

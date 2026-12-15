@@ -241,6 +241,8 @@ pub struct WritingResult {
     pub output_language: String,
     pub mode: EnhancementPreset,
     pub ai_applied: bool,
+    #[serde(skip)]
+    pub pre_polish_text: Option<String>,
     #[serde(default)]
     pub applied_operations: Vec<AppliedWritingOperation>,
     #[serde(default)]

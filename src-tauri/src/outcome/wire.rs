@@ -78,6 +78,9 @@ pub(super) fn finishing_press(outcome: Outcome, pill_off: impl FnOnce() -> bool)
 /// With the pill off, a shortcut that did nothing says why in a notification.
 pub(super) fn action_failed_notification(failed: ActionFailed) -> (&'static str, &'static str) {
     match failed {
+        ActionFailed::SwapBack(reason) => {
+            (reason.message(), "Check your last dictation in the editor.")
+        }
         ActionFailed::NothingInHistory => (
             "No transcription yet",
             "Dictate something first, then the shortcut can copy or paste it.",
@@ -430,6 +433,14 @@ pub(super) fn pill_events(scope: Scope, outcome: &Outcome) -> Vec<(&'static str,
         )];
     }
     if let Some(kind) = notice_kind(outcome) {
+        if matches!(outcome, Outcome::ActionFailed(ActionFailed::SwapBack(_)))
+            && scope.generation().is_some()
+        {
+            return vec![(
+                "island-notice",
+                json!({"kind":kind,"generation":generation}),
+            )];
+        }
         return vec![("island-notice", json!({ "kind": kind }))];
     }
     if let Some((_, payload)) = paste_outcome_for(scope.generation(), outcome) {
@@ -555,6 +566,7 @@ fn notice_kind(outcome: &Outcome) -> Option<NoticeKind> {
             Delivered::CopyFailed { in_history: false }
             | Delivered::PasteFailed { in_history: false },
         ) => NoticeKind::TextLost,
+        Outcome::Changed(Changed::SwappedToUnpolished) => NoticeKind::SwappedToUnpolished,
         Outcome::Changed(Changed::PolishOn) => NoticeKind::PolishOn,
         Outcome::Changed(Changed::PolishOff) => NoticeKind::PolishOff,
         Outcome::Changed(Changed::PolishNeedsSetup) => NoticeKind::PolishSetup,
@@ -566,6 +578,21 @@ fn notice_kind(outcome: &Outcome) -> Option<NoticeKind> {
             ActionFailed::PasteLast => NoticeKind::PasteLastFailed,
             ActionFailed::PasteLastCopied => NoticeKind::PasteLastCopied,
             ActionFailed::Cancel => NoticeKind::CancelFailed,
+            ActionFailed::SwapBack(reason) => {
+                use crate::insertion::swap_back::SwapSkipped::*;
+                match reason {
+                    NothingToUndo => NoticeKind::SwapNothingToUndo,
+                    Expired => NoticeKind::SwapExpired,
+                    TypedSince => NoticeKind::SwapTypedSince,
+                    FocusChanged => NoticeKind::SwapFocusChanged,
+                    Terminal => NoticeKind::SwapTerminal,
+                    CantVerify => NoticeKind::SwapCantVerify,
+                    SecureInput => NoticeKind::SwapSecureInput,
+                    NotWatching => NoticeKind::SwapNotWatching,
+                    Busy => NoticeKind::SwapBusy,
+                    UncertainWrite => NoticeKind::SwapUncertainWrite,
+                }
+            }
             ActionFailed::PolishToggle => NoticeKind::PolishToggleFailed,
             ActionFailed::OpenDashboard => NoticeKind::OpenDashboardFailed,
         },

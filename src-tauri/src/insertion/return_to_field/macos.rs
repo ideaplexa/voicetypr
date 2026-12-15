@@ -192,7 +192,7 @@ impl Drop for Owned {
 
 /// An AX element reference. CF retain and release are thread-safe and AX
 /// calls work from any thread, so it may move between blocking tasks.
-pub(super) struct Element(Owned);
+pub(in crate::insertion) struct Element(Owned);
 
 // SAFETY: see above; the reference is only released once, on drop.
 unsafe impl Send for Element {}
@@ -205,11 +205,14 @@ fn trusted() -> bool {
 }
 
 fn focused_now() -> Option<Owned> {
+    focused_with_timeout(SYSTEM_TIMEOUT, TIMEOUT)
+}
+fn focused_with_timeout(system_timeout: f32, element_timeout: f32) -> Option<Owned> {
     // SAFETY: takes no arguments; Create returns ownership.
     let system = Owned::new(unsafe { AXUIElementCreateSystemWide() })?;
-    system.timeout(SYSTEM_TIMEOUT);
+    system.timeout(system_timeout);
     let element = system.attribute(c"AXFocusedUIElement")?;
-    element.timeout(TIMEOUT);
+    element.timeout(element_timeout);
     Some(element)
 }
 
@@ -224,20 +227,28 @@ fn secure(element: &Owned) -> bool {
 }
 
 /// The focused element, and whether it is a password field.
-pub(super) fn focused() -> Option<(Element, bool)> {
+pub(in crate::insertion) fn focused() -> Option<(Element, bool)> {
     if !trusted() {
         return None;
     }
-    let element = focused_now()?;
+    focused_at(SYSTEM_TIMEOUT, TIMEOUT)
+}
+
+fn focused_at(system_timeout: f32, element_timeout: f32) -> Option<(Element, bool)> {
+    let element = focused_with_timeout(system_timeout, element_timeout)?;
     let secure = secure(&element);
     Some((Element(element), secure))
 }
 
-pub(super) fn is_focused(element: &Element) -> Option<bool> {
+pub(in crate::insertion) fn is_focused(element: &Element) -> Option<bool> {
     if !trusted() {
         return None;
     }
-    Some(focused_now()?.equals(&element.0))
+    same_focus(element, focused_now()?)
+}
+
+fn same_focus(element: &Element, now: Owned) -> Option<bool> {
+    Some(now.equals(&element.0))
 }
 
 pub(super) fn observe_element(element: &Element) -> Option<super::ElementFocus> {
@@ -498,3 +509,6 @@ mod tests {
         assert!(Owned::new(ptr::null()).is_none());
     }
 }
+
+#[path = "../swap_back/macos.rs"]
+mod swap;

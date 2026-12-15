@@ -44,6 +44,7 @@ pub(crate) async fn run(
         crate::recording::headless::note(generation, "voice_command".into());
         return Ok(());
     }
+    crate::insertion::swap_back::invalidate();
     #[cfg(target_os = "macos")]
     if !super::permissions::check_accessibility_permission(app.clone())
         .await

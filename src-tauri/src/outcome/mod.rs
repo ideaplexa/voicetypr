@@ -172,6 +172,7 @@ pub struct Held {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Changed {
+    SwappedToUnpolished,
     PolishOn,
     PolishOff,
     PolishNeedsSetup,
@@ -197,6 +198,7 @@ pub enum ActionFailed {
     Cancel,
     /// Polish could not be switched on or off.
     PolishToggle,
+    SwapBack(crate::insertion::swap_back::SwapSkipped),
     /// The main window could not be opened.
     OpenDashboard,
 }

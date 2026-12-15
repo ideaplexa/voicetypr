@@ -95,6 +95,9 @@ export class StackView {
           const actionableFailure=updated?.retryFailed && updated.recoveryGeneration!==recoveryGeneration;
           if((a.call.command==='retry_kept_dictation' || a.call.command==='transcribe_anyway') && !actionableFailure) this.push(retryErrorCard(error));
           if(a.call.command==='discard_kept_dictation') this.push(deleteErrorCard());
+          if(a.call.command==='copy_last_pre_polish' && updated) {
+            this.push({...updated,title:"Couldn’t copy the original",tone:'amber',actions:[],duration:3500});
+          }
         });
       };actions.append(button);
     }

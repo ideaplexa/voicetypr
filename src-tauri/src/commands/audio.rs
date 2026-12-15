@@ -502,6 +502,7 @@ fn build_whisper_stream_sink_factory(
 pub(crate) fn begin_take() -> TakeId {
     let generation =
         crate::commands::pill_feedback::advance_recording_generation(&RECORDING_GENERATION);
+    crate::insertion::swap_back::invalidate();
     crate::observability::begin(generation);
     crate::recording::queue::begin(generation);
     super::ai_lifecycle::begin_recording(generation);
@@ -4243,6 +4244,7 @@ async fn stop_take_with_action(
                     let formatting_started = Instant::now();
 
                     // 1. Process the transcription and enhancement
+                    let mut pre_polish_text = None;
                     let (final_text, mut writing_metadata, should_deliver, writing_succeeded) =
                         match super::ai_lifecycle::recording_polish(
                             task_generation,
@@ -4332,6 +4334,7 @@ async fn stop_take_with_action(
                                     &transcription_for_process,
                                     &writing_result,
                                 );
+                                pre_polish_text = writing_result.pre_polish_text;
                                 debug_assert_eq!(plan.save_history_entries, 1);
                                 (
                                     plan.final_text,
@@ -4510,7 +4513,7 @@ async fn stop_take_with_action(
                     let polished = writing_metadata.as_ref().is_some_and(|m| m.get("original_text").is_some());
                     saved_copy.history = (cfg!(target_os = "windows") && auto_paste).then(Default::default);
                     dictation_telemetry.delivery_started();
-                    let delivery = crate::recording::delivery::deliver_dictation(&app_for_process, task_generation, &final_text, polished, held, auto_paste, saved_copy.history.clone(), &mut dictation_telemetry).await;
+                    let delivery = crate::recording::delivery::deliver_dictation(&app_for_process, task_generation, &final_text, polished, pre_polish_text.as_deref(), held, auto_paste, saved_copy.history.clone(), &mut dictation_telemetry).await;
                     use crate::product_analytics::DictationPaste;
                     use crate::recording::delivery::Delivery;
                     dictation_telemetry.facts.delivery_outcome = delivery.analytics_outcome();
