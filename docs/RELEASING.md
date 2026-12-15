@@ -2,14 +2,21 @@
 
 ## CI
 
-- `ci.yml`: change classifier and workflow lint run in parallel; frontend
-  (oxlint, tsc, vitest, build) runs after classification; then `native-ci.yml`
-  (macOS: `cargo test --workspace`, workspace clippy, release build; Windows:
-  clippy, `run-tests.ps1` (workspace unit and integration test executables, no
-  doctests), NSIS installer build, no-Vulkan-import check, installer install
-  check). Native
-  jobs skip draft PRs; `windows-check.yml` is a faster Windows lane you can
-  dispatch on any branch.
+- `ci.yml` runs change classification and workflow lint in parallel. Frontend
+  starts after classification. Native CI starts after classification and
+  workflow validation, alongside frontend. Draft PRs skip native CI.
+- `native-ci.yml` runs five independent jobs. macOS and Windows each have
+  a workspace test and Clippy job and a release build and packaging job.
+  Windows also runs the Haswell SDE transcription smoke in a separate job.
+  The two Ubuntu gates `build-macos` and `build-windows` require every job on
+  their platform to succeed. A missing runner skips its gate so the original
+  failure remains visible to runner-capacity. Labelled return probes download
+  the Windows preview after the Windows gate passes.
+- The macOS Whisper fixture and Windows ORT fixture reuse the same job's
+  Cargo-reported workspace test binaries. Windows runs unit and integration
+  executables through `run-tests.ps1`, which embeds the Common Controls
+  manifest in temporary copies. The separate `windows-check.yml` workflow
+  remains available for faster Windows feedback.
 - Runner capacity: GitHub cancels a hosted job it cannot give a runner within
   about 15 minutes ("not acquired by Runner", no steps). After every run whose
   native jobs were due, CI's `runner-capacity` job names each failed job in the
@@ -22,15 +29,13 @@
   dispatches only workflows the default branch has, so `ci-runner-retry.yml`
   must also exist on `main`; the dispatched run uses the copy on the run's
   branch.
-- Batch runs and the Rust cache: accepted PRs are proven together by a full
-  CI run dispatched on the one branch `b9/batch`, force-updated for each batch.
-  A run can read only caches saved on its own ref or the default branch, and
-  each native Rust cache is about 2 GB against the repository's 10 GB, so when
-  every PR saved, the caches evicted each other and native jobs started cold.
-  The native jobs now save their Rust cache only on `b9/batch`; each batch
-  restores the previous batch's dependencies. PR runs still build cold. Native
-  job limits are 150 minutes: a cold macOS job takes 52 to 90 minutes and a
-  Windows job 82 to 114.
+- Rust caches are saved on `main`, `release/**` and `b9/batch`. PR jobs can
+  restore dependencies without filling the cache with per-PR builds. Windows
+  checks and Haswell share a test dependency cache. Bundle dependencies use
+  separate caches. Both Vulkan consumers verify the cached executable’s
+  checksum and recheck the compiler settings on hits. The bundle checks the
+  staged binary for AVX-512. Haswell always uses the pinned Vulkan loader.
+  Release builds do not consume the CI sidecar binary cache.
 
 ## Releasing
 
@@ -42,7 +47,7 @@
     `native / build-windows`. A workflow success with skipped application or
     native jobs is not enough. The gate uses the default `GITHUB_TOKEN` with
     `actions: read` and `contents: read`; there is no override.
-    `native-ci.yml` supplies the two reusable native jobs; `windows-check.yml`
+    `native-ci.yml` supplies the two native gates; `windows-check.yml`
     is optional and does not replace the full Windows installer lane. CI runs
     on pushes to main, `hotfix/**` and `release/**` and on pull requests into
     them; dispatch CI manually for any other branch and wait for all required

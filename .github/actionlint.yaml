@@ -1,3 +1,9 @@
+self-hosted-runner:
+  labels:
+    - depot-macos-26
+    - depot-windows-2022-16
+    - depot-ubuntu-24.04-8
+
 paths:
   '.github/workflows/ci.yml':
     ignore:

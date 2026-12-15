@@ -139,10 +139,10 @@ export function AgentCliSection() {
         <SettingsPaneRow
           title="voicetypr CLI"
           description={
-            status?.path
-              ? `Installed at ${status.path} · ${compatible ? "healthy" : "needs repair"}`
-              : status === null
-                ? "Checking command status…"
+            status === null
+              ? "Checking command status…"
+              : installed
+                ? `Installed at ${status.path ?? "voicetypr"} · ${compatible ? "healthy" : "needs repair"}`
                 : "Not installed"
           }
           control={

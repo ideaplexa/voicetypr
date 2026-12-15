@@ -7,6 +7,10 @@ on:
     branches: [main, 'hotfix/**', 'release/**']
   pull_request:
     branches: [main, 'hotfix/**', 'release/**']
+    # Intentionally omits `labeled`/`unlabeled` so adding unrelated labels never
+    # cancels an in-flight run via `concurrency.cancel-in-progress`. Apply
+    # `full-ci` or `return-probe` before pushing (or close/reopen the PR); a
+    # plain workflow rerun replays the original pull_request event payload.
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   workflow_dispatch:
     inputs:
@@ -34,7 +38,14 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       application_required: ${{ steps.classify.outputs.application_required }}
+      frontend_required: ${{ steps.classify.outputs.frontend_required }}
       native_required: ${{ steps.classify.outputs.native_required }}
+      rust_speech_cpu_only: ${{ steps.classify.outputs.rust_speech_cpu_only }}
+      macos_checks_required: ${{ steps.classify.outputs.macos_checks_required }}
+      windows_checks_required: ${{ steps.classify.outputs.windows_checks_required }}
+      macos_bundle_required: ${{ steps.classify.outputs.macos_bundle_required }}
+      windows_bundle_required: ${{ steps.classify.outputs.windows_bundle_required }}
+      windows_haswell_sde_required: ${{ steps.classify.outputs.windows_haswell_sde_required }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -47,10 +58,22 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
+          write_conservative_outputs() {
+            {
+              echo "application_required=true"
+              echo "frontend_required=true"
+              echo "native_required=true"
+              echo "rust_speech_cpu_only=false"
+              echo "macos_checks_required=true"
+              echo "windows_checks_required=true"
+              echo "macos_bundle_required=true"
+              echo "windows_bundle_required=true"
+              echo "windows_haswell_sde_required=true"
+            } >> "$GITHUB_OUTPUT"
+          }
           if [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]]; then
-            echo "application_required=true" >> "$GITHUB_OUTPUT"
-            echo "native_required=true" >> "$GITHUB_OUTPUT"
-            echo "No usable base commit; running application checks conservatively."
+            write_conservative_outputs
+            echo "No usable base commit; running the full CI suite conservatively."
           else
             changed_files="$RUNNER_TEMP/voicetypr-changed-files"
             diff_range=("$BASE_SHA" "$HEAD_SHA")
@@ -60,9 +83,8 @@ jobs:
             if git diff --no-renames --name-only -z "${diff_range[@]}" > "$changed_files"; then
               node .github/scripts/classify-ci-changes.mjs --null < "$changed_files"
             else
-              echo "application_required=true" >> "$GITHUB_OUTPUT"
-              echo "native_required=true" >> "$GITHUB_OUTPUT"
-              echo "Diff classification failed; running application checks conservatively."
+              write_conservative_outputs
+              echo "Diff classification failed; running the full CI suite conservatively."
             fi
           fi
 
@@ -99,8 +121,13 @@ jobs:
   # ===========================================
   frontend:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.application_required != 'false') }}
-    runs-on: ubuntu-latest
+    if: >-
+      ${{ !cancelled() &&
+      (needs.changes.result != 'success' ||
+      (github.event_name != 'pull_request' && needs.changes.outputs.application_required != 'false') ||
+      contains(github.event.pull_request.labels.*.name, 'full-ci') ||
+      needs.changes.outputs.frontend_required != 'false') }}
+    runs-on: depot-ubuntu-24.04-8
     steps:
       - uses: actions/checkout@v5
         with:
@@ -137,14 +164,24 @@ jobs:
   # Native lanes (ARM macOS + Windows x64) via the same-repository reusable workflow
   # ===========================================
   native:
-    needs: [changes, workflow, frontend]
+    needs: [changes, workflow]
     if: >-
       ${{ !cancelled() &&
       needs.workflow.result == 'success' &&
-      needs.frontend.result == 'success' &&
       (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
-      (needs.changes.result != 'success' || needs.changes.outputs.native_required != 'false') }}
+      (needs.changes.result != 'success' ||
+      contains(github.event.pull_request.labels.*.name, 'full-ci') ||
+      contains(github.event.pull_request.labels.*.name, 'return-probe') ||
+      github.head_ref == 'b9/own-parakeet-v3-pilot' ||
+      needs.changes.outputs.native_required != 'false') }}
     uses: ./.github/workflows/native-ci.yml
+    with:
+      run_macos_checks: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.changes.result != 'success' || needs.changes.outputs.macos_checks_required == 'true' }}
+      run_macos_bundle: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.changes.result != 'success' || needs.changes.outputs.macos_bundle_required == 'true' }}
+      run_windows_checks: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || github.head_ref == 'b9/own-parakeet-v3-pilot' || needs.changes.result != 'success' || needs.changes.outputs.windows_checks_required == 'true' }}
+      run_windows_bundle: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'return-probe') || github.head_ref == 'b9/own-parakeet-v3-pilot' || needs.changes.result != 'success' || needs.changes.outputs.windows_bundle_required == 'true' }}
+      run_windows_haswell_sde: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || github.head_ref == 'b9/own-parakeet-v3-pilot' || needs.changes.result != 'success' || needs.changes.outputs.windows_haswell_sde_required == 'true' }}
+      run_rust_speech_cpu_only: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.changes.result == 'success' && needs.changes.outputs.rust_speech_cpu_only == 'true' }}
 
   # ===========================================
   # Runner capacity: name a job GitHub never started, and re-run it once
@@ -157,9 +194,12 @@ jobs:
     if: >-
       ${{ always() &&
       needs.workflow.result == 'success' &&
-      needs.frontend.result == 'success' &&
       (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
-      (needs.changes.result != 'success' || needs.changes.outputs.native_required != 'false') }}
+      (needs.changes.result != 'success' ||
+      contains(github.event.pull_request.labels.*.name, 'full-ci') ||
+      contains(github.event.pull_request.labels.*.name, 'return-probe') ||
+      github.head_ref == 'b9/own-parakeet-v3-pilot' ||
+      needs.changes.outputs.native_required != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -251,6 +291,7 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
           prefix-key: v0-rust-whisper-eager-v1
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || github.ref == 'refs/heads/b9/batch' }}
           env-vars: GGML CMAKE
           workspaces: src-tauri
 

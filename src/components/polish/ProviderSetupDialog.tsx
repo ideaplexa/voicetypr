@@ -8,6 +8,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { isMacOS } from "@/lib/platform";
 import type { AISettings } from "@/types/ai";
 import type { AIProviderConfig, AIProviderModel, AgentCliProbe } from "@/types/providers";
 import { Search } from "lucide-react";
@@ -111,7 +112,7 @@ export function ProviderSetupDialog(props: ProviderSetupDialogProps) {
         <DialogHeader>
           <DialogTitle>Choose provider &amp; model</DialogTitle>
           <DialogDescription id="provider-setup-description">
-            Use your own cloud API key or an agent already installed on this Mac.
+            {`Use your own cloud API key or an agent already installed on this ${isMacOS ? "Mac" : "PC"}.`}
           </DialogDescription>
         </DialogHeader>
 
