@@ -1,13 +1,15 @@
 use super::*;
 use crate::command_mode::{
-    selection::policy::{classify, Content, MAX},
+    selection::policy::{
+        classify, is_embedded_terminal_label, is_embedded_terminal_structural, Content, MAX,
+    },
     Reason,
 };
 use std::time::Instant;
 use windows::Win32::UI::Accessibility::{
     IUIAutomationTextPattern, IUIAutomationTextRange, IUIAutomationValuePattern,
     TextPatternRangeEndpoint_End as END, TextPatternRangeEndpoint_Start as START,
-    UIA_TextPatternId, UIA_ValuePatternId,
+    UIA_TextPatternId, UIA_ValuePatternId, UIA_WindowControlTypeId,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 
@@ -68,6 +70,52 @@ fn allowed(pid: u32) -> bool {
                 | "ms-teams.exe"
         )
     )
+}
+
+unsafe fn reject_embedded_terminal(
+    focused: &IUIAutomationElement,
+    deadline: Instant,
+) -> Result<(), Reason> {
+    let walker = automation()
+        .ok_or(Reason::Unknown)?
+        .ControlViewWalker()
+        .map_err(|_| Reason::Unknown)?;
+    let mut node = focused.clone();
+    for depth in 0..=12 {
+        if Instant::now() >= deadline {
+            return Err(Reason::Timeout);
+        }
+        if depth > 0
+            && node
+                .CurrentControlType()
+                .is_ok_and(|ct| ct == UIA_WindowControlTypeId)
+        {
+            break;
+        }
+        for attr in [
+            node.CurrentAutomationId(),
+            node.CurrentClassName(),
+            node.CurrentLocalizedControlType(),
+        ] {
+            if let Ok(bstr) = attr {
+                if is_embedded_terminal_structural(&bstr.to_string()) {
+                    return Err(Reason::SecureOrUnsupported);
+                }
+            }
+        }
+        if depth <= 1 {
+            if let Ok(name) = node.CurrentName() {
+                if is_embedded_terminal_label(&name.to_string()) {
+                    return Err(Reason::SecureOrUnsupported);
+                }
+            }
+        }
+        match walker.GetParentElement(&node) {
+            Ok(parent) => node = parent,
+            Err(_) => break,
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn read(
@@ -137,6 +185,7 @@ pub(crate) fn read(
         {
             return Err(Reason::SecureOrUnsupported);
         }
+        reject_embedded_terminal(&element.element, deadline)?;
         let text = if collapsed {
             String::new()
         } else {

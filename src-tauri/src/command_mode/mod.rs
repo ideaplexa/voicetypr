@@ -76,13 +76,23 @@ pub(crate) async fn prepare<R: Runtime>(
     if permit.secure() || keytrigger::backend::secure_input_enabled() || !permit.is_current(app) {
         return Err(Reason::SecureOrUnsupported);
     }
-    let runtime = provider(app).await?;
+    // Pin the target field and selection immediately at hotkey admission before
+    // any asynchronous provider preparation (e.g. agent CLI probes).
     let selection = selection::Selection::capture(permit).await?;
-    Ok(Arc::new(Command {
+    let runtime = provider(app).await?;
+    let command = Arc::new(Command {
         selection,
         runtime,
         cancel: Default::default(),
-    }))
+    });
+    // Reject if focus, selection, keystrokes, or Secure Input changed while
+    // preparing the provider.
+    let verify_app = app.clone();
+    let verify_cmd = command.clone();
+    tokio::task::spawn_blocking(move || verify_cmd.selection.check(&verify_app))
+        .await
+        .map_err(|_| Reason::Unknown)??;
+    Ok(command)
 }
 pub(crate) fn discard(record: &mut queue::Record) {
     if let Some(command) = record.command.take() {

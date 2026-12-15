@@ -59,7 +59,7 @@ enum CliCommand {
     Vad(crate::audio::vad_cli::VadArgs),
     /// Inspect nearby text without insertion; output is metadata-only by default.
     Context(crate::context_capture::cli::ContextArgs),
-    /// Execute a writing instruction with your configured AI provider.
+    /// Execute a writing instruction read from stdin (plain text or JSON) with your configured AI provider.
     Command(crate::command_mode::Args),
     /// Polish stdin or --text using the desktop Polish pipeline.
     Polish(crate::ai::polish_cli::PolishArgs),

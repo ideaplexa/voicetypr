@@ -10,8 +10,10 @@ fn command_help_and_parse_errors_are_handled_before_desktop_startup() {
     let help = run(&["command", "--help"]);
     assert!(help.status.success());
     let usage = String::from_utf8(help.stdout).unwrap();
-    for flag in ["--instruction", "--selection-file", "--json"] {
-        assert!(usage.contains(flag));
+    assert!(usage.contains("--json"));
+    assert!(usage.contains("stdin"));
+    for forbidden in ["--instruction", "--selection-file"] {
+        assert!(!usage.contains(forbidden));
     }
     let invalid = run(&["command", "--json", "--selection-file", "path-canary"]);
     assert_eq!(invalid.status.code(), Some(2));

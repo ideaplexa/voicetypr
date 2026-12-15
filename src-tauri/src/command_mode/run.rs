@@ -1,13 +1,15 @@
 use super::*;
 use crate::{recording::take::TakeId, AppState, RecordingState};
+use std::io::Read;
 use tauri::Manager;
 
+/// Run Command Mode from stdin so private instructions and selections never
+/// appear in process arguments (`argv`) or shell history.
+///
+/// Stdin accepts either a JSON object `{"instruction": "...", "selection": "..."}`
+/// (with `selection` optional) or plain-text instruction text (generate mode).
 #[derive(clap::Args)]
 pub(crate) struct Args {
-    #[arg(long)]
-    instruction: String,
-    #[arg(long)]
-    selection_file: Option<std::path::PathBuf>,
     #[arg(long)]
     pub(crate) json: bool,
 }
@@ -16,19 +18,46 @@ impl std::fmt::Debug for Args {
         f.write_str("Command { redacted }")
     }
 }
+
+#[derive(serde::Deserialize)]
+struct StdinPayload {
+    instruction: String,
+    #[serde(default)]
+    selection: Option<String>,
+}
+
+fn parse_stdin_input(raw: &str) -> Result<(String, Option<String>), &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Provide an instruction via stdin (plain text or JSON)");
+    }
+    if trimmed.starts_with('{') {
+        let payload: StdinPayload =
+            serde_json::from_str(trimmed).map_err(|_| "Invalid JSON command input on stdin")?;
+        let instruction = payload.instruction.trim().to_string();
+        if instruction.is_empty() {
+            return Err("Command instruction cannot be empty");
+        }
+        return Ok((instruction, payload.selection));
+    }
+    Ok((trimmed.to_string(), None))
+}
+
 pub(crate) async fn cli(app: &AppHandle, args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let runtime = provider(app)
         .await
         .map_err(|_| "Configure your own AI provider first")?;
-    let selection = args
-        .selection_file
-        .map(|path| std::fs::read_to_string(path).map_err(|_| "Cannot read selection file"))
-        .transpose()?;
+    let mut raw = String::new();
+    std::io::stdin()
+        .take(64 * 1024)
+        .read_to_string(&mut raw)
+        .map_err(|_| "Cannot read command input from stdin")?;
+    let (instruction, selection) = parse_stdin_input(&raw)?;
     let output = runtime
         .executor
         .command(
             &runtime,
-            &args.instruction,
+            &instruction,
             selection.as_deref(),
             Default::default(),
         )
@@ -123,4 +152,45 @@ async fn execute(
     })
     .await
     .map_err(|_| Reason::Failed)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn cli_args_never_accept_private_instruction_or_path_in_argv() {
+        #[derive(clap::Parser)]
+        struct Wrapper {
+            #[command(flatten)]
+            args: Args,
+        }
+        let cmd = Wrapper::command();
+        let long_names: Vec<_> = cmd
+            .get_arguments()
+            .filter_map(|arg| arg.get_long())
+            .collect();
+        assert!(!long_names.contains(&"instruction"));
+        assert!(!long_names.contains(&"selection-file"));
+    }
+
+    #[test]
+    fn stdin_parser_accepts_json_and_plain_text_and_rejects_empty() {
+        assert_eq!(
+            parse_stdin_input(r#"{"instruction":"rewrite politely","selection":"nope"}"#).unwrap(),
+            ("rewrite politely".to_string(), Some("nope".to_string()))
+        );
+        assert_eq!(
+            parse_stdin_input(r#"{"instruction":"draft a thank you"}"#).unwrap(),
+            ("draft a thank you".to_string(), None)
+        );
+        assert_eq!(
+            parse_stdin_input("  summarize this  ").unwrap(),
+            ("summarize this".to_string(), None)
+        );
+        assert!(parse_stdin_input("   ").is_err());
+        assert!(parse_stdin_input(r#"{"instruction":"  "}"#).is_err());
+        assert!(parse_stdin_input("{not json").is_err());
+    }
 }

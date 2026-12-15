@@ -26,6 +26,29 @@ impl Content {
     }
 }
 
+pub(crate) fn is_embedded_terminal_structural(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    ["xterm", "terminal", "vterm", "konsole", "iterm"]
+        .iter()
+        .any(|needle| lower.contains(needle))
+}
+
+pub(crate) fn is_embedded_terminal_label(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    lower == "terminal"
+        || lower.starts_with("terminal ")
+        || lower.contains("xterm")
+        || lower.contains("terminal input")
+        || lower.contains("integrated terminal")
+        || lower.contains("shell input")
+}
+
 // A missing range or a failed read must never become an empty caret.
 pub(crate) fn classify(
     secure: bool,
@@ -113,5 +136,56 @@ mod tests {
             let _ = guard(args.0, args.1, args.2, args.3).map(|_| writes += 1);
         }
         assert_eq!(writes, 0);
+    }
+
+    #[test]
+    fn embedded_terminal_classifiers_reject_xterm_and_allow_regular_editors() {
+        for structural in [
+            "xterm-helper-textarea",
+            "xterm-screen",
+            "workbench.panel.terminal",
+            "terminal-wrapper",
+            "AXTerminal",
+        ] {
+            assert!(
+                is_embedded_terminal_structural(structural),
+                "expected structural terminal match: {structural}"
+            );
+        }
+        for safe_structural in [
+            "inputarea monaco-mouse-cursor-text",
+            "AXTextArea",
+            "editor-container",
+            "RichEditD2DPT",
+        ] {
+            assert!(
+                !is_embedded_terminal_structural(safe_structural),
+                "unexpected structural terminal match: {safe_structural}"
+            );
+        }
+        for label in [
+            "Terminal",
+            "Terminal 1, zsh",
+            "Terminal 2, PowerShell",
+            "Terminal input",
+            "Integrated Terminal",
+            "xterm input",
+        ] {
+            assert!(
+                is_embedded_terminal_label(label),
+                "expected label terminal match: {label}"
+            );
+        }
+        for safe_label in [
+            "Editor content;Press Alt+F1 for Accessibility Options.",
+            "terminal.md, editor",
+            "Notes",
+            "Compose message",
+        ] {
+            assert!(
+                !is_embedded_terminal_label(safe_label),
+                "unexpected label terminal match: {safe_label}"
+            );
+        }
     }
 }

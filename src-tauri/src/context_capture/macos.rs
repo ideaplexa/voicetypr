@@ -338,7 +338,7 @@ fn snapshot(budget: &Budget<'_>) -> Result<Target, Status> {
     // answers kAXErrorCannotComplete for focus queries under a short messaging
     // timeout (observed with TextEdit), which would make every capture time out.
     // SAFETY: Create returns an owned AX application element for a live pid.
-    let app = Owned::new(budget.call(|| unsafe { AXUIElementCreateApplication(pid) })?)?;
+    let app = budget.call(|| Owned::new(unsafe { AXUIElementCreateApplication(pid) }))??;
     let window = budget.attribute(&app, c"AXFocusedWindow")?;
     let element = budget.attribute(&app, c"AXFocusedUIElement")?;
     if budget.pid(&element)? != pid {

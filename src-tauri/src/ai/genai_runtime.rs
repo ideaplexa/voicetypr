@@ -82,10 +82,15 @@ impl GenaiRuntime {
             .await
             .map_err(|error| map_genai_error(&error))?;
 
-        // A max-tokens stop means the response is partial; pasting it would
-        // silently inject a truncated rewrite at the cursor.
-        if matches!(response.stop_reason, Some(StopReason::MaxTokens(_))) {
-            return Err(MappedAiProviderError::new(AiProviderError::BadResponse));
+        // Reject truncated, filtered, tool-call, or refusal stops so partial or
+        // refused responses are never pasted into the user's document.
+        if let Some(reason) = &response.stop_reason {
+            if !matches!(
+                reason,
+                StopReason::Completed(_) | StopReason::StopSequence(_)
+            ) {
+                return Err(MappedAiProviderError::new(AiProviderError::BadResponse));
+            }
         }
         response
             .into_first_text()

@@ -18,7 +18,7 @@ impl std::fmt::Debug for Selection {
     }
 }
 impl Selection {
-    pub(super) fn safe(&self, app: &tauri::AppHandle) -> bool {
+    pub(super) fn safe<R: tauri::Runtime>(&self, app: &tauri::AppHandle<R>) -> bool {
         self.permit.is_current(app) && !keytrigger::backend::secure_input_enabled()
     }
     pub(super) async fn capture(
@@ -46,7 +46,7 @@ impl Selection {
             permit,
         })
     }
-    pub(super) fn check(&self, app: &tauri::AppHandle) -> Result<(), Reason> {
+    pub(super) fn check<R: tauri::Runtime>(&self, app: &tauri::AppHandle<R>) -> Result<(), Reason> {
         let secure = || keytrigger::backend::secure_input_enabled() || !self.permit.is_current(app);
         policy::guard(
             secure(),
