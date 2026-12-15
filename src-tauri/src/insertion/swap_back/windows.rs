@@ -1,6 +1,6 @@
 //! Compiled inside return_to_field::windows to share the captured MTA element.
 use super::*;
-use crate::insertion::swap_back::Snapshot;
+use crate::insertion::swap_back::{hash_utf16, Snapshot};
 use windows::Win32::UI::Accessibility::{
     IUIAutomationTextPattern, IUIAutomationValuePattern, TextPatternRangeEndpoint_End as END,
     TextPatternRangeEndpoint_Start as START, UIA_TextPatternId, UIA_ValuePatternId,
@@ -34,7 +34,8 @@ impl Element {
                 return None;
             }
             let doc = pattern.DocumentRange().ok()?;
-            let length = doc.GetText(65537).ok()?.len();
+            let doc_text = doc.GetText(65537).ok()?;
+            let length = doc_text.len();
             if length > 65536 {
                 return None;
             }
@@ -47,7 +48,16 @@ impl Element {
             {
                 return None;
             }
-            Some(Snapshot { caret, length })
+            let context_hash = if expected.is_none() {
+                Some(hash_utf16(&doc_text))
+            } else {
+                None
+            };
+            Some(Snapshot {
+                caret,
+                length,
+                context_hash,
+            })
         }
     }
 }

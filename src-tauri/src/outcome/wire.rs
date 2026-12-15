@@ -79,7 +79,12 @@ pub(super) fn finishing_press(outcome: Outcome, pill_off: impl FnOnce() -> bool)
 pub(super) fn action_failed_notification(failed: ActionFailed) -> (&'static str, &'static str) {
     match failed {
         ActionFailed::SwapBack(reason) => {
-            (reason.message(), "Check your last dictation in the editor.")
+            let body = if reason.offers_copy() {
+                "Copy without Polish is available in the Voicetypr menu."
+            } else {
+                "Check your last dictation in the editor."
+            };
+            (reason.message(), body)
         }
         ActionFailed::NothingInHistory => (
             "No transcription yet",

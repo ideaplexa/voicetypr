@@ -397,6 +397,7 @@ pub(super) async fn snapshot(
         languages,
         hold: text("recording_mode", "toggle") == "push_to_talk",
         has_history,
+        pre_polish_copy_generation: crate::insertion::swap_back::copy_fallback_generation(),
         updates: !crate::commands::distribution::is_store_install(),
     };
     Ok(snapshot)

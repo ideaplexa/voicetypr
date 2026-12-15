@@ -38,23 +38,53 @@ impl SwapSkipped {
             Self::UncertainWrite => "Check the field before pasting",
         }
     }
+
+    pub(crate) fn offers_copy(self) -> bool {
+        matches!(
+            self,
+            Self::Expired
+                | Self::TypedSince
+                | Self::FocusChanged
+                | Self::Terminal
+                | Self::CantVerify
+                | Self::SecureInput
+                | Self::NotWatching
+        )
+    }
 }
 
 const WINDOW: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(20);
 const LIMIT: Duration = Duration::from_millis(500);
 
+pub(super) fn hash_utf16(units: &[u16]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &u in units {
+        hash ^= u64::from(u);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Snapshot {
     pub caret: usize,
     pub length: usize,
+    /// Optional content fingerprint (whole document on Windows, bounded pre-caret
+    /// window on macOS) used to catch grouped undos that revert an equal-length
+    /// earlier edit. Never stores raw text.
+    pub context_hash: Option<u64>,
 }
 impl Snapshot {
     pub(super) fn plus(self, n: usize) -> Option<Self> {
         Some(Self {
             caret: self.caret.checked_add(n)?,
             length: self.length.checked_add(n)?,
+            context_hash: None,
         })
+    }
+    pub(super) fn same_position(self, other: Self) -> bool {
+        self.caret == other.caret && self.length == other.length
     }
 }
 
@@ -105,6 +135,10 @@ pub(crate) fn invalidate() -> u64 {
     state.receipt = None;
     state.copy = None;
     state.epoch
+}
+
+pub(crate) fn copy_fallback_generation() -> Option<u64> {
+    last().copy.as_ref().map(|c| c.generation)
 }
 
 #[tauri::command]
@@ -168,8 +202,10 @@ fn decide<F>(record: Option<&SwapRecord<F>>, g: Guards) -> SwapPlan {
 }
 
 fn confirm_receipt<F>(r: SwapRecord<F>, after: Option<Snapshot>) -> Option<SwapRecord<F>> {
-    (!r.is_terminal && r.pasted_utf16_len > 0 && r.before.plus(r.pasted_utf16_len)? == after?)
-        .then_some(r)
+    (!r.is_terminal
+        && r.pasted_utf16_len > 0
+        && r.before.plus(r.pasted_utf16_len)?.same_position(after?))
+    .then_some(r)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -181,8 +217,18 @@ enum UndoCheck {
 }
 fn check_undo(before: Snapshot, after: Snapshot, now: Option<Snapshot>) -> UndoCheck {
     match now {
-        Some(s) if s == before => UndoCheck::Restored,
-        Some(s) if s == after => UndoCheck::Untouched,
+        Some(s) if s.same_position(before) => {
+            if before
+                .context_hash
+                .zip(s.context_hash)
+                .is_some_and(|(a, b)| a != b)
+            {
+                UndoCheck::RemovedMore
+            } else {
+                UndoCheck::Restored
+            }
+        }
+        Some(s) if s.same_position(after) => UndoCheck::Untouched,
         Some(s) if s.length < before.length => UndoCheck::RemovedMore,
         _ => UndoCheck::Unmeasurable,
     }
@@ -306,12 +352,14 @@ impl Candidate {
                     return;
                 }
                 let after = record.field.measure(Some(&record.inserted_text));
-                if after.is_some() && after == record.before.plus(record.pasted_utf16_len) {
-                    let mut state = last();
-                    if state.epoch == epoch && record.posted_at.elapsed() <= LIMIT {
-                        state.receipt = confirm_receipt(record, after);
+                if let Some(expected) = record.before.plus(record.pasted_utf16_len) {
+                    if after.is_some_and(|s| s.same_position(expected)) {
+                        let mut state = last();
+                        if state.epoch == epoch && record.posted_at.elapsed() <= LIMIT {
+                            state.receipt = confirm_receipt(record, after);
+                        }
+                        return;
                     }
-                    return;
                 }
                 std::thread::sleep(POLL);
             }
@@ -358,7 +406,11 @@ impl SwapRecord {
         let after = self.before.plus(self.pasted_utf16_len).ok_or(CantVerify)?;
         let verified = || {
             current()?;
-            if self.field.measure(Some(&self.inserted_text)) != Some(after) {
+            if !self
+                .field
+                .measure(Some(&self.inserted_text))
+                .is_some_and(|s| s.same_position(after))
+            {
                 return Err(CantVerify);
             }
             current()
@@ -391,7 +443,7 @@ impl SwapRecord {
         }
         let restored = || {
             if current().is_ok()
-                && self.field.measure(None) == Some(self.before)
+                && check_undo(self.before, after, self.field.measure(None)) == UndoCheck::Restored
                 && current().is_ok()
             {
                 Ok(())
@@ -409,7 +461,11 @@ impl SwapRecord {
         let start = Instant::now();
         while start.elapsed() < LIMIT {
             current().map_err(|_| UncertainWrite)?;
-            if self.field.measure(Some(&self.replacement_text)) == Some(expected) {
+            if self
+                .field
+                .measure(Some(&self.replacement_text))
+                .is_some_and(|s| s.same_position(expected))
+            {
                 return Ok(());
             }
             std::thread::sleep(POLL);
@@ -479,6 +535,7 @@ pub(crate) async fn run(app: AppHandle) {
                 && result != Err(SecureInput)
         })
         .map_or(Scope::Session, Scope::take);
+    crate::menu::runtime::refresh(&app);
     outcome::present(
         &app,
         scope,
@@ -503,6 +560,7 @@ mod tests {
             before: Snapshot {
                 caret: 2,
                 length: 6,
+                context_hash: Some(0x1111),
             },
             pasted_utf16_len: text.encode_utf16().count(),
             inserted_text: text.into(),
@@ -582,6 +640,7 @@ mod tests {
             let after = Snapshot {
                 caret: 2 + units,
                 length: 6 + units,
+                context_hash: None,
             };
             assert!(confirm_receipt(record(text), Some(after)).is_some());
             for wrong in [
@@ -605,15 +664,25 @@ mod tests {
         let before = Snapshot {
             caret: 2,
             length: 6,
+            context_hash: Some(0xabcd),
         };
         let after = before.plus(4).unwrap();
         for (actual, expected) in [
             (Some(before), UndoCheck::Restored),
+            (
+                Some(Snapshot {
+                    caret: 2,
+                    length: 6,
+                    context_hash: Some(0xdead),
+                }),
+                UndoCheck::RemovedMore,
+            ),
             (Some(after), UndoCheck::Untouched),
             (
                 Some(Snapshot {
                     caret: 1,
                     length: 5,
+                    context_hash: Some(0xabcd),
                 }),
                 UndoCheck::RemovedMore,
             ),
@@ -621,6 +690,7 @@ mod tests {
                 Some(Snapshot {
                     caret: 3,
                     length: 6,
+                    context_hash: Some(0xabcd),
                 }),
                 UndoCheck::Unmeasurable,
             ),
