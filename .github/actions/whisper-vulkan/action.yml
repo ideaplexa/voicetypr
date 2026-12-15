@@ -1,0 +1,66 @@
+name: Native-CI Whisper Vulkan sidecar
+description: Restore or build the Windows sidecar and retain the MSVC inputs checked by CI.
+inputs:
+  require-runtime:
+    description: Install the pinned Vulkan loader even when the binary is cached.
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Hash effective GGML and CMake flags
+      id: baseline
+      shell: bash
+      run: |
+        digest=$(env | grep -E '^(GGML_|CMAKE_)' | LC_ALL=C sort | sha256sum)
+        echo "hash=${digest%% *}" >> "$GITHUB_OUTPUT"
+
+    # No fallback keys. Include both Rust path dependencies and the build recipe.
+    # Keep the binary, its checksum and the files consumed by check-whisper-release-flags.sh.
+    - name: Cache Whisper Vulkan sidecar and compiler settings
+      id: sidecar
+      uses: actions/cache@v5
+      with:
+        key: whisper-vulkan-${{ runner.os }}-${{ runner.arch }}-${{ env.VULKAN_RUNTIME_VERSION }}-${{ steps.baseline.outputs.hash }}-${{ hashFiles('sidecar/whisper-vulkan/**', 'src-tauri/crates/transcript-text/**', 'src-tauri/crates/vulkan-device-select/**', '.cargo/config.toml', 'src-tauri/cmake/**', 'rust-toolchain.toml', '.github/actions/ggml-cpu-baseline/action.yml', '.github/actions/whisper-vulkan/action.yml') }}
+        path: |
+          sidecar/whisper-vulkan/dist/whisper-vulkan-sidecar-x86_64-pc-windows-msvc.exe
+          sidecar/whisper-vulkan/dist/sidecar.sha256
+          D:/b/vulkan/release/build/whisper-rs-sys-*/out/build/CMakeCache.txt
+          D:/b/vulkan/release/build/whisper-rs-sys-*/out/build/ggml/src/ggml-cpu.vcxproj
+          D:/b/vulkan/release/build/whisper-rs-sys-*/out/build/src/whisper.vcxproj
+
+    # Haswell also needs the pinned loader when the binary is a cache hit.
+    - name: Install Vulkan SDK
+      if: steps.sidecar.outputs.cache-hit != 'true' || inputs.require-runtime == 'true'
+      uses: jakoch/install-vulkan-sdk-action@d17de7e2f5e50efb5d2123efed18497d3c58c533  # v1.7.0
+      with:
+        vulkan_version: ${{ env.VULKAN_RUNTIME_VERSION }}
+        install_runtime: true
+        cache: true
+
+    - name: Build Whisper Vulkan sidecar
+      if: steps.sidecar.outputs.cache-hit != 'true'
+      shell: pwsh
+      env:
+        CARGO_TARGET_DIR: D:\b\vulkan
+        RUSTFLAGS: -C target-feature=+crt-static
+      run: |
+        cargo build --manifest-path sidecar/whisper-vulkan/Cargo.toml --release --locked
+        if ($LASTEXITCODE -ne 0) { throw "Whisper Vulkan sidecar build failed: $LASTEXITCODE" }
+        New-Item -ItemType Directory -Force -Path sidecar/whisper-vulkan/dist | Out-Null
+        $built = "$env:CARGO_TARGET_DIR/release/whisper-vulkan-sidecar.exe"
+        Copy-Item -LiteralPath $built -Destination sidecar/whisper-vulkan/dist/whisper-vulkan-sidecar-x86_64-pc-windows-msvc.exe
+        (Get-FileHash -LiteralPath $built -Algorithm SHA256).Hash.ToLowerInvariant() |
+          Set-Content -LiteralPath sidecar/whisper-vulkan/dist/sidecar.sha256 -Encoding ascii -NoNewline
+
+    - name: Verify sidecar and compiler settings on hits and misses
+      shell: bash
+      run: |
+        set -euo pipefail
+        binary=sidecar/whisper-vulkan/dist/whisper-vulkan-sidecar-x86_64-pc-windows-msvc.exe
+        test -s "$binary"
+        actual=$(sha256sum "$binary")
+        if [[ ${actual%% *} != "$(cat sidecar/whisper-vulkan/dist/sidecar.sha256)" ]]; then
+          echo '::error::Vulkan sidecar checksum mismatch'
+          exit 1
+        fi
+        bash scripts/check-whisper-release-flags.sh D:/b/vulkan/release/build
