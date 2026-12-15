@@ -7,6 +7,31 @@ name: Native CI
 
 on:
   workflow_call:
+    inputs:
+      run_macos_checks:
+        type: boolean
+        required: false
+        default: true
+      run_macos_bundle:
+        type: boolean
+        required: false
+        default: true
+      run_windows_checks:
+        type: boolean
+        required: false
+        default: true
+      run_windows_bundle:
+        type: boolean
+        required: false
+        default: true
+      run_windows_haswell_sde:
+        type: boolean
+        required: false
+        default: true
+      run_rust_speech_cpu_only:
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -17,6 +42,7 @@ env:
 jobs:
   # Both macOS lanes need Swift Parakeet via build.rs, only the bundle needs Local Polish.
   macos-checks:
+    if: ${{ inputs.run_macos_checks }}
     runs-on: macos-26
     timeout-minutes: 150
     steps:
@@ -111,6 +137,7 @@ jobs:
         run: cd src-tauri && cargo clippy --workspace --all-targets -- -D warnings
 
   macos-bundle:
+    if: ${{ inputs.run_macos_bundle }}
     runs-on: macos-26
     timeout-minutes: 150
     steps:
@@ -163,16 +190,22 @@ jobs:
           path: src-tauri/target/release/voicetypr
           retention-days: 30
 
-  # Keep the release gate names. Default success() skips the gate on any failed,
-  # skipped or unacquired child, so runner-capacity sees only the actual failures.
+  # Keep the release gate names. The input-aware condition skips the gate on any
+  # failed or unacquired enabled child, so runner-capacity sees only the actual failures.
   build-macos:
     needs: [macos-checks, macos-bundle]
+    if: >-
+      ${{ !cancelled() &&
+      (inputs.run_macos_checks || inputs.run_macos_bundle) &&
+      (!inputs.run_macos_checks || needs.macos-checks.result == 'success') &&
+      (!inputs.run_macos_bundle || needs.macos-bundle.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - run: echo "macOS checks and bundle passed."
 
   windows-checks:
+    if: ${{ inputs.run_windows_checks }}
     runs-on: windows-2022
     timeout-minutes: 150
     outputs:
@@ -257,6 +290,7 @@ jobs:
           "receipt=$receipt" >> $env:GITHUB_OUTPUT
 
   windows-bundle:
+    if: ${{ inputs.run_windows_bundle }}
     runs-on: windows-2022
     timeout-minutes: 150
     env: &windows-env
@@ -416,6 +450,7 @@ jobs:
 
   # This smoke also compiles the app's test harness for the engine transcription.
   windows-haswell-sde:
+    if: ${{ inputs.run_windows_haswell_sde }}
     runs-on: windows-2022
     timeout-minutes: 150
     env: *windows-env
@@ -442,6 +477,12 @@ jobs:
 
   build-windows:
     needs: [windows-checks, windows-bundle, windows-haswell-sde]
+    if: >-
+      ${{ !cancelled() &&
+      (inputs.run_windows_checks || inputs.run_windows_bundle || inputs.run_windows_haswell_sde) &&
+      (!inputs.run_windows_checks || needs.windows-checks.result == 'success') &&
+      (!inputs.run_windows_bundle || needs.windows-bundle.result == 'success') &&
+      (!inputs.run_windows_haswell_sde || needs.windows-haswell-sde.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -463,6 +504,31 @@ jobs:
           name: own-parakeet-cold-rss
           path: ${{ runner.temp }}/own-parakeet-cold-rss.json
           if-no-files-found: error
+
+  rust-speech-cpu-checks:
+    if: ${{ inputs.run_rust_speech_cpu_only }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@67b7c9de7d66c881487796e401478f3cb00704b0  # 1.91.1
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
+        with:
+          workspaces: tools/rust-speech-cpu
+
+      - name: Rust tests
+        run: cargo test --manifest-path tools/rust-speech-cpu/Cargo.toml --locked
+
+      - name: Clippy
+        run: cargo clippy --manifest-path tools/rust-speech-cpu/Cargo.toml --all-targets -- -D warnings
 
   # ===========================================
   # Older-take return rows on a Windows desktop session (#327 P1 to P4)

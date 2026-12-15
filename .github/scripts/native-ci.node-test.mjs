@@ -4,33 +4,192 @@ import { test } from 'node:test';
 
 const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const native = read('../workflows/native-ci.yml');
+const ci = read('../workflows/ci.yml');
 const release = read('../workflows/release.yml');
 
-function job(name) {
-  const block = native.split(/(?=^  [\w-]+:)/m).find((part) => part.startsWith(`  ${name}:\n`));
-  assert.ok(block, `Missing native job ${name}`);
+function job(name, workflow = native) {
+  const block = workflow.split(/(?=^  [\w-]+:)/m).find((part) => part.startsWith(`  ${name}:\n`));
+  assert.ok(block, `Missing job ${name}`);
   return block;
 }
 
-test('release gates depend on every independent native lane and propagate its result', () => {
+const RELEASE_LANES = [
+  ['run_macos_checks', 'macos-checks'],
+  ['run_macos_bundle', 'macos-bundle'],
+  ['run_windows_checks', 'windows-checks'],
+  ['run_windows_bundle', 'windows-bundle'],
+  ['run_windows_haswell_sde', 'windows-haswell-sde'],
+];
+
+test('reusable native workflow exposes boolean lane inputs with safe defaults', () => {
+  const inputs = native.split('permissions:')[0];
+  for (const [input] of RELEASE_LANES) {
+    assert.match(
+      inputs,
+      new RegExp(`      ${input}:\\n        type: boolean\\n        required: false\\n        default: true\\n`),
+      input,
+    );
+  }
+  assert.match(
+    inputs,
+    /      run_rust_speech_cpu_only:\n        type: boolean\n        required: false\n        default: false\n/,
+  );
+});
+
+test('release gates depend on enabled lanes and propagate only their success', () => {
   for (const [platform, runner, lanes] of [
-    ['macos', 'macos-26', ['macos-checks', 'macos-bundle']],
-    ['windows', 'windows-2022', ['windows-checks', 'windows-bundle', 'windows-haswell-sde']],
+    [
+      'macos',
+      'macos-26',
+      [
+        ['macos-checks', 'run_macos_checks'],
+        ['macos-bundle', 'run_macos_bundle'],
+      ],
+    ],
+    [
+      'windows',
+      'windows-2022',
+      [
+        ['windows-checks', 'run_windows_checks'],
+        ['windows-bundle', 'run_windows_bundle'],
+        ['windows-haswell-sde', 'run_windows_haswell_sde'],
+      ],
+    ],
   ]) {
     const gate = job(`build-${platform}`);
     assert.ok(release.includes(`"native / build-${platform}"`));
-    assert.ok(gate.includes(`needs: [${lanes.join(', ')}]`));
+    assert.ok(gate.includes(`needs: [${lanes.map(([lane]) => lane).join(', ')}]`));
     assert.match(gate, /runs-on: ubuntu-latest/);
-    assert.doesNotMatch(gate, /^    (name|if):|continue-on-error:/m);
-    for (const lane of lanes) {
+    assert.doesNotMatch(gate, /^    name:|continue-on-error:/m);
+
+    const enabledExpression = lanes.map(([, input]) => `inputs.${input}`).join(' || ');
+    assert.ok(gate.includes(`(${enabledExpression})`), `${platform} enabled-lane expression`);
+    for (const [lane, input] of lanes) {
+      assert.ok(
+        gate.includes(`(!inputs.${input} || needs.${lane}.result == 'success')`),
+        `${platform} propagates ${lane}`,
+      );
+
       const child = job(lane);
+      assert.ok(child.includes(`if: \${{ inputs.${input} }}`));
       assert.ok(child.includes(`runs-on: ${runner}`));
-      assert.doesNotMatch(child, /^    (needs|if|name):|continue-on-error:/m);
+      assert.doesNotMatch(child, /^    (needs|name):|continue-on-error:/m);
     }
   }
+
+  assert.ok(
+    job('build-macos').includes(
+      'if: >-\n' +
+        '      ${{ !cancelled() &&\n' +
+        '      (inputs.run_macos_checks || inputs.run_macos_bundle) &&\n' +
+        "      (!inputs.run_macos_checks || needs.macos-checks.result == 'success') &&\n" +
+        "      (!inputs.run_macos_bundle || needs.macos-bundle.result == 'success') }}",
+    ),
+  );
+  assert.ok(
+    job('build-windows').includes(
+      'if: >-\n' +
+        '      ${{ !cancelled() &&\n' +
+        '      (inputs.run_windows_checks || inputs.run_windows_bundle || inputs.run_windows_haswell_sde) &&\n' +
+        "      (!inputs.run_windows_checks || needs.windows-checks.result == 'success') &&\n" +
+        "      (!inputs.run_windows_bundle || needs.windows-bundle.result == 'success') &&\n" +
+        "      (!inputs.run_windows_haswell_sde || needs.windows-haswell-sde.result == 'success') }}",
+    ),
+  );
+
   assert.match(job('return-probe-rows'), /needs: build-windows[\s\S]*name: ci-windows-x64-preview/);
   assert.match(job('windows-bundle'), /name: ci-windows-x64-preview[\s\S]*name: ci-windows-x64-nsis/);
   assert.match(job('macos-bundle'), /name: ci-macos-aarch64-preview/);
+});
+
+test('rust-speech-cpu fast lane is isolated and fully checked on Ubuntu', () => {
+  const lane = job('rust-speech-cpu-checks');
+  assert.ok(lane.includes('if: ${{ inputs.run_rust_speech_cpu_only }}'));
+  assert.ok(lane.includes('runs-on: ubuntu-latest'));
+  assert.ok(lane.includes('timeout-minutes: 15'));
+  assert.ok(lane.includes('components: clippy'));
+  assert.ok(lane.includes('workspaces: tools/rust-speech-cpu'));
+  assert.ok(lane.includes('cargo test --manifest-path tools/rust-speech-cpu/Cargo.toml --locked'));
+  assert.ok(
+    lane.includes('cargo clippy --manifest-path tools/rust-speech-cpu/Cargo.toml --all-targets -- -D warnings'),
+  );
+  assert.doesNotMatch(lane, /^    needs:|continue-on-error:/m);
+});
+
+test('ci.yml passes booleans that force the full native suite outside scoped PRs', () => {
+  const caller = job('native', ci);
+  assert.ok(caller.includes('uses: ./.github/workflows/native-ci.yml'));
+
+  const fullSuite = "github.event_name != 'pull_request'";
+  const fullCiLabel = "contains(github.event.pull_request.labels.*.name, 'full-ci')";
+  for (const [input, output, comparison] of [
+    ['run_macos_checks', 'macos_checks_required', "!= 'false'"],
+    ['run_macos_bundle', 'macos_bundle_required', "== 'true'"],
+    ['run_windows_checks', 'windows_checks_required', "!= 'false'"],
+    ['run_windows_bundle', 'windows_bundle_required', "== 'true'"],
+    ['run_windows_haswell_sde', 'windows_haswell_sde_required', "== 'true'"],
+  ]) {
+    const line = caller.split('\n').find((candidate) => candidate.trim().startsWith(`${input}:`));
+    assert.ok(line, `missing ${input}`);
+    assert.ok(line.includes(`${input}: \${{ `), `${input} is an unquoted boolean expression`);
+    assert.ok(line.includes(fullSuite), `${input} runs on push and workflow_dispatch`);
+    assert.ok(line.includes(fullCiLabel), `${input} runs for full-ci PRs`);
+    assert.ok(line.includes(`needs.changes.outputs.${output} ${comparison}`), `${input} uses ${output}`);
+  }
+
+  const windowsBundle = caller.split('\n').find((line) => line.trim().startsWith('run_windows_bundle:'));
+  assert.ok(windowsBundle.includes("contains(github.event.pull_request.labels.*.name, 'return-probe')"));
+  assert.ok(windowsBundle.includes("github.head_ref == 'b9/own-parakeet-v3-pilot'"));
+
+  const rustOnly = caller.split('\n').find((line) => line.trim().startsWith('run_rust_speech_cpu_only:'));
+  assert.ok(rustOnly.includes("github.event_name == 'pull_request'"));
+  assert.ok(rustOnly.includes('!contains(github.event.pull_request.labels.*.name, \'full-ci\')'));
+  assert.ok(rustOnly.includes("needs.changes.outputs.rust_speech_cpu_only == 'true'"));
+
+  assert.ok(caller.includes(fullCiLabel));
+  assert.ok(caller.includes("needs.changes.outputs.native_required != 'false'"));
+
+  const runnerCapacity = job('runner-capacity', ci);
+  assert.ok(runnerCapacity.includes(fullCiLabel));
+  assert.ok(runnerCapacity.includes("needs.changes.outputs.native_required != 'false'"));
+});
+
+test('ci.yml exposes conservative classifier outputs and keeps frontend full-suite escapes', () => {
+  const changes = job('changes', ci);
+  for (const output of [
+    'application_required',
+    'frontend_required',
+    'native_required',
+    'rust_speech_cpu_only',
+    'macos_checks_required',
+    'windows_checks_required',
+    'macos_bundle_required',
+    'windows_bundle_required',
+    'windows_haswell_sde_required',
+  ]) {
+    assert.ok(
+      changes.includes(`${output}: \${{ steps.classify.outputs.${output} }}`),
+      `missing exposed output ${output}`,
+    );
+  }
+  for (const fallbackLine of [
+    'application_required=true',
+    'frontend_required=true',
+    'native_required=true',
+    'rust_speech_cpu_only=false',
+    'macos_checks_required=true',
+    'windows_checks_required=true',
+    'macos_bundle_required=true',
+    'windows_bundle_required=true',
+    'windows_haswell_sde_required=true',
+  ]) {
+    assert.ok(changes.includes(`echo "${fallbackLine}"`), fallbackLine);
+  }
+
+  const frontend = job('frontend', ci);
+  assert.ok(frontend.includes("github.event_name != 'pull_request' && needs.changes.outputs.application_required != 'false'"));
+  assert.ok(frontend.includes("contains(github.event.pull_request.labels.*.name, 'full-ci')"));
+  assert.ok(frontend.includes("needs.changes.outputs.frontend_required != 'false'"));
 });
 
 test('both Vulkan consumers use the checked binary and retain compiler evidence on a cache hit', () => {
