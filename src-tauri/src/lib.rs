@@ -17,6 +17,7 @@ mod ai;
 mod audio;
 pub mod cli;
 mod cloud_stt;
+mod command_mode;
 mod commands;
 mod context_capture;
 mod dictate_cli;

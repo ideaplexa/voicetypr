@@ -65,12 +65,14 @@ impl AnthropicCurrentRuntime {
         } else {
             json!({"type": "adaptive"})
         };
-        let max_tokens = output_token_cap_for_input(
-            request.input_text.len(),
-            thinking_token_allowance(effort.as_deref()),
-            super::catalog::find_model("anthropic", &request.model_id)
-                .and_then(|model| model.output),
-        );
+        let max_tokens = request.max_output_tokens.unwrap_or_else(|| {
+            output_token_cap_for_input(
+                request.input_text.len(),
+                thinking_token_allowance(effort.as_deref()),
+                super::catalog::find_model("anthropic", &request.model_id)
+                    .and_then(|model| model.output),
+            )
+        });
         let mut payload = json!({
             "model": request.model_id,
             "system": request.prompt,

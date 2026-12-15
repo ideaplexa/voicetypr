@@ -110,6 +110,8 @@ pub(crate) struct Destination {
 /// One take's own state. Nothing here is shared with another take.
 #[derive(Default)]
 pub(crate) struct Record {
+    // Record is memory-only and never serialized. Row is the explicit IPC projection.
+    pub(crate) command: Option<Arc<crate::command_mode::Command>>,
     pub(crate) origin: super::origin::Origin,
     owner: u64,
     phase: Phase,
@@ -218,6 +220,7 @@ impl Queue {
     fn settle(&mut self, generation: u64, newest: bool) -> Option<Record> {
         if newest {
             let record = self.takes.get_mut(&generation)?;
+            crate::command_mode::discard(record);
             record.phase = Phase::Settled;
             record.task = None;
             record.audio = None;
@@ -341,6 +344,7 @@ impl Queue {
             .takes
             .get_mut(&generation)
             .filter(|r| r.owner == owner && r.alive() && !r.committed)?;
+        crate::command_mode::discard(record);
         record.cancelled = true;
         Some(Cancelled {
             token: record.cancellation.clone(),
@@ -492,6 +496,19 @@ pub(crate) fn cancel_retry_dispatch(generation: u64) {
     });
 }
 
+pub(crate) fn is_command(generation: u64) -> bool {
+    with_record(generation, |r| {
+        r.start_source == Some(super::start_source::StartSource::CommandHotkey)
+    })
+    .unwrap_or(false)
+}
+pub(crate) fn command_busy(state: &AppState) -> bool {
+    queue().takes.values().any(|r| {
+        r.owner == state.take_owner
+            && r.alive()
+            && r.start_source == Some(super::start_source::StartSource::CommandHotkey)
+    })
+}
 pub(crate) fn desktop_dictation(generation: u64) -> bool {
     with_record(generation, |record| record.start_source)
         .flatten()
@@ -746,6 +763,9 @@ async fn index_audio<R: RecordingRuntime>(
     audio: PathBuf,
     phase: Phase,
 ) {
+    if is_command(generation) {
+        return;
+    }
     let on_disk = app.store("settings").ok().is_some_and(|store| {
         let setting =
             |key: &str, default: bool| store.get(key).and_then(|v| v.as_bool()).unwrap_or(default);
@@ -1410,7 +1430,6 @@ pub(crate) fn idle_for_update(state: &AppState) -> bool {
 }
 
 /// True while takes this app owns are still finishing.
-#[cfg(test)]
 pub(crate) fn has_unfinished(state: &AppState) -> bool {
     queue().unfinished(state.take_owner) > 0
 }

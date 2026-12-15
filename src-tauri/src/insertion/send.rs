@@ -63,6 +63,9 @@ static SEND_TAKES: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 /// Mark a take the "dictate and send" shortcut started or stopped.
 pub(crate) fn mark_send_take(generation: u64) {
+    if crate::recording::queue::is_command(generation) {
+        return;
+    }
     let mut takes = SEND_TAKES.lock().unwrap_or_else(|e| e.into_inner());
     takes.retain(|take| *take != generation);
     takes.push(generation);

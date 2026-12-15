@@ -26,6 +26,9 @@ impl DeferredStart {
     }
 
     /// A start now waits for the mic. At most one waits; a newer one replaces it.
+    pub(crate) fn waiting(&self) -> bool {
+        self.slot().is_some()
+    }
     pub(crate) fn defer(&self) -> u64 {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);

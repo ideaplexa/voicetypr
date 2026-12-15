@@ -662,7 +662,10 @@ mod tests {
 }
 
 pub const COMPLETION_SCHEMA: Schema = &[
-    ("start_source", &["hotkey", "pointer", "tray", "cli"]),
+    (
+        "start_source",
+        &["hotkey", "command_hotkey", "pointer", "tray", "cli"],
+    ),
     ("mode", &["hold", "toggle"]),
     ("start_card_shown", &[]),
     ("island_start_details", &["always", "changed", "never"]),

@@ -364,6 +364,8 @@ async fn run_validation_probe(
     reasoning_level: Option<String>,
 ) -> Result<(), AiProviderError> {
     let request = AiPolishRequest {
+        kind: Default::default(),
+        max_output_tokens: None,
         provider_id: provider.to_string(),
         model_id: model.to_string(),
         input_text: "ok".to_string(),

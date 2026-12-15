@@ -42,7 +42,7 @@ impl OpenAiCompatibleRuntime {
                 { "role": "user", "content": request.user_data() }
             ],
             "temperature": 0.2,
-            "max_tokens": output_token_cap_for_input(request.input_text.len(), 0, None),
+            "max_tokens": request.max_output_tokens.unwrap_or_else(|| output_token_cap_for_input(request.input_text.len(), 0, None)),
             "stream": false
         });
         if request.provider_id == "openrouter" {

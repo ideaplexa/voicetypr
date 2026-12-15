@@ -361,7 +361,7 @@ async fn insert_guarded(
                 insertable_text,
                 has_accessibility_permission,
                 Some(app),
-                keep_transcription_in_clipboard,
+                InsertIntent::Dictation(keep_transcription_in_clipboard),
                 generation,
                 (send_request, target, &mark_posted),
                 boundary,
@@ -803,10 +803,52 @@ pub(crate) fn paste_without_app(
         text,
         true,
         None,
-        false,
+        InsertIntent::Dictation(false),
         None,
         (SendRequest::Never, None, &|| {}),
         commit,
+    )
+}
+
+enum InsertIntent<'a> {
+    Dictation(bool),
+    ReplaceSelection(&'a dyn Fn() -> bool),
+}
+
+pub(crate) fn replace_selection(
+    app: &tauri::AppHandle,
+    generation: u64,
+    text: String,
+    check: &dyn Fn() -> bool,
+) -> bool {
+    let Ok(_slot) = INSERTION.try_lock() else {
+        return false;
+    };
+    let Ok(_lease) = app
+        .state::<crate::AppState>()
+        .update_handoff
+        .admit_clipboard()
+    else {
+        return false;
+    };
+    let commit = || {
+        if crate::recording::queue::commit_written(generation) {
+            Commit::Paste
+        } else {
+            Commit::Cancelled
+        }
+    };
+    matches!(
+        insert_via_clipboard(
+            text,
+            true,
+            Some(app.clone()),
+            InsertIntent::ReplaceSelection(check),
+            Some(generation),
+            (SendRequest::Never, None, &|| {}),
+            &commit
+        ),
+        Ok(Ok(PasteOutcome::Pasted))
     )
 }
 
@@ -814,7 +856,7 @@ fn insert_via_clipboard(
     text: String,
     has_accessibility_permission: bool,
     app_handle: Option<tauri::AppHandle>,
-    keep_transcription_in_clipboard: bool,
+    intent: InsertIntent<'_>,
     dictation_generation: Option<u64>,
     (send_request, retry, mark_posted): (SendRequest, Option<retry::Target<'_>>, &dyn Fn()),
     commit: &dyn Fn() -> Commit,
@@ -840,6 +882,34 @@ fn insert_via_clipboard(
         Ok(())
     };
     current()?;
+    let keep_transcription_in_clipboard = match intent {
+        InsertIntent::Dictation(keep) => keep,
+        InsertIntent::ReplaceSelection(check) => {
+            let guarded = || {
+                current()?;
+                if check() {
+                    Ok(())
+                } else {
+                    Err("Selection changed".into())
+                }
+            };
+            guarded()?;
+            let receipt = RetryPaste::default();
+            let result = receipt.insert(
+                &text,
+                app_handle.as_ref(),
+                check,
+                false,
+                &guarded,
+                commit,
+                true,
+            );
+            if receipt.may_have_posted() {
+                crate::insertion::voice_keys::forget_insertion();
+            }
+            return result;
+        }
+    };
     // All cursor delivery (native paste and keyboard fallback) shares this
     // boundary, already on spawn_blocking. Clipboard-only commands bypass it.
     let text = if has_accessibility_permission && !keytrigger::backend::secure_input_enabled() {
@@ -1006,6 +1076,7 @@ fn insert_via_clipboard(
             keep_transcription_in_clipboard,
             &current,
             commit,
+            false,
         )?
     } else {
         #[cfg(target_os = "macos")]

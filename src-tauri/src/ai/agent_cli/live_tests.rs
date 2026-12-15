@@ -13,6 +13,8 @@ async fn real_configured_agent_cli_round_trip() {
     );
     let runtime = AgentCliRuntime::new();
     let request = AiPolishRequest {
+        kind: Default::default(),
+        max_output_tokens: None,
         provider_id: provider,
         model_id: String::new(),
         reasoning_level: Some("low".to_string()),
@@ -39,6 +41,8 @@ async fn real_configured_agent_cli_round_trip() {
 async fn real_claude_code_cold_spawn_round_trip() {
     let runtime = AgentCliRuntime::new();
     let request = AiPolishRequest {
+        kind: Default::default(),
+        max_output_tokens: None,
         provider_id: PROVIDER_CLAUDE_CODE.to_string(),
         model_id: String::new(),
         reasoning_level: Some("low".to_string()),
@@ -66,6 +70,8 @@ async fn real_claude_code_cold_spawn_round_trip() {
 async fn real_pi_cold_spawn_round_trip() {
     let runtime = AgentCliRuntime::new();
     let request = AiPolishRequest {
+        kind: Default::default(),
+        max_output_tokens: None,
         provider_id: PROVIDER_PI.to_string(),
         model_id: String::new(),
         reasoning_level: Some("off".to_string()),
@@ -92,6 +98,8 @@ async fn real_pi_cold_spawn_round_trip() {
 async fn real_omp_cold_spawn_round_trip() {
     let runtime = AgentCliRuntime::new();
     let request = AiPolishRequest {
+        kind: Default::default(),
+        max_output_tokens: None,
         provider_id: PROVIDER_OMP.to_string(),
         model_id: String::new(),
         reasoning_level: Some("off".to_string()),

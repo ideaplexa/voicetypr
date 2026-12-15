@@ -150,11 +150,13 @@ fn chat_options(request: &AiPolishRequest, standard_after_fast_refusal: bool) ->
         &request.model_id,
         request.reasoning_level.as_deref(),
     );
-    let max_tokens = output_token_cap_for_input(
-        request.input_text.len(),
-        thinking_token_allowance(effort.as_deref()),
-        model.and_then(|model| model.output),
-    );
+    let max_tokens = request.max_output_tokens.unwrap_or_else(|| {
+        output_token_cap_for_input(
+            request.input_text.len(),
+            thinking_token_allowance(effort.as_deref()),
+            model.and_then(|model| model.output),
+        )
+    });
 
     let mut options = ChatOptions::default().with_max_tokens(max_tokens);
     let reasoning_model = model.is_some_and(|model| model.reasoning);

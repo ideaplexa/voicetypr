@@ -41,6 +41,7 @@ export type DictationNote = { generation: number; queued_take?: boolean } & (
   | { kind: "model_fallback"; engine_short: string; alt_engine_short: string }
   | { kind: "gpu_fallback"; engine_short: string }
   | { kind: "polish_skipped"; reason: PolishSkippedReason }
+  | { kind: "command_mode"; reason: "busy" | "provider" | "secure_or_unsupported" | "unknown" | "too_long" | "timeout" | "selection_changed" | "focus_changed" | "failed" }
   | { kind: "command_skipped"; reason: CommandSkippedReason }
   | { kind: "send_skipped"; reason: SendSkippedReason }
 );

@@ -2610,6 +2610,21 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
             message,
         ));
     }
+    let command = if source == crate::recording::start_source::StartSource::CommandHotkey {
+        match request
+            .validate(crate::command_mode::prepare(&app, start_permit))
+            .await
+        {
+            Some(Ok(command)) => Some(command),
+            Some(Err(reason)) => {
+                crate::command_mode::note(&app, reason);
+                return Ok(false);
+            }
+            None => return Ok(false),
+        }
+    } else {
+        None
+    };
     let validation_start = Instant::now();
     log::debug!(
         "⏱️ [REC TIMING] starting validation (+{}ms)",
@@ -2686,7 +2701,9 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
         }
     }
 
-    let Some((recording_generation, capture_interrupt)) = request.publish(&app)? else {
+    let Some((recording_generation, capture_interrupt)) =
+        request.publish_with_command(&app, command)?
+    else {
         return Ok(false);
     };
 
@@ -2759,7 +2776,7 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
         config.show_pill_widget && config.pill_indicator_mode != "never" && !headless;
     let early_pill = should_show_pill.then(|| EarlyPillShow::spawn(&app, recording_generation));
     if let Some(native_app) = R::native(&app) {
-        if !headless {
+        if !headless && !crate::recording::queue::is_command(recording_generation) {
             crate::context_capture::begin(native_app, recording_generation);
         }
         start_prefetch::spawn(
@@ -3389,6 +3406,7 @@ async fn stop_take_with_action(
         return Ok(String::new());
     }
 
+    let command_take = crate::recording::queue::is_command(task_generation);
     let stopped = crate::recording::kept::judge_stopped_capture(
         capture_files
             .as_ref()
@@ -3403,6 +3421,16 @@ async fn stop_take_with_action(
             task_generation,
         ),
     );
+    if command_take
+        && (stop_integrity_failure || stopped.ends_before_delivery() || stopped.keep.is_some())
+    {
+        discard_cloud_final(task_generation);
+        app_state.current_recording_path.take(task_generation);
+        crate::command_mode::note(&app, crate::command_mode::Reason::Failed);
+        start_cleanup::update_state(&app, task_generation, RecordingState::Idle, None);
+        finalizer.settled();
+        return Ok(String::new());
+    }
     if disk_full {
         let free = app
             .path()
@@ -4008,6 +4036,19 @@ async fn stop_take_with_action(
         } else {
             SpeechEvidenceOutcome::EngineFailure
         });
+        let Some(voice_utterance) = crate::command_mode::dictation_only(command_take, || {
+            match &transcription_result {
+                Ok(transcription) => super::voice_commands::classify(&app_for_task, transcription),
+                Err(_) => crate::writing::Utterance::Dictation,
+            }
+        }) else {
+            finalize_in_flight_audio(task_generation, &audio_path_clone);
+            let instruction = transcription_result.as_ref().ok().map(|r| r.raw_text.as_str());
+            dictation_telemetry.command_result = Some(
+                crate::command_mode::finish(&app_for_task, task_generation, instruction).await
+            );
+            return;
+        };
         // A take with no text to land still tells the user in start order.
         let has_words = matches!(&transcription_result, Ok(result) if !is_non_speech_transcript(&result.raw_text));
         if !has_words
@@ -4028,10 +4069,6 @@ async fn stop_take_with_action(
             app_state.is_take_cancelled(task_generation) || crate::recording::take::abandoned(task_generation);
         // A voice command is decided here, before any audio is saved, so a
         // command's recording is never written.
-        let voice_utterance = match &transcription_result {
-            Ok(transcription) => super::voice_commands::classify(&app_for_task, transcription),
-            Err(_) => crate::writing::Utterance::Dictation,
-        };
         let is_voice_command = matches!(voice_utterance, crate::writing::Utterance::Command(_));
         let mut recording_file =
             if should_save_recording_audio(pre_discard || is_voice_command, transcription_result.as_ref().err()) {

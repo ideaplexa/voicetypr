@@ -964,6 +964,11 @@ async fn handoff_with(
     capture: CaptureRecovery,
     attempted: Option<RetrySelection>,
 ) {
+    if super::queue::is_command(generation) {
+        audio::finalize_in_flight_audio(generation, path);
+        crate::command_mode::note(app, crate::command_mode::Reason::Failed);
+        return;
+    }
     if crate::recording::headless::is(generation) {
         crate::recording::headless::note(
             generation,

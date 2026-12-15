@@ -91,7 +91,7 @@ impl Drop for Owned {
     }
 }
 
-pub(super) struct Target {
+pub(crate) struct Target {
     pid: i32,
     bundle: String,
     window: Owned,
@@ -533,3 +533,7 @@ mod tests {
         assert_send::<Target>();
     }
 }
+
+// Share the bounded AX primitives without exposing raw handles to callers.
+#[path = "../command_mode/selection/macos.rs"]
+pub(crate) mod command;

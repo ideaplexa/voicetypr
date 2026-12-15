@@ -268,3 +268,6 @@ fn read_back(element: &Element, tries: u32) -> bool {
     }
     false
 }
+
+#[path = "../../command_mode/selection/windows.rs"]
+pub(crate) mod command;
