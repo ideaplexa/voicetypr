@@ -75,7 +75,7 @@ pub(crate) fn ensure_trailing_sentence_space(text: &str) -> String {
 
     // Only add space after sentence-ending punctuation, allowing closing
     // quotes/brackets after the punctuation.
-    if !matches!(sentence_end, Some('.' | '!' | '?')) {
+    if !matches!(sentence_end, Some('.' | '!' | '?' | '।' | '۔')) {
         return text.to_string();
     }
 

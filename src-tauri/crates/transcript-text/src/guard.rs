@@ -7,8 +7,10 @@ use language::{
 };
 
 mod clean_contract;
+mod indic;
 mod language;
 pub use clean_contract::Projection as CleanProjection;
+pub use indic::{check_indic, check_transliterated};
 
 pub fn project_clean_dictation(
     input: &str,

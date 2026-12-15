@@ -288,3 +288,5 @@ export interface DictationContext {
 }
 export interface PillAudioLevel { generation: number; level: number }
 export type PillPointer = { inside: true; x: number; y: number } | { inside: false };
+
+export type { IndicLanguage, IndicOutputRule, IndicOutputSettings, IndicScript, IndicPunctuation, IndicNumerals, IndicEnglishTerms } from "@/types/writing";

@@ -78,7 +78,28 @@ pub(crate) async fn execute_prompt(
     timings: &mut PolishTimings,
     needs_output_language_transform: bool,
 ) -> Result<AiPolishResult, AiPolishError> {
-    let mut prompt = prompt;
+    execute_with_rules(
+        runtime,
+        text,
+        prompt,
+        reference,
+        timings,
+        needs_output_language_transform,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn execute_with_rules(
+    runtime: &PolishRuntime,
+    text: &str,
+    prompt: String,
+    reference: Option<ContextReference>,
+    timings: &mut PolishTimings,
+    needs_output_language_transform: bool,
+    indic: Option<transcript_text::scripts::IndicPolishIntent>,
+) -> Result<AiPolishResult, AiPolishError> {
+    let mut prompt = super::prompts::apply_indic_output_rules(prompt, indic.as_ref());
     if reference.is_some() {
         prompt.push_str(super::context_reference::CONTEXT_REFERENCE_INSTRUCTIONS);
     }
@@ -89,6 +110,7 @@ pub(crate) async fn execute_prompt(
         fast_mode: runtime.fast_mode,
         input_text: String::new(),
         reference: None,
+        indic: None,
         needs_output_language_transform,
         prompt: prompt.clone(),
         timeout_ms: runtime.timeout_ms,
@@ -103,6 +125,7 @@ pub(crate) async fn execute_prompt(
                 fast_mode: runtime.fast_mode,
                 input_text: text.to_string(),
                 reference,
+                indic,
                 needs_output_language_transform,
                 prompt,
                 timeout_ms: runtime.timeout_ms,

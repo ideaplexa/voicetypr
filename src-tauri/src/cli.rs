@@ -797,7 +797,7 @@ async fn run_transcribe(
         if args.json {
             println!("{}", serde_json::to_string_pretty(&payload)?);
         } else {
-            println!("{}", payload["text"].as_str().unwrap_or_default());
+            print_transcript(&payload);
         }
         return Ok(());
     }
@@ -812,7 +812,7 @@ async fn run_transcribe(
                 payload["elapsed_ms"] = json!(started.elapsed().as_millis() as u64);
                 println!("{}", serde_json::to_string(&payload)?);
             }
-            Ok(payload) => println!("{}", payload["text"].as_str().unwrap_or_default()),
+            Ok(payload) => print_transcript(&payload),
             Err(error) if args.json => {
                 failed += 1;
                 println!("{}", json!({ "file": file, "error": error.to_string() }));
@@ -1130,7 +1130,7 @@ async fn run_record(app: &tauri::AppHandle, args: RecordArgs) -> Result<(), Box<
     if args.json {
         println!("{}", serde_json::to_string_pretty(&payload)?);
     } else {
-        println!("{}", payload["text"].as_str().unwrap_or_default());
+        print_transcript(&payload);
     }
     recording_guard.delete_on_drop = true;
     Ok(())
@@ -1341,6 +1341,24 @@ impl Drop for TempRecording {
             );
         }
     }
+}
+
+fn print_transcript(payload: &serde_json::Value) {
+    if let Some(warnings) = payload
+        .get("warnings")
+        .or_else(|| payload.pointer("/metadata/warnings"))
+        .and_then(|v| v.as_array())
+    {
+        for warning in warnings {
+            if let Some(code) = warning["code"].as_str() {
+                eprintln!(
+                    "Warning [{code}] {}",
+                    warning["message"].as_str().unwrap_or_default()
+                );
+            }
+        }
+    }
+    println!("{}", payload["text"].as_str().unwrap_or_default());
 }
 
 async fn transcribe_via_remote(
@@ -1681,6 +1699,27 @@ mod tests {
             deterministic_writing_output(&settings, "kubectl apply works. say kubernetes now."),
             "kubectl apply works. Use Kubernetes now."
         );
+    }
+
+    #[test]
+    fn cli_no_polish_preserves_saved_language_output_for_local_and_remote_jobs() {
+        let saved: crate::writing::WritingSettings = serde_json::from_value(
+            json!({"indic_output":{"bn":{"numerals":"native","script":"romanized"}}}),
+        )
+        .unwrap();
+        let context = CliWritingContext {
+            settings: merge_cli_writing_settings(&saved, &[]),
+            apply_writing: true,
+            force_ai_off: true,
+        };
+        let local = context.transcription_options();
+        let remote = context.pipeline_overrides();
+        assert!(local.apply_writing && remote.force_ai_off);
+        assert_eq!(
+            local.writing_settings.unwrap().indic_output,
+            saved.indic_output
+        );
+        assert_eq!(remote.settings.unwrap().indic_output, saved.indic_output);
     }
 
     #[test]

@@ -31,7 +31,30 @@ export interface Snippet {
   preserve_literal: boolean;
 }
 
+export type IndicLanguage = "bn" | "hi" | "ur";
+export type IndicScript = "as_recognized" | "native" | "romanized";
+export type IndicPunctuation = "as_recognized" | "native" | "full_stop";
+export type IndicNumerals = "as_recognized" | "native" | "latin";
+export type IndicEnglishTerms = "as_recognized" | "keep_latin";
+export interface IndicOutputRule {
+  script: IndicScript;
+  punctuation: IndicPunctuation;
+  numerals: IndicNumerals;
+  english_terms: IndicEnglishTerms;
+}
+export type IndicOutputSettings = Record<IndicLanguage, IndicOutputRule>;
+
+function outputRule(rule?: Partial<IndicOutputRule>): IndicOutputRule {
+  return {
+    script: rule?.script === "native" || rule?.script === "romanized" ? rule.script : "as_recognized",
+    punctuation: rule?.punctuation === "native" || rule?.punctuation === "full_stop" ? rule.punctuation : "as_recognized",
+    numerals: rule?.numerals === "native" || rule?.numerals === "latin" ? rule.numerals : "as_recognized",
+    english_terms: rule?.english_terms === "keep_latin" ? "keep_latin" : "as_recognized",
+  };
+}
+
 export interface WritingSettings {
+  indic_output: IndicOutputSettings;
   replacements: TextReplacementRule[];
   custom_words: CustomWord[];
   enabled_dictionary_packs: string[];
@@ -83,6 +106,7 @@ export interface SpokenPunctuationLanguage {
 }
 
 export const defaultWritingSettings: WritingSettings = {
+  indic_output: { bn: outputRule(), hi: outputRule(), ur: outputRule() },
   replacements: [],
   custom_words: [],
   enabled_dictionary_packs: [],
@@ -97,8 +121,15 @@ export const defaultWritingSettings: WritingSettings = {
 // removed `context_policy` field load without error and the stale field is
 // dropped on the next save.
 export const mergeWritingSettings = (
-  partial: Partial<WritingSettings> | WritingSettings,
+  partial: Partial<Omit<WritingSettings, "indic_output">> & {
+    indic_output?: Partial<Record<IndicLanguage, Partial<IndicOutputRule>>>;
+  },
 ): WritingSettings => ({
+  indic_output: {
+    bn: outputRule(partial.indic_output?.bn),
+    hi: outputRule(partial.indic_output?.hi),
+    ur: outputRule(partial.indic_output?.ur),
+  },
   replacements: partial.replacements ?? defaultWritingSettings.replacements,
   custom_words: partial.custom_words ?? defaultWritingSettings.custom_words,
   enabled_dictionary_packs:

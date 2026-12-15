@@ -385,12 +385,29 @@ fn guard_known_terms<R: tauri::Runtime>(app: &AppHandle<R>, language: Option<&st
 }
 
 pub(crate) async fn polish(
+    generation: u64,
     app: &AppHandle,
     text: &str,
     preset: EnhancementPreset,
     transcript_language: Option<&str>,
     spoken_punctuation: bool,
 ) -> Result<AiPolishResult, AiPolishAttemptError> {
+    // The built-in model would have to guess where a long unpunctuated
+    // stretch splits into sentences, and the guard rejects every end it adds
+    // there; the speaker's words stay without spending the call.
+    if crate::ai::output_guard::long_for_language(text, transcript_language) {
+        let reason = crate::ai::output_guard::OutputGuardReason::LongUnpunctuated;
+        crate::observability::update(
+            generation,
+            "polish_guard_reason",
+            serde_json::json!(reason.code()),
+        );
+        return Err(crate::commands::ai::AiPolishAttemptError {
+            error: AiProviderError::OutputGuard(reason),
+            provider_id: String::new(),
+            model_id: String::new(),
+        });
+    }
     let fail = |error| AiPolishAttemptError {
         error,
         provider_id: PROVIDER_ID.to_string(),
@@ -438,10 +455,10 @@ pub(crate) async fn polish(
     }
     .and_then(|data| {
         let output = data.text.trim().to_string();
-        crate::ai::output_guard::check_with_terms(
+        crate::ai::output_guard::check_for_language(
             text,
             &output,
-            false,
+            transcript_language,
             &guard_known_terms(app, transcript_language),
             crate::ai::output_guard::Author::BuiltIn,
         )
@@ -554,11 +571,7 @@ pub(crate) async fn first_try_with<R: tauri::Runtime>(
 ) -> Option<String> {
     let store = app.store("settings").ok()?;
     let switch_on = || setting_on(&store);
-    if !switch_on()
-        || identity.own_provider_ready
-        || text.trim().is_empty()
-        || crate::ai::output_guard::long_unpunctuated(text)
-    {
+    if !switch_on() || identity.own_provider_ready || text.trim().is_empty() {
         return None;
     }
     let entitled = {
@@ -583,6 +596,9 @@ pub(crate) async fn first_try_with<R: tauri::Runtime>(
         .and_then(|value| value.as_str().map(str::to_owned));
     let keep_words = crate::ai::keep_words::enabled(store.get("polish_keep_words").as_ref(), false);
     let polish_language = language_code(language.as_deref());
+    if crate::ai::output_guard::long_for_language(text, polish_language.as_deref()) {
+        return None;
+    }
     let request = PolishRequest {
         device_hash: identity.device_hash,
         license_key: identity.license_key.filter(|_| entitled),
@@ -625,10 +641,10 @@ pub(crate) async fn first_try_with<R: tauri::Runtime>(
     let result = while_current(&still_current, post(client, base_url, route, &request)).await?;
     let output = result.ok().map(|data| data.text.trim().to_string());
     let output = output.filter(|output| {
-        crate::ai::output_guard::check_with_terms(
+        crate::ai::output_guard::check_for_language(
             text,
             output,
-            false,
+            polish_language.as_deref(),
             &guard_known_terms(app, polish_language.as_deref()),
             crate::ai::output_guard::Author::BuiltIn,
         )

@@ -24,6 +24,7 @@ import { usePolishStatus } from "@/components/polish/usePolishStatus";
 import { useLicense } from "@/contexts/LicenseContext";
 import { SettingsPage } from "@/components/settings/settings-ui";
 import { SectionIntro } from "@/components/discovery/SectionIntro";
+import { IndicOutputField } from "@/components/sections/IndicOutputField";
 import { SpokenPunctuationField } from "@/components/polish/SpokenPunctuationField";
 import { VoiceCommandsField } from "@/components/polish/VoiceCommandsField";
 export function EnhancementsSection() {
@@ -182,6 +183,11 @@ export function EnhancementsSection() {
         onChange={(spoken_punctuation) => handleWritingSettingsChange({ spoken_punctuation })}
       />
 
+      <IndicOutputField
+        speechLanguage={settings?.speech_language}
+        disabled={!settingsLoaded}
+        ownPolish={Boolean(aiSettings.enabled && polishStatus?.own_provider_ready && polishStatus.will_run)}
+      />
       <BuiltInPolishSetting chosen={settings?.builtin_polish_enabled === true}
         availability={polishStatus?.builtin ?? null}
         onCheckedChange={(checked) => void Promise.resolve(updateSettings({ builtin_polish_enabled: checked }, { publishAfterSave: true }))

@@ -368,6 +368,7 @@ async fn run_validation_probe(
         model_id: model.to_string(),
         input_text: "ok".to_string(),
         reference: None,
+        indic: None,
         needs_output_language_transform: false,
         reasoning_level,
         fast_mode: false,
@@ -1386,6 +1387,7 @@ pub async fn polish_text_typed(
     app_category_hint: Option<&str>,
     needs_output_language_transform: bool,
     spoken_punctuation: bool,
+    indic: Option<transcript_text::scripts::IndicPolishIntent>,
     generation: u64,
 ) -> Result<crate::ai::contract::AiPolishResult, AiPolishAttemptError> {
     crate::observability::update(
@@ -1410,6 +1412,7 @@ pub async fn polish_text_typed(
     // Zero-wait: already-clean text needs no model call. The caller decides
     // eligibility (no translation pending); unknown/non-English transcripts always run.
     if !needs_output_language_transform
+        && indic.is_none()
         && !spoken_punctuation
         && crate::ai::skip::should_skip(text, options.preset, transcript_language)
     {
@@ -1455,13 +1458,14 @@ pub async fn polish_text_typed(
         );
     })?;
     let mut timings = crate::ai::polish::PolishTimings::default();
-    let result = crate::ai::polish::execute_prompt(
+    let result = crate::ai::polish::execute_with_rules(
         &runtime,
         text,
         prompt,
         crate::ai::polish::desktop_reference(app).await,
         &mut timings,
         needs_output_language_transform,
+        indic,
     )
     .await
     .map_err(|failure| {
