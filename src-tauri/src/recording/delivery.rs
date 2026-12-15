@@ -1,6 +1,7 @@
 //! How a finished take's text reaches the user: held for Paste here, pasted at
 //! the cursor, or copied to the clipboard.
 use crate::commands::audio::{delivery_aborted, persist_if_current};
+use crate::commands::dictation_telemetry::DictationCompletionGuard;
 use crate::commands::text::{HistoryLease, Inserted, PasteError};
 use crate::outcome::Delivered;
 use crate::recording::queue::HeldReason;
@@ -49,6 +50,21 @@ impl Delivery {
         )
     }
 
+    pub(crate) fn analytics_outcome(self) -> crate::product_analytics::DeliveryOutcome {
+        use crate::product_analytics::DeliveryOutcome;
+        match self {
+            Self::Pasted { posted: true, .. } => DeliveryOutcome::Pasted,
+            Self::Pasted { posted: false, .. }
+            | Self::NoPermission { .. }
+            | Self::Copied { .. } => DeliveryOutcome::Copied,
+            Self::Held => DeliveryOutcome::Held,
+            Self::Discarded => DeliveryOutcome::Discarded,
+            Self::PasteFailed { .. } | Self::PasteUncertain { .. } | Self::CopyFailed { .. } => {
+                DeliveryOutcome::Failed
+            }
+        }
+    }
+
     pub(crate) fn history_eligible(self, state: &AppState, generation: u64) -> bool {
         if self == Self::Discarded {
             return false;
@@ -65,6 +81,7 @@ impl Delivery {
 
 /// Deliver `text` for `generation`. `held` is the hold decided before the
 /// pre-delivery pause; focus or a newer take may have moved since, so it is rechecked.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn deliver_dictation(
     app: &AppHandle,
     generation: u64,
@@ -73,6 +90,7 @@ pub(crate) async fn deliver_dictation(
     held: Option<HeldReason>,
     auto_paste: bool,
     history: Option<HistoryLease>,
+    telemetry: Option<&mut DictationCompletionGuard>,
 ) -> Delivery {
     use crate::insertion::return_to_field::{self, Landing};
     let state = app.state::<AppState>();
@@ -86,15 +104,17 @@ pub(crate) async fn deliver_dictation(
     let held = match landing {
         Landing::AsBefore(None) if auto_paste => {
             if let Some(_cursor) = return_to_field::cursor_for_paste(true).await {
-                return paste(app, &state, generation, text, polished, history).await;
+                return paste(app, &state, generation, text, polished, history, telemetry).await;
             }
             Some(HeldReason::NotInFront)
         }
         Landing::AsBefore(held) => held,
         Landing::Discarded => return Delivery::Discarded,
-        Landing::Written { ms } => return written(app, generation, text, polished, ms),
+        Landing::Written { ms } => {
+            return written(app, generation, text, polished, ms, telemetry);
+        }
         Landing::Returned(give_back) => {
-            let delivery = paste(app, &state, generation, text, polished, history).await;
+            let delivery = paste(app, &state, generation, text, polished, history, telemetry).await;
             give_back.finish(delivery.may_have_posted()).await;
             return delivery;
         }
@@ -124,6 +144,7 @@ async fn paste(
     text: &str,
     polished: bool,
     history: Option<HistoryLease>,
+    telemetry: Option<&mut DictationCompletionGuard>,
 ) -> Delivery {
     let agent_note = crate::insertion::agent_note::for_take(generation);
     let in_note_app = crate::insertion::agent_note::in_app(&agent_note);
@@ -151,6 +172,9 @@ async fn paste(
             Delivery::Held
         }
         Ok(Inserted::Posted) => {
+            if let Some(telemetry) = telemetry {
+                telemetry.native_posted();
+            }
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             crate::whisper::eager_final::pasted(generation);
             log::debug!("Paste posted at cursor");
@@ -195,7 +219,17 @@ async fn paste(
 
 /// An older take written straight into its field: shown as pasted. No key
 /// was pressed, so Enter and the agent note never follow it.
-fn written(app: &AppHandle, generation: u64, text: &str, polished: bool, ms: u64) -> Delivery {
+fn written(
+    app: &AppHandle,
+    generation: u64,
+    text: &str,
+    polished: bool,
+    ms: u64,
+    telemetry: Option<&mut DictationCompletionGuard>,
+) -> Delivery {
+    if let Some(telemetry) = telemetry {
+        telemetry.native_posted();
+    }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     crate::whisper::eager_final::pasted(generation);
     log::debug!("Take {generation} written into its field");
@@ -299,6 +333,36 @@ fn elapsed_ms(started: Instant) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delivery_analytics_outcome_is_closed_and_terminal() {
+        use crate::product_analytics::DeliveryOutcome;
+        for (delivery, expected) in [
+            (
+                Delivery::Pasted {
+                    posted: true,
+                    ms: 0,
+                },
+                DeliveryOutcome::Pasted,
+            ),
+            (Delivery::Copied { ms: 0 }, DeliveryOutcome::Copied),
+            (Delivery::Held, DeliveryOutcome::Held),
+            (Delivery::Discarded, DeliveryOutcome::Discarded),
+            (
+                Delivery::Pasted {
+                    posted: false,
+                    ms: 0,
+                },
+                DeliveryOutcome::Copied,
+            ),
+            (Delivery::NoPermission { ms: 0 }, DeliveryOutcome::Copied),
+            (Delivery::PasteFailed { ms: 0 }, DeliveryOutcome::Failed),
+            (Delivery::PasteUncertain { ms: 0 }, DeliveryOutcome::Failed),
+            (Delivery::CopyFailed { ms: 0 }, DeliveryOutcome::Failed),
+        ] {
+            assert_eq!(delivery.analytics_outcome(), expected, "{delivery:?}");
+        }
+    }
 
     #[test]
     fn a_failed_delivery_points_at_history_only_when_history_has_the_text() {

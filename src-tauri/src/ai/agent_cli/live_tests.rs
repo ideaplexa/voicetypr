@@ -1,4 +1,6 @@
-use super::*;
+use super::{policy::spec_for, AgentCliRuntime};
+use crate::ai::contract::AiPolishRequest;
+use crate::ai::providers::{PROVIDER_CLAUDE_CODE, PROVIDER_OMP, PROVIDER_PI};
 
 #[tokio::test]
 #[ignore = "requires VOICETYPR_AGENT_CLI_PROVIDER plus an installed, authenticated CLI"]

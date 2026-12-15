@@ -389,7 +389,7 @@ fn history_retry_error_releases_source_and_registration_precedes_first_await() {
     });
     assert_eq!(counts.expired, 1);
     assert!(!source.exists());
-    let entry = include_str!("../commands/audio.rs")
+    let entry = include_str!("../commands/audio_upload.rs")
         .split_once("pub(crate) async fn transcribe_audio_file_impl(")
         .unwrap()
         .1;

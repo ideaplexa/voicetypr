@@ -412,7 +412,8 @@ async fn run_preview(
                 crate::parakeet::manager::ParakeetStreamRequest {
                     app: app.clone(),
                     model_name: &args.model,
-                    language: matches!(engine, ParakeetStreamEngine::DecodeAhead)
+                    language: engine
+                        .accepts_language_hint()
                         .then(|| args.language.clone()),
                     sample_rate: SAMPLE_RATE as u32,
                     channels: 1,
@@ -646,7 +647,7 @@ async fn decode_span(
         return crate::transcription::engines::transcribe_whisper_with_acceleration(
             app,
             &model_path,
-            path,
+            &crate::transcription::input::PreparedInput::File(path.to_owned()),
             Some(language),
             false,
             (!prompt.is_empty()).then_some(prompt.as_str()),

@@ -414,6 +414,16 @@ impl RemoteServerManager {
         Ok(())
     }
 
+    /// Capture the live model (including remote-control changes) for rollback.
+    pub(crate) fn running_config(&self) -> Option<(u16, TranscriptionServerConfig, String)> {
+        let port = self.handle.as_ref()?.port;
+        let mut config = self.config.clone()?;
+        let model = self.shared_state.as_ref()?.snapshot();
+        config.model_name = model.model_name;
+        config.model_path = model.model_path;
+        Some((port, config, model.engine))
+    }
+
     /// Stop the remote transcription server
     pub async fn stop(&mut self) {
         if let Some(mut handle) = self.handle.take() {

@@ -11,8 +11,8 @@ pub(super) fn recording_retention_days_from_legacy_count(count: u64) -> Option<u
     }
 }
 
-pub(crate) fn recording_retention_days_from_store(
-    store: &tauri_plugin_store::Store<tauri::Wry>,
+pub(crate) fn recording_retention_days_from_store<R: tauri::Runtime>(
+    store: &tauri_plugin_store::Store<R>,
 ) -> Option<u32> {
     if let Some(value) = store.get("recording_retention_days") {
         if value.is_null() {
@@ -52,12 +52,21 @@ pub(super) fn default_save_failed() -> bool {
     true
 }
 
-const MIGRATED: &str = "only_failed_audio_migrated_v1";
+pub(super) const MIGRATED: &str = "only_failed_audio_migrated_v1";
+
+/// Project the same default as migration without staging either key.
+pub(super) fn snapshot<R: tauri::Runtime>(store: &tauri_plugin_store::Store<R>) -> bool {
+    needs_migration(store) || save_failed(store)
+}
+
+pub(super) fn needs_migration<R: tauri::Runtime>(store: &tauri_plugin_store::Store<R>) -> bool {
+    store.get(MIGRATED).and_then(|v| v.as_bool()) != Some(true)
+}
 
 pub(super) fn migrate<R: tauri::Runtime>(
     store: &tauri_plugin_store::Store<R>,
 ) -> Result<(), String> {
-    if store.get(MIGRATED).and_then(|v| v.as_bool()) != Some(true) {
+    if needs_migration(store) {
         // One durable save for both the new default and its marker.
         store.set("save_failed_recordings", json!(true));
         store.set(MIGRATED, json!(true));
@@ -81,15 +90,6 @@ fn save_failed<R: tauri::Runtime>(store: &tauri_plugin_store::Store<R>) -> bool 
         .get("save_failed_recordings")
         .and_then(|v| v.as_bool())
         .unwrap_or(true)
-}
-
-pub(super) fn save(store: &tauri_plugin_store::Store<tauri::Wry>, settings: &super::Settings) {
-    store.set("save_recordings", json!(settings.save_recordings));
-    store.set(
-        "save_failed_recordings",
-        json!(settings.save_failed_recordings),
-    );
-    store.set(MIGRATED, json!(true));
 }
 
 #[cfg(test)]

@@ -6,7 +6,32 @@ use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::Instant;
 
-use super::*;
+use super::catalog_refresh::apply_claude_effort_env;
+use super::output::parse_cli_output;
+use super::policy::{
+    cold_argv_for_model_with_options, help_advertises_flag, required_capabilities_present,
+    CLAUDE_CODE_SPEC,
+};
+use super::process::{
+    apply_no_window, drain_bounded, group_kill_is_settled, map_process_failure,
+    terminate_process_group, BoundedReadTask, ProcessFailure, ProcessGroupGuard, MAX_CAPTURE_BYTES,
+};
+use super::{
+    cold_spawn_timeout, discover_capabilities_for_polish, private_input, resolve_binary,
+    resolved_path,
+};
+use crate::ai::contract::AiPolishRequest;
+use crate::ai::error::{AiProviderError, MappedAiProviderError};
+use crate::ai::providers::PROVIDER_CLAUDE_CODE;
+use command_group::AsyncCommandGroup;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::LazyLock;
+use std::time::Duration;
+use tempfile::TempDir;
+use tokio::process::Command;
 
 pub(super) static CLAUDE_SPARE: LazyLock<HotSpare> = LazyLock::new(HotSpare::default);
 // Configuration invalidation is separate from consuming/expiring a spare.
@@ -385,6 +410,9 @@ fn parse_result_line(line: &[u8]) -> Option<Result<String, MappedAiProviderError
 
 #[cfg(all(test, unix))]
 mod tests {
+    use super::super::{
+        policy::InputMode, private_input::cold_spawn_and_collect, resolution::RESOLVED_PATH,
+    };
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 

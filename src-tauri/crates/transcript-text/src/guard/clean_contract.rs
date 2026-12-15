@@ -6,7 +6,7 @@ use unicode_normalization::UnicodeNormalization;
 #[path = "clean_projection.rs"]
 mod projection;
 pub(super) use projection::project;
-pub(crate) use projection::Projection;
+pub use projection::Projection;
 
 struct SpeechRules {
     language: &'static str,
@@ -124,7 +124,7 @@ fn tokenized(text: &str, rules: &SpeechRules) -> Vec<Token> {
             [\p{L}][\p{L}\p{Nd}]*(?:[._/\\][\p{L}\p{Nd}]+)+ |
             [\p{L}]+-\p{Nd}+[\p{L}\p{Nd}-]* |
             != | ![\p{L}_][\p{L}\p{Nd}_]* |
-            -- | [@&+/\\_=<>*|%°‰′″'\x22‘’‚‹›“”„«»「」?¿] | \p{Sc} | \p{Sm} | \p{No} | \p{So}
+            -- | [§@&+/\\_=<>*|%°‰′″'\x22‘’‚‹›“”„«»「」?¿] | \p{Sc} | \p{Sm} | \p{No} | \p{So}
         ) |
         (?P<number>[+−–—-]?(?:[.,]\p{Nd}+|\p{Nd}+(?:[.,:/−–—-]\p{Nd}+|[\x{a0}\x{202f}]\p{Nd}{3}\b)*)(?:\b|$)) |
         (?P<word>[\p{L}\p{M}\p{Nd}]+(?:['’][\p{L}\p{M}\p{Nd}]+)*)

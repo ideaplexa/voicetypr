@@ -1,7 +1,24 @@
 //! OpenCode 2.x single-use ACP stdio transport. No prompt-bearing argv,
 //! filesystem/terminal client capabilities, or permission approvals.
-use super::*;
+use super::output::parse_plain_text;
+use super::policy::{OPENCODE_V2_ISOLATION_CONFIG, OPENCODE_V2_SPEC};
+#[cfg(test)]
+use super::private_input;
+use super::process::{
+    apply_no_window, drain_bounded, kill_and_reap, map_process_failure, ProcessFailure,
+    ProcessGroupGuard, MAX_CAPTURE_BYTES,
+};
+use super::{cold_spawn_timeout, resolved_path};
+use crate::ai::error::{AiProviderError, MappedAiProviderError};
+use crate::ai::providers::PROVIDER_OPENCODE;
+use command_group::AsyncCommandGroup;
+use serde_json::Value;
+use std::path::Path;
+use std::process::Stdio;
+use tempfile::TempDir;
+use tokio::io::AsyncWriteExt;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::process::Command;
 
 fn bad_response() -> MappedAiProviderError {
     MappedAiProviderError::new(AiProviderError::BadResponse)

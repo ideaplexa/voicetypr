@@ -8211,6 +8211,10 @@ dependencies = [
 [[package]]
 name = "transcript-text"
 version = "0.1.0"
+dependencies = [
+ "regex",
+ "unicode-normalization",
+]
 
 [[package]]
 name = "transpose"
@@ -8610,6 +8614,7 @@ dependencies = [
  "transcript-text",
  "unicode-normalization",
  "uuid",
+ "voicetypr-speech",
  "warp",
  "webpki-roots 0.26.11",
  "which",
@@ -8618,6 +8623,10 @@ dependencies = [
  "winreg 0.52.0",
  "wiremock",
 ]
+
+[[package]]
+name = "voicetypr-speech"
+version = "0.1.0"
 
 [[package]]
 name = "vswhom"

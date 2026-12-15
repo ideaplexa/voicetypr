@@ -7,7 +7,5 @@ publish = false
 [workspace]
 
 [dependencies]
-regex = "1.10"
 serde_json = "1"
-thiserror = "1.0"
-unicode-normalization = "0.1"
+transcript-text = { path = "../../src-tauri/crates/transcript-text" }

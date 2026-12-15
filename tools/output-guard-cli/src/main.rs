@@ -5,11 +5,8 @@
 //! long unpunctuated input as spoken), one
 //! {"ok": true} or {"ok": false, "reason": "<code>"} per stdout line out.
 
-#[allow(dead_code)]
-#[path = "../../../src-tauri/src/ai/output_guard.rs"]
-mod output_guard;
-
 use std::io::{self, BufRead, Write};
+use transcript_text::guard as output_guard;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stdout = io::stdout();

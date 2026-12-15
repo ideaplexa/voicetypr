@@ -1,4 +1,5 @@
 use std::path::Path;
+use voicetypr_speech::AudioPayload;
 
 tokio::task_local! {
     /// Backend selected for this transcription attempt, recorded before initialization.
@@ -384,6 +385,95 @@ impl Transcriber {
         )
     }
 
+    fn prepare_audio(
+        payload: &AudioPayload,
+        should_cancel: impl Fn() -> bool,
+    ) -> Result<Vec<f32>, String> {
+        if should_cancel() {
+            return Err("Transcription cancelled".to_string());
+        }
+        let file_samples;
+        let (samples_i16, channels, sample_rate): (&[i16], u16, u32) = match payload {
+            AudioPayload::Pcm16kMono(samples) => (samples, 1, 16_000),
+            AudioPayload::File(audio_path) => {
+                if !audio_path.exists() {
+                    return Err("Audio file does not exist".to_string());
+                }
+                let file_size = std::fs::metadata(audio_path)
+                    .map_err(|e| format!("Cannot read file metadata: {e}"))?
+                    .len();
+                if file_size == 0 {
+                    return Err("Audio file is empty (0 bytes)".to_string());
+                }
+
+                let mut reader = hound::WavReader::open(audio_path)
+                    .map_err(|e| format!("Failed to open WAV file: {e}"))?;
+                let spec = reader.spec();
+                file_samples = reader
+                    .samples::<i16>()
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| format!("Failed to read audio samples: {e}"))?;
+                (&file_samples, spec.channels, spec.sample_rate)
+            }
+        };
+
+        // Check cancellation after reading samples
+        if should_cancel() {
+            log::info!("[TRANSCRIPTION_DEBUG] Transcription cancelled after reading samples");
+            return Err("Transcription cancelled".to_string());
+        }
+
+        /* ----------------------------------------------
+        2) i16 → f32  (range -1.0 … 1.0)
+        ---------------------------------------------- */
+        let mut audio: Vec<f32> = vec![0.0; samples_i16.len()];
+        convert_integer_to_float_audio(samples_i16, &mut audio).map_err(|e| e.to_string())?;
+
+        // Check cancellation after conversion
+        if should_cancel() {
+            log::info!("[TRANSCRIPTION_DEBUG] Transcription cancelled after audio conversion");
+            return Err("Transcription cancelled".to_string());
+        }
+
+        /* ----------------------------------------------
+        3) multi-channel → mono  (Whisper needs mono)
+        ---------------------------------------------- */
+        if channels == 2 {
+            let mut mono_audio = vec![0.0; audio.len() / 2];
+            convert_stereo_to_mono_audio(&audio, &mut mono_audio).map_err(|e| e.to_string())?;
+            audio = mono_audio;
+        } else if channels > 2 {
+            // Handle multi-channel audio (3, 4, 5.1, 7.1, etc.)
+            log::info!(
+                "[TRANSCRIPTION_DEBUG] Converting {}-channel audio to mono",
+                channels
+            );
+            audio = convert_multichannel_to_mono(&audio, channels as usize)?;
+        } else if channels != 1 {
+            return Err(format!("Invalid channel count: {}", channels));
+        }
+
+        /* ----------------------------------------------
+        4) Resample to 16kHz using high-quality resampler
+        ---------------------------------------------- */
+        // Use rubato for high-quality resampling to 16kHz
+        let resampled_audio = if sample_rate != 16_000 {
+            use crate::audio::resampler::resample_to_16khz;
+
+            log::info!(
+                "[TRANSCRIPTION_DEBUG] Resampling audio from {} Hz to 16000 Hz",
+                sample_rate
+            );
+
+            resample_to_16khz(&audio, sample_rate)?
+        } else {
+            log::info!("[TRANSCRIPTION_DEBUG] Audio already at 16kHz, no resampling needed");
+            audio
+        };
+
+        Ok(resampled_audio)
+    }
+
     pub fn transcribe_with_metadata_with_prompt<F>(
         &self,
         audio_path: &Path,
@@ -396,10 +486,31 @@ impl Transcriber {
     where
         F: Fn() -> bool + Clone + 'static,
     {
+        self.transcribe_payload(
+            &AudioPayload::File(audio_path.to_owned()),
+            language,
+            translate,
+            initial_prompt,
+            audio_ctx,
+            should_cancel,
+        )
+    }
+
+    pub(crate) fn transcribe_payload<F>(
+        &self,
+        payload: &AudioPayload,
+        language: Option<&str>,
+        translate: bool,
+        initial_prompt: Option<&str>,
+        audio_ctx: Option<i32>,
+        should_cancel: F,
+    ) -> Result<WhisperTranscriptionOutput, String>
+    where
+        F: Fn() -> bool + Clone + 'static,
+    {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         let _model = self.eager_model.final_decode();
         let transcription_start = Instant::now();
-        let audio_path_str = format!("{:?}", audio_path);
 
         // Monitor system resources before transcription (only in debug builds)
         #[cfg(debug_assertions)]
@@ -410,147 +521,14 @@ impl Transcriber {
             log::Level::Debug,
             "Starting transcription",
             &[
-                ("audio_path", &audio_path_str),
                 ("language", language.unwrap_or("auto")),
                 ("translate", translate.to_string().as_str()),
                 ("timestamp", chrono::Utc::now().to_rfc3339().as_str()),
             ],
         );
 
-        // Check if file exists and is readable
-        if !audio_path.exists() {
-            let error = format!("Audio file does not exist: {:?}", audio_path);
-            log_failed("TRANSCRIPTION", &error);
-            log_with_context(
-                log::Level::Debug,
-                "File validation failed",
-                &[
-                    ("stage", "file_validation"),
-                    ("audio_path", &audio_path_str),
-                ],
-            );
-            return Err(error);
-        }
-
-        // Early cancellation check
-        if should_cancel() {
-            log::info!("[TRANSCRIPTION_DEBUG] Transcription cancelled before starting");
-            return Err("Transcription cancelled".to_string());
-        }
-
-        let file_size = std::fs::metadata(audio_path)
-            .map_err(|e| {
-                let error = format!("Cannot read file metadata: {}", e);
-                log_failed("TRANSCRIPTION", &error);
-                log_with_context(
-                    log::Level::Debug,
-                    "Metadata read failed",
-                    &[("stage", "metadata_read"), ("audio_path", &audio_path_str)],
-                );
-                error
-            })?
-            .len();
-
-        log_file_operation(
-            "TRANSCRIPTION_INPUT",
-            &audio_path_str,
-            true,
-            Some(file_size),
-            None,
-        );
-
-        if file_size == 0 {
-            let error = "Audio file is empty (0 bytes)";
-            log_failed("TRANSCRIPTION", error);
-            log_with_context(
-                log::Level::Debug,
-                "File size check failed",
-                &[("stage", "file_size_check"), ("file_size", "0")],
-            );
-            return Err(error.to_string());
-        }
-
-        // Read WAV file
         let audio_read_start = Instant::now();
-        let mut reader = hound::WavReader::open(audio_path).map_err(|e| {
-            let error = format!("Failed to open WAV file: {}", e);
-            log::error!("[TRANSCRIPTION_DEBUG] {}", error);
-
-            error
-        })?;
-
-        let spec = reader.spec();
-        log::info!(
-            "[TRANSCRIPTION_DEBUG] WAV spec: channels={}, sample_rate={}, bits={}",
-            spec.channels,
-            spec.sample_rate,
-            spec.bits_per_sample
-        );
-
-        /* ----------------------------------------------
-        1) read raw i16 pcm
-        ---------------------------------------------- */
-        let samples_i16: Vec<i16> = reader
-            .samples::<i16>()
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("Failed to read audio samples: {}", e))?;
-
-        // Check cancellation after reading samples
-        if should_cancel() {
-            log::info!("[TRANSCRIPTION_DEBUG] Transcription cancelled after reading samples");
-            return Err("Transcription cancelled".to_string());
-        }
-
-        /* ----------------------------------------------
-        2) i16 → f32  (range -1.0 … 1.0)
-        ---------------------------------------------- */
-        let mut audio: Vec<f32> = vec![0.0; samples_i16.len()];
-        convert_integer_to_float_audio(&samples_i16, &mut audio).map_err(|e| e.to_string())?;
-
-        // Check cancellation after conversion
-        if should_cancel() {
-            log::info!("[TRANSCRIPTION_DEBUG] Transcription cancelled after audio conversion");
-            return Err("Transcription cancelled".to_string());
-        }
-
-        /* ----------------------------------------------
-        3) multi-channel → mono  (Whisper needs mono)
-        ---------------------------------------------- */
-        if spec.channels == 2 {
-            let mut mono_audio = vec![0.0; audio.len() / 2];
-            convert_stereo_to_mono_audio(&audio, &mut mono_audio).map_err(|e| e.to_string())?;
-            audio = mono_audio;
-        } else if spec.channels > 2 {
-            // Handle multi-channel audio (3, 4, 5.1, 7.1, etc.)
-            log::info!(
-                "[TRANSCRIPTION_DEBUG] Converting {}-channel audio to mono",
-                spec.channels
-            );
-            audio = convert_multichannel_to_mono(&audio, spec.channels as usize)?;
-        } else if spec.channels != 1 {
-            return Err(format!("Invalid channel count: {}", spec.channels));
-        }
-
-        // Store original audio length before the move
-        let _original_audio_length = audio.len();
-
-        /* ----------------------------------------------
-        4) Resample to 16kHz using high-quality resampler
-        ---------------------------------------------- */
-        // Use rubato for high-quality resampling to 16kHz
-        let resampled_audio = if spec.sample_rate != 16_000 {
-            use crate::audio::resampler::resample_to_16khz;
-
-            log::info!(
-                "[TRANSCRIPTION_DEBUG] Resampling audio from {} Hz to 16000 Hz",
-                spec.sample_rate
-            );
-
-            resample_to_16khz(&audio, spec.sample_rate)?
-        } else {
-            log::info!("[TRANSCRIPTION_DEBUG] Audio already at 16kHz, no resampling needed");
-            audio
-        };
+        let resampled_audio = Self::prepare_audio(payload, &should_cancel)?;
 
         // Log audio preprocessing performance
         let preprocessing_time = audio_read_start.elapsed().as_millis() as u64;
@@ -1178,6 +1156,41 @@ fn convert_multichannel_to_mono(audio: &[f32], channels: usize) -> Result<Vec<f3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_memory_and_file_preprocessing_are_bit_identical_for_all_i16_values() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut writer = hound::WavWriter::create(
+            file.path(),
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 16_000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )
+        .unwrap();
+        let pcm: Vec<_> = (i16::MIN..=i16::MAX).collect();
+        for &sample in &pcm {
+            writer.write_sample(sample).unwrap();
+        }
+        writer.finalize().unwrap();
+        let capture = voicetypr_speech::SealedCapture::pcm16k_mono(pcm, 0).unwrap();
+        let disk =
+            Transcriber::prepare_audio(&AudioPayload::File(file.path().to_owned()), || false)
+                .unwrap();
+        file.close().unwrap();
+        let memory = Transcriber::prepare_audio(capture.payload(), || false).unwrap();
+        assert_eq!(memory.len(), 65_536);
+        assert!(memory
+            .iter()
+            .map(|s| s.to_bits())
+            .eq(disk.iter().map(|s| s.to_bits())));
+        assert_eq!(
+            Transcriber::prepare_audio(capture.payload(), || true).unwrap_err(),
+            "Transcription cancelled"
+        );
+    }
 
     /// CI runs this under Intel SDE as a Haswell (AVX2, no AVX-512) with the
     /// smallest English model and JFK's inaugural clip: the production engine

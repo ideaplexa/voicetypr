@@ -6,7 +6,7 @@ authors = ["moinulmoin"]
 edition = "2021"
 
 [workspace]
-members = [".", "crates/keytrigger", "crates/transcript-text", "crates/vulkan-device-select"]
+members = [".", "crates/keytrigger", "crates/transcript-text", "crates/voicetypr-speech", "crates/vulkan-device-select"]
 exclude = ["vendor"]
 resolver = "2"
 
@@ -29,6 +29,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 keytrigger = { path = "crates/keytrigger" }
 transcript-text = { path = "crates/transcript-text" }
+voicetypr-speech = { path = "crates/voicetypr-speech" }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }

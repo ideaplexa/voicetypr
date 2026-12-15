@@ -259,70 +259,12 @@ html body.bg-transparent {
   }
 }
 
-@keyframes pill-listening {
-  0%,
-  100% {
-    transform: scaleY(var(--listening-min, 0.16));
-  }
-  50% {
-    transform: scaleY(var(--listening-max, 1));
-  }
-}
-
-@keyframes pill-scan {
-  0%,
-  100% {
-    opacity: 0.45;
-    transform: translateX(0) scale(0.75);
-  }
-  50% {
-    opacity: 1;
-    transform: translateX(30px) scale(1);
-  }
-}
-
-@keyframes pill-spark {
-  0%,
-  100% {
-    opacity: 0.2;
-    transform: rotate(45deg) scale(0.35);
-  }
-  45% {
-    opacity: 1;
-    transform: rotate(45deg) scale(1);
-  }
-  68% {
-    opacity: 0.55;
-    transform: rotate(45deg) scale(0.72);
-  }
-}
-
 .animate-fade-in {
   animation: fade-in 0.3s ease-out;
 }
 
 .animate-pulse-once {
   animation: pulse-once 0.5s ease-in-out;
-}
-
-.animate-pill-listening {
-  animation: pill-listening 650ms ease-in-out infinite;
-}
-
-.animate-pill-scan {
-  animation: pill-scan 950ms cubic-bezier(0.45, 0, 0.55, 1) infinite;
-}
-
-.animate-pill-spark {
-  animation: pill-spark 1280ms cubic-bezier(0.16, 1, 0.3, 1) infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .animate-pill-listening,
-  .animate-pill-scan,
-  .animate-pill-spark {
-    animation: none !important;
-  }
 }
 
 /* Shared, unblurred dialog scrim, composed outside the UI primitives. */

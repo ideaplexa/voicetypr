@@ -9,3 +9,5 @@ name = "transcript_text"
 path = "src/lib.rs"
 
 [dependencies]
+regex = "1.10"
+unicode-normalization = "0.1"

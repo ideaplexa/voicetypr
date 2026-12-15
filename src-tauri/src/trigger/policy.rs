@@ -5,6 +5,7 @@
 
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, Runtime};
 use tauri_plugin_store::StoreExt;
 
@@ -536,6 +537,92 @@ pub fn write_recording_keys_with<R: Runtime>(
     })
 }
 
+/// [`write_recording_keys`] plus an explicit list of non-recording settings
+/// changes, produced under the recording-write lock and committed in one
+/// transaction. Unlike [`write_recording_keys_with`], ownership
+/// is declared up front: rollback restores exactly these keys and can never
+/// infer that an unrelated key another writer touched mid-transaction belongs
+/// to this save.
+pub fn write_recording_keys_with_changes<R: Runtime>(
+    app: &AppHandle<R>,
+    next: impl FnOnce(&RecordingKeys) -> Result<RecordingKeys, String>,
+    changes: impl FnOnce(
+        &tauri_plugin_store::Store<R>,
+    ) -> Vec<(&'static str, Option<serde_json::Value>)>,
+    not_saved: &'static str,
+) -> Result<RecordingKeys, String> {
+    with_recording_keys_lock(|| {
+        let store = app.store("settings").map_err(|e| e.to_string())?;
+        let before = RECORDING_STORE_KEYS.map(|key| (key, store.get(key)));
+
+        // Last writer wins inside the patch itself, and operations already
+        // equal to the current value are not ownership claims.
+        let mut deduped = std::collections::BTreeMap::new();
+        for (key, value) in changes(&store) {
+            if RECORDING_STORE_KEYS.contains(&key) {
+                debug_assert!(false, "recording keys must be written by stage_locked");
+                continue;
+            }
+            deduped.insert(key, value);
+        }
+        let changes: Vec<_> = deduped
+            .into_iter()
+            .filter(|(key, value)| store.get(*key) != *value)
+            .collect();
+        let owned_before: Vec<_> = changes
+            .iter()
+            .map(|(key, _)| (*key, store.get(*key)))
+            .collect();
+
+        let restore = || {
+            for (key, value) in &before {
+                match value {
+                    Some(value) => store.set(*key, value.clone()),
+                    None => {
+                        store.delete(*key);
+                    }
+                }
+            }
+            for (key, value) in &owned_before {
+                match value {
+                    Some(value) => store.set(*key, value.clone()),
+                    None => {
+                        store.delete(*key);
+                    }
+                }
+            }
+        };
+
+        for (key, value) in changes {
+            match value {
+                Some(value) => store.set(key, value),
+                None => {
+                    store.delete(key);
+                }
+            }
+        }
+
+        let written = match stage_locked(app, next) {
+            Ok(written) => written,
+            Err(error) => {
+                restore();
+                return Err(error);
+            }
+        };
+        if commit_save(&store).is_err() {
+            restore();
+            // As in write_recording_keys_with, persist the rolled-back state
+            // over any foreign save that landed while this transaction staged.
+            if commit_save(&store).is_err() {
+                restore();
+            }
+            log::warn!("Settings: the settings file could not be written; nothing changed");
+            return Err(not_saved.to_string());
+        }
+        Ok(written)
+    })
+}
+
 #[cfg(test)]
 thread_local! {
     /// Runs between staging and the commit save of the next recording-key write.
@@ -543,6 +630,12 @@ thread_local! {
         std::cell::RefCell::new(None);
     /// Commit saves still to fail, after [`BEFORE_COMMIT_SAVE`] has run.
     pub(crate) static FAILING_COMMIT_SAVES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+static SETTINGS_COMMIT_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn settings_commit_generation() -> u64 {
+    SETTINGS_COMMIT_GENERATION.load(Ordering::Acquire)
 }
 
 fn commit_save<R: Runtime>(store: &tauri_plugin_store::Store<R>) -> Result<(), ()> {
@@ -555,7 +648,11 @@ fn commit_save<R: Runtime>(store: &tauri_plugin_store::Store<R>) -> Result<(), (
             return Err(());
         }
     }
-    store.save().map_err(|_| ())
+    let result = store.save().map_err(|_| ());
+    if result.is_ok() {
+        SETTINGS_COMMIT_GENERATION.fetch_add(1, Ordering::AcqRel);
+    }
+    result
 }
 
 /// Checks recording keys against the saved state under the lock, without

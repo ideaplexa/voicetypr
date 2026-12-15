@@ -187,6 +187,12 @@ pub enum ParakeetStreamEngine {
     NemotronMultilingual,
 }
 
+impl ParakeetStreamEngine {
+    pub fn accepts_language_hint(self) -> bool {
+        matches!(self, Self::DecodeAhead | Self::NemotronMultilingual)
+    }
+}
+
 fn default_stream_engine() -> ParakeetStreamEngine {
     ParakeetStreamEngine::SlidingWindow
 }
@@ -323,7 +329,7 @@ pub enum ParakeetResponse {
         path: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
-    StreamStarted {},
+    StreamStarted { language_applied: Option<String> },
     #[serde(rename_all = "snake_case")]
     StreamPartial {
         text: String,
@@ -332,7 +338,12 @@ pub enum ParakeetResponse {
         confidence: Option<f32>,
     },
     #[serde(rename_all = "camelCase")]
-    StreamFinal { text: String },
+    StreamFinal {
+        text: String,
+        // Older sidecars return text but cannot attest to a complete decode.
+        #[serde(default)]
+        final_drained: bool,
+    },
     #[serde(rename_all = "camelCase")]
     StreamCancelled {},
     /// Reply to `stream_warm`: `ran` is false when the stream had stopped
@@ -445,24 +456,32 @@ mod tests {
 
     #[test]
     fn start_stream_serializes_optional_language() {
-        let command = |language| ParakeetCommand::StartStream {
-            model_id: "parakeet-tdt-0.6b-v3".to_string(),
+        let command = |model: &str, engine, language| ParakeetCommand::StartStream {
+            model_id: model.to_string(),
             model_version: None,
             language,
             sample_rate: 16_000,
             channels: 1,
-            engine: ParakeetStreamEngine::DecodeAhead,
+            engine,
             chunk_ms: None,
             config: None,
             warm: false,
         };
 
-        let german = serde_json::to_value(command(Some("de".to_string()))).unwrap();
-        assert_eq!(german["type"], "start_stream");
-        assert_eq!(german["language"], "de");
-        let absent = serde_json::to_value(command(None)).unwrap();
-        assert!(absent.get("language").is_none());
-        assert!(absent.get("warm").is_none());
+        use ParakeetStreamEngine::*;
+        for (model, engine) in [
+            ("parakeet-tdt-0.6b-v3", DecodeAhead),
+            ("nemotron-multilingual-1120ms", NemotronMultilingual),
+        ] {
+            assert!(engine.accepts_language_hint());
+            let german = serde_json::to_value(command(model, engine, Some("de".into()))).unwrap();
+            assert_eq!(german["type"], "start_stream");
+            assert_eq!(german["language"], "de");
+            let absent = serde_json::to_value(command(model, engine, None)).unwrap();
+            assert!(absent.get("language").is_none());
+            assert!(absent.get("warm").is_none());
+        }
+        assert!(!UnifiedEnglish.accepts_language_hint());
     }
 
     #[test]

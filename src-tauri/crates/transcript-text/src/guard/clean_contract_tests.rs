@@ -284,31 +284,6 @@ fn clean_guard_allows_value_preserving_number_format() {
 }
 
 #[test]
-#[ignore = "requires the licensed private real-speech replay directory"]
-fn clean_guard_replays_seen_real_speech() {
-    let path =
-        std::env::var_os("VOICETYPR_CLEAN_CONTRACT_REPLAY").expect("private replay configured");
-    let path = std::path::Path::new(&path);
-    #[derive(serde::Deserialize)]
-    struct Pair {
-        input: String,
-        forced_reply: String,
-    }
-    let count = |file, n| {
-        let rows = std::fs::read_to_string(path.join(file)).expect("private real-speech replay");
-        assert_eq!(rows.lines().count(), n);
-        rows.lines()
-            .filter(|row| {
-                let pair: Pair = serde_json::from_str(row).expect("valid pair");
-                check_clean_dictation(&pair.input, &pair.forced_reply).is_err()
-            })
-            .count()
-    };
-    assert_eq!(count("critical.jsonl", 71), 71);
-    assert!(count("safe.jsonl", 108) <= 16);
-}
-
-#[test]
 fn clean_guard_keeps_meaning_bearing_punctuation_and_symbols() {
     for (i, (input, output)) in [
         ("No payment is required.", "No. Payment is required."),

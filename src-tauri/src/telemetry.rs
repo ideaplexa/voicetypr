@@ -566,6 +566,21 @@ pub(crate) fn save_opt_in<R: tauri::Runtime>(
     Ok(id)
 }
 
+/// The consent keys a save would write, without staging them. Generic settings
+/// saves need the operations up front so their rollback covers exactly those keys.
+pub(crate) fn consent_value_changes<R: tauri::Runtime>(
+    store: &tauri_plugin_store::Store<R>,
+    enabled: bool,
+    acknowledge: bool,
+) -> Vec<(&'static str, Option<Value>)> {
+    let id = if enabled {
+        consent_install_id(store).or_else(|| acknowledge.then(|| uuid::Uuid::new_v4().to_string()))
+    } else {
+        None
+    };
+    consent_changes(enabled, id.as_deref(), acknowledge)
+}
+
 /// Shared by generic settings migration and the dedicated consent command.
 /// Generic saves preserve consent and never acknowledge on the user's behalf.
 pub fn save_consent_values<R: tauri::Runtime>(
@@ -573,12 +588,7 @@ pub fn save_consent_values<R: tauri::Runtime>(
     enabled: bool,
     acknowledge: bool,
 ) {
-    let id = if enabled {
-        consent_install_id(store).or_else(|| acknowledge.then(|| uuid::Uuid::new_v4().to_string()))
-    } else {
-        None
-    };
-    for (key, value) in consent_changes(enabled, id.as_deref(), acknowledge) {
+    for (key, value) in consent_value_changes(store, enabled, acknowledge) {
         match value {
             Some(value) => store.set(key, value),
             None => {

@@ -1,7 +1,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use futures_util::{Sink, SinkExt};
+use super::ws_session::AudioQueue;
+use futures_util::{Sink, SinkExt, StreamExt};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -12,7 +13,56 @@ pub(super) enum Control {
     Finalize,
 }
 
-pub(super) async fn send_audio(
+pub(super) enum Frame<'a> {
+    Text(&'a str),
+    Closed,
+}
+
+/// Keep reading while writes are blocked. Only a *successful* end-frame write
+/// enables finalization. A buffered premature terminal frame wins the tie.
+pub(super) async fn drive<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    stream: tokio_tungstenite::WebSocketStream<S>,
+    audio: AudioQueue,
+    interval: Duration,
+    keepalive: &'static str,
+    end: &'static str,
+    mut receive: impl FnMut(Frame<'_>, bool) -> Result<Option<String>, SttError>,
+) -> Result<String, SttError> {
+    let (write, mut read) = stream.split();
+    let sender = send_audio(
+        write,
+        audio.control,
+        &audio.queued_samples,
+        interval,
+        keepalive,
+        end,
+    );
+    tokio::pin!(sender);
+    let mut finalizing = false;
+    loop {
+        tokio::select! {
+            biased;
+            incoming = read.next() => match incoming {
+                Some(Ok(Message::Text(text))) => {
+                    if let Some(result) = receive(Frame::Text(text.as_str()), finalizing)? {
+                        return Ok(result);
+                    }
+                }
+                Some(Ok(Message::Close(_))) | None => {
+                    return receive(Frame::Closed, finalizing)?.ok_or(SttError::Network);
+                }
+                Some(Ok(_)) => {}
+                Some(Err(_)) => return Err(SttError::Network),
+            },
+            sent = &mut sender, if !finalizing => {
+                sent?;
+                finalizing = true;
+            }
+        }
+    }
+}
+
+async fn send_audio(
     mut write: impl Sink<Message> + Unpin,
     mut control: mpsc::Receiver<Control>,
     queued_samples: &AtomicUsize,
@@ -49,9 +99,7 @@ pub(super) async fn send_audio(
 mod tests {
     use super::*;
     use crate::cloud_stt::{deepgram_ws, soniox_ws};
-    use futures_util::StreamExt;
     use std::sync::Arc;
-    use tokio::sync::oneshot;
     use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
 
     enum Flush {
@@ -69,12 +117,15 @@ mod tests {
         tx.try_send(Control::Chunk(vec![0; samples])).unwrap();
         tx.try_send(Control::Finalize).unwrap();
         let queued = Arc::new(AtomicUsize::new(samples));
-        let (result, answer) = oneshot::channel();
+        let audio = AudioQueue {
+            control: rx,
+            queued_samples: queued.clone(),
+        };
         let task = async {
             if soniox {
-                soniox_ws::run_connected(client, rx, Some(result), |_| {}, queued.clone()).await;
+                soniox_ws::run_connected(client, audio, |_| {}).await
             } else {
-                deepgram_ws::run_connected(client, rx, Some(result), |_| {}, queued.clone()).await;
+                deepgram_ws::run_connected(client, audio, |_| {}).await
             }
         };
         let server = async {
@@ -125,8 +176,8 @@ mod tests {
         };
         tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(task, server) })
             .await
-            .unwrap();
-        answer.await.unwrap()
+            .unwrap()
+            .0
     }
 
     #[tokio::test(start_paused = true)]

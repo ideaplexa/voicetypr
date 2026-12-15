@@ -8,7 +8,6 @@ use crate::ai::providers::{
     launch_providers, AGENT_CLI_PROVIDER_IDS, PROVIDER_CUSTOM, PROVIDER_OPENROUTER,
 };
 pub(crate) use crate::ai::settings_selection::selected_ai_provider_and_model;
-#[cfg(test)]
 use crate::ai::settings_selection::selection_meets_model_requirement;
 use crate::ai::EnhancementOptions;
 use crate::commands::settings::{
@@ -54,27 +53,25 @@ fn default_agent_cli_reasoning(provider: &str) -> &'static str {
     }
 }
 
-fn normalize_agent_cli_reasoning(provider: &str, reasoning: &str) -> String {
-    match reasoning {
-        "off" | "low" | "medium" => reasoning.to_string(),
-        // Documented fast thinking level for pi, omp, and opencode.
-        "minimal" if matches!(provider, "pi" | "omp" | "opencode") => reasoning.to_string(),
-        "high" => "medium".to_string(),
-        _ => default_agent_cli_reasoning(provider).to_string(),
-    }
+fn supported_agent_cli_reasoning(provider: &str, reasoning: &str) -> bool {
+    matches!(reasoning, "off" | "low" | "medium")
+        || (matches!(provider, "pi" | "omp" | "opencode") && reasoning == "minimal")
 }
 
-fn agent_cli_supports_reasoning(provider: &str) -> bool {
-    catalog::runtime_kind(provider) == Some("agent_cli")
+fn normalize_agent_cli_reasoning(provider: &str, reasoning: &str) -> String {
+    match reasoning {
+        "high" => "medium",
+        level if supported_agent_cli_reasoning(provider, level) => level,
+        _ => default_agent_cli_reasoning(provider),
+    }
+    .to_string()
 }
 
 fn validate_agent_cli_reasoning(provider: &str, reasoning: &str) -> Result<(), String> {
-    if !agent_cli_supports_reasoning(provider) {
+    if catalog::runtime_kind(provider) != Some("agent_cli") {
         return Err("Reasoning is not configurable for this local agent".to_string());
     }
-    let supported = matches!(reasoning, "off" | "low" | "medium")
-        || (matches!(provider, "pi" | "omp" | "opencode") && reasoning == "minimal");
-    if !supported {
+    if !supported_agent_cli_reasoning(provider, reasoning) {
         return Err("Unsupported reasoning level".to_string());
     }
     Ok(())
@@ -127,11 +124,15 @@ fn shared_ai_client() -> reqwest::Client {
     SHARED_AI_CLIENT.clone()
 }
 
+fn provider_key_name(provider: &str) -> String {
+    format!("ai_api_key_{provider}")
+}
+
 pub(crate) fn ai_provider_key_names() -> Vec<String> {
     launch_providers()
         .into_iter()
         .filter(|provider| provider.requires_api_key || provider.id == PROVIDER_CUSTOM)
-        .map(|provider| format!("ai_api_key_{}", provider.id))
+        .map(|provider| provider_key_name(&provider.id))
         .collect()
 }
 
@@ -165,7 +166,7 @@ pub fn warm_ai_key_cache_from_secure_store(app: &tauri::AppHandle) {
                 .get("ai_provider")
                 .and_then(|v| v.as_str().map(|s| s.to_string()))
             {
-                let key_name = format!("ai_api_key_{}", provider);
+                let key_name = provider_key_name(&provider);
                 if !provider.is_empty() && !cache.contains_key(&key_name) {
                     match secure_store::secure_get(app, &key_name) {
                         Ok(Some(value)) => {
@@ -187,26 +188,37 @@ pub fn warm_ai_key_cache_from_secure_store(app: &tauri::AppHandle) {
     }
 }
 
-// Helper: determine if we should consider that the app "has an API key" for a provider
-// For OpenAI-compatible providers, a configured no_auth=true also counts as "has key"
-fn check_has_api_key<R: tauri::Runtime>(
+// Readiness counts a configured endpoint even when no key is cached.
+// Native OpenAI only accepts the legacy setting here, not the new custom URL.
+fn has_configured_endpoint<R: tauri::Runtime>(
     provider: &str,
     store: &tauri_plugin_store::Store<R>,
-    cache: &HashMap<String, String>,
 ) -> bool {
-    if provider == "openai" {
-        cache.contains_key("ai_api_key_openai") || store.get(LEGACY_OPENAI_BASE_URL_KEY).is_some()
-    } else if provider == "custom" {
-        let configured_base = store.get(CUSTOM_BASE_URL_KEY).is_some()
-            || store.get(LEGACY_OPENAI_BASE_URL_KEY).is_some();
-        configured_base || cache.contains_key(&format!("ai_api_key_{}", provider))
-    } else {
-        cache.contains_key(&format!("ai_api_key_{}", provider))
+    match provider {
+        "openai" => store.get(LEGACY_OPENAI_BASE_URL_KEY).is_some(),
+        PROVIDER_CUSTOM => {
+            store.get(CUSTOM_BASE_URL_KEY).is_some()
+                || store.get(LEGACY_OPENAI_BASE_URL_KEY).is_some()
+        }
+        _ => false,
     }
 }
 
-pub(crate) fn has_ai_model_and_key(app: &tauri::AppHandle) -> Result<bool, String> {
-    let store = app.store("settings").map_err(|e| e.to_string())?;
+fn has_cached_key(provider: &str) -> Result<bool, String> {
+    let cache = API_KEY_CACHE
+        .lock()
+        .map_err(|_| "Failed to access cache".to_string())?;
+    Ok(cache.contains_key(&provider_key_name(provider)))
+}
+
+fn has_provider_config<R: tauri::Runtime>(
+    provider: &str,
+    store: &tauri_plugin_store::Store<R>,
+) -> Result<bool, String> {
+    Ok(has_cached_key(provider)? || has_configured_endpoint(provider, store))
+}
+
+fn stored_selection<R: tauri::Runtime>(store: &tauri_plugin_store::Store<R>) -> (String, String) {
     let provider = store
         .get("ai_provider")
         .and_then(|v| v.as_str().map(|s| s.to_string()))
@@ -215,7 +227,12 @@ pub(crate) fn has_ai_model_and_key(app: &tauri::AppHandle) -> Result<bool, Strin
         .get("ai_model")
         .and_then(|v| v.as_str().map(|s| s.to_string()))
         .unwrap_or_default();
+    (provider, model)
+}
 
+pub(crate) fn has_ai_model_and_key(app: &tauri::AppHandle) -> Result<bool, String> {
+    let store = app.store("settings").map_err(|e| e.to_string())?;
+    let (provider, model) = stored_selection(&store);
     if provider.is_empty() {
         return Ok(false);
     }
@@ -230,10 +247,7 @@ pub(crate) fn has_ai_model_and_key(app: &tauri::AppHandle) -> Result<bool, Strin
         return Ok(false);
     }
 
-    let cache = API_KEY_CACHE
-        .lock()
-        .map_err(|_| "Failed to access cache".to_string())?;
-    Ok(check_has_api_key(&provider, &store, &cache))
+    has_provider_config(&provider, &store)
 }
 
 /// Validate a custom OpenAI-compatible base URL.
@@ -279,10 +293,8 @@ fn load_models_by_provider<R: tauri::Runtime>(
         .and_then(|v| serde_json::from_value::<HashMap<String, String>>(v.clone()).ok())
         .unwrap_or_default();
 
-    let current_selection_is_valid =
-        !current_model.is_empty() || catalog::runtime_kind(current_provider) == Some("agent_cli");
     if !current_provider.is_empty()
-        && current_selection_is_valid
+        && selection_meets_model_requirement(current_provider, current_model)
         && !models_by_provider.contains_key(current_provider)
     {
         models_by_provider.insert(current_provider.to_string(), current_model.to_string());
@@ -300,39 +312,64 @@ fn remember_provider_model(
         return;
     }
 
-    if model.is_empty() && catalog::runtime_kind(provider) != Some("agent_cli") {
+    if !selection_meets_model_requirement(provider, model) {
         models_by_provider.remove(provider);
     } else {
         models_by_provider.insert(provider.to_string(), model.to_string());
     }
 }
+
 fn selection_clears_model_reselection(provider: &str, model: &str) -> bool {
-    !model.is_empty() || catalog::runtime_kind(provider) == Some("agent_cli")
+    selection_meets_model_requirement(provider, model)
 }
 
-async fn run_openai_chat_probe(
-    client: &reqwest::Client,
-    base_url: &str,
+// An executor only ever gets the credential for its own runtime provider.
+fn provider_key_resolver(provider: &str, key: Option<String>) -> AiKeyResolver {
+    let provider = provider.to_string();
+    Arc::new(move |id| if id == provider { key.clone() } else { None })
+}
+
+fn openrouter_config() -> OpenAiCompatibleConfig {
+    OpenAiCompatibleConfig {
+        base_url: OPENROUTER_BASE_URL.to_string(),
+        no_auth: false,
+        key_provider_id: PROVIDER_OPENROUTER.to_string(),
+        extra_headers: vec![
+            (
+                "HTTP-Referer".to_string(),
+                "https://voicetypr.com".to_string(),
+            ),
+            ("X-Title".to_string(), "Voicetypr".to_string()),
+        ],
+    }
+}
+
+fn provider_executor(
+    provider: &str,
+    key: Option<String>,
+    config: OpenAiCompatibleConfig,
+) -> AiExecutor {
+    AiExecutor::with_native_endpoint_overrides(
+        shared_ai_client(),
+        provider_key_resolver(provider, key),
+        config,
+        HashMap::new(),
+    )
+}
+
+async fn run_validation_probe(
+    executor: AiExecutor,
+    provider: &str,
     model: &str,
-    api_key: Option<&str>,
-    no_auth: bool,
-) -> Result<(), String> {
-    let key = api_key.map(str::to_string);
-    let key_resolver: AiKeyResolver = Arc::new(move |provider_id| {
-        if provider_id == PROVIDER_CUSTOM {
-            key.clone()
-        } else {
-            None
-        }
-    });
-    let executor = AiExecutor::new(client.clone(), key_resolver, base_url.to_string(), no_auth);
+    reasoning_level: Option<String>,
+) -> Result<(), AiProviderError> {
     let request = AiPolishRequest {
-        provider_id: PROVIDER_CUSTOM.to_string(),
+        provider_id: provider.to_string(),
         model_id: model.to_string(),
         input_text: "ok".to_string(),
         reference: None,
         needs_output_language_transform: false,
-        reasoning_level: None,
+        reasoning_level,
         fast_mode: false,
         prompt: "Reply with exactly: ok".to_string(),
         timeout_ms: 10_000,
@@ -342,7 +379,21 @@ async fn run_openai_chat_probe(
         .polish(request, tokio_util::sync::CancellationToken::new())
         .await
         .map(|_| ())
-        .map_err(|failure| match failure.error {
+        .map_err(|failure| failure.error)
+}
+
+async fn run_openai_chat_probe(
+    client: &reqwest::Client,
+    base_url: &str,
+    model: &str,
+    api_key: Option<&str>,
+    no_auth: bool,
+) -> Result<(), String> {
+    let key_resolver = provider_key_resolver(PROVIDER_CUSTOM, api_key.map(str::to_string));
+    let executor = AiExecutor::new(client.clone(), key_resolver, base_url.to_string(), no_auth);
+    run_validation_probe(executor, PROVIDER_CUSTOM, model, None)
+        .await
+        .map_err(|error| match error {
             AiProviderError::InvalidApiKey => {
                 "Invalid API key (the endpoint rejected the credentials).".to_string()
             }
@@ -393,60 +444,7 @@ fn validate_provider_name(provider: &str) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn get_ai_settings(app: tauri::AppHandle) -> Result<AISettings, String> {
-    let store = app.store("settings").map_err(|e| e.to_string())?;
-
-    let enabled = store
-        .get("ai_enabled")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-
-    let provider = store
-        .get("ai_provider")
-        .and_then(|v| v.as_str().map(|s| s.to_string()))
-        .unwrap_or_default(); // Empty by default, user must select
-
-    let model = store
-        .get("ai_model")
-        .and_then(|v| v.as_str().map(|s| s.to_string()))
-        .unwrap_or_else(|| "".to_string()); // Empty by default
-
-    let model = catalog::resolve_model(&provider, &model).unwrap_or(model);
-    let models_by_provider = load_models_by_provider(&store, &provider, &model)
-        .into_iter()
-        .map(|(provider, model)| {
-            let model = catalog::resolve_model(&provider, &model).unwrap_or(model);
-            (provider, model)
-        })
-        .collect();
-    let mut reasoning_by_provider = load_agent_cli_reasoning(&store);
-    reasoning_by_provider.extend(crate::ai::native_settings::load_native_reasoning(&store));
-    let mut fast_mode_by_provider = load_agent_cli_fast_mode(&store);
-    fast_mode_by_provider.extend(crate::ai::native_settings::load_native_fast_mode(&store));
-
-    let ai_model_needs_reselection = store
-        .get("ai_model_needs_reselection")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-
-    // For OpenAI-compatible providers, treat no_auth as having a usable config
-    let has_api_key = {
-        let cache = API_KEY_CACHE
-            .lock()
-            .map_err(|_| "Failed to access cache".to_string())?;
-        check_has_api_key(&provider, &store, &cache)
-    };
-
-    Ok(AISettings {
-        enabled,
-        provider,
-        model,
-        has_api_key,
-        models_by_provider,
-        reasoning_by_provider,
-        fast_mode_by_provider,
-        ai_model_needs_reselection,
-        polish_ready: has_ai_model_and_key(&app)?,
-    })
+    read_ai_settings(&app, None)
 }
 
 #[tauri::command]
@@ -455,7 +453,13 @@ pub async fn get_ai_settings_for_provider(
     app: tauri::AppHandle,
 ) -> Result<AISettings, String> {
     validate_provider_name(&provider)?;
+    read_ai_settings(&app, Some(provider))
+}
 
+fn read_ai_settings(
+    app: &tauri::AppHandle,
+    requested: Option<String>,
+) -> Result<AISettings, String> {
     let store = app.store("settings").map_err(|e| e.to_string())?;
 
     let enabled = store
@@ -463,42 +467,41 @@ pub async fn get_ai_settings_for_provider(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    let current_provider = store
-        .get("ai_provider")
-        .and_then(|v| v.as_str().map(|s| s.to_string()))
-        .unwrap_or_default();
-    let current_model = store
-        .get("ai_model")
-        .and_then(|v| v.as_str().map(|s| s.to_string()))
-        .unwrap_or_else(|| "".to_string()); // Empty by default
-    let models_by_provider = load_models_by_provider(&store, &current_provider, &current_model)
-        .into_iter()
-        .map(|(provider, model)| {
-            let model = catalog::resolve_model(&provider, &model).unwrap_or(model);
-            (provider, model)
-        })
-        .collect::<HashMap<_, _>>();
+    // The active view resolves ai_model directly. A provider-specific view
+    // uses its remembered model, even if it is also the active provider.
+    let (current_provider, mut current_model) = stored_selection(&store);
+    if requested.is_none() {
+        current_model =
+            catalog::resolve_model(&current_provider, &current_model).unwrap_or(current_model);
+    }
+    let models_by_provider: HashMap<_, _> =
+        load_models_by_provider(&store, &current_provider, &current_model)
+            .into_iter()
+            .map(|(provider, model)| {
+                let model = catalog::resolve_model(&provider, &model).unwrap_or(model);
+                (provider, model)
+            })
+            .collect();
     let mut reasoning_by_provider = load_agent_cli_reasoning(&store);
     reasoning_by_provider.extend(crate::ai::native_settings::load_native_reasoning(&store));
     let mut fast_mode_by_provider = load_agent_cli_fast_mode(&store);
     fast_mode_by_provider.extend(crate::ai::native_settings::load_native_fast_mode(&store));
-    let model = models_by_provider
-        .get(&provider)
-        .cloned()
-        .unwrap_or_default();
 
-    // For OpenAI-compatible providers, treat no_auth as having a usable config
-    let has_api_key = {
-        let cache = API_KEY_CACHE
-            .lock()
-            .map_err(|_| "Failed to access cache".to_string())?;
-        check_has_api_key(&provider, &store, &cache)
+    let (provider, model) = match requested {
+        Some(provider) => {
+            let model = models_by_provider
+                .get(&provider)
+                .cloned()
+                .unwrap_or_default();
+            (provider, model)
+        }
+        None => (current_provider, current_model),
     };
-
     let ai_model_needs_reselection = store
         .get("ai_model_needs_reselection")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let has_api_key = has_provider_config(&provider, &store)?;
 
     Ok(AISettings {
         enabled,
@@ -509,7 +512,7 @@ pub async fn get_ai_settings_for_provider(
         reasoning_by_provider,
         fast_mode_by_provider,
         ai_model_needs_reselection,
-        polish_ready: has_ai_model_and_key(&app)?,
+        polish_ready: has_ai_model_and_key(app)?,
     })
 }
 
@@ -544,8 +547,8 @@ pub async fn cache_ai_api_key(_app: tauri::AppHandle, args: CacheApiKeyArgs) -> 
         "Failed to access cache".to_string()
     })?;
 
-    let key_name = format!("ai_api_key_{}", provider);
-    cache.insert(key_name.clone(), api_key.clone());
+    let key_name = provider_key_name(&provider);
+    cache.insert(key_name.clone(), api_key);
 
     log::info!("API key cached for provider: {}", provider);
 
@@ -675,75 +678,36 @@ pub async fn validate_ai_api_key(
             })
             .ok_or_else(|| user_facing_message(&AiProviderError::InvalidModel).to_string())?
     };
-    let custom_base_url = if provider == PROVIDER_CUSTOM {
-        base_url
-            .filter(|candidate| !candidate.trim().is_empty())
-            .or_else(|| custom_base_url_from_settings(&app))
-            .unwrap_or_else(|| DEFAULT_OPENAI_BASE_URL.to_string())
-    } else if provider == PROVIDER_OPENROUTER {
-        OPENROUTER_BASE_URL.to_string()
-    } else {
-        DEFAULT_OPENAI_BASE_URL.to_string()
-    };
-    if provider == PROVIDER_CUSTOM {
-        validate_custom_base_url(&custom_base_url)?;
-    }
-
-    let validation_provider = provider.clone();
-    let validation_key = provided_key.trim().to_string();
-    let key_resolver: AiKeyResolver = Arc::new(move |provider_id| {
-        if provider_id == validation_provider && !validation_key.is_empty() {
-            Some(validation_key.clone())
-        } else {
-            None
+    let config = match provider.as_str() {
+        PROVIDER_CUSTOM => {
+            let base_url = base_url
+                .filter(|candidate| !candidate.trim().is_empty())
+                .or_else(|| custom_base_url_from_settings(&app))
+                .unwrap_or_else(|| DEFAULT_OPENAI_BASE_URL.to_string());
+            validate_custom_base_url(&base_url)?;
+            OpenAiCompatibleConfig::custom(base_url, no_auth)
         }
-    });
-    let http_client = shared_ai_client();
-    let executor = if provider == PROVIDER_OPENROUTER {
-        AiExecutor::with_native_endpoint_overrides(
-            http_client,
-            key_resolver,
-            OpenAiCompatibleConfig {
-                base_url: custom_base_url,
-                no_auth: false,
-                key_provider_id: PROVIDER_OPENROUTER.to_string(),
-                extra_headers: vec![
-                    (
-                        "HTTP-Referer".to_string(),
-                        "https://voicetypr.com".to_string(),
-                    ),
-                    ("X-Title".to_string(), "Voicetypr".to_string()),
-                ],
-            },
-            HashMap::new(),
-        )
-    } else {
-        AiExecutor::new(http_client, key_resolver, custom_base_url, no_auth)
+        PROVIDER_OPENROUTER => openrouter_config(),
+        _ => OpenAiCompatibleConfig::custom(DEFAULT_OPENAI_BASE_URL.to_string(), false),
     };
-    let request = AiPolishRequest {
-        provider_id: provider.clone(),
-        model_id: validation_model.clone(),
-        input_text: "ok".to_string(),
-        reference: None,
-        needs_output_language_transform: false,
-        reasoning_level: catalog::lowest_reasoning_level(&provider, &validation_model),
-        fast_mode: false,
-        prompt: "Reply with exactly: ok".to_string(),
-        timeout_ms: 10_000,
-    };
-
-    executor
-        .polish(request, tokio_util::sync::CancellationToken::new())
+    let key = provided_key.trim();
+    let executor = provider_executor(
+        &provider,
+        (!key.is_empty()).then(|| key.to_string()),
+        config,
+    );
+    let reasoning = catalog::lowest_reasoning_level(&provider, &validation_model);
+    run_validation_probe(executor, &provider, &validation_model, reasoning)
         .await
-        .map(|_| ())
-        .map_err(|failure| {
+        .map_err(|error| {
+            // Command errors can be logged by frontend callers.
+            let message = persisted_message(&error);
             log::warn!(
                 "AI provider validation failed: provider={} category={}",
                 provider,
-                persisted_message(&failure.error)
+                message
             );
-            // Command errors can be logged by frontend callers.
-            persisted_message(&failure.error).into_owned()
+            message.into_owned()
         })
 }
 
@@ -797,7 +761,7 @@ pub async fn clear_ai_api_key_cache(
         .map_err(|_| "Failed to access cache".to_string())?;
 
     if !provider.is_empty() {
-        cache.remove(&format!("ai_api_key_{}", provider));
+        cache.remove(&provider_key_name(&provider));
         log::info!("API key cache cleared for provider: {}", provider);
     }
 
@@ -827,64 +791,34 @@ pub async fn update_ai_settings(
     }
 
     // Don't allow enabling without a model selected
-    if enabled && model.is_empty() && catalog::runtime_kind(&provider) != Some("agent_cli") {
+    if enabled && !selection_meets_model_requirement(&provider, &model) {
         log::warn!("Attempted to enable AI enhancement without a model selected");
         return Err("Please select a model before enabling AI enhancement".to_string());
     }
 
-    // Check if API key exists when enabling
-    if enabled {
-        if provider == "custom" {
-            let store = app.store("settings").map_err(|e| e.to_string())?;
-            let cache_has_key = {
-                let cache = API_KEY_CACHE
-                    .lock()
-                    .map_err(|_| "Failed to access cache".to_string())?;
-                cache.contains_key("ai_api_key_custom")
-            };
-            let configured_base = store.get(CUSTOM_BASE_URL_KEY).is_some()
-                || store.get(LEGACY_OPENAI_BASE_URL_KEY).is_some();
-
-            if !(cache_has_key || configured_base) {
+    // Subscription CLIs authenticate out of band. Only the two compatible
+    // routes consult settings for a configured endpoint in lieu of a key.
+    if enabled && catalog::runtime_kind(&provider) != Some("agent_cli") {
+        let configured = match provider.as_str() {
+            "openai" | PROVIDER_CUSTOM => {
+                let store = app.store("settings").map_err(|e| e.to_string())?;
+                has_provider_config(&provider, &store)?
+            }
+            _ => has_cached_key(&provider)?,
+        };
+        if !configured {
+            if provider == PROVIDER_CUSTOM {
                 log::warn!(
                     "Attempted to enable AI enhancement without cached API key or configured base URL for provider: {}",
                     provider
                 );
-                return Err("API key not found. Please add an API key first.".to_string());
-            }
-        } else if provider == "openai" {
-            let store = app.store("settings").map_err(|e| e.to_string())?;
-            let cache_has_key = {
-                let cache = API_KEY_CACHE
-                    .lock()
-                    .map_err(|_| "Failed to access cache".to_string())?;
-                cache.contains_key("ai_api_key_openai")
-            };
-            let legacy_custom_config = store.get(LEGACY_OPENAI_BASE_URL_KEY).is_some();
-
-            if !(cache_has_key || legacy_custom_config) {
+            } else {
                 log::warn!(
                     "Attempted to enable AI enhancement without cached API key for provider: {}",
                     provider
                 );
-                return Err("API key not found. Please add an API key first.".to_string());
             }
-        } else if catalog::runtime_kind(&provider) == Some("agent_cli") {
-            // Subscription CLI — auth is out-of-band (no API key required).
-        } else {
-            let cache_has_key = {
-                let cache = API_KEY_CACHE
-                    .lock()
-                    .map_err(|_| "Failed to access cache".to_string())?;
-                cache.contains_key(&format!("ai_api_key_{}", provider))
-            };
-            if !cache_has_key {
-                log::warn!(
-                    "Attempted to enable AI enhancement without cached API key for provider: {}",
-                    provider
-                );
-                return Err("API key not found. Please add an API key first.".to_string());
-            }
+            return Err("API key not found. Please add an API key first.".to_string());
         }
     }
 
@@ -1099,17 +1033,32 @@ pub async fn update_writing_settings(
     Ok(())
 }
 
+fn custom_base_url<R: tauri::Runtime>(store: &tauri_plugin_store::Store<R>) -> Option<String> {
+    store
+        .get(CUSTOM_BASE_URL_KEY)
+        .and_then(|v| v.as_str().map(|s| s.to_string()))
+        .or_else(|| {
+            store
+                .get(LEGACY_OPENAI_BASE_URL_KEY)
+                .and_then(|v| v.as_str().map(|s| s.to_string()))
+        })
+}
+
+fn custom_no_auth<R: tauri::Runtime>(store: &tauri_plugin_store::Store<R>) -> Option<bool> {
+    store
+        .get(CUSTOM_NO_AUTH_KEY)
+        .and_then(|v| v.as_bool())
+        .or_else(|| {
+            store
+                .get(LEGACY_OPENAI_NO_AUTH_KEY)
+                .and_then(|v| v.as_bool())
+        })
+}
+
 fn custom_base_url_from_settings<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<String> {
-    app.store("settings").ok().and_then(|store| {
-        store
-            .get(CUSTOM_BASE_URL_KEY)
-            .and_then(|v| v.as_str().map(|s| s.to_string()))
-            .or_else(|| {
-                store
-                    .get(LEGACY_OPENAI_BASE_URL_KEY)
-                    .and_then(|v| v.as_str().map(|s| s.to_string()))
-            })
-    })
+    app.store("settings")
+        .ok()
+        .and_then(|store| custom_base_url(&store))
 }
 
 fn custom_no_auth_from_settings<R: tauri::Runtime>(
@@ -1118,16 +1067,7 @@ fn custom_no_auth_from_settings<R: tauri::Runtime>(
 ) -> bool {
     app.store("settings")
         .ok()
-        .and_then(|store| {
-            store
-                .get(CUSTOM_NO_AUTH_KEY)
-                .and_then(|v| v.as_bool())
-                .or_else(|| {
-                    store
-                        .get(LEGACY_OPENAI_NO_AUTH_KEY)
-                        .and_then(|v| v.as_bool())
-                })
-        })
+        .and_then(|store| custom_no_auth(&store))
         .unwrap_or(!has_key)
 }
 
@@ -1184,10 +1124,7 @@ pub(crate) fn ai_provider_origin(app: &tauri::AppHandle, provider_id: &str) -> O
 }
 
 pub(crate) fn ai_provider_has_key(provider_id: &str) -> bool {
-    API_KEY_CACHE
-        .lock()
-        .map(|cache| cache.contains_key(&format!("ai_api_key_{provider_id}")))
-        .unwrap_or(false)
+    has_cached_key(provider_id).unwrap_or(false)
 }
 
 /// True when recording-start should fire a connection warmup for this provider.
@@ -1281,6 +1218,7 @@ impl AiPolishAttemptError {
         self
     }
 }
+
 fn executor_for_provider<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     selected_provider: &str,
@@ -1288,132 +1226,59 @@ fn executor_for_provider<R: tauri::Runtime>(
     let cache = API_KEY_CACHE.lock().map_err(|_| {
         AiPolishAttemptError::for_provider(AiProviderError::Internal, selected_provider)
     })?;
-    let openai_key = cache.get("ai_api_key_openai").cloned();
-    let custom_key = cache.get("ai_api_key_custom").cloned();
-    let selected_key = cache
-        .get(&format!("ai_api_key_{}", selected_provider))
-        .cloned();
-    drop(cache);
-
-    let (runtime_provider, openai_compatible_config, keys) = if selected_provider == "openai" {
-        if let Some(key) = openai_key {
-            let mut keys = HashMap::new();
-            keys.insert("openai".to_string(), key);
-            (
-                "openai".to_string(),
-                OpenAiCompatibleConfig::custom(DEFAULT_OPENAI_BASE_URL.to_string(), false),
-                keys,
-            )
-        } else if let Some(base_url) = custom_base_url_from_settings(app) {
-            let has_key = custom_key.is_some();
-            let mut keys = HashMap::new();
-            if let Some(key) = custom_key {
-                keys.insert(PROVIDER_CUSTOM.to_string(), key);
-            }
-            (
-                PROVIDER_CUSTOM.to_string(),
-                OpenAiCompatibleConfig::custom(
-                    base_url,
-                    custom_no_auth_from_settings(app, has_key),
-                ),
-                keys,
-            )
-        } else {
-            return Err(AiPolishAttemptError::for_provider(
-                AiProviderError::MissingApiKey,
-                selected_provider,
-            ));
-        }
-    } else if selected_provider == PROVIDER_CUSTOM {
-        let has_key = custom_key.is_some();
-        let mut keys = HashMap::new();
-        if let Some(key) = custom_key {
-            keys.insert(PROVIDER_CUSTOM.to_string(), key);
-        }
+    let selected_key = cache.get(&provider_key_name(selected_provider)).cloned();
+    // Legacy OpenAI without an OpenAI key may use the saved custom endpoint.
+    // Snapshot the matching credential under the same lock, never both keys.
+    let legacy_custom = selected_provider == "openai" && selected_key.is_none();
+    let (runtime_provider, key) = if legacy_custom {
         (
-            PROVIDER_CUSTOM.to_string(),
-            OpenAiCompatibleConfig::custom(
-                custom_base_url_from_settings(app)
-                    .unwrap_or_else(|| DEFAULT_OPENAI_BASE_URL.to_string()),
-                custom_no_auth_from_settings(app, has_key),
-            ),
-            keys,
-        )
-    } else if selected_provider == PROVIDER_OPENROUTER {
-        let key = selected_key.ok_or_else(|| {
-            AiPolishAttemptError::for_provider(AiProviderError::MissingApiKey, selected_provider)
-        })?;
-        let mut keys = HashMap::new();
-        keys.insert(PROVIDER_OPENROUTER.to_string(), key);
-        (
-            PROVIDER_OPENROUTER.to_string(),
-            OpenAiCompatibleConfig {
-                base_url: OPENROUTER_BASE_URL.to_string(),
-                no_auth: false,
-                key_provider_id: PROVIDER_OPENROUTER.to_string(),
-                extra_headers: vec![
-                    (
-                        "HTTP-Referer".to_string(),
-                        "https://voicetypr.com".to_string(),
-                    ),
-                    ("X-Title".to_string(), "Voicetypr".to_string()),
-                ],
-            },
-            keys,
-        )
-    } else if catalog::runtime_kind(selected_provider) == Some("agent_cli") {
-        // Agent-CLI providers (Claude Code in 4C-i): no API key, no reqwest
-        // client — the CLI is subscription-authenticated. The OpenAiCompatible
-        // config here is unused (the executor dispatches agent_cli providers
-        // to AgentCliRuntime, never to the openai-compatible runtime); an empty
-        // base_url + no_auth=true keeps the construction safe and keyless.
-        (
-            selected_provider.to_string(),
-            OpenAiCompatibleConfig::custom(String::new(), true),
-            HashMap::new(),
+            PROVIDER_CUSTOM,
+            cache.get(&provider_key_name(PROVIDER_CUSTOM)).cloned(),
         )
     } else {
-        let key = selected_key.ok_or_else(|| {
-            AiPolishAttemptError::for_provider(AiProviderError::MissingApiKey, selected_provider)
-        })?;
-        let mut keys = HashMap::new();
-        keys.insert(selected_provider.to_string(), key);
-        (
-            selected_provider.to_string(),
-            OpenAiCompatibleConfig::custom(DEFAULT_OPENAI_BASE_URL.to_string(), false),
-            keys,
-        )
+        (selected_provider, selected_key)
     };
-    if runtime_provider == PROVIDER_CUSTOM
-        && validate_custom_base_url(&openai_compatible_config.base_url).is_err()
-    {
-        log::error!("Refusing to use disallowed custom endpoint");
-        return Err(AiPolishAttemptError::for_provider(
-            AiProviderError::BadResponse,
-            runtime_provider,
-        ));
-    }
+    drop(cache);
 
-    if runtime_provider == PROVIDER_CUSTOM
-        && !openai_compatible_config.no_auth
-        && !keys.contains_key(PROVIDER_CUSTOM)
-    {
-        return Err(AiPolishAttemptError::for_provider(
-            AiProviderError::MissingApiKey,
-            runtime_provider,
-        ));
-    }
-
-    let key_resolver: AiKeyResolver = Arc::new(move |provider_id| keys.get(provider_id).cloned());
-    let http_client = shared_ai_client();
+    let missing_key =
+        |provider| AiPolishAttemptError::for_provider(AiProviderError::MissingApiKey, provider);
+    let (config, key) = match runtime_provider {
+        PROVIDER_CUSTOM => {
+            let base_url = match custom_base_url_from_settings(app) {
+                Some(base_url) => base_url,
+                None if legacy_custom => return Err(missing_key(selected_provider)),
+                None => DEFAULT_OPENAI_BASE_URL.to_string(),
+            };
+            let no_auth = custom_no_auth_from_settings(app, key.is_some());
+            if validate_custom_base_url(&base_url).is_err() {
+                log::error!("Refusing to use disallowed custom endpoint");
+                return Err(AiPolishAttemptError::for_provider(
+                    AiProviderError::BadResponse,
+                    runtime_provider,
+                ));
+            }
+            if !no_auth && key.is_none() {
+                return Err(missing_key(runtime_provider));
+            }
+            (OpenAiCompatibleConfig::custom(base_url, no_auth), key)
+        }
+        // Subscription CLIs never receive a cached key or an HTTP endpoint.
+        provider if catalog::runtime_kind(provider) == Some("agent_cli") => {
+            (OpenAiCompatibleConfig::custom(String::new(), true), None)
+        }
+        provider => {
+            let key = key.ok_or_else(|| missing_key(provider))?;
+            let config = if provider == PROVIDER_OPENROUTER {
+                openrouter_config()
+            } else {
+                OpenAiCompatibleConfig::custom(DEFAULT_OPENAI_BASE_URL.to_string(), false)
+            };
+            (config, Some(key))
+        }
+    };
     Ok((
-        AiExecutor::with_native_endpoint_overrides(
-            http_client,
-            key_resolver,
-            openai_compatible_config,
-            HashMap::new(),
-        ),
-        runtime_provider,
+        provider_executor(runtime_provider, key, config),
+        runtime_provider.to_string(),
     ))
 }
 
@@ -1457,12 +1322,12 @@ pub(crate) fn prepare_polish_runtime<R: tauri::Runtime>(
     let model = resolved_model.as_str();
     // The subprocess runtime owns provider-specific local-agent budgets; reuse
     // that value here so the executor cannot cancel a healthy child first.
-    let timeout_ms = if catalog::runtime_kind(&runtime_provider) == Some("agent_cli") {
+    let is_agent_cli = catalog::runtime_kind(&runtime_provider) == Some("agent_cli");
+    let timeout_ms = if is_agent_cli {
         cold_spawn_timeout_ms(&runtime_provider)
     } else {
         30_000
     };
-    let is_agent_cli = catalog::runtime_kind(&runtime_provider) == Some("agent_cli");
     let is_native = catalog::is_native_provider(&runtime_provider);
     let (reasoning_level, fast_mode) = if is_agent_cli || is_native {
         let store = app.store("settings").map_err(|_| {
@@ -1697,24 +1562,8 @@ pub async fn set_openai_config(
 #[tauri::command]
 pub async fn get_openai_config(app: tauri::AppHandle) -> Result<OpenAIConfig, String> {
     let store = app.store("settings").map_err(|e| e.to_string())?;
-    let base_url = store
-        .get(CUSTOM_BASE_URL_KEY)
-        .and_then(|v| v.as_str().map(|s| s.to_string()))
-        .or_else(|| {
-            store
-                .get(LEGACY_OPENAI_BASE_URL_KEY)
-                .and_then(|v| v.as_str().map(|s| s.to_string()))
-        })
-        .unwrap_or_else(|| DEFAULT_OPENAI_BASE_URL.to_string());
-    let no_auth = store
-        .get(CUSTOM_NO_AUTH_KEY)
-        .and_then(|v| v.as_bool())
-        .or_else(|| {
-            store
-                .get(LEGACY_OPENAI_NO_AUTH_KEY)
-                .and_then(|v| v.as_bool())
-        })
-        .unwrap_or(false);
+    let base_url = custom_base_url(&store).unwrap_or_else(|| DEFAULT_OPENAI_BASE_URL.to_string());
+    let no_auth = custom_no_auth(&store).unwrap_or(false);
     Ok(OpenAIConfig { base_url, no_auth })
 }
 
@@ -1874,6 +1723,33 @@ pub async fn list_provider_models(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compatible_endpoints_do_not_share_credentials() {
+        let config = openrouter_config();
+        assert_eq!(config.key_provider_id, PROVIDER_OPENROUTER);
+        assert_eq!(config.base_url, "https://openrouter.ai/api/v1");
+        assert!(!config.no_auth);
+        assert_eq!(
+            config.extra_headers,
+            [
+                (
+                    "HTTP-Referer".to_string(),
+                    "https://voicetypr.com".to_string()
+                ),
+                ("X-Title".to_string(), "Voicetypr".to_string()),
+            ]
+        );
+
+        let resolve = provider_key_resolver(&config.key_provider_id, Some("fixture".to_string()));
+        assert_eq!(resolve(PROVIDER_OPENROUTER).as_deref(), Some("fixture"));
+        assert_eq!(resolve(PROVIDER_CUSTOM), None);
+        assert_eq!(resolve("openai"), None);
+        assert_eq!(
+            provider_key_resolver(PROVIDER_CUSTOM, None)(PROVIDER_CUSTOM),
+            None
+        );
+    }
 
     #[test]
     fn test_provider_validation() {

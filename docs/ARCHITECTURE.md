@@ -158,7 +158,14 @@ unless `--include-text` explicitly requests private stdout text.
   carries only closed categories and bounded numbers; no transcript, audio,
   clipboard, prompt, key, path, app name, or window title. `stop_to_text_ms`
   measures stop request to text ready for delivery; on paths without text it
-  measures stop request to terminal outcome. Clipboard-only delivery has
+  measures stop request to terminal outcome. `text_to_landing_ms` measures
+  text ready to ordered-landing permission. `landing_to_posted_ms` measures
+  that permission to native insertion, and `stop_to_posted_ms` measures the
+  full stop-to-posted wait. The two posting durations are absent when no
+  native post is proven; `text_to_landing_ms` may still be present for a take
+  that reached ordered landing but did not post. `delivery_outcome` is the
+  closed terminal delivery state (`pasted`, `copied`, `held`, `discarded`,
+  `cancelled`, `failed`, or `not_attempted`). Clipboard-only delivery has
   `paste=skipped`.
 
 PostHog dashboard definition (all insights filter to `dictation_completed`):
@@ -166,8 +173,10 @@ PostHog dashboard definition (all insights filter to `dictation_completed`):
 | Insight | Measure | Breakdowns / filters |
 |---|---|---|
 | Stop to text latency | p50 and p95 of `stop_to_text_ms` | `engine`, `transport`; filter `outcome=delivered` |
+| Stop to posted latency | p50 and p95 of `stop_to_posted_ms`, with `text_to_landing_ms` and `landing_to_posted_ms` stage medians | `engine`, `transport`, `app_category`; filter `delivery_outcome=pasted` |
 | First audio latency | p50 and p95 of `start_to_first_audio_ms` | `os`; exclude events without the property |
 | Outcome mix | Count and share of events | `outcome`; optionally break down by `engine` |
+| Delivery outcome mix | Count and share of events | `delivery_outcome`; optionally break down by `app_category` |
 | Paste failure rate | `paste=failed` / (`paste=succeeded` + `paste=failed`) | `app_category`; exclude `paste=skipped` |
 
 ## Sidecars

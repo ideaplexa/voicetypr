@@ -112,7 +112,7 @@ pub(crate) async fn lock_local_model_gate<'a>(
 pub(crate) async fn transcribe_whisper_with_acceleration<F>(
     app: &AppHandle,
     model_path: &Path,
-    audio_path: &Path,
+    input: &super::input::PreparedInput<'_>,
     language: Option<&str>,
     translate: bool,
     initial_prompt: Option<&str>,
@@ -158,6 +158,15 @@ where
             // attempt, so a failure event (or a later read) could attribute this
             // recording to whatever backend the PREVIOUS run used.
             crate::whisper::transcriber::record_attempt_backend("sidecar");
+            // The sidecar still needs a file. Desktop already owns its durable
+            // WAV; only an inline byte request needs staging here.
+            let source = super::TranscriptionSource::AudioBytes;
+            let staged = input.file_fallback(source).map_err(|e| e.user_message)?;
+            let audio_path = staged
+                .as_ref()
+                .unwrap_or(input)
+                .path(source)
+                .map_err(|e| e.user_message)?;
             let gpu_result = gpu_client
                 .transcribe(
                     app,
@@ -222,7 +231,7 @@ where
     // so a failed initialization retains the final attempted backend as well.
     crate::whisper::transcriber::record_attempt_backend(transcriber.backend());
 
-    let audio_path = audio_path.to_path_buf();
+    let payload = input.whisper_payload();
     let language = language.map(str::to_owned);
     let initial_prompt = initial_prompt.map(str::to_owned);
     let should_cancel_for_decode = should_cancel.clone();
@@ -231,8 +240,8 @@ where
         let _engine_turn = engine_turn;
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         let _local_model_gate = local_model_gate;
-        transcriber.transcribe_with_metadata_with_prompt(
-            &audio_path,
+        transcriber.transcribe_payload(
+            &payload,
             language.as_deref(),
             translate,
             initial_prompt.as_deref(),

@@ -39,8 +39,8 @@ describe('O1 review integration contracts', () => {
     expect(transaction).toContain('store.save()');
     const save = section(source, 'pub async fn save_settings(', 'pub async fn set_global_shortcut(');
     expect(save).toContain('CONSENT_MUTATION_LOCK');
-    expect(save.indexOf('CONSENT_MUTATION_LOCK')).toBeLessThan(save.indexOf('stage_generic_migrations(store)'));
-    expect(save.indexOf('stage_generic_migrations(store)')).toBeLessThan(save.indexOf('drop(consent_guard)'));
+    expect(save.indexOf('CONSENT_MUTATION_LOCK')).toBeLessThan(save.indexOf('generic_migration_changes(store)'));
+    expect(save.indexOf('generic_migration_changes(store)')).toBeLessThan(save.indexOf('drop(consent_guard)'));
     expect(rust('commands/telemetry')).toContain('CONSENT_MUTATION_LOCK.lock().await');
   });
   it('revokes the epoch before synchronously draining the SDK queue', () => {
@@ -74,7 +74,8 @@ describe('O1 review integration contracts', () => {
     expect(rust('recording/kept')).toContain('_retry_trace_lease = crate::observability::pin(generation)');
   });
   it('threads captured generations through stages and the Polish pipeline', () => {
-    const audio = rust('commands/audio');
+    const audio = ['audio', 'audio_stop', 'audio_lan', 'audio_upload']
+      .map(file => rust(`commands/${file}`)).join('\n');
     const guards = section(audio, 'struct DecodeJourneyGuard', '#[cfg(test)]');
     expect(guards).not.toMatch(/product_analytics::capture\(/);
     expect(guards.match(/self\.generation/g)).toHaveLength(2);

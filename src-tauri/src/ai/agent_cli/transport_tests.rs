@@ -1,8 +1,20 @@
 //! Real pipe/process fixtures; no provider or network requests.
-use super::*;
+use super::opencode_acp;
+use super::policy::{
+    cold_argv, compose_cli_input, InputMode, OutputParser, CLAUDE_CODE_SPEC, CODEX_SPEC, OMP_SPEC,
+    OPENCODE_SPEC, OPENCODE_V2_SPEC, PI_SPEC,
+};
+use super::private_input::cold_spawn_and_collect;
+use super::process::{run_isolated_command, ProcessFailure, MAX_CAPTURE_BYTES};
+use crate::ai::contract::AiPolishRequest;
+use crate::ai::providers::PROVIDER_OMP;
 use crate::ai::runtime_tests::with_frozen_clock;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tempfile::TempDir;
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
+use tokio::process::Command;
 
 async fn descendant_fixture() -> (TempDir, PathBuf, TcpListener) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
