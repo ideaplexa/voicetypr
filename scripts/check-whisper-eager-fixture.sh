@@ -30,7 +30,7 @@ export VOICETYPR_TEST_SPEECH_WAV="$fixture_dir/jfk.wav"
 cd "$(dirname "$0")/../src-tauri"
 # CI passes the current workspace run's Cargo messages. Select the one library
 # harness it actually built, never a glob that can match a stale binary.
-test=eager_window_local_batch_matches_bytes_on_cpu_fixture
+harness=""
 if [[ $# -gt 0 ]]; then
   harness=$(jq -Rner --arg manifest "$PWD/Cargo.toml" '
     [inputs | fromjson? | objects | select(.reason == "compiler-artifact" and
@@ -38,19 +38,32 @@ if [[ $# -gt 0 ]]; then
       .profile.test and .executable) | .executable]
     | if length == 1 then .[0] else error("Expected one voicetypr_lib test harness") end
   ' "$1")
-  command=("$harness" "$test")
-else
-  command=(cargo test --workspace --locked --lib "$test" --)
+  echo "Using $(basename "$harness")"
 fi
 
-# Native whisper.cpp diagnostics can contain decoded tokens and fixture paths.
-if ! result=$("${command[@]}" --ignored --color never 2>/dev/null); then
-  echo "::error::Whisper CPU fixture test failed: $test" >&2
-  exit 1
-fi
-if ! grep -Eq "^test ([[:alnum:]_]+::)*${test} \.\.\. ok$" <<< "$result" ||
-  ! grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' <<< "$result"; then
-  echo "::error::Expected exactly one passing Whisper CPU fixture test: $test" >&2
-  exit 1
-fi
-echo "Passed Whisper CPU fixture test: $test"
+for test in \
+  eager_window_local_batch_matches_bytes_on_cpu_fixture \
+  eager_off_cpu_backend_keeps_stock_final_on_cpu_fixture \
+  eager_cancel_after_committed_window_delivers_nothing_on_cpu_fixture \
+  eager_tap_overflow_reports_tap_gap_on_cpu_fixture \
+  eager_quit_closes_admission_and_delivers_nothing_on_cpu_fixture \
+  eager_admits_only_past_window_and_lookahead_on_cpu_fixture \
+  eager_and_preview_take_turns_on_the_model_on_cpu_fixture; do
+  if [[ -n "$harness" ]]; then
+    command=("$harness" "$test")
+  else
+    command=(cargo test --workspace --locked --lib "$test" --)
+  fi
+
+  # Native whisper.cpp diagnostics can contain decoded tokens and fixture paths.
+  if ! result=$("${command[@]}" --ignored --color never 2>/dev/null); then
+    echo "::error::Whisper CPU fixture test failed: $test" >&2
+    exit 1
+  fi
+  if ! grep -Eq "^test ([[:alnum:]_]+::)*${test} \.\.\. ok$" <<< "$result" ||
+    ! grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' <<< "$result"; then
+    echo "::error::Expected exactly one passing Whisper CPU fixture test: $test" >&2
+    exit 1
+  fi
+  echo "Passed Whisper CPU fixture test: $test"
+done

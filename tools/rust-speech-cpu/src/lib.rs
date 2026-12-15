@@ -24,6 +24,7 @@ pub use weights::models::{Artifact, ModelPins, MODELS, PARAKEET_ULTRA, PARAKEET_
 #[doc(hidden)]
 pub mod test_fixtures {
     pub use crate::api::{decode_step_logits, force_backend, EncodedFixture};
+    pub use crate::weights::digest;
 }
 
 #[cfg(feature = "handoff-trace")]

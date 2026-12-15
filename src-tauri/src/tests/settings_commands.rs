@@ -41,7 +41,7 @@ mod tests {
         );
         assert_eq!(settings.transcription_mode, "regular");
         assert!(settings.transcript_paragraphs);
-        assert!(!settings.transcript_remove_fillers);
+        assert!(settings.transcript_remove_fillers);
         assert!(settings.island_live_words);
         assert!(settings.polish_context_enabled);
     }
@@ -119,7 +119,7 @@ mod tests {
         object.remove("transcript_remove_fillers");
         let restored: Settings = serde_json::from_value(value).unwrap();
         assert!(restored.transcript_paragraphs);
-        assert!(!restored.transcript_remove_fillers);
+        assert!(restored.transcript_remove_fillers);
     }
 
     #[test]

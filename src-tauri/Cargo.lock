@@ -5010,8 +5010,6 @@ dependencies = [
 [[package]]
 name = "parakeet-rs"
 version = "0.3.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4f54545a861dca6b43c8d44e3dd932764ca196d84bcf0d1b48ea212b43b29666"
 dependencies = [
  "eyre",
  "hound",
@@ -8607,6 +8605,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "thiserror 1.0.69",
+ "tokenizers",
  "tokio",
  "tokio-test",
  "tokio-tungstenite 0.26.2",

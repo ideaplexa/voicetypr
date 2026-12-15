@@ -111,6 +111,10 @@ impl<'a> Shared<'a> {
         self.cols
     }
 
+    pub(super) fn as_mut_ptr(&self) -> *mut f32 {
+        self.ptr
+    }
+
     /// # Safety
     /// No other thread may touch this row segment during the call.
     pub(super) unsafe fn with_segment<T>(

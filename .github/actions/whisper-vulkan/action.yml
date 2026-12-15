@@ -46,6 +46,8 @@ runs:
       run: |
         cargo build --manifest-path sidecar/whisper-vulkan/Cargo.toml --release --locked
         if ($LASTEXITCODE -ne 0) { throw "Whisper Vulkan sidecar build failed: $LASTEXITCODE" }
+        cargo test --manifest-path sidecar/whisper-vulkan/Cargo.toml --release --locked
+        if ($LASTEXITCODE -ne 0) { throw "Whisper Vulkan sidecar tests failed: $LASTEXITCODE" }
         New-Item -ItemType Directory -Force -Path sidecar/whisper-vulkan/dist | Out-Null
         $built = "$env:CARGO_TARGET_DIR/release/whisper-vulkan-sidecar.exe"
         Copy-Item -LiteralPath $built -Destination sidecar/whisper-vulkan/dist/whisper-vulkan-sidecar-x86_64-pc-windows-msvc.exe

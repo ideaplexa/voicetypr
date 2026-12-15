@@ -114,6 +114,13 @@ pub enum ParakeetCommand {
         model_version: Option<String>,
     },
     Shutdown {},
+    /// Local Light: per-token probabilities from the Core ML tagger at
+    /// `model_path`, loaded on first use and dropped after `idle_seconds`.
+    LightTag {
+        model_path: String,
+        input_ids: Vec<u32>,
+        idle_seconds: u64,
+    },
 }
 
 pub const SHORT_REQUEST_TIMEOUT_SECS: u64 = 30;
@@ -143,6 +150,7 @@ impl ParakeetCommand {
             Self::StreamWarm { .. } => "stream_warm",
             Self::DeleteModel { .. } => "delete_model",
             Self::Shutdown { .. } => "shutdown",
+            Self::LightTag { .. } => "light_tag",
         }
     }
 
@@ -168,7 +176,8 @@ impl ParakeetCommand {
             | Self::CancelStream { .. }
             | Self::StreamWarm { .. }
             | Self::DeleteModel { .. }
-            | Self::UnloadModel { .. } => SHORT_REQUEST_TIMEOUT_SECS,
+            | Self::UnloadModel { .. }
+            | Self::LightTag { .. } => SHORT_REQUEST_TIMEOUT_SECS,
         }
     }
 }
@@ -353,6 +362,15 @@ pub enum ParakeetResponse {
         #[serde(default)]
         ms: u64,
     },
+    /// Row-major `[tokens, 7]` and `[tokens, 4]` little-endian f32, base64.
+    #[serde(rename_all = "snake_case")]
+    LightProbs {
+        tokens: usize,
+        punct_b64: String,
+        case_b64: String,
+    },
+    /// The tagger is loading off the command loop; ask again later.
+    LightWarming {},
     #[serde(rename_all = "camelCase")]
     Diarization {
         #[serde(default)]
@@ -488,6 +506,39 @@ mod tests {
     fn ctc_download_command_serializes_snake_case_type() {
         let value = serde_json::to_value(ParakeetCommand::DownloadCtcModels {}).unwrap();
         assert_eq!(value["type"], "download_ctc_models");
+    }
+
+    #[test]
+    fn light_tag_matches_the_sidecar_wire_shape() {
+        let command = ParakeetCommand::LightTag {
+            model_path: "/models/tagger.mlmodelc".into(),
+            input_ids: vec![2, 1000, 1],
+            idle_seconds: 120,
+        };
+        assert_eq!(
+            serde_json::to_value(command).unwrap(),
+            serde_json::json!({
+                "type": "light_tag",
+                "model_path": "/models/tagger.mlmodelc",
+                "input_ids": [2, 1000, 1],
+                "idle_seconds": 120
+            })
+        );
+        let response: ParakeetResponse = serde_json::from_value(serde_json::json!({
+            "type": "light_probs",
+            "tokens": 3,
+            "punct_b64": "AAA=",
+            "case_b64": "AAAA"
+        }))
+        .unwrap();
+        assert!(matches!(
+            response,
+            ParakeetResponse::LightProbs { tokens: 3, ref punct_b64, ref case_b64 }
+                if punct_b64 == "AAA=" && case_b64 == "AAAA"
+        ));
+        let warming: ParakeetResponse =
+            serde_json::from_value(serde_json::json!({ "type": "light_warming" })).unwrap();
+        assert!(matches!(warming, ParakeetResponse::LightWarming {}));
     }
 
     #[test]

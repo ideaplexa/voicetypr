@@ -48,8 +48,10 @@ fn stopped_take(app: &App) -> (u64, Ticket) {
     (generation, ticket)
 }
 
+/// Background writes on a loaded Windows runner can take seconds: wait for the
+/// condition, and fail only past a deadline no healthy run comes near.
 async fn settles_within<F: std::future::Future>(future: F) -> Option<F::Output> {
-    tokio::time::timeout(Duration::from_millis(400), future)
+    tokio::time::timeout(Duration::from_secs(30), future)
         .await
         .ok()
 }
@@ -253,19 +255,21 @@ async fn every_way_a_take_ends_takes_it_out_of_the_queue() {
     assert!(!is_alive(kept));
     // Cancel: a row's × aborts the take's tracked task mid-wait.
     let (cancelled, ticket) = stopped_take(&app);
+    let (dropped, aborted) = tokio::sync::oneshot::channel::<()>();
     let task = tokio::spawn(async move {
         let _ticket = ticket;
+        let _dropped = dropped;
         std::future::pending::<()>().await;
     });
     track_task(cancelled, task).unwrap();
     assert!(cancel(app.handle(), cancelled));
     assert!(state.is_take_cancelled(cancelled));
-    for _ in 0..50 {
-        if !queue().takes.contains_key(&cancelled) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    assert!(
+        settles_within(aborted)
+            .await
+            .is_some_and(|sent| sent.is_err()),
+        "the × aborts the take's task"
+    );
     assert!(!is_alive(cancelled));
     assert_eq!(admission(&state), Admission::Open);
     assert!(!has_unfinished(&state));

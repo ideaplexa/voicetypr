@@ -14,6 +14,11 @@ mod balanced;
 #[cfg(target_arch = "x86_64")]
 use balanced::{for_each_share, merge, with_tile, Extrema, PerTile, Shared};
 
+#[path = "layer_team/positions.rs"]
+mod positions;
+use positions::LayerPositions;
+pub(super) use positions::{PositionCache, Positions};
+
 const AFFINE_TILE: usize = matmul::affine::TILE_M;
 #[cfg(not(target_arch = "x86_64"))]
 const GEMM_TILE: usize = matmul::fast::TILE_M;
@@ -138,6 +143,16 @@ struct Team<'a> {
     fast: ops::fast::FastOps,
 }
 
+impl<'a> Team<'a> {
+    fn new(model: &'a Model, layer: usize) -> Result<Self, Error> {
+        Ok(Self {
+            model,
+            prefix: format!("encoder.layers.{layer}"),
+            fast: ops::fast::FastOps::new().ok_or(Error::UnsupportedBackend)?,
+        })
+    }
+}
+
 pub(super) fn layer(
     model: &Model,
     layer: usize,
@@ -145,35 +160,62 @@ pub(super) fn layer(
     positions: &[f32],
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<f32>, Error> {
-    let team = Team {
-        model,
-        prefix: format!("encoder.layers.{layer}"),
-        fast: ops::fast::FastOps::new().ok_or(Error::UnsupportedBackend)?,
-    };
     let mut x = Aligned::overwritten(input.data.len());
     x.as_mut().copy_from_slice(&input.data);
+    let positions = Positions::Table(positions);
+    Ok(layer_in_place(model, layer, x, input.valid_frames, positions, cancelled)?.into_vec())
+}
+
+/// All encoder layers in order. The hidden state stays in a recycled aligned
+/// buffer from one layer to the next instead of being copied out to a `Vec`
+/// and back in for every layer.
+pub(super) fn layers(
+    model: &Model,
+    input: &Encoded,
+    positions: Positions<'_>,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Vec<f32>, Error> {
+    let mut x = Aligned::overwritten(input.data.len());
+    x.as_mut().copy_from_slice(&input.data);
+    for layer in 0..24 {
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        x = layer_in_place(model, layer, x, input.valid_frames, positions, cancelled)?;
+    }
+    Ok(x.into_vec())
+}
+
+fn layer_in_place(
+    model: &Model,
+    layer: usize,
+    mut x: Aligned,
+    valid: usize,
+    positions: Positions<'_>,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Aligned, Error> {
+    let team = Team::new(model, layer)?;
+    let positions = positions.layer(layer);
     team.ffn_residual("feed_forward1", "norm_feed_forward1", x.as_mut())?;
     #[cfg(target_arch = "x86_64")]
     if team.prefix != "encoder.layers.17" {
-        team.attention_residual(x.as_mut(), input.valid_frames, positions, cancelled)?;
-        team.conv_residual(x.as_mut(), input.valid_frames)?;
+        team.attention_residual(x.as_mut(), valid, positions, cancelled)?;
+        let y = team.conv(team.norm("norm_conv", x.as_slice())?.as_slice(), valid)?;
+        residual(x.as_mut(), y.as_slice(), 1.0)?;
         team.ffn_residual("feed_forward2", "norm_feed_forward2", x.as_mut())?;
-        return Ok(team.norm("norm_out", x.as_slice())?.into_vec());
+        return team.norm("norm_out", x.as_slice());
     }
     let y = team.attention(
         &team.norm("norm_self_att", x.as_slice())?,
-        input.valid_frames,
+        valid,
         positions,
         cancelled,
     )?;
     residual(x.as_mut(), y.as_slice(), 1.0)?;
-    let y = team.conv(
-        team.norm("norm_conv", x.as_slice())?.as_slice(),
-        input.valid_frames,
-    )?;
+    let y = team.conv(team.norm("norm_conv", x.as_slice())?.as_slice(), valid)?;
     residual(x.as_mut(), y.as_slice(), 1.0)?;
     team.ffn_residual("feed_forward2", "norm_feed_forward2", x.as_mut())?;
-    Ok(team.norm("norm_out", x.as_slice())?.into_vec())
+    team.norm("norm_out", x.as_slice())
 }
 
 /// Output columns per task for f32 GEMMs that stream large weight panels: two
@@ -304,22 +346,11 @@ pub(super) fn strided_conv2d(
                 trace::task(|| {
                     let first = index * rows;
                     let last = first + dst.len() / output_row;
-                    let start = (2 * first).saturating_sub(1);
-                    let end = if last == output.time {
-                        shape.time
-                    } else {
-                        2 * last
-                    };
+                    let (start, end, local) =
+                        strided_window(first..last, output.time, shape.time, config);
                     let part = ops::Shape2d {
                         time: end - start,
                         ..shape
-                    };
-                    let local = ops::Conv2d {
-                        padding: [
-                            [usize::from(first == 0), usize::from(last == output.time)],
-                            config.padding[1],
-                        ],
-                        ..config
                     };
                     let input = &x[start * input_row..end * input_row];
                     if depthwise {
@@ -331,6 +362,197 @@ pub(super) fn strided_conv2d(
             })
     })?;
     Ok(result)
+}
+
+/// Input rows `start..end` and the padding that make a 3x3 stride-2
+/// convolution produce exactly output rows `rows` of `output_time`.
+fn strided_window(
+    rows: std::ops::Range<usize>,
+    output_time: usize,
+    input_time: usize,
+    config: ops::Conv2d,
+) -> (usize, usize, ops::Conv2d) {
+    let start = (2 * rows.start).saturating_sub(1);
+    let end = if rows.end == output_time {
+        input_time
+    } else {
+        2 * rows.end
+    };
+    let local = ops::Conv2d {
+        padding: [
+            [
+                usize::from(rows.start == 0),
+                usize::from(rows.end == output_time),
+            ],
+            config.padding[1],
+        ],
+        ..config
+    };
+    (start, end, local)
+}
+
+/// Frontend weights in graph order: the strided convolution, the two
+/// depthwise convolutions and the two pointwise convolutions.
+pub(super) struct Frontend<'a> {
+    pub(super) conv: (&'a [f32], &'a [f32]),
+    pub(super) depthwise: [(&'a [f32], &'a [f32]); 2],
+    pub(super) pointwise: [(&'a matmul::F32Weights, &'a [f32]); 2],
+}
+
+const FRONTEND_TILE: usize = 4;
+const STRIDED: ops::Conv2d = ops::Conv2d {
+    kernel: [3, 3],
+    stride: [2, 2],
+    padding: [[1, 1], [1, 1]],
+};
+
+enum Stop {
+    NonFinite,
+    Failed(Error),
+}
+
+impl From<ops::Error> for Stop {
+    fn from(error: ops::Error) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
+impl From<matmul::Error> for Stop {
+    fn from(error: matmul::Error) -> Self {
+        match error {
+            matmul::Error::NonFinite => Self::NonFinite,
+            error => Self::Failed(error.into()),
+        }
+    }
+}
+
+/// The whole subsampling stack, tiled by output frame: each task runs every
+/// stage on its own frames plus the halo rows the strided stages need, so
+/// intermediates stay in cache and there is one join. Every value is computed
+/// by the same kernel and order as the stage-by-stage path. `None` means a
+/// pointwise input was not finite; the caller then takes the stage-by-stage
+/// path, which owns that fallback.
+pub(super) fn frontend(
+    features: &[f32],
+    frames: usize,
+    weights: &Frontend,
+) -> Result<Option<(Vec<f32>, usize)>, Error> {
+    let s0 = ops::Shape2d {
+        time: frames,
+        frequency: 128,
+        channels: 1,
+    };
+    let s1 = STRIDED.output_shape(s0, 256)?;
+    let s2 = STRIDED.output_shape(s1, 256)?;
+    let s3 = STRIDED.output_shape(s2, 256)?;
+    if features.len() != s0.elements()? || s3.frequency * 256 != 4096 {
+        return Err(Error::Shape);
+    }
+    for (weight, _) in weights.pointwise {
+        matmul::fast::prepare(weight, 256, 256)?;
+    }
+    let mut flattened = ops::zeros(s3.elements()?)?;
+    let tile = s3
+        .time
+        .div_ceil(rayon::current_num_threads())
+        .clamp(1, FRONTEND_TILE);
+    let result = trace::region(Site::Frontend, || {
+        flattened
+            .par_chunks_mut(tile * 4096)
+            .enumerate()
+            .try_for_each(|(index, dst)| {
+                trace::task(|| {
+                    let first = index * tile;
+                    frontend_tile(
+                        features,
+                        [s0, s1, s2, s3],
+                        first..first + dst.len() / 4096,
+                        weights,
+                        dst,
+                    )
+                })
+            })
+    });
+    match result {
+        Ok(()) => Ok(Some((flattened, s3.time))),
+        Err(Stop::NonFinite) => Ok(None),
+        Err(Stop::Failed(error)) => Err(error),
+    }
+}
+
+fn frontend_tile(
+    features: &[f32],
+    shapes: [ops::Shape2d; 4],
+    rows: std::ops::Range<usize>,
+    weights: &Frontend,
+    dst: &mut [f32],
+) -> Result<(), Stop> {
+    let [s0, s1, s2, s3] = shapes;
+    let (a2, b2, local3) = strided_window(rows.clone(), s3.time, s2.time, STRIDED);
+    let (a1, b1, local2) = strided_window(a2..b2, s2.time, s1.time, STRIDED);
+    let (a0, b0, local1) = strided_window(a1..b1, s1.time, s0.time, STRIDED);
+    let part = |shape: ops::Shape2d, time: usize| ops::Shape2d { time, ..shape };
+
+    let mut y1 = ops::zeros((b1 - a1) * s1.frequency * 256)?;
+    let (w, b) = weights.conv;
+    ops::conv2d_subsample_into(
+        &features[a0 * 128..b0 * 128],
+        part(s0, b0 - a0),
+        w,
+        b,
+        local1,
+        &mut y1,
+    )?;
+    relu(&mut y1);
+
+    let mut y2 = ops::zeros((b2 - a2) * s2.frequency * 256)?;
+    let (w, b) = weights.depthwise[0];
+    ops::depthwise_conv2d_into(&y1, part(s1, b1 - a1), w, b, local2, &mut y2)?;
+    drop(y1);
+    let mut y3 = ops::zeros(y2.len())?;
+    let (w, b) = weights.pointwise[0];
+    let m = y2.len() / 256;
+    matmul::fast::linear(&y2, m, w, 256, 256, Some(b), &mut y3, BACKEND)?;
+    relu(&mut y3);
+
+    let frames = rows.end - rows.start;
+    let (w, b) = weights.depthwise[1];
+    ops::depthwise_conv2d_into(
+        &y3,
+        part(s2, b2 - a2),
+        w,
+        b,
+        local3,
+        &mut y2[..frames * s3.frequency * 256],
+    )?;
+    let y4 = &y2[..frames * s3.frequency * 256];
+    let (w, b) = weights.pointwise[1];
+    matmul::fast::linear(
+        y4,
+        y4.len() / 256,
+        w,
+        256,
+        256,
+        Some(b),
+        &mut y3[..y4.len()],
+        BACKEND,
+    )?;
+    let y5 = &mut y3[..y4.len()];
+    relu(y5);
+    for (t, row) in dst.chunks_exact_mut(4096).enumerate() {
+        for c in 0..256 {
+            for f in 0..16 {
+                row[c * 16 + f] = y5[(t * 16 + f) * 256 + c];
+            }
+        }
+    }
+    Ok(())
+}
+
+fn relu(values: &mut [f32]) {
+    for value in values {
+        *value = value.max(0.0);
+    }
 }
 
 pub(super) fn position_encoding(frames: usize) -> Result<Vec<f32>, Error> {
@@ -552,6 +774,7 @@ impl Team<'_> {
             #[cfg(target_arch = "x86_64")]
             TensorData::F32(weights) => {
                 matmul::fast::prepare(weights, n, k)?;
+                matmul::finite(input)?;
                 let out = Shared::new(output.as_mut(), n)?;
                 let width = column_block(n);
                 trace::region(Site::ProjectF32, || {
@@ -560,23 +783,25 @@ impl Team<'_> {
                         .try_for_each(|block| {
                             trace::task(|| {
                                 let cols = block * width..((block + 1) * width).min(n);
-                                with_tile(m * cols.len(), |tile| {
-                                    matmul::fast::linear_columns(
+                                // SAFETY: `out` holds the `m` x `n` output and
+                                // every block writes only its own columns.
+                                unsafe {
+                                    matmul::fast::linear_columns_in_place(
                                         input,
                                         m,
                                         weights,
                                         n,
                                         k,
-                                        cols.clone(),
-                                        tile,
+                                        cols,
+                                        out.as_mut_ptr(),
+                                        out.rows() * out.cols(),
                                         backend,
-                                    )?;
-                                    // SAFETY: every block writes only its own columns.
-                                    unsafe { Sink::Store(out).write(0..m, cols, tile) }
-                                })
+                                    )
+                                }
                             })
                         })
                 })?;
+                matmul::finite(output.as_slice())?;
             }
             #[cfg(not(target_arch = "x86_64"))]
             TensorData::F32(weights) => {
@@ -761,7 +986,7 @@ impl Team<'_> {
         &self,
         input: &[f32],
         valid: usize,
-        positions: &[f32],
+        positions: LayerPositions<'_>,
         cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<Aligned, Error> {
         let frames = input.len() / WIDTH;
@@ -774,9 +999,16 @@ impl Team<'_> {
         let q = project("self_attn.linear_q")?;
         let k = project("self_attn.linear_k")?;
         let v = project("self_attn.linear_v")?;
-        let p = self.project("self_attn.linear_pos", positions, None)?;
+        let projected;
+        let p = match positions {
+            LayerPositions::Projected(p) => p,
+            LayerPositions::Table(table) => {
+                projected = self.project("self_attn.linear_pos", table, None)?;
+                projected.as_slice()
+            }
+        };
         let (context, _) = self.attend(
-            [q.as_slice(), k.as_slice(), v.as_slice(), p.as_slice()],
+            [q.as_slice(), k.as_slice(), v.as_slice(), p],
             frames,
             valid,
             cancelled,
@@ -839,16 +1071,11 @@ impl Team<'_> {
 
     fn conv(&self, input: &[f32], valid: usize) -> Result<Aligned, Error> {
         let x = self.project("conv.pointwise_conv1", input, None)?;
-        let (mixed, _) = self.glu_depthwise(&x, input.len() / WIDTH, valid)?;
+        let mixed = self.glu_depthwise(&x, input.len() / WIDTH, valid)?;
         self.project("conv.pointwise_conv2", mixed.as_slice(), None)
     }
 
-    fn glu_depthwise(
-        &self,
-        x: &[f32],
-        frames: usize,
-        valid: usize,
-    ) -> Result<(Aligned, (f32, f32)), Error> {
+    fn glu_depthwise(&self, x: &[f32], frames: usize, valid: usize) -> Result<Aligned, Error> {
         let block = row_block(frames, 4);
         let mut y = Aligned::overwritten(frames * WIDTH);
         trace::region(Site::ConvGlu, || {
@@ -871,12 +1098,12 @@ impl Team<'_> {
         let mean = self.get("conv.batch_norm", "running_mean")?;
         let var = self.get("conv.batch_norm", "running_var")?;
         let mut mixed = Aligned::overwritten(y.len());
-        let range = trace::region(Site::ConvDepthwise, || {
+        trace::region(Site::ConvDepthwise, || {
             mixed
                 .as_mut()
                 .par_chunks_mut(block * WIDTH)
                 .enumerate()
-                .map(|(i, dst)| {
+                .try_for_each(|(i, dst)| {
                     trace::task(|| {
                         let start = i * block;
                         let end = start + dst.len() / WIDTH;
@@ -906,18 +1133,11 @@ impl Team<'_> {
                         )?;
                         self.fast.silu_in_place(&mut z);
                         dst.copy_from_slice(&z);
-                        #[cfg(target_arch = "x86_64")]
-                        return Ok::<_, Error>(matmul::affine::shared_extrema(dst)?);
-                        #[cfg(not(target_arch = "x86_64"))]
-                        Ok::<_, Error>((0.0, 0.0))
+                        Ok::<_, Error>(())
                     })
                 })
-                .try_reduce(
-                    || (0.0_f32, 0.0_f32),
-                    |a, b| Ok((a.0.min(b.0), a.1.max(b.1))),
-                )
         })?;
-        Ok((mixed, range))
+        Ok(mixed)
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -1028,28 +1248,46 @@ impl Team<'_> {
         Ok(())
     }
 
+    /// `linear_pos` of a position table, as this layer's attention projects it.
+    #[cfg(target_arch = "x86_64")]
+    fn project_positions(&self, table: &[f32], range: Extrema) -> Result<Aligned, Error> {
+        if self.prefix == "encoder.layers.17" {
+            return self.project("self_attn.linear_pos", table, None);
+        }
+        let wp = self.packed("self_attn.linear_pos")?;
+        let mut p = Aligned::overwritten(table.len() / wp.cols() * wp.rows());
+        self.project_shared(
+            table,
+            range,
+            &[(wp, Sink::Store(Shared::new(p.as_mut(), wp.rows())?))],
+        )?;
+        Ok(p)
+    }
+
     #[cfg(target_arch = "x86_64")]
     fn attention_residual(
         &self,
         x: &mut [f32],
         valid: usize,
-        positions: &[f32],
+        positions: LayerPositions<'_>,
         cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<(), Error> {
         let frames = x.len() / WIDTH;
-        let (normalized, range, position_range) =
-            self.norm_extrema("norm_self_att", x, Some(positions))?;
+        let table = match positions {
+            LayerPositions::Table(table) => Some(table),
+            LayerPositions::Projected(_) => None,
+        };
+        let (normalized, range, position_range) = self.norm_extrema("norm_self_att", x, table)?;
         let weight = |name| self.packed(&format!("self_attn.{name}"));
         let (wq, wk, wv) = (
             weight("linear_q")?,
             weight("linear_k")?,
             weight("linear_v")?,
         );
-        let (wp, wo) = (weight("linear_pos")?, weight("linear_out")?);
+        let wo = weight("linear_out")?;
         let mut q = Aligned::overwritten(frames * wq.rows());
         let mut k = Aligned::overwritten(frames * wk.rows());
         let mut v = Aligned::overwritten(frames * wv.rows());
-        let mut p = Aligned::overwritten(positions.len() / wp.cols() * wp.rows());
         self.project_shared(
             normalized.as_slice(),
             range,
@@ -1059,13 +1297,16 @@ impl Team<'_> {
                 (wv, Sink::Store(Shared::new(v.as_mut(), wv.rows())?)),
             ],
         )?;
-        self.project_shared(
-            positions,
-            position_range,
-            &[(wp, Sink::Store(Shared::new(p.as_mut(), wp.rows())?))],
-        )?;
+        let projected;
+        let p = match positions {
+            LayerPositions::Projected(p) => p,
+            LayerPositions::Table(table) => {
+                projected = self.project_positions(table, position_range)?;
+                projected.as_slice()
+            }
+        };
         let (context, range) = self.attend(
-            [q.as_slice(), k.as_slice(), v.as_slice(), p.as_slice()],
+            [q.as_slice(), k.as_slice(), v.as_slice(), p],
             frames,
             valid,
             cancelled,
@@ -1074,28 +1315,6 @@ impl Team<'_> {
             context.as_slice(),
             range,
             &[(wo, Sink::Add(Shared::new(x, wo.rows())?, 1.0))],
-        )
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    fn conv_residual(&self, x: &mut [f32], valid: usize) -> Result<(), Error> {
-        let frames = x.len() / WIDTH;
-        let (normalized, range, _) = self.norm_extrema("norm_conv", x, None)?;
-        let (w1, w2) = (
-            self.packed("conv.pointwise_conv1")?,
-            self.packed("conv.pointwise_conv2")?,
-        );
-        let mut hidden = Aligned::overwritten(frames * w1.rows());
-        self.project_shared(
-            normalized.as_slice(),
-            range,
-            &[(w1, Sink::Store(Shared::new(hidden.as_mut(), w1.rows())?))],
-        )?;
-        let (mixed, range) = self.glu_depthwise(&hidden, frames, valid)?;
-        self.project_shared(
-            mixed.as_slice(),
-            range,
-            &[(w2, Sink::Add(Shared::new(x, w2.rows())?, 1.0))],
         )
     }
 }
@@ -1329,6 +1548,319 @@ mod exact_team_tests {
     }
 
     #[test]
+    fn f32_projection_refuses_non_finite_input_and_output() {
+        use crate::weights::{Tensor, Weights};
+        use std::sync::Arc;
+        if !matmul::fast::available(BACKEND) {
+            eprintln!(
+                "skipped: f32_projection_refuses_non_finite_input_and_output needs AVX2 and FMA"
+            );
+            return;
+        }
+        let (n, k, m) = (32, 48, 7);
+        let tensor = |values: Vec<f32>| Tensor {
+            shape: vec![n, k],
+            data: TensorData::F32(Arc::new(matmul::F32Weights::new(values).unwrap())),
+        };
+        let model = |values: Vec<f32>| Model {
+            weights: Weights::from_tensors(
+                [("encoder.layers.0.probe.weight".to_string(), tensor(values))].into(),
+            ),
+            max_samples: 0,
+            pool: Pool::new(4).unwrap(),
+            gate_memo: super::super::gate_memo::GateMemo::new(0),
+            positions: PositionCache::default(),
+        };
+        let project = |model: &Model, input: &[f32]| {
+            let team = Team {
+                model,
+                prefix: "encoder.layers.0".into(),
+                fast: ops::fast::FastOps::new().unwrap(),
+            };
+            model.run(|| team.project("probe", input, None).map(|_| ()))
+        };
+        let ordinary = model(data(n * k, 31));
+        let input = data(m * k, 32);
+        assert_eq!(project(&ordinary, &input), Ok(()));
+        for position in [0, k - 1, m * k / 2, m * k - 1] {
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let mut input = input.clone();
+                input[position] = bad;
+                assert_eq!(
+                    project(&ordinary, &input),
+                    Err(Error::Numerical),
+                    "input {position} {bad}"
+                );
+            }
+        }
+        let overflowing = model(vec![f32::MAX / 4.0; n * k]);
+        assert_eq!(
+            project(&overflowing, &vec![8.0; m * k]),
+            Err(Error::Numerical)
+        );
+    }
+
+    #[test]
+    fn pointwise_activations_follow_reference_precision() {
+        use crate::weights::{compact::load_w7_records, Tensor, Weights};
+        use matmul::affine::{
+            linear_affine_widened, quantize_shared_chunks, AffineActivations, AffineWeights,
+        };
+        use std::sync::Arc;
+        if !matmul::fast::available(BACKEND) {
+            eprintln!(
+                "skipped: pointwise_activations_follow_reference_precision needs AVX2 and FMA"
+            );
+            return;
+        }
+        let w7 = |n: usize, k: usize, seed: usize| {
+            let codes: Vec<u8> = (0..n * k)
+                .map(|i| ((i * 131 + i / k * 5 + seed) % 128) as u8)
+                .collect();
+            let zero_points: Vec<u8> = (0..n).map(|i| ((i * 19 + seed) % 128) as u8).collect();
+            let scales: Vec<f32> = (0..n)
+                .map(|i| (1 + (i + seed) % 7) as f32 * 0.0007)
+                .collect();
+            (codes, zero_points, scales)
+        };
+        let dequantized = |(codes, zero_points, scales): &(Vec<u8>, Vec<u8>, Vec<f32>), k| {
+            let mut values = Vec::new();
+            for (index, code) in codes.iter().enumerate() {
+                let row = index / k;
+                values.push((i32::from(*code) - i32::from(zero_points[row])) as f32 * scales[row]);
+            }
+            values
+        };
+        let names = [
+            "encoder.layers.0.conv.pointwise_conv1",
+            "encoder.layers.0.conv.pointwise_conv2",
+        ];
+        let rows = [2 * WIDTH, WIDTH];
+        let raw = [w7(rows[0], WIDTH, 3), w7(rows[1], WIDTH, 11)];
+        let records: Vec<_> = (0..2)
+            .map(|i| {
+                let (codes, zero_points, scales) = &raw[i];
+                (
+                    names[i],
+                    rows[i],
+                    WIDTH,
+                    &codes[..],
+                    &zero_points[..],
+                    &scales[..],
+                )
+            })
+            .collect();
+        let mut tensors = load_w7_records(&records).unwrap();
+        let mut expected = Vec::new();
+        for (i, name) in names.iter().enumerate() {
+            let TensorData::F32(loaded) = &tensors[&format!("{name}.weight")].data else {
+                panic!("pointwise weights must load as F32, never as U8-input affine");
+            };
+            let reference = matmul::F32Weights::new(dequantized(&raw[i], WIDTH)).unwrap();
+            matmul::fast::prepare(&reference, rows[i], WIDTH).unwrap();
+            assert!(!loaded.keeps_values() && loaded.elements() == rows[i] * WIDTH);
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| loaded.len()));
+            assert!(
+                read.is_err(),
+                "a panel-only tensor must refuse row-major reads"
+            );
+            assert_eq!(
+                bits(loaded.fast.get().unwrap().panel()),
+                bits(reference.fast.get().unwrap().panel())
+            );
+            expected.push(reference);
+        }
+        let f32_tensor = |shape: Vec<usize>, values: Vec<f32>| Tensor {
+            shape,
+            data: TensorData::F32(Arc::new(matmul::F32Weights::new(values).unwrap())),
+        };
+        let affine = |n: usize, k: usize, seed: usize| {
+            let (codes, zero_points, scales) = w7(n, k, seed);
+            Tensor {
+                shape: vec![n, k],
+                data: TensorData::PackedAffine(
+                    AffineWeights::pack_range(&codes, &scales, &zero_points, k, 64, true).unwrap(),
+                ),
+            }
+        };
+        let layer = "encoder.layers.0";
+        let hidden = 80;
+        for (index, (name, n, k)) in [
+            ("feed_forward1.linear1", hidden, WIDTH),
+            ("feed_forward1.linear2", WIDTH, hidden),
+            ("feed_forward2.linear1", hidden, WIDTH),
+            ("feed_forward2.linear2", WIDTH, hidden),
+            ("self_attn.linear_q", WIDTH, WIDTH),
+            ("self_attn.linear_k", WIDTH, WIDTH),
+            ("self_attn.linear_v", WIDTH, WIDTH),
+            ("self_attn.linear_pos", WIDTH, WIDTH),
+            ("self_attn.linear_out", WIDTH, WIDTH),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            tensors.insert(format!("{layer}.{name}.weight"), affine(n, k, 20 + index));
+        }
+        for (index, norm) in [
+            "norm_feed_forward1",
+            "norm_self_att",
+            "norm_conv",
+            "norm_feed_forward2",
+            "norm_out",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let seed = 40 + 2 * index as u32;
+            let gamma = data(WIDTH, seed).iter().map(|v| 1.0 + v).collect();
+            tensors.insert(
+                format!("{layer}.{norm}.weight"),
+                f32_tensor(vec![WIDTH], gamma),
+            );
+            tensors.insert(
+                format!("{layer}.{norm}.bias"),
+                f32_tensor(vec![WIDTH], data(WIDTH, seed + 1)),
+            );
+        }
+        for (name, seed) in [("pos_bias_u", 60), ("pos_bias_v", 61)] {
+            tensors.insert(
+                format!("{layer}.self_attn.{name}"),
+                f32_tensor(vec![8, WIDTH / 8], data(WIDTH, seed)),
+            );
+        }
+        let conv = format!("{layer}.conv");
+        tensors.insert(
+            format!("{conv}.depthwise_conv.weight"),
+            f32_tensor(vec![9, WIDTH], data(9 * WIDTH, 5)),
+        );
+        for (suffix, seed) in [("weight", 6), ("bias", 7), ("running_mean", 8)] {
+            tensors.insert(
+                format!("{conv}.batch_norm.{suffix}"),
+                f32_tensor(vec![WIDTH], data(WIDTH, seed)),
+            );
+        }
+        tensors.insert(
+            format!("{conv}.batch_norm.running_var"),
+            f32_tensor(
+                vec![WIDTH],
+                data(WIDTH, 9).iter().map(|v| v.abs() + 0.5).collect(),
+            ),
+        );
+        let model = Model {
+            weights: Weights::from_tensors(tensors),
+            max_samples: 0,
+            pool: Pool::new(4).unwrap(),
+            gate_memo: super::super::gate_memo::GateMemo::new(0),
+            positions: PositionCache::default(),
+        };
+        for name in names {
+            assert!(model.weights.f32(&format!("{name}.weight")).is_err());
+        }
+        let team = Team {
+            model: &model,
+            prefix: layer.into(),
+            fast: ops::fast::FastOps::new().unwrap(),
+        };
+        let (frames, valid) = (13, 11);
+        let input: Vec<f32> = data(frames * WIDTH, 21).iter().map(|v| v * 9.0).collect();
+        let positions = position_encoding(frames).unwrap();
+        model.run(|| {
+            let reference_conv = |x: &[f32]| {
+                let mut hidden = vec![0.0; frames * 2 * WIDTH];
+                matmul::fast::linear(
+                    x,
+                    frames,
+                    &expected[0],
+                    2 * WIDTH,
+                    WIDTH,
+                    None,
+                    &mut hidden,
+                    BACKEND,
+                )
+                .unwrap();
+                let mixed = team.glu_depthwise(&hidden, frames, valid).unwrap();
+                let mut output = vec![0.0; frames * WIDTH];
+                matmul::fast::linear(
+                    mixed.as_slice(),
+                    frames,
+                    &expected[1],
+                    WIDTH,
+                    WIDTH,
+                    None,
+                    &mut output,
+                    BACKEND,
+                )
+                .unwrap();
+                (hidden, mixed, output)
+            };
+
+            let (hidden, mixed, reference) = reference_conv(&input);
+            let actual = team.conv(&input, valid).unwrap();
+            assert_eq!(bits(actual.as_slice()), bits(&reference));
+
+            let mut x = input.clone();
+            team.ffn_residual("feed_forward1", "norm_feed_forward1", &mut x)
+                .unwrap();
+            team.attention_residual(&mut x, valid, LayerPositions::Table(&positions), &|| false)
+                .unwrap();
+            let (_, _, y) = reference_conv(team.norm("norm_conv", &x).unwrap().as_slice());
+            residual(&mut x, &y, 1.0).unwrap();
+            team.ffn_residual("feed_forward2", "norm_feed_forward2", &mut x)
+                .unwrap();
+            let reference_layer = team.norm("norm_out", &x).unwrap();
+            let mut production = Aligned::overwritten(input.len());
+            production.as_mut().copy_from_slice(&input);
+            let production = layer_in_place(
+                &model,
+                0,
+                production,
+                valid,
+                Positions::Table(&positions),
+                &|| false,
+            )
+            .unwrap();
+            assert_eq!(
+                bits(production.as_slice()),
+                bits(reference_layer.as_slice())
+            );
+
+            for (i, (x, f32_output)) in [
+                (&input[..], &hidden[..]),
+                (mixed.as_slice(), &reference[..]),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let (codes, zero_points, scales) = &raw[i];
+                let weights =
+                    AffineWeights::pack_range(codes, scales, zero_points, WIDTH, 64, true).unwrap();
+                let quantized: Vec<AffineActivations> =
+                    quantize_shared_chunks(x, frames, WIDTH, AFFINE_TILE, BACKEND, 255, true)
+                        .unwrap();
+                let mut u8_output = vec![0.0; frames * rows[i]];
+                for (q, y) in quantized
+                    .iter()
+                    .zip(u8_output.chunks_mut(AFFINE_TILE * rows[i]))
+                {
+                    linear_affine_widened(q, &weights, 0..y.len() / rows[i], None, y, BACKEND)
+                        .unwrap();
+                }
+                assert_ne!(bits(&u8_output), bits(f32_output));
+                let peak = f32_output.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                let error = u8_output
+                    .iter()
+                    .zip(f32_output)
+                    .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+                assert!(
+                    peak > 0.0 && error < 0.05 * peak,
+                    "pw{} U8 contrast {error} vs {peak}",
+                    i + 1
+                );
+            }
+        });
+    }
+
+    #[test]
     fn team_input_projection_keeps_reference_accumulation_bits() {
         if !matmul::fast::available(matmul::Backend::Avx2) {
             return;
@@ -1357,6 +1889,90 @@ mod exact_team_tests {
                 .unwrap();
             assert_eq!(bits(&actual), bits(&serial));
         }
+    }
+
+    #[test]
+    fn fused_frontend_matches_stagewise_bits() {
+        if !matmul::fast::available(matmul::Backend::Avx2) {
+            return;
+        }
+        let conv = (data(9 * 256, 21), data(256, 22));
+        let depthwise = [
+            (data(9 * 256, 23), data(256, 24)),
+            (data(9 * 256, 25), data(256, 26)),
+        ];
+        let pointwise = [
+            (
+                matmul::F32Weights::new(data(256 * 256, 27)).unwrap(),
+                data(256, 28),
+            ),
+            (
+                matmul::F32Weights::new(data(256 * 256, 29)).unwrap(),
+                data(256, 30),
+            ),
+        ];
+        let weights = Frontend {
+            conv: (&conv.0, &conv.1),
+            depthwise: [
+                (&depthwise[0].0, &depthwise[0].1),
+                (&depthwise[1].0, &depthwise[1].1),
+            ],
+            pointwise: [
+                (&pointwise[0].0, &pointwise[0].1),
+                (&pointwise[1].0, &pointwise[1].1),
+            ],
+        };
+        let config = STRIDED;
+        for frames in [
+            1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 33, 41, 49, 63, 65, 129, 200,
+        ] {
+            let features = data(frames * 128, frames as u32);
+            let mut shape = ops::Shape2d {
+                time: frames,
+                frequency: 128,
+                channels: 1,
+            };
+            let mut x = ops::conv2d(&features, shape, &conv.0, Some(&conv.1), 256, config).unwrap();
+            shape = config.output_shape(shape, 256).unwrap();
+            relu(&mut x);
+            for ((w, b), (p, pb)) in depthwise.iter().zip(&pointwise) {
+                x = ops::depthwise_conv2d(&x, shape, w, Some(b), config).unwrap();
+                shape = config.output_shape(shape, 256).unwrap();
+                let rows = x.len() / 256;
+                let mut y = vec![0.0; x.len()];
+                matmul::fast::linear(&x, rows, p, 256, 256, Some(pb), &mut y, BACKEND).unwrap();
+                relu(&mut y);
+                x = y;
+            }
+            let mut expected = vec![0.0; x.len()];
+            for t in 0..shape.time {
+                for c in 0..256 {
+                    for f in 0..16 {
+                        expected[t * 4096 + c * 16 + f] = x[(t * 16 + f) * 256 + c];
+                    }
+                }
+            }
+            for threads in [2, 3, 8] {
+                let pool = Pool::new(threads).unwrap();
+                let (fused, time) = pool
+                    .install(|| frontend(&features, frames, &weights))
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(time, shape.time, "frames {frames}");
+                assert_eq!(
+                    bits(&fused),
+                    bits(&expected),
+                    "frames {frames} threads {threads}"
+                );
+            }
+        }
+        let mut features = data(40 * 128, 5);
+        features[17] = f32::INFINITY;
+        let pool = Pool::new(2).unwrap();
+        assert!(pool
+            .install(|| frontend(&features, 40, &weights))
+            .unwrap()
+            .is_none());
     }
 
     #[test]

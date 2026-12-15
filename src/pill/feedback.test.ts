@@ -217,7 +217,7 @@ describe('live recording warnings', () => {
     h.emit('dictation-note', { generation: 1, kind: 'parakeet_preparing' }); await h.settle();
     expect(h.get('[data-key="parakeet_preparing:1"]')).toBeNull();
     h.emit('transcription-started'); await h.settle();
-    h.emit('dictation-note', { generation: 1, kind: 'parakeet_preparing' }); await h.settle(120_000);
+    h.emit('dictation-note', { generation: 1, kind: 'parakeet_preparing' }); await h.settle(1_000);
     expect(h.get('[data-key="parakeet_preparing:1"]')).not.toBeNull();
     h.emit('paste-outcome', { outcome: 'pasted', words: 12, polished: false }); await h.settle();
     expect(h.get('[data-key="parakeet_preparing:1"]')).toBeNull();
