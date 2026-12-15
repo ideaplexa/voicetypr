@@ -1,9 +1,10 @@
 name: Native CI
 
-# Reusable native lanes. Every job runs on a literal GitHub-hosted runner
-# label; callers cannot inject a runner label, matrix, timeout, or checkout
-# ref. The original caller `github` context (event, ref, sha) is retained,
-# so checkout lands on the caller's revision.
+# Reusable native lanes. Build and test jobs run on literal Depot runner labels
+# (depot-macos-26, depot-windows-2022-16, depot-ubuntu-24.04-8); the tiny
+# gate jobs stay on GitHub-hosted ubuntu-latest. Callers cannot inject a
+# runner label, matrix, timeout, or checkout ref. The original caller `github`
+# context (event, ref, sha) is retained, so checkout lands on the caller's revision.
 
 on:
   workflow_call:
@@ -43,7 +44,7 @@ jobs:
   # Both macOS lanes need Swift Parakeet via build.rs, only the bundle needs Local Polish.
   macos-checks:
     if: ${{ inputs.run_macos_checks }}
-    runs-on: macos-26
+    runs-on: depot-macos-26
     timeout-minutes: 150
     steps:
       - &checkout
@@ -138,7 +139,7 @@ jobs:
 
   macos-bundle:
     if: ${{ inputs.run_macos_bundle }}
-    runs-on: macos-26
+    runs-on: depot-macos-26
     timeout-minutes: 150
     steps:
       - *checkout
@@ -206,12 +207,11 @@ jobs:
 
   windows-checks:
     if: ${{ inputs.run_windows_checks }}
-    runs-on: windows-2022
+    runs-on: depot-windows-2022-16
     timeout-minutes: 150
     outputs:
       rss: ${{ steps.rss.outputs.receipt }}
     env:
-      CARGO_TARGET_DIR: D:\b\app
       # Tauri checks externalBin even for clippy. Only the installer packages it.
       TAURI_CONFIG: '{"bundle":{"externalBin":[]}}'
     steps:
@@ -226,8 +226,20 @@ jobs:
 
       - &target
         name: Prepare cargo target dir
+        id: target
         shell: pwsh
-        run: New-Item -ItemType Directory -Force -Path $env:CARGO_TARGET_DIR | Out-Null
+        run: |
+          # Keep Windows paths short to avoid MSBuild/FileTracker failures on deep dependency trees.
+          $buildRoot = [IO.Path]::GetFullPath((Join-Path $env:GITHUB_WORKSPACE '..\b')).Replace('\', '/')
+          $appTarget = "$buildRoot/app"
+          $vulkanTarget = "$buildRoot/vulkan"
+          $localPolishScratch = "$buildRoot/local-polish"
+          New-Item -ItemType Directory -Force -Path $appTarget | Out-Null
+          "app-target=$appTarget" >> $env:GITHUB_OUTPUT
+          "vulkan-target=$vulkanTarget" >> $env:GITHUB_OUTPUT
+          "local-polish-scratch=$localPolishScratch" >> $env:GITHUB_OUTPUT
+          "CARGO_TARGET_DIR=$appTarget" >> $env:GITHUB_ENV
+          "VOICETYPR_VULKAN_TARGET_DIR=$vulkanTarget" >> $env:GITHUB_ENV
 
       - &windows-test-cache
         name: Rust cache
@@ -237,7 +249,7 @@ jobs:
           env-vars: GGML CMAKE
           shared-key: windows-x64-tests
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || github.ref == 'refs/heads/b9/batch' }}
-          workspaces: src-tauri -> ../../../../b/app
+          workspaces: src-tauri -> ../../b/app
 
       - &stage-dlls
         name: Stage Visual C++ runtime DLLs
@@ -291,11 +303,9 @@ jobs:
 
   windows-bundle:
     if: ${{ inputs.run_windows_bundle }}
-    runs-on: windows-2022
+    runs-on: depot-windows-2022-16
     timeout-minutes: 150
     env: &windows-env
-      # Keep Windows paths short to avoid MSBuild/FileTracker failures on deep dependency trees.
-      CARGO_TARGET_DIR: D:\b\app
       VULKAN_RUNTIME_VERSION: 1.3.296.0
     steps:
       - uses: actions/checkout@v5
@@ -316,13 +326,13 @@ jobs:
           env-vars: GGML CMAKE
           shared-key: windows-x64-bundle
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || github.ref == 'refs/heads/b9/batch' }}
-          workspaces: src-tauri -> ../../../../b/app
+          workspaces: src-tauri -> ../../b/app
 
       - *install
 
       - name: Build and verify pinned Local Polish sidecar
         env:
-          LOCAL_POLISH_SCRATCH: D:\b\local-polish
+          LOCAL_POLISH_SCRATCH: ${{ steps.target.outputs.local-polish-scratch }}
         uses: ./.github/actions/local-polish
 
       - name: Restore or build Whisper Vulkan sidecar
@@ -352,11 +362,11 @@ jobs:
 
       - name: Check CPU baseline (no AVX-512 code)
         shell: bash
-        run: bash scripts/check-cpu-baseline.sh D:/b/app/release/voicetypr.exe sidecar/whisper-vulkan/dist/whisper-vulkan-sidecar-x86_64-pc-windows-msvc.exe
+        run: bash scripts/check-cpu-baseline.sh "${{ steps.target.outputs.app-target }}/release/voicetypr.exe" sidecar/whisper-vulkan/dist/whisper-vulkan-sidecar-x86_64-pc-windows-msvc.exe
 
       - name: Check whisper.cpp was built optimised (/O2, NDEBUG)
         shell: bash
-        run: bash scripts/check-whisper-release-flags.sh D:/b/app/release/build D:/b/vulkan/release/build
+        run: bash scripts/check-whisper-release-flags.sh "${{ steps.target.outputs.app-target }}/release/build" "${{ steps.target.outputs.vulkan-target }}/release/build"
 
       - name: Check Windows installer (install, dependencies, launch, uninstall)
         shell: pwsh
@@ -415,20 +425,20 @@ jobs:
         uses: ./.github/actions/ivy-bridge-smoke
         timeout-minutes: 30
         with:
-          executable-path: ${{ env.CARGO_TARGET_DIR }}/release/voicetypr.exe
+          executable-path: ${{ steps.target.outputs.app-target }}/release/voicetypr.exe
 
       - name: Upload preview artifact
         uses: actions/upload-artifact@v6
         with:
           name: ci-windows-x64-preview
-          path: D:/b/app/release/voicetypr.exe
+          path: ${{ steps.target.outputs.app-target }}/release/voicetypr.exe
           retention-days: 30
 
       - name: Upload Windows installer for hardware evaluation
         uses: actions/upload-artifact@v6
         with:
           name: ci-windows-x64-nsis
-          path: D:/b/app/release/bundle/nsis/*.exe
+          path: ${{ steps.target.outputs.app-target }}/release/bundle/nsis/*.exe
           if-no-files-found: error
           retention-days: 30
 
@@ -451,7 +461,7 @@ jobs:
   # This smoke also compiles the app's test harness for the engine transcription.
   windows-haswell-sde:
     if: ${{ inputs.run_windows_haswell_sde }}
-    runs-on: windows-2022
+    runs-on: depot-windows-2022-16
     timeout-minutes: 150
     env: *windows-env
     steps:
@@ -507,7 +517,7 @@ jobs:
 
   rust-speech-cpu-checks:
     if: ${{ inputs.run_rust_speech_cpu_only }}
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-24.04-8
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
@@ -532,7 +542,7 @@ jobs:
 
   rust-speech-cpu-macos:
     if: ${{ inputs.run_rust_speech_cpu_only }}
-    runs-on: macos-26
+    runs-on: depot-macos-26
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
@@ -566,7 +576,7 @@ jobs:
   return-probe-rows:
     needs: build-windows
     if: ${{ contains(github.event.pull_request.labels.*.name, 'return-probe') }}
-    runs-on: windows-2022
+    runs-on: depot-windows-2022-16
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5

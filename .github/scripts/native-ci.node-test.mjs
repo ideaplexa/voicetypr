@@ -40,7 +40,7 @@ test('release gates depend on enabled lanes and propagate only their success', (
   for (const [platform, runner, lanes] of [
     [
       'macos',
-      'macos-26',
+      'depot-macos-26',
       [
         ['macos-checks', 'run_macos_checks'],
         ['macos-bundle', 'run_macos_bundle'],
@@ -48,7 +48,7 @@ test('release gates depend on enabled lanes and propagate only their success', (
     ],
     [
       'windows',
-      'windows-2022',
+      'depot-windows-2022-16',
       [
         ['windows-checks', 'run_windows_checks'],
         ['windows-bundle', 'run_windows_bundle'],
@@ -98,14 +98,15 @@ test('release gates depend on enabled lanes and propagate only their success', (
   );
 
   assert.match(job('return-probe-rows'), /needs: build-windows[\s\S]*name: ci-windows-x64-preview/);
+  assert.ok(job('return-probe-rows').includes('runs-on: depot-windows-2022-16'));
   assert.match(job('windows-bundle'), /name: ci-windows-x64-preview[\s\S]*name: ci-windows-x64-nsis/);
   assert.match(job('macos-bundle'), /name: ci-macos-aarch64-preview/);
 });
 
 test('rust-speech-cpu fast lanes cover Ubuntu x64 and macOS ARM64', () => {
   for (const [name, runner, timeout] of [
-    ['rust-speech-cpu-checks', 'ubuntu-latest', '15'],
-    ['rust-speech-cpu-macos', 'macos-26', '20'],
+    ['rust-speech-cpu-checks', 'depot-ubuntu-24.04-8', '15'],
+    ['rust-speech-cpu-macos', 'depot-macos-26', '20'],
   ]) {
     const lane = job(name);
     assert.ok(lane.includes('if: ${{ inputs.run_rust_speech_cpu_only }}'), name);
@@ -119,6 +120,48 @@ test('rust-speech-cpu fast lanes cover Ubuntu x64 and macOS ARM64', () => {
       name,
     );
     assert.doesNotMatch(lane, /^    needs:|continue-on-error:/m);
+  }
+});
+
+test('windows build outputs are workspace-sibling and drive-letter agnostic', () => {
+  assert.ok(
+    native.includes(
+      String.raw`$buildRoot = [IO.Path]::GetFullPath((Join-Path $env:GITHUB_WORKSPACE '..\b')).Replace('\', '/')`,
+    ),
+    'target root resolves beside github.workspace without a drive letter',
+  );
+  for (const line of [
+    'app-target=$appTarget',
+    'vulkan-target=$vulkanTarget',
+    'local-polish-scratch=$localPolishScratch',
+    'CARGO_TARGET_DIR=$appTarget',
+    'VOICETYPR_VULKAN_TARGET_DIR=$vulkanTarget',
+  ]) {
+    assert.ok(native.includes(line), line);
+  }
+
+  assert.equal(
+    (native.match(/workspaces: src-tauri -> \.\.\/\.\.\/b\/app/g) || []).length,
+    2,
+    'both Windows rust-cache definitions cache the workspace-sibling app target',
+  );
+  assert.ok(!native.includes('../../../../b/app'));
+
+  const action = read('../actions/whisper-vulkan/action.yml');
+  for (const source of [native, action]) {
+    assert.doesNotMatch(source, /D:[\\/]b[\\/]/);
+  }
+
+  const bundle = job('windows-bundle');
+  for (const expected of [
+    'LOCAL_POLISH_SCRATCH: ${{ steps.target.outputs.local-polish-scratch }}',
+    'bash scripts/check-cpu-baseline.sh "${{ steps.target.outputs.app-target }}/release/voicetypr.exe" sidecar/whisper-vulkan/dist/whisper-vulkan-sidecar-x86_64-pc-windows-msvc.exe',
+    'bash scripts/check-whisper-release-flags.sh "${{ steps.target.outputs.app-target }}/release/build" "${{ steps.target.outputs.vulkan-target }}/release/build"',
+    'executable-path: ${{ steps.target.outputs.app-target }}/release/voicetypr.exe',
+    'path: ${{ steps.target.outputs.app-target }}/release/voicetypr.exe',
+    'path: ${{ steps.target.outputs.app-target }}/release/bundle/nsis/*.exe',
+  ]) {
+    assert.ok(bundle.includes(expected), expected);
   }
 });
 
@@ -200,6 +243,11 @@ test('ci.yml exposes conservative classifier outputs and keeps frontend full-sui
   assert.ok(frontend.includes("github.event_name != 'pull_request' && needs.changes.outputs.application_required != 'false'"));
   assert.ok(frontend.includes("contains(github.event.pull_request.labels.*.name, 'full-ci')"));
   assert.ok(frontend.includes("needs.changes.outputs.frontend_required != 'false'"));
+  assert.ok(frontend.includes('runs-on: depot-ubuntu-24.04-8'));
+  for (const control of ['changes', 'workflow', 'runner-capacity']) {
+    assert.ok(job(control, ci).includes('runs-on: ubuntu-latest'), control);
+  }
+  assert.ok(job('build-macos-intel', ci).includes('runs-on: macos-15-intel'));
 });
 
 test('both Vulkan consumers use the checked binary and retain compiler evidence on a cache hit', () => {
@@ -214,10 +262,11 @@ test('both Vulkan consumers use the checked binary and retain compiler evidence 
   assert.doesNotMatch(action, /restore-keys:/);
   const cache = action.split('uses: actions/cache@v5')[1].split('    - name:')[0];
   for (const input of ['sidecar/whisper-vulkan/**', 'transcript-text/**', 'vulkan-device-select/**',
-    'env.VULKAN_RUNTIME_VERSION', 'steps.baseline.outputs.hash', binary,
+    'env.VULKAN_RUNTIME_VERSION', 'env.VOICETYPR_VULKAN_TARGET_DIR', 'steps.baseline.outputs.hash', binary,
     'sidecar.sha256', 'CMakeCache.txt', 'ggml-cpu.vcxproj', 'whisper.vcxproj']) {
     assert.ok(cache.includes(input), input);
   }
   assert.match(action, /Build Whisper Vulkan sidecar\n      if: steps.sidecar.outputs.cache-hit != 'true'/);
-  assert.match(job('windows-bundle'), /check-whisper-release-flags.sh D:\/b\/app\/release\/build D:\/b\/vulkan\/release\/build/);
+  assert.ok(action.includes('CARGO_TARGET_DIR: ${{ env.VOICETYPR_VULKAN_TARGET_DIR }}'));
+  assert.ok(action.includes('bash scripts/check-whisper-release-flags.sh "$VOICETYPR_VULKAN_TARGET_DIR/release/build"'));
 });
