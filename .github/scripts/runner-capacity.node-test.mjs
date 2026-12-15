@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { NOT_ACQUIRED, failedJobs, isRunnerCapacity, retryPlan, summaryLines } from './runner-capacity.mjs';
+import { NOT_ACQUIRED, classifyAttempt, failedJobs, isRunnerCapacity, retryPlan, summaryLines } from './runner-capacity.mjs';
 
 const notAcquired = [
   `The job ${NOT_ACQUIRED} of type hosted even after multiple attempts`,
@@ -9,6 +9,30 @@ const notAcquired = [
 ];
 
 describe('runner capacity', () => {
+  it('classifies every native lane, ignoring skipped gates but never a failed sibling', async () => {
+    const jobs = ['macos-checks', 'macos-bundle', 'windows-checks', 'windows-bundle', 'windows-haswell-sde',
+      'build-macos', 'build-windows'].map((name, id) => ({
+      id, name: `native / ${name}`, status: 'completed',
+      conclusion: name.startsWith('build-') ? 'skipped' : 'cancelled',
+      steps: [], runner_name: '',
+    }));
+    const request = async (method, path) => {
+      assert.equal(method, 'GET');
+      if (path === '/actions/runs/42/attempts/1/jobs?per_page=100&page=1') return { jobs };
+      assert.match(path, /^\/check-runs\/[0-4]\/annotations\?per_page=100&page=1$/);
+      return notAcquired.map((message) => ({ message }));
+    };
+    const plan = retryPlan(1, await classifyAttempt(request, 42, 1));
+    assert.equal(plan.action, 'retry');
+    assert.deepEqual(plan.capacity, jobs.slice(0, 5).map((job) => job.name));
+    jobs[4].conclusion = 'failure';
+    jobs[4].runner_name = 'GitHub Actions 1';
+    jobs[4].steps = [{ name: 'Transcribe on Haswell' }];
+    const mixed = retryPlan(1, await classifyAttempt(request, 42, 1));
+    assert.equal(mixed.action, 'real-failure');
+    assert.deepEqual(mixed.real.map((job) => job.name), ['native / windows-haswell-sde']);
+  });
+
   it('only a job that never got a runner or a step counts as capacity', () => {
     const neverStarted = { steps: [], runner_name: '' };
     assert.equal(isRunnerCapacity(neverStarted, notAcquired), true);

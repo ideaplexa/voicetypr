@@ -27,15 +27,20 @@ download_pinned "$MODEL_URL" "$MODEL_SHA256" ggml-tiny.en.bin 300
 export VOICETYPR_TEST_WHISPER_MODEL="$fixture_dir/ggml-tiny.en.bin"
 export VOICETYPR_TEST_SPEECH_WAV="$fixture_dir/jfk.wav"
 
-# The exact lib test binary "Rust tests" ran. Any cargo call here could rerun
-# build scripts and relink it (about 20 minutes on a macOS runner).
-test_bin=${VOICETYPR_LIB_TEST_BIN:-}
-if [[ -z $test_bin || ! -x $test_bin ]]; then
-  echo "::error::VOICETYPR_LIB_TEST_BIN is unset or not an executable" >&2
-  exit 1
-fi
 cd "$(dirname "$0")/../src-tauri"
-echo "Using $(basename "$test_bin")"
+# CI passes the current workspace run's Cargo messages. Select the one library
+# harness it actually built, never a glob that can match a stale binary.
+harness=""
+if [[ $# -gt 0 ]]; then
+  harness=$(jq -Rner --arg manifest "$PWD/Cargo.toml" '
+    [inputs | fromjson? | objects | select(.reason == "compiler-artifact" and
+      .manifest_path == $manifest and .target.name == "voicetypr_lib" and
+      .profile.test and .executable) | .executable]
+    | if length == 1 then .[0] else error("Expected one voicetypr_lib test harness") end
+  ' "$1")
+  echo "Using $(basename "$harness")"
+fi
+
 for test in \
   eager_window_local_batch_matches_bytes_on_cpu_fixture \
   eager_off_cpu_backend_keeps_stock_final_on_cpu_fixture \
@@ -44,14 +49,19 @@ for test in \
   eager_quit_closes_admission_and_delivers_nothing_on_cpu_fixture \
   eager_admits_only_past_window_and_lookahead_on_cpu_fixture \
   eager_and_preview_take_turns_on_the_model_on_cpu_fixture; do
-  if ! result=$("$test_bin" "$test" --ignored --color never); then
-    printf '%s\n' "$result" | tail -n 40 >&2
+  if [[ -n "$harness" ]]; then
+    command=("$harness" "$test")
+  else
+    command=(cargo test --workspace --locked --lib "$test" --)
+  fi
+
+  # Native whisper.cpp diagnostics can contain decoded tokens and fixture paths.
+  if ! result=$("${command[@]}" --ignored --color never 2>/dev/null); then
     echo "::error::Whisper CPU fixture test failed: $test" >&2
     exit 1
   fi
   if ! grep -Eq "^test ([[:alnum:]_]+::)*${test} \.\.\. ok$" <<< "$result" ||
     ! grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' <<< "$result"; then
-    printf '%s\n' "$result" | tail -n 40 >&2
     echo "::error::Expected exactly one passing Whisper CPU fixture test: $test" >&2
     exit 1
   fi

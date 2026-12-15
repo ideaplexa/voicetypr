@@ -7,8 +7,8 @@ export function InsightsHero({ overview }: { overview: ReturnType<typeof compute
       name: "Streak",
       icon: Flame,
       value: overview.current.toLocaleString(),
-      unit: "days",
-      note: `Best: ${overview.best} days`,
+      unit: overview.current === 1 ? "day" : "days",
+      note: `Best: ${overview.best} ${overview.best === 1 ? "day" : "days"}`,
     },
     ...(overview.pace !== null
       ? [

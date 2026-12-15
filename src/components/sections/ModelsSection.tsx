@@ -434,14 +434,16 @@ export function ModelsSection({
             />
           </SettingsCard>
         ) : null}
-        {language.currentEngine === "whisper" ? <WhisperSpeedCard /> : null}
+        {sourceFilter === "local" && language.currentEngine === "whisper" ? (
+          <WhisperSpeedCard />
+        ) : null}
         {sourceFilter === "cloud" &&
         providers.some(
           ([name, model]) => name === "soniox" && model.downloaded && !model.requires_setup,
         ) ? (
           <SonioxStorageCard />
         ) : null}
-        <TranscriptionPerformanceCard />
+        {sourceFilter === "local" ? <TranscriptionPerformanceCard /> : null}
       </SettingsPage>
       <CloudApiKeyModal cloud={cloud} />
     </>
