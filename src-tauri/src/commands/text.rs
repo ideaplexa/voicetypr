@@ -857,6 +857,13 @@ fn insert_via_clipboard(
         // A registered hotkey never authorizes injection into a protected field.
         // Keep words for deliberate manual paste, with no automatic restore.
         if keytrigger::backend::secure_input_enabled() {
+            // This early return is a deferral too, so it names its blocker.
+            if let Some(generation) = dictation_generation {
+                crate::commands::dictation_telemetry::paste_blocked(
+                    generation,
+                    crate::insertion::menu_tracking::PasteBlock::SecureInput,
+                );
+            }
             return PasteOutcome::LeftInClipboard;
         }
         let paste_current = || {
@@ -962,6 +969,9 @@ fn insert_via_clipboard(
                     "before_post"
                 }
             );
+            if let (Some(generation), Some(block)) = (dictation_generation, blocked.get()) {
+                crate::commands::dictation_telemetry::paste_blocked(generation, block);
+            }
             PasteOutcome::LeftInClipboard
         })
     };

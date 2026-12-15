@@ -82,6 +82,12 @@ fn use_whisper_vulkan(mode: &str, audio_ctx: Option<i32>) -> bool {
     mode != "cpu" && audio_ctx.is_none()
 }
 
+/// Auto mode skips the Vulkan sidecar once it has failed; GPU mode always tries it.
+#[cfg(target_os = "windows")]
+fn tries_gpu(mode: &str, gpu_available: Option<bool>) -> bool {
+    mode == "gpu" || gpu_available != Some(false)
+}
+
 #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
 pub(crate) async fn lock_local_model_gate<'a>(
     gate: &'a tokio::sync::Mutex<()>,
@@ -119,6 +125,7 @@ pub(crate) async fn transcribe_whisper_with_acceleration<F>(
     audio_ctx: Option<i32>,
     speed_mode_override: Option<bool>,
     gpu_owner: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    take_generation: Option<u64>,
     should_cancel: F,
 ) -> Result<WhisperTranscriptionOutput, String>
 where
@@ -131,13 +138,29 @@ where
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     let local_model_gate =
         lock_local_model_gate(&crate::parakeet::onnx::LOCAL_MODEL_GATE, &should_cancel).await?;
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    app.state::<ParakeetManager>().unload_onnx().await;
 
     let speed_mode = speed_mode_override.unwrap_or_else(|| read_whisper_speed_mode(app));
 
     #[cfg(target_os = "windows")]
     let mode = transcription_acceleration_mode(app).await;
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    let mut reload_parakeet = {
+        use crate::parakeet::manager::WhisperBackend;
+        let gpu_available = app
+            .state::<crate::whisper::gpu_sidecar::GpuSidecarClient>()
+            .status()
+            .await
+            .gpu_available;
+        let backend = if use_whisper_vulkan(&mode, audio_ctx) && tries_gpu(&mode, gpu_available) {
+            WhisperBackend::Vulkan
+        } else {
+            WhisperBackend::Cpu { speed_mode }
+        };
+        app.state::<ParakeetManager>()
+            .make_room_for_whisper(app, model_path, backend)
+            .await
+    };
 
     #[cfg(target_os = "windows")]
     let mut preserve_gpu_status = false;
@@ -150,7 +173,7 @@ where
 
         let gpu_client = app.state::<crate::whisper::gpu_sidecar::GpuSidecarClient>();
         let status = gpu_client.status().await;
-        let should_try_gpu = mode == "gpu" || status.gpu_available != Some(false);
+        let should_try_gpu = tries_gpu(&mode, status.gpu_available);
 
         if should_try_gpu {
             // Plan 060.1: mark the ACTUAL attempt BEFORE the await. Success-only
@@ -194,6 +217,12 @@ where
                     return Err("Transcription cancelled".to_string());
                 }
                 Err(error) => {
+                    if let Some(generation) = take_generation {
+                        crate::commands::dictation_telemetry::engine_fallback(
+                            generation,
+                            crate::commands::dictation_telemetry::EngineFallback::GpuToCpu,
+                        );
+                    }
                     crate::outcome::present(
                         app,
                         crate::outcome::Scope::take(generation),
@@ -207,6 +236,15 @@ where
                         crate::utils::ring_log::redact_all_paths(&error.to_string())
                     );
                     gpu_client.abort_active_process().await;
+                    #[cfg(target_arch = "x86_64")]
+                    app.state::<ParakeetManager>()
+                        .make_room_for_cpu_fallback(
+                            app,
+                            model_path,
+                            speed_mode,
+                            &mut reload_parakeet,
+                        )
+                        .await;
                 }
             }
         } else {
@@ -224,7 +262,16 @@ where
     let transcriber = {
         let cache_state = app.state::<AsyncMutex<TranscriberCache>>();
         let mut cache = cache_state.lock().await;
-        cache.get_or_create(model_path, speed_mode)?
+        let started = std::time::Instant::now();
+        let loaded = cache.get_or_create(model_path, speed_mode);
+        if let Some(generation) = take_generation {
+            crate::commands::dictation_telemetry::stage_since(
+                generation,
+                crate::commands::dictation_telemetry::Stage::EngineLoad,
+                started,
+            );
+        }
+        loaded?
     };
     // Plan 060.1: warm-cache attempts use the loaded instance's backend.
     // Cold initialization records each selected backend before attempting it,
@@ -236,6 +283,7 @@ where
     let initial_prompt = initial_prompt.map(str::to_owned);
     let should_cancel_for_decode = should_cancel.clone();
     let engine_turn = super::engine_priority::held();
+    let started = std::time::Instant::now();
     let result = tokio::task::spawn_blocking(move || {
         let _engine_turn = engine_turn;
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -250,7 +298,15 @@ where
         )
     })
     .await
-    .map_err(|error| format!("Whisper transcription worker failed: {error}"))?;
+    .map_err(|error| format!("Whisper transcription worker failed: {error}"))
+    .and_then(|result| result);
+    if let Some(generation) = take_generation.filter(|_| result.is_err()) {
+        crate::commands::dictation_telemetry::stage_since(
+            generation,
+            crate::commands::dictation_telemetry::Stage::Inference,
+            started,
+        );
+    }
 
     #[cfg(target_os = "windows")]
     {

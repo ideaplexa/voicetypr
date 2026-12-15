@@ -32,6 +32,8 @@ use crate::utils::logger::log_performance;
 mod warm;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 mod windows;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+pub(crate) use windows::WhisperBackend;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ParakeetModelStatus {
@@ -75,6 +77,7 @@ pub struct ParakeetTranscriptionOptions {
     /// (the caller skipped Core ML preload expecting the Nano Metal pilot),
     /// an eligibility flip or retirement loads Core ML before transcribing.
     pub coreml_preloaded: bool,
+    pub take_generation: Option<u64>,
 }
 
 impl ParakeetTranscriptionOptions {
@@ -90,6 +93,7 @@ impl ParakeetTranscriptionOptions {
             cancel_flag,
             warm_wait_ms: 0,
             coreml_preloaded: true,
+            take_generation: None,
         }
     }
 }
@@ -795,12 +799,6 @@ impl ParakeetManager {
         self.onnx.unload().await;
     }
 
-    /// Call only from a blocking thread, never from an async task.
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    pub fn unload_onnx_blocking(&self) {
-        self.onnx.unload_blocking();
-    }
-
     #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
     async fn lock_local_model_gate_with_cancel<'a>(
         gate: &'a tokio::sync::Mutex<()>,
@@ -856,30 +854,44 @@ impl ParakeetManager {
         if cancel.load(Ordering::SeqCst) {
             return Err(ParakeetError::Unavailable("Transcription cancelled".into()));
         }
-        if let Some(cache) =
-            app.try_state::<tauri::async_runtime::Mutex<crate::whisper::cache::TranscriberCache>>()
-        {
-            cache.lock().await.clear();
-        }
-        if let Some(cache) = remote_cache {
-            let _ = tokio::task::spawn_blocking(move || {
-                cache
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .clear();
-            })
-            .await;
-        }
-        if let Some(gpu) = app.try_state::<crate::whisper::gpu_sidecar::GpuSidecarClient>() {
-            gpu.abort_active_process().await;
+        // Already loaded: a take or reload reuses it and leaves Whisper alone
+        // while the memory margin is still free.
+        let cold = !self.onnx.is_loaded(&directory);
+        if super::onnx::resident::parakeet_load_evicts_whisper(
+            cold,
+            super::onnx::resident::available_memory(),
+        ) {
+            if let Some(cache) = app
+                .try_state::<tauri::async_runtime::Mutex<crate::whisper::cache::TranscriberCache>>()
+            {
+                cache.lock().await.clear();
+            }
+            if let Some(cache) = remote_cache {
+                let _ = tokio::task::spawn_blocking(move || {
+                    cache
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .clear();
+                })
+                .await;
+            }
+            if let Some(gpu) = app.try_state::<crate::whisper::gpu_sidecar::GpuSidecarClient>() {
+                gpu.abort_active_process().await;
+            }
         }
         let start = Instant::now();
         self.onnx
             .load(directory, cancel)
             .await
             .map_err(ParakeetError::Unavailable)?;
-        self.last_model_load_ms
-            .store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
+        let elapsed_ms = start.elapsed().as_millis() as u64;
+        self.last_model_load_ms.store(elapsed_ms, Ordering::Relaxed);
+        if cold {
+            super::onnx::resident::note_cold_load(super::onnx::resident::ColdLoad {
+                ms: elapsed_ms,
+                after_whisper: self.onnx.restore().loaded(),
+            });
+        }
         Ok(())
     }
 
@@ -1196,6 +1208,13 @@ impl ParakeetManager {
             let warm_wait_ms = options
                 .warm_wait_ms
                 .saturating_add(self.wait_for_warm_ms(options.cancel_flag.as_deref()).await);
+            if let Some(generation) = options.take_generation {
+                crate::commands::dictation_telemetry::stage(
+                    generation,
+                    crate::commands::dictation_telemetry::Stage::EngineWait,
+                    warm_wait_ms,
+                );
+            }
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             let (result, elapsed_ms) = {
                 let serving = self.nano_metal_serves(app, model_name);
@@ -1214,9 +1233,26 @@ impl ParakeetManager {
                     )
                     .await;
                 if let Some(result) = pilot {
-                    if matches!(result, Ok(ParakeetResponse::Transcription { .. })) {
-                        self.last_inference_ms
-                            .store(pilot_start.elapsed().as_millis() as u64, Ordering::Relaxed);
+                    let elapsed_ms = pilot_start.elapsed().as_millis() as u64;
+                    if let Some(generation) = options.take_generation {
+                        crate::commands::dictation_telemetry::stage(
+                            generation,
+                            crate::commands::dictation_telemetry::Stage::Inference,
+                            elapsed_ms,
+                        );
+                    }
+                    if let Ok(ParakeetResponse::Transcription { duration, .. }) = &result {
+                        if let Some(generation) = options.take_generation {
+                            crate::commands::dictation_telemetry::engine_reload(
+                                generation,
+                                super::keep_warm::TakeReload::classify(
+                                    warm_wait_ms,
+                                    elapsed_ms,
+                                    duration.unwrap_or(0.0),
+                                ),
+                            );
+                        }
+                        self.last_inference_ms.store(elapsed_ms, Ordering::Relaxed);
                     }
                     return result;
                 }
@@ -1250,11 +1286,19 @@ impl ParakeetManager {
                     )
                     .await;
                 match ensured.load_phase {
-                    super::sidecar::CoremlLoadPhase::Loaded(elapsed_ms) => {
-                        self.last_model_load_ms.store(elapsed_ms, Ordering::Relaxed);
+                    super::sidecar::CoremlLoadPhase::Loaded(load_elapsed_ms) => {
+                        if let Some(generation) = options.take_generation {
+                            crate::commands::dictation_telemetry::stage(
+                                generation,
+                                crate::commands::dictation_telemetry::Stage::EngineLoad,
+                                load_elapsed_ms,
+                            );
+                        }
+                        self.last_model_load_ms
+                            .store(load_elapsed_ms, Ordering::Relaxed);
                         log_performance(
                             "PARAKEET_MODEL_LOAD",
-                            elapsed_ms,
+                            load_elapsed_ms,
                             Some(&format!("model={model_name}")),
                         );
                         let sidecar_still_loaded = ensured.response.is_ok()
@@ -1296,8 +1340,24 @@ impl ParakeetManager {
                     .await;
                 (response, inference_start.elapsed().as_millis() as u64)
             };
+            if let Some(generation) = options.take_generation {
+                crate::commands::dictation_telemetry::stage(
+                    generation,
+                    crate::commands::dictation_telemetry::Stage::Inference,
+                    elapsed_ms,
+                );
+            }
             if let Ok(ParakeetResponse::Transcription { duration, .. }) = &result {
-                self.last_inference_ms.store(elapsed_ms, Ordering::Relaxed);
+                if let Some(generation) = options.take_generation {
+                    crate::commands::dictation_telemetry::engine_reload(
+                        generation,
+                        super::keep_warm::TakeReload::classify(
+                            warm_wait_ms,
+                            elapsed_ms,
+                            duration.unwrap_or(0.0),
+                        ),
+                    );
+                }
                 self.last_inference_ms.store(elapsed_ms, Ordering::Relaxed);
                 self.keep_warm.used();
                 log_performance(

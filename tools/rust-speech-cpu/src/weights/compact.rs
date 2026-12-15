@@ -7,6 +7,12 @@ use super::{
 use crate::kernels::matmul::{self, affine::AffineWeights, F32Weights, Q8Rows, Q8Weights};
 use std::{collections::BTreeMap, sync::Arc};
 
+#[cfg(feature = "arm-bench")]
+#[path = "w8.rs"]
+mod w8;
+#[cfg(feature = "arm-bench")]
+pub use w8::{RowQ8Model, RowQ8Pack, ROWQ8_PACKS};
+
 pub const COMPACT_W7_BYTES: usize = 683_503_278;
 pub const COMPACT_W7_SHA: &str = "b40944502cb3c16589681aa0743f73cce8195da042cf60de7c560aaf9fcf4148";
 pub const COMPACT_W7_TABLE_SHA: &str =
@@ -74,11 +80,15 @@ fn digest_cancelable(bytes: &[u8], cancelled: &dyn Fn() -> bool) -> Result<[u8; 
 
 fn load_metadata(bytes: &[u8], model: &ModelPins) -> Result<Metadata, Error> {
     let result = read_metadata(bytes, model)?;
-    validate_source_metadata(&result)?;
+    validate_source_metadata(&result, model.source_txt)?;
     Ok(result)
 }
 
 fn read_metadata(bytes: &[u8], model: &ModelPins) -> Result<Metadata, Error> {
+    read_metadata_source(bytes, model.source_txt)
+}
+
+fn read_metadata_source(bytes: &[u8], expected_source: &str) -> Result<Metadata, Error> {
     let mut r = Reader::new(bytes);
     if r.u32()? as usize != TYPES.len() {
         return Err(Error::Metadata);
@@ -86,7 +96,7 @@ fn read_metadata(bytes: &[u8], model: &ModelPins) -> Result<Metadata, Error> {
     let mut result = BTreeMap::new();
     for (name, size) in TYPES {
         let size = if name == "source.txt" {
-            model.source_txt.len()
+            expected_source.len()
         } else {
             size
         };
@@ -98,7 +108,7 @@ fn read_metadata(bytes: &[u8], model: &ModelPins) -> Result<Metadata, Error> {
         }
         result.insert(name.to_owned(), r.take(size)?.to_vec());
     }
-    if !r.done() || result.get("source.txt").map(Vec::as_slice) != Some(model.source_txt.as_bytes())
+    if !r.done() || result.get("source.txt").map(Vec::as_slice) != Some(expected_source.as_bytes())
     {
         return Err(Error::Metadata);
     }

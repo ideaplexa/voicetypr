@@ -204,7 +204,7 @@ fn is_committed_backup(directory: &Path, manifest: &Manifest<'_>) -> Inspection 
     result
 }
 
-fn available_space(parent: &Path, label: &str) -> Result<u64, String> {
+pub(crate) fn available_space(parent: &Path, label: &str) -> Result<u64, String> {
     let canonical = parent
         .canonicalize()
         .map_err(|_| format!("Cannot check free disk space for the {label} model directory"))?;

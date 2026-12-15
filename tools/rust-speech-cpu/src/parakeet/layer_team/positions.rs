@@ -188,6 +188,11 @@ mod tests {
             weights: Weights::from_tensors(tensors),
             max_samples: 0,
             pool: Pool::new(workers).unwrap(),
+            #[cfg(feature = "arm-bench")]
+            w8_backend: None,
+            #[cfg(feature = "arm-bench")]
+            int8_sme: false,
+            f32_tier: matmul::F32Tier::Neon,
             gate_memo: super::super::super::gate_memo::GateMemo::new(0),
             positions: PositionCache::default(),
         }

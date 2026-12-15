@@ -3,10 +3,16 @@ pub mod affine;
 #[cfg(target_arch = "aarch64")]
 #[path = "matmul/arm.rs"]
 mod arm;
+#[cfg(kleidiai_sme)]
+#[path = "matmul/exact_sme.rs"]
+pub(crate) mod exact_sme;
 #[path = "matmul/fast.rs"]
 pub(crate) mod fast;
 #[path = "matmul/scalar.rs"]
 mod scalar;
+#[cfg(kleidiai_sme)]
+#[path = "matmul/sme.rs"]
+pub(crate) mod sme;
 #[cfg(target_arch = "x86_64")]
 #[path = "matmul/x86.rs"]
 mod x86;
@@ -18,6 +24,8 @@ pub enum Backend {
     Avx2,
     AvxVnni,
     NeonDotprod,
+    Neon,
+    NeonI8mm,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +50,32 @@ pub(crate) struct F32Weights {
     values: Vec<f32>,
     elements: usize,
     pub(crate) fast: std::sync::OnceLock<fast::PackedWeights>,
+    #[cfg(kleidiai_sme)]
+    pub(crate) sme: std::sync::OnceLock<sme::Panel>,
+    #[cfg(kleidiai_sme)]
+    pub(crate) exact: std::sync::OnceLock<exact_sme::ExactPanel>,
+}
+
+/// Where dense f32 GEMMs run on the FAST path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum F32Tier {
+    Neon,
+    #[cfg_attr(not(kleidiai_sme), allow(dead_code))]
+    Sme2,
+}
+
+impl F32Tier {
+    #[cfg_attr(not(feature = "arm-bench"), allow(dead_code))]
+    pub(crate) fn sme2_supported() -> bool {
+        #[cfg(kleidiai_sme)]
+        {
+            sme::available()
+        }
+        #[cfg(not(kleidiai_sme))]
+        {
+            false
+        }
+    }
 }
 
 impl F32Weights {
@@ -51,6 +85,10 @@ impl F32Weights {
             elements: values.len(),
             values,
             fast: std::sync::OnceLock::new(),
+            #[cfg(kleidiai_sme)]
+            sme: std::sync::OnceLock::new(),
+            #[cfg(kleidiai_sme)]
+            exact: std::sync::OnceLock::new(),
         })
     }
 
@@ -58,11 +96,15 @@ impl F32Weights {
     /// row-major values are not kept, so the weights are stored once.
     pub(crate) fn panel_only(values: Vec<f32>, n: usize, k: usize) -> Result<Self, Error> {
         let weights = Self::new(values)?;
-        fast::prepare(&weights, n, k)?;
+        fast::prepare(&weights, n, k, F32Tier::Neon)?;
         Ok(Self {
             values: Vec::new(),
             elements: weights.elements,
             fast: weights.fast,
+            #[cfg(kleidiai_sme)]
+            sme: weights.sme,
+            #[cfg(kleidiai_sme)]
+            exact: weights.exact,
         })
     }
 
@@ -113,13 +155,19 @@ impl Backend {
                 std::arch::is_aarch64_feature_detected!("neon")
                     && std::arch::is_aarch64_feature_detected!("dotprod")
             }
+            #[cfg(target_arch = "aarch64")]
+            Self::Neon => std::arch::is_aarch64_feature_detected!("neon"),
+            #[cfg(target_arch = "aarch64")]
+            Self::NeonI8mm => {
+                Self::NeonDotprod.is_supported() && std::arch::is_aarch64_feature_detected!("i8mm")
+            }
             _ => false,
         }
     }
 
-    fn resolve(self) -> Result<Self, Error> {
+    pub(crate) fn resolve(self) -> Result<Self, Error> {
         if self == Self::Auto {
-            return Ok([Self::AvxVnni, Self::Avx2, Self::NeonDotprod]
+            return Ok([Self::AvxVnni, Self::Avx2, Self::NeonDotprod, Self::Neon]
                 .into_iter()
                 .find(|b| b.is_supported())
                 .unwrap_or(Self::Scalar));
@@ -242,7 +290,7 @@ fn q8_kernel(backend: Backend) -> Q8Tile {
         #[cfg(target_arch = "x86_64")]
         Backend::AvxVnni => x86::q8_vnni,
         #[cfg(target_arch = "aarch64")]
-        Backend::NeonDotprod => arm::q8,
+        Backend::NeonDotprod | Backend::NeonI8mm => arm::q8,
         _ => scalar::q8,
     }
 }
@@ -252,7 +300,7 @@ fn f32_kernel(backend: Backend) -> F32Tile {
         #[cfg(target_arch = "x86_64")]
         Backend::Avx2 | Backend::AvxVnni => x86::f32_avx2,
         #[cfg(target_arch = "aarch64")]
-        Backend::NeonDotprod => arm::f32_neon,
+        Backend::NeonDotprod | Backend::Neon | Backend::NeonI8mm => arm::f32_neon,
         _ => scalar::f32,
     }
 }

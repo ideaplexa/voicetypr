@@ -97,10 +97,12 @@ pub(crate) fn stop_before_delivery<R: RecordingRuntime>(
                 .unwrap_or_else(|e| e.into_inner())
                 .discard(&recovery.id);
         } else {
+            crate::commands::dictation_telemetry::kept(generation, RecoveryKind::Incomplete);
             emit_recovery(app, &recovery);
             watch(app.clone(), recovery);
         }
     } else if !cancelled() {
+        crate::commands::dictation_telemetry::kept_storage_failed(generation);
         present(
             app,
             Scope::take(generation),

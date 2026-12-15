@@ -10,7 +10,11 @@ license-file = "../../LICENSE"
 
 [features]
 test-fixtures = []
+arm-bench = []
 handoff-trace = []
+
+[build-dependencies]
+cc = "=1.13.0"
 
 [dependencies]
 prost = "=0.14.3"
@@ -19,6 +23,9 @@ rayon = "=1.12.0"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "android", all(target_vendor = "apple", target_arch = "aarch64")))'.dependencies]
+libc = "=0.2.189"
 
 [dev-dependencies]
 hound = "=3.5.1"
